@@ -735,6 +735,10 @@ conversations.</p>
 gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>anthropic/claude-sonnet-4-6
 </pre></div>
 </div>
+<p>To send Anthropic-format requests to another host (a local stub or compatible
+gateway), set <code class="docutils literal notranslate"><span class="pre">ANTHROPIC_BASE_URL</span></code> in the shell or in <code class="docutils literal notranslate"><span class="pre">[env]</span></code> in
+<code class="docutils literal notranslate"><span class="pre">config.toml</span></code>. <code class="docutils literal notranslate"><span class="pre">LLM_PROXY_URL</span></code> still wins when set, and prefixes the model
+name with <code class="docutils literal notranslate"><span class="pre">anthropic/</span></code> for generic proxies; <code class="docutils literal notranslate"><span class="pre">ANTHROPIC_BASE_URL</span></code> does not.</p>
 <p>Set <code class="docutils literal notranslate"><span class="pre">GPTME_ANTHROPIC_WEB_SEARCH=true</span></code> to let Claude use Anthropic’s native web
 search. A Claude Max subscription can’t be used from gptme; see
 <a class="reference internal" href="providers.html#providers-subscriptions"><span class="std std-ref">Subscriptions</span></a>.</p>

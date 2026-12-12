@@ -3936,6 +3936,7 @@ Besides the configuration files, gptme supports several environment variables to
 .. rubric:: API Configuration
 
 - ``LLM_API_TIMEOUT`` - Set the timeout in seconds for LLM API requests (default: 600). Must be a valid numeric string (e.g., "600", "1800"). Useful for local LLMs that may take longer to respond.
+- ``ANTHROPIC_BASE_URL`` - Override the Anthropic API host (shell or ``[env]`` in config). Does not prefix the model name. ``LLM_PROXY_URL`` wins when both are set, and prefixes ``anthropic/`` for generic proxies.
 - ``GPTME_LLM_MAX_RETRIES`` - Number of attempts (including the first) for a failing LLM request (default: 11). Retries use exponential backoff capped at 60s per wait, giving a ~5 minute window so a brief upstream rate-limit or outage does not end a long session. Provider SDK-level retries are disabled so this is the only retry loop.
 - ``GPTME_THINKING_EFFORT`` - Named reasoning effort level for reasoning models (default: unset, the provider default applies). Case-insensitive. Accepted levels depend on the provider that serves the request: Anthropic ``low``, ``medium``, ``high``, ``xhigh``, ``max``; OpenAI ``none``, ``minimal``, ``low``, ``medium``, ``high``, ``xhigh``, ``max``; OpenRouter ``none``, ``minimal``, ``low``, ``medium``, ``high``, ``xhigh``, ``max``; Moonshot Kimi K3 ``low``, ``high``, ``max``. Non-reasoning models and other providers ignore it; a level the active provider does not accept raises an error before the request is sent. The applied level is recorded on each assistant message as ``metadata.reasoning_effort``. See :ref:`reasoning-effort`.
 - ``GPTME_REASONING_BUDGET`` - Anthropic extended-thinking budget in tokens (default: 16000). Ignored when ``GPTME_THINKING_EFFORT`` is set.
@@ -4545,6 +4546,11 @@ conversations.
 
     export ANTHROPIC_API_KEY="your-api-key"   # or: gptme '/account setup anthropic'
     gptme "hello" -m anthropic/claude-sonnet-4-6
+
+To send Anthropic-format requests to another host (a local stub or compatible
+gateway), set ``ANTHROPIC_BASE_URL`` in the shell or in ``[env]`` in
+``config.toml``. ``LLM_PROXY_URL`` still wins when set, and prefixes the model
+name with ``anthropic/`` for generic proxies; ``ANTHROPIC_BASE_URL`` does not.
 
 Set ``GPTME_ANTHROPIC_WEB_SEARCH=true`` to let Claude use Anthropic's native web
 search. A Claude Max subscription can't be used from gptme; see
@@ -22267,7 +22273,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 336,736 source lines · 492,218 test lines · generated 2026-12-12T16:01:10+00:00
+Profile: **monorepo** · 336,740 source lines · 492,300 test lines · generated 2026-12-12T16:38:16+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22288,12 +22294,12 @@ Counts exclude prose and configuration files.
 | 2,451 | `gptme/acp/agent.py` | Core | 14 |
 | 2,437 | `gptme/cli/doctor.py` | Core | 16 |
 | 2,279 | `gptme/cli/util.py` | Core | 20 |
-| 2,267 | `gptme/llm/llm_anthropic.py` | LLM | 31 |
+| 2,271 | `gptme/llm/llm_anthropic.py` | LLM | 32 |
 | 2,254 | `gptme/tools/subagent/execution.py` | Tools | 30 |
 
 # Over threshold
 
-- **≥ 1,500 lines** (42): `gptme/tui/app.py` (5,925), `gptme/server/api_v2.py` (5,712), `gptme/tools/shell.py` (4,400), `gptme/server/session_step.py` (3,808), `gptme/llm/llm_openai.py` (3,559), `webui/src/utils/api.ts` (3,256), `gptme/tools/computer.py` (2,968), `gptme/tools/subagent/api.py` (2,962), `gptme/logmanager/manager.py` (2,830), `gptme/tools/shell_background.py` (2,602), `gptme/acp/agent.py` (2,451), `gptme/cli/doctor.py` (2,437), `gptme/cli/util.py` (2,279), `gptme/llm/llm_anthropic.py` (2,267), `gptme/tools/subagent/execution.py` (2,254), `gptme/cli/cmd_computer.py` (2,143), `webui/src/components/ChatInput.tsx` (1,997), `gptme/tools/mcp_adapter.py` (1,995), `gptme/hooks/_credential_output.py` (1,985), `webui/src/hooks/useConversation.ts` (1,981), `webui/src/utils/smd.js` (1,979), `gptme/server/api_v2_sessions.py` (1,958), `gptme/codeblock.py` (1,918), `gptme/cli/main.py` (1,911), `gptme/chat.py` (1,909), `gptme/util/gh.py` (1,905), `gptme/tools/base.py` (1,875), `gptme/config/user.py` (1,850), `gptme/tools/autocompact/resume.py` (1,824), `gptme/server/openapi_docs.py` (1,674), `tauri/src-tauri/src/lib.rs` (1,671), `gptme/mcp/imports.py` (1,659), `gptme/hooks/workspace_agents.py` (1,641), `gptme/mcp/client.py` (1,625), `gptme/tools/_browser_playwright.py` (1,584), `gptme/tools/browser.py` (1,562), `gptme/tools/python.py` (1,552), `gptme/util/context.py` (1,538), `gptme/eval/leaderboard.py` (1,531), `gptme/llm/__init__.py` (1,515), `gptme/util/review.py` (1,514), `gptme/tools/gh.py` (1,504)
+- **≥ 1,500 lines** (42): `gptme/tui/app.py` (5,925), `gptme/server/api_v2.py` (5,712), `gptme/tools/shell.py` (4,400), `gptme/server/session_step.py` (3,808), `gptme/llm/llm_openai.py` (3,559), `webui/src/utils/api.ts` (3,256), `gptme/tools/computer.py` (2,968), `gptme/tools/subagent/api.py` (2,962), `gptme/logmanager/manager.py` (2,830), `gptme/tools/shell_background.py` (2,602), `gptme/acp/agent.py` (2,451), `gptme/cli/doctor.py` (2,437), `gptme/cli/util.py` (2,279), `gptme/llm/llm_anthropic.py` (2,271), `gptme/tools/subagent/execution.py` (2,254), `gptme/cli/cmd_computer.py` (2,143), `webui/src/components/ChatInput.tsx` (1,997), `gptme/tools/mcp_adapter.py` (1,995), `gptme/hooks/_credential_output.py` (1,985), `webui/src/hooks/useConversation.ts` (1,981), `webui/src/utils/smd.js` (1,979), `gptme/server/api_v2_sessions.py` (1,958), `gptme/codeblock.py` (1,918), `gptme/cli/main.py` (1,911), `gptme/chat.py` (1,909), `gptme/util/gh.py` (1,905), `gptme/tools/base.py` (1,875), `gptme/config/user.py` (1,850), `gptme/tools/autocompact/resume.py` (1,824), `gptme/server/openapi_docs.py` (1,674), `tauri/src-tauri/src/lib.rs` (1,671), `gptme/mcp/imports.py` (1,659), `gptme/hooks/workspace_agents.py` (1,641), `gptme/mcp/client.py` (1,625), `gptme/tools/_browser_playwright.py` (1,584), `gptme/tools/browser.py` (1,562), `gptme/tools/python.py` (1,552), `gptme/util/context.py` (1,538), `gptme/eval/leaderboard.py` (1,531), `gptme/llm/__init__.py` (1,515), `gptme/util/review.py` (1,514), `gptme/tools/gh.py` (1,504)
 - **≥ 3,000 lines** (6): `gptme/tui/app.py` (5,925), `gptme/server/api_v2.py` (5,712), `gptme/tools/shell.py` (4,400), `gptme/server/session_step.py` (3,808), `gptme/llm/llm_openai.py` (3,559), `webui/src/utils/api.ts` (3,256)
 
 # Hotspots (size × churn)
@@ -22309,8 +22315,8 @@ Counts exclude prose and configuration files.
 | 18129 | 3,256 | 30 | `webui/src/utils/api.ts` |
 | 17772 | 2,962 | 35 | `gptme/tools/subagent/api.py` |
 | 13268 | 2,602 | 25 | `gptme/tools/shell_background.py` |
+| 13046 | 2,271 | 32 | `gptme/llm/llm_anthropic.py` |
 | 12988 | 1,958 | 43 | `gptme/server/api_v2_sessions.py` |
-| 12824 | 2,267 | 31 | `gptme/llm/llm_anthropic.py` |
 | 12550 | 2,254 | 30 | `gptme/tools/subagent/execution.py` |
 | 11612 | 1,909 | 36 | `gptme/chat.py` |
 | 11460 | 1,995 | 32 | `gptme/tools/mcp_adapter.py` |
@@ -22325,13 +22331,13 @@ Counts exclude prose and configuration files.
 | Web UI | 56,191 | 54,872 | 49% | 2026-12-11 |
 | Eval | 33,012 | 153 | 0% | 2026-12-12 |
 | Server | 27,520 | 0 | 0% | 2026-12-12 |
-| LLM | 17,354 | 0 | 0% | 2026-12-12 |
+| LLM | 17,358 | 0 | 0% | 2026-12-12 |
 | scripts | 9,875 | 0 | 0% | 2026-12-11 |
 | Desktop | 3,341 | 267 | 7% | 2026-12-08 |
 | site | 3,238 | 130 | 4% | 2026-12-01 |
 | docs | 478 | 0 | 0% | 2026-12-12 |
 | .github | 88 | 0 | 0% | 2026-12-12 |
-| Tests | 0 | 425,605 | 100% | 2026-12-12 |
+| Tests | 0 | 425,687 | 100% | 2026-12-12 |
 
 # Trend (weekly git samples)
 
@@ -22344,7 +22350,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | c956973502 | 336,736 | 492,218 | `gptme/tui/app.py` (5,925) |
+| 2026-W50 | 506dc822c5 | 336,740 | 492,300 | `gptme/tui/app.py` (5,925) |
 
 
    :parser: myst_parser.parsers.docutils_
