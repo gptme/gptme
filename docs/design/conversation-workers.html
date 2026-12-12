@@ -1028,6 +1028,11 @@ conversation. That difference is pinned by
 <code class="docutils literal notranslate"><span class="pre">test_interrupted_watch_wake_restarts_conversation_today</span></code> next to
 <code class="docutils literal notranslate"><span class="pre">test_interrupted_peer_wake_leaves_conversation_stopped</span></code>. The unified admission step
 of §5.1 must make this policy explicit per event kind.</p>
+<p>A stop on an idle session sets no <code class="docutils literal notranslate"><span class="pre">interrupted</span></code>, so every stop also sets
+<code class="docutils literal notranslate"><span class="pre">session.shell_wake_stopped</span></code>, which suppresses shell and peer wakes (a peer wake is
+held if any session of the conversation carries it). Reserving a new turn (<code class="docutils literal notranslate"><span class="pre">/step</span></code>,
+<code class="docutils literal notranslate"><span class="pre">/rerun</span></code>, a skipped tool, A2A, or a watch wake) clears it on every session, so jobs
+started by that turn can wake the conversation.</p>
 <p>The idle/busy/ACP/interrupted matrix for peer, watch, and shell wakes is exercised against the
 real <code class="docutils literal notranslate"><span class="pre">SessionManager</span></code> (dispatcher and config mocked) in
 <code class="docutils literal notranslate"><span class="pre">tests/test_wake_admission_matrix.py</span></code>; run it with
