@@ -323,7 +323,27 @@ class Log:
                 # Already-written messages stay in front of ours. The other
                 # writer's persisted prefix then remains a prefix of the file.
                 pivot = len(self.persisted) + skipped
-                messages = [*messages[:pivot], *tail, *messages[pivot:]]
+                # Same objects: the caller did not edit, undo, or drop the
+                # persisted prefix. The file is then that prefix plus ``tail``,
+                # so appending the unsaved suffix matches a rewrite. Replacing
+                # the file would drop a line written after ``Log.read_jsonl``
+                # and before ``os.replace``. A partial last line still rewrites.
+                prefix_intact = len(messages) >= len(self.persisted) and all(
+                    old is new
+                    for old, new in zip(self.persisted, messages[: len(self.persisted)])
+                )
+                unsaved = messages[pivot:]
+                messages = [*messages[:pivot], *tail, *unsaved]
+                if prefix_intact:
+                    try:
+                        with output.open("rb") as file:
+                            file.seek(-1, os.SEEK_END)
+                            prefix_intact = file.read(1) == b"\n"
+                    except OSError:
+                        prefix_intact = False
+                if prefix_intact:
+                    append_safe = True
+                    start = len(messages) - len(unsaved)
         lines = (json.dumps(msg.to_dict()) + "\n" for msg in messages[start:])
         if append_safe:
             with open(output, "a", encoding="utf-8") as file:
