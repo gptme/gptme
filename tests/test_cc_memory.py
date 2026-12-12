@@ -1009,3 +1009,50 @@ def test_mcp_import_resolves_a_rejected_config_dir_like_memory():
     env = {"CLAUDE_CONFIG_DIR": "relative-claude"}
     assert imports._claude_code_dir(env) == Path.home() / ".claude"
     assert imports._claude_code_config_path(env) == Path.home() / ".claude.json"
+
+
+@pytest.mark.parametrize("value", ["relative-claude", " rel/claude "])
+def test_rejected_config_dir_does_not_read_the_default_profile(
+    tmp_path, monkeypatch, value
+):
+    """A rejected value must not fall back to ~/.claude or ~/.claude.json.
+
+    The user pointed away from the default profile; reading it anyway would
+    import MCP servers and CC memory from a profile they did not choose.
+    """
+    from gptme.mcp import imports
+    from gptme.memory.roots import resolve_roots
+
+    home = Path.home()
+    (home / ".claude.json").parent.mkdir(parents=True, exist_ok=True)
+    (home / ".claude.json").write_text(
+        json.dumps({"mcpServers": {"home-server": {"command": "x"}}}),
+        encoding="utf-8",
+    )
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    (cwd / "relative-claude").mkdir()
+    (cwd / "relative-claude" / ".claude.json").write_text(
+        json.dumps({"mcpServers": {"cwd-server": {"command": "y"}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
+    imports._file_cache.clear()
+
+    assert (
+        imports.discover_servers(["claude-code"], cwd, env={"CLAUDE_CONFIG_DIR": value})
+        == []
+    )
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    assert "cc" not in {r.scope for r in resolve_roots(ws, env={})}
+
+
+def test_unset_config_dir_keeps_the_default_profile(tmp_path, monkeypatch):
+    from gptme.memory.roots import resolve_roots
+
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    assert "cc" in {r.scope for r in resolve_roots(ws, env={})}

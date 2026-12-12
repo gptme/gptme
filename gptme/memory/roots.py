@@ -27,7 +27,12 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-from ..dirs import get_cc_memory_dir, get_config_dir, get_workspace
+from ..dirs import (
+    claude_config_dir_rejected,
+    get_cc_memory_dir,
+    get_config_dir,
+    get_workspace,
+)
 
 ENV_DIRS = "GPTME_MEMORY_DIRS"
 ENV_AGENT_WORKSPACE = "GPTME_AGENT_WORKSPACE"
@@ -66,7 +71,10 @@ def resolve_roots(
     project = ws / "memory"
     if project.is_dir():
         candidates.append(MemoryRoot("project", project))
-    candidates.append(MemoryRoot("cc", get_cc_memory_dir(ws)))
+    # A rejected CLAUDE_CONFIG_DIR means the user pointed away from ~/.claude;
+    # reading that profile's memory anyway would cross profiles.
+    if not claude_config_dir_rejected(os.environ.get("CLAUDE_CONFIG_DIR")):
+        candidates.append(MemoryRoot("cc", get_cc_memory_dir(ws)))
     agent_ws = env.get(ENV_AGENT_WORKSPACE, "").strip()
     if agent_ws:
         agent = (ws / Path(agent_ws).expanduser() / "memory").resolve()

@@ -52,17 +52,29 @@ def resolve_claude_config_dir(raw: str | None) -> Path | None:
         _warned_claude_config_dirs.add(value)
         logger.warning(
             "Ignoring CLAUDE_CONFIG_DIR=%r: it must be an absolute path (``~`` is "
-            "expanded); using ~/.claude instead",
+            "expanded). Claude Code memory and MCP import are disabled until it is "
+            "fixed or unset",
             value,
         )
     return None
 
 
+def claude_config_dir_rejected(raw: str | None) -> bool:
+    """True when ``raw`` is a non-empty ``CLAUDE_CONFIG_DIR`` that was rejected.
+
+    The user pointed away from the default profile, so readers must not fall
+    back to ``~/.claude`` / ``~/.claude.json``: they disable the Claude Code
+    memory scope and the Claude Code import source instead.
+    """
+    return bool((raw or "").strip()) and resolve_claude_config_dir(raw) is None
+
+
 def _claude_config_dir() -> Path:
     """Resolve Claude Code's config root: ``CLAUDE_CONFIG_DIR`` or ``~/.claude``.
 
-    A rejected non-empty value falls back to ``~/.claude`` (with a warning, see
-    :func:`resolve_claude_config_dir`).
+    A rejected non-empty value (see :func:`claude_config_dir_rejected`) still
+    yields ``~/.claude`` here; callers that must not read that profile check the
+    sentinel first.
     """
     return resolve_claude_config_dir(os.environ.get("CLAUDE_CONFIG_DIR")) or (
         Path.home() / ".claude"
