@@ -72,14 +72,16 @@ def _sorted_workspace_matches(workspace: Path, fileglob: str) -> list[Path]:
 
     Absolute patterns (including ``~`` entries after expansion) are globbed from
     their anchor, since ``Path.glob`` rejects them. Callers still drop matches
-    outside the workspace.
+    outside the workspace. Raises ``ValueError`` for an unusable pattern.
     """
     pattern = Path(fileglob)
-    if pattern.is_absolute():
-        anchor = Path(pattern.anchor)
-        matches = anchor.glob(str(pattern.relative_to(anchor)))
-    else:
-        matches = workspace.glob(fileglob)
+    base = Path(pattern.anchor) if pattern.is_absolute() else workspace
+    relative = pattern.relative_to(base) if pattern.is_absolute() else pattern
+    if not relative.parts:
+        # ".", "./", "" and "/" name a directory, not files. pathlib rejects
+        # them as globs with a version-dependent exception (gptme#5979).
+        raise ValueError(f"{fileglob!r} names a directory, not files")
+    matches = base.glob(str(relative))
     return sorted(matches, key=_context_file_sort_key)
 
 
@@ -845,7 +847,12 @@ def prompt_workspace(
         # expand user
         fileglob = str(Path(fileglob).expanduser())
         # expand with glob
-        new_files = _sorted_workspace_matches(workspace, fileglob)
+        try:
+            new_files = _sorted_workspace_matches(workspace, fileglob)
+        except ValueError as e:
+            # One bad entry must not make the workspace unstartable.
+            logger.warning(f"Skipping invalid file glob '{fileglob}': {e}")
+            continue
         if new_files:
             for f in new_files:
                 # Validate file is within workspace (prevent path traversal)
