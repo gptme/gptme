@@ -608,8 +608,11 @@ def _scan_ipython_triple_quote(
 
 
 def _is_valid_lang_tag(potential_lang: str) -> bool:
-    return bool(potential_lang) and (
-        potential_lang[0].isalnum() or potential_lang[0] in "_/.~"
+    # A backtick in the info string means inline code, not an opener (#6022).
+    return (
+        bool(potential_lang)
+        and "`" not in potential_lang
+        and (potential_lang[0].isalnum() or potential_lang[0] in "_/.~")
     )
 
 
@@ -1646,7 +1649,7 @@ def _extract_codeblocks(
                                             has_closing_fence = True
                                         break
                                     elif (
-                                        re.match(r"^`{3,}", lines[j])
+                                        _match_fence_opener(lines[j])
                                         and len(lines[j].strip()) > 3
                                     ):
                                         # Hit a language-tagged fence before any bare inner fence.
@@ -1847,9 +1850,7 @@ def _extract_codeblocks(
                         # They should NOT start with quotes or other special characters
                         # Examples of valid: python, js, save path/to/file.py, .env
                         # Examples of invalid: ''', "", ===
-                        is_valid_lang = bool(potential_lang) and (
-                            potential_lang[0].isalnum() or potential_lang[0] in "_/.~"
-                        )
+                        is_valid_lang = _is_valid_lang_tag(potential_lang)
                         if is_valid_lang:
                             # This starts a nested block (has valid language tag)
                             nesting_depth += 1

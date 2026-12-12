@@ -4324,6 +4324,14 @@ def test_stray_backtick_run_before_openerless_closer_strips(streaming: bool) -> 
             "```shell\nls\n```\n```pwd``` is next:\n```shell\npwd\n```\n",
             [Codeblock("shell", "ls"), Codeblock("shell", "pwd")],
         ),
+        (
+            "```save a.md\nhello\n```\nNote:\n```ls``` lists files.\n",
+            [Codeblock("save a.md", "hello")],
+        ),
+        (
+            "```save README.md\nRun:\n```ls``` lists files.\n```\n",
+            [Codeblock("save README.md", "Run:\n```ls``` lists files.")],
+        ),
     ],
 )
 def test_inline_triple_backtick_span_is_not_a_fence(
