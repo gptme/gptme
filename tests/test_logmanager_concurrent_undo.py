@@ -296,3 +296,76 @@ def test_write_jsonl_skipped_own_messages_with_other_writer_and_unsaved(
         "resume",
         "second",
     ]
+
+
+def test_unparseable_replacement_rows_are_not_an_undo(tmp_path: Path) -> None:
+    """Rows the tolerant reader skips shorten the parse, but nothing was undone."""
+    logdir = tmp_path / "conv"
+    LogManager(
+        [Message("user", "p"), Message("assistant", "x")], logdir=logdir, lock=False
+    ).write()
+    stale = LogManager.load(logdir, lock=False)
+    path = logdir / "conversation.jsonl"
+    keep = json.loads(path.read_text().splitlines()[0])
+    replacement = tmp_path / "replacement.jsonl"
+    # A row of the wrong type is skipped on read; it is data, not an undo.
+    replacement.write_text(
+        json.dumps(keep) + "\n" + json.dumps({"role": 1, "content": "x"}) + "\n"
+    )
+    replacement.replace(path)
+
+    stale.append(Message("user", "y"))
+
+    assert [m.content for m in stale.log] == ["p", "x", "y"]
+    assert "y" in _contents_lenient(path)
+
+
+def test_replacement_with_no_parseable_rows_is_not_an_undo(tmp_path: Path) -> None:
+    logdir = tmp_path / "conv"
+    LogManager(
+        [Message("user", "p"), Message("assistant", "x")], logdir=logdir, lock=False
+    ).write()
+    stale = LogManager.load(logdir, lock=False)
+    path = logdir / "conversation.jsonl"
+    replacement = tmp_path / "replacement.jsonl"
+    replacement.write_text("not json\n")
+    replacement.replace(path)
+
+    stale.append(Message("user", "y"))
+
+    assert [m.content for m in stale.log] == ["p", "x", "y"]
+
+
+def _contents_lenient(path: Path) -> list[str]:
+    out = []
+    for line in path.read_text().splitlines():
+        try:
+            out.append(json.loads(line)["content"])
+        except (ValueError, KeyError):
+            pass
+    return out
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "conversation.jsonl",
+        "lossless.jsonl",
+        "branch-archives/dev.jsonl",
+        "branches/dev.jsonl",
+        "views/dev.jsonl",
+        "branches/dev/lossless.jsonl",
+    ],
+)
+@pytest.mark.parametrize("conv_id", ["conv", "branches", "views"])
+def test_conversation_logdir_resolves_transcript_paths(
+    tmp_path: Path, rel: str, conv_id: str
+) -> None:
+    from gptme.logmanager.manager import _conversation_logdir
+
+    logdir = tmp_path / conv_id
+    logdir.mkdir()
+    (logdir / "conversation.jsonl").write_text("")
+    output = logdir / rel
+    output.parent.mkdir(parents=True, exist_ok=True)
+    assert _conversation_logdir(output) == logdir

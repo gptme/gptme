@@ -445,15 +445,17 @@ class Log:
             if not self._replaced(info):
                 return None
             on_disk = Log.read_jsonl(output).messages
+            # The tolerant reader skips rows it cannot parse. A shortfall from
+            # skipped rows is damage, not an undo: refuse so the rewrite keeps
+            # our full history instead of replacing it with the parsed rows.
+            rows = sum(1 for line in output.read_bytes().splitlines() if line.strip())
         except (OSError, ValueError):
             return None
-        if len(on_disk) >= len(self.persisted):
+        if rows != len(on_disk) or len(on_disk) >= len(self.persisted):
             return None
         from ..util.file_storage import get_stored_path
 
-        logdir = output.parent
-        if logdir.name in ("branches", "views"):
-            logdir = logdir.parent
+        logdir = _conversation_logdir(output)
         for raw, old, disk in zip(self.persisted, baseline, on_disk):
             # Either load may have skipped a missing/unreadable attachment.
             # Only hashes without a valid original snapshot may migrate;
@@ -2747,6 +2749,26 @@ def check_for_modifications(
         for m in assistants
         for tu in ToolUse.iter_from_content(m.content)
     )
+
+
+def _conversation_logdir(output: Path) -> Path:
+    """The conversation logdir (home of ``files/``) a transcript path belongs to.
+
+    Transcripts live in the logdir itself, or in ``branches/``, ``views/``,
+    ``branch-archives/`` or legacy ``branches/<name>/`` below it. The directory
+    holding ``conversation.jsonl`` wins, so a conversation whose id is literally
+    ``branches`` or ``views`` still resolves to itself.
+    """
+    candidates = [output.parent, *output.parent.parents[:2]]
+    for candidate in candidates:
+        if (candidate / "conversation.jsonl").is_file():
+            return candidate
+    logdir = output.parent
+    if logdir.name in ("branches", "views", "branch-archives"):
+        return logdir.parent
+    if logdir.parent.name == "branches":
+        return logdir.parent.parent
+    return logdir
 
 
 def _gen_read_jsonl(
