@@ -482,9 +482,15 @@ def _compact_after_tool_results(
         )
 
 
-def _append_and_notify(manager: LogManager, session: ConversationSession, msg: Message):
+def _append_and_notify(
+    manager: LogManager,
+    session: ConversationSession,
+    msg: Message,
+    *,
+    before_concurrent_tail: bool = False,
+):
     """Append a message and notify clients."""
-    manager.append(msg)
+    manager.append(msg, before_concurrent_tail=before_concurrent_tail)
     if session.conversation_id is None:
         raise ValueError("Server sessions must have conversation_id")
     SessionManager.add_event(
@@ -2384,7 +2390,9 @@ def step(
         # Hold conversation_lock as well: this manager was loaded before a
         # long generation, so the append must serialize with resume/A2A writers
         # that may have appended meanwhile. The lock order matches the rest of
-        # this module (conversation_lock outer, step_lock inner).
+        # this module (conversation_lock outer, step_lock inner). The reply
+        # answers the pre-generation prompt, so commit it ahead of a resume
+        # appended during generation; otherwise that resume reads as answered.
         with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq != my_step_seq or session.interrupted:
                 raise InterruptedError("Epoch replaced before reply commit")
@@ -2396,7 +2404,7 @@ def step(
                 session._tool_reply_timestamps[branch] = msg.timestamp
             else:
                 session._tool_reply_timestamps.pop(branch, None)
-            _append_and_notify(manager, session, msg)
+            _append_and_notify(manager, session, msg, before_concurrent_tail=True)
 
         # Trigger GENERATION_POST hooks (as the CLI loop does after `reply()`).
         # Like the CLI, yielded messages are only logged: the reply is already

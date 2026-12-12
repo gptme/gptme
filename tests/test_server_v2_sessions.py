@@ -1443,7 +1443,9 @@ class TestInterruptEndpoint:
         The step loads its LogManager before generating. A resume append writes
         the transcript while the step is still generating, so the step's reply
         commit must merge that append instead of rewriting the file from its
-        pre-generation copy. The append runs under the real
+        pre-generation copy. The reply answers the prompt the step generated
+        from, so it is committed before the resume; otherwise the resume reads
+        as already answered. The append runs under the real
         ``conversation_lock``, as the A2A route now does. TURN_POST hooks then
         run outside that lock, each seeing the previous hook's appended message.
         """
@@ -1553,6 +1555,9 @@ class TestInterruptEndpoint:
         ]
         assert "resume" in contents, f"resume append was dropped: {contents}"
         assert "reply" in contents, f"step reply missing: {contents}"
+        assert contents.index("reply") + 1 == contents.index("resume"), (
+            f"reply must commit before the resume it did not answer: {contents}"
+        )
         # (lock free while the hook ran, newest message the hook saw)
         assert [free for free, _ in hook_observations] == [True, True]
         assert hook_observations[1][1] == "first hook"
