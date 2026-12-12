@@ -50,6 +50,7 @@ import re
 import shlex
 import weakref
 from collections import Counter
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from itertools import zip_longest
 from pathlib import Path
@@ -793,7 +794,26 @@ def discover_servers(
     return result
 
 
+# The conversation workspace for import discovery, bound per ACP prompt
+# (gptme/gptme#5506). An ACP process runs with its launch cwd, which need not
+# be the session's repo. Readers are import discovery and ``describe_launch``
+# (which decides which env values the load prompt shows), both via
+# ``_session_workspace``. Shell cwd and ``set_workspace_cwd`` are untouched, so
+# a ``cd`` still carries across prompts.
+_discovery_workspace: ContextVar[Path | None] = ContextVar(
+    "mcp_discovery_workspace", default=None
+)
+
+
+def set_discovery_workspace(workspace: Path | None) -> None:
+    """Bind the workspace import discovery uses in this context (None unbinds)."""
+    _discovery_workspace.set(workspace)
+
+
 def _session_workspace(config: Config) -> Path:
+    bound = _discovery_workspace.get()
+    if bound is not None:
+        return bound
     if config.chat is not None and config.chat.workspace:
         return Path(config.chat.workspace)
     if config.project is not None and config.project._workspace:
