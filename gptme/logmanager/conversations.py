@@ -661,14 +661,22 @@ def rename_conversation(conv_id: str, new_name: str) -> bool:
             # Same UTF-8-first reader as ChatConfig: the platform default codec
             # would misread the UTF-8 this function writes on a legacy locale.
             config_data = tomlkit.loads(_read_config_text(config_path))
+            had_config = True
         else:
             config_data = tomlkit.document()
+            had_config = False
 
         if "chat" not in config_data:
             config_data.add("chat", tomlkit.table())
         chat_section = config_data["chat"]
         assert isinstance(chat_section, dict)
         chat_section["name"] = new_name
+        # A conversation without config.toml resolves its workspace to
+        # <logdir>/workspace. Persist that default explicitly, otherwise the
+        # new config has no workspace key and from_logdir falls back to the
+        # logdir itself (which holds conversation.jsonl).
+        if not had_config:
+            chat_section["workspace"] = "@log"
 
         # Keep the original bytes if the read above had to guess the codec.
         _back_up_before_reencoding(config_path)
