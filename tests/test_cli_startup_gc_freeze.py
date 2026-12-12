@@ -126,7 +126,10 @@ def test_only_calling_the_command_object_claims_process_gc():
 
 
 @pytest.mark.parametrize("previous_owner", [False, True])
-def test_nonstandalone_command_does_not_claim_process_gc(monkeypatch, previous_owner):
+@pytest.mark.parametrize("positional", [False, True])
+def test_nonstandalone_command_does_not_claim_process_gc(
+    monkeypatch, previous_owner, positional
+):
     import click
 
     import gptme.cli.main as m
@@ -138,7 +141,10 @@ def test_nonstandalone_command_does_not_claim_process_gc(monkeypatch, previous_o
         lambda self, *a, **kw: ownership.append(m._owns_process_gc),
     )
     monkeypatch.setattr(m, "_owns_process_gc", previous_owner)
-    m.main([], standalone_mode=False)
+    if positional:
+        m.main([], "embedded", None, False)
+    else:
+        m.main([], standalone_mode=False)
     assert ownership == [False]
     assert m._owns_process_gc is previous_owner
 

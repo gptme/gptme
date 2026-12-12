@@ -131,7 +131,10 @@ class _DynamicHelpCommand(click.Command):
         """
         global _owns_process_gc
         previous_owner = _owns_process_gc
-        _owns_process_gc = kwargs.get("standalone_mode", True)
+        # Click also accepts standalone_mode as its fourth positional argument.
+        _owns_process_gc = (
+            args[3] if len(args) > 3 else kwargs.get("standalone_mode", True)
+        )
         try:
             return super().__call__(*args, **kwargs)
         finally:
