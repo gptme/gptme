@@ -1503,6 +1503,31 @@ def test_cli_system_prompt_reaches_run_evals(args: list[str], expected: str | No
     assert captured["system_prompt"] == expected
 
 
+@pytest.mark.parametrize("cli_logging", [False, True])
+def test_cli_forwards_logging_ownership_to_run_evals(cli_logging: bool):
+    """The CLI must pass configure_logging()'s ownership decision to workers."""
+    captured: dict = {}
+
+    def fake_run_evals(evals, *args, **kwargs):
+        captured.update(kwargs)
+        return {}
+
+    with (
+        patch.object(
+            _eval_main_module,
+            "configure_logging",
+            return_value=cli_logging,
+        ),
+        patch.object(_eval_main_module, "run_evals", side_effect=fake_run_evals),
+        patch.object(_eval_main_module, "print_model_results", return_value=None),
+        patch.object(_eval_main_module, "print_model_results_table", return_value=None),
+        patch.object(_eval_main_module, "write_results", return_value=None),
+    ):
+        result = CliRunner().invoke(main, ["hello", "--model", "openai/gpt-4o-mini"])
+    assert result.exit_code == 0, result.output
+    assert captured["cli_logging"] is cli_logging
+
+
 def test_run_evals_passes_system_prompt_to_gptme_agent():
     """run_evals must hand the selected prompt to the agent that builds it."""
     run_module = importlib.import_module("gptme.eval.run")
@@ -1602,3 +1627,295 @@ def test_docker_reexec_preserves_results_directory(
     assert "EVAL_RESULTS_DIR=/app/eval_results" in cmd
     assert "--use-docker" not in cmd
     assert cmd[-2:] == ["--system", "full-noexamples"]
+
+
+def _run_logging_probe(code: str) -> dict:
+    """Run ``code`` in a fresh interpreter and return the JSON it prints.
+
+    Root-logger state is process-global, so these checks need isolation from
+    pytest's own log handlers.
+    """
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+_LOGGING_STATE = (
+    "import json, logging\n"
+    "root = logging.getLogger()\n"
+    "state = {'handlers': len(root.handlers), 'root': root.level,"
+    " 'httpx': logging.getLogger('httpx').level,"
+    " 'dspy': logging.getLogger('gptme.eval.dspy').level}\n"
+    "print(json.dumps(state))\n"
+)
+
+
+def test_eval_import_does_not_configure_logging():
+    """Importing the eval package/CLI module must leave root logging untouched."""
+    state = _run_logging_probe(
+        "import gptme.eval, gptme.eval.main\n"
+        "from gptme.eval import main, execute, suites, tests\n" + _LOGGING_STATE
+    )
+    assert state["handlers"] == 0
+    assert state["root"] == logging.WARNING
+    assert state["httpx"] == logging.NOTSET
+
+
+def test_eval_cli_owns_logging_configuration():
+    """`gptme-eval` main() applies INFO root logging and quiets httpx."""
+    state = _run_logging_probe(
+        "from click.testing import CliRunner\n"
+        "from gptme.eval.main import main\n"
+        "r = CliRunner().invoke(main, ['--list'])\n"
+        "assert r.exit_code == 0, r.output\n" + _LOGGING_STATE
+    )
+    assert state["handlers"] == 1
+    assert state["root"] == logging.INFO
+    assert state["httpx"] == logging.WARNING
+
+
+def test_eval_cli_logging_respects_existing_root_handlers():
+    """An embedding app's logging setup wins: basicConfig is a no-op for it."""
+    state = _run_logging_probe(
+        "import logging\n"
+        "logging.basicConfig(level=logging.ERROR)\n"
+        "logging.getLogger('httpx').setLevel(logging.DEBUG)\n"
+        "from click.testing import CliRunner\n"
+        "from gptme.eval.main import main\n"
+        "r = CliRunner().invoke(main, ['--list'])\n"
+        "assert r.exit_code == 0, r.output\n" + _LOGGING_STATE
+    )
+    assert state["handlers"] == 1
+    assert state["root"] == logging.ERROR
+    assert state["httpx"] == logging.DEBUG
+
+
+def test_eval_cli_logging_survives_discarded_stderr():
+    """Logging must not stay bound to a stream the embedder discards.
+
+    ``CliRunner`` (and other embedders) swap ``sys.stderr`` for a temporary
+    capture buffer. If ``configure_logging`` bound its handler to that buffer,
+    records logged after ``invoke`` returns would go into a dead stream and be
+    lost. This probe captures the real stderr at the fd level and checks that a
+    later WARNING still reaches it.
+    """
+    state = _run_logging_probe(
+        "import io, json, logging, os, sys, tempfile\n"
+        "capture = tempfile.TemporaryFile(mode='w+b')\n"
+        "saved_fd = os.dup(2)\n"
+        "os.dup2(capture.fileno(), 2)\n"
+        "embedder_stderr = io.StringIO()\n"
+        "sys.stderr = embedder_stderr\n"
+        "import importlib\n"
+        "eval_main = importlib.import_module('gptme.eval.main')\n"
+        "from click.testing import CliRunner\n"
+        "r = CliRunner().invoke(eval_main.main, ['--list'])\n"
+        "assert r.exit_code == 0, r.output\n"
+        "# The embedder discards its temporary capture stream.\n"
+        "embedder_stderr.close()\n"
+        "sys.stderr = io.StringIO()\n"
+        "logging.getLogger('probe').warning('after-invoke-marker')\n"
+        "for handler in logging.getLogger().handlers:\n"
+        "    handler.flush()\n"
+        "sys.__stderr__.flush()\n"
+        "os.dup2(saved_fd, 2)\n"
+        "capture.seek(0)\n"
+        "emitted = capture.read().decode()\n"
+        "print(json.dumps({'emitted': emitted}))\n"
+    )
+    assert "after-invoke-marker" in state["emitted"]
+
+
+@pytest.fixture
+def isolated_eval_logging():
+    """Exercise real logging setup without replacing pytest's handlers permanently."""
+    root = logging.getLogger()
+    httpx = logging.getLogger("httpx")
+    handlers, level, httpx_level = root.handlers[:], root.level, httpx.level
+    root.handlers.clear()
+    root.setLevel(logging.WARNING)
+    httpx.setLevel(logging.NOTSET)
+    try:
+        yield root
+    finally:
+        for handler in root.handlers:
+            if handler not in handlers:
+                handler.close()
+        root.handlers[:] = handlers
+        root.setLevel(level)
+        httpx.setLevel(httpx_level)
+
+
+def _reset_root_for_call(root: logging.Logger) -> None:
+    """Undo pytest's call-phase logging changes so the test sees a pristine root.
+
+    Pytest attaches capture handlers after fixture setup, and with
+    ``--log-level INFO`` (as CI runs) it also lowers the root level to INFO.
+    """
+    root.handlers.clear()
+    root.setLevel(logging.WARNING)
+
+
+def _run_act_process_logging_probe(
+    root: logging.Logger, *, cli_logging: bool, suppress_output: bool
+) -> None:
+    """Run ``act_process`` in-process while restoring the global streams."""
+    _reset_root_for_call(root)
+    sync_dict = cast(SyncedDict, {})
+    original_stdout, original_stderr = sys.stdout, sys.stderr
+    with (
+        patch("gptme.eval.run._graceful_killpg"),
+        patch("gptme.eval.run.get_eval_costs", return_value=None),
+    ):
+        try:
+            act_process(
+                SuccessAgent(model="test"),
+                "library",
+                "",
+                {},
+                sync_dict,
+                parallel=True,
+                suppress_output=suppress_output,
+                cli_logging=cli_logging,
+            )
+        finally:
+            sys.stdout, sys.stderr = original_stdout, original_stderr
+    assert sync_dict["result"]["status"] == "success"
+
+
+@pytest.mark.parametrize("suppress_output", [False, True])
+def test_eval_library_child_does_not_install_logging(
+    isolated_eval_logging, isolate_process_globals, suppress_output
+):
+    """A library caller's multiprocessing child must not acquire CLI handlers.
+
+    Both suppression modes are exercised, so this is not just the
+    ``suppress_output`` short-circuit in ``_configure_worker_logging``.
+    """
+    _run_act_process_logging_probe(
+        isolated_eval_logging,
+        cli_logging=False,
+        suppress_output=suppress_output,
+    )
+    assert isolated_eval_logging.handlers == []
+    assert isolated_eval_logging.level == logging.WARNING
+    assert logging.getLogger("httpx").level == logging.NOTSET
+
+
+@pytest.mark.parametrize("suppress_output", [False, True])
+def test_eval_cli_child_logging_follows_suppression(
+    isolated_eval_logging, isolate_process_globals, suppress_output
+):
+    """CLI children configure logging unless their output is suppressed."""
+    expected_configured = not suppress_output
+    _run_act_process_logging_probe(
+        isolated_eval_logging,
+        cli_logging=True,
+        suppress_output=suppress_output,
+    )
+    assert len(isolated_eval_logging.handlers) == int(expected_configured)
+    assert isolated_eval_logging.level == (
+        logging.INFO if expected_configured else logging.WARNING
+    )
+    assert logging.getLogger("httpx").level == (
+        logging.WARNING if expected_configured else logging.NOTSET
+    )
+
+
+@pytest.mark.parametrize("host_configured", [False, True])
+def test_eval_logging_configuration_ownership(isolated_eval_logging, host_configured):
+    """The CLI restores logging only when it installed the root handler itself."""
+    from gptme.eval.main import configure_logging
+    from gptme.eval.run import _configure_worker_logging
+
+    root = isolated_eval_logging
+    root.handlers.clear()
+    if host_configured:
+        logging.basicConfig(level=logging.ERROR)
+        logging.getLogger("httpx").setLevel(logging.DEBUG)
+    assert configure_logging() is (not host_configured)
+    handler = root.handlers[0]
+    assert root.level == (logging.ERROR if host_configured else logging.INFO)
+    assert logging.getLogger("httpx").level == (
+        logging.DEBUG if host_configured else logging.WARNING
+    )
+    _configure_worker_logging(True)
+    assert root.handlers == [handler]
+    assert configure_logging() is False
+
+
+@pytest.mark.parametrize("cli_logging", [False, True])
+def test_eval_worker_logging_opt_in(isolated_eval_logging, cli_logging):
+    from gptme.eval.run import _configure_worker_logging
+
+    _reset_root_for_call(isolated_eval_logging)
+    _configure_worker_logging(cli_logging)
+    assert len(isolated_eval_logging.handlers) == int(cli_logging)
+    assert isolated_eval_logging.level == (
+        logging.INFO if cli_logging else logging.WARNING
+    )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("start_method", ["spawn", "forkserver"])
+@pytest.mark.parametrize("cli_logging", [False, True])
+def test_eval_spawn_logging_policy(tmp_path, start_method, cli_logging):
+    """Real fresh workers preserve the CLI/library distinction and output routing."""
+    import multiprocessing
+    import subprocess
+    import sys
+
+    if start_method not in multiprocessing.get_all_start_methods():
+        pytest.skip(f"{start_method} is unavailable")
+    probe = tmp_path / "eval_logging_probe.py"
+    probe.write_text(
+        "import logging, multiprocessing\n"
+        "from gptme.eval.run import _configure_worker_logging\n"
+        "def worker(cli_logging):\n"
+        "    _configure_worker_logging(cli_logging)\n"
+        "    root = logging.getLogger()\n"
+        "    assert len(root.handlers) == int(cli_logging)\n"
+        "    assert root.level == (logging.INFO if cli_logging else logging.WARNING)\n"
+        "    logging.getLogger('gptme.eval.run').info('worker-progress')\n"
+        "if __name__ == '__main__':\n"
+        f"    child = multiprocessing.get_context({start_method!r}).Process(\n"
+        f"        target=worker, args=({cli_logging!r},))\n"
+        "    child.start()\n"
+        "    child.join(20)\n"
+        "    assert child.exitcode == 0, child.exitcode\n"
+    )
+    result = subprocess.run(
+        [sys.executable, str(probe)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert ("worker-progress" in result.stderr) is cli_logging
+
+
+@pytest.mark.parametrize(
+    ("args", "root_level", "dspy_level"),
+    [
+        (["list-tasks"], logging.WARNING, logging.ERROR),
+        (["--verbose", "list-tasks"], logging.DEBUG, logging.NOTSET),
+    ],
+)
+def test_dspy_cli_logging_policy(args, root_level, dspy_level):
+    """`gptme-dspy` configures logging in its group callback (-v => DEBUG)."""
+    pytest.importorskip("dspy")
+    state = _run_logging_probe(
+        "from click.testing import CliRunner\n"
+        "from gptme.eval.dspy.cli import cli\n"
+        f"r = CliRunner().invoke(cli, {args!r})\n"
+        "assert r.exit_code == 0, r.output\n" + _LOGGING_STATE
+    )
+    assert state["root"] == root_level
+    assert state["dspy"] == dspy_level
