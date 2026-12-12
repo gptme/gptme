@@ -4,6 +4,7 @@ import asyncio
 import dataclasses
 import json
 import os
+import threading
 from logging import getLogger
 from threading import RLock
 from typing import TYPE_CHECKING, Literal, cast
@@ -84,6 +85,28 @@ def _cap_server_tool_descriptions(specs: list[ToolSpec]) -> list[ToolSpec]:
 
 # Global storage for MCP clients
 _mcp_clients: dict[str, MCPClient] = {}
+
+# Names whose load is between the already-loaded check and publication. A
+# reservation keeps a concurrent load of the same name from connecting a
+# second client that would overwrite, and leak, the first (gptme/gptme#5985).
+# The lock guards only the check and reservation, never connect().
+_loading_servers: set[str] = set()
+_loading_lock = threading.Lock()
+
+
+def _reserve_load(name: str, reserved: list[str]) -> str | None:
+    """Reserve ``name`` for this load, or return why it cannot be loaded."""
+    from ..mcp.imports import load_workspace
+
+    with _loading_lock:
+        if name in _dynamic_servers or name in _mcp_clients:
+            return load_workspace.refuse(name) or f"Server '{name}' is already loaded."
+        if name in _loading_servers:
+            return f"Server '{name}' is already being loaded."
+        _loading_servers.add(name)
+        reserved.append(name)
+    return None
+
 
 # Add type annotation for tool_specs
 tool_specs: list[ToolSpec] = []
@@ -878,6 +901,33 @@ def load_mcp_server(
         child will not expose those tools to the parent context.  Always pair
         ``load_mcp_server`` and ``unload_mcp_server`` within the same context.
     """
+    reserved: list[str] = []
+    try:
+        return _load_mcp_server(
+            name,
+            config_override,
+            human_approved=human_approved,
+            expected_import=expected_import,
+            registry_resolution=registry_resolution,
+            expected_definition=expected_definition,
+            reserved=reserved,
+        )
+    finally:
+        # Published (or rolled back) by now, so the name is never unguarded.
+        with _loading_lock:
+            _loading_servers.difference_update(reserved)
+
+
+def _load_mcp_server(
+    name: str,
+    config_override: dict | None = None,
+    *,
+    human_approved: bool = False,
+    expected_import: ImportedServer | None = None,
+    registry_resolution: RegistryResolution | None = None,
+    expected_definition: LoadDefinition | None = None,
+    reserved: list[str],
+) -> str:
     config = get_config()
 
     # Check if server is in config
@@ -895,9 +945,9 @@ def load_mcp_server(
         project_server_trusted,
     )
 
-    # Check if server already loaded
-    if name in _dynamic_servers or name in _mcp_clients:
-        return load_workspace.refuse(name) or f"Server '{name}' is already loaded."
+    # Check if server already loaded (or loading), and reserve the name
+    if refusal := _reserve_load(name, reserved):
+        return refusal
 
     if (
         expected_definition is not None
@@ -1046,8 +1096,8 @@ def load_mcp_server(
                 f"is already configured. Request `load {server_info.name}` instead."
             )
         name = server_info.name
-        if name in _dynamic_servers or name in _mcp_clients:
-            return load_workspace.refuse(name) or f"Server '{name}' is already loaded."
+        if name not in reserved and (refusal := _reserve_load(name, reserved)):
+            return refusal
         # Replacing args does not authorize an arbitrary registry executable.
         try:
             server_info.require_pinned_package(

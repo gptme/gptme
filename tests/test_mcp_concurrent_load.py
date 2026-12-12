@@ -1,0 +1,96 @@
+"""Concurrent loads of one MCP server must not leak a second client (#5985)."""
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from unittest.mock import MagicMock, patch
+
+import pytest
+from mcp.types import ListToolsResult
+
+from gptme.config import Config, MCPConfig, MCPServerConfig
+from gptme.mcp.client import MCPClient
+from gptme.tools import clear_tools
+from gptme.tools import mcp_adapter as adapter
+
+
+@pytest.fixture
+def registry(monkeypatch: pytest.MonkeyPatch) -> dict[str, MCPClient]:
+    config = Config()
+    config.user.mcp = MCPConfig(
+        enabled=True,
+        servers=[MCPServerConfig(name="race-server", command="unused")],
+    )
+    dynamic: dict[str, MCPClient] = {}
+    monkeypatch.setattr(adapter, "_dynamic_servers", dynamic)
+    monkeypatch.setattr(adapter, "_mcp_clients", {})
+    monkeypatch.setattr(adapter, "_dynamic_server_tool_names", {})
+    monkeypatch.setattr(adapter, "_loading_servers", set())
+    monkeypatch.setattr(adapter, "get_config", lambda: config)
+    monkeypatch.setattr(adapter, "set_config", lambda _: None)
+    clear_tools()
+    return dynamic
+
+
+@pytest.mark.parametrize("connect_fails", [False, True])
+def test_concurrent_load_never_connects_a_second_client(
+    registry: dict[str, MCPClient], connect_fails: bool
+) -> None:
+    connecting = Event()
+    release = Event()
+    created: list[MagicMock] = []
+
+    def connect(name: str) -> tuple[ListToolsResult, MagicMock]:
+        connecting.set()
+        assert release.wait(5), "test did not release connect"
+        if connect_fails:
+            raise RuntimeError("connect failed")
+        return ListToolsResult(tools=[]), MagicMock()
+
+    def make_client(*args: object, **kwargs: object) -> MagicMock:
+        client = MagicMock(spec=MCPClient)
+        client.connect.side_effect = connect
+        created.append(client)
+        return client
+
+    with (
+        patch("gptme.mcp.client.MCPClient", side_effect=make_client),
+        ThreadPoolExecutor(1) as pool,
+    ):
+        first = pool.submit(adapter.load_mcp_server, "race-server")
+        assert connecting.wait(5)
+        # The first load is inside connect(); a second load of the same name
+        # must be refused without starting another client.
+        second = adapter.load_mcp_server("race-server")
+        release.set()
+        first_result = first.result(5)
+
+    assert second == "Server 'race-server' is already being loaded."
+    assert len(created) == 1
+    if connect_fails:
+        assert "Failed to load" in first_result
+        assert registry == {}
+        created[0].close.assert_called_once()
+    else:
+        assert "Successfully loaded" in first_result
+        assert registry == {"race-server": created[0]}
+        created[0].close.assert_not_called()
+    # The reservation is released either way.
+    assert adapter._loading_servers == set()
+
+
+def test_failed_load_releases_reservation_for_retry(
+    registry: dict[str, MCPClient],
+) -> None:
+    failing = MagicMock(spec=MCPClient)
+    failing.connect.side_effect = RuntimeError("connect failed")
+    working = MagicMock(spec=MCPClient)
+    working.connect.return_value = (ListToolsResult(tools=[]), MagicMock())
+
+    with patch("gptme.mcp.client.MCPClient", side_effect=[failing, working]):
+        assert "Failed to load" in adapter.load_mcp_server("race-server")
+        assert "Successfully loaded" in adapter.load_mcp_server("race-server")
+
+    assert registry == {"race-server": working}
+    assert adapter.load_mcp_server("race-server") == (
+        "Server 'race-server' is already loaded."
+    )
