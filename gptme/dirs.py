@@ -11,6 +11,7 @@ from platformdirs import user_config_dir, user_data_dir, user_state_dir
 from .util.git_cmd import GIT_CMD
 
 logger = logging.getLogger(__name__)
+_warned_claude_config_dirs: set[str] = set()
 
 
 def _get_env_path(var: str) -> str | None:
@@ -47,11 +48,13 @@ def resolve_claude_config_dir(raw: str | None) -> Path | None:
         path = None
     if path is not None and path.is_absolute():
         return path
-    logger.warning(
-        "Ignoring CLAUDE_CONFIG_DIR=%r: it must be an absolute path (``~`` is "
-        "expanded); using ~/.claude instead",
-        value,
-    )
+    if value not in _warned_claude_config_dirs:
+        _warned_claude_config_dirs.add(value)
+        logger.warning(
+            "Ignoring CLAUDE_CONFIG_DIR=%r: it must be an absolute path (``~`` is "
+            "expanded); using ~/.claude instead",
+            value,
+        )
     return None
 
 
