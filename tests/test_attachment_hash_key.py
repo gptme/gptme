@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from gptme.logmanager import LogManager
 from gptme.message import Message
 
@@ -111,7 +113,10 @@ def test_symlink_loop_attachment_does_not_break_load_or_render(tmp_path: Path):
     manager.append(Message("user", "again", files=[loop_a], quiet=True))
 
 
-def test_retargeted_legacy_alias_does_not_override_other_attachment(tmp_path: Path):
+@pytest.mark.parametrize("delete_original", [False, True])
+def test_retargeted_legacy_alias_does_not_override_other_attachment(
+    tmp_path: Path, delete_original: bool
+):
     """A legacy alias that now resolves to a different attached file is not adopted.
 
     The message attached ``link.txt -> a.txt`` and ``b.txt`` directly. If the
@@ -144,6 +149,8 @@ def test_retargeted_legacy_alias_does_not_override_other_attachment(tmp_path: Pa
 
     link.unlink()
     link.symlink_to(b)
+    if delete_original:
+        a.unlink()
     msg = LogManager.load(logdir, lock=False).log[-1]
     assert msg.file_hashes[str(b)] == b_hash
     rendered = embed_attached_file_content(msg).content
@@ -188,8 +195,8 @@ def test_two_legacy_aliases_are_both_adopted(tmp_path: Path):
     assert msg.file_hashes[str(real_y)] == y_hash
 
 
-def test_missing_attachment_does_not_block_legacy_alias_repair(tmp_path: Path):
-    """An attachment deleted since it was attached cannot own a stray alias."""
+def test_missing_attachment_blocks_ambiguous_legacy_alias_repair(tmp_path: Path):
+    """A missing attachment may own the alias, so keep the resolved hash instead."""
     from gptme.util.file_storage import store_file
 
     real = tmp_path / "real"
@@ -214,4 +221,45 @@ def test_missing_attachment_does_not_block_legacy_alias_repair(tmp_path: Path):
     (logdir / "conversation.jsonl").write_text(json.dumps(row) + "\n")
 
     msg = LogManager.load(logdir, lock=False).log[-1]
-    assert msg.file_hashes[str(real_x)] == x_hash
+    assert msg.file_hashes[str(real_x)] == x_wrong
+
+
+def test_inaccessible_attachment_does_not_break_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An inaccessible unhashed attachment must not stop loading other files."""
+    from gptme.util.context import embed_attached_file_content
+    from gptme.util.file_storage import store_file
+
+    blocked = tmp_path / "blocked.txt"
+    blocked.write_text("BLOCKED CONTENT\n")
+    readable = tmp_path / "readable.txt"
+    readable.write_text("ATTACHED VERSION\n")
+    logdir = tmp_path / "conversation"
+    logdir.mkdir()
+    digest, _ = store_file(logdir, readable)
+    row = Message(
+        "user",
+        "look at these",
+        files=[blocked, readable],
+        file_hashes={str(readable): digest},
+    ).to_dict()
+    (logdir / "conversation.jsonl").write_text(json.dumps(row) + "\n")
+    readable.write_text("EDITED VERSION\n")
+    original_is_file = Path.is_file
+
+    def is_file(path: Path) -> bool:
+        if path == blocked:
+            raise PermissionError("attachment directory is not searchable")
+        return original_is_file(path)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    msg = LogManager.load(logdir, lock=False).log[-1]
+    assert str(blocked) not in msg.file_hashes
+    assert msg.file_hashes[str(readable)] == digest
+    # Render only the accessible attachment; loading did not discard its snapshot.
+    from dataclasses import replace
+
+    rendered = embed_attached_file_content(replace(msg, files=[readable])).content
+    assert "ATTACHED VERSION" in rendered
+    assert "EDITED VERSION" not in rendered
