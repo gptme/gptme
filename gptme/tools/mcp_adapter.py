@@ -5,6 +5,7 @@ import dataclasses
 import json
 import os
 from logging import getLogger
+from threading import RLock
 from typing import TYPE_CHECKING, Literal, cast
 from xml.sax.saxutils import escape as xml_escape
 
@@ -92,6 +93,9 @@ _registry_instance: MCPRegistry | None = None
 
 # Cache of dynamically loaded servers
 _dynamic_servers: dict[str, MCPClient] = {}
+# Serialize unload with restart's identity check and publication, but never
+# hold this lock while reconnecting: unload must not wait on a stalled server.
+_mcp_registry_lock = RLock()
 _REGISTRY_SOURCE = "a registry entry"
 
 # Tracks the ToolSpec names each dynamically-loaded server registered, so
@@ -246,12 +250,15 @@ def _restart_mcp_client(server_name: str, config: Config) -> MCPClient:
 
     # Keep a dynamic client's replacement in its original registry as well:
     # startup discovery borrows from that registry directly.
-    clients = (
-        _dynamic_servers
-        if server_name not in _mcp_clients and server_name in _dynamic_servers
-        else _mcp_clients
-    )
-    old_client = clients.get(server_name)
+    with _mcp_registry_lock:
+        clients = (
+            _dynamic_servers
+            if server_name not in _mcp_clients and server_name in _dynamic_servers
+            else _mcp_clients
+        )
+        old_client = clients.get(server_name)
+        if old_client is None:
+            raise RuntimeError(f"MCP server '{server_name}' is no longer loaded")
     # Execution context belongs to this connection, never a process-wide
     # same-name import left behind by a different conversation.
     cwd = getattr(old_client, "_cwd", None)
@@ -286,11 +293,19 @@ def _restart_mcp_client(server_name: str, config: Config) -> MCPClient:
         try:
             new_client.close()
         finally:
-            unload_mcp_server(server_name)
+            with _mcp_registry_lock:
+                # A failed old restart must not unload a newer connection.
+                if clients.get(server_name) is old_client:
+                    unload_mcp_server(server_name)
         raise
 
-    # Store the new client
-    clients[server_name] = new_client
+    with _mcp_registry_lock:
+        current = clients.get(server_name)
+        if current is old_client:
+            clients[server_name] = new_client
+    if current is not old_client:
+        new_client.close()
+        raise RuntimeError(f"MCP server '{server_name}' changed while reconnecting")
 
     logger.info(f"Successfully restarted MCP client for {server_name}")
     return new_client
@@ -1296,6 +1311,12 @@ def unload_mcp_server(name: str) -> str:
         in separate copied contexts (including server tool-execution threads)
         cannot rely on load/unload changes propagating between those contexts.
     """
+    with _mcp_registry_lock:
+        return _unload_mcp_server(name)
+
+
+def _unload_mcp_server(name: str) -> str:
+    """Unload while holding the registry lock against restart publication."""
     if name in _dynamic_servers:
         registry = _dynamic_servers
         # Exact names tracked at load time: unloading 'foo' must not touch a
