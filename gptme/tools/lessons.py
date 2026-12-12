@@ -32,6 +32,7 @@ from ..config import get_config
 from ..hooks import HookType, StopPropagation
 from ..lessons import Lesson, LessonIndex, LessonMatcher, MatchContext
 from ..lessons.commands import lesson
+from ..lessons.index import active_matches
 from ..lessons.selector import (
     _selector_env,
     configured_guards,
@@ -631,6 +632,8 @@ def _auto_include_lessons(
         if str(match.lesson.path) not in included_lessons
         and str(match.lesson.path) not in stats.unique_lessons
     ]
+    # Drop inactive manifest stubs before the budgets, so they take no slot.
+    new_matches = active_matches(index, new_matches)
 
     # Limit to remaining session budget
     remaining_budget = max_lessons - len(stats.unique_lessons)
@@ -651,10 +654,6 @@ def _auto_include_lessons(
     if not new_matches:
         logger.debug("No new lessons to include")
         return
-
-    for match in new_matches:
-        if match.lesson.is_stub:
-            match.lesson = index.materialize_lesson(match.lesson)
 
     # Format lessons as system message
     content_parts = ["# Relevant Lessons\n"]

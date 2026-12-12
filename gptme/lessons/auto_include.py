@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .index import LessonIndex
+from .index import LessonIndex, active_matches
 from .matcher import LessonMatcher, MatchContext
 
 if TYPE_CHECKING:
@@ -620,7 +620,7 @@ def auto_include_lessons(
             logger.debug("Using keyword-only lesson matcher")
             matcher = LessonMatcher()
 
-        matches = matcher.match(index.lessons, context)
+        matches = active_matches(index, matcher.match(index.lessons, context))
 
         # Limit to top N (matcher may already limit, but ensure it)
         matches = matches[:max_lessons]
@@ -631,10 +631,6 @@ def auto_include_lessons(
         if not matches:
             logger.debug("No matching lessons found (or all withheld by dropout)")
             return messages
-
-        for match in matches:
-            if match.lesson.is_stub:
-                match.lesson = index.materialize_lesson(match.lesson)
 
         # Format lessons for inclusion, respecting token budget
         lesson_content, dropped_count, subsequent_tokens = _format_with_budget(
