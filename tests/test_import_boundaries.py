@@ -92,6 +92,13 @@ def test_module_does_not_import(module: str, heavy: str):
         ("gptme.eval.main", "httpx"),
         ("gptme.eval.types", "gptme.tools"),
         ("gptme.eval.types", "gptme.message"),
+        # gptme-eval-swebench --help/--info must not load the agent/LLM stack.
+        ("gptme.eval.swebench.main", "gptme.eval.swebench.evaluate"),
+        ("gptme.eval.swebench.main", "gptme.eval.agents"),
+        ("gptme.eval.swebench.main", "gptme.llm"),
+        ("gptme.eval.swebench.main", "gptme.tools"),
+        ("gptme.eval.swebench.main", "httpx"),
+        ("gptme.eval.swebench", "gptme.eval.swebench.evaluate"),
     ],
 )
 def test_eval_module_does_not_import(module: str, heavy: str):
@@ -432,3 +439,11 @@ def test_logmanager_dir_lists_lazy_exports_without_importing_manager():
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.split() == ["True", "True", "False"]
+
+
+def test_swebench_package_lazily_exports_run_swebench_evaluation():
+    import gptme.eval.swebench as pkg
+    from gptme.eval.swebench.evaluate import run_swebench_evaluation
+
+    assert pkg.run_swebench_evaluation is run_swebench_evaluation
+    assert "run_swebench_evaluation" in dir(pkg)
