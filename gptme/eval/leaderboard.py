@@ -102,7 +102,11 @@ def _test_sets() -> tuple[frozenset[str], frozenset[str]]:
     global _TEST_SETS
     if _TEST_SETS is None:
         _TEST_SETS = _derive_test_sets()
-    return _TEST_SETS
+    # An explicit module-level assignment (e.g. monkeypatch) takes precedence.
+    return (
+        globals().get("BASIC_TESTS", _TEST_SETS[0]),
+        globals().get("PRACTICAL_TESTS", _TEST_SETS[1]),
+    )
 
 
 def __getattr__(name: str) -> frozenset[str]:

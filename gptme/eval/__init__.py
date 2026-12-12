@@ -7,7 +7,7 @@ is only needed by callers that use them, not by e.g.
 """
 
 import sys
-import types
+from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -25,7 +25,7 @@ _LAZY = {
 }
 
 
-class _EvalPackage(types.ModuleType):
+class _EvalPackage(ModuleType):
     """Keep `gptme.eval.main` / `gptme.eval.suites` bound to the re-exported
     objects (Click command, suite dict) rather than the same-named submodules.
 
@@ -35,7 +35,7 @@ class _EvalPackage(types.ModuleType):
     """
 
     def __setattr__(self, name: str, value: object) -> None:
-        if name in ("main", "suites") and isinstance(value, types.ModuleType):
+        if name in ("main", "suites") and isinstance(value, ModuleType):
             return
         super().__setattr__(name, value)
 
