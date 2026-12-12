@@ -1512,8 +1512,11 @@ class GptmeAgent:
         from ..mcp.imports import set_discovery_workspace  # fmt: skip
 
         workspace = Path(session.cwd) if session.cwd else log.workspace
+        # os.path.isdir, not Path.is_dir: an unreadable parent (EACCES) raises
+        # PermissionError from Path.is_dir on Python 3.11-3.13, which would
+        # fail the whole prompt over a discovery-only lookup.
         set_discovery_workspace(
-            Path(workspace) if workspace and Path(workspace).is_dir() else None
+            Path(workspace) if workspace and os.path.isdir(workspace) else None
         )
 
         # Convert ACP prompt to gptme message
