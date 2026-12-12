@@ -42,15 +42,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def configure_logging() -> None:
+def configure_logging() -> bool:
     """Configure root logging for the ``gptme-eval`` CLI and its workers.
 
     Logging policy: entry points own logging configuration; importing
     ``gptme.eval`` or any of its submodules must not touch the root logger.
     This is called from :func:`main` (``gptme-eval`` / ``python -m gptme.eval``)
-    and from eval worker entry points (``execute`` / ``act_process``). Spawn
-    and forkserver workers re-import this module as ``__mp_main__`` but never
-    call ``main()``, so without those calls they have no root handlers.
+    and from explicitly opted-in eval workers (``execute`` / ``act_process``).
+    Spawn and forkserver workers never call ``main()``, so they need that
+    opt-in to restore CLI logging. Returns whether the CLI owns logging;
+    existing host handlers disable worker configuration as well.
     Applies INFO level with fully-qualified logger names, and quiets
     ``httpx`` to WARNING when this function is the one installing handlers.
     ``logging.basicConfig`` is a no-op if the root logger already has handlers,
@@ -69,6 +70,7 @@ def configure_logging() -> None:
     )
     if not already_configured:
         logging.getLogger("httpx").setLevel(logging.WARNING)
+    return not already_configured
 
 
 # Heavy dependencies are resolved on first call so that `gptme-eval --help`
@@ -656,7 +658,7 @@ def main(
 
     Output from evals will be captured, unless a single eval is run, and saved to the results directory.
     """
-    configure_logging()
+    cli_logging = configure_logging()
 
     if leaderboard:
         results_dir = Path(
@@ -923,6 +925,7 @@ def main(
             adversarial=adversarial,
             no_lessons=no_lessons,
             system_prompt=system_prompt,
+            cli_logging=cli_logging,
         )
     if not json_output:
         print("=== Finished ===")

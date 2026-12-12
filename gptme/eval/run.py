@@ -43,22 +43,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _configure_worker_logging() -> None:
-    """Install eval logging in spawn/forkserver workers that never call ``main()``.
+def _configure_worker_logging(cli_logging: bool) -> None:
+    """Restore CLI-owned logging in spawn/forkserver workers, never library calls.
 
-    Importing ``gptme.eval.main`` must not configure logging (see
-    ``configure_logging``). ProcessPoolExecutor and nested ``Process``
-    workers re-import the ``gptme-eval`` entry point as ``__mp_main__``
-    and then run :func:`execute` / :func:`act_process` without going
-    through ``main()``. Call this at those entry points so INFO logs
-    still reach inherited stderr. Idempotent when handlers already exist.
-
-    A no-op in the top-level process: ``execute`` is a public library entry
-    point (GEPA/dspy call it in-process), and calling it must not install
-    logging handlers in a host application. Only multiprocessing children
-    (``parent_process() is not None``) get configured.
+    The explicit opt-in travels through both process boundaries, since being a
+    multiprocessing child alone does not mean the caller owns logging policy.
     """
-    if multiprocessing.parent_process() is None:
+    if not cli_logging:
         return
 
     from .main import configure_logging
@@ -163,6 +154,7 @@ def run_evals(
     adversarial: bool = False,
     no_lessons: bool = False,
     system_prompt: str | None = None,
+    cli_logging: bool = False,
 ) -> dict[ModelConfig, list[EvalResult]]:
     """
     Run evals for a list of tests.
@@ -180,6 +172,8 @@ def run_evals(
         system_prompt: Base system prompt for gptme agents (e.g.
             "full-noexamples"); None keeps the default "full". Ignored by
             Claude Code agents, which own their system prompt.
+        cli_logging: Restore gptme-eval's logging in workers. Leave False for
+            library callers and when an embedding application owns logging.
     """
     # For coverage to work with multiprocessing
     # https://pytest-cov.readthedocs.io/en/latest/subprocess-support.html
@@ -275,6 +269,7 @@ def run_evals(
                     use_docker,
                     adversarial=adversarial,
                     no_lessons=eval_no_lessons,
+                    cli_logging=cli_logging,
                 )
                 futures.append(future)
                 future_to_model_test[future] = (config, test, agent)
@@ -375,11 +370,12 @@ def execute(
     suppress_output: bool = False,
     adversarial: bool = False,
     no_lessons: bool = False,
+    cli_logging: bool = False,
 ) -> EvalResult:
     """
     Executes the code for a specific model with a timeout.
     """
-    _configure_worker_logging()
+    _configure_worker_logging(cli_logging and not suppress_output)
     logger.info(f'Running "{test["name"]}" for {agent.model}')
     time_gen = 0.0
     time_run = 0.0
@@ -415,6 +411,7 @@ def execute(
                 sync_dict,
                 parallel,
                 suppress_output,
+                cli_logging,
             ),
         )
 
@@ -700,10 +697,10 @@ def act_process(
     sync_dict: SyncedDict,
     parallel: bool,
     suppress_output: bool = False,
+    cli_logging: bool = False,
 ):
-    # Configure logging for this subprocess. Spawn/forkserver children do not
-    # inherit the parent's handlers, and they never call main().
-    _configure_worker_logging()
+    # Only the CLI may opt in; library children must not acquire root handlers.
+    _configure_worker_logging(cli_logging and not suppress_output)
     subprocess_logger = logging.getLogger(f"gptme.eval:{agent.model}@{test_name}")
     subprocess_logger.setLevel(logging.INFO)
 

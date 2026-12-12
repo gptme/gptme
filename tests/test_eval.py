@@ -1501,6 +1501,8 @@ def test_cli_system_prompt_reaches_run_evals(args: list[str], expected: str | No
         )
     assert result.exit_code == 0, result.output
     assert captured["system_prompt"] == expected
+    # Pytest already owns root handlers, so embedding must not opt workers in.
+    assert captured["cli_logging"] is False
 
 
 def test_run_evals_passes_system_prompt_to_gptme_agent():
@@ -1671,27 +1673,126 @@ def test_eval_cli_logging_respects_existing_root_handlers():
     assert state["httpx"] == logging.DEBUG
 
 
-def test_eval_worker_entrypoints_configure_logging_in_child_only():
-    """Spawn workers never call main(); execute/act_process must configure."""
-    state = _run_logging_probe(
-        "import multiprocessing\n"
-        "multiprocessing.parent_process = lambda: object()\n"
-        "from gptme.eval.run import _configure_worker_logging\n"
-        "_configure_worker_logging()\n" + _LOGGING_STATE
-    )
-    assert state["handlers"] == 1
-    assert state["root"] == logging.INFO
-    assert state["httpx"] == logging.WARNING
+@pytest.fixture
+def isolated_eval_logging():
+    """Exercise real logging setup without replacing pytest's handlers permanently."""
+    root = logging.getLogger()
+    httpx = logging.getLogger("httpx")
+    handlers, level, httpx_level = root.handlers[:], root.level, httpx.level
+    root.handlers.clear()
+    root.setLevel(logging.WARNING)
+    httpx.setLevel(logging.NOTSET)
+    try:
+        yield root
+    finally:
+        for handler in root.handlers:
+            if handler not in handlers:
+                handler.close()
+        root.handlers[:] = handlers
+        root.setLevel(level)
+        httpx.setLevel(httpx_level)
 
 
-def test_eval_worker_logging_helper_is_noop_in_top_level_process():
-    """In-process library callers of execute() keep their own logging config."""
-    state = _run_logging_probe(
-        "from gptme.eval.run import _configure_worker_logging\n"
-        "_configure_worker_logging()\n" + _LOGGING_STATE
+@pytest.mark.parametrize("cli_logging", [False, True])
+def test_eval_library_child_does_not_install_logging(
+    isolated_eval_logging, isolate_process_globals, monkeypatch, cli_logging
+):
+    """A library caller's multiprocessing child must not acquire CLI handlers."""
+    monkeypatch.setattr("multiprocessing.parent_process", lambda: object())
+    # Pytest attaches capture handlers after fixture setup, before the call phase.
+    isolated_eval_logging.handlers.clear()
+    sync_dict = cast(SyncedDict, {})
+    with (
+        patch("gptme.eval.run._graceful_killpg"),
+        patch("gptme.eval.run.get_eval_costs", return_value=None),
+    ):
+        act_process(
+            SuccessAgent(model="test"),
+            "library",
+            "",
+            {},
+            sync_dict,
+            parallel=True,
+            suppress_output=True,
+            cli_logging=cli_logging,
+        )
+    assert sync_dict["result"]["status"] == "success"
+    assert isolated_eval_logging.handlers == []
+    assert isolated_eval_logging.level == logging.WARNING
+    assert logging.getLogger("httpx").level == logging.NOTSET
+
+
+@pytest.mark.parametrize("host_configured", [False, True])
+def test_eval_logging_configuration_ownership(isolated_eval_logging, host_configured):
+    """The CLI restores logging only when it installed the root handler itself."""
+    from gptme.eval.main import configure_logging
+    from gptme.eval.run import _configure_worker_logging
+
+    root = isolated_eval_logging
+    root.handlers.clear()
+    if host_configured:
+        logging.basicConfig(level=logging.ERROR)
+        logging.getLogger("httpx").setLevel(logging.DEBUG)
+    assert configure_logging() is (not host_configured)
+    handler = root.handlers[0]
+    assert root.level == (logging.ERROR if host_configured else logging.INFO)
+    assert logging.getLogger("httpx").level == (
+        logging.DEBUG if host_configured else logging.WARNING
     )
-    assert state["handlers"] == 0
-    assert state["root"] == logging.WARNING
+    _configure_worker_logging(True)
+    assert root.handlers == [handler]
+    assert configure_logging() is False
+
+
+@pytest.mark.parametrize("cli_logging", [False, True])
+def test_eval_worker_logging_opt_in(isolated_eval_logging, cli_logging):
+    from gptme.eval.run import _configure_worker_logging
+
+    isolated_eval_logging.handlers.clear()
+    _configure_worker_logging(cli_logging)
+    assert len(isolated_eval_logging.handlers) == int(cli_logging)
+    assert isolated_eval_logging.level == (
+        logging.INFO if cli_logging else logging.WARNING
+    )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("start_method", ["spawn", "forkserver"])
+@pytest.mark.parametrize("cli_logging", [False, True])
+def test_eval_spawn_logging_policy(tmp_path, start_method, cli_logging):
+    """Real fresh workers preserve the CLI/library distinction and output routing."""
+    import multiprocessing
+    import subprocess
+    import sys
+
+    if start_method not in multiprocessing.get_all_start_methods():
+        pytest.skip(f"{start_method} is unavailable")
+    probe = tmp_path / "eval_logging_probe.py"
+    probe.write_text(
+        "import logging, multiprocessing\n"
+        "from gptme.eval.run import _configure_worker_logging\n"
+        "def worker(cli_logging):\n"
+        "    _configure_worker_logging(cli_logging)\n"
+        "    root = logging.getLogger()\n"
+        "    assert len(root.handlers) == int(cli_logging)\n"
+        "    assert root.level == (logging.INFO if cli_logging else logging.WARNING)\n"
+        "    logging.getLogger('gptme.eval.run').info('worker-progress')\n"
+        "if __name__ == '__main__':\n"
+        f"    child = multiprocessing.get_context({start_method!r}).Process(\n"
+        f"        target=worker, args=({cli_logging!r},))\n"
+        "    child.start()\n"
+        "    child.join(20)\n"
+        "    assert child.exitcode == 0, child.exitcode\n"
+    )
+    result = subprocess.run(
+        [sys.executable, str(probe)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert ("worker-progress" in result.stderr) is cli_logging
 
 
 @pytest.mark.parametrize(
