@@ -1,4 +1,5 @@
 import fnmatch
+import locale
 import logging
 import os
 import re
@@ -506,9 +507,7 @@ def read_agent_file(
         # Platforms without openat/no-follow still bind validation to the opened
         # regular file by identity; POSIX uses the stronger descriptor walk.
         fd = os.open(target, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-    # Escape undecodable bytes (legacy encodings) instead of dropping the file. Each
-    # byte keeps its own escape, so different files still hash differently.
-    with os.fdopen(fd, "r", errors="backslashreplace") as stream:
+    with os.fdopen(fd, "rb") as stream:
         opened = os.fstat(stream.fileno())
         expected = selected[-1]
         if (
@@ -518,7 +517,26 @@ def read_agent_file(
             or not unchanged()
         ):
             raise OSError(f"Instruction file changed during validation: {agent_file}")
-        return stream.read()
+        return _decode_instruction_bytes(stream.read())
+
+
+def _decode_instruction_bytes(data: bytes, *, strict: bool = False) -> str:
+    """Decode instruction-file bytes UTF-8 first, as the attachment reader does.
+
+    ``Path.read_text()`` uses the locale codec, which garbles valid UTF-8 on a
+    C/POSIX or cp1252 locale. Fall back to the locale codec only when UTF-8
+    fails, and escape bytes neither can decode (unless ``strict``) rather than
+    dropping the file; each byte keeps its own escape, so different files still
+    hash differently. Newlines are normalized like text-mode reads.
+    """
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = data.decode(
+            locale.getpreferredencoding(False),
+            errors="strict" if strict else "backslashreplace",
+        )
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _trusted_checkout(workspace: Path) -> CheckoutTrust | None:
@@ -769,20 +787,22 @@ def prompt_workspace(
                     seen_paths.add(resolved)
                     loaded_agent_files.add(resolved)
                     try:
-                        user_hash = _content_hash(user_file.read_text())
+                        data = user_file.read_bytes()
+                    except OSError:
+                        continue
+                    try:
+                        # Same order as the attachment reader: UTF-8, then locale.
+                        user_hash = _content_hash(
+                            _decode_instruction_bytes(data, strict=True)
+                        )
                     except UnicodeDecodeError:
                         # The attachment reader cannot decode it either, so it
                         # would never reach the model. Embed it escaped, as the
                         # tree walk does, so its hash is recorded and server
                         # mode does not inject it a second time.
-                        try:
-                            content = user_file.read_text(errors="backslashreplace")
-                        except OSError:
-                            continue
+                        content = _decode_instruction_bytes(data)
                         captured_instructions[user_file] = content
                         user_hash = _content_hash(content)
-                    except OSError:
-                        continue
                     loaded_agent_files.add(f"{_HASH_PREFIX}{user_hash}")
                     # Server mode rebuilds the loaded set from this metadata;
                     # without it a same-content file in the tree is re-injected.
