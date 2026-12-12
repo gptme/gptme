@@ -209,10 +209,14 @@ def _get_memory_lessons(workspace: Path | None) -> list[Lesson]:
 def _get_lesson_index() -> LessonIndex:
     """Get context-local lesson index, creating it if needed or stale."""
     index = _lesson_index_var.get()
-    if index is None or _lesson_index_gen_var.get() != _lesson_index_generation:
+    # Capture before LessonIndex() scans disk. A concurrent /lesson refresh
+    # can bump the global during that scan; stamping the post-scan value
+    # would treat a pre-refresh index as current and skip the rebuild.
+    generation = _lesson_index_generation
+    if index is None or _lesson_index_gen_var.get() != generation:
         index = LessonIndex()
         _lesson_index_var.set(index)
-        _lesson_index_gen_var.set(_lesson_index_generation)
+        _lesson_index_gen_var.set(generation)
     return index
 
 
