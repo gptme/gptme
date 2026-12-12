@@ -52,7 +52,15 @@ def _configure_worker_logging() -> None:
     and then run :func:`execute` / :func:`act_process` without going
     through ``main()``. Call this at those entry points so INFO logs
     still reach inherited stderr. Idempotent when handlers already exist.
+
+    A no-op in the top-level process: ``execute`` is a public library entry
+    point (GEPA/dspy call it in-process), and calling it must not install
+    logging handlers in a host application. Only multiprocessing children
+    (``parent_process() is not None``) get configured.
     """
+    if multiprocessing.parent_process() is None:
+        return
+
     from .main import configure_logging
 
     configure_logging()

@@ -1671,15 +1671,27 @@ def test_eval_cli_logging_respects_existing_root_handlers():
     assert state["httpx"] == logging.DEBUG
 
 
-def test_eval_worker_entrypoints_configure_logging():
+def test_eval_worker_entrypoints_configure_logging_in_child_only():
     """Spawn workers never call main(); execute/act_process must configure."""
     state = _run_logging_probe(
+        "import multiprocessing\n"
+        "multiprocessing.parent_process = lambda: object()\n"
         "from gptme.eval.run import _configure_worker_logging\n"
         "_configure_worker_logging()\n" + _LOGGING_STATE
     )
     assert state["handlers"] == 1
     assert state["root"] == logging.INFO
     assert state["httpx"] == logging.WARNING
+
+
+def test_eval_worker_logging_helper_is_noop_in_top_level_process():
+    """In-process library callers of execute() keep their own logging config."""
+    state = _run_logging_probe(
+        "from gptme.eval.run import _configure_worker_logging\n"
+        "_configure_worker_logging()\n" + _LOGGING_STATE
+    )
+    assert state["handlers"] == 0
+    assert state["root"] == logging.WARNING
 
 
 @pytest.mark.parametrize(
