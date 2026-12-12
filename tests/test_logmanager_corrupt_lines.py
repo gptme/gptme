@@ -320,7 +320,7 @@ def test_rewrite_keeps_skipped_rows_in_a_sidecar(tmp_path: Path):
     assert [m.content for m in Log.read_jsonl(conv).messages] == ["hello"]
     sidecar = tmp_path / "conversation.jsonl.skipped"
     assert sidecar.read_bytes().splitlines() == bad
-    assert sidecar.stat().st_mode & 0o777 == 0o600
+    assert sidecar.stat().st_mode & 0o777 == conv.stat().st_mode & 0o777
     assert list(tmp_path.glob("*.jsonl")) == [conv]
 
 
@@ -367,3 +367,23 @@ def test_skipped_rows_retry_after_partial_sidecar_write(tmp_path: Path, tail: by
         file.write(b"broken row\nanother broken row\n")
     log.write_jsonl(conv)
     assert sidecar.read_bytes() == expected
+
+
+def test_skipped_rows_directory_sync_failure_keeps_transcript(
+    tmp_path: Path, monkeypatch
+):
+    """The recovery namespace must be durable before dropping the original rows."""
+    conv = _write(tmp_path, GOOD, b"broken row\n")
+    original = conv.read_bytes()
+    log = Log.read_jsonl(conv)
+
+    def fail_sync(path: Path) -> None:
+        assert path == tmp_path
+        raise OSError("directory sync failed")
+
+    monkeypatch.setattr("gptme.logmanager.manager.sync_directory", fail_sync)
+    for _ in range(2):  # Retry also needs the barrier when all rows are known.
+        with pytest.raises(OSError, match="directory sync failed"):
+            log.write_jsonl(conv)
+        assert conv.read_bytes() == original
+        assert conv.with_name(conv.name + ".skipped").read_bytes() == b"broken row\n"

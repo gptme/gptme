@@ -2387,8 +2387,6 @@ def _preserve_skipped_rows(target: Path) -> None:
     existing = sidecar.read_bytes() if sidecar.exists() else b""
     known = set(existing.splitlines())
     new = [row for row in dict.fromkeys(skipped) if row not in known]
-    if not new:
-        return
     # O_BINARY: without it Windows translates \n to \r\n at the fd level.
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
     mode = target.stat().st_mode & 0o777
@@ -2413,6 +2411,9 @@ def _preserve_skipped_rows(target: Path) -> None:
         file.writelines(row + b"\n" for row in new)
         file.flush()
         os.fsync(file.fileno())
+    # Persist the recovery name before replacing the only original copy. Retry
+    # the barriers even when all rows are known after an earlier failed sync.
+    sync_directory(sidecar.parent)
     logger.warning(f"Kept {len(new)} unreadable row(s) from {target} in {sidecar}")
 
 
