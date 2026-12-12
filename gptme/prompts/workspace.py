@@ -644,6 +644,7 @@ def find_agent_files_in_tree(
     directory: Path,
     exclude: set[str] | None = None,
     *,
+    stop_at: Path | None = None,
     vouching_workspace: Path | None = None,
     checkout: CheckoutTrust | None = None,
     discovery_aliases: dict[Path, list[Path]] | None = None,
@@ -655,7 +656,10 @@ def find_agent_files_in_tree(
     .windsurfrules) for cross-tool compatibility.
 
     Walks from home -> directory (most general first, most specific last), checking
-    each directory for agent instruction files. Returns one discovery path per
+    each directory for agent instruction files. Pass ``stop_at`` to stop the walk
+    after checking that directory (inclusive), for example to load only a
+    workspace's own instruction files without ascending to the home directory.
+    Returns one discovery path per
     resolved target. Names already in ``exclude``, and later aliases of a target
     already returned in this scan (for example ``CLAUDE.md -> AGENTS.md``), are
     skipped. When supplied, ``discovery_aliases`` records all loadable discovery
@@ -676,12 +680,13 @@ def find_agent_files_in_tree(
     if vouching_workspace is not None:
         checkout = _trusted_checkout(vouching_workspace)
 
+    stop_dir = stop_at.resolve() if stop_at is not None else None
     dirs_to_check: list[Path] = []
     current = target
     while current != current.parent:  # Stop at filesystem root
         dirs_to_check.append(current)
-        if current == home_dir:
-            break  # Don't go above home directory
+        if current == home_dir or current == stop_dir:
+            break  # Don't go above the home or requested boundary
         current = current.parent
 
     # Reverse: most general (home) first, most specific (target) last
@@ -778,6 +783,36 @@ def prompt_workspace(
         loaded_agent_files = set()
         _loaded_agent_files_var.set(loaded_agent_files)
 
+    def _load_tree_agent_files(*, include_ancestors: bool) -> None:
+        checkout = (
+            _trusted_checkout(workspace)
+            if checkout_trust is None
+            else _checkout_for_workspace(checkout_trust, workspace)
+        )
+        for agent_file in find_agent_files_in_tree(
+            workspace_resolved,
+            exclude=seen_paths,
+            stop_at=None if include_ancestors else workspace_resolved,
+            checkout=checkout,
+            discovery_aliases=instruction_aliases,
+        ):
+            try:
+                content = read_agent_file(agent_file, checkout=checkout)
+            except (OSError, UnicodeError) as exc:
+                logger.warning("Could not read agent file %s: %s", agent_file, exc)
+                continue
+            resolved = str(agent_file.resolve())
+            if resolved in seen_paths:
+                continue
+            content_hash = _content_hash(content)
+            agent_files.append(agent_file)
+            captured_instructions[agent_file] = content
+            captured_sources[resolved] = content_hash
+            seen_paths.add(resolved)
+            loaded_agent_files.add(resolved)
+            loaded_agent_files.add(f"{_HASH_PREFIX}{content_hash}")
+            logger.debug(f"Loaded agent file from tree: {agent_file}")
+
     # 1. Load user-level agent files from ~/.config/gptme/ (global)
     if include_user_context:
         for filename in AGENT_FILES:
@@ -812,37 +847,14 @@ def prompt_workspace(
                     logger.debug(f"Loaded user-level agent file: {user_file}")
 
     # 2. Walk from home down to workspace, loading any AGENT_FILES found
-    #    Uses find_agent_files_in_tree() -- shared with the agents_md_inject hook
-    #    Skipped when include_user_context=False: eval workspaces often live under
-    #    ~/.local/share/gptme/, so without this guard ~/AGENTS.md would still leak.
+    #    Uses find_agent_files_in_tree() -- shared with the agents_md_inject hook.
+    #    With include_user_context=False the full walk is deferred: eval
+    #    workspaces often live under ~/.local/share/gptme/, so ascending to home
+    #    would leak ~/AGENTS.md. After explicit project context files are
+    #    selected, the workspace-local walk below still loads the workspace's
+    #    own instruction files (see the include_ancestors=False call).
     if include_user_context:
-        checkout = (
-            _trusted_checkout(workspace)
-            if checkout_trust is None
-            else _checkout_for_workspace(checkout_trust, workspace)
-        )
-        for agent_file in find_agent_files_in_tree(
-            workspace_resolved,
-            exclude=seen_paths,
-            checkout=checkout,
-            discovery_aliases=instruction_aliases,
-        ):
-            try:
-                content = read_agent_file(agent_file, checkout=checkout)
-            except (OSError, UnicodeError) as exc:
-                logger.warning("Could not read agent file %s: %s", agent_file, exc)
-                continue
-            resolved = str(agent_file.resolve())
-            if resolved in seen_paths:
-                continue
-            content_hash = _content_hash(content)
-            agent_files.append(agent_file)
-            captured_instructions[agent_file] = content
-            captured_sources[resolved] = content_hash
-            seen_paths.add(resolved)
-            loaded_agent_files.add(resolved)
-            loaded_agent_files.add(f"{_HASH_PREFIX}{content_hash}")
-            logger.debug(f"Loaded agent file from tree: {agent_file}")
+        _load_tree_agent_files(include_ancestors=True)
 
     # Determine which additional file patterns to use (from config or defaults)
     if project is None or project.files is None:
@@ -964,6 +976,12 @@ def prompt_workspace(
             logger.debug(
                 f"Excluded {excluded_count} file(s) via project config exclude patterns"
             )
+
+    if not include_user_context:
+        # Deferred from step 2: explicit project context files keep their
+        # attachment, then unselected workspace instruction files load as
+        # directives. The workspace is the walk boundary, so home never leaks.
+        _load_tree_agent_files(include_ancestors=False)
 
     if include_runtime_context:
         sections.extend(_workspace_runtime_sections(workspace))
