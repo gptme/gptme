@@ -4245,3 +4245,54 @@ def test_prompt_binds_session_workspace_for_mcp_discovery(tmp_path, monkeypatch)
     _run(prompt_both())
 
     assert seen == [(repo, launch), (launch, launch), (repo, launch)]
+
+
+def test_prompt_survives_unreadable_session_workspace(tmp_path, monkeypatch):
+    """A cwd behind an unreadable parent must not make prompt() raise.
+
+    ``Path.is_dir`` raises PermissionError on EACCES on Python 3.11-3.13, so a
+    discovery-only lookup would have failed the whole prompt. The session falls
+    back to the launch cwd instead.
+    """
+    import os
+
+    if not _import_acp():
+        pytest.skip("acp not installed")
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        pytest.skip("permission bits are not enforced here")
+
+    from gptme.config import Config
+    from gptme.mcp.imports import _session_workspace
+
+    blocked = tmp_path / "blocked"
+    (blocked / "repo").mkdir(parents=True)
+    launch = tmp_path / "launch"
+    launch.mkdir()
+    monkeypatch.chdir(launch)
+
+    agent = GptmeAgent()
+    agent._conn = MagicMock()
+    agent._conn.session_update = AsyncMock()
+    agent._session_commands_advertised.add("s1")
+    seen: list = []
+
+    async def record(*args, **kwargs):
+        seen.append(_session_workspace(Config()))
+
+    monkeypatch.setattr(agent, "_handle_slash_command", record)
+    log = _make_mock_log()
+    log.log = []
+    log.workspace = None
+    agent._registry.create("s1", log=log, cwd=str(blocked / "repo"))
+
+    blocked.chmod(0)
+    try:
+        _run(
+            agent.prompt(
+                prompt=[{"type": "text", "text": "/mcp list"}], session_id="s1"
+            )
+        )
+    finally:
+        blocked.chmod(0o700)
+
+    assert seen == [launch]
