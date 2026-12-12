@@ -549,9 +549,12 @@ def test_permanent_usage_limit_is_not_retried_by_reply(monkeypatch):
         "get_model",
         lambda *_args, **_kwargs: MagicMock(supports_parallel_tool_calls=False),
     )
-    monkeypatch.setattr(
-        recovery, "backoff_wait", lambda delay, *args: waits.append(delay) or False
-    )
+
+    def _record_backoff_wait(delay: float, *_args: object) -> bool:
+        waits.append(delay)
+        return False
+
+    monkeypatch.setattr(recovery, "backoff_wait", _record_backoff_wait)
 
     with (
         patch("gptme.llm.llm_openai_subscription.get_auth", return_value=auth),
