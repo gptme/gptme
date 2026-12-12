@@ -43,14 +43,9 @@ from ..credentials import (
     get_stored_api_key,
 )
 from ..info import get_config_info, get_installed_extras
-from ..llm import (
-    PROVIDER_API_KEYS,
-    get_plugin_api_keys,
-    is_plugin_provider,
-    list_available_providers,
-)
-from ..llm.models import PROVIDERS, get_model, is_custom_provider
-from ..llm.validate import OAUTH_PROVIDERS, PROVIDER_DOCS, validate_api_key
+
+# NOTE: gptme.llm (providers/models/validate) is imported inside the checks that
+# need it: it costs ~100+ ms and `gptme-doctor --help` does not use it.
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -110,6 +105,8 @@ def _resolve_provider_api_key(
       (``PROVIDER_API_KEYS`` entry or a plugin's ``api_key_env``).
       ``config.get_env`` prefers ``GPTME_<KEY>`` over ``<KEY>``.
     """
+    from ..llm import PROVIDER_API_KEYS, get_plugin_api_keys
+
     if source == "oauth":
         return None
     if source == STORED_CREDENTIALS_SOURCE:
@@ -145,6 +142,8 @@ def _usable_providers(config: Config | None = None) -> list[tuple[str, str]]:
     checks must not treat such a provider as usable, or doctor can report
     "All systems operational" for a model that cannot authenticate.
     """
+    from ..llm import list_available_providers
+
     cfg = config or _doctor_config()
     return [
         (str(provider), source)
@@ -252,6 +251,10 @@ def _oauth_token_expiry(provider: str) -> tuple[float | None, bool]:
 
 def _check_api_keys(verbose: bool = False) -> list[CheckResult]:
     """Check API key configuration and validity."""
+    from ..llm import list_available_providers
+    from ..llm.models import PROVIDERS
+    from ..llm.validate import OAUTH_PROVIDERS, PROVIDER_DOCS, validate_api_key
+
     results = []
 
     # Get configured providers
@@ -413,6 +416,10 @@ def _model_source_label(source: str) -> str:
 
 def _check_default_model(verbose: bool = False) -> list[CheckResult]:
     """Check that the selected model routes through an available provider."""
+    from ..llm import PROVIDER_API_KEYS, is_plugin_provider
+    from ..llm.models import PROVIDERS, get_model, is_custom_provider
+    from ..llm.validate import OAUTH_PROVIDERS
+
     config = _doctor_config()
     # A provider configured with only a placeholder key is not usable: it must not
     # let the selected default model report OK (see _usable_providers).

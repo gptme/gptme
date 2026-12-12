@@ -78,7 +78,7 @@ def test_onboard_test_provider_finds_stored_key(monkeypatch):
         seen["key"] = key
         return ApiKeyValidationStatus.VALID, ""
 
-    monkeypatch.setattr("gptme.cli.onboard.validate_api_key_status", fake_validate)
+    monkeypatch.setattr("gptme.llm.validate.validate_api_key_status", fake_validate)
     ok, msg = _test_provider("anthropic")
     assert ok, msg
     assert seen["key"] == "sk-ant-api03-abcdefghijklmnop"
@@ -97,7 +97,7 @@ def test_onboard_detected_stored_provider_is_testable(monkeypatch):
         seen[provider] = key
         return ApiKeyValidationStatus.VALID, ""
 
-    monkeypatch.setattr("gptme.cli.onboard.validate_api_key_status", fake_validate)
+    monkeypatch.setattr("gptme.llm.validate.validate_api_key_status", fake_validate)
     ok, msg = _test_provider("moonshot")
     assert ok, msg
     assert seen == {"moonshot": "sk-moonshot-abcdefghijklmnop"}

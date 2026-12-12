@@ -1341,7 +1341,7 @@ class TestOAuthTokenExpiry:
     def test_unknown_provider_has_no_expiry(self):
         assert _oauth_token_expiry("anthropic") == (None, False)
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
     @patch("gptme.cli.doctor._oauth_token_expiry")
     @patch.dict("os.environ", {}, clear=True)
@@ -1361,7 +1361,7 @@ class TestOAuthTokenExpiry:
         assert result.fix_hint == "Run: gptme auth openai-subscription"
 
     @pytest.mark.parametrize("refreshable", [False, True])
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
     @patch("gptme.cli.doctor._oauth_token_expiry")
     def test_grok_respects_runtime_refresh_margin(
@@ -1381,7 +1381,7 @@ class TestOAuthTokenExpiry:
         assert result.status == (CheckStatus.OK if refreshable else CheckStatus.WARNING)
         assert "refresh" in result.message
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
     @patch("gptme.cli.doctor._oauth_token_expiry")
     @patch.dict("os.environ", {}, clear=True)
@@ -1403,9 +1403,9 @@ class TestOAuthTokenExpiry:
 class TestCheckApiKeys:
     """Test _check_api_keys function."""
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
-    @patch("gptme.cli.doctor.validate_api_key")
+    @patch("gptme.llm.validate.validate_api_key")
     @patch.dict("os.environ", {}, clear=True)
     def test_valid_api_key(self, mock_validate, mock_config, mock_providers):
         """Test that valid API keys are reported as OK."""
@@ -1425,10 +1425,10 @@ class TestCheckApiKeys:
         assert openai_result.status == CheckStatus.OK
         assert "valid" in openai_result.message.lower()
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_stored_api_key")
     @patch("gptme.cli.doctor.get_config")
-    @patch("gptme.cli.doctor.validate_api_key")
+    @patch("gptme.llm.validate.validate_api_key")
     @patch.dict("os.environ", {}, clear=True)
     def test_stored_quota_blocked_api_key_is_warning(
         self, mock_validate, mock_config, mock_stored_key, mock_providers
@@ -1452,9 +1452,9 @@ class TestCheckApiKeys:
         mock_stored_key.assert_called_once_with("openrouter")
         mock_validate.assert_called_once_with("sk-or-quota-blocked", "openrouter")
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
-    @patch("gptme.cli.doctor.validate_api_key")
+    @patch("gptme.llm.validate.validate_api_key")
     @patch.dict("os.environ", {}, clear=True)
     def test_invalid_api_key(self, mock_validate, mock_config, mock_providers):
         """Test that invalid API keys are reported as ERROR."""
@@ -1475,9 +1475,9 @@ class TestCheckApiKeys:
         assert "invalid" in openai_result.message.lower()
         assert openai_result.fix_hint is not None
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
-    @patch("gptme.cli.doctor.validate_api_key")
+    @patch("gptme.llm.validate.validate_api_key")
     @patch.dict("os.environ", {}, clear=True)
     def test_placeholder_api_key_is_skipped(
         self, mock_validate, mock_config, mock_providers
@@ -1502,8 +1502,8 @@ class TestCheckApiKeys:
         # The placeholder must not be validated against the live API.
         mock_validate.assert_not_called()
 
-    @patch("gptme.cli.doctor.list_available_providers")
-    @patch("gptme.cli.doctor.validate_api_key", return_value=(True, None))
+    @patch("gptme.llm.list_available_providers")
+    @patch("gptme.llm.validate.validate_api_key", return_value=(True, None))
     def test_prefixed_real_key_is_not_skipped_as_placeholder(
         self, mock_validate, mock_providers, monkeypatch
     ):
@@ -1520,9 +1520,9 @@ class TestCheckApiKeys:
         assert openai_result.status == CheckStatus.OK
         mock_validate.assert_called_once_with("sk-real-key-123", "openai")
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
-    @patch("gptme.cli.doctor.validate_api_key")
+    @patch("gptme.llm.validate.validate_api_key")
     @patch.dict("os.environ", {}, clear=True)
     def test_quota_exhausted_api_key(self, mock_validate, mock_config, mock_providers):
         """Test that quota-exhausted API keys are reported as WARNING, not OK."""
@@ -1546,7 +1546,7 @@ class TestCheckApiKeys:
             or "usage limits" in result.message.lower()
         )
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
     @patch.dict("os.environ", {}, clear=True)
     def test_provider_available_but_key_not_retrievable(
@@ -1568,7 +1568,7 @@ class TestCheckApiKeys:
         assert openai_result.status == CheckStatus.WARNING
         assert "not retrievable" in openai_result.message.lower()
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
     @patch.dict("os.environ", {}, clear=True)
     def test_unconfigured_provider_skipped(self, mock_config, mock_providers):
@@ -1587,7 +1587,7 @@ class TestCheckApiKeys:
                 assert result.status == CheckStatus.SKIPPED
                 assert "not configured" in result.message.lower()
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
     @patch.dict("os.environ", {}, clear=True)
     def test_azure_uses_special_env_var(self, mock_config, mock_providers):
@@ -1602,7 +1602,7 @@ class TestCheckApiKeys:
 
         mock_config_obj.get_env.side_effect = get_env
 
-        with patch("gptme.cli.doctor.validate_api_key") as mock_validate:
+        with patch("gptme.llm.validate.validate_api_key") as mock_validate:
             mock_validate.return_value = (True, None)
             results = _check_api_keys()
 
@@ -1613,7 +1613,7 @@ class TestCheckApiKeys:
             # Should find the key and mark as OK
             assert azure_result.status == CheckStatus.OK
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
     @patch.dict("os.environ", {}, clear=True)
     def test_oauth_provider_authenticated(self, mock_config, mock_providers):
@@ -1630,7 +1630,7 @@ class TestCheckApiKeys:
         assert "Auth:" in oauth_results[0].name
         assert "OAuth" in oauth_results[0].message
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
     @patch.dict("os.environ", {}, clear=True)
     def test_oauth_provider_not_authenticated(self, mock_config, mock_providers):
@@ -1647,9 +1647,9 @@ class TestCheckApiKeys:
         assert oauth_results[0].fix_hint is not None
         assert "gptme auth" in oauth_results[0].fix_hint
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
-    @patch("gptme.cli.doctor.validate_api_key")
+    @patch("gptme.llm.validate.validate_api_key")
     @patch.dict("os.environ", {}, clear=True)
     def test_mixed_api_and_oauth_providers(
         self, mock_validate, mock_config, mock_providers
@@ -1692,7 +1692,7 @@ class TestCheckDefaultModel:
         monkeypatch.delenv("GPTME_MODEL", raising=False)
         monkeypatch.delenv("MODEL", raising=False)
 
-        with patch("gptme.cli.doctor.list_available_providers", return_value=[]):
+        with patch("gptme.llm.list_available_providers", return_value=[]):
             result = _check_default_model(verbose=True)[0]
 
         assert result.status == CheckStatus.ERROR
@@ -1703,7 +1703,7 @@ class TestCheckDefaultModel:
         )
 
     @patch("gptme.cli.doctor.resolve_model_source", return_value=None)
-    @patch("gptme.cli.doctor.list_available_providers", return_value=[])
+    @patch("gptme.llm.list_available_providers", return_value=[])
     @patch("gptme.cli.doctor.get_config")
     def test_no_model_or_provider_is_error(
         self, mock_config, mock_providers, mock_resolve
@@ -1715,7 +1715,7 @@ class TestCheckDefaultModel:
 
     @patch("gptme.cli.doctor.resolve_model_source", return_value=None)
     @patch(
-        "gptme.cli.doctor.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("openai-subscription", "oauth")],
     )
     @patch("gptme.cli.doctor.get_config")
@@ -1733,7 +1733,7 @@ class TestCheckDefaultModel:
         return_value=("anthropic/claude-sonnet-4-6", "models.default"),
     )
     @patch(
-        "gptme.cli.doctor.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("openai-subscription", "oauth")],
     )
     @patch("gptme.cli.doctor.get_config")
@@ -1745,7 +1745,7 @@ class TestCheckDefaultModel:
         assert result.status == CheckStatus.ERROR
         assert "anthropic" in result.message
 
-    @patch("gptme.cli.doctor.list_available_providers", return_value=[])
+    @patch("gptme.llm.list_available_providers", return_value=[])
     @patch("gptme.cli.doctor.get_config")
     def test_unqualified_model_uses_runtime_provider_resolution(
         self, mock_config, mock_providers, monkeypatch
@@ -1761,7 +1761,7 @@ class TestCheckDefaultModel:
         assert result.status == CheckStatus.ERROR
         assert "Provider 'openai' is not configured" in result.message
 
-    @patch("gptme.cli.doctor.list_available_providers", return_value=[])
+    @patch("gptme.llm.list_available_providers", return_value=[])
     @patch("gptme.cli.doctor.get_config")
     def test_provider_alias_uses_runtime_provider_resolution(
         self, mock_config, mock_providers, monkeypatch
@@ -1801,7 +1801,7 @@ class TestCheckDefaultModel:
         "gptme.cli.doctor.resolve_model_source",
         return_value=("local", "models.default"),
     )
-    @patch("gptme.cli.doctor.list_available_providers", return_value=[])
+    @patch("gptme.llm.list_available_providers", return_value=[])
     @patch("gptme.cli.doctor.get_config")
     def test_bare_provider_without_default_is_diagnostic_error(
         self, mock_config, mock_providers, mock_resolve
@@ -1816,7 +1816,7 @@ class TestCheckDefaultModel:
         "gptme.cli.doctor.resolve_model_source",
         return_value=("local/llama3", "models.default"),
     )
-    @patch("gptme.cli.doctor.list_available_providers", return_value=[])
+    @patch("gptme.llm.list_available_providers", return_value=[])
     @patch("gptme.cli.doctor.get_config")
     def test_local_provider_is_not_reported_as_broken_remote_auth(
         self, mock_config, mock_providers, mock_resolve
@@ -1830,9 +1830,9 @@ class TestCheckDefaultModel:
         "gptme.cli.doctor.resolve_model_source",
         return_value=("openaix/model", "models.default"),
     )
-    @patch("gptme.cli.doctor.list_available_providers", return_value=[])
-    @patch("gptme.cli.doctor.is_plugin_provider", return_value=False)
-    @patch("gptme.cli.doctor.is_custom_provider", return_value=False)
+    @patch("gptme.llm.list_available_providers", return_value=[])
+    @patch("gptme.llm.is_plugin_provider", return_value=False)
+    @patch("gptme.llm.models.is_custom_provider", return_value=False)
     @patch("gptme.cli.doctor.get_config")
     def test_unknown_provider_prefix_is_error(
         self,
@@ -1852,7 +1852,7 @@ class TestCheckDefaultModel:
         return_value=("anthropic/claude-sonnet-4-6", "models.default"),
     )
     @patch(
-        "gptme.cli.doctor.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("anthropic", "ANTHROPIC_API_KEY")],
     )
     @patch("gptme.cli.doctor.get_config")
@@ -1873,7 +1873,7 @@ class TestCheckDefaultModel:
         return_value=("anthropic/claude-sonnet-4-6", "models.default"),
     )
     @patch(
-        "gptme.cli.doctor.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("anthropic", "ANTHROPIC_API_KEY")],
     )
     @patch("gptme.cli.doctor.get_config")
@@ -1894,7 +1894,7 @@ class TestCheckDefaultModel:
         return_value=("openai/gpt-4o", "models.default"),
     )
     @patch(
-        "gptme.cli.doctor.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("openai", "OPENAI_API_KEY")],
     )
     def test_prefixed_real_key_wins_over_bare_placeholder(
@@ -1915,7 +1915,7 @@ class TestCheckDefaultModel:
         return_value=("openai-subscription/gpt-5.4", "models.default"),
     )
     @patch(
-        "gptme.cli.doctor.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("openai-subscription", "oauth")],
     )
     def test_oauth_provider_not_filtered_by_placeholder_api_key(
@@ -1953,7 +1953,7 @@ class TestProviderPlaceholderFilter:
         assert not _provider_has_placeholder_key("openai-subscription", "oauth", config)
 
     @patch(
-        "gptme.cli.doctor.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("openai-subscription", "oauth")],
     )
     def test_usable_providers_keeps_oauth_with_stale_placeholder(
@@ -1964,7 +1964,7 @@ class TestProviderPlaceholderFilter:
         assert ("openai-subscription", "oauth") in _usable_providers(config)
 
     @patch(
-        "gptme.cli.doctor.get_plugin_api_keys",
+        "gptme.llm.get_plugin_api_keys",
         return_value={"acme": "ACME_CUSTOM_KEY"},
     )
     @patch("gptme.cli.doctor.get_stored_api_key", return_value="test")
@@ -1979,11 +1979,11 @@ class TestProviderPlaceholderFilter:
         )
 
     @patch(
-        "gptme.cli.doctor.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("acme", STORED_CREDENTIALS_SOURCE)],
     )
     @patch(
-        "gptme.cli.doctor.get_plugin_api_keys",
+        "gptme.llm.get_plugin_api_keys",
         return_value={"acme": "ACME_CUSTOM_KEY"},
     )
     @patch("gptme.cli.doctor.get_stored_api_key", return_value="test")
@@ -1994,7 +1994,7 @@ class TestProviderPlaceholderFilter:
         config = Config(user=UserConfig())
         assert ("acme", STORED_CREDENTIALS_SOURCE) in _usable_providers(config)
 
-    @patch("gptme.cli.doctor.get_plugin_api_keys", return_value={})
+    @patch("gptme.llm.get_plugin_api_keys", return_value={})
     @patch("gptme.cli.doctor.get_stored_api_key", return_value="test")
     def test_stored_placeholder_only_is_unusable(
         self, mock_stored, mock_plugin_keys, monkeypatch
@@ -2220,7 +2220,7 @@ class TestProviderRepairNeeded:
         assert not _provider_repair_needed(results)
 
     @patch(
-        "gptme.cli.doctor.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("openai-subscription", "oauth")],
     )
     def test_broken_default_selects_existing_subscription(self, mock_providers):

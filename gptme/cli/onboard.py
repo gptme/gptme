@@ -11,7 +11,7 @@ import os
 import sys
 import uuid
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import click
 import tomlkit
@@ -31,14 +31,11 @@ from ..config.user import (
     get_user_config_paths,
 )
 from ..credentials import STORED_CREDENTIALS_SOURCE, get_stored_api_key
-from ..llm import PROVIDER_API_KEYS, list_available_providers
-from ..llm.models import MODELS, PROVIDERS, BuiltinProvider, get_recommended_model
-from ..llm.validate import (
-    OAUTH_PROVIDERS,
-    PROVIDER_DOCS,
-    ApiKeyValidationStatus,
-    validate_api_key_status,
-)
+
+# NOTE: gptme.llm (providers/models/validate) is imported inside the functions
+# that need it: it costs ~100+ ms and `gptme-onboard --help` does not use it.
+if TYPE_CHECKING:
+    from ..llm.models import BuiltinProvider
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -66,6 +63,9 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
     Returns:
         Dict mapping provider name to (has_key, key_preview)
     """
+    from ..llm import list_available_providers
+    from ..llm.validate import OAUTH_PROVIDERS
+
     results: dict[str, tuple[bool, str | None]] = {}
 
     # Check environment variables (highest priority, shows key preview)
@@ -128,6 +128,13 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
 
 def _test_provider(provider: str) -> tuple[bool, str]:
     """Test if a provider is working (checks env vars and config file)."""
+    from ..llm import PROVIDER_API_KEYS, list_available_providers
+    from ..llm.validate import (
+        OAUTH_PROVIDERS,
+        ApiKeyValidationStatus,
+        validate_api_key_status,
+    )
+
     if provider in OAUTH_PROVIDERS:
         try:
             available = {name for name, _ in list_available_providers()}
@@ -175,6 +182,9 @@ def _test_provider(provider: str) -> tuple[bool, str]:
 
 def _show_provider_status(providers: dict[str, tuple[bool, str | None]]) -> None:
     """Display provider status in a nice table."""
+    from ..llm.models import PROVIDERS
+    from ..llm.validate import PROVIDER_DOCS
+
     table = Table(title="API Provider Status")
     table.add_column("Provider", style="cyan")
     table.add_column("Status", style="green")
@@ -213,15 +223,17 @@ def _get_default_model(provider: str) -> str:
     Callers must treat an empty return as "no default available" and require
     the user to supply a full ``provider/model`` string explicitly.
     """
+    from ..llm.models import MODELS, PROVIDERS, get_recommended_model
+
     if provider in PROVIDERS:
         try:
-            rec = get_recommended_model(cast(BuiltinProvider, provider))
+            rec = get_recommended_model(cast("BuiltinProvider", provider))
             return f"{provider}/{rec}"
         except ValueError:
             pass
     # Fallback: first model in the static MODELS dict, if any.
     # MODELS keys are Literal types; cast provider str to avoid the mypy overload mismatch.
-    provider_models = list(MODELS.get(cast(BuiltinProvider, provider), {}).keys())
+    provider_models = list(MODELS.get(cast("BuiltinProvider", provider), {}).keys())
     if provider_models:
         return f"{provider}/{provider_models[0]}"
     # No default known — returning the bare provider name would produce an invalid
@@ -231,6 +243,8 @@ def _get_default_model(provider: str) -> str:
 
 def _select_provider(providers: dict[str, tuple[bool, str | None]]) -> str | None:
     """Let user select a provider from available ones."""
+    from ..llm.models import PROVIDERS, get_recommended_model
+
     available = [p for p, (has_key, _) in providers.items() if has_key]
 
     if not available:
@@ -242,7 +256,7 @@ def _select_provider(providers: dict[str, tuple[bool, str | None]]) -> str | Non
         # Cast to BuiltinProvider for type safety (we only support builtins here)
         if provider in PROVIDERS:
             try:
-                rec_model = get_recommended_model(cast(BuiltinProvider, provider))
+                rec_model = get_recommended_model(cast("BuiltinProvider", provider))
                 console.print(f"  {i}. {provider} (recommended: {rec_model})")
             except ValueError:
                 # Provider doesn't have a recommended model configured
@@ -381,12 +395,14 @@ def _create_config(provider: str, model: str | None = None) -> Path | None:
     writer, so the rest of an existing config is kept as-is. Returns None if
     the user declines a change, rather than reporting a successful save.
     """
+    from ..llm.models import PROVIDERS, get_recommended_model
+
     conf_path = Path(config_path)
 
     if model is None:
         if provider in PROVIDERS:
             try:
-                rec_model = get_recommended_model(cast(BuiltinProvider, provider))
+                rec_model = get_recommended_model(cast("BuiltinProvider", provider))
                 model = f"{provider}/{rec_model}"
             except ValueError:
                 # Provider doesn't have a recommended model configured
@@ -463,6 +479,8 @@ def _create_config(provider: str, model: str | None = None) -> Path | None:
 
 def _run_wizard(check_only: bool = False) -> int:
     """Run the onboarding wizard."""
+    from ..llm.validate import OAUTH_PROVIDERS
+
     console.print(
         Panel.fit(
             "[bold blue]gptme Onboarding Wizard[/bold blue]\n\n"

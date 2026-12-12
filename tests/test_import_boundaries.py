@@ -48,6 +48,16 @@ _REPO_ROOT = str(Path(__file__).parent.parent)
         ("gptme.mcp.display", "gptme.mcp.registry"),
         ("gptme.mcp.pinning", "gptme.mcp.registry"),
         ("gptme.mcp.launch_code", "gptme.mcp.registry"),
+        # gptme-auth/-onboard/-doctor --help must not pay for the provider layer
+        # (gptme.llm) or requests; they import both inside the commands that use them.
+        ("gptme.cli.auth", "gptme.llm"),
+        ("gptme.cli.auth", "requests"),
+        ("gptme.cli.onboard", "gptme.llm"),
+        ("gptme.cli.onboard", "requests"),
+        ("gptme.cli.doctor", "gptme.llm"),
+        ("gptme.cli.doctor", "requests"),
+        # The managed-service URL constants stay importable without gptme.llm.
+        ("gptme.service_urls", "gptme.llm"),
     ],
 )
 def test_module_does_not_import(module: str, heavy: str):
@@ -457,3 +467,17 @@ assert export is run_swebench_evaluation
 assert vars(pkg)["run_swebench_evaluation"] is export
 """)
     assert result.returncode == 0, result.stderr
+
+
+def test_service_urls_reexported_by_llm_gptme():
+    """llm_gptme keeps re-exporting the URL helpers that moved to service_urls."""
+    from gptme import service_urls
+    from gptme.llm import llm_gptme
+
+    assert llm_gptme.DEFAULT_SERVICE_URL == service_urls.DEFAULT_SERVICE_URL
+    assert llm_gptme.is_supabase_service_url is service_urls.is_supabase_service_url
+    assert llm_gptme._SUPABASE_SERVICE_URLS == service_urls.SUPABASE_SERVICE_URLS
+    assert llm_gptme._LEGACY_SUPABASE_URL in service_urls.SUPABASE_SERVICE_URLS
+    assert service_urls.is_supabase_service_url(service_urls.DEFAULT_SERVICE_URL + "/")
+    assert service_urls.is_supabase_service_url(service_urls.LEGACY_SUPABASE_URL)
+    assert not service_urls.is_supabase_service_url("https://example.com")
