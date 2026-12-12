@@ -814,6 +814,14 @@ def _strip_think_sig(content: str) -> str:
     return re.sub(r"<!--\s*think-sig:.*?-->\s*", "", content, flags=re.DOTALL)
 
 
+def _escape_code_markup(code: str) -> str:
+    # Rich's escape handles tags like \[red], but its renderer also consumes
+    # one backslash before non-tags like \[0-9] or an unmatched bracket.
+    if r"\[" in code:
+        code = re.sub(r"\\\[(?![a-z#/@][^[]*?])", r"\\\\[", code)
+    return escape_markup(code)
+
+
 def format_msgs(
     msgs: list[Message],
     oneline: bool = False,
@@ -896,11 +904,13 @@ def format_msgs(
                         # Escape label and newline together: escaping the label
                         # alone doubles a trailing backslash, which then renders.
                         lang_line = escape_markup(lang + "\n")
-                        block = f"[{fmt}]{lang_line}[/{fmt}]" + rich_to_str(
-                            Syntax(
-                                content.rstrip().replace("[", r"\["),
-                                lang,
-                            )
+                        # Escape the rendered code, not the source: markup escapes
+                        # must not affect syntax highlighting or line wrapping.
+                        rendered = rich_to_str(
+                            Syntax(content.rstrip(), lang), force_terminal=False
+                        )
+                        block = f"[{fmt}]{lang_line}[/{fmt}]" + _escape_code_markup(
+                            rendered
                         )
                     output += f"```{block.rstrip()}\n```"
 
