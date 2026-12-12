@@ -120,9 +120,35 @@ def test_lifecycle_calls_refused_for_other_workspace(loader, tmp_path: Path):
     # The aggregate roots listing does not name another session's server either.
     assert "srv" not in _in_workspace(b, m.list_mcp_roots)
     assert "srv" in _in_workspace(a, m.list_mcp_roots)
+    for workspace in (b, None):
+        assert not_loaded in _in_workspace(
+            workspace, m.get_mcp_elicitation_status, "srv"
+        )
+        assert "srv" not in _in_workspace(workspace, m.get_mcp_elicitation_status)
+    assert "srv" in _in_workspace(a, m.get_mcp_elicitation_status)
     # The refused unload left the server in place for its owner.
     assert "srv" in m._dynamic_servers
     assert "Successfully" in _in_workspace(a, m.unload_mcp_server, "srv")
+
+
+def test_load_records_workspace_before_publication(loader, tmp_path: Path, monkeypatch):
+    """The visible client and ownership table must agree at publication."""
+    from gptme.tools import mcp_adapter as m
+
+    workspace = tmp_path / "owner"
+    workspace.mkdir()
+    imports.load_workspace._loaded["srv"] = tmp_path / "previous-owner"
+    published = []
+
+    class Registry(dict):
+        def __setitem__(self, name, client):
+            published.append(imports.load_workspace._loaded.get(name))
+            super().__setitem__(name, client)
+
+    monkeypatch.setattr(m, "_dynamic_servers", Registry())
+    assert "Successfully" in _in_workspace(workspace, m.load_mcp_server, "srv", loader)
+    assert published == [workspace]
+    assert "Successfully" in _in_workspace(workspace, m.unload_mcp_server, "srv")
 
 
 def test_config_started_servers_are_shared(loader, tmp_path: Path):

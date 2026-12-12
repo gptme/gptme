@@ -1235,8 +1235,8 @@ def load_mcp_server(
         # Publish the client, then register the specs everywhere tools are
         # discovered: the available-tools cache (prompt/listing) and the
         # context-local loaded set (get_tools()/get_tool() selection+execution).
-        _dynamic_servers[name] = client
         load_workspace.record(name)
+        _dynamic_servers[name] = client
         if from_import:
             # Only after a successful connect: a failed load rolls the entry
             # back, and the name must not stay marked for a later definition.
@@ -1945,15 +1945,7 @@ def enable_mcp_elicitation(server_name: str) -> str:
 
 
 def disable_mcp_elicitation(server_name: str) -> str:
-    """
-    Disable elicitation support for an MCP server.
-
-    Args:
-        server_name: Name of the loaded MCP server
-
-    Returns:
-        Success message or error
-    """
+    """Disable elicitation for a loaded server; return a success message or error."""
     client = _get_mcp_client(server_name, session=True)
     if not client:
         return _not_loaded(server_name)
@@ -1986,8 +1978,12 @@ def get_mcp_elicitation_status(server_name: str | None = None) -> str:
         enabled = client.has_elicitation_callback()
         status = "✅ Enabled" if enabled else "❌ Disabled"
         return f"Elicitation for '{server_name}': {status}"
-    # Show status for all loaded servers
-    all_clients = {**_mcp_clients, **_dynamic_servers}
+    # Show status for this workspace's loaded servers
+    all_clients = {
+        n: c
+        for n, c in {**_mcp_clients, **_dynamic_servers}.items()
+        if _get_mcp_client(n, session=True)
+    }
     if not all_clients:
         return "No MCP servers loaded."
 
