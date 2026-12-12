@@ -4046,3 +4046,28 @@ def test_shell_expansion_shift_keeps_later_blocks(
         Codeblock("shell", command),
         Codeblock("shell", "echo next"),
     ]
+
+
+GREP = "```shell\ngrep -rn think src/\n```\n"
+
+
+@pytest.mark.parametrize("tag", ["</think>", "</thinking>"])
+@pytest.mark.parametrize(
+    "prefix",
+    ["Let me grep:\n", "<think>\nI should search.\n</think>\nLet me grep:\n"],
+)
+def test_inline_code_closer_mention_keeps_tool_call(prefix: str, tag: str) -> None:
+    """A closer mentioned in an inline code span is prose, not end of reasoning (#6019)."""
+    markdown = prefix + GREP + f"That finds where we handle the `{tag}` tag.\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", "grep -rn think src/")
+    ]
+
+
+@pytest.mark.parametrize(
+    "reasoning", ["Reasoning without opener.\n</think>\n", "Reasoning.</think>\n"]
+)
+def test_openerless_closer_still_strips_reasoning(reasoning: str) -> None:
+    """A real closer with no opener still strips the reasoning before it."""
+    markdown = "```shell\nrm -rf x\n```\n" + reasoning + "```shell\nls\n```\n"
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("shell", "ls")]

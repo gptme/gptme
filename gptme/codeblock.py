@@ -1201,6 +1201,22 @@ def _extract_codeblocks(
                             _gemini_fence_start = _offset
                     _offset += len(_line) + 1
                 _has_standalone = _standalone_start is not None
+                # With no opener, a closer inside an inline code span is prose
+                # mentioning the tag, not the end of reasoning. Stripping from
+                # offset 0 would delete every tool call before it.
+                _line_start = markdown.rfind("\n", 0, _think_end) + 1
+                _after_tag = _think_end + len(_think_end_tag)
+                _line_end = markdown.find("\n", _after_tag)
+                if _line_end == -1:
+                    _line_end = len(markdown)
+                if (
+                    not _has_any
+                    and _gemini_fence_start is None
+                    and markdown[_line_start:_think_end].count("`") % 2 == 1
+                    and "`" in markdown[_after_tag:_line_end]
+                ):
+                    _search_from = _think_end + 1
+                    continue
                 # Strip if standalone opening exists, concatenated ```<think>
                 # is closed, or there is no real opening tag outside literal
                 # file content (Gemini ```thinking>).
