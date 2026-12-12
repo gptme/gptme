@@ -530,16 +530,16 @@ class Log:
                 # size: equivalent JSON may have been compacted. A foreign
                 # insertion may also precede our already-written suffix.
                 pending = messages[resume_cursor[0] :]
-                skipped = 0
+                remaining = list(pending)
                 for retained in replacement.messages[cursor:]:
-                    if skipped == len(pending):
-                        break
-                    if retained.to_dict() == json.loads(
-                        json.dumps(pending[skipped].to_dict())
-                    ):
-                        skipped += 1
+                    for index, candidate in enumerate(remaining):
+                        if retained.to_dict() == json.loads(
+                            json.dumps(candidate.to_dict())
+                        ):
+                            remaining.pop(index)
+                            break
                 return replacement.replace(
-                    messages=replacement.messages + pending[skipped:]
+                    messages=replacement.messages + remaining
                 ).write_jsonl(path, append=True)
             if info.st_size != acked_size:
                 return _log_from_disk(self, output)

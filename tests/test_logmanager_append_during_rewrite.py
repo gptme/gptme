@@ -506,7 +506,10 @@ def test_edited_foreign_tail_keeps_already_written_reply_once(
     ]
 
 
-def test_retained_multi_message_suffix_with_interleaved_foreign_row(tmp_path: Path):
+@pytest.mark.parametrize("remove_first", [False, True])
+def test_retained_multi_message_suffix_with_interleaved_foreign_row(
+    tmp_path: Path, remove_first: bool
+):
     jsonl_file = tmp_path / "conversation.jsonl"
     stale = _stale_with_tail(jsonl_file).append(Message("assistant", "reply2"))
     real_append = manager_module._append_payload_if_size
@@ -520,6 +523,8 @@ def test_retained_multi_message_suffix_with_interleaved_foreign_row(tmp_path: Pa
             _foreign_line(jsonl_file, "B1")
             rows = jsonl_file.read_bytes().splitlines(keepends=True)
             rows[3], rows[4] = rows[4], rows[3]
+            if remove_first:
+                rows.pop(2)
             temporary = jsonl_file.with_suffix(".swap")
             temporary.write_bytes(b"".join(rows))
             os.replace(temporary, jsonl_file)
@@ -531,7 +536,12 @@ def test_retained_multi_message_suffix_with_interleaved_foreign_row(tmp_path: Pa
         saved = stale.write_jsonl(jsonl_file, append=True)
     assert replaced
     assert _contents(saved) == _contents(Log.read_jsonl(jsonl_file))
-    assert _contents(saved) == ["prompt", "resume", "reply", "B1", "reply2"]
+    expected = (
+        ["prompt", "resume", "B1", "reply2", "reply"]
+        if remove_first
+        else ["prompt", "resume", "reply", "B1", "reply2"]
+    )
+    assert _contents(saved) == expected
 
 
 def test_read_cursor_counts_append_observed_during_iteration(tmp_path: Path):
