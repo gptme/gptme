@@ -346,6 +346,11 @@ class _ShellFenceState(_CmdSubContexts):
                 and not self.arithmetic_depth
                 and char not in " \t#"
                 and char not in _SHELL_OPERATORS
+                # A trailing line continuation joins lines; it starts no word.
+                and not (
+                    i == len(line) - 1
+                    and char == ("`" if self.quoting == "powershell" else "\\")
+                )
             ):
                 context = self.cmdsubs[-1].contexts[-1]
                 if context.word is None:

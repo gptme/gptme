@@ -4479,3 +4479,18 @@ def test_quoted_command_substitution_array_assignment(shell: str) -> None:
         Codeblock("shell", shell),
         Codeblock("python", 'print("after")'),
     ]
+
+
+def test_quoted_command_substitution_case_after_line_continuation() -> None:
+    """A trailing ``\\`` before ``case`` keeps the next line in command position."""
+    shell = """echo "$(cd /tmp && \\
+case x in x) cat <<'EOF'
+27" monitor
+EOF
+;; esac)\""""
+    markdown = f'```shell\n{shell}\n```\n```python\nprint("after")\n```'
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", shell),
+        Codeblock("python", 'print("after")'),
+    ]
+    assert find_unterminated_heredocs(markdown) == []
