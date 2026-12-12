@@ -848,15 +848,37 @@ class LogManager:
             if reused:
                 return
         except (BlockingIOError, OSError, PermissionError):
+            # PID text cannot prove ownership: .lock retains the PID of a
+            # released manager, and advisory probes (unowned_conversation)
+            # lock the file without registering an owner. Only the in-process
+            # registry means this process holds a real manager lock.
+            lock_key = self._lockfile.resolve()
+            with _windows_lock_owners_guard:
+                state = _windows_lock_owners.get(lock_key)
+                if state is not None:
+                    state.refcount += 1
+            if state is not None:
+                # A manager in this process acquired the lock after our failed
+                # attempt. Join its ownership instead of running unowned.
+                assert self._lock_fd is not None
+                self._lock_fd.close()
+                self._lock_fd = None
+                self._windows_lock_key = lock_key
+                atexit.register(self._release_lock)
+                return
+
             # Lock is held - check if it's us or another process
             lock_pid = self._read_lock_pid()
 
             if lock_pid == os.getpid():
-                # Same process - we already hold this lock (server mode)
-                # Close the duplicate fd, we don't need it
+                # Same PID is not ownership: a cleanup probe or unregistered
+                # same-PID holder owns .lock. Proceeding would leave this
+                # manager unowned and admit a second writer.
                 self._lock_fd.close()
                 self._lock_fd = None
-                return
+                raise RuntimeError(
+                    f"Another gptme instance (PID {lock_pid}) is using {self.logdir}"
+                ) from None
 
             if lock_pid is not None:
                 # Check if that process is still running
