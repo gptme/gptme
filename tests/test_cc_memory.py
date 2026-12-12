@@ -874,6 +874,31 @@ class TestAutoMemoryDirectory:
             / "memory"
         )
 
+    def test_unresolvable_config_directory_falls_back_to_home(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ws = self._workspace(tmp_path)
+        value = "~gptme-test-missing-user/custom-claude"
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
+
+        # Simulate a failed named-user lookup without relying on local accounts.
+        expanduser = Path.expanduser
+
+        def expanduser_with_missing_user(path: Path) -> Path:
+            if path == Path(value):
+                raise RuntimeError("Could not determine home directory.")
+            return expanduser(path)
+
+        monkeypatch.setattr(Path, "expanduser", expanduser_with_missing_user)
+        assert (
+            get_cc_memory_dir(ws)
+            == Path.home()
+            / ".claude"
+            / "projects"
+            / _claude_project_dirname(str(ws.resolve()))
+            / "memory"
+        )
+
     def test_padded_config_directory_is_stripped(self, tmp_path, monkeypatch):
         ws = self._workspace(tmp_path)
         config = Path.home() / "custom-claude"
