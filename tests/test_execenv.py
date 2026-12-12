@@ -8,6 +8,7 @@ Most tests are unit tests that mock Docker to avoid requiring actual Docker runt
 
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -177,19 +178,36 @@ class TestSimpleExecutionEnv:
         it, yet it keeps the inherited stdout/stderr pipes open. The drain
         after the timeout must give up and return what was read.
         """
-        child = "import os, time; os.setsid(); time.sleep(40)"
-        command = f"{shlex.quote(sys.executable)} -c {shlex.quote(child)} & echo started; sleep 100"
-        with tempfile.TemporaryDirectory() as tmpdir:
-            env = SimpleExecutionEnv(working_dir=Path(tmpdir))
-            start = time.monotonic()
-            stdout, _stderr, exit_code = env.run(command, silent=True)
-            elapsed = time.monotonic() - start
-
-        assert elapsed < 30 + execenv._DRAIN_TIMEOUT * 2 + 5, (
-            f"run() took {elapsed:.1f}s; a setsid child held the pipes open"
+        # The child must outlive the threshold below, otherwise an unbounded
+        # communicate() would also return in time (once the child exits and
+        # closes the pipes) and the test could not tell the two apart.
+        threshold = 30 + execenv._DRAIN_TIMEOUT * 2 + 5
+        child = f"import os, time; os.setsid(); time.sleep({threshold * 2})"
+        command = (
+            f"{shlex.quote(sys.executable)} -c {shlex.quote(child)} & "
+            "echo started $!; sleep 100"
         )
-        assert "started" in stdout
-        assert exit_code != 0
+        child_pid = None
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                env = SimpleExecutionEnv(working_dir=Path(tmpdir))
+                start = time.monotonic()
+                stdout, _stderr, exit_code = env.run(command, silent=True)
+                elapsed = time.monotonic() - start
+            if stdout.startswith("started "):
+                child_pid = int(stdout.split()[1])
+            assert elapsed < threshold, (
+                f"run() took {elapsed:.1f}s; a setsid child held the pipes open"
+            )
+            assert "started" in stdout
+            assert exit_code != 0
+        finally:
+            # The child escaped the group kill by design; reap it ourselves.
+            if child_pid is not None:
+                try:
+                    os.kill(child_pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
 
 class TestDockerExecutionEnv:
