@@ -463,6 +463,7 @@ class MemoryStore:
         The root lock serialises this write against concurrent ``supersede`` and
         ``update_index_line`` calls. It stays valid across index inode replacement.
         """
+        requested_name = name.strip()
         slug = slugify(name)
         if slug.upper().startswith("MEMORY"):
             raise ValueError(
@@ -474,18 +475,35 @@ class MemoryStore:
         path = root.path / f"{slug}.md"
         with _locked_root(root.path):
             policy = IndexPolicy.read(root.path)
-            previous = (
-                parse_entry(path, scope=root.scope, strict=True)
-                if path.exists()
-                else MemoryEntry(name=slug, path=path, scope=root.scope)
-            )
+            if path.exists():
+                previous = parse_entry(path, scope=root.scope, strict=True)
+                existing_source = previous.metadata.get("source_name")
+                # Allow updating via:
+                # 1. the explicit canonical filename stem (requested_name == slug), or
+                # 2. the same original name (case-insensitively, so case-only updates work).
+                # Entries without a recorded source_name default to their canonical slug.
+                effective_source = str(existing_source or slug)
+                if (
+                    requested_name != slug
+                    and requested_name.casefold() != effective_source.casefold()
+                ):
+                    raise ValueError(
+                        f"memory slug {slug!r} already exists for {effective_source!r}; "
+                        f"cannot overwrite with distinct name {requested_name!r} "
+                        f"(update it via {slug!r})"
+                    )
+            else:
+                previous = MemoryEntry(name=slug, path=path, scope=root.scope)
+            merged_metadata = {**previous.metadata, **(metadata or {})}
+            if requested_name != slug:
+                merged_metadata.setdefault("source_name", requested_name)
             entry = replace(
                 previous,
                 description=description.strip(),
                 body=body if body is not None else previous.body,
                 type=type if type is not None else previous.type,
                 title=title if title is not None else previous.title,
-                metadata={**previous.metadata, **(metadata or {})},
+                metadata=merged_metadata,
                 keywords=keywords if keywords is not None else previous.keywords,
             )
             text = entry.to_markdown()
