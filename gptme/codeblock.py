@@ -696,6 +696,18 @@ _HEREDOC_LANGS = frozenset({"shell", "sh", "bash", "zsh", "ksh"})
 _JOINED_FENCE = re.compile(r"^`{3,}[^`\s]")
 
 
+def _match_fence_opener(line: str) -> re.Match[str] | None:
+    """Match a backtick fence opener at the start of ``line``.
+
+    CommonMark forbids backticks in a backtick fence's info string, so a line
+    starting with inline code such as ```ls``` is prose, not an opener (#6022).
+    """
+    match = re.match(r"^(`{3,})", line)
+    if match and "`" in line[match.end() :]:
+        return None
+    return match
+
+
 def _line_fence_states(
     text: str, streaming: bool = False
 ) -> list[tuple[int, bool, str]]:
@@ -746,7 +758,7 @@ def _line_fence_states(
         if depth == 0:
             scan = _recover_repeated_closer(line, after_triple_closer)
             after_triple_closer = False
-            fence_match = re.match(r"^(`{3,})", scan)
+            fence_match = _match_fence_opener(scan)
             if fence_match:
                 fence_len = len(fence_match.group(1))
                 outer_lang = scan[fence_len:].strip()
@@ -1409,7 +1421,7 @@ def _extract_codeblocks(
 
         # Look for code block start (3+ backticks)
         # Count the backticks at the start of the line
-        fence_match = re.match(r"^(`{3,})", line)
+        fence_match = _match_fence_opener(line)
         if fence_match:
             fence_len = len(fence_match.group(1))
             start_line = i  # Track the starting line number

@@ -4307,3 +4307,27 @@ def test_stray_backtick_run_before_openerless_closer_strips(streaming: bool) -> 
     """A stray run before a real closer does not hide it mid-stream (#6040)."""
     markdown = "```shell\nrm -rf x\n```\nDon't use ``` here.</think>"
     assert Codeblock.iter_from_markdown(markdown, streaming=streaming) == []
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        (
+            "```npm install``` installs the deps, so:\n```shell\nnpm install\n```\n",
+            [Codeblock("shell", "npm install")],
+        ),
+        (
+            "Note:\n```ls``` lists files.\n\n```shell\nls -la\n```\n",
+            [Codeblock("shell", "ls -la")],
+        ),
+        (
+            "```shell\nls\n```\n```pwd``` is next:\n```shell\npwd\n```\n",
+            [Codeblock("shell", "ls"), Codeblock("shell", "pwd")],
+        ),
+    ],
+)
+def test_inline_triple_backtick_span_is_not_a_fence(
+    markdown: str, expected: list[Codeblock]
+) -> None:
+    """A backtick fence's info string cannot contain backticks (#6022)."""
+    assert Codeblock.iter_from_markdown(markdown) == expected
