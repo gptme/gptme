@@ -782,34 +782,39 @@ def prompt_workspace(
     if include_user_context:
         for filename in AGENT_FILES:
             user_file = config_dir / filename
-            if user_file.exists():
-                resolved = str(user_file.resolve())
-                if resolved not in seen_paths:
-                    agent_files.append(user_file)
-                    seen_paths.add(resolved)
-                    loaded_agent_files.add(resolved)
-                    try:
-                        data = user_file.read_bytes()
-                    except OSError:
-                        continue
-                    try:
-                        # Same order as the attachment reader: UTF-8, then locale.
-                        user_hash = _content_hash(
-                            _decode_instruction_bytes(data, strict=True)
-                        )
-                    except UnicodeDecodeError:
-                        # The attachment reader cannot decode it either, so it
-                        # would never reach the model. Embed it escaped, as the
-                        # tree walk does, so its hash is recorded and server
-                        # mode does not inject it a second time.
-                        content = _decode_instruction_bytes(data)
-                        captured_instructions[user_file] = content
-                        user_hash = _content_hash(content)
-                    loaded_agent_files.add(f"{_HASH_PREFIX}{user_hash}")
-                    # Server mode rebuilds the loaded set from this metadata;
-                    # without it a same-content file in the tree is re-injected.
-                    captured_sources[resolved] = user_hash
-                    logger.debug(f"Loaded user-level agent file: {user_file}")
+            # Only regular files: exists() is true for a FIFO or directory, and
+            # reading either could block startup or list unread content as an
+            # instruction. The tree walk applies the same check.
+            if not user_file.is_file():
+                continue
+            resolved = str(user_file.resolve())
+            if resolved in seen_paths:
+                continue
+            try:
+                data = user_file.read_bytes()
+            except OSError:
+                continue
+            try:
+                # Same order as the attachment reader: UTF-8, then locale.
+                user_hash = _content_hash(_decode_instruction_bytes(data, strict=True))
+            except UnicodeDecodeError:
+                # The attachment reader cannot decode it either, so it
+                # would never reach the model. Embed it escaped, as the
+                # tree walk does, so its hash is recorded and server
+                # mode does not inject it a second time.
+                content = _decode_instruction_bytes(data)
+                captured_instructions[user_file] = content
+                user_hash = _content_hash(content)
+            # Record the file only after a successful read: a directory, FIFO,
+            # or unreadable file must not be listed as a MUST-FOLLOW instruction.
+            agent_files.append(user_file)
+            seen_paths.add(resolved)
+            loaded_agent_files.add(resolved)
+            loaded_agent_files.add(f"{_HASH_PREFIX}{user_hash}")
+            # Server mode rebuilds the loaded set from this metadata;
+            # without it a same-content file in the tree is re-injected.
+            captured_sources[resolved] = user_hash
+            logger.debug(f"Loaded user-level agent file: {user_file}")
 
     # 2. Walk from home down to workspace, loading any AGENT_FILES found
     #    Uses find_agent_files_in_tree() -- shared with the agents_md_inject hook
