@@ -442,13 +442,8 @@ def _is_backup_branch(name: str, branches: Iterable[str]) -> bool:
 def _legacy_alias_hash(file_hashes: dict[str, str], key: str) -> str | None:
     """Return a hash stored under another spelling of the attachment at ``key``."""
     for path, digest in file_hashes.items():
-        if path == key:
-            continue
-        try:
-            if attachment_hash_key(Path(path)) == key:
-                return digest
-        except (OSError, RuntimeError):
-            continue
+        if path != key and attachment_hash_key(Path(path)) == key:
+            return digest
     return None
 
 

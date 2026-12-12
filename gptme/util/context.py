@@ -429,7 +429,7 @@ def embed_attached_file_content(
             # Fall back to reading from original path
             try:
                 stat = read_path.stat()
-            except FileNotFoundError:
+            except OSError:  # missing, or a symlink loop
                 stat = None
             if not check_modified or (
                 stat and stat.st_mtime <= datetime.timestamp(msg.timestamp)

@@ -74,9 +74,13 @@ def attachment_hash_key(path: Path) -> str:
     """Key for ``Message.file_hashes``: the path exactly as ``to_dict`` persists it.
 
     ``files`` are saved resolved, so a hash keyed by the path as typed (a
-    symlinked or ``..`` path) would not be found after a reload.
+    symlinked or ``..`` path) would not be found after a reload. A path that
+    cannot be resolved (a symlink loop raises on Python < 3.13) keys as given.
     """
-    return str(path.resolve())
+    try:
+        return str(path.resolve())
+    except (OSError, RuntimeError):
+        return str(path)
 
 
 class UsageData(TypedDict, total=False):
