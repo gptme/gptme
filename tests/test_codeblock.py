@@ -999,6 +999,30 @@ def test_extract_codeblocks_case_pattern_in_quoted_command_substitution(shell: s
     assert find_unterminated_heredocs(markdown) == []
 
 
+@pytest.mark.parametrize("subject", ["${x}", "${1:-x}", "$[1]", r"\x", "${x:-\nx}"])
+def test_case_expanded_or_escaped_subject(subject: str):
+    shell = f'echo "$(case {subject} in *) cat <<\'EOF\'\n27" monitor\nEOF\n;; esac)"'
+    markdown = f"```shell\n{shell}\n```\n```python\nprint(1)\n```\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", shell),
+        Codeblock("python", "print(1)"),
+    ]
+    assert find_unterminated_heredocs(markdown) == []
+
+
+@pytest.mark.parametrize(
+    "header", ["f()", "f( )", "f()\n", "function f", "function f()"]
+)
+def test_case_in_function_body_in_quoted_substitution(header: str):
+    shell = f'echo "$({header} {{ case $1 in x) cat <<\'EOF\'\n27" monitor\nEOF\n;; esac; }}; f x)"'
+    markdown = f"```shell\n{shell}\n```\n```python\nprint(1)\n```\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", shell),
+        Codeblock("python", "print(1)"),
+    ]
+    assert find_unterminated_heredocs(markdown) == []
+
+
 @pytest.mark.parametrize("pattern", ["$(echo x)", "@(@(x)|y)"])
 def test_unterminated_heredoc_after_nested_case_pattern(pattern: str):
     """The real item body must register its heredoc after nested pattern parens."""
@@ -1017,6 +1041,10 @@ def test_unterminated_heredoc_after_nested_case_pattern(pattern: str):
     [
         # ``case`` is only reserved in command position.
         'echo "$(echo case x in y)"',
+        'echo "$(echo function f { case x in y)"',
+        'echo "$(echo { case x in y)"',
+        'echo "$(echo ${x} case x in y)"',
+        r'echo "$(echo \x case x in y)"',
         # A quoted keyword is an ordinary word.
         "echo \"$('case' x in y)\"",
         'echo "$(echo "case" x in y)"',

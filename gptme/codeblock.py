@@ -308,6 +308,9 @@ class _CmdSub:
     at_command: bool = True
     # Extglob parens inside the current pattern, excluding its optional ``(``.
     pattern_depth: int = 0
+    # Function headers: a possible name, ``function`` awaiting a name,
+    # an empty paren pair, then the compound-command body opener.
+    function_header: str = ""
 
     def see_word(self, word: str) -> None:
         """Update ``case`` tracking for a word starting here (``""`` if not bare)."""
@@ -324,13 +327,25 @@ class _CmdSub:
                 self.cases.pop()
                 self.at_command = False
             return
+        if self.function_header == "keyword":
+            self.function_header = "body"
+            return
+        if self.function_header == "body" and word == "{":
+            self.function_header = ""
+            self.at_command = True
+            return
+        self.function_header = ""
         if self.at_command:
-            if word == "case":
+            if word == "function":
+                self.function_header = "keyword"
+            elif word == "case":
                 self.cases.append("subject")
             elif word == "esac" and state == "body":
                 self.cases.pop()
             elif word in _COMMAND_PREFIX_WORDS:
                 return
+            else:
+                self.function_header = "name"
         self.at_command = False
 
 
@@ -397,6 +412,8 @@ class _ShellFenceState:
                 if i + 1 == len(line):
                     self.continued = True
                 else:
+                    if self.cmdsubs and not self.quote and not self.in_word:
+                        self.cmdsubs[-1].see_word("")
                     self.in_word = True
                 i += 2
                 continue
@@ -408,6 +425,9 @@ class _ShellFenceState:
                 # `<<` inside `${...}` or `$[...]` is a pattern or a bit-shift,
                 # never a heredoc operator. Resume at a command substitution
                 # or open quote when the helper cannot skip the whole expansion.
+                if self.cmdsubs and not self.quote and not self.in_word:
+                    self.cmdsubs[-1].see_word("")
+                    self.in_word = True
                 end, depth = _scan_expansion(line, i + 1, line[i + 1], 0)
                 if end is not None:
                     self.in_word = True
@@ -505,6 +525,12 @@ class _ShellFenceState:
                     i += 1
                     continue
                 if char == "(":
+                    frame.function_header = (
+                        "parens"
+                        if frame.function_header in ("name", "body")
+                        and line[i + 1 :].lstrip(" \t").startswith(")")
+                        else ""
+                    )
                     frame.depth += 1
                     frame.at_command = True
                     # The ``(`` of a nested ``$(`` continues the surrounding
@@ -530,6 +556,8 @@ class _ShellFenceState:
                             else False
                         )
                         frame.at_command = False
+                        if frame.function_header == "parens":
+                            frame.function_header = "body"
                 i += 1
                 continue
             elif (
@@ -545,6 +573,7 @@ class _ShellFenceState:
             elif char in " \t" or char in _SHELL_OPERATORS:
                 if self.cmdsubs and char in ";&|":
                     self.cmdsubs[-1].at_command = True
+                    self.cmdsubs[-1].function_header = ""
                 self.in_word = False
                 i += 1
                 continue
