@@ -927,3 +927,14 @@ def test_gpt4o_alias_prices_match_published_rates():
     assert meta.price_input == pytest.approx(2.5)
     assert meta.price_output == pytest.approx(10)
     assert meta.max_output == 16_384
+
+
+def test_openrouter_haiku_5_5_matches_native_reasoning_metadata():
+    """OpenRouter Haiku 5.5 thinks and returns 128k, like the native model (#6014)."""
+    from gptme.llm.models.effort import validate_reasoning_effort
+
+    routed = get_model("openrouter/anthropic/claude-haiku-5.5")
+    native = get_model("anthropic/claude-haiku-5-5")
+    assert routed.supports_reasoning is native.supports_reasoning is True
+    assert routed.max_output == native.max_output == 128_000
+    validate_reasoning_effort(routed, "high")
