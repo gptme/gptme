@@ -259,7 +259,9 @@ configured ``agent`` root for agent-wide knowledge.
 
 If Claude Code's ``autoMemoryDirectory`` is set in user settings, the ``cc``
 scope uses that directory instead. gptme reads ``settings.json`` under
-``CLAUDE_CONFIG_DIR`` when set, otherwise under ``~/.claude``. The default
+``CLAUDE_CONFIG_DIR`` when set, otherwise under ``~/.claude``. A non-empty
+``CLAUDE_CONFIG_DIR`` that is relative or cannot be expanded is ignored with a
+warning and ``~/.claude`` is used, in memory and in MCP import alike. The default
 ``projects/<workspace-hash>/memory/`` directory also follows that config root.
 ``~/`` expands; relative memory paths are ignored. Both project settings files
 (``settings.json`` and ``settings.local.json``) are deliberately ignored:

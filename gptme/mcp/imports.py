@@ -61,7 +61,11 @@ import tomllib
 
 from ..config.models import MCPServerConfig
 from ..config.trust import sanitize_for_prompt
-from ..dirs import _claude_code_project_root, _up_to_git_root
+from ..dirs import (
+    _claude_code_project_root,
+    _up_to_git_root,
+    resolve_claude_config_dir,
+)
 from .display import redact_url, server_sources, session_changes
 from .launch_code import is_code_env, is_package_source_env
 
@@ -349,15 +353,16 @@ def _wrap(
 
 
 def _claude_code_config_path(env: dict[str, str]) -> Path:
-    config_dir = env.get("CLAUDE_CONFIG_DIR")
+    config_dir = resolve_claude_config_dir(env.get("CLAUDE_CONFIG_DIR"))
     if config_dir:
-        return Path(config_dir).expanduser() / ".claude.json"
+        return config_dir / ".claude.json"
     return Path.home() / ".claude.json"
 
 
 def _claude_code_dir(env: dict[str, str]) -> Path:
-    config_dir = env.get("CLAUDE_CONFIG_DIR")
-    return Path(config_dir).expanduser() if config_dir else Path.home() / ".claude"
+    return resolve_claude_config_dir(env.get("CLAUDE_CONFIG_DIR")) or (
+        Path.home() / ".claude"
+    )
 
 
 def _claude_code_plugins_dir(env: dict[str, str]) -> Path:

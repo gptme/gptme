@@ -19,6 +19,7 @@ def _isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr("gptme.dirs._warned_claude_config_dirs", set(), raising=False)
 
 
 class TestClaudeProjectDirname:
@@ -874,6 +875,53 @@ class TestAutoMemoryDirectory:
             / "memory"
         )
 
+    @pytest.mark.parametrize("value", ["rel-claude", "~gptme-test-missing-user/x"])
+    def test_rejected_config_directory_warns(
+        self, tmp_path, monkeypatch, caplog, value
+    ):
+        ws = self._workspace(tmp_path)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
+        if value.startswith("~"):
+            # Named-user expansion differs across operating systems.
+            expanduser = Path.expanduser
+
+            def expanduser_with_missing_user(path: Path) -> Path:
+                if path == Path(value):
+                    raise RuntimeError("Could not determine home directory.")
+                return expanduser(path)
+
+            monkeypatch.setattr(Path, "expanduser", expanduser_with_missing_user)
+        with caplog.at_level("WARNING", logger="gptme.dirs"):
+            get_cc_memory_dir(ws)
+        assert "Ignoring CLAUDE_CONFIG_DIR" in caplog.text
+
+    def test_rejected_config_directory_warns_once_across_readers(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        from gptme.mcp import imports
+
+        ws = self._workspace(tmp_path)
+        for value in ("relative-claude", "another-relative"):
+            monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
+            with caplog.at_level("WARNING", logger="gptme.dirs"):
+                for _ in range(2):
+                    get_cc_memory_dir(ws)
+                    imports._claude_code_dir({"CLAUDE_CONFIG_DIR": value})
+                    imports._claude_code_config_path(
+                        {"CLAUDE_CONFIG_DIR": f" {value} "}
+                    )
+            assert sum(value in record.getMessage() for record in caplog.records) == 1
+
+    @pytest.mark.parametrize("value", ["", "   "])
+    def test_empty_config_directory_is_unset_without_warning(
+        self, tmp_path, monkeypatch, caplog, value
+    ):
+        ws = self._workspace(tmp_path)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
+        with caplog.at_level("WARNING", logger="gptme.dirs"):
+            get_cc_memory_dir(ws)
+        assert "CLAUDE_CONFIG_DIR" not in caplog.text
+
     def test_unresolvable_config_directory_falls_back_to_home(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -952,3 +1000,12 @@ class TestAutoMemoryDirectory:
         settings.parent.mkdir(parents=True)
         settings.write_text("{not json", encoding="utf-8")
         assert get_cc_memory_dir(ws).parts[-4:-2] == (".claude", "projects")
+
+
+def test_mcp_import_resolves_a_rejected_config_dir_like_memory():
+    """MCP import and the CC memory scope must agree on the config root."""
+    from gptme.mcp import imports
+
+    env = {"CLAUDE_CONFIG_DIR": "relative-claude"}
+    assert imports._claude_code_dir(env) == Path.home() / ".claude"
+    assert imports._claude_code_config_path(env) == Path.home() / ".claude.json"
