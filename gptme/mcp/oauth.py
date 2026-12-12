@@ -158,13 +158,15 @@ class FileTokenStorage(TokenStorage):
         except FileNotFoundError:
             return {}
         except OSError as e:
-            # Writers merge into the stored data, so "unreadable" must not
-            # become "empty": that would drop tokens the file still holds.
-            # EACCES is the exception: it is persistent, and tokens we can
-            # never read are tokens we cannot lose, so replacing the file
-            # (e.g. a root-owned one) is the only way to recover.
-            if strict and not isinstance(e, PermissionError):
-                raise
+            if strict:
+                # Writers merge into the stored data, so "unreadable" must not
+                # become "empty": that would drop tokens the file still holds.
+                # A PermissionError propagates unchanged: _write treats it as
+                # persistent and replaces the file. Anything else names the
+                # file, since the caller may only ever see this message.
+                if isinstance(e, PermissionError):
+                    raise
+                raise OSError(e.errno, f"{e.strerror} reading {self.path}") from e
             logger.warning(f"MCP OAuth: cannot read {self.path}: {e}")
             return {}
         except UnicodeDecodeError:
@@ -181,10 +183,23 @@ class FileTokenStorage(TokenStorage):
 
     def _write(self, key: str, value: dict) -> None:
         with _token_write_lock(self.path):
-            data = self._read(strict=True)
+            unreadable = False
+            try:
+                data = self._read(strict=True)
+            except PermissionError as e:
+                # Persistent: nothing stored can be lost, so replace the file.
+                logger.warning(f"MCP OAuth: cannot read {self.path}: {e}")
+                data, unreadable = {}, True
             stored = data.get("client_info")
             stored_id = stored.get("client_id") if isinstance(stored, dict) else None
-            if key == "tokens" and self._client_id and stored_id != self._client_id:
+            # An unreadable file says nothing about the registration, so it must
+            # not discard a token this session's client was just issued.
+            if (
+                key == "tokens"
+                and self._client_id
+                and not unreadable
+                and stored_id != self._client_id
+            ):
                 # Validate and save under the same cross-process lock.
                 logger.debug(
                     "MCP OAuth: registration changed, not caching these tokens"
@@ -447,7 +462,8 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                 next_request = await flow.asend(response)
         except StopAsyncIteration:
             return
-        except OAuthFlowError as e:
+        except (OAuthFlowError, OSError) as e:
+            # OSError: token storage failed (e.g. EIO while saving a refresh).
             self._errors.append(e)
             raise
         finally:

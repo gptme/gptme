@@ -878,3 +878,55 @@ def test_taken_registered_port_registers_again(
     info = asyncio.run(storage.get_client_info())
     assert info is not None
     assert info.client_id == ("fresh" if can_prompt else "stored")
+
+
+def test_unreadable_file_does_not_drop_a_token_for_a_known_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An unreadable file says nothing about the registration: keep the new token."""
+
+    async def run() -> None:
+        path = tmp_path / "t.json"
+        await FileTokenStorage(path).set_client_info(_client_info())
+        storage = FileTokenStorage(path)
+        await storage.get_client_info()
+        _fail_next_read(monkeypatch, path, PermissionError(13, "Permission denied"))
+        await storage.set_tokens(_token("rotated"))
+        stored = await FileTokenStorage(path).get_tokens()
+        assert stored is not None and stored.access_token == "rotated"
+
+    asyncio.run(run())
+
+
+def test_storage_oserror_is_recorded_and_names_the_token_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The transport swallows auth-flow errors: an EIO must reach ``last_error``."""
+    import httpx
+
+    from gptme.mcp.client import _describe_oauth_error
+
+    handler = build_oauth_provider(
+        "demo", URL, config_dir=tmp_path, can_prompt=False, timeout=1
+    )
+    assert handler is not None
+
+    async def failing_flow(self, request):
+        raise OSError(5, "Input/output error reading /x/t.json")
+        yield request  # pragma: no cover - makes this an async generator
+
+    monkeypatch.setattr(
+        "mcp.client.auth.OAuthClientProvider.async_auth_flow", failing_flow
+    )
+
+    async def run() -> None:
+        flow = handler.provider.async_auth_flow(httpx.Request("GET", URL))
+        with pytest.raises(OSError, match="t.json"):
+            await flow.__anext__()
+
+    try:
+        asyncio.run(run())
+    finally:
+        close_oauth_provider(handler)
+    assert isinstance(handler.last_error, OSError)
+    assert "t.json" in _describe_oauth_error(handler.last_error)

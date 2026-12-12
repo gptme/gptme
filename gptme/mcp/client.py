@@ -409,6 +409,8 @@ def _describe_oauth_error(error: Exception) -> str:
         return f"MCP OAuth token request failed: {error}"
     if isinstance(error, OAuthFlowError):
         return f"MCP OAuth failed: {error}"
+    if isinstance(error, OSError):
+        return f"MCP OAuth could not use its token file: {error}"
     return str(error)
 
 
