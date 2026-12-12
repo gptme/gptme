@@ -927,3 +927,13 @@ def test_gpt4o_alias_prices_match_published_rates():
     assert meta.price_input == pytest.approx(2.5)
     assert meta.price_output == pytest.approx(10)
     assert meta.max_output == 16_384
+
+
+def test_dated_gpt4o_snapshots_keep_vision():
+    """A dated gpt-4o snapshot is still gpt-4o: an image input is not refused on it."""
+    for name in (
+        "gpt-4o-2024-08-06",
+        "gpt-4o-2024-05-13",
+        "gpt-4o-mini-2024-07-18",
+    ):
+        assert get_model(f"openai/{name}").supports_vision is True, name
