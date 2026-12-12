@@ -78,6 +78,52 @@ def test_stale_manager_undo_with_resnapshotted_attachment(
     assert _contents(path) == [*expected, "z"]
 
 
+@pytest.mark.parametrize("stored_hash", [None, "missing-store-entry"])
+@pytest.mark.parametrize("local_edit", [False, True])
+def test_stale_manager_undo_with_resnapshotted_retained_attachment(
+    tmp_path: Path, stored_hash: str | None, local_edit: bool
+) -> None:
+    """The undoer writes snapshotted hashes on a *retained* attachment.
+
+    Comparing that on-disk prefix against raw ``persisted`` rows (legacy
+    ``{}`` or a missing-store hash) looks like divergence, so the stale
+    append rewrites and resurrects the undone message. Snapshotting is
+    still not a local edit; a genuine edit of the retained row still wins.
+    """
+    attachment = tmp_path / "attached.txt"
+    attachment.write_text("attached content")
+    logdir = tmp_path / "conv"
+    logdir.mkdir()
+    path = logdir / "conversation.jsonl"
+    Log(
+        [
+            Message(
+                "user",
+                "p",
+                files=[attachment],
+                file_hashes={str(attachment): stored_hash} if stored_hash else {},
+            ),
+            Message("assistant", "x"),
+        ]
+    ).write_jsonl(path)
+    undoer = LogManager.load(logdir, lock=False)
+    stale = LogManager.load(logdir, lock=False)
+    assert stale.log.messages[0] is not stale.log.persisted[0]
+    assert stale.log.messages[0].file_hashes[str(attachment)] != stored_hash
+
+    undoer.undo(quiet=True)
+    assert _contents(path) == ["p"]
+    if local_edit:
+        stale.log.messages[0] = stale.log.messages[0].replace(content="p (edited)")
+    stale.append(Message("user", "y"))
+
+    expected = ["p (edited)", "x", "y"] if local_edit else ["p", "y"]
+    assert _contents(path) == expected
+    assert [m.content for m in stale.log] == expected
+    stale.append(Message("assistant", "z"))
+    assert _contents(path) == [*expected, "z"]
+
+
 def test_write_jsonl_undo_of_everything_then_stale_append(tmp_path: Path):
     """Undoing every message leaves an empty file; the stale append still lands."""
     jsonl_file = tmp_path / "conversation.jsonl"

@@ -419,12 +419,16 @@ class Log:
         """The shorter history another manager left behind by undoing messages.
 
         Another manager's undo replaces the file (new inode) with a strict
-        prefix of what we persisted. Appending our unsaved messages to our own
-        stale copy would resurrect the undone ones, so the caller rebases onto
-        this prefix instead. Returns ``None`` unless it is exactly that: the
-        same-inode shrink of a damaged file, a diverging rewrite, or an
-        unreadable file keep rewrite semantics, as does any local change to
-        the persisted prefix (our own edit must win over their undo).
+        prefix of our loaded history. That manager also snapshots attachments
+        on load, so the bytes it writes carry content hashes; comparing them
+        against raw ``persisted`` rows (legacy ``{}`` or a missing store
+        entry) looks like divergence and would resurrect the undone
+        messages. Use the snapshotted ``loaded`` baseline for both the
+        identity check and the serialized prefix comparison. Returns
+        ``None`` unless it is exactly that: the same-inode shrink of a
+        damaged file, a diverging rewrite, or an unreadable file keep
+        rewrite semantics, as does any local change to the persisted prefix
+        (our own edit must win over their undo).
         """
         # Snapshotting attachments on load can replace objects without an edit.
         baseline = self.loaded if self.loaded is not None else self.persisted
@@ -445,7 +449,7 @@ class Log:
             return None
         if len(on_disk) >= len(self.persisted) or any(
             disk.to_dict() != json.loads(json.dumps(old.to_dict()))
-            for old, disk in zip(self.persisted, on_disk)
+            for old, disk in zip(baseline, on_disk)
         ):
             return None
         return tuple(on_disk)
