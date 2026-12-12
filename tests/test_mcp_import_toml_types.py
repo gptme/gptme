@@ -52,3 +52,19 @@ NAME = "ok"
     found = discover_servers(["codex"], None, env={})
     assert len(found) == 1
     assert found[0].config.env == {"DEBUG": "true", "VERBOSE": "false", "NAME": "ok"}
+
+
+def test_codex_boolean_args_are_lowercase(isolated_home: Path):
+    """A bare TOML ``true`` in ``args`` must reach argv as ``"true"``."""
+    path = isolated_home / ".codex" / "config.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        """
+[mcp_servers.stdio]
+command = "npx"
+args = ["--stdio", true, false, 3]
+"""
+    )
+    found = discover_servers(["codex"], None, env={})
+    assert len(found) == 1
+    assert found[0].config.args == ["--stdio", "true", "false", "3"]
