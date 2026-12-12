@@ -137,6 +137,33 @@ def _unchanged_since_persisted(log: "Log", path: Path) -> bool:
     )
 
 
+def _text_append_bytes(payload: str) -> int:
+    """Bytes text-mode ``open(..., "a")`` writes for ``payload``.
+
+    The default newline translation expands each line feed to ``os.linesep``.
+    ``json.dumps`` escapes every other control character, so the separators
+    added after each JSON object are the only ones that expand.
+    """
+    raw = payload.encode("utf-8")
+    linesep = os.linesep.encode("utf-8")
+    if linesep != b"\n":
+        raw = raw.replace(b"\n", linesep)
+    return len(raw)
+
+
+def _append_covers_foreign_bytes(
+    cursor: int | None, written_size: int, payload: str
+) -> bool:
+    """Whether this inode holds bytes besides the cursor and this append.
+
+    A writer that appends between ``_can_append`` and ``open("a")`` extends
+    the same file. ``fstat`` after our write then covers that line, and
+    storing it as the cursor would let a later undo or edit rewrite it away.
+    """
+    expected = 0 if cursor is None else cursor
+    return written_size - _text_append_bytes(payload) != expected
+
+
 @dataclass(frozen=True, repr=False)
 class Log:
     messages: list[Message] = field(default_factory=list)
@@ -347,8 +374,11 @@ class Log:
                 # writer's persisted prefix then remains a prefix of the file.
                 pivot = len(self.persisted) + skipped
                 messages = [*messages[:pivot], *tail, *messages[pivot:]]
-        lines = (json.dumps(msg.to_dict()) + "\n" for msg in messages[start:])
         if append_safe:
+            # Materialize only the unsaved suffix so its byte length can be
+            # compared with the inode. A full rewrite below still streams.
+            lines = [json.dumps(msg.to_dict()) + "\n" for msg in messages[start:]]
+            payload = "".join(lines)
             with open(output, "a", encoding="utf-8") as file:
                 file.writelines(lines)
                 file.flush()
@@ -360,6 +390,13 @@ class Log:
                 # the pre-append cursor: write again, which keeps the
                 # replacement's tail and rewrites with our messages.
                 return self.write_jsonl(path, append=True)
+            if _append_covers_foreign_bytes(
+                self.persisted_size, written.st_size, payload
+            ):
+                # Same inode, but it grew by more than this append. Those
+                # bytes are not in memory. Re-read instead of advancing the
+                # cursor over them.
+                return Log.read_jsonl(output)
         else:
             # Never truncate an acknowledged transcript in place. A failed
             # rewrite leaves the old inode recoverable until replacement.
@@ -372,12 +409,13 @@ class Log:
             _preserve_skipped_rows(target)
             existing_mode = target.stat().st_mode if target.exists() else None
             temp_path: Path | None = None
+            streamed = (json.dumps(msg.to_dict()) + "\n" for msg in messages[start:])
             try:
                 with NamedTemporaryFile(
                     mode="w", encoding="utf-8", dir=target.parent, delete=False
                 ) as file:
                     temp_path = Path(file.name)
-                    file.writelines(lines)
+                    file.writelines(streamed)
                     file.flush()
                     if existing_mode is not None:
                         # fchmod is Unix-only; chmod-by-path is the Windows
