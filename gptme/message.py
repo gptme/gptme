@@ -19,6 +19,7 @@ from rich.markup import escape as escape_markup
 from rich.syntax import Syntax
 from rich.text import Text
 from tomlkit._utils import escape_string
+from tomlkit.items import Item
 from typing_extensions import NotRequired, Self
 
 from .codeblock import Codeblock
@@ -386,6 +387,31 @@ _TOKEN_KEYS = (
 )
 
 
+def _native_toml(value: object) -> object:
+    """Convert tomlkit items to native Python values.
+
+    tomlkit cannot subclass ``bool``, so a TOML ``true`` inside an array stays
+    a ``tomlkit.items.Bool``. Those are not JSON-serializable, and ``str()``
+    emits invalid TOML ``True``. Nested tables already unwrap scalars; arrays
+    do not. Recurse through plain dicts/lists so a shallow ``dict(table)`` is
+    covered too.
+    """
+    if isinstance(value, Item):
+        return value.unwrap()
+    if isinstance(value, dict):
+        return {str(k): _native_toml(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_native_toml(v) for v in value]
+    return value
+
+
+def _plain_metadata_dict(meta: object) -> dict:
+    native = _native_toml(meta)
+    if not isinstance(native, dict):
+        raise TypeError(f"metadata must be a mapping, got {type(native).__name__}")
+    return native
+
+
 def _migrate_metadata(meta: dict) -> MessageMetadata:
     """Migrate flat token format to nested ``usage`` format.
 
@@ -393,6 +419,7 @@ def _migrate_metadata(meta: dict) -> MessageMetadata:
     New format nests them under ``usage``.  This function detects the old format
     and converts it, allowing transparent deserialization of old logs.
     """
+    meta = _plain_metadata_dict(meta)
     # Already migrated (or new format)
     if "usage" in meta or not any(k in meta for k in _TOKEN_KEYS):
         return MessageMetadata(**meta)
@@ -411,11 +438,14 @@ def _migrate_metadata(meta: dict) -> MessageMetadata:
 
 def _format_toml_value(value: object) -> str:
     """Format a value for TOML inline table, properly escaping strings."""
+    if isinstance(value, Item):
+        value = value.unwrap()
     if isinstance(value, str):
         return f'"{escape_string(value)}"'
     if isinstance(value, bool):
         # Not str(value): Python renders booleans as "True"/"False", TOML wants
-        # the lowercase literals.
+        # the lowercase literals. tomlkit.Bool is not a bool subclass, so unwrap
+        # above first.
         return "true" if value else "false"
     if isinstance(value, float):
         # repr() is the shortest exact form and valid TOML (incl. inf/nan);
@@ -599,7 +629,7 @@ class Message:
             d["call_id"] = self.call_id
         # Only serialize metadata if it has content (compact storage)
         if self.metadata:
-            meta_dict = dict(self.metadata)
+            meta_dict = _plain_metadata_dict(self.metadata)
             # Ensure nested usage dict is also a plain dict (not tomlkit types)
             usage = meta_dict.get("usage")
             if isinstance(usage, dict):
@@ -932,7 +962,7 @@ def print_msg(
             if m.call_id:
                 event["call_id"] = m.call_id
             if m.metadata:
-                meta_dict = dict(m.metadata)
+                meta_dict = _plain_metadata_dict(m.metadata)
                 # Ensure nested usage dict is also a plain dict (not tomlkit types),
                 # same as to_dict() — avoids default=str garbling structured data.
                 usage = meta_dict.get("usage")
