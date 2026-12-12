@@ -231,8 +231,15 @@ class Log:
         if len(prefix) > len(self.messages):
             return False
         if not prefix:
-            # Nothing known-persisted: appending would duplicate existing lines.
-            return not output.exists()
+            if not output.exists():
+                return True
+            # A zero-byte file we loaded (cursor at offset 0) is still safe to
+            # append to while it stays empty. Anything else would duplicate
+            # existing lines.
+            try:
+                return self.persisted_size == 0 and output.stat().st_size == 0
+            except OSError:
+                return False
         try:
             if (
                 self.persisted_size is None
@@ -263,7 +270,11 @@ class Log:
         prefix and deletes the message. Truncation, in-place edits or a
         different destination are not appends and keep rewrite semantics.
         """
-        if not self.persisted or self.persisted_path != output.resolve():
+        if self.persisted_path != output.resolve():
+            return 0, ()
+        # With nothing persisted, only a zero-byte cursor proves the whole file
+        # is another writer's tail; otherwise it may be rows we failed to read.
+        if not self.persisted and self.persisted_size != 0:
             return 0, ()
         try:
             if (
@@ -1647,7 +1658,19 @@ class LogManager:
         # unlocked load of this transcript must still prohibit later writes.
         if unreadable:
             manager._unreadable_transcripts[branch] = logfile
-        if log.messages:
+        if not log.messages:
+            # A zero-byte file still gets a cursor at offset 0 with the file's
+            # identity, so the first write takes the append path and merges
+            # rows another writer appended meanwhile instead of replacing the
+            # file. ``loaded`` stays unset: initial messages are ours to write.
+            branch_log = manager._branches[manager.current_branch]
+            manager._branches[manager.current_branch] = branch_log.replace(
+                persisted=log.persisted,
+                persisted_path=log.persisted_path,
+                persisted_size=log.persisted_size,
+                persisted_file_id=log.persisted_file_id,
+            )
+        else:
             # Attach append-cursor metadata to the branch we just loaded, not
             # to manager.log — that may already be a restored compacted view.
             branch_log = manager._branches[manager.current_branch]
