@@ -21,8 +21,6 @@ from pathlib import Path
 from typing import cast, get_args
 
 import click
-import multiprocessing_logging
-from tabulate import tabulate
 
 from ..config import get_config
 from ..llm.models import get_model
@@ -365,6 +363,8 @@ def print_model_results(model_results: dict[ModelConfig, list[EvalResult]]):
 
 
 def print_model_results_table(model_results: dict[ModelConfig, list[EvalResult]]):
+    from tabulate import tabulate  # deferred: only needed to print tables
+
     test_names = sort_tests(
         {result.name for results in model_results.values() for result in results}
     )
@@ -401,6 +401,8 @@ def print_model_results_table(model_results: dict[ModelConfig, list[EvalResult]]
 
 
 def aggregate_and_display_results(result_files: list[str]):
+    from tabulate import tabulate  # deferred: only needed to print tables
+
     all_results: dict[ModelConfig, dict[str, dict]] = {}
     for file in result_files:
         for config, model_results in read_results_from_csv(file).items():
@@ -888,6 +890,8 @@ def _multiprocessing_logging() -> Generator[None, None, None]:
     and strip ``exc_info`` from every later record before other handlers see it.
     Scope the wrappers to the eval run and restore the original handlers after.
     """
+    import multiprocessing_logging  # deferred: only needed while evals run
+
     root = logging.getLogger()
     before = list(root.handlers)
     multiprocessing_logging.install_mp_handler(root)

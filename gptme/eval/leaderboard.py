@@ -84,7 +84,33 @@ def _derive_test_sets() -> tuple[frozenset[str], frozenset[str]]:
     return frozenset(basic), frozenset(practical)
 
 
-BASIC_TESTS, PRACTICAL_TESTS = _derive_test_sets()
+_TEST_SETS: tuple[frozenset[str], frozenset[str]] | None = None
+
+
+def _test_sets() -> tuple[frozenset[str], frozenset[str]]:
+    """BASIC_TESTS / PRACTICAL_TESTS, derived on first use.
+
+    Importing the suite registry loads every eval suite (and gptme.message /
+    gptme.tools), which `gptme-eval-trends --help` and
+    `parse_model_format` callers do not need.
+    """
+    global _TEST_SETS
+    if _TEST_SETS is None:
+        _TEST_SETS = _derive_test_sets()
+    return _TEST_SETS
+
+
+def __getattr__(name: str) -> frozenset[str]:
+    # Keep `from gptme.eval.leaderboard import BASIC_TESTS, PRACTICAL_TESTS` working.
+    if name == "BASIC_TESTS":
+        return _test_sets()[0]
+    if name == "PRACTICAL_TESTS":
+        return _test_sets()[1]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | {"BASIC_TESTS", "PRACTICAL_TESTS"})
 
 
 def _split_provider_pin(model: str) -> tuple[str, str]:
@@ -244,6 +270,7 @@ def aggregate_results(results: list[dict], min_tests: int = 4) -> list[dict]:
     For each model, picks the best tool format and computes pass rates
     on basic and practical test suites.
     """
+    BASIC_TESTS, PRACTICAL_TESTS = _test_sets()
     # Group by (model, format) -> test -> latest result
     model_fmt: dict[tuple[str, str], dict[str, list[dict]]] = defaultdict(
         lambda: defaultdict(list)
@@ -725,6 +752,7 @@ def aggregate_per_test(
         (model_names, test_names, matrix) where matrix[model][test] is
         True/False/None (not tested).
     """
+    BASIC_TESTS, PRACTICAL_TESTS = _test_sets()
     # Group by (model, format) -> test -> runs
     model_fmt: dict[tuple[str, str], dict[str, list[dict]]] = defaultdict(
         lambda: defaultdict(list)
@@ -820,6 +848,7 @@ def format_per_test_html(
     matrix: dict[str, dict[str, bool | None]],
 ) -> str:
     """Format per-test breakdown as a self-contained HTML page."""
+    BASIC_TESTS, PRACTICAL_TESTS = _test_sets()
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     display_names = [normalize_model(m) for m in model_names]
 
