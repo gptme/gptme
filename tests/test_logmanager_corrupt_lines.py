@@ -294,3 +294,25 @@ def test_cli_resume_refuses_to_modify_unreadable_transcript(
         assert logfile.read_bytes() == UNREADABLE
 
     assert sent == []
+
+
+def test_rewrite_keeps_skipped_rows_in_a_sidecar(tmp_path: Path):
+    """gptme/gptme#5987: a full rewrite (undo/edit/fork) erased unreadable rows."""
+    bad = [
+        b'{"role": "assistant", "content": "reply B", "metadata": ["oops"]}',
+        b'{"role": "user", "content": "text C", "timestamp": null}',
+        b'{"role": "user", "content": "trailing comma",}',
+        b'{"role": "user", "content": "bad \xff byte", "files": null}',
+    ]
+    conv = _write(tmp_path, GOOD, *(row + b"\n" for row in bad))
+    log = Log.read_jsonl(conv)
+    assert [m.content for m in log.messages] == ["hello"]
+
+    log.write_jsonl(conv)  # full rewrite, as undo/edit/fork do
+    log.write_jsonl(conv)  # a second rewrite must not duplicate rows
+
+    assert [m.content for m in Log.read_jsonl(conv).messages] == ["hello"]
+    sidecar = tmp_path / "conversation.jsonl.skipped"
+    assert sidecar.read_bytes().splitlines() == bad
+    assert sidecar.stat().st_mode & 0o777 == 0o600
+    assert list(tmp_path.glob("*.jsonl")) == [conv]

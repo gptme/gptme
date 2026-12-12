@@ -1103,7 +1103,11 @@ def test_read_jsonl_with_partial_tail_rewrites_before_append(tmp_path: Path):
     with _record_open_calls() as calls:
         log.write_jsonl(jsonl_file, append=True)
 
-    assert calls[0]["mode"] == "w"
+    # The unreadable partial tail goes to the sidecar first (gptme/gptme#5987),
+    # then the transcript is rewritten rather than appended to.
+    assert [call["mode"] for call in calls[:2]] == ["ab", "w"]
+    sidecar = tmp_path / "conversation.jsonl.skipped"
+    assert sidecar.read_bytes() == b'{"role":"assistant","content":"partial\n'
     assert [message.content for message in Log.read_jsonl(jsonl_file)] == [
         "first",
         "second",
