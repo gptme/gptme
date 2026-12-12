@@ -959,6 +959,66 @@ def test_extract_codeblocks_arithmetic_and_quoted_shift_inside_double_quotes():
         ]
 
 
+def test_extract_codeblocks_hash_glued_to_quoted_command_substitution():
+    """``#`` glued to ``"$(...)"`` stays in the word, so a later heredoc is real.
+
+    The closing ``)`` of the substitution cleared ``in_word`` while the scanner
+    was still inside that double-quoted word. The matching ``"`` does not set
+    ``in_word``, so ``#`` ended the line and ``<<`` was never registered. A bare
+    fence in the heredoc then closed the block early. In bash,
+    ``echo "$(date)"#tag <<'EOF'`` is one word plus a heredoc. Regression from
+    the review on gptme/gptme#6045.
+    """
+    shell = "echo \"$(date)\"#tag <<'EOF'\n```\ninside\nEOF"
+    markdown = f"```shell\n{shell}\n```\nprose\n"
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("shell", shell)]
+    assert find_unterminated_heredocs(markdown) == []
+
+
+def test_extract_codeblocks_comment_after_quoted_command_substitution():
+    """A ``#`` after whitespace is still a comment, so its ``<<`` stays inert."""
+    markdown = """```shell
+echo "$(date)" # note <<'EOF'
+```
+prose
+
+```python
+print(1)
+```
+"""
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", "echo \"$(date)\" # note <<'EOF'"),
+        Codeblock("python", "print(1)"),
+    ]
+
+
+def test_extract_codeblocks_hash_glued_to_nested_command_substitution():
+    """``#`` glued to a nested ``$(...)`` stays in the word; a grouping ``)`` does not.
+
+    ``echo "$(echo $(date)#tag <<'EOF' ...)"`` is one word plus a heredoc, same
+    as bash (``$(date)#tag`` prints the tag). ``(echo hi)#note`` starts a
+    comment, so ``<<`` on that line is inert and the next fence closes the block.
+    """
+    shell = "echo \"$(echo $(date)#tag <<'EOF'\n```\ninside\nEOF\n)\""
+    markdown = f"```shell\n{shell}\n```\nprose\n"
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("shell", shell)]
+    assert find_unterminated_heredocs(markdown) == []
+
+    commented = """```shell
+echo "$( (echo hi)#note <<'EOF'
+```
+prose
+
+```python
+print(1)
+```
+"""
+    assert Codeblock.iter_from_markdown(commented) == [
+        Codeblock("shell", "echo \"$( (echo hi)#note <<'EOF'"),
+        Codeblock("python", "print(1)"),
+    ]
+
+
 def test_extract_codeblocks_multiline_expansion_shift_is_not_a_heredoc():
     """``<<`` inside a ``${...}`` that spans lines is literal, not a heredoc.
 
