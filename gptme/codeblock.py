@@ -156,6 +156,13 @@ _ANSI_C_SIMPLE = dict(zip(r"""abefnrtvE\'"?""", "\a\b\x1b\f\n\r\t\v\x1b\\'\"?"))
 _ARITHMETIC_KEYWORD = re.compile(
     r"(?:^|[ \t;&|()])(?:if|elif|while|until|for|then|do|else)\Z"
 )
+# A word as the ``case`` tracking in command substitutions sees it: a bare
+# keyword-shaped word up to a blank or operator. Other words match as "".
+_SHELL_WORD = re.compile(r"(?:[A-Za-z]+|[!{])(?=[ \t;&|()<>]|\Z)")
+# Reserved words after which the next word is still in command position.
+_COMMAND_PREFIX_WORDS = frozenset(
+    {"!", "{", "do", "elif", "else", "if", "then", "time", "until", "while"}
+)
 
 
 def _decode_ansi_c_quote(value: str) -> str:
@@ -286,11 +293,43 @@ class _CmdSub:
     parenthesis opened inside the substitution, whether closing it continues
     the current word (the ``(`` of a nested ``$(``) or starts a new one (a
     grouping subshell).
+
+    ``cases`` tracks open ``case`` commands so the ``)`` ending a pattern does
+    not close the substitution (gptme/gptme#6067). Each entry is ``subject``
+    (before the subject word), ``in`` (before ``in``), ``pattern`` (before the
+    pattern's ``)``) or ``body``. ``at_command`` is true when the next word is
+    in command position, where ``case`` and ``esac`` are reserved words.
     """
 
     depth: int
     quote: str
     continues_word: list[bool] = field(default_factory=list)
+    cases: list[str] = field(default_factory=list)
+    at_command: bool = True
+
+    def see_word(self, word: str) -> None:
+        """Update ``case`` tracking for a word starting here (``""`` if not bare)."""
+        state = self.cases[-1] if self.cases else ""
+        if state == "subject":
+            self.cases[-1] = "in"
+            return
+        if state == "in":
+            if word == "in":
+                self.cases[-1] = "pattern"
+            return
+        if state == "pattern":
+            if word == "esac":
+                self.cases.pop()
+                self.at_command = False
+            return
+        if self.at_command:
+            if word == "case":
+                self.cases.append("subject")
+            elif word == "esac" and state == "body":
+                self.cases.pop()
+            elif word in _COMMAND_PREFIX_WORDS:
+                return
+        self.at_command = False
 
 
 @dataclass
@@ -335,6 +374,9 @@ class _ShellFenceState:
     def scan(self, line: str, *, allow_heredoc: bool) -> None:
         if not self.continued and not self.quote and not self.arithmetic_depth:
             self.in_word = False
+            if self.cmdsubs:
+                # A newline ends a command inside the substitution.
+                self.cmdsubs[-1].at_command = True
         self.continued = False
         i = 0
         if self.expansion is not None:
@@ -396,6 +438,15 @@ class _ShellFenceState:
                 continue
             if char == "#" and not self.in_word and not self.arithmetic_depth:
                 break
+            if (
+                self.cmdsubs
+                and not self.in_word
+                and not self.arithmetic_depth
+                and char not in " \t"
+                and char not in _SHELL_OPERATORS
+            ):
+                word = _SHELL_WORD.match(line, i)
+                self.cmdsubs[-1].see_word(word.group() if word else "")
             if line.startswith("$'", i):
                 self.quote = "$'"
                 self.in_word = True
@@ -428,8 +479,18 @@ class _ShellFenceState:
                 continue
             elif self.cmdsubs and char in "()":
                 frame = self.cmdsubs[-1]
+                if frame.cases[-1:] == ["pattern"]:
+                    # ``(`` may open a pattern and ``)`` ends it; neither
+                    # nests or closes the substitution.
+                    if char == ")":
+                        frame.cases[-1] = "body"
+                        frame.at_command = True
+                    self.in_word = False
+                    i += 1
+                    continue
                 if char == "(":
                     frame.depth += 1
+                    frame.at_command = True
                     # The ``(`` of a nested ``$(`` continues the surrounding
                     # word when it closes (``$(date)#tag``). A grouping ``(``
                     # does not: ``(echo hi)#note`` starts a comment.
@@ -452,9 +513,22 @@ class _ShellFenceState:
                             if frame.continues_word
                             else False
                         )
+                        frame.at_command = False
                 i += 1
                 continue
+            elif (
+                self.cmdsubs
+                and self.cmdsubs[-1].cases[-1:] == ["body"]
+                and line.startswith((";;", ";&"), i)
+            ):
+                # ``;;``, ``;&`` and ``;;&`` end a case item; a pattern follows.
+                self.cmdsubs[-1].cases[-1] = "pattern"
+                self.in_word = False
+                i += 3 if line.startswith(";;&", i) else 2
+                continue
             elif char in " \t" or char in _SHELL_OPERATORS:
+                if self.cmdsubs and char in ";&|":
+                    self.cmdsubs[-1].at_command = True
                 self.in_word = False
                 i += 1
                 continue

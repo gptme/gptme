@@ -941,6 +941,63 @@ def test_extract_codeblocks_unterminated_heredoc_in_quoted_command_substitution(
     ]
 
 
+@pytest.mark.parametrize(
+    "shell",
+    [
+        # The reproduction from gptme/gptme#6067.
+        """echo "$(case x in x) cat <<'EOF'
+27" monitor
+EOF
+;; esac)\"""",
+        # Optional leading ``(``, several items and ``;&``/``;;&`` terminators.
+        """echo "$(case x in (y) echo y ;& (x) cat <<'EOF'
+27" monitor
+EOF
+;;& *) : ;; esac)\"""",
+        # Multiline, with a case nested in an item body.
+        """echo "$(case x in
+  x)
+    case y in y) cat <<'EOF'
+27" monitor
+EOF
+    ;; esac
+    ;;
+esac)\"""",
+    ],
+)
+def test_extract_codeblocks_case_pattern_in_quoted_command_substitution(shell: str):
+    """A case pattern's ``)`` does not close a ``"$(...)"`` (gptme/gptme#6067)."""
+    markdown = f'```shell\n{shell}\n```\n```python\nprint("after")\n```\n'
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", shell),
+        Codeblock("python", 'print("after")'),
+    ]
+    assert find_unterminated_heredocs(markdown) == []
+
+
+@pytest.mark.parametrize(
+    "shell",
+    [
+        # ``case`` is only reserved in command position.
+        'echo "$(echo case x in y)"',
+        # A quoted keyword is an ordinary word.
+        "echo \"$('case' x in y)\"",
+        'echo "$(echo "case" x in y)"',
+        # A finished case does not affect a later ``)``.
+        'echo "$(case x in x) echo hi ;; esac; echo y)"',
+    ],
+)
+def test_extract_codeblocks_case_keyword_controls_in_quoted_substitution(
+    shell: str,
+):
+    """Only a reserved ``case`` makes a later ``)`` a pattern terminator."""
+    markdown = f"```shell\n{shell}\n```\n\nprose\n\n```python\nprint(1)\n```\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", shell),
+        Codeblock("python", "print(1)"),
+    ]
+
+
 def test_extract_codeblocks_arithmetic_and_quoted_shift_inside_double_quotes():
     """``<<`` in ``"$((...))"`` or after a finished ``"$(...)"`` is not a heredoc."""
     shells = [
