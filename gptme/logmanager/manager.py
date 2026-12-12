@@ -2384,7 +2384,8 @@ def _preserve_skipped_rows(target: Path) -> None:
     if not skipped:
         return
     sidecar = target.with_name(target.name + ".skipped")
-    known = set(sidecar.read_bytes().splitlines()) if sidecar.exists() else set()
+    existing = sidecar.read_bytes() if sidecar.exists() else b""
+    known = set(existing.splitlines())
     new = [row for row in dict.fromkeys(skipped) if row not in known]
     if not new:
         return
@@ -2405,6 +2406,10 @@ def _preserve_skipped_rows(target: Path) -> None:
                 os.fchmod(file.fileno(), mode)
             else:
                 os.chmod(sidecar, mode)
+        # A previous interrupted write may have left an unterminated fragment.
+        # Keep it, but separate it from the next row so recovery stays usable.
+        if existing and not existing.endswith(b"\n"):
+            file.write(b"\n")
         file.writelines(row + b"\n" for row in new)
         file.flush()
         os.fsync(file.fileno())

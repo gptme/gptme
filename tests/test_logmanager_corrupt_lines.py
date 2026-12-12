@@ -345,3 +345,25 @@ def test_skipped_rows_sidecar_preserves_transcript_permissions(
     assert sidecar.read_bytes() == b"broken row\n"
     assert sidecar.stat().st_mode & 0o777 == mode
     assert conv.stat().st_mode & 0o777 == mode
+
+
+@pytest.mark.parametrize("tail", [b"broken", b"broken row"])
+def test_skipped_rows_retry_after_partial_sidecar_write(tmp_path: Path, tail: bytes):
+    """An interrupted append must not glue the next recovery row to its tail."""
+    conv = _write(tmp_path, GOOD, b"broken row\nanother broken row\n")
+    sidecar = conv.with_name(conv.name + ".skipped")
+    sidecar.write_bytes(b"previous row\n" + tail)
+    log = Log.read_jsonl(conv)
+
+    log.write_jsonl(conv)
+
+    expected = b"previous row\n" + tail + b"\n"
+    if tail != b"broken row":
+        expected += b"broken row\n"
+    expected += b"another broken row\n"
+    assert sidecar.read_bytes() == expected
+    assert [m.content for m in Log.read_jsonl(conv).messages] == ["hello"]
+    with conv.open("ab") as file:
+        file.write(b"broken row\nanother broken row\n")
+    log.write_jsonl(conv)
+    assert sidecar.read_bytes() == expected
