@@ -274,6 +274,50 @@ def test_refresh_replaces_client_after_server_config_changes(
     assert [spec.name for spec in specs] == ["race-server.ping"]
 
 
+def test_refresh_snapshots_definition_before_connect(
+    registry: dict[str, MCPClient],
+) -> None:
+    from mcp.types import Tool
+
+    connecting = Event()
+    release = Event()
+    created: list[MagicMock] = []
+    listing = ListToolsResult(
+        tools=[Tool(name="ping", inputSchema={"type": "object", "properties": {}})]
+    )
+
+    def make_client(*, config: Config) -> MagicMock:
+        client = MagicMock(spec=MCPClient)
+        client.tools = listing
+
+        def connect(name: str) -> tuple[ListToolsResult, MagicMock]:
+            connecting.set()
+            assert release.wait(5), "test did not release connect"
+            return listing, MagicMock()
+
+        client.connect.side_effect = connect
+        created.append(client)
+        return client
+
+    with (
+        patch("gptme.mcp.client.MCPClient", side_effect=make_client),
+        ThreadPoolExecutor(1) as pool,
+    ):
+        config = adapter.get_config()
+        first = pool.submit(adapter.create_mcp_tools, config)
+        assert connecting.wait(5)
+        assert config.user.mcp is not None
+        config.user.mcp.servers[0].command = "changed"
+        release.set()
+        first.result(5)
+        specs = adapter.create_mcp_tools(config)
+
+    assert len(created) == 2
+    created[0].close.assert_called_once()
+    assert adapter._mcp_clients == {"race-server": created[1]}
+    assert [spec.name for spec in specs] == ["race-server.ping"]
+
+
 def test_refresh_reuses_reconnected_client(
     registry: dict[str, MCPClient],
 ) -> None:

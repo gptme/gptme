@@ -299,13 +299,15 @@ def _reconnect_mcp_client(
         else MCPClient(config=config)
     )
     try:
+        connected_definition = discovery.snapshot_named_definition(config, server_name)
         new_client.copy_session_settings_from(old_client)
         tools, session = new_client.connect(server_name)
     except Exception:
         new_client.close()
         raise
 
-    discovery.remember_config_definition(new_client, config, server_name)
+    if connected_definition is not None:
+        discovery.remember_definition(new_client, connected_definition)
     with _mcp_registry_lock:
         current = clients.get(server_name)
         if current is old_client:
@@ -573,13 +575,10 @@ def create_mcp_tools(
                         )
                     continue
             client = MCPClient(config=client_config)
-
-            # Connect to server
+            connected_definition = discovery.snapshot_definition(server_config)
             tools, session = client.connect(server_config.name)
-
-            # Store the client in the caller-selected registry for execution/restart.
             client_registry[server_config.name] = client
-            discovery.remember_definition(client, server_config)
+            discovery.remember_definition(client, connected_definition)
             owned_this_call.append(server_config.name)
 
             server_specs = _build_tool_specs_for_server(

@@ -31,11 +31,16 @@ def remember_definition(client: MCPClient, server: MCPServerConfig) -> None:
     _definitions[client] = deepcopy(server)
 
 
-def remember_config_definition(client: MCPClient, config: Config, name: str) -> None:
+def snapshot_definition(server: MCPServerConfig) -> MCPServerConfig:
+    """Copy a definition before connect so later in-place edits are not recorded."""
+    return deepcopy(server)
+
+
+def snapshot_named_definition(config: Config, name: str) -> MCPServerConfig | None:
     for server in config.mcp.servers:
         if server.name == name:
-            remember_definition(client, server)
-            break
+            return deepcopy(server)
+    return None
 
 
 def discard_changed_client(
