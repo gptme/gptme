@@ -44,7 +44,9 @@ def snapshot_named_definition(config: Config, name: str) -> MCPServerConfig | No
 
 
 def discard_changed_client(
-    clients: dict[str, MCPClient], server: MCPServerConfig
+    clients: dict[str, MCPClient],
+    server: MCPServerConfig,
+    tool_names: dict[str, list[str]],
 ) -> None:
     """Close stale config-side clients before discovery reserves a replacement.
 
@@ -58,6 +60,14 @@ def discard_changed_client(
             client.close()
         finally:
             if clients.get(server.name) is client:
+                from ..tools import remove_from_tools_cache, unload_dynamic_tool_specs
+
+                # The replacement can fail or expose a different tool listing.
+                # Remove old specs even when close raises, before losing the
+                # registry entry through which unload could otherwise find them.
+                names = tool_names.pop(server.name, [])
+                unload_dynamic_tool_specs(names)
+                remove_from_tools_cache(names)
                 del clients[server.name]
 
 
@@ -70,6 +80,9 @@ def serialize_global_discovery(function: Callable[P, T]) -> Callable[P, T]:
 
     Explicit ``clients`` registries are session-scoped and bypass this lock.
     Reentrant because tool setup may itself trigger a synchronous reconnect.
+    This deliberately serializes reconnects even for unrelated servers during
+    discovery (including connect timeouts); the per-name load reservation is
+    separate. Avoiding that latency requires per-server discovery coordination.
     """
 
     @wraps(function)

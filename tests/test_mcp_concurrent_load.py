@@ -453,3 +453,54 @@ def test_refresh_tracks_reconnected_tool_names_for_unload(
 
     assert get_tool("race-server.pong") is None
     clients[1].close.assert_called_once()
+
+
+@pytest.mark.parametrize("replacement_fails", [False, True])
+def test_changed_definition_removes_previous_tools(
+    registry: dict[str, MCPClient], replacement_fails: bool
+) -> None:
+    from mcp.types import Tool
+
+    from gptme.tools import (
+        _get_available_tools_cache,
+        _set_available_tools_cache,
+        get_tool,
+        load_dynamic_tool_specs,
+    )
+
+    old = MagicMock(spec=MCPClient)
+    old.tools = ListToolsResult(
+        tools=[Tool(name="ping", inputSchema={"type": "object", "properties": {}})]
+    )
+    old.connect.return_value = (old.tools, MagicMock())
+    replacement = MagicMock(spec=MCPClient)
+    replacement.tools = ListToolsResult(
+        tools=[Tool(name="pong", inputSchema={"type": "object", "properties": {}})]
+    )
+    replacement.connect.return_value = (replacement.tools, MagicMock())
+    if replacement_fails:
+        replacement.connect.side_effect = RuntimeError("replacement failed")
+    config = adapter.get_config()
+    with patch("gptme.mcp.client.MCPClient", side_effect=[old, replacement]):
+        initial_specs = adapter.create_mcp_tools(config)
+        load_dynamic_tool_specs(initial_specs)
+        _set_available_tools_cache(initial_specs)
+        assert get_tool("race-server.ping") is not None
+        assert config.user.mcp is not None
+        config.user.mcp.servers[0].command = "changed"
+        load_dynamic_tool_specs(adapter.create_mcp_tools(config))
+
+    # Previously registered specs must disappear even if replacement fails.
+    assert get_tool("race-server.ping") is None
+    assert _get_available_tools_cache() == []
+    old.close.assert_called_once()
+    if replacement_fails:
+        assert adapter._mcp_clients == {}
+        assert "race-server" not in adapter._config_server_tool_names
+        assert get_tool("race-server.pong") is None
+        replacement.close.assert_called_once()
+    else:
+        assert get_tool("race-server.pong") is not None
+        assert adapter._config_server_tool_names["race-server"] == ["race-server.pong"]
+        assert "Successfully unloaded" in adapter.unload_mcp_server("race-server")
+        assert get_tool("race-server.pong") is None

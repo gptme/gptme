@@ -550,7 +550,9 @@ def create_mcp_tools(
         reserved: list[str] = []
         try:
             if clients is None:
-                discovery.discard_changed_client(_mcp_clients, server_config)
+                discovery.discard_changed_client(
+                    _mcp_clients, server_config, _config_server_tool_names
+                )
                 with _loading_lock:
                     if server_config.name in _loading_servers:
                         continue
