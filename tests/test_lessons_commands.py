@@ -282,6 +282,14 @@ class TestLessonShow:
 class TestLessonRefresh:
     """Tests for _lesson_refresh function."""
 
+    @pytest.fixture(autouse=True)
+    def _reset_live_index(self):
+        # A successful refresh installs its (mocked) index as the live one.
+        from gptme.tools.lessons import _lesson_index_var
+
+        yield
+        _lesson_index_var.set(None)
+
     def test_lesson_refresh_success(self, mock_lesson_index):
         """Test successful lesson refresh."""
         result = _lesson_refresh()
