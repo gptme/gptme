@@ -43,6 +43,21 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _configure_worker_logging() -> None:
+    """Install eval logging in spawn/forkserver workers that never call ``main()``.
+
+    Importing ``gptme.eval.main`` must not configure logging (see
+    ``configure_logging``). ProcessPoolExecutor and nested ``Process``
+    workers re-import the ``gptme-eval`` entry point as ``__mp_main__``
+    and then run :func:`execute` / :func:`act_process` without going
+    through ``main()``. Call this at those entry points so INFO logs
+    still reach inherited stderr. Idempotent when handlers already exist.
+    """
+    from .main import configure_logging
+
+    configure_logging()
+
+
 def count_tool_calls(messages: list["Message"]) -> int:
     """Count runnable tool calls in a conversation log.
 
@@ -356,6 +371,7 @@ def execute(
     """
     Executes the code for a specific model with a timeout.
     """
+    _configure_worker_logging()
     logger.info(f'Running "{test["name"]}" for {agent.model}')
     time_gen = 0.0
     time_run = 0.0
@@ -677,7 +693,9 @@ def act_process(
     parallel: bool,
     suppress_output: bool = False,
 ):
-    # Configure logging for this subprocess
+    # Configure logging for this subprocess. Spawn/forkserver children do not
+    # inherit the parent's handlers, and they never call main().
+    _configure_worker_logging()
     subprocess_logger = logging.getLogger(f"gptme.eval:{agent.model}@{test_name}")
     subprocess_logger.setLevel(logging.INFO)
 

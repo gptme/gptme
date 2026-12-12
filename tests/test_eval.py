@@ -1660,6 +1660,7 @@ def test_eval_cli_logging_respects_existing_root_handlers():
     state = _run_logging_probe(
         "import logging\n"
         "logging.basicConfig(level=logging.ERROR)\n"
+        "logging.getLogger('httpx').setLevel(logging.DEBUG)\n"
         "from click.testing import CliRunner\n"
         "from gptme.eval.main import main\n"
         "r = CliRunner().invoke(main, ['--list'])\n"
@@ -1667,6 +1668,18 @@ def test_eval_cli_logging_respects_existing_root_handlers():
     )
     assert state["handlers"] == 1
     assert state["root"] == logging.ERROR
+    assert state["httpx"] == logging.DEBUG
+
+
+def test_eval_worker_entrypoints_configure_logging():
+    """Spawn workers never call main(); execute/act_process must configure."""
+    state = _run_logging_probe(
+        "from gptme.eval.run import _configure_worker_logging\n"
+        "_configure_worker_logging()\n" + _LOGGING_STATE
+    )
+    assert state["handlers"] == 1
+    assert state["root"] == logging.INFO
+    assert state["httpx"] == logging.WARNING
 
 
 @pytest.mark.parametrize(

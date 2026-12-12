@@ -43,26 +43,32 @@ logger = logging.getLogger(__name__)
 
 
 def configure_logging() -> None:
-    """Configure root logging for the ``gptme-eval`` CLI.
+    """Configure root logging for the ``gptme-eval`` CLI and its workers.
 
     Logging policy: entry points own logging configuration; importing
     ``gptme.eval`` or any of its submodules must not touch the root logger.
     This is called from :func:`main` (``gptme-eval`` / ``python -m gptme.eval``)
-    and applies INFO level with fully-qualified logger names, and quiets
-    ``httpx`` to WARNING. ``logging.basicConfig`` is a no-op if the root logger
-    already has handlers, so an embedding application's setup wins.
+    and from eval worker entry points (``execute`` / ``act_process``). Spawn
+    and forkserver workers re-import this module as ``__mp_main__`` but never
+    call ``main()``, so without those calls they have no root handlers.
+    Applies INFO level with fully-qualified logger names, and quiets
+    ``httpx`` to WARNING when this function is the one installing handlers.
+    ``logging.basicConfig`` is a no-op if the root logger already has handlers,
+    so an embedding application's setup wins — including its ``httpx`` level.
 
     Other entry points configure their own logging: ``gptme-dspy`` in its group
     callback (``-v`` for DEBUG), ``gptme-eval-swebench`` at import of its CLI
     module, while ``gptme-eval-trends`` and ``gptme-eval-tbench`` only write
     user-facing output via ``print``/``click.echo``.
     """
+    already_configured = bool(logging.getLogger().handlers)
     logging.basicConfig(
         level=logging.INFO,
         # helpful in debugging: %(processName)s
         format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
     )
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    if not already_configured:
+        logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 # Heavy dependencies are resolved on first call so that `gptme-eval --help`
