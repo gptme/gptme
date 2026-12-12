@@ -385,7 +385,9 @@ class Log:
             finally:
                 if temp_path is not None:
                     temp_path.unlink(missing_ok=True)
-        info = output.stat()
+        # An append cursor belongs to the handle we wrote, not a replacement
+        # that may have landed after the inode check. Keep later drift visible.
+        info = written if append_safe else output.stat()
         return self.replace(
             loaded=None,
             messages=messages,

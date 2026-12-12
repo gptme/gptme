@@ -56,3 +56,58 @@ def test_write_jsonl_append_racing_a_replace_is_rewritten(
     assert on_disk == ["prompt", "resume", "reply"]
     assert [m.content for m in saved.messages] == on_disk
     assert saved.persisted_size == jsonl_file.stat().st_size
+
+
+def test_write_jsonl_replace_after_inode_check_keeps_written_cursor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A replace after the check must not be adopted as our append cursor."""
+    jsonl_file = tmp_path / "conversation.jsonl"
+    prompt = Message("user", "prompt")
+    stale = Log([prompt]).write_jsonl(jsonl_file, append=True)
+    original_id = stale.persisted_file_id
+    stale = stale.append(Message("assistant", "reply"))
+
+    real_fstat = manager_module.os.fstat
+    real_stat = Path.stat
+    written = None
+    raced = False
+
+    def capture_fstat(fd):
+        nonlocal written
+        written = real_fstat(fd)
+        return written
+
+    def racing_stat(path, *args, **kwargs):
+        nonlocal raced
+        info = real_stat(path, *args, **kwargs)
+        if path == jsonl_file and written is not None and not raced:
+            raced = True
+            # The check sees the append inode, but a rewrite lands before
+            # write_jsonl can take its final path-based cursor snapshot.
+            Log([prompt, Message("user", "resume")]).write_jsonl(jsonl_file)
+        return info
+
+    monkeypatch.setattr(manager_module.os, "fstat", capture_fstat)
+    monkeypatch.setattr(Path, "stat", racing_stat)
+    saved = stale.write_jsonl(jsonl_file, append=True)
+
+    assert raced and written is not None
+    assert saved.persisted_file_id == original_id
+    assert saved.persisted_size == written.st_size
+    assert saved.persisted_file_id != (
+        jsonl_file.stat().st_dev,
+        jsonl_file.stat().st_ino,
+    )
+
+    # The next write must detect the replacement instead of silently adopting
+    # its cursor and leaving the acknowledged reply on the orphaned inode.
+    saved = saved.append(Message("assistant", "next reply")).write_jsonl(
+        jsonl_file, append=True
+    )
+    on_disk = [m.content for m in Log.read_jsonl(jsonl_file)]
+    # The replacement diverged from our acknowledged prefix, so existing
+    # rewrite semantics retain our local history rather than merging it.
+    assert on_disk == ["prompt", "reply", "next reply"]
+    assert [m.content for m in saved] == on_disk
+    assert saved.persisted_size == jsonl_file.stat().st_size
