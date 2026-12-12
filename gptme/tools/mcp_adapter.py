@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
 from gptme.config import Config, MCPConfig, MCPServerConfig, get_config, set_config
 
+from ..mcp.discovery import serialize_global_discovery
 from ..message import Message
 from ..util.ask_execute import execute_with_confirmation
 from .base import (
@@ -86,12 +87,8 @@ def _cap_server_tool_descriptions(specs: list[ToolSpec]) -> list[ToolSpec]:
 # Global storage for MCP clients
 _mcp_clients: dict[str, MCPClient] = {}
 
-# Names whose load is between the already-loaded check and publication. A
-# reservation keeps a concurrent load of the same name from connecting a
-# second client that would overwrite, and leak, the first (gptme/gptme#5985).
-# create_mcp_tools also reserves names so a capabilities refresh and a load
-# cannot connect duplicate clients, regardless of which starts first.
-# The lock guards only the check and reservation, never connect().
+# Loads and global discovery reserve names through publication/rollback to
+# prevent duplicate clients (#5985). This lock never spans connect().
 _loading_servers: set[str] = set()
 _loading_lock = threading.Lock()
 
@@ -533,6 +530,7 @@ def _build_tool_specs_for_server(
 
 
 # Function to create MCP tools
+@serialize_global_discovery
 def create_mcp_tools(
     config: Config,
     *,

@@ -190,3 +190,52 @@ def test_load_skips_a_server_being_created_by_refresh(
             )
             adapter.create_mcp_tools(adapter.get_config())
             assert len(created) == 1
+
+
+def test_concurrent_refreshes_both_receive_tools(
+    registry: dict[str, MCPClient],
+) -> None:
+    from concurrent.futures import TimeoutError
+
+    from mcp.types import Tool
+
+    connecting = Event()
+    second_started = Event()
+    release = Event()
+    listing = ListToolsResult(
+        tools=[Tool(name="ping", inputSchema={"type": "object", "properties": {}})]
+    )
+    client = MagicMock(spec=MCPClient)
+    client.tools = listing
+
+    def connect(name: str) -> tuple[ListToolsResult, MagicMock]:
+        connecting.set()
+        assert release.wait(5), "test did not release connect"
+        return listing, MagicMock()
+
+    def refresh_again() -> list[adapter.ToolSpec]:
+        second_started.set()
+        return adapter.create_mcp_tools(adapter.get_config())
+
+    client.connect.side_effect = connect
+    with (
+        patch("gptme.mcp.client.MCPClient", return_value=client) as factory,
+        ThreadPoolExecutor(2) as pool,
+    ):
+        first = pool.submit(adapter.create_mcp_tools, adapter.get_config())
+        assert connecting.wait(5)
+        second = pool.submit(refresh_again)
+        assert second_started.wait(5)
+        try:
+            with pytest.raises(TimeoutError):
+                second.result(timeout=0.1)
+        finally:
+            release.set()
+        first_specs = first.result(5)
+        second_specs = second.result(5)
+
+    assert [spec.name for spec in first_specs] == ["race-server.ping"]
+    assert [spec.name for spec in second_specs] == ["race-server.ping"]
+    factory.assert_called_once()
+    assert registry == {}
+    assert adapter._loading_servers == set()
