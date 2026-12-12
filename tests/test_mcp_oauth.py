@@ -904,6 +904,44 @@ def test_unreadable_file_does_not_drop_a_token_for_a_known_client(
     asyncio.run(run())
 
 
+def test_unreadable_file_recovery_publishes_this_sessions_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Recovery cannot see a newer registration: it publishes a coherent pair."""
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    async def run() -> None:
+        path = tmp_path / "t.json"
+        await FileTokenStorage(path).set_client_info(_client_info())
+        a = FileTokenStorage(path)
+        assert (await a.get_client_info()).client_id == "client-1"  # type: ignore[union-attr]
+        b = FileTokenStorage(path)
+        await b.set_client_info(
+            OAuthClientInformationFull(
+                client_id="client-2",
+                redirect_uris=[AnyUrl("http://127.0.0.1:1234/callback")],
+            )
+        )
+        await b.set_tokens(_token("b-token"))
+
+        _fail_next_read(monkeypatch, path, PermissionError(13, "Permission denied"))
+        await a.set_tokens(_token("a-token"))
+
+        def stored_pair() -> tuple[str | None, str | None]:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data["client_info"]["client_id"], data["tokens"]["access_token"]
+
+        # A's registration and the tokens issued under it, never A's tokens
+        # paired with B's client.
+        assert stored_pair() == ("client-1", "a-token")
+        # B's next refresh is refused as a registration change, so the pair
+        # stays coherent.
+        await b.set_tokens(_token("b-rotated"))
+        assert stored_pair() == ("client-1", "a-token")
+
+    asyncio.run(run())
+
+
 def test_storage_oserror_is_recorded_and_names_the_token_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
