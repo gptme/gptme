@@ -150,6 +150,41 @@ def test_eval_lazy_exports_are_discoverable(module: str, names: list[str]):
     assert result.returncode == 0, result.stderr
 
 
+def test_unknown_eval_attribute_still_raises():
+    import gptme.eval
+
+    with pytest.raises(AttributeError, match="no_such_thing"):
+        gptme.eval.no_such_thing  # noqa: B018
+
+
+def test_unknown_eval_leaderboard_attribute_still_raises():
+    import gptme.eval.leaderboard as lb
+
+    with pytest.raises(AttributeError, match="no_such_thing"):
+        lb.no_such_thing  # noqa: B018
+
+
+def test_eval_package_setattr_skips_submodule_shadow():
+    """Same-named submodules must not replace the lazy Click/dict re-exports."""
+    import types
+
+    from gptme.eval import _EvalPackage
+
+    pkg = types.ModuleType("gptme.eval._setattr_probe")
+    pkg.__class__ = _EvalPackage
+    sentinel = object()
+    pkg.__setattr__("main", sentinel)
+    pkg.__setattr__("suites", sentinel)
+    assert pkg.__dict__["main"] is sentinel
+    assert pkg.__dict__["suites"] is sentinel
+    pkg.__setattr__("main", types.ModuleType("gptme.eval._setattr_probe.main"))
+    pkg.__setattr__("suites", types.ModuleType("gptme.eval._setattr_probe.suites"))
+    assert pkg.__dict__["main"] is sentinel
+    assert pkg.__dict__["suites"] is sentinel
+    pkg.__setattr__("execute", sentinel)
+    assert pkg.__dict__["execute"] is sentinel
+
+
 @pytest.mark.slow
 def test_noninteractive_cli_does_not_import_prompt_toolkit(tmp_path: Path):
     code = """
