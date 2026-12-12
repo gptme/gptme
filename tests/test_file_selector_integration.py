@@ -59,6 +59,15 @@ class TestFileItem:
         item = FileItem(f, mention_count=1)
         assert "print('hello')" in item.content
 
+    def test_file_item_content_utf8(self, tmp_path: Path):
+        """FileItem reads UTF-8 whatever the machine locale (cp1252 on Windows)."""
+        f = tmp_path / "notes.md"
+        text = "Ángel: café → 中文"
+        f.write_bytes(text.encode("utf-8"))
+
+        item = FileItem(f, mention_count=1)
+        assert item.content == text
+
     def test_file_item_content_large_file(self, tmp_path: Path):
         """Test FileItem content truncation for large files."""
         f = tmp_path / "large.py"

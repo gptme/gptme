@@ -25,7 +25,7 @@ class FileItem(ContextItem):
         try:
             if self.path.exists() and self.path.is_file():
                 # For large files, return excerpt + metadata
-                content = self.path.read_text()
+                content = self.path.read_text(encoding="utf-8")
                 if len(content) > 2000:
                     # Large file: return first 1000 chars + metadata
                     return f"{content[:1000]}...\n\n[File size: {len(content)} chars]"
