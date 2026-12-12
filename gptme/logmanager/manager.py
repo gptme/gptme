@@ -415,6 +415,39 @@ class Log:
             skipped += 1
         return skipped, tuple(tail[skipped:]), read_size, read_file_id
 
+    def _undone_prefix(self, output: Path) -> tuple[Message, ...] | None:
+        """The shorter history another manager left behind by undoing messages.
+
+        Another manager's undo replaces the file (new inode) with a strict
+        prefix of what we persisted. Appending our unsaved messages to our own
+        stale copy would resurrect the undone ones, so the caller rebases onto
+        this prefix instead. Returns ``None`` unless it is exactly that: the
+        same-inode shrink of a damaged file, a diverging rewrite, or an
+        unreadable file keep rewrite semantics, as does any local change to
+        the persisted prefix (our own edit must win over their undo).
+        """
+        if (
+            self.persisted_path != output.resolve()
+            or self.persisted_file_id is None
+            or not self.persisted
+            or len(self.messages) < len(self.persisted)
+            or any(old is not new for old, new in zip(self.persisted, self.messages))
+        ):
+            return None
+        try:
+            info = output.stat()
+            if not self._replaced(info):
+                return None
+            on_disk = Log.read_jsonl(output).messages
+        except (OSError, ValueError):
+            return None
+        if len(on_disk) >= len(self.persisted) or any(
+            disk.to_dict() != json.loads(json.dumps(old.to_dict()))
+            for old, disk in zip(self.persisted, on_disk)
+        ):
+            return None
+        return tuple(on_disk)
+
     def write_jsonl(self, path: PathLike, *, append: bool = False) -> "Log":
         output = Path(path)
         if append and self.persisted_path == output.resolve() and output.exists():
@@ -446,7 +479,12 @@ class Log:
         acked_size = 0
         acked_file_id: tuple[int, int] | None = None
         resume_cursor: tuple[int, int | None, tuple[int, int] | None] | None = None
-        if append and not append_safe:
+        undone = self._undone_prefix(output) if append and not append_safe else None
+        if undone is not None:
+            # Another manager undid messages we still hold. Keep their shorter
+            # history and add only our unsaved messages after it.
+            messages = [*undone, *messages[len(self.persisted) :]]
+        elif append and not append_safe:
             # Keep appends that landed after our snapshot. Without this the
             # size/id mismatch below would rewrite the transcript from our
             # stale copy and silently drop them (e.g. a resume/A2A append that
