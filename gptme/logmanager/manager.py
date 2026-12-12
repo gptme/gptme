@@ -426,12 +426,14 @@ class Log:
         unreadable file keep rewrite semantics, as does any local change to
         the persisted prefix (our own edit must win over their undo).
         """
+        # Snapshotting attachments on load can replace objects without an edit.
+        baseline = self.loaded if self.loaded is not None else self.persisted
         if (
             self.persisted_path != output.resolve()
             or self.persisted_file_id is None
             or not self.persisted
             or len(self.messages) < len(self.persisted)
-            or any(old is not new for old, new in zip(self.persisted, self.messages))
+            or any(old is not new for old, new in zip(baseline, self.messages))
         ):
             return None
         try:

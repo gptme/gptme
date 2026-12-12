@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from gptme.logmanager import Log, LogManager
 from gptme.message import Message
 
@@ -33,6 +35,47 @@ def test_stale_manager_append_does_not_resurrect_undone_message(tmp_path: Path):
     # The rebased manager keeps appending cleanly onto the shorter file.
     stale.append(Message("assistant", "z"))
     assert _contents(path) == ["sys", "p", "y", "z"]
+
+
+@pytest.mark.parametrize("stored_hash", [None, "missing-store-entry"])
+@pytest.mark.parametrize("local_edit", [False, True])
+def test_stale_manager_undo_with_resnapshotted_attachment(
+    tmp_path: Path, stored_hash: str | None, local_edit: bool
+) -> None:
+    """Snapshotting is not an edit, but an actual edit must still win."""
+    attachment = tmp_path / "attached.txt"
+    attachment.write_text("attached content")
+    logdir = tmp_path / "conv"
+    logdir.mkdir()
+    path = logdir / "conversation.jsonl"
+    # Write raw rows so load must snapshot a legacy or missing-store attachment.
+    Log(
+        [
+            Message("user", "p"),
+            Message(
+                "assistant",
+                "x",
+                files=[attachment],
+                file_hashes={str(attachment): stored_hash} if stored_hash else {},
+            ),
+        ]
+    ).write_jsonl(path)
+    undoer = LogManager.load(logdir, lock=False)
+    stale = LogManager.load(logdir, lock=False)
+    assert stale.log.messages[1] is not stale.log.persisted[1]
+    assert stale.log.messages[1].file_hashes[str(attachment)] != stored_hash
+
+    undoer.undo(quiet=True)
+    assert _contents(path) == ["p"]
+    if local_edit:
+        stale.log.messages[0] = stale.log.messages[0].replace(content="p (edited)")
+    stale.append(Message("user", "y"))
+
+    expected = ["p (edited)", "x", "y"] if local_edit else ["p", "y"]
+    assert _contents(path) == expected
+    assert [m.content for m in stale.log] == expected
+    stale.append(Message("assistant", "z"))
+    assert _contents(path) == [*expected, "z"]
 
 
 def test_write_jsonl_undo_of_everything_then_stale_append(tmp_path: Path):
