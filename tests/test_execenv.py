@@ -12,10 +12,12 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, call, patch
 
 import pytest
 
+from gptme.eval import execenv
 from gptme.eval.execenv import (
     CLAUDE_CODE_ENV_PASSTHROUGH,
     DOCKER_ENV_PASSTHROUGH,
@@ -37,6 +39,73 @@ class TestSimpleExecutionEnv:
             stdout, stderr, exit_code = env.run("echo 'hello world'", silent=True)
             assert "hello world" in stdout
             assert exit_code == 0
+
+    @pytest.mark.parametrize(
+        ("platform_name", "group_missing"),
+        [
+            pytest.param("posix", False, id="process-group"),
+            pytest.param("posix", True, id="missing-process-group"),
+            pytest.param("nt", False, id="non-posix"),
+        ],
+    )
+    def test_run_timeout_cleanup(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        platform_name: str,
+        group_missing: bool,
+    ) -> None:
+        """A timeout kills the right processes before draining both pipes."""
+        command = "timed-out check"
+        process = Mock(pid=123, returncode=-9)
+        process.communicate.side_effect = [
+            subprocess.TimeoutExpired(command, timeout=30),
+            ("partial stdout", "partial stderr"),
+        ]
+        popen = Mock(return_value=process)
+        killpg = Mock(side_effect=ProcessLookupError if group_missing else None)
+        calls = Mock()
+        calls.attach_mock(process, "process")
+        calls.attach_mock(killpg, "killpg")
+
+        # Replace only execenv's module references, without spawning or signaling.
+        monkeypatch.setattr(
+            execenv,
+            "os",
+            SimpleNamespace(
+                name=platform_name,
+                environ=os.environ,
+                pathsep=os.pathsep,
+                killpg=killpg,
+            ),
+        )
+        monkeypatch.setattr(
+            execenv,
+            "subprocess",
+            SimpleNamespace(
+                Popen=popen,
+                PIPE=subprocess.PIPE,
+                TimeoutExpired=subprocess.TimeoutExpired,
+            ),
+        )
+        sigkill = 9
+        monkeypatch.setattr(
+            execenv, "signal", SimpleNamespace(SIGKILL=sigkill), raising=False
+        )
+
+        env = SimpleExecutionEnv(working_dir=tmp_path)
+        assert env.run(command) == ("partial stdout", "partial stderr", -9)
+
+        expected = [call.process.communicate(timeout=30)]
+        if platform_name == "posix":
+            expected.append(call.killpg(process.pid, sigkill))
+        if platform_name != "posix" or group_missing:
+            expected.append(call.process.kill())
+        assert calls.mock_calls == [*expected, call.process.communicate()]
+        popen.assert_called_once()
+        assert popen.call_args.kwargs.get("start_new_session", False) == (
+            platform_name == "posix"
+        )
 
     @pytest.mark.slow
     def test_run_timeout_kills_child_processes(self):
