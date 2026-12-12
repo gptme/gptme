@@ -211,6 +211,29 @@ class TestContextHookFileSelection:
             # Missing file skipped, no content
             assert len(msgs) == 0
 
+    def test_reads_utf8_files(self, workspace: Path, messages: list[Message]):
+        """UTF-8 files are read as UTF-8, not the machine locale (cp1252 on Windows).
+
+        Under cp1252, "Á" (bytes C3 81) is undecodable, so the file was reported
+        as "<binary file>"; other non-ASCII text was injected as mojibake.
+        """
+        notes = workspace / "notes.md"
+        text = "Ángel: café → 中文"
+        notes.write_bytes(text.encode("utf-8"))
+
+        with (
+            patch("gptme.util.context.use_fresh_context", return_value=True),
+            patch(
+                "gptme.hooks.active_context.select_relevant_files",
+                return_value=[notes],
+            ),
+            patch("gptme.hooks.active_context.git_status", return_value=None),
+        ):
+            msgs = _get_messages(list(context_hook(messages, workspace=workspace)))
+            assert len(msgs) == 1
+            assert text in msgs[0].content
+            assert "<binary file>" not in msgs[0].content
+
     def test_handles_binary_files(self, workspace: Path, messages: list[Message]):
         """Binary files should be handled gracefully."""
         binary_file = workspace / "image.bin"
