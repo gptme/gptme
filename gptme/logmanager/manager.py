@@ -485,6 +485,24 @@ def _legacy_alias_hash(file_hashes: dict[str, str], key: str) -> str | None:
     return None
 
 
+def _has_unclaimed_attachment(
+    files: list[Path | URI], file_hashes: dict[str, str]
+) -> bool:
+    """True if a local attachment has neither its own hash nor a legacy alias.
+
+    A legacy log keeps one attach-time hash per file. An alias is matched by
+    resolving it *today*, so a retargeted symlink can point at another attached
+    file. When some attachment has no hash at all, a stray alias may be its
+    attach-time hash, and adopting it for a different file would be a guess.
+    Missing or inaccessible attachments still count: they may have owned an
+    alias when attached, regardless of whether they can be snapshotted today.
+    """
+    keys = {attachment_hash_key(Path(path)) for path in file_hashes}
+    return any(
+        not isinstance(f, URI) and attachment_hash_key(f) not in keys for f in files
+    )
+
+
 class LogManager:
     """Manages a conversation log.
 
@@ -1004,13 +1022,17 @@ class LogManager:
         from ..util.file_storage import get_stored_path, store_file
 
         file_hashes = dict(msg.file_hashes)  # Start with existing hashes
+        # Judged on the hashes as loaded: the loop adds snapshots as it goes.
+        trust_aliases = preserve_existing and not _has_unclaimed_attachment(
+            msg.files, msg.file_hashes
+        )
         for filepath in msg.files:
             # Skip URIs - they can't be stored locally
             if isinstance(filepath, URI):
                 continue
             try:
                 key = attachment_hash_key(filepath)
-                if preserve_existing:
+                if trust_aliases:
                     # Before #5991 the attach-time hash was keyed by the path
                     # as typed, so a reload missed it and snapshotted the
                     # file's current content under the resolved key. That
