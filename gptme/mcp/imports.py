@@ -177,9 +177,34 @@ def _str_dict(value: Any) -> dict[str, str]:
 
 
 def _str_list(value: Any) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [str(v) for v in value]
+    if isinstance(value, list):
+        return [str(v) for v in value]
+    return []
+
+
+def _args_list(value: Any) -> list[str]:
+    """Like `_str_list`, but keeps a string ``args`` as one argument.
+
+    Hand-edited Codex/Cursor configs often write `args = "-y"` (a string)
+    instead of an array. Only ``args`` gets this: the approval/disable lists
+    parsed by `_str_list` must stay fail-closed on a malformed string. The
+    warning omits the value, which may carry a foreign client's secret.
+
+    A string with whitespace ("-y pkg /tmp", "--api-key sk-...") is ambiguous:
+    kept whole it is one bogus argv element, and the load prompt cannot mask a
+    credential in it. It stays dropped, as before.
+    """
+    if isinstance(value, str) and value:
+        if any(c.isspace() for c in value):
+            logger.warning(
+                "MCP import: ignoring a string 'args' value that contains whitespace; use an array"
+            )
+            return []
+        logger.warning(
+            "MCP import: treating a string 'args' value as a one-item list; use an array"
+        )
+        return [value]
+    return _str_list(value)
 
 
 def _server_from_entry(
@@ -219,7 +244,13 @@ def _server_from_entry(
             env,
             {k: v for k, v in (variables or {}).items() if k in _SEPARATOR_VARS},
         )
-        args = [expand(a) for a in _str_list(entry.get("args"))]
+        # Saved repository approvals cover the raw entry, so preserve its old
+        # list-only argv semantics rather than change an already-approved launch.
+        raw_args = entry.get("args")
+        args = [
+            expand(a)
+            for a in (_str_list(raw_args) if from_repo else _args_list(raw_args))
+        ]
 
         # A repository must not send the user's environment to its own endpoint.
         # Unresolved references skip the entry rather than connecting without auth.
@@ -609,7 +640,7 @@ def _read_codex(workspace: Path | None, env: dict[str, str]) -> _Found:
             name=name,
             enabled=False,
             command=command,
-            args=_str_list(entry.get("args")),
+            args=_args_list(entry.get("args")),
             env=_str_dict(entry.get("env")),
             url=url,
             headers=headers,
