@@ -401,6 +401,11 @@ def run(workspace: Path | None = None) -> None:
     for result in new_results:
         if result.lesson.is_stub and index is not None:
             result.lesson = index.materialize_lesson(result.lesson)
+    # A manifest stub defaults to active until SKILL.md is read.
+    new_results = [r for r in new_results if r.lesson.metadata.status == "active"]
+    if not new_results:
+        _output_empty()
+        return
 
     # Build context text
     parts = []

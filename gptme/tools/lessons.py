@@ -655,6 +655,11 @@ def _auto_include_lessons(
     for match in new_matches:
         if match.lesson.is_stub:
             match.lesson = index.materialize_lesson(match.lesson)
+    # A manifest stub defaults to active until SKILL.md is read.
+    new_matches = [m for m in new_matches if m.lesson.metadata.status == "active"]
+    if not new_matches:
+        logger.debug("All new lessons are inactive after materializing")
+        return
 
     # Format lessons as system message
     content_parts = ["# Relevant Lessons\n"]

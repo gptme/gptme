@@ -635,6 +635,12 @@ def auto_include_lessons(
         for match in matches:
             if match.lesson.is_stub:
                 match.lesson = index.materialize_lesson(match.lesson)
+        # A manifest stub defaults to active before SKILL.md is read, so drop
+        # anything the materialized file marks archived/deprecated/automated.
+        matches = [m for m in matches if m.lesson.metadata.status == "active"]
+        if not matches:
+            logger.debug("All matched lessons are inactive after materializing")
+            return messages
 
         # Format lessons for inclusion, respecting token budget
         lesson_content, dropped_count, subsequent_tokens = _format_with_budget(

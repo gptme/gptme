@@ -1442,3 +1442,53 @@ def test_dropout_loads_one_policy_snapshot_per_batch(monkeypatch, tmp_path):
         .splitlines()
     ]
     assert all(entry["policy_version"] == 2 for entry in records[-1]["withheld"])
+
+
+def test_auto_include_skips_archived_manifest_backed_skill(tmp_path: Path, monkeypatch):
+    """An index.json stub without status must not inject an archived SKILL.md (#5998)."""
+    skill_dir = tmp_path / "skills" / "old-repl"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        """---
+name: old-repl
+description: Retired REPL helper
+status: archived
+keywords:
+  - python repl
+---
+
+# Archived REPL Skill
+
+Do not inject me.
+"""
+    )
+    (tmp_path / "skills" / "index.json").write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "skills": [
+                    {
+                        "name": "old-repl",
+                        "description": "Retired REPL helper",
+                        "path": "old-repl",
+                        "keywords": ["python repl"],
+                    }
+                ],
+            }
+        )
+    )
+    monkeypatch.setattr(
+        LessonIndex,
+        "_default_dirs",
+        staticmethod(lambda: [tmp_path / "skills"]),
+    )
+    clear_cache()
+
+    messages = [
+        Message("system", "System prompt"),
+        Message("user", "Use the python repl for a quick computation"),
+    ]
+    updated = auto_include_lessons(messages)
+
+    assert "Archived REPL Skill" not in "".join(m.content for m in updated)
+    assert len(updated) == 2
