@@ -261,12 +261,16 @@ def _stage_patch_content(path: Path, content: bytes, mode: int) -> Path:
                 os.chown(staged, info.st_uid, info.st_gid)
         # Preserve access ACLs (and other xattrs) rather than granting the new
         # inode's default audience access. Failure aborts staging before writes.
-        if hasattr(os, "listxattr"):
-            source_attrs = set(os.listxattr(path))
-            for name in set(os.listxattr(staged)) - source_attrs:
-                os.removexattr(staged, name)
+        listxattr = getattr(os, "listxattr", None)
+        getxattr = getattr(os, "getxattr", None)
+        setxattr = getattr(os, "setxattr", None)
+        removexattr = getattr(os, "removexattr", None)
+        if listxattr and getxattr and setxattr and removexattr:
+            source_attrs = set(listxattr(path))
+            for name in set(listxattr(staged)) - source_attrs:
+                removexattr(staged, name)
             for name in source_attrs:
-                os.setxattr(staged, name, os.getxattr(path, name))
+                setxattr(staged, name, getxattr(path, name))
         # Widen permissions only after installing the source access ACL. Its
         # group mode bits are an ACL mask, not necessarily group permissions.
         staged.chmod(mode)
