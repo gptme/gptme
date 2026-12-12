@@ -51,6 +51,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import requests
 
+from ..credentials import get_credentials_dir
 from ..message import Message, MessageMetadata
 from ..telemetry import record_llm_request
 from ..util.file_write import write_private_text
@@ -91,8 +92,7 @@ CODEX_INSTRUCTIONS_MAX_CHARS = 1_048_576
 
 def _get_token_storage_path() -> Path:
     """Get path to store OAuth tokens."""
-    config_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    token_dir = config_dir / "gptme" / "oauth"
+    token_dir = get_credentials_dir() / "oauth"
     token_dir.mkdir(parents=True, exist_ok=True)
     return token_dir / "openai_subscription.json"
 

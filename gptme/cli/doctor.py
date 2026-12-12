@@ -37,7 +37,11 @@ from ..config import (
     get_model_source_origin,
     resolve_model_source,
 )
-from ..credentials import STORED_CREDENTIALS_SOURCE, get_stored_api_key
+from ..credentials import (
+    STORED_CREDENTIALS_SOURCE,
+    get_credentials_dir,
+    get_stored_api_key,
+)
 from ..info import get_config_info, get_installed_extras
 from ..llm import (
     PROVIDER_API_KEYS,
@@ -224,8 +228,7 @@ def _oauth_token_expiry(provider: str) -> tuple[float | None, bool]:
     if provider != "openai-subscription":
         return None, False
 
-    config_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    candidates = [config_dir / "gptme" / "oauth" / "openai_subscription.json"]
+    candidates = [get_credentials_dir() / "oauth" / "openai_subscription.json"]
 
     for path in candidates:
         if not path.exists():
