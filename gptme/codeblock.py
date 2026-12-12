@@ -344,6 +344,7 @@ class _ShellFenceState:
                 self.cmdsubs
                 and not self.quote
                 and not self.arithmetic_depth
+                and self.quoting == "posix"
                 and char not in " \t"
                 and (char in _SHELL_OPERATORS or (not self.in_word and char != "#"))
             ):

@@ -940,10 +940,18 @@ EOF
 
 
 @pytest.mark.parametrize(
-    "opener", ["f() { case $1 in", "f() case $1 in", "time case $1 in"]
+    ("opener", "close"),
+    [
+        ("f() { case $1 in", "}; f a"),
+        ("f() case $1 in", "f a"),
+        ("time case $1 in", "f a"),
+        ("function f { case $1 in", "}; f a"),
+        ("function f() { case $1 in", "}; f a"),
+    ],
 )
-def test_quoted_command_substitution_case_after_function_or_time(opener: str) -> None:
-    close = "}; f a" if opener.startswith("f() {") else "f a"
+def test_quoted_command_substitution_case_after_function_or_time(
+    opener: str, close: str
+) -> None:
     shell = f"""echo "$({opener} a) cat <<'EOF'
 27" monitor
 EOF
@@ -951,6 +959,16 @@ EOF
     markdown = f'```shell\n{shell}\n```\n```python\nprint("after")\n```'
     assert Codeblock.iter_from_markdown(markdown) == [
         Codeblock("shell", shell),
+        Codeblock("python", 'print("after")'),
+    ]
+
+
+def test_quoted_command_substitution_fish_switch_case_is_not_bash_case() -> None:
+    """Fish ``switch``/``case`` must not steal the closing ``)`` of ``"$(...)"``."""
+    shell = 'echo "$(switch $x; case foo; for i in a b; echo $i; end; end)"'
+    markdown = f'```fish\n{shell}\n```\n```python\nprint("after")\n```'
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("fish", shell),
         Codeblock("python", 'print("after")'),
     ]
 

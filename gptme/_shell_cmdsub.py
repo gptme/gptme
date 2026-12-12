@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, field
 
 _SHELL_KEYWORD = re.compile(
-    r"(?:case|in|esac|if|then|elif|else|while|until|do|time|!|\{|\[\[|\]\])(?=$|[ \t;&|()<>])"
+    r"(?:case|in|esac|if|then|elif|else|while|until|do|time|function|!|\{|\[\[|\]\])(?=$|[ \t;&|()<>])"
 )
 
 
@@ -31,6 +31,8 @@ class CmdSub:
     command_start: bool = True
     conditional_depth: int = 0
     cases: list[Case] = field(default_factory=list)
+    # ``function name {`` / ``function name() {``: keep command-start through the name.
+    after_function: bool = False
 
     def scan_case(self, line: str, i: int) -> int:
         """Track reserved words and return the length of any case syntax consumed."""
@@ -77,10 +79,13 @@ class CmdSub:
                 self.cases.append(Case(self.depth))
             elif word == "[[":
                 self.conditional_depth = self.depth
+            elif word == "function":
+                self.after_function = True
         self.command_start = (
             char in ";&|("
             # ``name() {`` / ``name() case``: the body follows the empty ``()``.
             or (char == ")" and line[i - 1 : i] == "(")
+            or self.after_function
             or (
                 self.command_start
                 and word
@@ -93,9 +98,12 @@ class CmdSub:
                     "until",
                     "do",
                     "time",
+                    "function",
                     "!",
                     "{",
                 )
             )
         )
+        if word == "{" or char in ";&|(":
+            self.after_function = False
         return 0
