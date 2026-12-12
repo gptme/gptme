@@ -4307,3 +4307,98 @@ def test_stray_backtick_run_before_openerless_closer_strips(streaming: bool) -> 
     """A stray run before a real closer does not hide it mid-stream (#6040)."""
     markdown = "```shell\nrm -rf x\n```\nDon't use ``` here.</think>"
     assert Codeblock.iter_from_markdown(markdown, streaming=streaming) == []
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        (
+            "```npm install``` installs the deps, so:\n```shell\nnpm install\n```\n",
+            [Codeblock("shell", "npm install")],
+        ),
+        (
+            "Note:\n```ls``` lists files.\n\n```shell\nls -la\n```\n",
+            [Codeblock("shell", "ls -la")],
+        ),
+        (
+            "```shell\nls\n```\n```pwd``` is next:\n```shell\npwd\n```\n",
+            [Codeblock("shell", "ls"), Codeblock("shell", "pwd")],
+        ),
+        (
+            "```save a.md\nhello\n```\nNote:\n```ls``` lists files.\n",
+            [Codeblock("save a.md", "hello")],
+        ),
+        (
+            "```save README.md\nRun:\n```ls``` lists files.\n```\n",
+            [Codeblock("save README.md", "Run:\n```ls``` lists files.")],
+        ),
+    ],
+)
+def test_inline_triple_backtick_span_is_not_a_fence(
+    markdown: str, expected: list[Codeblock]
+) -> None:
+    """A backtick fence's info string cannot contain backticks (#6022)."""
+    assert Codeblock.iter_from_markdown(markdown) == expected
+
+
+def test_line_fence_states_ignores_inline_span_in_nested_lookahead() -> None:
+    """`_line_fence_states` must not treat ```ls``` prose as a tagged opener (#6022).
+
+    The nested-fence lookahead mirrors extraction, which skips inline spans.
+    """
+    from gptme.codeblock import _line_fence_states
+
+    with_span = "```save a.md\nexample\n```\nmore\n```ls``` runs ls\nmore\n```\nend\n"
+    plain = with_span.replace("```ls``` runs ls", "runs ls")
+    assert [d for d, _, _ in _line_fence_states(with_span)] == [
+        d for d, _, _ in _line_fence_states(plain)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("lang", "code"),
+    [
+        ("powershell", 'Get-ChildItem "C:\\Users\\"'),
+        ("ps1", "Set-Location C:\\Users\\"),
+        ("powershell", 'Write-Output "Quote: `""'),
+        ("fish", "echo 'it\\'s fine'"),
+    ],
+)
+def test_non_posix_shell_quotes_do_not_swallow_later_blocks(
+    lang: str, code: str
+) -> None:
+    """PowerShell and fish quoting is not POSIX; later blocks survive (#6020)."""
+    markdown = f"```{lang}\n{code}\n```\n\n```shell\nls\n```\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock(lang, code),
+        Codeblock("shell", "ls"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("lang", "code"),
+    [
+        ("powershell", "$text = '\n```\nexample\n'\nWrite-Output $text"),
+        ("fish", "set s '\n```\n'\necho $s"),
+        ("powershell", "Set-Content a.md @'\n```\ncode\n```\n'@"),
+    ],
+)
+def test_non_posix_shell_multiline_quotes_keep_embedded_fence(
+    lang: str, code: str
+) -> None:
+    """Quoted fences in PowerShell/fish stay inside the block (#6020 follow-up)."""
+    markdown = f"```{lang}\n{code}\n```\n\n```shell\nls\n```\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock(lang, code),
+        Codeblock("shell", "ls"),
+    ]
+
+
+def test_inline_span_after_nested_unclosed_think_save_still_extracts() -> None:
+    """A later ```ls``` prose line is not a tagged fence for thinking recovery."""
+    content = "intro\n```\n<think>\nexample\n```\nDone"
+    markdown = f"```save a.md\n{content}\n```\n\n```ls``` lists files.\n"
+    for streaming in (False, True):
+        assert list(_extract_codeblocks(markdown, streaming=streaming)) == [
+            Codeblock("save a.md", content)
+        ]

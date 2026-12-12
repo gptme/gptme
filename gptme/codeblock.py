@@ -309,6 +309,10 @@ class _ShellFenceState:
     # ``$(...)`` opened inside double quotes. The body is shell, so a heredoc
     # there is real and a ``"`` in that body does not close the outer string.
     cmdsubs: list[_CmdSub] = field(default_factory=list)
+    # posix: backslash escapes except inside single quotes.
+    # powershell: backtick escapes except inside single quotes; backslash is literal.
+    # fish: POSIX double/unquoted escapes, plus \\ and \\' inside single quotes.
+    quoting: str = "posix"
 
     def consume_heredoc_line(self, line: str) -> bool:
         """Consume one body line, including the terminator itself."""
@@ -349,12 +353,9 @@ class _ShellFenceState:
                 i = end
         while i < len(line):
             char = line[i]
-            if char == "\\" and self.quote != "'":
-                if i + 1 == len(line):
-                    self.continued = True
-                else:
-                    self.in_word = True
-                i += 2
+            escaped_to = self._consume_escape(line, i)
+            if escaped_to is not None:
+                i = escaped_to
                 continue
             if (
                 char == "$"
@@ -460,6 +461,25 @@ class _ShellFenceState:
                 continue
             self.in_word = True
             i += 1
+
+    def _consume_escape(self, line: str, i: int) -> int | None:
+        """Advance past a dialect-specific escape, or None if this char is not one."""
+        char = line[i]
+        if self.quoting == "powershell":
+            if char != "`" or self.quote == "'":
+                return None
+        elif self.quoting == "fish" and self.quote == "'":
+            if char != "\\" or line[i + 1 : i + 2] not in ("'", "\\"):
+                return None
+            self.in_word = True
+            return i + 2
+        elif char != "\\" or self.quote == "'":
+            return None
+        if i + 1 == len(line):
+            self.continued = True
+        else:
+            self.in_word = True
+        return i + 2
 
     def _read_heredoc(self, line: str, start: int) -> int:
         strip_tabs = line.startswith("-", start)
@@ -608,8 +628,11 @@ def _scan_ipython_triple_quote(
 
 
 def _is_valid_lang_tag(potential_lang: str) -> bool:
-    return bool(potential_lang) and (
-        potential_lang[0].isalnum() or potential_lang[0] in "_/.~"
+    # A backtick in the info string means inline code, not an opener (#6022).
+    return (
+        bool(potential_lang)
+        and "`" not in potential_lang
+        and (potential_lang[0].isalnum() or potential_lang[0] in "_/.~")
     )
 
 
@@ -687,13 +710,37 @@ _EXEC_LANGS = frozenset(
         "py",  # python tool block type, executed like ipython
     }
 )
-# Keep shell quote tracking for executable shell tags. Heredocs use Bourne
-# shell syntax, which other executable tags such as fish and PowerShell lack.
+# Quote tracking for languages whose fences can sit inside quoted strings.
+# POSIX shells use backslash escapes; PowerShell uses backtick; fish allows
+# \' inside single quotes. Applying POSIX rules to PowerShell/fish left a
+# quote open and swallowed later blocks (#6020). Heredocs use Bourne syntax.
 _SHELL_LANGS = _EXEC_LANGS - {"ipython", "py"}
 _HEREDOC_LANGS = frozenset({"shell", "sh", "bash", "zsh", "ksh"})
 
+
+def _shell_quoting(lang: str) -> str:
+    """Quote dialect for fence tracking in ``lang`` blocks."""
+    if lang in ("ps1", "powershell"):
+        return "powershell"
+    if lang == "fish":
+        return "fish"
+    return "posix"
+
+
 # A bare run cannot be both a closer and a tagged opener.
 _JOINED_FENCE = re.compile(r"^`{3,}[^`\s]")
+
+
+def _match_fence_opener(line: str) -> re.Match[str] | None:
+    """Match a backtick fence opener at the start of ``line``.
+
+    CommonMark forbids backticks in a backtick fence's info string, so a line
+    starting with inline code such as ```ls``` is prose, not an opener (#6022).
+    """
+    match = re.match(r"^(`{3,})", line)
+    if match and "`" in line[match.end() :]:
+        return None
+    return match
 
 
 def _line_fence_states(
@@ -717,7 +764,7 @@ def _line_fence_states(
         (
             i
             for i in range(len(lines) - 1, -1, -1)
-            if re.match(r"^`{3,}\s*[^`\s]", lines[i])
+            if _match_fence_opener(lines[i]) and re.match(r"^`{3,}\s*[^`\s]", lines[i])
         ),
         -1,
     )
@@ -746,7 +793,7 @@ def _line_fence_states(
         if depth == 0:
             scan = _recover_repeated_closer(line, after_triple_closer)
             after_triple_closer = False
-            fence_match = re.match(r"^(`{3,})", scan)
+            fence_match = _match_fence_opener(scan)
             if fence_match:
                 fence_len = len(fence_match.group(1))
                 outer_lang = scan[fence_len:].strip()
@@ -754,7 +801,7 @@ def _line_fence_states(
                 depth = 1
                 ambiguous_fence_kept = False
                 ipy_td = ipy_ts = ipy_s = ipy_d = False
-                shell = _ShellFenceState()
+                shell = _ShellFenceState(quoting=_shell_quoting(outer_lang))
                 continue
             states.append((0, False, ""))
             continue
@@ -776,7 +823,7 @@ def _line_fence_states(
                 depth = 1
                 ambiguous_fence_kept = False
                 ipy_td = ipy_ts = ipy_s = ipy_d = False
-                shell = _ShellFenceState()
+                shell = _ShellFenceState(quoting=_shell_quoting(outer_lang))
                 continue
             if rest.startswith(("<think>", "<thinking>")):
                 states.append((1, True, outer_lang))
@@ -851,7 +898,7 @@ def _line_fence_states(
                                 for k in range(j + 1, min(j + 5, len(lines)))
                             )
                             break
-                        if re.match(r"^`{3,}", lines[j]) and len(lines[j].strip()) > 3:
+                        if _match_fence_opener(lines[j]) and len(lines[j].strip()) > 3:
                             has_following_tagged_fence = True
                             following_tagged_idx = j
                             break
@@ -1409,7 +1456,7 @@ def _extract_codeblocks(
 
         # Look for code block start (3+ backticks)
         # Count the backticks at the start of the line
-        fence_match = re.match(r"^(`{3,})", line)
+        fence_match = _match_fence_opener(line)
         if fence_match:
             fence_len = len(fence_match.group(1))
             start_line = i  # Track the starting line number
@@ -1424,7 +1471,7 @@ def _extract_codeblocks(
             # heuristic. After such a guess, a final fence before prose is no
             # longer a trustworthy closer (it may merge several blocks).
             ambiguous_fence_kept = False
-            shell = _ShellFenceState()
+            shell = _ShellFenceState(quoting=_shell_quoting(lang))
             # For IPython blocks: track whether we are inside a Python triple-quoted
             # string (``"""`` or ``'''``).  A bare fence inside such a string is
             # literal Python source, not a markdown block delimiter.
@@ -1632,7 +1679,7 @@ def _extract_codeblocks(
                                             has_closing_fence = True
                                         break
                                     elif (
-                                        re.match(r"^`{3,}", lines[j])
+                                        _match_fence_opener(lines[j])
                                         and len(lines[j].strip()) > 3
                                     ):
                                         # Hit a language-tagged fence before any bare inner fence.
@@ -1833,9 +1880,7 @@ def _extract_codeblocks(
                         # They should NOT start with quotes or other special characters
                         # Examples of valid: python, js, save path/to/file.py, .env
                         # Examples of invalid: ''', "", ===
-                        is_valid_lang = bool(potential_lang) and (
-                            potential_lang[0].isalnum() or potential_lang[0] in "_/.~"
-                        )
+                        is_valid_lang = _is_valid_lang_tag(potential_lang)
                         if is_valid_lang:
                             # This starts a nested block (has valid language tag)
                             nesting_depth += 1
