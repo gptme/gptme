@@ -494,10 +494,14 @@ def _has_unclaimed_attachment(
     resolving it *today*, so a retargeted symlink can point at another attached
     file. When some attachment has no hash at all, a stray alias may be its
     attach-time hash, and adopting it for a different file would be a guess.
+    An attachment that is not a regular file today (deleted, a directory) is
+    never snapshotted, so it cannot be the victim of a mismatched alias and does
+    not count.
     """
     keys = {attachment_hash_key(Path(path)) for path in file_hashes}
     return any(
-        not isinstance(f, URI) and attachment_hash_key(f) not in keys for f in files
+        not isinstance(f, URI) and f.is_file() and attachment_hash_key(f) not in keys
+        for f in files
     )
 
 

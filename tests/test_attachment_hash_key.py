@@ -186,3 +186,32 @@ def test_two_legacy_aliases_are_both_adopted(tmp_path: Path):
     msg = LogManager.load(logdir, lock=False).log[-1]
     assert msg.file_hashes[str(real_x)] == x_hash
     assert msg.file_hashes[str(real_y)] == y_hash
+
+
+def test_missing_attachment_does_not_block_legacy_alias_repair(tmp_path: Path):
+    """An attachment deleted since it was attached cannot own a stray alias."""
+    from gptme.util.file_storage import store_file
+
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "proj"
+    link.symlink_to(real, target_is_directory=True)
+    x = link / "x.txt"
+    x.write_text("X VERSION 1\n")
+    logdir = tmp_path / "conversation"
+    logdir.mkdir()
+    x_hash, _ = store_file(logdir, x)
+    x.write_text("X VERSION 2\n")
+    x_wrong, _ = store_file(logdir, x)
+    missing = tmp_path / "missing.txt"
+    real_x = real / "x.txt"
+    row = Message(
+        "user",
+        "look at these",
+        files=[x, missing],
+        file_hashes={str(x): x_hash, str(real_x): x_wrong},
+    ).to_dict()
+    (logdir / "conversation.jsonl").write_text(json.dumps(row) + "\n")
+
+    msg = LogManager.load(logdir, lock=False).log[-1]
+    assert msg.file_hashes[str(real_x)] == x_hash
