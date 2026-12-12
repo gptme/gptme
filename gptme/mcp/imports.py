@@ -176,9 +176,17 @@ def _str_dict(value: Any) -> dict[str, str]:
 
 
 def _str_list(value: Any) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [str(v) for v in value]
+    if isinstance(value, list):
+        return [str(v) for v in value]
+    # Hand-edited Codex/Cursor configs often write `args = "-y"` (a string)
+    # instead of an array. Keep the value as one argument rather than dropping it.
+    if isinstance(value, str) and value:
+        logger.warning(
+            "MCP import: treating string %r as a one-item list; use an array",
+            value,
+        )
+        return [value]
+    return []
 
 
 def _server_from_entry(
