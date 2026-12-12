@@ -1086,6 +1086,7 @@ gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </s
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">GPTME_CLOUD_API_KEY</span></code>: API key for the managed service</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">GPTME_CLOUD_BASE_URL</span></code>: Custom service URL (default: <code class="docutils literal notranslate"><span class="pre">https://fleet.gptme.ai/v1</span></code>)</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">GPTME_CLOUD_MODELS_URL</span></code>: URL used to list available models (default: <code class="docutils literal notranslate"><span class="pre">GPTME_CLOUD_BASE_URL</span></code> when it points at a custom server, otherwise the managed service). Not used after <code class="docutils literal notranslate"><span class="pre">gptme-auth</span> <span class="pre">login</span></code>; the login decides the URL.</p></li>
 </ul>
 <p><strong>Auth commands:</strong></p>
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>gptme-auth<span class="w"> </span>login<span class="w">               </span><span class="c1"># Login via Device Flow (opens browser)</span>

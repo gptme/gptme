@@ -511,6 +511,7 @@ Models are pass-through: ``gptme/<model>`` proxies to the corresponding backend 
 
 - ``GPTME_CLOUD_API_KEY``: API key for the managed service
 - ``GPTME_CLOUD_BASE_URL``: Custom service URL (default: ``https://fleet.gptme.ai/v1``)
+- ``GPTME_CLOUD_MODELS_URL``: URL used to list available models (default: ``GPTME_CLOUD_BASE_URL`` when it points at a custom server, otherwise the managed service). Not used after ``gptme-auth login``; the login decides the URL.
 
 **Auth commands:**
 
