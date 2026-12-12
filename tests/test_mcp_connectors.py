@@ -1787,3 +1787,48 @@ def test_remote_host_default_that_is_not_a_dns_label_is_asked_for():
     plan = plan_from_registry(info, "tenant", ask)
     assert asked == ["URL variable tenant"]
     assert plan.url == "https://acme.trusted.com/mcp"
+
+
+@pytest.mark.parametrize("endpoint", ["mcp", "config-file"])
+def test_config_put_never_truncates_on_write_failure(client, home, endpoint):
+    """A disk-full write must not leave config.toml empty (gptme#5994)."""
+    import errno
+    from pathlib import Path
+
+    home.write_text(
+        '[env]\nOPENROUTER_API_KEY = "sk-or-keep"\n\n'
+        '[mcp]\n[[mcp.servers]]\nname = "kept"\nurl = "https://kept.example/mcp"\n'
+    )
+    reload_config()
+    real_open = Path.open
+
+    def open_truncate_then_fail(self, mode="r", *args, **kwargs):
+        # A truncating open of the live file, followed by ENOSPC on the write.
+        if Path(self).resolve() == home.resolve() and "w" in mode:
+            real_open(self, mode, *args, **kwargs).close()
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_open(self, mode, *args, **kwargs)
+
+    if endpoint == "mcp":
+        body = client.get("/api/v2/user/config/mcp").get_json()
+        servers = [
+            {k: v for k, v in s.items() if k != "has_stored_secrets"}
+            for s in body["servers"]
+        ]
+        servers.append({"name": "added", "url": "https://added.example/mcp"})
+        path = "/api/v2/user/config/mcp"
+        payload: dict[str, Any] = {
+            "enabled": body["enabled"],
+            "auto_start": body["auto_start"],
+            "servers": servers,
+        }
+    else:
+        path = "/api/v2/user/config-file"
+        payload = {"content": home.read_text() + "\n[prompt]\n"}
+
+    with patch.object(Path, "open", open_truncate_then_fail):
+        response = client.put(path, json=payload)
+
+    saved = home.read_text()
+    assert "sk-or-keep" in saved, (response.status_code, saved)
+    assert 'name = "kept"' in saved
