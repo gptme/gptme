@@ -10,6 +10,7 @@ import json
 import keyword
 import logging
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -18,7 +19,8 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import cast, get_args
+from typing import IO, cast, get_args
+from uuid import uuid4
 
 import click
 import multiprocessing_logging
@@ -843,18 +845,41 @@ def main(
 
     if not json_output:
         print("=== Running evals ===")
-    with _multiprocessing_logging():
-        model_results = run_evals(
-            evals_to_run,
-            model_configs,
-            timeout,
-            parallel,
-            use_docker,
-            include_user_context=user_context,
-            adversarial=adversarial,
-            no_lessons=no_lessons,
-            system_prompt=system_prompt,
+
+    # Give the whole run one results directory so incremental and final writes
+    # land together instead of creating a new timestamped directory per write.
+    run_results_dir = _run_results_dir()
+
+    def _persist_partial_results(
+        partial_results: dict[ModelConfig, list[EvalResult]],
+    ) -> None:
+        write_results(
+            partial_results,
+            write_json=json_output,
+            results_dir=run_results_dir,
+            announce=False,
         )
+
+    try:
+        with _multiprocessing_logging():
+            model_results = run_evals(
+                evals_to_run,
+                model_configs,
+                timeout,
+                parallel,
+                use_docker,
+                include_user_context=user_context,
+                adversarial=adversarial,
+                no_lessons=no_lessons,
+                system_prompt=system_prompt,
+                on_result=_persist_partial_results,
+            )
+    except KeyboardInterrupt:
+        logger.warning(
+            "Interrupted; check %s for saved eval results",
+            run_results_dir,
+        )
+        sys.exit(130)
     if not json_output:
         print("=== Finished ===")
 
@@ -871,7 +896,12 @@ def main(
         print_model_results_table(model_results)
 
     # Write results to CSV (and JSON if flag set)
-    write_results(model_results, write_json=json_output, json_data=json_data)
+    write_results(
+        model_results,
+        write_json=json_output,
+        json_data=json_data,
+        results_dir=run_results_dir,
+    )
 
     sys.exit(0)
 
@@ -1117,22 +1147,69 @@ def _get_commit_hash() -> str:
         return "unknown"
 
 
+def _run_results_dir() -> Path:
+    """Exclusively reserve a timestamped directory for one eval run."""
+    timestamp = datetime.now(tz=timezone.utc).strftime("%Y%m%d_%H%M%SZ")
+    eval_results_dir = Path(
+        os.environ.get("EVAL_RESULTS_DIR", project_dir / "eval_results")
+    )
+    eval_results_dir.mkdir(parents=True, exist_ok=True)
+    sequence = 1
+    while True:
+        # The suffix sorts chronologically in existing leaderboard readers.
+        name = timestamp if sequence == 1 else f"{timestamp}_{sequence:06d}"
+        results_dir = eval_results_dir / name
+        try:
+            results_dir.mkdir()
+        except FileExistsError:
+            sequence += 1
+        else:
+            return results_dir
+
+
+@contextmanager
+def _atomic_results_file(
+    path: Path, *, newline: str | None = None
+) -> Generator[IO[str], None, None]:
+    """Publish a complete snapshot without truncating the previous one."""
+    while True:
+        temp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+        try:
+            # Exclusive creation uses the same umask-derived mode as open("w").
+            file = temp_path.open("x", newline=newline)
+        except FileExistsError:
+            continue
+        break
+    try:
+        with file:
+            # Preserve explicitly chosen permissions on a previous snapshot.
+            try:
+                mode = stat.S_IMODE(path.stat().st_mode)
+            except FileNotFoundError:
+                pass
+            else:
+                temp_path.chmod(mode)
+            yield file
+        os.replace(temp_path, path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
 def write_results(
     model_results: dict[ModelConfig, list[EvalResult]],
     write_json: bool = False,
     json_data: dict | None = None,
-):
-    timestamp = datetime.now(tz=timezone.utc).strftime("%Y%m%d_%H%M%SZ")
+    results_dir: Path | None = None,
+    announce: bool = True,
+) -> None:
     commit_hash = _get_commit_hash()
-    eval_results_dir = Path(
-        os.environ.get("EVAL_RESULTS_DIR", project_dir / "eval_results")
-    )
-    results_dir = eval_results_dir / timestamp
+    if results_dir is None:
+        results_dir = _run_results_dir()
     results_dir.mkdir(parents=True, exist_ok=True)
 
     csv_filename = results_dir / "eval_results.csv"
 
-    with open(csv_filename, "w", newline="") as csvfile:
+    with _atomic_results_file(csv_filename, newline="") as csvfile:
         fieldnames = [
             "Model",
             "Tool Format",
@@ -1220,9 +1297,14 @@ def write_results(
         if json_data is None:
             json_data = results_to_json(model_results, commit_hash=commit_hash)
         json_filename = results_dir / "eval_results.json"
-        with open(json_filename, "w") as f:
+        with _atomic_results_file(json_filename) as f:
             json.dump(json_data, f, indent=2)
-        print(f"\nJSON results saved to {json_filename.resolve()}", file=_status_file)
+        if announce:
+            print(
+                f"\nJSON results saved to {json_filename.resolve()}",
+                file=_status_file,
+            )
 
-    print(f"\nResults saved to {csv_filename.resolve()}", file=_status_file)
-    print(f"Output files saved in {results_dir.resolve()}", file=_status_file)
+    if announce:
+        print(f"\nResults saved to {csv_filename.resolve()}", file=_status_file)
+        print(f"Output files saved in {results_dir.resolve()}", file=_status_file)

@@ -4,9 +4,11 @@ import json
 import logging
 import os
 import signal
+import stat
 import subprocess
 import sys
-from concurrent.futures import CancelledError, TimeoutError
+from concurrent.futures import CancelledError, ThreadPoolExecutor, TimeoutError
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
@@ -1089,7 +1091,7 @@ def test_run_evals_top_level_timeout_cancels_pending_futures(tmp_path):
             return self._result
 
     class FakeExecutor:
-        def __init__(self, max_workers):
+        def __init__(self, max_workers, *, initializer=None):
             self.max_workers = max_workers
             self.futures: list[FakeFuture] = []
 
@@ -1097,7 +1099,11 @@ def test_run_evals_top_level_timeout_cancels_pending_futures(tmp_path):
             return self
 
         def __exit__(self, exc_type, exc, tb):
+            self.shutdown()
             return False
+
+        def shutdown(self, wait: bool = True) -> None:
+            assert wait
 
         def submit(
             self, fn, test, agent, timeout, parallel, use_docker, **kwargs
@@ -1155,7 +1161,6 @@ def test_run_evals_top_level_timeout_cancels_pending_futures(tmp_path):
                 "default",
             ),
         ),
-        patch("gptme.eval.run.multiprocessing.active_children", return_value=[]),
     ):
         results = run_evals(
             evals=evals,
@@ -1171,7 +1176,10 @@ def test_run_evals_top_level_timeout_cancels_pending_futures(tmp_path):
     assert model_results[1].gen_stderr == "Process-level CancelledError"
 
 
-def test_run_evals_drain_timeout_keeps_future_that_finishes(tmp_path):
+@pytest.mark.parametrize("interrupt_shutdown", [False, True])
+def test_run_evals_drain_timeout_keeps_future_that_finishes(
+    tmp_path, interrupt_shutdown: bool
+) -> None:
     """A running eval that finishes during executor shutdown keeps its result.
 
     ``ProcessPoolExecutor`` cannot cancel a running future and waits for it on
@@ -1201,16 +1209,31 @@ def test_run_evals_drain_timeout_keeps_future_that_finishes(tmp_path):
             return self._result
 
     class FakeExecutor:
-        def __init__(self, max_workers):
+        def __init__(self, max_workers, *, initializer=None):
             self.max_workers = max_workers
             self.futures: list[FakeFuture] = []
+            self.stopped = False
+
+        def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+            if self.stopped:
+                return
+            if not wait:
+                self.stopped = True
+                assert cancel_futures
+                shutdown_events.append("cleanup")
+                return
+            shutdown_events.append("wait")
+            if interrupt_shutdown:
+                raise KeyboardInterrupt
+            self.stopped = True
+            for future in self.futures:
+                future.finish()
 
         def __enter__(self):
             return self
 
         def __exit__(self, exc_type, exc, tb):
-            for future in self.futures:
-                future.finish()
+            self.shutdown()
             return False
 
         def submit(
@@ -1232,6 +1255,7 @@ def test_run_evals_drain_timeout_keeps_future_that_finishes(tmp_path):
             self.futures.append(future)
             return future
 
+    shutdown_events: list[str] = []
     agent_counter = {"value": 0}
 
     def fake_agent(*args, **kwargs):
@@ -1253,6 +1277,7 @@ def test_run_evals_drain_timeout_keeps_future_that_finishes(tmp_path):
         for name in names
     ]
     model_config = ModelConfig(model="fake/model", tool_format="markdown")
+    snapshots: list[dict[ModelConfig, list[EvalResult]]] = []
 
     with (
         patch("gptme.eval.run.ProcessPoolExecutor", FakeExecutor),
@@ -1268,19 +1293,337 @@ def test_run_evals_drain_timeout_keeps_future_that_finishes(tmp_path):
                 "default",
             ),
         ),
-        patch("gptme.eval.run.multiprocessing.active_children", return_value=[]),
     ):
+        if interrupt_shutdown:
+            with pytest.raises(KeyboardInterrupt):
+                run_evals(evals, [model_config], 20, 4, on_result=snapshots.append)
+            assert shutdown_events == ["wait", "cleanup"]
+            assert len(snapshots) == 5
+            assert [r.name for r in snapshots[-1][model_config]] == names[:-1]
+            return
+
         results = run_evals(
             evals=evals,
             model_configs=[model_config],
             timeout=20,
             parallel=4,
+            on_result=snapshots.append,
         )
 
+    assert shutdown_events == ["wait"]
     model_results = results[model_config]
     assert [result.name for result in model_results] == names
     assert [result.status for result in model_results] == ["timeout"] * 4 + ["success"]
     assert model_results[-1].gen_stderr == ""
+    assert len(snapshots) == len(names)
+    assert snapshots[-1] == results
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+@pytest.mark.parametrize(
+    ("interrupted", "failed_write"),
+    [
+        pytest.param(True, None, id="interrupt"),
+        pytest.param(True, 2, id="failed-interrupt-save"),
+        pytest.param(False, 1, id="failed-mid-run-save"),
+    ],
+)
+def test_eval_cli_persists_completed_results(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    json_output: bool,
+    interrupted: bool,
+    failed_write: int | None,
+) -> None:
+    """A failed checkpoint must not mask Ctrl-C or abort a running CLI."""
+    from gptme.eval.main import read_results_from_csv, write_results
+
+    monkeypatch.setenv("EVAL_RESULTS_DIR", str(tmp_path))
+
+    class FakeFuture:
+        def __init__(self, result: EvalResult):
+            self._result = result
+            self.cancelled = False
+
+        def cancel(self):
+            self.cancelled = True
+            return True
+
+        def result(self, timeout=None):
+            if self.cancelled:
+                raise CancelledError
+            return self._result
+
+    class InterruptingExecutor:
+        def __init__(self, max_workers, *, initializer=None):
+            self.max_workers = max_workers
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def shutdown(self, wait=True, *, cancel_futures=False):
+            return None
+
+        def submit(self, fn, test, agent, timeout, parallel, use_docker, **kwargs):
+            result = EvalResult(
+                name=test["name"],
+                status="success",
+                results=[CaseResult(name="ok", passed=True, duration=0.0)],
+                timings={"gen": 0.0, "run": 0.0, "eval": 0.0},
+                gen_stdout="",
+                gen_stderr="",
+                run_stdout="",
+                run_stderr="",
+                log_dir=agent.log_dir,
+                workspace_dir=agent.workspace_dir,
+            )
+            return FakeFuture(result)
+
+    agent_counter = {"value": 0}
+
+    def fake_agent(*args, **kwargs):
+        agent_counter["value"] += 1
+        idx = agent_counter["value"]
+        log_dir = tmp_path / f"log-{idx}"
+        workspace_dir = tmp_path / f"workspace-{idx}"
+        log_dir.mkdir()
+        workspace_dir.mkdir()
+        return SimpleNamespace(log_dir=log_dir, workspace_dir=workspace_dir)
+
+    def fake_as_completed(futures, timeout):
+        yield futures[0]
+        if interrupted:
+            raise KeyboardInterrupt
+        yield from futures[1:]
+
+    attempts = 0
+
+    def write_with_failure(*args, **kwargs) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == failed_write:
+            raise OSError("checkpoint write failed")
+        write_results(*args, **kwargs)
+
+    args = ["hello", "hello-patch", "--model", "fake/model@tool"]
+    if json_output:
+        args.append("--json")
+
+    with (
+        patch("gptme.eval.run.ProcessPoolExecutor", InterruptingExecutor),
+        patch("gptme.eval.run.as_completed", side_effect=fake_as_completed),
+        patch("gptme.eval.run.tqdm", side_effect=lambda iterable, **kwargs: iterable),
+        patch("gptme.eval.run.GPTMe", side_effect=fake_agent),
+        patch("gptme.eval.run.is_claude_code_model", return_value=False),
+        patch("gptme.eval.run.load_pass_rate_data", return_value=None),
+        patch(
+            "gptme.eval.run.apply_gate",
+            side_effect=lambda model, eval_name, no_lessons, data: (
+                no_lessons,
+                "default",
+            ),
+        ),
+        patch("gptme.eval.main.write_results", side_effect=write_with_failure),
+    ):
+        result = CliRunner().invoke(main, args)
+
+    assert result.exit_code == (130 if interrupted else 0), result.output
+    assert attempts == (2 if interrupted else 3)
+    if failed_write is not None:
+        assert "Failed to save partial eval results" in caplog.text
+
+    csv_files = list(tmp_path.rglob("eval_results.csv"))
+    assert len(csv_files) == 1, "interrupted eval run wrote no completed results"
+    restored = read_results_from_csv(str(csv_files[0]))
+    expected = ["hello"] if interrupted else ["hello", "hello-patch"]
+    assert [
+        result.name for results in restored.values() for result in results
+    ] == expected
+
+    json_files = list(tmp_path.rglob("eval_results.json"))
+    assert len(json_files) == (1 if json_output else 0)
+    if json_output:
+        json_data = json.loads(json_files[0].read_text())
+        assert [
+            entry["name"] for entry in json_data["models"][0]["results"]
+        ] == expected
+
+
+@pytest.mark.skipif(os.name != "posix", reason="cooperative SIGINT is POSIX")
+def test_stop_eval_pool_shares_cooperative_grace() -> None:
+    from gptme.eval.run import _stop_eval_pool
+
+    events: list[tuple] = []
+    now = 0.0
+
+    class Worker:
+        def __init__(self, pid: int, exits_on_term: bool) -> None:
+            self.pid = pid
+            self.exits_on_term = exits_on_term
+            self.alive = True
+
+        def is_alive(self) -> bool:
+            return self.alive
+
+        def join(self, *, timeout: float) -> None:
+            nonlocal now
+            events.append(("join", self.pid, timeout))
+            if self.alive:
+                now += timeout
+
+        def terminate(self) -> None:
+            events.append(("terminate", self.pid))
+            if self.exits_on_term:
+                self.alive = False
+
+        def kill(self) -> None:
+            events.append(("kill", self.pid))
+            self.alive = False
+
+    class Pool:
+        def __init__(self) -> None:
+            self._processes = {101: Worker(101, True), 102: Worker(102, False)}
+
+        def shutdown(self, *, wait: bool, cancel_futures: bool) -> None:
+            assert not wait and cancel_futures
+            self._processes.clear()
+            events.append(("shutdown",))
+
+    pool = Pool()
+    with (
+        patch(
+            "gptme.eval.run.os.kill",
+            side_effect=lambda pid, sig: events.append(("signal", pid, sig)),
+        ),
+        patch("gptme.eval.run.time.monotonic", side_effect=lambda: now),
+        patch(
+            "multiprocessing.active_children", side_effect=AssertionError("not owned")
+        ),
+    ):
+        _stop_eval_pool(pool)  # type: ignore[arg-type]
+
+    assert events[:5] == [
+        ("shutdown",),
+        ("signal", 101, signal.SIGINT),
+        ("signal", 102, signal.SIGINT),
+        ("join", 101, 5.0),
+        ("join", 102, 0.0),
+    ]
+    assert [e for e in events if e[0] != "join"] == [
+        *events[:3],
+        ("terminate", 101),
+        ("terminate", 102),
+        ("kill", 102),
+    ]
+    assert now == 6.0
+
+
+def test_interrupted_worker_does_not_start_buffered_eval() -> None:
+    from gptme.eval.run import _execute_pool_job, _interrupt_eval_worker
+
+    with (
+        patch("gptme.eval.run._worker_running_eval", False),
+        patch("gptme.eval.run._worker_interrupted", False),
+        patch("gptme.eval.run.execute") as execute_mock,
+    ):
+        # SIGINT received while idle doesn't break the entire executor.
+        _interrupt_eval_worker(signal.SIGINT, None)
+        with pytest.raises(CancelledError):
+            _execute_pool_job(
+                {"name": "fake", "files": {}, "run": "", "prompt": "", "expect": {}},
+                execute_mock,
+                1,
+                False,
+                False,
+                adversarial=False,
+                no_lessons=False,
+            )
+        # A duplicate forwarded signal cannot unwind cleanup.
+        with patch("gptme.eval.run._worker_running_eval", True):
+            _interrupt_eval_worker(signal.SIGINT, None)
+        execute_mock.assert_not_called()
+
+
+def test_eval_results_reserve_separate_same_second_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.eval.main import _run_results_dir, write_results
+    from gptme.eval.trends import parse_run_timestamp
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 11, 12, 30, 0, tzinfo=tz)
+
+    monkeypatch.setenv("EVAL_RESULTS_DIR", str(tmp_path))
+    monkeypatch.setattr(_eval_main_module, "datetime", FrozenDatetime)
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        paths = list(workers.map(lambda _: _run_results_dir(), range(12)))
+    assert len(set(paths)) == 12
+    assert min(paths).name == "20261211_123000Z"
+    assert all(path.is_dir() for path in paths)
+    assert all(parse_run_timestamp(path.name).year == 2026 for path in paths)
+
+    for index, path in enumerate(paths):
+        write_results({}, write_json=True, json_data={"run": index}, results_dir=path)
+    assert [
+        json.loads((path / "eval_results.json").read_text())["run"] for path in paths
+    ] == list(range(12))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX artifact modes")
+def test_atomic_eval_snapshots_honor_file_permissions(tmp_path: Path) -> None:
+    from gptme.eval.main import write_results
+
+    control = tmp_path / "ordinary"
+    control.write_text("control")
+    mode = stat.S_IMODE(control.stat().st_mode)
+
+    write_results({}, write_json=True, results_dir=tmp_path)
+    artifacts = [tmp_path / f"eval_results.{ext}" for ext in ("csv", "json")]
+    assert [stat.S_IMODE(p.stat().st_mode) for p in artifacts] == [mode, mode]
+
+    artifacts[0].chmod(0o640)
+    artifacts[1].chmod(0o604)
+    write_results({}, write_json=True, results_dir=tmp_path)
+    assert [stat.S_IMODE(p.stat().st_mode) for p in artifacts] == [0o640, 0o604]
+
+
+@pytest.mark.parametrize("file_type", ["csv", "json"])
+@pytest.mark.parametrize("failure_type", [OSError, KeyboardInterrupt])
+def test_eval_failed_snapshot_preserves_previous_file(
+    tmp_path: Path, file_type: str, failure_type: type[BaseException]
+) -> None:
+    from gptme.eval.main import write_results
+
+    write_results({}, write_json=True, json_data={"old": True}, results_dir=tmp_path)
+    path = tmp_path / f"eval_results.{file_type}"
+    previous = path.read_bytes()
+    original_files = set(tmp_path.iterdir())
+
+    def interrupted_dump(data: object, file, **kwargs) -> None:
+        file.write('{"incomplete":')
+        raise failure_type("snapshot not written")
+
+    failure = (
+        patch(
+            "gptme.eval.main.csv.DictWriter.writerow",
+            side_effect=failure_type("snapshot not written"),
+        )
+        if file_type == "csv"
+        else patch("gptme.eval.main.json.dump", side_effect=interrupted_dump)
+    )
+    with failure, pytest.raises(failure_type, match="snapshot not written"):
+        write_results(
+            {}, write_json=True, json_data={"new": True}, results_dir=tmp_path
+        )
+
+    assert path.read_bytes() == previous
+    assert set(tmp_path.iterdir()) == original_files
 
 
 def test_write_results_includes_token_columns(tmp_path):

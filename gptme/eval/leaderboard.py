@@ -936,11 +936,11 @@ def format_per_test_html(
 # by providing per-MODEL aggregate rate trajectories over time.
 # ---------------------------------------------------------------------------
 
-_RUN_DIR_RE = re.compile(r"^(\d{8})_(\d{6})Z$")
+_RUN_DIR_RE = re.compile(r"^(\d{8})_(\d{6})Z(?:_\d+)?$")
 
 
 def _parse_run_date(run_dir: str) -> datetime | None:
-    """Parse a YYYYMMDD_HHMMSSZ run directory name into a datetime."""
+    """Parse a timestamped run directory, allowing a collision suffix."""
     m = _RUN_DIR_RE.match(run_dir)
     if not m:
         return None
