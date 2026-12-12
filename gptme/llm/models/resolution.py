@@ -23,13 +23,21 @@ logger = logging.getLogger(__name__)
 
 # Dotted numeric tokens in a model id ("5", "6.2", "4.5"). Dates are stripped first.
 _VERSION_TOKEN = re.compile(r"\d+(?:\.\d+)*")
+# Refresh tags that are not versions. YYYYMMDD and YYYY-MM-DD are already
+# removed by _DATE_SUFFIX_PATTERN. -0731 / -0813 and a bare -MM-DD are not.
+_REFRESH_SUFFIX_PATTERN = re.compile(r"-(?:\d{4}|\d{2}-\d{2})$")
+
+
+def _strip_rank_dates(name: str) -> str:
+    """Drop a trailing release date so it is not ranked as a version."""
+    base = _DATE_SUFFIX_PATTERN.sub("", name)
+    return _REFRESH_SUFFIX_PATTERN.sub("", base)
 
 
 def _version_components(name: str) -> tuple[int, ...]:
     """Integers from each dotted numeric token, after a trailing date is removed."""
-    base = _DATE_SUFFIX_PATTERN.sub("", name)
     parts: list[int] = []
-    for token in _VERSION_TOKEN.findall(base):
+    for token in _VERSION_TOKEN.findall(_strip_rank_dates(name)):
         parts.extend(int(piece) for piece in token.split("."))
     return tuple(parts)
 
@@ -58,6 +66,7 @@ _TIER_WORDS = (
     "sonnet",
     "haiku",
     "flash",
+    "fast",
     "astra",
     "terra",
     "fable",
@@ -79,7 +88,7 @@ def _is_unpinned(name: str) -> bool:
     A trailing ``-latest`` is not a version. ``claude-haiku-4-latest`` still
     pins major 4; ``claude-haiku-latest`` does not.
     """
-    base = _DATE_SUFFIX_PATTERN.sub("", name).removesuffix("-latest")
+    base = _strip_rank_dates(name).removesuffix("-latest")
     return not _version_components(base)
 
 
