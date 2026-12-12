@@ -1602,3 +1602,88 @@ def test_docker_reexec_preserves_results_directory(
     assert "EVAL_RESULTS_DIR=/app/eval_results" in cmd
     assert "--use-docker" not in cmd
     assert cmd[-2:] == ["--system", "full-noexamples"]
+
+
+def _run_logging_probe(code: str) -> dict:
+    """Run ``code`` in a fresh interpreter and return the JSON it prints.
+
+    Root-logger state is process-global, so these checks need isolation from
+    pytest's own log handlers.
+    """
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+_LOGGING_STATE = (
+    "import json, logging\n"
+    "root = logging.getLogger()\n"
+    "state = {'handlers': len(root.handlers), 'root': root.level,"
+    " 'httpx': logging.getLogger('httpx').level,"
+    " 'dspy': logging.getLogger('gptme.eval.dspy').level}\n"
+    "print(json.dumps(state))\n"
+)
+
+
+def test_eval_import_does_not_configure_logging():
+    """Importing the eval package/CLI module must leave root logging untouched."""
+    state = _run_logging_probe(
+        "import gptme.eval, gptme.eval.main\n"
+        "from gptme.eval import main, execute, suites, tests\n" + _LOGGING_STATE
+    )
+    assert state["handlers"] == 0
+    assert state["root"] == logging.WARNING
+    assert state["httpx"] == logging.NOTSET
+
+
+def test_eval_cli_owns_logging_configuration():
+    """`gptme-eval` main() applies INFO root logging and quiets httpx."""
+    state = _run_logging_probe(
+        "from click.testing import CliRunner\n"
+        "from gptme.eval.main import main\n"
+        "r = CliRunner().invoke(main, ['--list'])\n"
+        "assert r.exit_code == 0, r.output\n" + _LOGGING_STATE
+    )
+    assert state["handlers"] == 1
+    assert state["root"] == logging.INFO
+    assert state["httpx"] == logging.WARNING
+
+
+def test_eval_cli_logging_respects_existing_root_handlers():
+    """An embedding app's logging setup wins: basicConfig is a no-op for it."""
+    state = _run_logging_probe(
+        "import logging\n"
+        "logging.basicConfig(level=logging.ERROR)\n"
+        "from click.testing import CliRunner\n"
+        "from gptme.eval.main import main\n"
+        "r = CliRunner().invoke(main, ['--list'])\n"
+        "assert r.exit_code == 0, r.output\n" + _LOGGING_STATE
+    )
+    assert state["handlers"] == 1
+    assert state["root"] == logging.ERROR
+
+
+@pytest.mark.parametrize(
+    ("args", "root_level", "dspy_level"),
+    [
+        (["list-tasks"], logging.WARNING, logging.ERROR),
+        (["--verbose", "list-tasks"], logging.DEBUG, logging.NOTSET),
+    ],
+)
+def test_dspy_cli_logging_policy(args, root_level, dspy_level):
+    """`gptme-dspy` configures logging in its group callback (-v => DEBUG)."""
+    pytest.importorskip("dspy")
+    state = _run_logging_probe(
+        "from click.testing import CliRunner\n"
+        "from gptme.eval.dspy.cli import cli\n"
+        f"r = CliRunner().invoke(cli, {args!r})\n"
+        "assert r.exit_code == 0, r.output\n" + _LOGGING_STATE
+    )
+    assert state["root"] == root_level
+    assert state["dspy"] == dspy_level

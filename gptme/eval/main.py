@@ -39,14 +39,30 @@ if TYPE_CHECKING:
 
     from ..tools import ToolFormat
 
-# Configure logging, including fully-qualified module names
-logging.basicConfig(
-    level=logging.INFO,
-    # helpful in debugging: %(processName)s
-    format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
-)
-logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
+
+
+def configure_logging() -> None:
+    """Configure root logging for the ``gptme-eval`` CLI.
+
+    Logging policy: entry points own logging configuration; importing
+    ``gptme.eval`` or any of its submodules must not touch the root logger.
+    This is called from :func:`main` (``gptme-eval`` / ``python -m gptme.eval``)
+    and applies INFO level with fully-qualified logger names, and quiets
+    ``httpx`` to WARNING. ``logging.basicConfig`` is a no-op if the root logger
+    already has handlers, so an embedding application's setup wins.
+
+    Other entry points configure their own logging: ``gptme-dspy`` in its group
+    callback (``-v`` for DEBUG), ``gptme-eval-swebench`` at import of its CLI
+    module, while ``gptme-eval-trends`` and ``gptme-eval-tbench`` only write
+    user-facing output via ``print``/``click.echo``.
+    """
+    logging.basicConfig(
+        level=logging.INFO,
+        # helpful in debugging: %(processName)s
+        format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
+    )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 # Heavy dependencies are resolved on first call so that `gptme-eval --help`
@@ -634,6 +650,8 @@ def main(
 
     Output from evals will be captured, unless a single eval is run, and saved to the results directory.
     """
+    configure_logging()
+
     if leaderboard:
         results_dir = Path(
             os.environ.get("EVAL_RESULTS_DIR", project_dir / "eval_results")
