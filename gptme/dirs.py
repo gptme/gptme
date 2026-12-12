@@ -4,6 +4,7 @@ import os
 import shutil
 import struct
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 from platformdirs import user_config_dir, user_data_dir, user_state_dir
@@ -399,7 +400,7 @@ def _cc_auto_memory_directory(config_dir: Path) -> Path | None:
     return None
 
 
-def get_cc_memory_dir(workspace: Path) -> Path:
+def get_cc_memory_dir(workspace: Path, *, env: Mapping[str, str] | None = None) -> Path:
     """Get the Claude Code memory directory for a given workspace.
 
     Claude Code stores per-project memories at:
@@ -423,6 +424,7 @@ def get_cc_memory_dir(workspace: Path) -> Path:
 
     Args:
         workspace: Absolute path to the workspace root
+        env: Environment containing CLAUDE_CONFIG_DIR; defaults to os.environ.
 
     Returns:
         Path to the CC memory directory (may not exist)
@@ -435,7 +437,10 @@ def get_cc_memory_dir(workspace: Path) -> Path:
         The collision risk is inherited from CC's design and cannot be resolved
         without diverging from CC's path formula.
     """
-    config_dir = _claude_config_dir()
+    env = os.environ if env is None else env
+    config_dir = resolve_claude_config_dir(env.get("CLAUDE_CONFIG_DIR")) or (
+        Path.home() / ".claude"
+    )
     resolved = workspace.resolve()
     encoded = resolved
     # Tests patch Path.resolve to a non-Path stand-in; keep hashing str() only.

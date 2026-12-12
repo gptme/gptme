@@ -74,8 +74,8 @@ def resolve_roots(
         candidates.append(MemoryRoot("project", project))
     # A rejected CLAUDE_CONFIG_DIR means the user pointed away from ~/.claude;
     # reading that profile's memory anyway would cross profiles.
-    if not claude_config_dir_rejected(os.environ.get("CLAUDE_CONFIG_DIR")):
-        candidates.append(MemoryRoot("cc", get_cc_memory_dir(ws)))
+    if not claude_config_dir_rejected(env.get("CLAUDE_CONFIG_DIR")):
+        candidates.append(MemoryRoot("cc", get_cc_memory_dir(ws, env=env)))
     agent_ws = env.get(ENV_AGENT_WORKSPACE, "").strip()
     if agent_ws:
         agent = (ws / Path(agent_ws).expanduser() / "memory").resolve()
