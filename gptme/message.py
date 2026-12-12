@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Literal, TypedDict
 from xml.sax.saxutils import escape as xml_escape
 from xml.sax.saxutils import quoteattr
@@ -67,6 +68,15 @@ def is_output_json() -> bool:
 def is_output_quiet() -> bool:
     """Return True if output is suppressed (quiet mode, used by subagent threads)."""
     return _output_format.get() == "quiet"
+
+
+def attachment_hash_key(path: Path) -> str:
+    """Key for ``Message.file_hashes``: the path exactly as ``to_dict`` persists it.
+
+    ``files`` are saved resolved, so a hash keyed by the path as typed (a
+    symlinked or ``..`` path) would not be found after a reload.
+    """
+    return str(path.resolve())
 
 
 class UsageData(TypedDict, total=False):
@@ -519,7 +529,8 @@ class Message:
     content: str
     timestamp: datetime = field(default_factory=datetime.now)
     files: list[FilePath] = field(default_factory=list)
-    file_hashes: dict[str, str] = field(default_factory=dict)  # {filepath: hash}
+    # {attachment_hash_key(filepath): hash}
+    file_hashes: dict[str, str] = field(default_factory=dict)
     call_id: str | None = None
 
     pinned: bool = False
@@ -613,7 +624,8 @@ class Message:
         if self.files:
             # Resolve Paths to absolute paths, keep URIs as-is
             d["files"] = [
-                str(f) if isinstance(f, URI) else str(f.resolve()) for f in self.files
+                str(f) if isinstance(f, URI) else attachment_hash_key(f)
+                for f in self.files
             ]
         if self.file_hashes:
             d["file_hashes"] = self.file_hashes

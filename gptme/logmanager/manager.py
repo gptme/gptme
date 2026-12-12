@@ -46,7 +46,13 @@ from rich import print
 
 from ..config import ChatConfig
 from ..dirs import get_logs_dir
-from ..message import Message, _migrate_metadata, len_tokens, print_msg
+from ..message import (
+    Message,
+    _migrate_metadata,
+    attachment_hash_key,
+    len_tokens,
+    print_msg,
+)
 from ..tools import ToolUse
 from ..util.context import enrich_messages_with_context
 from ..util.conversation_ids import conversation_id_error, validate_conversation_id
@@ -431,6 +437,19 @@ def _is_backup_branch(name: str, branches: Iterable[str]) -> bool:
         if found and parent in branches and suffix.isdigit():
             return True
     return False
+
+
+def _legacy_alias_hash(file_hashes: dict[str, str], key: str) -> str | None:
+    """Return a hash stored under another spelling of the attachment at ``key``."""
+    for path, digest in file_hashes.items():
+        if path == key:
+            continue
+        try:
+            if attachment_hash_key(Path(path)) == key:
+                return digest
+        except (OSError, RuntimeError):
+            continue
+    return None
 
 
 class LogManager:
@@ -957,7 +976,18 @@ class LogManager:
             if isinstance(filepath, URI):
                 continue
             try:
-                existing_hash = file_hashes.get(str(filepath))
+                key = attachment_hash_key(filepath)
+                if preserve_existing:
+                    # Before #5991 the attach-time hash was keyed by the path
+                    # as typed, so a reload missed it and snapshotted the
+                    # file's current content under the resolved key. That
+                    # alias is the version the user attached: adopt it.
+                    alias_hash = _legacy_alias_hash(file_hashes, key)
+                    if alias_hash and get_stored_path(
+                        self.logdir, alias_hash, filepath.suffix
+                    ):
+                        file_hashes[key] = alias_hash
+                existing_hash = file_hashes.get(key)
                 if (
                     preserve_existing
                     and existing_hash
@@ -972,7 +1002,7 @@ class LogManager:
                 logger.warning("Could not snapshot attached file %s: %s", filepath, exc)
                 continue
             # Use full path as key to avoid collisions with same-named files
-            file_hashes[str(filepath)] = file_hash
+            file_hashes[key] = file_hash
 
         if file_hashes == msg.file_hashes:
             return msg
