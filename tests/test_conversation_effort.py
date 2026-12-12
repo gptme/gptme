@@ -51,6 +51,8 @@ def test_invalid_effort_rejected(value):
         ("moonshot/kimi-k3", ["low", "high", "max"]),
         ("openai-subscription/gpt-6.1-sol", ["low", "medium", "high", "xhigh"]),
         ("anthropic/claude-opus-5-5", ["low", "medium", "high", "xhigh", "max"]),
+        ("anthropic/claude-sonnet-5-5", ["low", "medium", "high", "xhigh", "max"]),
+        ("anthropic/claude-haiku-5-5", ["low", "medium", "high", "xhigh", "max"]),
     ],
 )
 def test_model_effort_capabilities(model, levels):
