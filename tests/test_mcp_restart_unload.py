@@ -230,6 +230,84 @@ def test_failed_concurrent_reconnect_retries_against_the_winning_client(
 
 
 @pytest.mark.parametrize("dynamic", [False, True])
+@pytest.mark.parametrize("unload", [False, True])
+@pytest.mark.parametrize("both_fail", [False, True])
+def test_failed_reconnect_does_not_detach_an_in_flight_peer(
+    dynamic: bool, unload: bool, both_fail: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = Config()
+    config.user.mcp = MCPConfig(
+        enabled=True,
+        servers=[MCPServerConfig(name="race-server", command="unused")],
+    )
+    old = MagicMock(spec=MCPClient)
+    clients = {"race-server": old}
+    monkeypatch.setattr(adapter, "_dynamic_servers", clients if dynamic else {})
+    monkeypatch.setattr(adapter, "_mcp_clients", {} if dynamic else clients)
+    monkeypatch.setattr(adapter, "_dynamic_server_tool_names", {})
+    monkeypatch.setattr(adapter, "_config_server_tool_names", {})
+    monkeypatch.setattr(adapter, "get_config", lambda: config)
+    monkeypatch.setattr(adapter, "set_config", lambda _: None)
+    reconnects = Barrier(2)
+    first_connecting = Event()
+    release_peer = Event()
+    failed = MagicMock(spec=MCPClient)
+    peer = MagicMock(spec=MCPClient)
+
+    def fail_connect(name: str) -> None:
+        first_connecting.set()
+        reconnects.wait(timeout=5)
+        raise RuntimeError("reconnect failed")
+
+    def peer_connect(name: str) -> tuple[ListToolsResult, MagicMock]:
+        reconnects.wait(timeout=5)
+        assert release_peer.wait(5)
+        if both_fail:
+            raise RuntimeError("peer reconnect failed")
+        return ListToolsResult(tools=[]), MagicMock()
+
+    failed.connect.side_effect = fail_connect
+    peer.connect.side_effect = peer_connect
+    with (
+        patch("gptme.mcp.client.MCPClient", side_effect=[failed, peer]),
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        first = pool.submit(adapter._restart_mcp_client, "race-server", config, old)
+        assert first_connecting.wait(5)
+        second = pool.submit(adapter._restart_mcp_client, "race-server", config, old)
+        try:
+            with pytest.raises(RuntimeError, match="^reconnect failed$"):
+                first.result(timeout=5)
+            # The failed caller may fail, but must not disable its peer's server.
+            assert clients.get("race-server") is old
+            assert config.mcp.servers[0].enabled
+            if unload:
+                assert "Successfully unloaded" in adapter.unload_mcp_server(
+                    "race-server"
+                )
+                assert not clients
+        finally:
+            release_peer.set()
+        if both_fail or unload:
+            with pytest.raises(
+                RuntimeError, match="peer reconnect failed|changed while reconnecting"
+            ):
+                second.result(timeout=5)
+        else:
+            assert second.result(timeout=5) is peer
+
+    failed.close.assert_called_once_with()
+    if both_fail or unload:
+        assert not clients
+        assert not config.mcp.servers[0].enabled
+        peer.close.assert_called_once_with()
+    else:
+        assert clients["race-server"] is peer
+        assert config.mcp.servers[0].enabled
+        peer.close.assert_not_called()
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
 def test_staggered_failure_does_not_close_the_winning_client(
     dynamic: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
