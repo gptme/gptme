@@ -920,7 +920,9 @@ repository. Ordinary subdirectory workspaces keep their own CC path. Use
 configured <code class="docutils literal notranslate"><span class="pre">agent</span></code> root for agent-wide knowledge.</p>
 <p>If Claude Code’s <code class="docutils literal notranslate"><span class="pre">autoMemoryDirectory</span></code> is set in user settings, the <code class="docutils literal notranslate"><span class="pre">cc</span></code>
 scope uses that directory instead. gptme reads <code class="docutils literal notranslate"><span class="pre">settings.json</span></code> under
-<code class="docutils literal notranslate"><span class="pre">CLAUDE_CONFIG_DIR</span></code> when set, otherwise under <code class="docutils literal notranslate"><span class="pre">~/.claude</span></code>. The default
+<code class="docutils literal notranslate"><span class="pre">CLAUDE_CONFIG_DIR</span></code> when set, otherwise under <code class="docutils literal notranslate"><span class="pre">~/.claude</span></code>. A non-empty
+<code class="docutils literal notranslate"><span class="pre">CLAUDE_CONFIG_DIR</span></code> that is relative or cannot be expanded is ignored with a
+warning and <code class="docutils literal notranslate"><span class="pre">~/.claude</span></code> is used, in memory and in MCP import alike. The default
 <code class="docutils literal notranslate"><span class="pre">projects/&lt;workspace-hash&gt;/memory/</span></code> directory also follows that config root.
 <code class="docutils literal notranslate"><span class="pre">~/</span></code> expands; relative memory paths are ignored. Both project settings files
 (<code class="docutils literal notranslate"><span class="pre">settings.json</span></code> and <code class="docutils literal notranslate"><span class="pre">settings.local.json</span></code>) are deliberately ignored:
