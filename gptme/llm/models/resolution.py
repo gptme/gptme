@@ -1,8 +1,8 @@
 import logging
+import re
 import threading
 from contextvars import ContextVar
 from dataclasses import replace
-from datetime import datetime, timezone
 from typing import cast
 
 from .data import MODELS, OPENAI_COMPAT_PROVIDERS
@@ -20,6 +20,171 @@ from .types import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Dotted numeric tokens in a model id ("5", "6.2", "4.5"). Dates are stripped first.
+_VERSION_TOKEN = re.compile(r"\d+(?:\.\d+)*")
+# Refresh tags that are not versions. YYYYMMDD and YYYY-MM-DD are already
+# removed by _DATE_SUFFIX_PATTERN. -0731 / -0813 and a bare -MM-DD are not.
+_REFRESH_SUFFIX_PATTERN = re.compile(r"-(?:\d{4}|\d{2}-\d{2})$")
+
+
+def _strip_rank_dates(name: str) -> str:
+    """Drop a trailing release date so it is not ranked as a version."""
+    base = _DATE_SUFFIX_PATTERN.sub("", name)
+    return _REFRESH_SUFFIX_PATTERN.sub("", base)
+
+
+def _version_components(name: str) -> tuple[int, ...]:
+    """Integers from each dotted numeric token, after a trailing date is removed."""
+    parts: list[int] = []
+    for token in _VERSION_TOKEN.findall(_strip_rank_dates(name)):
+        parts.extend(int(piece) for piece in token.split("."))
+    return tuple(parts)
+
+
+def _version_distance(wanted: str, known: str) -> tuple[int, ...]:
+    """Component-wise absolute distance. The shorter version is padded with zeros.
+
+    The first component dominates, so 5.0 is nearer 5.5 than 4.5. A single float
+    would call those equal, and a cutoff tie would keep the older dated sibling.
+    """
+    left = _version_components(wanted)
+    right = _version_components(known)
+    width = max(len(left), len(right))
+    left = left + (0,) * (width - len(left))
+    right = right + (0,) * (width - len(right))
+    return tuple(abs(a - b) for a, b in zip(left, right, strict=True))
+
+
+# Fixed width so (4, 6) sorts ahead of (4,) when both are negated.
+_VERSION_PAD = 8
+
+# Price and capability class, matched as a whole token. "preview" and "latest"
+# are not tiers: they do not select a different rate card.
+_TIER_WORDS = (
+    "hydrogen",
+    "sonnet",
+    "haiku",
+    "flash",
+    "fast",
+    "astra",
+    "terra",
+    "fable",
+    "opus",
+    "luna",
+    "neon",
+    "nano",
+    "mini",
+    "lite",
+    "sol",
+    "pro",
+)
+_TIER_TOKEN = re.compile(r"(?:^|[^a-z])(" + "|".join(_TIER_WORDS) + r")(?=[^a-z]|$)")
+
+
+def _is_unpinned(name: str) -> bool:
+    """True when the name does not pin a numeric version.
+
+    A trailing ``-latest`` is not a version. ``claude-haiku-4-latest`` still
+    pins major 4; ``claude-haiku-latest`` does not.
+    """
+    base = _strip_rank_dates(name).removesuffix("-latest")
+    return not _version_components(base)
+
+
+def _tier_tokens(name: str) -> frozenset[str]:
+    base = _DATE_SUFFIX_PATTERN.sub("", name).lower()
+    return frozenset(_TIER_TOKEN.findall(base))
+
+
+def _negated_version(version: tuple[int, ...]) -> tuple[int, ...]:
+    padded = version + (0,) * (_VERSION_PAD - len(version))
+    return tuple(-part for part in padded[:_VERSION_PAD])
+
+
+def _borrow_rank(wanted: str, known: str) -> tuple:
+    """Lower is a better metadata source.
+
+    An unpinned name takes the highest version. Padding a missing version with
+    zeros would make the oldest id look nearest.
+
+    Across a major gap the minor term is ignored, so the newest release of the
+    nearest major wins (grok-5 borrows grok-4.6, not grok-4). The same major
+    still uses component distance, so gpt-6 stays on gpt-6-sol.
+    """
+    if _is_unpinned(wanted):
+        known_version = _version_components(known)
+        if not known_version:
+            return (1, (0,) * _VERSION_PAD, len(known), known)
+        return (0, _negated_version(known_version), len(known), known)
+
+    wanted_version = _version_components(wanted)
+    known_version = _version_components(known)
+    if not wanted_version or not known_version:
+        return (10**6, (0,) * _VERSION_PAD, len(known), known)
+    if wanted_version[0] != known_version[0]:
+        return (
+            abs(wanted_version[0] - known_version[0]),
+            _negated_version(known_version),
+            len(known),
+            known,
+        )
+    return (0, _version_distance(wanted, known), len(known), known)
+
+
+def _family_candidates(
+    provider_models: dict[str, "_ModelDictMeta"], model_name: str
+) -> list[tuple[str, "_ModelDictMeta"]]:
+    """Non-deprecated ids that share the family prefix.
+
+    ``gemini-pro-latest`` prefixes as ``gemini-pro``, and nothing is registered
+    under that string. For an unpinned name, or one that names a tier, retry
+    the vendor token so ``gemini-3.1-pro-preview`` is visible. A versioned name
+    with no family still falls through to the recommended model.
+    """
+    family_match = _MODEL_FAMILY_PATTERN.match(model_name)
+    if not family_match:
+        return []
+
+    def collect(prefix: str) -> list[tuple[str, "_ModelDictMeta"]]:
+        return [
+            (name, props)
+            for name, props in provider_models.items()
+            if name.startswith(prefix) and not props.get("deprecated", False)
+        ]
+
+    prefix = family_match.group(1)
+    found = collect(prefix)
+    if found or not (_is_unpinned(model_name) or _tier_tokens(model_name)):
+        return found
+    vendor = re.match(r"[a-z]+", model_name)
+    if not vendor:
+        return []
+    broader = vendor.group(0) + "-"
+    if broader == prefix or prefix == vendor.group(0):
+        return []
+    return collect(broader)
+
+
+def _with_matching_tier(
+    model_name: str, candidates: list[tuple[str, "_ModelDictMeta"]]
+) -> list[tuple[str, "_ModelDictMeta"]]:
+    """Keep the candidates that share the most tier words, when any do.
+
+    Version distance ignores ``astra`` / ``sol`` / ``haiku``, and the shorter
+    name then lands on the flagship rate card.
+    """
+    wanted = _tier_tokens(model_name)
+    if not wanted or not candidates:
+        return candidates
+    scored = [
+        (len(wanted & _tier_tokens(name)), name, props) for name, props in candidates
+    ]
+    best = max(score for score, _, _ in scored)
+    if best == 0:
+        return candidates
+    return [(name, props) for score, name, props in scored if score == best]
+
 
 # default model - using ContextVar for thread safety
 _default_model_var: ContextVar[ModelMeta | None] = ContextVar(
@@ -123,50 +288,33 @@ def _find_base_model_properties(
     return None
 
 
-def _find_closest_model_properties(
+def _find_closest_model(
     provider: "Provider", model_name: str
-) -> "_ModelDictMeta | None":
-    """Find properties from the closest known model in the same provider.
+) -> "tuple[str, _ModelDictMeta] | None":
+    """Return ``(borrowed id, properties)`` for the closest known model.
 
-    Used as a last resort when exact match, alias, and date-suffix lookups all fail.
-    Uses prefix matching to find models in the same family (e.g. claude-sonnet-*),
-    preferring the latest non-deprecated model. Falls back to the provider's
-    recommended model.
-
-    Returns:
-        Model properties dict from the closest match, or None if provider has no models.
+    Used as a last resort when exact match, alias, and date-suffix lookups all
+    fail. Same-family ids come first (tier word, then version rank). Falls back
+    to the provider's recommended model.
     """
     if provider not in MODELS or not MODELS[provider]:
         return None
 
     provider_models = MODELS[provider]
-
-    # Extract family prefix from the unknown model name
-    family_match = _MODEL_FAMILY_PATTERN.match(model_name)
-    if family_match:
-        family_prefix = family_match.group(1)
-        # Find all models in the same family, preferring non-deprecated ones
-        candidates: list[tuple[str, _ModelDictMeta]] = []
-        for name, props in provider_models.items():
-            if name.startswith(family_prefix) and not props.get("deprecated", False):
-                candidates.append((name, props))
-
-        if candidates:
-            # Pick the candidate with the latest knowledge cutoff, or first if none have cutoffs
-            best = max(
-                candidates,
-                key=lambda c: c[1].get(
-                    "knowledge_cutoff", datetime.min.replace(tzinfo=timezone.utc)
-                ),
-            )
-            logger.debug(
-                f"Using closest match {best[0]} for unknown model {model_name}"
-            )
-            # The context_budget opt-out was validated only for the exact listed
-            # model identity; unlisted models must not inherit it.
-            family_props = cast("_ModelDictMeta", dict(best[1]))
-            family_props.pop("context_budget", None)
-            return family_props
+    candidates = _with_matching_tier(
+        model_name, _family_candidates(provider_models, model_name)
+    )
+    if candidates:
+        # Tier first, then version rank, then the shorter name.
+        # A missing cutoff used to sort as datetime.min, so a newer name
+        # without one (Haiku 5.5, GPT-6 Sol) lost to an older dated sibling.
+        best = min(candidates, key=lambda c: _borrow_rank(model_name, c[0]))
+        logger.debug(f"Using closest match {best[0]} for unknown model {model_name}")
+        # The context_budget opt-out was validated only for the exact listed
+        # model identity; unlisted models must not inherit it.
+        family_props = cast("_ModelDictMeta", dict(best[1]))
+        family_props.pop("context_budget", None)
+        return best[0], family_props
 
     # Fall back to the recommended model's properties for this provider
     try:
@@ -183,11 +331,21 @@ def _find_closest_model_properties(
                 "_ModelDictMeta", dict(provider_models[rec_name_bare])
             )
             recommended_props.pop("context_budget", None)
-            return recommended_props
+            return rec_name_bare, recommended_props
     except ValueError:
         pass
 
     return None
+
+
+def _find_closest_model_properties(
+    provider: "Provider", model_name: str
+) -> "_ModelDictMeta | None":
+    """Properties from :func:`_find_closest_model`, without the borrowed id."""
+    found = _find_closest_model(provider, model_name)
+    if found is None:
+        return None
+    return found[1]
 
 
 # Providers that resell or proxy other vendors' models. A bare model name
@@ -362,25 +520,26 @@ def _resolve_model(model: str) -> ModelMeta:
                     )
 
             # Unknown model, try to find base model properties (for variants with date suffixes)
-            base_props = _find_base_model_properties(provider, model_name)
+            base_props = _find_base_model_properties(provider, lookup_model_name)
             if base_props:
                 return ModelMeta(provider, model_name, **base_props)
 
-            # Try closest-match heuristic: find the most similar known model
-            closest_props = _find_closest_model_properties(provider, model_name)
-            if closest_props:
-                if provider not in ("openrouter", "local", "gptme"):
-                    log_warn_once(
-                        f"Unknown model {provider}/{model_name}: "
-                        f"using closest match metadata"
-                    )
+            # Try closest-match heuristic: find the most similar known model.
+            # Name the borrowed id. openrouter, gptme and local used to stay
+            # silent, so a wrong rate card was easy to miss.
+            closest = _find_closest_model(provider, lookup_model_name)
+            if closest:
+                borrowed, closest_props = closest
+                log_warn_once(
+                    f"Unknown model {provider}/{model_name}: "
+                    f"using metadata from {borrowed}"
+                )
                 return ModelMeta(provider, model_name, **closest_props)
 
             # No models at all for this provider (e.g. azure, local with no entries)
-            if provider not in ("openrouter", "local", "gptme"):
-                log_warn_once(
-                    f"Unknown model: using generic fallback for {provider}/{model_name}"
-                )
+            log_warn_once(
+                f"Unknown model: using generic fallback for {provider}/{model_name}"
+            )
             # Apply tool format for OpenAI-compat providers even on dynamic fallbacks.
             # _set_tool_format() stamped static MODELS entries but can't help empty
             # registries (azure, local, nvidia); set it here so the resolution path

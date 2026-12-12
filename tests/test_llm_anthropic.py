@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import assert_type, cast
 
@@ -12,6 +13,7 @@ from anthropic import Anthropic
 from pydantic import TypeAdapter
 
 import gptme.llm.llm_anthropic as llm_anthropic
+from gptme.config import get_config, set_config
 from gptme.llm.llm_anthropic import (
     _HAS_OUTPUT_CONFIG,
     _adjust_thinking_budget,
@@ -2117,6 +2119,22 @@ def test_haiku_short_output_budget_disables_default_thinking(
     assert "output_config" not in payloads[0]
 
 
+def test_thread_local_reasoning_off_disables_thinking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A subagent's context config, not just os.environ, turns thinking off."""
+    monkeypatch.delenv("GPTME_REASONING", raising=False)
+    model = llm_anthropic.get_model("anthropic/claude-haiku-5-5")
+    assert llm_anthropic._should_use_thinking(model, None)
+
+    previous = get_config()
+    set_config(replace(previous, env_overrides={"REASONING": "0"}))
+    try:
+        assert not llm_anthropic._should_use_thinking(model, None)
+    finally:
+        set_config(previous)
+
+
 def test_haiku_reasoning_off_is_explicit(monkeypatch: pytest.MonkeyPatch) -> None:
     """Omitting thinking enables it on Haiku 5.5, so off needs a wire value."""
     monkeypatch.setenv("GPTME_REASONING", "0")
@@ -2145,3 +2163,35 @@ def test_short_thinking_budget_model_boundaries(
 ) -> None:
     _, enabled = _adjust_thinking_budget(limit, 16000, True, model=model)
     assert enabled is expected
+
+
+def test_chat_marks_max_tokens_response_incomplete(monkeypatch):
+    """Non-streaming chat must expose a max_tokens cut-off in metadata."""
+
+    def serve(request):
+        return httpx2.Response(
+            200,
+            json={
+                "id": "msg_cut",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-test",
+                "content": [{"type": "text", "text": "partial answer"}],
+                "stop_reason": "max_tokens",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            },
+        )
+
+    with httpx2.Client(transport=httpx2.MockTransport(serve)) as http_client:
+        client = Anthropic(api_key="test-key", http_client=http_client, timeout=600)
+        monkeypatch.setattr(llm_anthropic, "_anthropic", client)
+        answer, metadata = llm_anthropic.chat(
+            [Message("system", "Be helpful."), Message("user", "Write a lot")],
+            "claude-test",
+            tools=None,
+        )
+
+    assert answer == "partial answer"
+    assert metadata is not None
+    assert metadata.get("incomplete") is True

@@ -238,6 +238,40 @@ files = ["{(workspace / "SOUL.md").as_posix()}", "{(outside / "secret.txt").as_p
     assert not any("secret.txt" in f for f in attached)
 
 
+@pytest.mark.parametrize("entry", [".", "./", ""])
+def test_directory_prompt_files_entry_is_skipped(tmp_path, caplog, entry):
+    """A ``[prompt].files`` entry naming the workspace itself is skipped (gptme#5979).
+
+    pathlib rejects ``"."`` as a glob with a version-dependent exception
+    (ValueError, IndexError or AttributeError), which made the workspace
+    unstartable. Other entries must still be attached.
+    """
+    import logging
+
+    from gptme.prompts import prompt_workspace
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "SOUL.md").write_text("# Soul")
+    (workspace / "gptme.toml").write_text(
+        f"""
+[prompt]
+files = ["{entry}", "SOUL.md"]
+"""
+    )
+
+    with caplog.at_level(logging.WARNING, logger="gptme.prompts.workspace"):
+        msgs = list(
+            prompt_workspace(
+                workspace, include_user_context=False, include_runtime_context=False
+            )
+        )
+    attached = [str(f) for msg in msgs for f in msg.files]
+
+    assert any(f.endswith("SOUL.md") for f in attached)
+    assert "names a directory, not files" in caplog.text
+
+
 def test_glob_path_traversal_protection(tmp_path):
     """Test that glob patterns cannot traverse outside the workspace.
 

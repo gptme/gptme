@@ -1194,6 +1194,17 @@ def _set_acp_prompt_sent(manager: LogManager, prompt_id: str, sent: bool) -> Non
     view, so the mark survives a switch to full history. It does not write:
     clearing the mark must be saved together with the reply it gives way to,
     or a crash between the two writes leaves neither and the prompt runs again.
+
+    A copy whose prompt has no ``acp_prompt_id`` is deliberately left
+    unmarked. ``_persist_acp_prompt_ids`` leaves only ambiguous copies
+    untagged: a ``(timestamp, content)`` key that repeats within the copy, or
+    a reply that precedes its prompt. Live prompts get fresh microsecond
+    timestamps, so repeated keys come only from imported history
+    (client-supplied timestamps on conversation create) or legacy lines
+    stamped with the file mtime. Guessing which copy was sent could make
+    ``_acp_answered_indices`` skip a prompt the agent never saw. Not
+    marking it costs at most one re-send after an interrupted step, which
+    is the safe failure (gptme/gptme#5500).
     """
 
     def update(m: Message) -> Message:
@@ -3591,6 +3602,7 @@ def _start_step_thread(
             # this reservation for its own and clear it.
             if new_user_turn:
                 session.interrupted = False
+                SessionManager.release_shell_wake_hold(conversation_id)
             # Capture the epoch under the lock so step() doesn't need to sample
             # session.step_seq inside the thread (where a delay could give it
             # a stale or replacement epoch).

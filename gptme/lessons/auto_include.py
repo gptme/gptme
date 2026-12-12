@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .index import LessonIndex
+from .index import LessonIndex, active_matches
 from .matcher import LessonMatcher, MatchContext
 
 if TYPE_CHECKING:
@@ -597,8 +597,13 @@ def auto_include_lessons(
         logger.debug("No user message found, skipping lesson inclusion")
         return messages
 
-    # Build match context
-    context = MatchContext(message=user_msg.content)
+    # Build match context. A slash-queued skill prompt's header names the
+    # skill whose body it already carries, so it must not re-match that skill.
+    from .skill_commands import parse_skill_prompt
+
+    parsed = parse_skill_prompt(user_msg)
+    context = MatchContext(message=parsed[1] if parsed else user_msg.content)
+    invoked_skill = parsed[0].lower() if parsed else None
 
     # Find matching lessons
     try:
@@ -620,7 +625,13 @@ def auto_include_lessons(
             logger.debug("Using keyword-only lesson matcher")
             matcher = LessonMatcher()
 
-        matches = matcher.match(index.lessons, context)
+        matches = active_matches(index, matcher.match(index.lessons, context))
+        if invoked_skill:
+            matches = [
+                m
+                for m in matches
+                if (m.lesson.metadata.name or "").strip().lower() != invoked_skill
+            ]
 
         # Limit to top N (matcher may already limit, but ensure it)
         matches = matches[:max_lessons]
@@ -631,10 +642,6 @@ def auto_include_lessons(
         if not matches:
             logger.debug("No matching lessons found (or all withheld by dropout)")
             return messages
-
-        for match in matches:
-            if match.lesson.is_stub:
-                match.lesson = index.materialize_lesson(match.lesson)
 
         # Format lessons for inclusion, respecting token budget
         lesson_content, dropped_count, subsequent_tokens = _format_with_budget(

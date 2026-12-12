@@ -1,5 +1,4 @@
 import logging
-import os
 import re
 import shutil
 import sys
@@ -1348,7 +1347,12 @@ def _summarize_str(content: str) -> str:
             f"Cannot summarize more than {model.context} tokens, got {len_tokens(messages, model.model)}"
         )
 
-    summary, _metadata = _chat_complete(messages, model.full, None)
+    summary, metadata = _chat_complete(messages, model.full, None)
+    if metadata and metadata.get("incomplete"):
+        raise RuntimeError(
+            "Summarization was cut off at the output token limit; retry with "
+            "less content or a larger max_tokens"
+        )
     if not summary:
         raise RuntimeError("Summarization produced no output")
     logger.debug(
@@ -1408,7 +1412,11 @@ def list_available_providers(
         auth_source is an env var name for API key providers, or "oauth" for
         OAuth-based providers like openai-subscription.
     """
-    from ..credentials import STORED_CREDENTIALS_SOURCE, list_stored_credentials
+    from ..credentials import (
+        STORED_CREDENTIALS_SOURCE,
+        get_credentials_dir,
+        list_stored_credentials,
+    )
 
     config = config or get_config()
     available = []
@@ -1426,14 +1434,14 @@ def list_available_providers(
 
     # Check OAuth-based providers (no API key, use token file)
     # Note: compute path directly to avoid side-effecting mkdir in _get_token_storage_path()
-    _config_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    _token_path = _config_dir / "gptme" / "oauth" / "openai_subscription.json"
+    _oauth_dir = get_credentials_dir() / "oauth"
+    _token_path = _oauth_dir / "openai_subscription.json"
     if _token_path.exists() and "openai-subscription" not in seen:
         available.append((cast(Provider, "openai-subscription"), "oauth"))
         seen.add("openai-subscription")
 
     # Grok subscription: check both gptme-stored tokens and grok CLI auth file
-    _grok_token_path = _config_dir / "gptme" / "oauth" / "grok_subscription.json"
+    _grok_token_path = _oauth_dir / "grok_subscription.json"
     _grok_cli_path = Path.home() / ".grok" / "auth.json"
     if (
         _grok_token_path.exists() or _grok_cli_path.exists()

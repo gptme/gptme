@@ -5,11 +5,7 @@ import { isDemoMode } from '@/utils/connectionConfig';
 import { formatUnknownError } from '@/utils/errors';
 
 export type UserSettingSource =
-  | 'env'
-  | 'config.local.toml'
-  | 'config.toml'
-  | 'config.runtime.toml'
-  | 'oauth';
+  'env' | 'config.local.toml' | 'config.toml' | 'config.runtime.toml' | 'oauth';
 
 export interface UserSettingsProviderSource {
   auth_source: string;
@@ -30,6 +26,8 @@ export interface UserSettingsConfigFiles {
 export interface UserSettings {
   providers_configured: string[];
   provider_sources?: Record<string, UserSettingsProviderSource>;
+  /** Model calls go through a hosted LLM proxy (managed gptme.ai instance). */
+  llm_proxy_configured?: boolean;
   default_model: string | null;
   default_model_source?: UserSettingSource | null;
   config_files?: UserSettingsConfigFiles;

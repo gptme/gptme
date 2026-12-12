@@ -4170,6 +4170,39 @@ def test_acp_prompt_ids_reach_inactive_views(tmp_path, monkeypatch):
     assert _ids(manager.log.messages, "q0") == [prompt_id]
 
 
+def test_acp_sent_mark_skips_ambiguous_untagged_copies(tmp_path, monkeypatch):
+    """An imported pair of identical prompts stays untagged in full history, so
+    the sent mark lands only on the view's tagged copy. Guessing a copy could
+    skip a prompt the agent never saw; a re-send is the safe failure (#5500)."""
+    from datetime import datetime, timezone
+
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    ts = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    manager.append(Message("user", "same", timestamp=ts))
+    later = Message("user", "same", timestamp=ts)
+    manager.append(later)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), later]))
+    manager.switch_view("compacted-001")
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (view_id,) = _ids(manager.log.messages, "same")
+
+    sessions_mod._set_acp_prompt_sent(manager, view_id, True)
+
+    (view_prompt,) = [m for m in manager.log.messages if m.content == "same"]
+    assert (view_prompt.metadata or {}).get("acp_prompt_sent") is True
+    manager.switch_to_master()
+    assert _ids(manager.log.messages, "same") == [None, None]
+    assert not any(
+        (m.metadata or {}).get("acp_prompt_sent")
+        for m in manager.log.messages
+        if m.content == "same"
+    )
+
+
 def test_acp_prompt_sent_clear_is_saved_with_the_reply(tmp_path, monkeypatch):
     """Clearing the sent mark must not reach disk before the reply does."""
     import gptme.server.session_step as sessions_mod

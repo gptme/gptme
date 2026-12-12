@@ -29,6 +29,25 @@ def _get_env_path(var: str) -> str | None:
     return stripped or None
 
 
+def _claude_config_dir() -> Path:
+    """Resolve Claude Code's config root: ``CLAUDE_CONFIG_DIR`` or ``~/.claude``.
+
+    Strips padding and expands ``~``. An empty, whitespace-only, unresolvable
+    or relative value falls back to ``~/.claude``: a relative root would
+    resolve against the launch directory and scatter memory under whichever
+    cwd gptme happened to start in.
+    """
+    value = _get_env_path("CLAUDE_CONFIG_DIR")
+    if value is not None:
+        try:
+            path = Path(value).expanduser()
+        except RuntimeError:  # ``~user`` that does not exist
+            path = None
+        if path is not None and path.is_absolute():
+            return path
+    return Path.home() / ".claude"
+
+
 def get_config_dir() -> Path:
     return Path(user_config_dir("gptme"))
 
@@ -383,12 +402,7 @@ def get_cc_memory_dir(workspace: Path) -> Path:
         The collision risk is inherited from CC's design and cannot be resolved
         without diverging from CC's path formula.
     """
-    config_override = os.environ.get("CLAUDE_CONFIG_DIR")
-    config_dir = (
-        Path(config_override).expanduser()
-        if config_override
-        else Path.home() / ".claude"
-    )
+    config_dir = _claude_config_dir()
     resolved = workspace.resolve()
     encoded = resolved
     # Tests patch Path.resolve to a non-Path stand-in; keep hashing str() only.

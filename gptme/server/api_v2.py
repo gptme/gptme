@@ -77,6 +77,7 @@ from ..config.models import (
 )
 from ..config.user import (
     _parse_mcp_config,
+    _write_config_text,
     get_default_model_source,
     get_user_config_env_source,
     get_user_config_paths,
@@ -93,6 +94,7 @@ from ..logmanager import (
 )
 from ..logmanager import conversations as conversations_module
 from ..logmanager.fork import copy_messages_for_fork as _copy_messages_for_fork
+from ..logmanager.manager import UnreadableConversationError
 from ..logmanager.metadata import (
     MetadataUnreadableError,
     read_metadata,
@@ -2742,6 +2744,10 @@ def api_conversation_post(conversation_id: str):
                 flask.jsonify({"error": f"Branch not found: {branch}"}),
                 404,
             )
+        except UnreadableConversationError as exc:
+            # The transcript has bytes but no readable rows. Appending would
+            # replace it, so refuse and leave it untouched.
+            return flask.jsonify({"error": str(exc)}), 409
 
         try:
             init_tools(tool_allowlist)
@@ -3981,12 +3987,16 @@ def api_conversation_config_patch(conversation_id: str):
         # Load under the lock. Loading before acquisition can leave a stale
         # snapshot that overwrites messages generated while PATCH waited.
         try:
-            manager = LogManager.load(conversation_id, lock=False)
+            # This route will write. Reject unreadable transcripts before saving
+            # config or changing process-global model/tool state.
+            manager = LogManager.load(conversation_id, lock=False, initial_msgs=[])
         except FileNotFoundError:
             return (
                 flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
                 404,
             )
+        except UnreadableConversationError as exc:
+            return flask.jsonify({"error": str(exc)}), 409
 
         if (
             SessionManager.conversation_generating(conversation_id)
@@ -4128,7 +4138,18 @@ def api_conversation_config_patch(conversation_id: str):
                     break
                 first_non_system += 1
             existing_system_msgs = manager.log.messages[:first_non_system]
-            remaining_msgs = list(manager.log.messages[first_non_system:])
+            # PATCH replaces the startup prompt in place. Drop appended runtime
+            # prompt generations too, or provider context and instruction dedup
+            # would still select their later markers over this replacement.
+            remaining_msgs = [
+                m
+                for m in manager.log.messages[first_non_system:]
+                if not (
+                    m.role == "system"
+                    and m.metadata
+                    and "prompt_generation" in m.metadata
+                )
+            ]
             had_webui_html_hint = any(
                 _WEBUI_HTML_HINT in m.content for m in existing_system_msgs
             )
@@ -4978,7 +4999,7 @@ def api_user_config_file_put():
         original = config_file.read_text() if config_file.exists() else ""
         write_content = _restore_redacted_secrets(content, original)
 
-        config_file.write_text(write_content)
+        _write_config_text(config_file, write_content)
         from gptme.config.core import reload_config
 
         reload_config()
@@ -5142,7 +5163,7 @@ def api_user_mcp_config_put():
         doc["mcp"] = _mcp_config_to_toml(mcp)
         config_file, _local_path = get_user_config_paths()
         config_file.parent.mkdir(parents=True, exist_ok=True)
-        config_file.write_text(tomlkit.dumps(doc))
+        _write_config_text(config_file, tomlkit.dumps(doc))
         from gptme.config.core import reload_config
 
         reload_config()
@@ -5586,10 +5607,15 @@ def api_user_settings():
         for provider, auth_source in available
     }
     default_model = get_default_model()
+    config = Config()
+    llm_proxy_configured = bool(
+        config.get_env("LLM_PROXY_URL") and config.get_env("LLM_PROXY_API_KEY")
+    )
     return flask.jsonify(
         {
             "providers_configured": providers,
             "provider_sources": provider_sources,
+            "llm_proxy_configured": llm_proxy_configured,
             "default_model": default_model.full if default_model else None,
             "default_model_source": get_default_model_source(),
             "config_files": get_user_config_runtime_info(),

@@ -14,6 +14,16 @@ from gptme.lessons.commands import (
     lesson,
 )
 from gptme.lessons.parser import Lesson, LessonMetadata
+from gptme.lessons.skill_commands import unregister_skill_commands
+from gptme.tools import lessons as lessons_mod
+
+
+@pytest.fixture(autouse=True)
+def _reset_live_index():
+    """A successful /lesson refresh installs its (mocked) index as the live one."""
+    yield
+    lessons_mod._lesson_index_var.set(None)
+    unregister_skill_commands()
 
 
 # Sample test lessons
@@ -298,6 +308,28 @@ class TestLessonRefresh:
             result = _lesson_refresh()
             assert "Error refreshing lessons" in result
             assert "Test error" in result
+
+    def test_get_lesson_index_stamps_generation_captured_before_scan(self, monkeypatch):
+        """A concurrent refresh during LessonIndex() must not hide the stale scan."""
+        lessons_mod._lesson_index_var.set(None)
+        start_gen = lessons_mod._lesson_index_generation
+
+        class ConcurrentRefreshIndex:
+            def __init__(self, *args, **kwargs):
+                # Simulate /lesson refresh in another context during the disk scan.
+                lessons_mod._lesson_index_generation = start_gen + 1
+
+        monkeypatch.setattr(lessons_mod, "LessonIndex", ConcurrentRefreshIndex)
+
+        try:
+            index = lessons_mod._get_lesson_index()
+            assert isinstance(index, ConcurrentRefreshIndex)
+            assert lessons_mod._lesson_index_gen_var.get() == start_gen
+
+            rebuilt = lessons_mod._get_lesson_index()
+            assert rebuilt is not index
+        finally:
+            lessons_mod._lesson_index_generation = start_gen
 
 
 class TestLessonCommand:

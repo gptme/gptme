@@ -3472,6 +3472,69 @@ class TestOpenRouterPrivacyFallbackRetry:
         assert "require_parameters" not in calls[2]["provider"]
         assert calls[2]["provider"]["data_collection"] == "deny"
 
+    def test_stream_abandoned_early_still_remembers_relaxed_routing(self, monkeypatch):
+        """A consumer that stops reading early must still seed the memo.
+
+        gptme-server breaks out of the stream once a tool call is complete,
+        before the provider's terminal chunk. The memo must already be written
+        by then, or every server turn repeats the strict 404 (gptme/gptme#5233,
+        row 5).
+        """
+        from gptme.message import Message
+
+        model = "openrouter/deepseek/deepseek-v4-flash-0731"
+        key = "openrouter:deepseek/deepseek-v4-flash-0731"
+        calls = []
+
+        def _chunk(content, finish_reason=None):
+            return SimpleNamespace(
+                usage=None,
+                choices=[
+                    SimpleNamespace(
+                        finish_reason=finish_reason,
+                        delta=SimpleNamespace(
+                            reasoning_content=None,
+                            reasoning=None,
+                            content=content,
+                            tool_calls=None,
+                        ),
+                    )
+                ],
+            )
+
+        class _FakeStream:
+            response = SimpleNamespace(headers={})
+
+            def __iter__(self):
+                yield _chunk("Hello")
+                yield _chunk(" world", finish_reason="stop")
+
+            def close(self):
+                pass
+
+        def _create(**kwargs):
+            calls.append(kwargs.get("extra_body", {}))
+            if len(calls) == 1:
+                raise self._chat_error()
+            return _FakeStream()
+
+        monkeypatch.setenv("GPTME_TEST_MAX_RETRIES", "1")
+        client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=_create))
+        )
+        monkeypatch.setattr(llm_openai, "get_client", lambda provider: client)
+        monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
+        monkeypatch.setattr(llm_openai, "_should_use_responses_api", lambda *a: False)
+
+        gen = llm_openai.stream([Message("user", "Hi")], model, None)
+        assert next(gen) == "Hello"
+        gen.close()
+
+        assert llm_openai._openrouter_relaxed_remembered(key)
+        assert len(calls) == 2
+        assert calls[0]["provider"]["require_parameters"] is True
+        assert "require_parameters" not in calls[1]["provider"]
+
     def test_bounded_request_ignores_relaxed_memo(self, monkeypatch):
         """Strict request bounds must not start relaxed from the memo."""
         completion = self._success_completion()
@@ -5932,3 +5995,45 @@ def test_prepare_non_gemini_does_not_send_thought_signature():
     tool_call = result[1]["tool_calls"][0]
     assert tool_call["id"] == "call_1"
     assert "extra_content" not in tool_call
+
+
+def test_nonstream_chat_marks_length_response_incomplete(monkeypatch):
+    """Non-streaming Chat Completions must expose finish_reason=length."""
+    from openai.types.completion_usage import CompletionUsage
+
+    completion = SimpleNamespace(
+        usage=CompletionUsage.model_validate(
+            {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        ),
+        choices=[
+            SimpleNamespace(
+                finish_reason="length",
+                message=SimpleNamespace(
+                    content="partial answer",
+                    tool_calls=None,
+                    reasoning_content=None,
+                ),
+            )
+        ],
+    )
+    raw = SimpleNamespace(parse=lambda: completion, headers={})
+    mock_client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                with_raw_response=SimpleNamespace(create=Mock(return_value=raw))
+            )
+        )
+    )
+    monkeypatch.setattr(llm_openai, "get_client", lambda provider: mock_client)
+    monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
+    monkeypatch.setattr(llm_openai, "_should_use_responses_api", lambda *args: False)
+
+    result, metadata = llm_openai.chat(
+        [Message(role="user", content="Write a lot")],
+        "openrouter/deepseek/deepseek-v4-flash-0731",
+        None,
+    )
+
+    assert result == "partial answer"
+    assert metadata is not None
+    assert metadata.get("incomplete") is True

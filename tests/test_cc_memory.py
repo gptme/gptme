@@ -858,6 +858,55 @@ class TestAutoMemoryDirectory:
         self._write(config / "settings.json", {"autoMemoryDirectory": str(custom)})
         assert get_cc_memory_dir(ws) == custom
 
+    @pytest.mark.parametrize("value", ["", "   ", "rel-claude", " relative-claude"])
+    def test_unusable_config_directory_falls_back_to_home(
+        self, tmp_path, monkeypatch, value
+    ):
+        ws = self._workspace(tmp_path)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
+        monkeypatch.chdir(tmp_path)
+        assert (
+            get_cc_memory_dir(ws)
+            == Path.home()
+            / ".claude"
+            / "projects"
+            / _claude_project_dirname(str(ws.resolve()))
+            / "memory"
+        )
+
+    def test_unresolvable_config_directory_falls_back_to_home(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ws = self._workspace(tmp_path)
+        value = "~gptme-test-missing-user/custom-claude"
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
+
+        # Simulate a failed named-user lookup without relying on local accounts.
+        expanduser = Path.expanduser
+
+        def expanduser_with_missing_user(path: Path) -> Path:
+            if path == Path(value):
+                raise RuntimeError("Could not determine home directory.")
+            return expanduser(path)
+
+        monkeypatch.setattr(Path, "expanduser", expanduser_with_missing_user)
+        assert (
+            get_cc_memory_dir(ws)
+            == Path.home()
+            / ".claude"
+            / "projects"
+            / _claude_project_dirname(str(ws.resolve()))
+            / "memory"
+        )
+
+    def test_padded_config_directory_is_stripped(self, tmp_path, monkeypatch):
+        ws = self._workspace(tmp_path)
+        config = Path.home() / "custom-claude"
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", f"  {config}  ")
+        assert get_cc_memory_dir(ws) == (
+            config / "projects" / _claude_project_dirname(str(ws.resolve())) / "memory"
+        )
+
     def test_deeply_nested_settings_fall_back_to_default(self, tmp_path):
         ws = self._workspace(tmp_path)
         default = get_cc_memory_dir(ws)

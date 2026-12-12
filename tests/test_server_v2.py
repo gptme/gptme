@@ -3300,6 +3300,84 @@ def test_v2_conversation_post_nonexistent_branch_returns_404(
     assert "no-such-branch" in data["error"]
 
 
+def test_v2_conversation_post_unreadable_transcript_returns_409(
+    v2_conv, client: FlaskClient
+):
+    """A transcript with bytes but no readable rows is refused, not a 500, and
+    is left byte-for-byte untouched."""
+    conversation_id = v2_conv["conversation_id"]
+    from gptme.dirs import get_logs_dir
+
+    logfile = get_logs_dir() / conversation_id / "conversation.jsonl"
+    unreadable = b'{"role": "user", "content": '  # torn first line
+    logfile.write_bytes(unreadable)
+
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}",
+        json={"role": "user", "content": "hello"},
+    )
+
+    assert response.status_code == 409
+    data = response.get_json()
+    assert data is not None
+    assert "No valid messages" in data["error"]
+    assert str(logfile) in data["error"]
+    assert logfile.read_bytes() == unreadable
+
+
+def test_v2_config_patch_unreadable_transcript_has_no_side_effects(
+    v2_conv, client: FlaskClient
+) -> None:
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = v2_conv["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    logfile = logdir / "conversation.jsonl"
+    unreadable = b'{"role": "user", "content": '
+    logfile.write_bytes(unreadable)
+    configfile = logdir / "config.toml"
+    original_config = configfile.read_bytes()
+
+    with (
+        unittest.mock.patch("gptme.server.api_v2.set_config") as set_config,
+        unittest.mock.patch("gptme.server.api_v2.init_tools") as init_tools,
+    ):
+        response = client.patch(
+            f"/api/v2/conversations/{conversation_id}/config",
+            json={"chat": {"system_prompt": "must not be saved"}},
+        )
+        assert response.status_code == 409
+        assert "No valid messages" in response.get_json()["error"]
+        set_config.assert_not_called()
+        init_tools.assert_not_called()
+
+    assert configfile.read_bytes() == original_config
+    assert logfile.read_bytes() == unreadable
+
+
+@pytest.mark.parametrize("method", ["patch", "delete"])
+def test_v2_message_mutation_unreadable_transcript_rejects_index(
+    v2_conv, client: FlaskClient, method: str
+) -> None:
+    """Skipped rows leave no addressable message; edit/delete must not write."""
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = v2_conv["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    logfile = logdir / "conversation.jsonl"
+    unreadable = b'{"role": "user", "content": '
+    logfile.write_bytes(unreadable)
+    response = client.open(
+        f"/api/v2/conversations/{conversation_id}/messages/0",
+        method=method.upper(),
+        json={"content": "replacement"},
+    )
+    assert response.status_code == 404
+    assert "out of range" in response.get_json()["error"]
+    assert logfile.read_bytes() == unreadable
+    assert not list((logdir / "branches").glob("main-edit-*.jsonl"))
+
+
 @pytest.mark.parametrize(
     "cmd", ["exit", "restart", "edit", "delete", "rm", "rm abc123", "export"]
 )
@@ -6779,6 +6857,8 @@ def test_v2_user_settings_returns_providers_and_model(client: FlaskClient, monke
 
 def test_v2_user_settings_no_providers_no_model(client: FlaskClient, monkeypatch):
     """GET /api/v2/user/settings with no config returns empty lists and null model."""
+    monkeypatch.delenv("LLM_PROXY_URL", raising=False)
+    monkeypatch.delenv("LLM_PROXY_API_KEY", raising=False)
     monkeypatch.setattr(
         "gptme.server.api_v2.list_available_providers",
         lambda: [],
@@ -6807,6 +6887,28 @@ def test_v2_user_settings_no_providers_no_model(client: FlaskClient, monkeypatch
     assert data["default_model"] is None
     assert data["default_model_source"] is None
     assert data["config_files"]["local_config_exists"] is False
+    assert data["llm_proxy_configured"] is False
+
+
+@pytest.mark.parametrize(
+    ("proxy_env", "expected"),
+    [
+        ({"LLM_PROXY_URL": "https://proxy.example", "LLM_PROXY_API_KEY": "k"}, True),
+        ({"LLM_PROXY_URL": "https://proxy.example"}, False),
+    ],
+)
+def test_v2_user_settings_reports_llm_proxy(
+    client: FlaskClient, monkeypatch, proxy_env, expected
+):
+    """Managed instances report the LLM proxy so the webui can hide the key form."""
+    monkeypatch.delenv("LLM_PROXY_URL", raising=False)
+    monkeypatch.delenv("LLM_PROXY_API_KEY", raising=False)
+    for key, value in proxy_env.items():
+        monkeypatch.setenv(key, value)
+
+    response = client.get("/api/v2/user/settings")
+    assert response.status_code == 200
+    assert response.get_json()["llm_proxy_configured"] is expected
 
 
 def test_v2_audio_transcriptions_success(client: FlaskClient, monkeypatch):

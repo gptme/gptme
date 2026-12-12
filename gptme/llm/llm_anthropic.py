@@ -646,8 +646,12 @@ def _should_use_thinking(model_meta: ModelMeta, tools: list[ToolSpec] | None) ->
     if _matches_model(model_meta.model, _ALWAYS_THINKING_MODELS):
         return True
 
-    # Support environment variable to override reasoning behavior
-    env_reasoning = os.environ.get(ENV_REASONING)
+    # Support environment variable to override reasoning behavior. Read through
+    # the config, not os.environ: a subagent's context-local reasoning_effort
+    # override must not touch the parent process's or any sibling's setting.
+    from ..config import get_config  # fmt: skip
+
+    env_reasoning = get_config().get_env(ENV_REASONING)
     if env_reasoning and env_reasoning.lower() in ("1", "true", "yes"):
         return True
     if env_reasoning and env_reasoning.lower() in ("0", "false", "no"):
@@ -1178,6 +1182,13 @@ def chat(
         model,
         _served_model_of(response),
     )
+    if response.stop_reason in _TRUNCATED_STOP_REASONS:
+        logger.warning(
+            "Anthropic response ended with stop_reason=%s; output may be truncated",
+            response.stop_reason,
+        )
+        metadata = metadata or {"model": model}
+        metadata["incomplete"] = True
 
     parsed_block = []
     for block in content:

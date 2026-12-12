@@ -37,7 +37,11 @@ from ..config import (
     get_model_source_origin,
     resolve_model_source,
 )
-from ..credentials import STORED_CREDENTIALS_SOURCE, get_stored_api_key
+from ..credentials import (
+    STORED_CREDENTIALS_SOURCE,
+    get_credentials_dir,
+    get_stored_api_key,
+)
 from ..info import get_config_info, get_installed_extras
 from ..llm import (
     PROVIDER_API_KEYS,
@@ -224,8 +228,7 @@ def _oauth_token_expiry(provider: str) -> tuple[float | None, bool]:
     if provider != "openai-subscription":
         return None, False
 
-    config_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    candidates = [config_dir / "gptme" / "oauth" / "openai_subscription.json"]
+    candidates = [get_credentials_dir() / "oauth" / "openai_subscription.json"]
 
     for path in candidates:
         if not path.exists():
@@ -1713,6 +1716,7 @@ def _check_mcp_stdio_server(
 
         pin_reason = unpinned_reason(server_config)
         if pin_reason:
+            # Source args can carry credentials; show only the resolved binary.
             return [
                 CheckResult(
                     name=f"MCP: {server_config.name}",
@@ -1727,12 +1731,11 @@ def _check_mcp_stdio_server(
                         "for npx, image@sha256:... for docker) and update it "
                         "deliberately. See docs: MCP > Pinning and updating servers"
                     ),
+                    details=cmd_path if verbose else None,
                 )
             ]
-        details = None
-        if verbose:
-            args_str = " ".join(server_config.args) if server_config.args else ""
-            details = f"{cmd_path} {args_str}".strip()
+        # Args can carry credentials (tokens, -e SECRET=...); show only the binary.
+        details = cmd_path if verbose else None
         return [
             CheckResult(
                 name=f"MCP: {server_config.name}",

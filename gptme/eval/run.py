@@ -312,11 +312,19 @@ def run_evals(
                 "cancelling remaining futures..."
             )
 
-            # Cancel any remaining futures
+            # Cancel any remaining futures. Queued futures cancel immediately;
+            # running ones cannot be cancelled. The executor waits for those on
+            # shutdown, so collect their real results below instead of
+            # synthesizing a timeout before they finish.
             for future in futures:
                 if future not in completed:
                     future.cancel()
-                    _handle_future(future)
+
+    # Record futures left over from a drain timeout now that executor shutdown
+    # has waited for running work to finish (or cancelled the queued work).
+    for future in futures:
+        if future not in completed:
+            _handle_future(future)
 
     # Ensure all processes are terminated
     for process in multiprocessing.active_children():

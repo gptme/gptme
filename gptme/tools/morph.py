@@ -156,11 +156,20 @@ def execute_morph(
 
     # Call Morph via OpenRouter
     try:
-        response, _metadata = _chat_complete(
+        response, metadata = _chat_complete(
             messages, "openrouter/morph/morph-v3-fast", tools=None
         )
     except Exception as e:
         yield Message("system", f"Error: failed Morph API call: {e}")
+        return
+
+    # A cut-off reply would otherwise replace the file with a truncated tail.
+    if metadata and metadata.get("incomplete"):
+        yield Message(
+            "system",
+            "Error: Morph response was cut off at the output token limit; "
+            "the edit was not applied. Retry with a smaller edit.",
+        )
         return
 
     # Reject empty responses without stripping meaningful indentation or newlines.

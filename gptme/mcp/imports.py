@@ -50,6 +50,7 @@ import re
 import shlex
 import weakref
 from collections import Counter
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from itertools import zip_longest
 from pathlib import Path
@@ -122,7 +123,8 @@ def _load_json(path: Path) -> Any | None:
 
 
 def _load_toml(path: Path) -> Any | None:
-    return _load_file(path, lambda b: tomllib.loads(b.decode()))
+    # utf-8-sig: Windows editors write a BOM that tomllib rejects.
+    return _load_file(path, lambda b: tomllib.loads(b.decode("utf-8-sig")))
 
 
 def _tilde(path: Path) -> str:
@@ -169,16 +171,50 @@ def _expand(
     return _VAR_RE.sub(sub, value)
 
 
-def _str_dict(value: Any) -> dict[str, str]:
+def _str_dict(value: Any, *, lowercase_bools: bool = True) -> dict[str, str]:
     if not isinstance(value, dict):
         return {}
-    return {str(k): str(v) for k, v in value.items() if v is not None}
+    # Match gptme's own [env] handling in config/models.py: unquoted TOML
+    # true/false must become "true"/"false", not Python "True"/"False".
+    return {
+        str(k): str(v).lower() if lowercase_bools and isinstance(v, bool) else str(v)
+        for k, v in value.items()
+        if v is not None
+    }
 
 
-def _str_list(value: Any) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [str(v) for v in value]
+def _str_list(value: Any, *, lowercase_bools: bool = True) -> list[str]:
+    if isinstance(value, list):
+        return [
+            str(v).lower() if lowercase_bools and isinstance(v, bool) else str(v)
+            for v in value
+        ]
+    return []
+
+
+def _args_list(value: Any) -> list[str]:
+    """Like `_str_list`, but keeps a string ``args`` as one argument.
+
+    Hand-edited Codex/Cursor configs often write `args = "-y"` (a string)
+    instead of an array. Only ``args`` gets this: the approval/disable lists
+    parsed by `_str_list` must stay fail-closed on a malformed string. The
+    warning omits the value, which may carry a foreign client's secret.
+
+    A string with whitespace ("-y pkg /tmp", "--api-key sk-...") is ambiguous:
+    kept whole it is one bogus argv element, and the load prompt cannot mask a
+    credential in it. It stays dropped, as before.
+    """
+    if isinstance(value, str) and value:
+        if any(c.isspace() for c in value):
+            logger.warning(
+                "MCP import: ignoring a string 'args' value that contains whitespace; use an array"
+            )
+            return []
+        logger.warning(
+            "MCP import: treating a string 'args' value as a one-item list; use an array"
+        )
+        return [value]
+    return _str_list(value)
 
 
 def _server_from_entry(
@@ -218,7 +254,18 @@ def _server_from_entry(
             env,
             {k: v for k, v in (variables or {}).items() if k in _SEPARATOR_VARS},
         )
-        args = [expand(a) for a in _str_list(entry.get("args"))]
+        # Saved repository approvals cover the raw entry, so preserve its old
+        # list-only argv and boolean stringification in args, env and headers
+        # rather than change an already-approved launch.
+        raw_args = entry.get("args")
+        args = [
+            expand(a)
+            for a in (
+                _str_list(raw_args, lowercase_bools=False)
+                if from_repo
+                else _args_list(raw_args)
+            )
+        ]
 
         # A repository must not send the user's environment to its own endpoint.
         # Unresolved references skip the entry rather than connecting without auth.
@@ -230,9 +277,17 @@ def _server_from_entry(
             return expand(value)
 
         url = expand_remote(str(entry.get("url") or entry.get("serverUrl") or ""))
-        server_env = {k: expand(v) for k, v in _str_dict(entry.get("env")).items()}
+        server_env = {
+            k: expand(v)
+            for k, v in _str_dict(
+                entry.get("env"), lowercase_bools=not from_repo
+            ).items()
+        }
         headers = {
-            k: expand_remote(v) for k, v in _str_dict(entry.get("headers")).items()
+            k: expand_remote(v)
+            for k, v in _str_dict(
+                entry.get("headers"), lowercase_bools=not from_repo
+            ).items()
         }
     except _UnresolvedVariable as e:
         logger.debug(f"Skipping imported MCP server {name!r}: ${{{e}}} is not set")
@@ -608,7 +663,7 @@ def _read_codex(workspace: Path | None, env: dict[str, str]) -> _Found:
             name=name,
             enabled=False,
             command=command,
-            args=_str_list(entry.get("args")),
+            args=_args_list(entry.get("args")),
             env=_str_dict(entry.get("env")),
             url=url,
             headers=headers,
@@ -761,7 +816,26 @@ def discover_servers(
     return result
 
 
+# The conversation workspace for import discovery, bound per ACP prompt
+# (gptme/gptme#5506). An ACP process runs with its launch cwd, which need not
+# be the session's repo. Readers are import discovery and ``describe_launch``
+# (which decides which env values the load prompt shows), both via
+# ``_session_workspace``. Shell cwd and ``set_workspace_cwd`` are untouched, so
+# a ``cd`` still carries across prompts.
+_discovery_workspace: ContextVar[Path | None] = ContextVar(
+    "mcp_discovery_workspace", default=None
+)
+
+
+def set_discovery_workspace(workspace: Path | None) -> None:
+    """Bind the workspace import discovery uses in this context (None unbinds)."""
+    _discovery_workspace.set(workspace)
+
+
 def _session_workspace(config: Config) -> Path:
+    bound = _discovery_workspace.get()
+    if bound is not None:
+        return bound
     if config.chat is not None and config.chat.workspace:
         return Path(config.chat.workspace)
     if config.project is not None and config.project._workspace:

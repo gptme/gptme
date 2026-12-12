@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import textwrap
 import threading
 from typing import Any
@@ -45,7 +46,13 @@ from rich import print
 
 from ..config import ChatConfig
 from ..dirs import get_logs_dir
-from ..message import Message, _migrate_metadata, len_tokens, print_msg
+from ..message import (
+    Message,
+    _migrate_metadata,
+    attachment_hash_key,
+    len_tokens,
+    print_msg,
+)
 from ..tools import ToolUse
 from ..util.context import enrich_messages_with_context
 from ..util.conversation_ids import conversation_id_error, validate_conversation_id
@@ -62,6 +69,17 @@ PathLike: TypeAlias = str | Path
 logger = logging.getLogger(__name__)
 
 RoleLiteral = Literal["user", "assistant", "system"]
+
+
+class UnreadableConversationError(ValueError):
+    """An existing nonempty conversation contains no usable messages."""
+
+    def __init__(self, logfile: Path) -> None:
+        super().__init__(
+            f"No valid messages in '{logfile}'. "
+            "The transcript was left unchanged. "
+            "Restore a readable copy or start a new conversation."
+        )
 
 
 @dataclass
@@ -123,6 +141,87 @@ def _unchanged_since_persisted(log: "Log", path: Path) -> bool:
         and len(baseline) == len(log)
         and all(old is new for old, new in zip(baseline, log))
     )
+
+
+def _jsonl_ends_with_newline(output: Path) -> bool:
+    """True when ``output`` exists and its last byte is a newline."""
+    try:
+        with output.open("rb") as file:
+            file.seek(-1, os.SEEK_END)
+            return file.read(1) == b"\n"
+    except OSError:
+        return False
+
+
+def _append_payload_if_size(
+    output: Path, payload: str, expected_size: int
+) -> tuple[Literal["ok", "mismatch", "raced"], int, tuple[int, int] | None]:
+    """Append ``payload`` only while ``output`` is still ``expected_size`` bytes.
+
+    Returns ``(status, size, file_id)``. ``mismatch`` means the file changed
+    before this write, so nothing was written. ``raced`` means the payload was
+    written, but the fd is not ``expected_size`` plus those bytes. ``size`` is
+    the fd size observed with that status. ``file_id`` is ``(st_dev, st_ino)``
+    of that fd, so the caller can tell a same-size ``os.replace`` from growth
+    of the inode that was written.
+    """
+    written = payload.encode("utf-8")
+    if os.linesep != "\n":
+        written = payload.replace("\n", os.linesep).encode("utf-8")
+    with open(output, "a", encoding="utf-8") as file:
+        info = os.fstat(file.fileno())
+        size_now = info.st_size
+        file_id = (info.st_dev, info.st_ino)
+        if size_now != expected_size:
+            return "mismatch", size_now, file_id
+        file.write(payload)
+        file.flush()
+        info = os.fstat(file.fileno())
+        size_after = info.st_size
+        file_id = (info.st_dev, info.st_ino)
+    if size_after != expected_size + len(written):
+        return "raced", size_after, file_id
+    return "ok", size_after, file_id
+
+
+def _log_from_disk(log: "Log", output: Path) -> "Log":
+    """Acknowledge ``log`` as the messages actually stored in ``output``."""
+    disk = Log.read_jsonl(output)
+    return log.replace(
+        loaded=None,
+        messages=list(disk.messages),
+        persisted=tuple(disk.messages),
+        persisted_path=output.resolve(),
+        persisted_size=disk.persisted_size,
+        persisted_file_id=disk.persisted_file_id,
+    )
+
+
+def _text_append_bytes(payload: str) -> int:
+    """Bytes text-mode ``open(..., "a")`` writes for ``payload``.
+
+    The default newline translation expands each line feed to ``os.linesep``.
+    ``json.dumps`` escapes every other control character, so the separators
+    added after each JSON object are the only ones that expand.
+    """
+    raw = payload.encode("utf-8")
+    linesep = os.linesep.encode("utf-8")
+    if linesep != b"\n":
+        raw = raw.replace(b"\n", linesep)
+    return len(raw)
+
+
+def _append_covers_foreign_bytes(
+    cursor: int | None, written_size: int, payload: str
+) -> bool:
+    """Whether this inode holds bytes besides the cursor and this append.
+
+    A writer that appends between ``_can_append`` and ``open("a")`` extends
+    the same file. ``fstat`` after our write then covers that line, and
+    storing it as the cursor would let a later undo or edit rewrite it away.
+    """
+    expected = 0 if cursor is None else cursor
+    return written_size - _text_append_bytes(payload) != expected
 
 
 @dataclass(frozen=True, repr=False)
@@ -219,8 +318,15 @@ class Log:
         if len(prefix) > len(self.messages):
             return False
         if not prefix:
-            # Nothing known-persisted: appending would duplicate existing lines.
-            return not output.exists()
+            if not output.exists():
+                return True
+            # A zero-byte file we loaded (cursor at offset 0) is still safe to
+            # append to while it stays empty. Anything else would duplicate
+            # existing lines.
+            try:
+                return self.persisted_size == 0 and output.stat().st_size == 0
+            except OSError:
+                return False
         try:
             if (
                 self.persisted_size is None
@@ -235,31 +341,49 @@ class Log:
             return False
         return all(old is new for old, new in zip(prefix, self.messages))
 
-    def _concurrent_tail(self, output: Path) -> tuple[Message, ...]:
-        """Messages another writer appended since our persisted snapshot.
+    def _concurrent_tail(
+        self, output: Path
+    ) -> tuple[int, tuple[Message, ...], int | None]:
+        """Foreign messages appended since our persisted snapshot.
+
+        Returns ``(skipped, tail, read_size)``. ``skipped`` counts our own new
+        messages that already form the leading run of the on-disk extension (a
+        retry whose cursor did not advance). ``tail`` is the rest: another
+        writer's messages, which must stay where they were written.
+        ``read_size`` is the file size ``Log.read_jsonl`` recorded for that
+        snapshot, or ``None`` when there is no tail. An append must fstat its
+        own fd and skip the write when the file is no longer that size: a line
+        written after the read is on disk but not in ``tail``.
 
         An append-mode writer that loaded an earlier copy must not drop
         messages that landed on disk while it was working. When the file is a
-        strict extension of our persisted prefix, the extra messages are
-        concurrent appends: keep them after our own new messages instead of
-        rewriting the transcript without them. Truncation, in-place edits or a
+        strict extension of our persisted prefix, that extension stays in
+        place and our not-yet-written messages go after it. Putting them first
+        reorders the file, so the other writer's next append sees a mismatched
+        prefix and deletes the message. Truncation, in-place edits or a
         different destination are not appends and keep rewrite semantics.
         """
-        if not self.persisted or self.persisted_path != output.resolve():
-            return ()
+        if self.persisted_path != output.resolve():
+            return 0, (), None
+        # With nothing persisted, only a zero-byte cursor proves the whole file
+        # is another writer's tail; otherwise it may be rows we failed to read.
+        if not self.persisted and self.persisted_size != 0:
+            return 0, (), None
         try:
             if (
                 self.persisted_size is None
                 or output.stat().st_size <= self.persisted_size
             ):
-                return ()
-            on_disk = Log.read_jsonl(output).messages
+                return 0, (), None
+            on_disk_log = Log.read_jsonl(output)
+            on_disk = on_disk_log.messages
+            read_size = on_disk_log.persisted_size
         except (OSError, ValueError):
-            return ()
+            return 0, (), None
         if len(on_disk) <= len(self.persisted):
-            return ()
+            return 0, (), None
         if any(old != new for old, new in zip(self.persisted, on_disk)):
-            return ()
+            return 0, (), None
         tail = on_disk[len(self.persisted) :]
         # A failed write can leave our *own* new messages on disk while the
         # caller keeps its old cursor: a complete appended line flushed before
@@ -278,7 +402,7 @@ class Log:
             == json.loads(json.dumps(own_new[skipped].to_dict()))
         ):
             skipped += 1
-        return tuple(tail[skipped:])
+        return skipped, tuple(tail[skipped:]), read_size
 
     def write_jsonl(self, path: PathLike, *, append: bool = False) -> "Log":
         output = Path(path)
@@ -307,17 +431,103 @@ class Log:
         append_safe = append and self._can_append(output)
         start = len(self.persisted) if append_safe else 0
         messages = self.messages
+        written_directly = False
+        acked_size = 0
+        acked_file_id: tuple[int, int] | None = None
         if append and not append_safe:
             # Keep appends that landed after our snapshot. Without this the
             # size/id mismatch below would rewrite the transcript from our
             # stale copy and silently drop them (e.g. a resume/A2A append that
             # arrives while a server step is generating).
-            if tail := self._concurrent_tail(output):
-                messages = [*messages, *tail]
-        lines = (json.dumps(msg.to_dict()) + "\n" for msg in messages[start:])
+            skipped, tail, read_size = self._concurrent_tail(output)
+            if tail:
+                # Already-written messages stay in front of ours. The other
+                # writer's persisted prefix then remains a prefix of the file.
+                own = messages
+                # Same objects: the caller did not edit, undo, or drop the
+                # persisted prefix. Appending the unsaved suffix then matches
+                # a rewrite. Replacing the file would drop a line written
+                # after the tail was read. A partial last line still rewrites.
+                prefix_intact = len(own) >= len(self.persisted) and all(
+                    old is new
+                    for old, new in zip(self.persisted, own[: len(self.persisted)])
+                )
+                for attempt in (1, 2):
+                    pivot = len(self.persisted) + skipped
+                    unsaved = own[pivot:]
+                    messages = [*own[:pivot], *tail, *unsaved]
+                    if (
+                        not prefix_intact
+                        or read_size is None
+                        or not _jsonl_ends_with_newline(output)
+                    ):
+                        break
+                    payload = "".join(
+                        json.dumps(msg.to_dict()) + "\n" for msg in unsaved
+                    )
+                    status, observed, written_id = _append_payload_if_size(
+                        output, payload, read_size
+                    )
+                    if status == "ok":
+                        written_directly = True
+                        acked_size = observed
+                        acked_file_id = written_id
+                        break
+                    if status == "raced":
+                        # The suffix is on disk, and so is a line that was not
+                        # in this snapshot. Return the file, not the stale list.
+                        return _log_from_disk(self, output)
+                    if attempt == 2:
+                        break
+                    skipped, tail, read_size = self._concurrent_tail(output)
+                    if not tail:
+                        messages = own
+                        break
+        if written_directly:
+            info = output.stat()
+            if (
+                acked_file_id is not None
+                and (info.st_dev, info.st_ino) != acked_file_id
+            ):
+                # Another writer replaced the file under this append, so the
+                # lines went to the orphaned inode. A same-size replacement
+                # passes the size check. ``self`` still has the pre-append
+                # cursor: write again, which keeps the replacement's tail
+                # (#5974).
+                return self.write_jsonl(path, append=True)
+            if info.st_size != acked_size:
+                return _log_from_disk(self, output)
+            return self.replace(
+                loaded=None,
+                messages=messages,
+                persisted=tuple(messages),
+                persisted_path=output.resolve(),
+                persisted_size=acked_size,
+                persisted_file_id=(info.st_dev, info.st_ino),
+            )
         if append_safe:
+            # Materialize only the unsaved suffix so its byte length can be
+            # compared with the inode. A full rewrite below still streams.
+            lines = [json.dumps(msg.to_dict()) + "\n" for msg in messages[start:]]
+            payload = "".join(lines)
             with open(output, "a", encoding="utf-8") as file:
                 file.writelines(lines)
+                file.flush()
+                written = os.fstat(file.fileno())
+            current = output.stat()
+            if (written.st_dev, written.st_ino) != (current.st_dev, current.st_ino):
+                # Another writer replaced the file under our append, so the
+                # lines went to the orphaned inode (#5974). ``self`` still has
+                # the pre-append cursor: write again, which keeps the
+                # replacement's tail and rewrites with our messages.
+                return self.write_jsonl(path, append=True)
+            if _append_covers_foreign_bytes(
+                self.persisted_size, written.st_size, payload
+            ):
+                # Same inode, but it grew by more than this append. Those
+                # bytes are not in memory. Re-read instead of advancing the
+                # cursor over them.
+                return Log.read_jsonl(output)
         else:
             # Never truncate an acknowledged transcript in place. A failed
             # rewrite leaves the old inode recoverable until replacement.
@@ -327,14 +537,16 @@ class Log:
             # temporary file goes in the *target* directory so the replacement
             # stays on one filesystem. The append path follows symlinks too.
             target = output.resolve()
+            _preserve_skipped_rows(target)
             existing_mode = target.stat().st_mode if target.exists() else None
             temp_path: Path | None = None
+            streamed = (json.dumps(msg.to_dict()) + "\n" for msg in messages[start:])
             try:
                 with NamedTemporaryFile(
                     mode="w", encoding="utf-8", dir=target.parent, delete=False
                 ) as file:
                     temp_path = Path(file.name)
-                    file.writelines(lines)
+                    file.writelines(streamed)
                     file.flush()
                     if existing_mode is not None:
                         # fchmod is Unix-only; chmod-by-path is the Windows
@@ -353,7 +565,9 @@ class Log:
             finally:
                 if temp_path is not None:
                     temp_path.unlink(missing_ok=True)
-        info = output.stat()
+        # An append cursor belongs to the handle we wrote, not a replacement
+        # that may have landed after the inode check. Keep later drift visible.
+        info = written if append_safe else output.stat()
         return self.replace(
             loaded=None,
             messages=messages,
@@ -386,6 +600,32 @@ def _is_backup_branch(name: str, branches: Iterable[str]) -> bool:
         if found and parent in branches and suffix.isdigit():
             return True
     return False
+
+
+def _legacy_alias_hash(file_hashes: dict[str, str], key: str) -> str | None:
+    """Return a hash stored under another spelling of the attachment at ``key``."""
+    for path, digest in file_hashes.items():
+        if path != key and attachment_hash_key(Path(path)) == key:
+            return digest
+    return None
+
+
+def _has_unclaimed_attachment(
+    files: list[Path | URI], file_hashes: dict[str, str]
+) -> bool:
+    """True if a local attachment has neither its own hash nor a legacy alias.
+
+    A legacy log keeps one attach-time hash per file. An alias is matched by
+    resolving it *today*, so a retargeted symlink can point at another attached
+    file. When some attachment has no hash at all, a stray alias may be its
+    attach-time hash, and adopting it for a different file would be a guess.
+    Missing or inaccessible attachments still count: they may have owned an
+    alias when attached, regardless of whether they can be snapshotted today.
+    """
+    keys = {attachment_hash_key(Path(path)) for path in file_hashes}
+    return any(
+        not isinstance(f, URI) and attachment_hash_key(f) not in keys for f in files
+    )
 
 
 class LogManager:
@@ -495,6 +735,16 @@ class LogManager:
             _branch = file.stem
             if _branch not in self._branches:
                 self._branches[_branch] = self._load_snapshotted(file)
+
+        # Remember unreadable sibling transcripts independently of the active
+        # branch. An empty parse is not permission to replace its source file.
+        self._unreadable_transcripts = {
+            name: path
+            for name, log in self._branches.items()
+            if (path := log.persisted_path) is not None
+            and not log.messages
+            and log.persisted_size
+        }
 
         # Load lossless snapshot (written by manual compaction to preserve full history)
         self._lossless_log: Log | None = None
@@ -833,8 +1083,9 @@ class LogManager:
     def _record_merged_transcript(self) -> None:
         """Record the whole branch transcript after a concurrent-tail merge.
 
-        The other writer's append event already precedes ours, so replaying an
-        incremental append would not reproduce the order now on disk.
+        Used when the merged file does not end with the message just appended:
+        that write had already landed and another writer extended it. An
+        incremental append would replay our message after theirs.
         """
         self._write_event_log(
             eventlog.EVENT_MESSAGE_EDIT,
@@ -848,6 +1099,7 @@ class LogManager:
         - Appends to the current branch (preserves full history)
         - Appends to current view (maintains compacted context)
         """
+        self._require_writable_transcript()
         # Store files by content hash and update message with hashes
         msg = self._store_message_files(msg)
 
@@ -895,12 +1147,27 @@ class LogManager:
         from ..util.file_storage import get_stored_path, store_file
 
         file_hashes = dict(msg.file_hashes)  # Start with existing hashes
+        # Judged on the hashes as loaded: the loop adds snapshots as it goes.
+        trust_aliases = preserve_existing and not _has_unclaimed_attachment(
+            msg.files, msg.file_hashes
+        )
         for filepath in msg.files:
             # Skip URIs - they can't be stored locally
             if isinstance(filepath, URI):
                 continue
             try:
-                existing_hash = file_hashes.get(str(filepath))
+                key = attachment_hash_key(filepath)
+                if trust_aliases:
+                    # Before #5991 the attach-time hash was keyed by the path
+                    # as typed, so a reload missed it and snapshotted the
+                    # file's current content under the resolved key. That
+                    # alias is the version the user attached: adopt it.
+                    alias_hash = _legacy_alias_hash(file_hashes, key)
+                    if alias_hash and get_stored_path(
+                        self.logdir, alias_hash, filepath.suffix
+                    ):
+                        file_hashes[key] = alias_hash
+                existing_hash = file_hashes.get(key)
                 if (
                     preserve_existing
                     and existing_hash
@@ -915,7 +1182,7 @@ class LogManager:
                 logger.warning("Could not snapshot attached file %s: %s", filepath, exc)
                 continue
             # Use full path as key to avoid collisions with same-named files
-            file_hashes[str(filepath)] = file_hash
+            file_hashes[key] = file_hash
 
         if file_hashes == msg.file_hashes:
             return msg
@@ -940,6 +1207,19 @@ class LogManager:
         """Snapshot message attachments while preserving valid existing hashes."""
         return [self._store_message_files(msg, preserve_existing=True) for msg in msgs]
 
+    def _require_writable_transcript(self, branch: str | None = None) -> None:
+        if branch is None:
+            branch = self.current_branch
+        if path := self._unreadable_transcripts.get(branch):
+            raise UnreadableConversationError(path)
+
+    def _flush_before_switch(self) -> None:
+        # An unreadable current branch is only reachable from an unlocked load,
+        # holds nothing of ours to save, and write() would refuse it. Leaving it
+        # must not require writing it.
+        if self.current_branch not in self._unreadable_transcripts:
+            self.write()
+
     def write(self, branches=True, sync=False) -> None:
         """
         Writes to the conversation log.
@@ -949,6 +1229,7 @@ class LogManager:
             sync: Sync written transcripts, recovery logs and namespace before
                 returning. POSIX barrier failures propagate to the caller.
         """
+        self._require_writable_transcript()
         # create directory if it doesn't exist
         Path(self.logfile).parent.mkdir(parents=True, exist_ok=True)
         paths: set[Path] = set()
@@ -1012,6 +1293,8 @@ class LogManager:
             branches_dir = self.logdir / "branches"
             branches_dir.mkdir(parents=True, exist_ok=True)
             for branch, log in self._branches.items():
+                if branch in self._unreadable_transcripts:
+                    continue
                 if branch == "main":
                     # when on a non-main branch, also persist main to conversation.jsonl
                     if self.current_branch != "main":
@@ -1136,6 +1419,7 @@ class LogManager:
 
     def edit(self, new_log: Log | list[Message]) -> None:
         """Edits the log."""
+        self._require_writable_transcript()
         if isinstance(new_log, list):
             new_log = Log(new_log)
         self._save_backup_branch(type="edit")
@@ -1232,6 +1516,7 @@ class LogManager:
         gets ``msg`` appended at its end, or is left unchanged when
         ``append_if_missing`` is false.
         """
+        self._require_writable_transcript()
         msg = self._store_message_files(msg)
 
         def inserted(log: Log) -> Log:
@@ -1282,7 +1567,7 @@ class LogManager:
         message objects it leaves alone. No backup branch is saved. Writes
         when ``write`` is true, and returns whether anything changed.
         """
-
+        self._require_writable_transcript()
         changed = False
 
         def updated(log: Log) -> Log:
@@ -1499,6 +1784,7 @@ class LogManager:
         A trailing ``/undo`` command line counts like any other message: the
         command wrapper auto-undoes it before ``cmd_undo`` runs.
         """
+        self._require_writable_transcript()
         # don't save backup branch if undoing a command
         if self.log and not self.log[-1].content.startswith("/"):
             self._save_backup_branch(type="undo")
@@ -1590,10 +1876,32 @@ class LogManager:
                 raise FileNotFoundError(f"Could not find logfile {logfile}")
 
         log = Log.read_jsonl(logfile)
+        # The tolerant reader may skip every row of a damaged or incompatible
+        # transcript. Do not let the first write replace it with a fresh chat.
+        unreadable = not log.messages and bool(log.persisted_size)
+        if unreadable and (lock or create or initial_msgs is not None):
+            raise UnreadableConversationError(logfile)
         msgs = log.messages or initial_msgs or []
         manager = cls(msgs, logdir=logdir, branch=branch, lock=lock, **kwargs)
         manager._sync_root = sync_root
-        if log.messages:
+        # Read-only consumers such as search can examine the empty view. Some
+        # callers also write with lock=False under their own lock, so a plain
+        # unlocked load of this transcript must still prohibit later writes.
+        if unreadable:
+            manager._unreadable_transcripts[branch] = logfile
+        if not log.messages:
+            # A zero-byte file still gets a cursor at offset 0 with the file's
+            # identity, so the first write takes the append path and merges
+            # rows another writer appended meanwhile instead of replacing the
+            # file. ``loaded`` stays unset: initial messages are ours to write.
+            branch_log = manager._branches[manager.current_branch]
+            manager._branches[manager.current_branch] = branch_log.replace(
+                persisted=log.persisted,
+                persisted_path=log.persisted_path,
+                persisted_size=log.persisted_size,
+                persisted_file_id=log.persisted_file_id,
+            )
+        else:
             # Attach append-cursor metadata to the branch we just loaded, not
             # to manager.log — that may already be a restored compacted view.
             branch_log = manager._branches[manager.current_branch]
@@ -1613,6 +1921,7 @@ class LogManager:
         preserved even after the active branch log is replaced. Raises on
         failure so callers can abort before touching the active transcript.
         """
+        self._require_writable_transcript()
         if not self.logdir:
             return
         lossless_path = (
@@ -1631,7 +1940,12 @@ class LogManager:
 
     def branch(self, name: str) -> None:
         """Switches to a branch."""
-        self.write()
+        self._require_writable_transcript(name)
+        if name not in self._branches:
+            # Creating a branch inherits history; an unreadable source is not
+            # an empty history, even if a readable view is selected.
+            self._require_writable_transcript()
+        self._flush_before_switch()
         if name == self.current_branch:
             return
         if name not in self._branches:
@@ -1684,6 +1998,7 @@ class LogManager:
             name: View name (e.g., 'compacted-001')
             log: The compacted log to store
         """
+        self._require_writable_transcript()
         if isinstance(log, list):
             log = Log(log)
         self._views[name] = log
@@ -1708,7 +2023,7 @@ class LogManager:
         """
         if name not in self._views:
             raise ValueError(f"View '{name}' does not exist")
-        self.write()  # Save current state first
+        self._flush_before_switch()  # Save current state first
         self.current_view = name
         self._persist_current_view()
         # log getter now returns view when current_view is set
@@ -1716,7 +2031,7 @@ class LogManager:
 
     def switch_to_master(self) -> None:
         """Switch back to master (full uncompacted history)."""
-        self.write()  # Save current state first
+        self._flush_before_switch()  # Save current state first
         self.current_view = None
         self._persist_current_view()
         # log getter now returns branch when current_view is None
@@ -1756,7 +2071,11 @@ class LogManager:
         # Non-main views are intentionally not restored because doing so would
         # redirect later appends away from the requested branch. They must not
         # overwrite or clear the marker owned by the main branch either.
-        if self.current_branch != "main":
+        # Inspecting an unreadable main may select views in memory only.
+        if (
+            self.current_branch != "main"
+            or self.current_branch in self._unreadable_transcripts
+        ):
             return
         marker = self._current_view_marker()
         if self.current_view is None:
@@ -1785,6 +2104,16 @@ class LogManager:
             return
         if not name or "/" in name or "\\" in name or name not in self._views:
             logger.warning("Ignoring invalid current view marker: %r", name)
+            return
+        view = self._views[name]
+        if not view.messages and view.persisted_size:
+            # Bytes but no readable rows: selecting it would hide the readable
+            # history. Stay on master; a rewrite keeps its rows in a sidecar.
+            logger.warning(
+                "Ignoring current view %r: %s has no readable messages",
+                name,
+                view.persisted_path,
+            )
             return
         self.current_view = name
         logger.info("Restored active view: %s", name)
@@ -2305,6 +2634,80 @@ def _gen_read_jsonl(path: PathLike) -> Generator[Message, None, None]:
             message = _parse_jsonl_message(line, path, _file_mtime)
             if message is not None:
                 yield message
+
+
+def _preserve_skipped_rows(target: Path) -> None:
+    """Copy rows the tolerant reader skips to ``<name>.skipped`` before a rewrite.
+
+    A full rewrite writes only parsed messages, so an unreadable row (a hand-edit
+    typo, a field of the wrong type) would otherwise vanish from the logdir
+    on the next undo/edit/fork. The raw bytes are kept; the suffix keeps the
+    sidecar out of ``*.jsonl`` globs.
+    """
+    if not target.exists():
+        return
+    mtime = datetime.fromtimestamp(target.stat().st_mtime, tz=timezone.utc)
+    skipped = [
+        raw.rstrip(b"\r\n")
+        for raw in target.read_bytes().splitlines(keepends=True)
+        if raw.strip()
+        and _parse_jsonl_message(raw.decode("utf-8", errors="replace"), target, mtime)
+        is None
+    ]
+    if not skipped:
+        return
+    sidecar = target.with_name(target.name + ".skipped")
+    # Read and append through the same validated descriptor. Do not follow a
+    # recovery name that points at another file, even on platforms without
+    # O_NOFOLLOW (the lstat/fstat identity check covers that fallback).
+    flags = (
+        os.O_RDWR
+        | os.O_APPEND
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    mode = target.stat().st_mode & 0o777
+    try:
+        fd = os.open(sidecar, flags | os.O_CREAT | os.O_EXCL, mode)
+        created = True
+    except FileExistsError:
+        info = sidecar.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"Unsafe recovery file: {sidecar}") from None
+        fd = os.open(sidecar, flags)
+        opened = os.fstat(fd)
+        if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+            os.close(fd)
+            raise ValueError(
+                f"Recovery file changed while opening: {sidecar}"
+            ) from None
+        created = False
+    with os.fdopen(fd, "a+b") as file:
+        if os.name != "nt" and os.fstat(file.fileno()).st_mode & 0o077 & ~mode:
+            raise ValueError(f"Recovery file permissions exceed transcript: {sidecar}")
+        file.seek(0)
+        existing = file.read()
+        known = set(existing.splitlines())
+        new = [row for row in dict.fromkeys(skipped) if row not in known]
+        if created:
+            # Match the transcript's explicit sharing even under a restrictive
+            # umask. Do not chmod an existing sidecar owned by another writer.
+            if hasattr(os, "fchmod"):
+                os.fchmod(file.fileno(), mode)
+            else:
+                os.chmod(sidecar, mode)
+        # A previous interrupted write may have left an unterminated fragment.
+        # Keep it, but separate it from the next row so recovery stays usable.
+        if existing and not existing.endswith(b"\n"):
+            file.write(b"\n")
+        file.writelines(row + b"\n" for row in new)
+        file.flush()
+        os.fsync(file.fileno())
+    # Persist the recovery name before replacing the only original copy. Retry
+    # the barriers even when all rows are known after an earlier failed sync.
+    sync_directory(sidecar.parent)
+    logger.warning(f"Kept {len(new)} unreadable row(s) from {target} in {sidecar}")
 
 
 def _parse_jsonl_message(

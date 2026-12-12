@@ -119,6 +119,24 @@ def test_lazy_help_matches_real_commands() -> None:
         )
 
 
+def test_sound_lazy_help_avoids_click_abbreviation() -> None:
+    """The sound short help must not use a Click sentence abbreviation like "e.g.".
+
+    Click before 8.5 ends short help at any word ending in ".", so ``e.g.``
+    truncated the real ``sound`` help while the lazy stub kept the full text.
+    """
+    from gptme.cli.util import _LAZY_HELP, main
+
+    help_text = _LAZY_HELP["sound"]
+    internal_words = help_text.split()[:-1]
+    assert not [word for word in internal_words if word.endswith(".")], help_text
+
+    ctx = click.Context(main)
+    real = main.get_command(ctx, "sound")
+    assert real is not None
+    assert help_text == real.get_short_help_str(limit=1000)
+
+
 def test_help_output_unchanged_by_stubs() -> None:
     """--help text equals what fully-loaded commands would render."""
     from click.testing import CliRunner

@@ -456,11 +456,11 @@ def test_legacy_snapshot_append_persists_after_concurrent_growth(
 
     # Divergent same-branch histories are still not reconciled, but a strict
     # extension (an append that landed after our snapshot) must survive: the
-    # stale manager has to save *and* keep the concurrent tail, merged after
-    # its own new messages (see Log._concurrent_tail).
+    # stale manager has to save *and* keep the concurrent tail where it was
+    # written, before its own new messages (see Log._concurrent_tail).
     b.append(Message("user", "first"))
     b.append(Message("user", "second"))
-    assert _contents(path) == ["main", "first", "concurrent", "second"]
+    assert _contents(path) == ["main", "concurrent", "first", "second"]
     # The repair rewrite still wrote the legacy attachment row with hashes.
     assert json.loads(path.read_text().splitlines()[0]).get("file_hashes")
 

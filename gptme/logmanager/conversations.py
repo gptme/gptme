@@ -28,7 +28,6 @@ from ..config import ChatConfig, get_project_config
 from ..config.chat import chat_config_lock
 from ..config.user import _back_up_before_reencoding, _read_config_text
 from ..dirs import get_logs_dir
-from .manager import Log
 from .metadata import read_metadata
 
 logger = logging.getLogger(__name__)
@@ -178,18 +177,24 @@ def _parse_preview(last_msg_line: bytes) -> tuple[str | None, str | None]:
 _TAIL_BYTES = 8192
 
 
-@functools.lru_cache(maxsize=256)
-def _count_messages(path: str, mtime: float) -> int:
+# A listing scans every large log in order: if the cache cannot hold the working
+# set, each pass evicts entries before reusing them. Keep room for thousands of
+# conversations while bounding memory (only file keys and integer counts).
+@functools.lru_cache(maxsize=8192)
+def _count_messages(path: str, mtime_ns: int, size: int, inode: int) -> int:
     """Count non-empty lines in a conversation JSONL file.
 
-    Cached by (path, mtime) — when the file changes (mtime updates), the
-    cache key changes and the next call re-scans. mtime is passed as the
-    cache key component; its value is not used in the counting logic.
+    Cached by (path, mtime_ns, size, inode), so the key changes even when a
+    write lands in the same filesystem timestamp tick as the previous one:
+    appends grow the size, and rewrites (undo, edit, fork) replace the file
+    through a temporary file, which gives it a new inode. The key components
+    are not used in counting.
 
     Args:
         path: The conversation.jsonl file path.
-        mtime: File modification time — used as part of the cache key to
-            auto-invalidate when the conversation is appended to.
+        mtime_ns: File modification time (ns), part of the cache key.
+        size: File size in bytes, part of the cache key.
+        inode: File inode, part of the cache key.
 
     Returns:
         Number of non-empty JSONL lines.
@@ -258,17 +263,18 @@ def _fast_scan_tail(
 ) -> tuple[int, str | None, bytes | None]:
     """Read only the tail of a JSONL file to extract preview and model.
 
-    For the message count, uses an LRU cache keyed by (path, mtime) to
-    avoid re-scanning the full file when listing conversations. When the
-    file's mtime changes (new messages appended), the cache auto-invalidates
-    on the next miss. Small files (<= _TAIL_BYTES) skip the cache since the
+    For the message count, uses an LRU cache keyed by (path, mtime_ns, size,
+    inode) to avoid re-scanning the full file when listing conversations. When
+    the file changes (appended to or replaced), the cache auto-invalidates on
+    the next miss. Small files (<= _TAIL_BYTES) skip the cache since the
     full scan is already cheap.
 
     Returns (message_count, model, last_user_or_assistant_line).
     """
     # Count messages — use LRU cache when file is large enough to benefit
     if file_size > _TAIL_BYTES:
-        len_msgs = _count_messages(str(conv_fn), conv_fn.stat().st_mtime)
+        st = conv_fn.stat()
+        len_msgs = _count_messages(str(conv_fn), st.st_mtime_ns, st.st_size, st.st_ino)
     else:
         len_msgs = 0
         with open(conv_fn, "rb") as f:
@@ -393,6 +399,8 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
     Used by get_conversations() and get_conversation_meta_direct().
     """
     conv_id = conv_fn.parent.name
+    from .manager import Log  # deferred: manager pulls message/tools/rich (~80 ms)
+
     log = Log.read_jsonl(conv_fn, limit=1)
 
     conv_stat = conv_fn.stat()
@@ -568,6 +576,11 @@ def get_conversations(
             meta = _meta_from_file(conv_fn, detail=detail)
         except FileNotFoundError:
             # Deleted by another process after the directory scan.
+            continue
+        except OSError as e:
+            # One unreadable entry (mode 000, root-owned 0600, or a directory
+            # named conversation.jsonl) must not take the whole listing down.
+            logger.warning("Skipping unreadable conversation %s: %s", conv_fn, e)
             continue
         yield meta
 

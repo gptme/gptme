@@ -1070,6 +1070,51 @@ def test_toml_roundtrip_metadata_non_string_scalars():
     assert restored.metadata["panel_hints"] == [{"id": "p1", "src": "/panel"}]
 
 
+def test_toml_roundtrip_bool_inside_metadata_array():
+    """A boolean inside a metadata array must stay a JSON/TOML-safe bool.
+
+    tomlkit cannot subclass ``bool``, so array members remain ``tomlkit.Bool``
+    after a shallow ``dict(table)``. That breaks ``/edit``: ``json.dumps``
+    raises, and ``str(Bool)`` writes invalid TOML ``True``.
+    """
+    msg = Message(
+        "assistant",
+        "ok",
+        metadata={
+            "panel_hints": [
+                {
+                    "id": "p",
+                    "kind": "live_app",
+                    "bootstrap": {"features": [True, False]},
+                }
+            ]
+        },
+    )
+
+    toml_str = msgs_to_toml([msg])
+    restored = toml_to_msgs(toml_str)[0]
+    expected_hints = [
+        {
+            "id": "p",
+            "kind": "live_app",
+            "bootstrap": {"features": [True, False]},
+        }
+    ]
+
+    assert restored.metadata is not None
+    assert restored.metadata["panel_hints"] == expected_hints
+    assert "True" not in toml_str
+    assert "False" not in toml_str
+    payload = json.loads(json.dumps(restored.to_dict()))
+    assert payload["metadata"]["panel_hints"][0]["bootstrap"]["features"] == [
+        True,
+        False,
+    ]
+    again = toml_to_msgs(msgs_to_toml([restored]))[0]
+    assert again.metadata is not None
+    assert again.metadata["panel_hints"] == expected_hints
+
+
 def test_msgs_to_toml_roundtrip_preserves_ephemeral_ttl():
     """A whole-file round-trip keeps ephemeral_ttl, which /edit relies on.
 

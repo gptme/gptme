@@ -41,6 +41,8 @@ from gptme.tools import clear_tools
 from gptme.tools import shell as shell_module
 from gptme.tools.rag import _has_gptme_rag
 from gptme.tools.subagent import (
+    _completion_queue,
+    _progress_queue,
     _shadowed_subagents,
     _subagent_results,
     _subagent_results_lock,
@@ -362,6 +364,20 @@ def clear_session_deadline_env(monkeypatch: pytest.MonkeyPatch) -> None:
     from gptme.hooks.time_awareness import DEADLINE_ENV_VARS
 
     for name in DEADLINE_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def clear_lesson_dropout_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the host's randomized lesson-dropout rate out of every test.
+
+    Agent hosts that measure lesson effects export ``LESSON_DROPOUT_EPSILON``
+    (and ``LESSON_DROPOUT_EPSILON_VALIDATED_CORE``). Inherited by the suite,
+    ``auto_include_lessons`` withholds a random share of matched lessons, so
+    tests that count included lessons fail intermittently. Tests that exercise
+    dropout set these variables explicitly with ``monkeypatch.setenv``.
+    """
+    for name in ("LESSON_DROPOUT_EPSILON", "LESSON_DROPOUT_EPSILON_VALIDATED_CORE"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -784,11 +800,38 @@ def cleanup_subagents_after(isolate_worktree_base):
         # cached result as "already completed" and skip the new launch.
         with _subagent_results_lock:
             _subagent_results.clear()
+        # Drain stale subagent notification queues so leftover completions or
+        # progress events from one test cannot short-circuit background-wait
+        # tests running later on the same xdist worker.
+        for subagent_queue in (_completion_queue, _progress_queue):
+            while True:
+                try:
+                    subagent_queue.get_nowait()
+                except queue.Empty:
+                    break
         # Reset the concurrency semaphore so monitor threads from this test
         # don't starve the next test when running under xdist.  Monitor threads
         # capture the old semaphore object in their closure, so they release the
         # old sem (harmless) while the next test gets a fresh one.
         _reset_slot_sem()
+
+
+@pytest.fixture(autouse=True)
+def cleanup_confirm_hooks():
+    """Clear leaked interactive confirmation hooks before and after each test.
+
+    ``gptme/hooks/tests/test_cli_confirm.py`` lives outside ``tests/`` and
+    registers ``cli_confirm`` on ``HookType.TOOL_CONFIRM``.  When it runs
+    before ``tests/test_guardrail_hook.py`` on the same xdist worker, the
+    leaked interactive hook prompts stdin and fails with ``EOFError``.
+    """
+    from gptme.hooks import HookType, unregister_hook
+
+    for name in ("cli_confirm", "server_confirm"):
+        unregister_hook(name, HookType.TOOL_CONFIRM)
+    yield
+    for name in ("cli_confirm", "server_confirm"):
+        unregister_hook(name, HookType.TOOL_CONFIRM)
 
 
 @pytest.fixture
