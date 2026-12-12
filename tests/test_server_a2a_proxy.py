@@ -309,6 +309,25 @@ def test_invalid_public_url_fails_closed(
         endpoint_url()
 
 
+@pytest.mark.parametrize(
+    "char",
+    ["\u00a0", "\u2028", "\u3000", *map(chr, range(0x80, 0xA0))],
+)
+def test_public_url_rejects_unicode_whitespace_and_c1_controls(
+    app: Flask, monkeypatch: pytest.MonkeyPatch, char: str
+) -> None:
+    from gptme.server.a2a_proxy import validate_configured_public_url
+
+    monkeypatch.setenv("GPTME_A2A_PUBLIC_URL", f"https://public.example/a{char}b")
+    with pytest.raises(ValueError, match="whitespace or control characters"):
+        validate_configured_public_url()
+    with (
+        app.test_request_context("/", base_url=ORIGIN),
+        pytest.raises(ValueError, match="whitespace or control characters"),
+    ):
+        endpoint_url()
+
+
 def test_empty_public_url_is_treated_as_unset(
     app: Flask, monkeypatch: pytest.MonkeyPatch
 ) -> None:

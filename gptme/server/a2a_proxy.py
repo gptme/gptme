@@ -26,7 +26,10 @@ def _loopback_host(hostname: str) -> bool:
 def _validate_public_url(value: str) -> str:
     """Validate an operator-set public base URL and return it without a slash."""
     name = _PUBLIC_URL_ENV
-    if any(ord(char) < 0x20 or ord(char) == 0x7F or char == " " for char in value):
+    if any(
+        char.isspace() or ord(char) < 0x20 or 0x7F <= ord(char) <= 0x9F
+        for char in value
+    ):
         raise ValueError(f"{name} must not contain whitespace or control characters")
     if "\\" in value:
         raise ValueError(f"{name} must not contain backslashes")
