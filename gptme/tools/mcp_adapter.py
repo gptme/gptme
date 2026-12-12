@@ -156,9 +156,21 @@ def _close_client_registry(clients: dict[str, MCPClient]) -> None:
                 del clients[name]
 
 
-def _get_mcp_client(server_name: str) -> MCPClient | None:
-    """Get MCP client from either pre-configured or dynamically loaded servers."""
+def _get_mcp_client(server_name: str, *, session: bool = False) -> MCPClient | None:
+    """Get MCP client from either pre-configured or dynamically loaded servers.
+
+    ``session=True`` hides a dynamic server another workspace's session loaded.
+    """
+    if session and server_name not in _mcp_clients:
+        from ..mcp.imports import load_workspace  # lazy: gptme.mcp imports the SDK
+
+        if load_workspace.refuse(server_name):
+            return None
     return _mcp_clients.get(server_name) or _dynamic_servers.get(server_name)
+
+
+def _not_loaded(server_name: str) -> str:
+    return f"Server '{server_name}' is not loaded. Use `mcp load {server_name}` first."
 
 
 # Lazy: importing gptme.mcp pulls in the mcp SDK.
@@ -1223,8 +1235,8 @@ def load_mcp_server(
         # Publish the client, then register the specs everywhere tools are
         # discovered: the available-tools cache (prompt/listing) and the
         # context-local loaded set (get_tools()/get_tool() selection+execution).
-        _dynamic_servers[name] = client
         load_workspace.record(name)
+        _dynamic_servers[name] = client
         if from_import:
             # Only after a successful connect: a failed load rolls the entry
             # back, and the name must not stay marked for a later definition.
@@ -1340,6 +1352,8 @@ def unload_mcp_server(name: str) -> str:
         in separate copied contexts (including server tool-execution threads)
         cannot rely on load/unload changes propagating between those contexts.
     """
+    if _get_mcp_client(name, session=True) is None:
+        return f"Server '{name}' is not loaded."
     return _unload_mcp_server(name)
 
 
@@ -1460,11 +1474,9 @@ def list_mcp_resources(server_name: str) -> str:
     Returns:
         Formatted list of available resources
     """
-    client = _get_mcp_client(server_name)
+    client = _get_mcp_client(server_name, session=True)
     if not client:
-        return (
-            f"Server '{server_name}' is not loaded. Use `mcp load {server_name}` first."
-        )
+        return _not_loaded(server_name)
 
     from ..mcp.client import MCPInterruptedError
 
@@ -1505,11 +1517,9 @@ def read_mcp_resource(server_name: str, uri: str) -> str:
     Returns:
         Resource content as string
     """
-    client = _get_mcp_client(server_name)
+    client = _get_mcp_client(server_name, session=True)
     if not client:
-        return (
-            f"Server '{server_name}' is not loaded. Use `mcp load {server_name}` first."
-        )
+        return _not_loaded(server_name)
 
     from ..mcp.client import MCPInterruptedError
 
@@ -1553,11 +1563,9 @@ def list_mcp_resource_templates(server_name: str) -> str:
     Returns:
         Formatted list of available resource templates
     """
-    client = _get_mcp_client(server_name)
+    client = _get_mcp_client(server_name, session=True)
     if not client:
-        return (
-            f"Server '{server_name}' is not loaded. Use `mcp load {server_name}` first."
-        )
+        return _not_loaded(server_name)
 
     from ..mcp.client import MCPInterruptedError
 
@@ -1597,11 +1605,9 @@ def list_mcp_prompts(server_name: str) -> str:
     Returns:
         Formatted list of available prompts
     """
-    client = _get_mcp_client(server_name)
+    client = _get_mcp_client(server_name, session=True)
     if not client:
-        return (
-            f"Server '{server_name}' is not loaded. Use `mcp load {server_name}` first."
-        )
+        return _not_loaded(server_name)
 
     from ..mcp.client import MCPInterruptedError
 
@@ -1648,11 +1654,9 @@ def get_mcp_prompt(
     Returns:
         Formatted prompt content
     """
-    client = _get_mcp_client(server_name)
+    client = _get_mcp_client(server_name, session=True)
     if not client:
-        return (
-            f"Server '{server_name}' is not loaded. Use `mcp load {server_name}` first."
-        )
+        return _not_loaded(server_name)
 
     from ..mcp.client import MCPInterruptedError
 
@@ -1704,9 +1708,9 @@ def list_mcp_roots(server_name: str | None = None) -> str:
         Formatted list of configured roots
     """
     if server_name:
-        client = _get_mcp_client(server_name)
+        client = _get_mcp_client(server_name, session=True)
         if not client:
-            return f"Server '{server_name}' is not loaded. Use `mcp load {server_name}` first."
+            return _not_loaded(server_name)
 
         roots = client.get_roots()
         if not roots:
@@ -1718,7 +1722,11 @@ def list_mcp_roots(server_name: str | None = None) -> str:
         )
         return "\n".join(output)
     # List roots for all loaded servers
-    all_clients = {**_mcp_clients, **_dynamic_servers}
+    all_clients = {
+        n: c
+        for n, c in {**_mcp_clients, **_dynamic_servers}.items()
+        if _get_mcp_client(n, session=True)
+    }
     if not all_clients:
         return "No MCP servers loaded."
 
@@ -1750,11 +1758,9 @@ def add_mcp_root(server_name: str, uri: str, name: str | None = None) -> str:
     Returns:
         Success message or error
     """
-    client = _get_mcp_client(server_name)
+    client = _get_mcp_client(server_name, session=True)
     if not client:
-        return (
-            f"Server '{server_name}' is not loaded. Use `mcp load {server_name}` first."
-        )
+        return _not_loaded(server_name)
 
     try:
         added = client.add_root(uri, name)
@@ -1780,11 +1786,9 @@ def remove_mcp_root(server_name: str, uri: str) -> str:
     Returns:
         Success message or error
     """
-    client = _get_mcp_client(server_name)
+    client = _get_mcp_client(server_name, session=True)
     if not client:
-        return (
-            f"Server '{server_name}' is not loaded. Use `mcp load {server_name}` first."
-        )
+        return _not_loaded(server_name)
 
     try:
         removed = client.remove_root(uri)
@@ -1926,11 +1930,9 @@ def enable_mcp_elicitation(server_name: str) -> str:
     Returns:
         Success message or error
     """
-    client = _get_mcp_client(server_name)
+    client = _get_mcp_client(server_name, session=True)
     if not client:
-        return (
-            f"Server '{server_name}' is not loaded. Use `mcp load {server_name}` first."
-        )
+        return _not_loaded(server_name)
 
     try:
         callback = _create_elicitation_handler(server_name)
@@ -1943,20 +1945,10 @@ def enable_mcp_elicitation(server_name: str) -> str:
 
 
 def disable_mcp_elicitation(server_name: str) -> str:
-    """
-    Disable elicitation support for an MCP server.
-
-    Args:
-        server_name: Name of the loaded MCP server
-
-    Returns:
-        Success message or error
-    """
-    client = _get_mcp_client(server_name)
+    """Disable elicitation for a loaded server; return a success message or error."""
+    client = _get_mcp_client(server_name, session=True)
     if not client:
-        return (
-            f"Server '{server_name}' is not loaded. Use `mcp load {server_name}` first."
-        )
+        return _not_loaded(server_name)
 
     try:
         client.set_elicitation_callback(None)
@@ -1979,15 +1971,19 @@ def get_mcp_elicitation_status(server_name: str | None = None) -> str:
         Formatted elicitation status
     """
     if server_name:
-        client = _get_mcp_client(server_name)
+        client = _get_mcp_client(server_name, session=True)
         if not client:
             return f"Server '{server_name}' is not loaded."
 
         enabled = client.has_elicitation_callback()
         status = "✅ Enabled" if enabled else "❌ Disabled"
         return f"Elicitation for '{server_name}': {status}"
-    # Show status for all loaded servers
-    all_clients = {**_mcp_clients, **_dynamic_servers}
+    # Show status for this workspace's loaded servers
+    all_clients = {
+        n: c
+        for n, c in {**_mcp_clients, **_dynamic_servers}.items()
+        if _get_mcp_client(n, session=True)
+    }
     if not all_clients:
         return "No MCP servers loaded."
 
