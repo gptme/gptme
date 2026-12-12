@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import assert_type, cast
 
@@ -12,6 +13,7 @@ from anthropic import Anthropic
 from pydantic import TypeAdapter
 
 import gptme.llm.llm_anthropic as llm_anthropic
+from gptme.config import get_config, set_config
 from gptme.llm.llm_anthropic import (
     _HAS_OUTPUT_CONFIG,
     _adjust_thinking_budget,
@@ -2115,6 +2117,22 @@ def test_haiku_short_output_budget_disables_default_thinking(
     assert payloads[0]["thinking"] == {"type": "disabled"}
     # High inherited effort must not invalidate an explicitly disabled request.
     assert "output_config" not in payloads[0]
+
+
+def test_thread_local_reasoning_off_disables_thinking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A subagent's context config, not just os.environ, turns thinking off."""
+    monkeypatch.delenv("GPTME_REASONING", raising=False)
+    model = llm_anthropic.get_model("anthropic/claude-haiku-5-5")
+    assert llm_anthropic._should_use_thinking(model, None)
+
+    previous = get_config()
+    set_config(replace(previous, env_overrides={"REASONING": "0"}))
+    try:
+        assert not llm_anthropic._should_use_thinking(model, None)
+    finally:
+        set_config(previous)
 
 
 def test_haiku_reasoning_off_is_explicit(monkeypatch: pytest.MonkeyPatch) -> None:
