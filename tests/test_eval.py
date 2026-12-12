@@ -1693,14 +1693,23 @@ def isolated_eval_logging():
         httpx.setLevel(httpx_level)
 
 
+def _reset_root_for_call(root: logging.Logger) -> None:
+    """Undo pytest's call-phase logging changes so the test sees a pristine root.
+
+    Pytest attaches capture handlers after fixture setup, and with
+    ``--log-level INFO`` (as CI runs) it also lowers the root level to INFO.
+    """
+    root.handlers.clear()
+    root.setLevel(logging.WARNING)
+
+
 @pytest.mark.parametrize("cli_logging", [False, True])
 def test_eval_library_child_does_not_install_logging(
     isolated_eval_logging, isolate_process_globals, monkeypatch, cli_logging
 ):
     """A library caller's multiprocessing child must not acquire CLI handlers."""
     monkeypatch.setattr("multiprocessing.parent_process", lambda: object())
-    # Pytest attaches capture handlers after fixture setup, before the call phase.
-    isolated_eval_logging.handlers.clear()
+    _reset_root_for_call(isolated_eval_logging)
     sync_dict = cast(SyncedDict, {})
     with (
         patch("gptme.eval.run._graceful_killpg"),
@@ -1748,7 +1757,7 @@ def test_eval_logging_configuration_ownership(isolated_eval_logging, host_config
 def test_eval_worker_logging_opt_in(isolated_eval_logging, cli_logging):
     from gptme.eval.run import _configure_worker_logging
 
-    isolated_eval_logging.handlers.clear()
+    _reset_root_for_call(isolated_eval_logging)
     _configure_worker_logging(cli_logging)
     assert len(isolated_eval_logging.handlers) == int(cli_logging)
     assert isolated_eval_logging.level == (
