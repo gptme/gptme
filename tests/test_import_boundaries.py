@@ -442,8 +442,18 @@ def test_logmanager_dir_lists_lazy_exports_without_importing_manager():
 
 
 def test_swebench_package_lazily_exports_run_swebench_evaluation():
-    import gptme.eval.swebench as pkg
-    from gptme.eval.swebench.evaluate import run_swebench_evaluation
+    result = _run_in_checkout("""
+import sys
+import gptme.eval.swebench as pkg
 
-    assert pkg.run_swebench_evaluation is run_swebench_evaluation
-    assert "run_swebench_evaluation" in dir(pkg)
+assert "run_swebench_evaluation" not in vars(pkg)
+assert "run_swebench_evaluation" in dir(pkg)
+assert "gptme.eval.swebench.evaluate" not in sys.modules
+
+export = pkg.run_swebench_evaluation
+from gptme.eval.swebench.evaluate import run_swebench_evaluation
+
+assert export is run_swebench_evaluation
+assert vars(pkg)["run_swebench_evaluation"] is export
+""")
+    assert result.returncode == 0, result.stderr
