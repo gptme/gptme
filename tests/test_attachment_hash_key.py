@@ -109,3 +109,80 @@ def test_symlink_loop_attachment_does_not_break_load_or_render(tmp_path: Path):
     assert msg.file_hashes == {}
     embed_attached_file_content(msg)
     manager.append(Message("user", "again", files=[loop_a], quiet=True))
+
+
+def test_retargeted_legacy_alias_does_not_override_other_attachment(tmp_path: Path):
+    """A legacy alias that now resolves to a different attached file is not adopted.
+
+    The message attached ``link.txt -> a.txt`` and ``b.txt`` directly. If the
+    link is retargeted to ``b.txt`` before reload, present-day resolution makes
+    the link's hash look like an alias of ``b.txt``. ``a.txt`` has no hash of
+    its own, so the link's hash is accounted for by ``a.txt``; ``b.txt`` keeps
+    the hash it was attached with.
+    """
+    from gptme.util.context import embed_attached_file_content
+    from gptme.util.file_storage import store_file
+
+    a = tmp_path / "a.txt"
+    a.write_text("A CONTENT\n")
+    b = tmp_path / "b.txt"
+    b.write_text("B CONTENT\n")
+    link = tmp_path / "link.txt"
+    link.symlink_to(a)
+    logdir = tmp_path / "conversation"
+    logdir.mkdir()
+    a_hash, _ = store_file(logdir, link)
+    b_hash, _ = store_file(logdir, b)
+    row = Message(
+        "user",
+        "look at these",
+        files=[link, b],
+        file_hashes={str(link): a_hash, str(b): b_hash},
+    ).to_dict()
+    assert row["files"] == [str(a), str(b)]
+    (logdir / "conversation.jsonl").write_text(json.dumps(row) + "\n")
+
+    link.unlink()
+    link.symlink_to(b)
+    msg = LogManager.load(logdir, lock=False).log[-1]
+    assert msg.file_hashes[str(b)] == b_hash
+    rendered = embed_attached_file_content(msg).content
+    assert "B CONTENT" in rendered
+
+
+def test_two_legacy_aliases_are_both_adopted(tmp_path: Path):
+    """Two symlinked attachments from a pre-#5991 log each keep their own hash."""
+    from gptme.util.file_storage import store_file
+
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "proj"
+    link.symlink_to(real, target_is_directory=True)
+    x, y = link / "x.txt", link / "y.txt"
+    x.write_text("X VERSION 1\n")
+    y.write_text("Y VERSION 1\n")
+    logdir = tmp_path / "conversation"
+    logdir.mkdir()
+    x_hash, _ = store_file(logdir, x)
+    y_hash, _ = store_file(logdir, y)
+    x.write_text("X VERSION 2\n")
+    y.write_text("Y VERSION 2\n")
+    x_wrong, _ = store_file(logdir, x)
+    y_wrong, _ = store_file(logdir, y)
+    real_x, real_y = real / "x.txt", real / "y.txt"
+    row = Message(
+        "user",
+        "look at these",
+        files=[x, y],
+        file_hashes={
+            str(x): x_hash,
+            str(y): y_hash,
+            str(real_x): x_wrong,
+            str(real_y): y_wrong,
+        },
+    ).to_dict()
+    (logdir / "conversation.jsonl").write_text(json.dumps(row) + "\n")
+
+    msg = LogManager.load(logdir, lock=False).log[-1]
+    assert msg.file_hashes[str(real_x)] == x_hash
+    assert msg.file_hashes[str(real_y)] == y_hash
