@@ -387,3 +387,24 @@ def test_skipped_rows_directory_sync_failure_keeps_transcript(
             log.write_jsonl(conv)
         assert conv.read_bytes() == original
         assert conv.with_name(conv.name + ".skipped").read_bytes() == b"broken row\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX link fixtures")
+@pytest.mark.parametrize("kind", ["symlink", "hardlink", "directory"])
+def test_skipped_rows_refuses_unsafe_recovery_file(tmp_path: Path, kind: str):
+    """An unsafe recovery name must abort before changing either file."""
+    conv = _write(tmp_path, GOOD, b"broken row\n")
+    original = conv.read_bytes()
+    sidecar = conv.with_name(conv.name + ".skipped")
+    other = tmp_path / "other"
+    other.write_bytes(b"unchanged\n")
+    if kind == "symlink":
+        sidecar.symlink_to(other)
+    elif kind == "hardlink":
+        os.link(other, sidecar)
+    else:
+        sidecar.mkdir()
+    with pytest.raises(ValueError, match="Unsafe recovery file"):
+        Log.read_jsonl(conv).write_jsonl(conv)
+    assert conv.read_bytes() == original
+    assert other.read_bytes() == b"unchanged\n"

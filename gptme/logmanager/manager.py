@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import textwrap
 import threading
 from typing import Any
@@ -2384,19 +2385,37 @@ def _preserve_skipped_rows(target: Path) -> None:
     if not skipped:
         return
     sidecar = target.with_name(target.name + ".skipped")
-    existing = sidecar.read_bytes() if sidecar.exists() else b""
-    known = set(existing.splitlines())
-    new = [row for row in dict.fromkeys(skipped) if row not in known]
-    # O_BINARY: without it Windows translates \n to \r\n at the fd level.
-    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
+    # Read and append through the same validated descriptor. Do not follow a
+    # recovery name that points at another file, even on platforms without
+    # O_NOFOLLOW (the lstat/fstat identity check covers that fallback).
+    flags = (
+        os.O_RDWR
+        | os.O_APPEND
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
     mode = target.stat().st_mode & 0o777
     try:
-        fd = os.open(sidecar, flags | os.O_EXCL, mode)
+        fd = os.open(sidecar, flags | os.O_CREAT | os.O_EXCL, mode)
         created = True
     except FileExistsError:
+        info = sidecar.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"Unsafe recovery file: {sidecar}") from None
         fd = os.open(sidecar, flags)
+        opened = os.fstat(fd)
+        if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+            os.close(fd)
+            raise ValueError(
+                f"Recovery file changed while opening: {sidecar}"
+            ) from None
         created = False
-    with os.fdopen(fd, "ab") as file:
+    with os.fdopen(fd, "a+b") as file:
+        file.seek(0)
+        existing = file.read()
+        known = set(existing.splitlines())
+        new = [row for row in dict.fromkeys(skipped) if row not in known]
         if created:
             # Match the transcript's explicit sharing even under a restrictive
             # umask. Do not chmod an existing sidecar owned by another writer.
