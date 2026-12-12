@@ -493,6 +493,20 @@ class Log:
                         # in this snapshot. Return the file, not the stale list.
                         return _log_from_disk(self, output)
                     if attempt == 2:
+                        # Both appends saw a different inode. ``messages`` is
+                        # the previous rejected snapshot; rewriting it would
+                        # revert the live foreign edit. Merge remaining
+                        # pending into the file that is on disk now.
+                        replacement = Log.read_jsonl(output)
+                        remaining = list(own[len(self.persisted) :])
+                        for retained in replacement.messages:
+                            for index, candidate in enumerate(remaining):
+                                if retained.to_dict() == json.loads(
+                                    json.dumps(candidate.to_dict())
+                                ):
+                                    remaining.pop(index)
+                                    break
+                        messages = [*replacement.messages, *remaining]
                         break
                     skipped, tail, read_size, read_file_id = self._concurrent_tail(
                         output

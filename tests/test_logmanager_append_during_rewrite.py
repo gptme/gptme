@@ -208,6 +208,51 @@ def test_same_size_replace_before_open_is_not_adopted(tmp_path: Path):
     assert saved.persisted_size == info.st_size
 
 
+def test_two_consecutive_inode_mismatches_keep_the_live_replacement(
+    tmp_path: Path,
+) -> None:
+    """Retry exhaustion must not rewrite from the previous rejected snapshot.
+
+    Two same-size replacements before ``open('a')`` both mismatch. The second
+    failure used to fall through with ``messages`` from the first replacement,
+    so the temp-file rewrite reverted the live foreign edit.
+    """
+    jsonl_file = tmp_path / "conversation.jsonl"
+    stale = _stale_with_tail(jsonl_file)
+    real_append = manager_module._append_payload_if_size
+    swaps = [(b'"resume"', b'"RESUME"'), (b'"RESUME"', b'"Resume"')]
+
+    def swap_then_append(output, payload, expected_size, expected_file_id=None):
+        if Path(output).resolve() == jsonl_file.resolve() and swaps:
+            old, new = swaps.pop(0)
+            data = jsonl_file.read_bytes()
+            assert data.count(old) == 1
+            swapped = data.replace(old, new, 1)
+            assert len(swapped) == len(data)
+            temporary = jsonl_file.with_name("conversation.jsonl.swap")
+            temporary.write_bytes(swapped)
+            os.replace(temporary, jsonl_file)
+        return real_append(output, payload, expected_size, expected_file_id)
+
+    with patch.object(
+        manager_module, "_append_payload_if_size", side_effect=swap_then_append
+    ):
+        saved = stale.write_jsonl(jsonl_file, append=True)
+
+    assert swaps == []
+    disk = Log.read_jsonl(jsonl_file)
+    assert _contents(disk) == ["prompt", "Resume", "reply"]
+    assert [m.to_dict() for m in saved] == [m.to_dict() for m in disk]
+    info = jsonl_file.stat()
+    assert saved.persisted_file_id == (info.st_dev, info.st_ino)
+    assert saved.persisted_size == info.st_size
+
+    saved = saved.pop().write_jsonl(jsonl_file, append=True)
+    disk = Log.read_jsonl(jsonl_file)
+    assert _contents(disk) == ["prompt", "Resume"]
+    assert [m.to_dict() for m in saved] == [m.to_dict() for m in disk]
+
+
 def test_replacement_that_already_holds_our_append_is_not_duplicated(tmp_path: Path):
     """The inode-mismatch retry resumes from the tail snapshot, not the old cursor.
 
