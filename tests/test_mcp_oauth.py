@@ -912,6 +912,7 @@ def test_storage_oserror_is_recorded_and_names_the_token_file(
 
     from gptme.mcp.client import _describe_oauth_error
 
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
     handler = build_oauth_provider(
         "demo", URL, config_dir=tmp_path, can_prompt=False, timeout=1
     )
