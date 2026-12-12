@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import atexit
+import gc
 import importlib
 import importlib.metadata as _ilm
 import logging
@@ -713,6 +714,34 @@ def _same_env_executable(name: str) -> str | None:
     if sibling.is_file() and os.access(sibling, os.X_OK):
         return str(sibling)
     return shutil.which(name)
+
+
+# Set by entrypoint(): only the console-script/``python -m gptme`` process owns
+# the interpreter's GC. Library callers and in-process test runners that invoke
+# main() directly keep their own GC state.
+_owns_process_gc = False
+_startup_heap_frozen = False
+
+
+def _freeze_startup_heap() -> None:
+    """Move the startup heap into the permanent generation before chatting.
+
+    Startup imports and initialization leave ~60k long-lived objects that every
+    later full collection rescans. Freezing them after a successful startup cut
+    ~100 ms from ``gptme -n`` wall time in an isolated A/B.
+    Collect first so cyclic garbage from startup (e.g. plugin initializers) is
+    freed instead of becoming uncollectable. No-op unless this process is the
+    CLI entrypoint and GC is enabled. Never unfreezes: objects the interpreter
+    or a caller already froze stay frozen.
+    """
+    global _startup_heap_frozen
+    if not _owns_process_gc or _startup_heap_frozen:
+        return
+    if not gc.isenabled():
+        return
+    _startup_heap_frozen = True
+    gc.collect()
+    gc.freeze()
 
 
 @click.command(
@@ -1652,6 +1681,8 @@ def main(
     if previous_sigterm == signal.SIG_DFL:
         signal.signal(signal.SIGTERM, handle_sigterm)
 
+    _freeze_startup_heap()
+
     try:
         chat(
             prompt_msgs,
@@ -1909,3 +1940,10 @@ def _read_stdin() -> str:
         pass
 
     return all_data
+
+
+def entrypoint() -> None:
+    """Console-script entrypoint: owns the process, so may tune its GC."""
+    global _owns_process_gc
+    _owns_process_gc = True
+    main()

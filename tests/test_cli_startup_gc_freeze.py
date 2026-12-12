@@ -1,0 +1,115 @@
+"""CLI-owned startup GC freeze: lifecycle checks against the real collector.
+
+Each case runs in a fresh interpreter, since gc.freeze() is process-global and
+would otherwise leak into the test runner's own heap.
+"""
+
+import subprocess
+import sys
+import textwrap
+
+import pytest
+
+PRELUDE = textwrap.dedent(
+    """
+    import gc, weakref
+    import gptme.cli.main as m
+
+    class Node:
+        pass
+
+    def make_cycle():
+        a, b = Node(), Node()
+        a.other, b.other = b, a
+        ref = weakref.ref(a)
+        del a, b
+        return ref
+    """
+)
+
+
+def _run(body: str) -> None:
+    code = PRELUDE + textwrap.dedent(body)
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr[-4000:]
+
+
+def test_owner_collects_startup_garbage_then_freezes():
+    _run(
+        """
+        gc.disable()  # keep the startup cycle alive until the helper runs
+        startup_cycle = make_cycle()
+        gc.enable()
+        m._owns_process_gc = True
+        m._freeze_startup_heap()
+        assert startup_cycle() is None, "startup cycle frozen instead of collected"
+        assert gc.get_freeze_count() > 0
+        assert gc.isenabled()
+
+        # Garbage created after startup stays collectable.
+        later = make_cycle()
+        gc.collect()
+        assert later() is None
+        """
+    )
+
+
+def test_freezes_only_once():
+    _run(
+        """
+        m._owns_process_gc = True
+        m._freeze_startup_heap()
+        frozen = gc.get_freeze_count()
+        keep = [Node() for _ in range(1000)]
+        m._freeze_startup_heap()
+        assert gc.get_freeze_count() == frozen
+        """
+    )
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        pytest.param("", id="library-caller-not-owner"),
+        pytest.param("m._owns_process_gc = True; gc.disable()", id="gc-disabled"),
+    ],
+)
+def test_noop_when_process_gc_is_not_ours(setup: str):
+    _run(
+        f"""
+        {setup}
+        enabled = gc.isenabled()
+        frozen = gc.get_freeze_count()
+        m._freeze_startup_heap()
+        assert gc.isenabled() == enabled
+        assert gc.get_freeze_count() == frozen
+        """
+    )
+
+
+def test_preserves_existing_frozen_objects():
+    _run(
+        """
+        gc.freeze()
+        before = gc.get_freeze_count()
+        m._owns_process_gc = True
+        m._freeze_startup_heap()
+        assert gc.get_freeze_count() >= before
+        """
+    )
+
+
+def test_entrypoint_marks_process_owner(monkeypatch):
+    import gptme.cli.main as m
+
+    calls = []
+    monkeypatch.setattr(m, "main", lambda: calls.append(m._owns_process_gc))
+    monkeypatch.setattr(m, "_owns_process_gc", False)
+    m.entrypoint()
+    assert calls == [True]
