@@ -69,7 +69,10 @@ def test_unload_wins_over_in_flight_restart(
             error = (
                 "reconnect failed" if connect_fails else "changed while reconnecting"
             )
-            if dynamic and reload and not connect_fails:
+            if dynamic and reload:
+                # Unload+reload published a live client in the same registry
+                # the stale reconnect captured. Both connect success and
+                # connect failure must retry against that winner.
                 assert pending.result(timeout=5) is reloaded
             else:
                 with pytest.raises(RuntimeError, match=error):
@@ -145,6 +148,73 @@ def test_concurrent_restarts_retry_against_the_winning_client(
         )
         try:
             # Both reconnects captured old; the first one can publish and retry.
+            done, _ = wait([first, second], timeout=5, return_when=FIRST_COMPLETED)
+            assert len(done) == 1
+            assert done.pop().result() == "healthy result"
+        finally:
+            release_loser.set()
+        assert first.result(timeout=5) == "healthy result"
+        assert second.result(timeout=5) == "healthy result"
+
+    assert clients["race-server"] is winner
+    loser.close.assert_called_once_with()
+    winner.close.assert_not_called()
+    assert winner.call_tool.call_count == 2
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_failed_concurrent_reconnect_retries_against_the_winning_client(
+    dynamic: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clients: dict[str, MCPClient] = {}
+    monkeypatch.setattr(adapter, "_dynamic_servers", clients if dynamic else {})
+    monkeypatch.setattr(adapter, "_mcp_clients", {} if dynamic else clients)
+    old = MagicMock(spec=MCPClient)
+    clients["race-server"] = old
+    failed_calls = Barrier(2)
+    reconnects = Barrier(2)
+    release_loser = Event()
+    winner = MagicMock(spec=MCPClient)
+    loser = MagicMock(spec=MCPClient)
+    winner.call_tool.return_value = "healthy result"
+
+    def fail_call(*args: object) -> None:
+        failed_calls.wait(timeout=5)
+        raise RuntimeError("connection closed")
+
+    def connect_winner(name: str) -> tuple[ListToolsResult, MagicMock]:
+        reconnects.wait(timeout=5)
+        return ListToolsResult(tools=[]), MagicMock()
+
+    def connect_loser(name: str) -> tuple[ListToolsResult, MagicMock]:
+        reconnects.wait(timeout=5)
+        assert release_loser.wait(5), "test did not release second reconnect"
+        raise RuntimeError("reconnect failed")
+
+    old.call_tool.side_effect = fail_call
+    winner.connect.side_effect = connect_winner
+    loser.connect.side_effect = connect_loser
+    with (
+        patch("gptme.mcp.client.MCPClient", side_effect=[winner, loser]),
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        first = pool.submit(
+            adapter._call_mcp_tool_with_retry,
+            "race-server",
+            "example",
+            {},
+            Config(),
+            clients=clients,
+        )
+        second = pool.submit(
+            adapter._call_mcp_tool_with_retry,
+            "race-server",
+            "example",
+            {},
+            Config(),
+            clients=clients,
+        )
+        try:
             done, _ = wait([first, second], timeout=5, return_when=FIRST_COMPLETED)
             assert len(done) == 1
             assert done.pop().result() == "healthy result"

@@ -300,6 +300,12 @@ def _restart_mcp_client(
         finally:
             # Check ownership and detach atomically, but close outside the lock.
             _unload_mcp_server(server_name, expected_client=old_client)
+        with _mcp_registry_lock:
+            current = clients.get(server_name)
+        if current is not None and current is not old_client:
+            # Another reconnect already published. Match the success path:
+            # retry against the winner instead of failing a healthy connection.
+            return current
         raise
 
     with _mcp_registry_lock:
