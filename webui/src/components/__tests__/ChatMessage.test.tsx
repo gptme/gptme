@@ -767,4 +767,69 @@ describe('isSystemSuccessContent', () => {
       expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
     });
   });
+
+  describe('provider credit-limit dumps', () => {
+    const previousErrors = Array.from({ length: 5 }, (_, index) => ({
+      code: 402,
+      message:
+        'This request requires more credits, or fewer max_tokens. ' +
+        'You requested up to 65536 tokens, but can only afford ' +
+        `${9 + index}. To increase, visit https://openrouter.ai/settings/credits`,
+    }));
+    const creditDump =
+      'Error code: 402 - ' +
+      JSON.stringify({
+        message:
+          'This request requires more credits, or fewer max_tokens. ' +
+          'You requested up to 65536 tokens, but can only afford 9. ' +
+          'To increase, visit https://openrouter.ai/settings/credits',
+        code: 402,
+        metadata: { provider_name: null, previous_errors: previousErrors },
+      });
+    const description =
+      'Provider credit limit reached. Select another available model or provider, or replenish the provider balance.';
+    const systemDump: Message = {
+      role: 'system',
+      content: `Error: ${creditDump}`,
+      timestamp: '2026-11-29T07:47:46Z',
+    };
+
+    it('shows the compact credit-limit cause inline after reload instead of the dump', () => {
+      render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>({
+              role: 'user',
+              content: 'say hi',
+              timestamp: '2026-11-29T07:47:45Z',
+            })}
+            nextLogMessage$={observable<Message | undefined>(systemDump)}
+            conversationId="test-conversation"
+            onRetry={jest.fn()}
+          />
+        </SettingsProvider>
+      );
+
+      expect(screen.getByText(description)).toBeInTheDocument();
+      expect(screen.queryByText(/previous_errors/)).not.toBeInTheDocument();
+    });
+
+    it('renders the persisted credit-limit dump with collapsed technical details', () => {
+      const view = render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>(systemDump)}
+            conversationId="test-conversation"
+          />
+        </SettingsProvider>
+      );
+
+      expect(screen.getByText(description)).toBeInTheDocument();
+      expect(screen.getByText('Technical details')).toBeInTheDocument();
+      const details = view.container.querySelector('details');
+      expect(details).not.toHaveAttribute('open');
+      expect(details).toHaveTextContent(/previous_errors/);
+      expect(details).toHaveTextContent(/can only afford 9/);
+    });
+  });
 });

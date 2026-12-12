@@ -10,6 +10,7 @@ import {
 import type { Message, MessageMetadata, StreamingMessage } from '@/types/conversation';
 import { MessageAvatar } from './MessageAvatar';
 import { useMessageChainType } from '@/utils/messageUtils';
+import { getApiErrorPresentation } from '@/utils/api';
 import { useApi } from '@/contexts/ApiContext';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
@@ -182,8 +183,12 @@ export function persistedPromptError(
   }
   // `\s*` skips blank lines, `\S` requires a first non-space char, and the
   // negated newline class stops at the end of that line.
-  const match = /^Error:\s*(\S[^\r\n]*)/.exec(next.content ?? '');
-  const error = match?.[1].trim();
+  const content = next.content ?? '';
+  const match = /^Error:\s*(\S[^\r\n]*)/.exec(content);
+  // A provider credit-limit dump is JSON on one line; surface the compact
+  // cause in this single-line indicator instead of the raw diagnostic.
+  const presentation = getApiErrorPresentation(content);
+  const error = presentation.details ? presentation.description : match?.[1].trim();
   if (!error) return undefined;
   // A retry that fails again appends another `Error:` system message, so the
   // first message after this one is not necessarily the reply. Skip over
@@ -893,8 +898,28 @@ const ChatMessageComponent: FC<Props> = ({
                         <>
                           <Memo>
                             {() => {
-                              const isEmptyAssistantMessage =
-                                message$.role.get() === 'assistant' && !message$.content.get();
+                              const role = message$.role.get();
+                              const content = message$.content.get() ?? '';
+                              if (role === 'system' && isSystemErrorContent(content)) {
+                                const presentation = getApiErrorPresentation(content);
+                                if (presentation.details) {
+                                  return (
+                                    <div className="space-y-2 text-sm">
+                                      <p>{presentation.description}</p>
+                                      <details className="rounded border border-black/10 dark:border-white/20">
+                                        <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium">
+                                          Technical details
+                                        </summary>
+                                        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-black/10 bg-black/5 p-2 font-mono text-[11px] leading-relaxed dark:border-white/20 dark:bg-white/10">
+                                          {presentation.details}
+                                        </pre>
+                                      </details>
+                                    </div>
+                                  );
+                                }
+                              }
+
+                              const isEmptyAssistantMessage = role === 'assistant' && !content;
 
                               return (
                                 <div
