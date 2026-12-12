@@ -59,23 +59,33 @@ def get_git_status_files(workspace: Path) -> dict[Path, str]:
         - 'untracked': New files not yet tracked
     """
     try:
+        # -z outputs NUL-delimited paths without C-style quoting, so filenames
+        # with spaces or non-ASCII characters are returned verbatim. Rename and
+        # copy entries are "XY destination\0source\0", so the destination (the
+        # path that exists in the workspace) is the first entry.
         result = subprocess.run(
-            [GIT_CMD, "status", "--short"],
+            [GIT_CMD, "status", "--porcelain=v1", "-z"],
             cwd=workspace,
             capture_output=True,
-            text=True,
             check=True,
             timeout=30,
         )
 
+        entries = os.fsdecode(result.stdout).split("\0")
         status_map = {}
-        for line in result.stdout.splitlines():
-            if not line.strip():
+        i = 0
+        while i < len(entries):
+            entry = entries[i]
+            i += 1
+            if not entry:
                 continue
 
             # Format: "XY filename" where X=staged, Y=unstaged
-            status_code = line[:2]
-            filepath = line[3:].strip()
+            status_code = entry[:2]
+            filepath = entry[3:]
+            if status_code[0] in ("R", "C") or status_code[1] in ("R", "C"):
+                # The following NUL-delimited entry is the rename/copy source.
+                i += 1
             path = (workspace / filepath).resolve()
 
             # Determine status priority
