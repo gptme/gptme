@@ -27,6 +27,14 @@ _SERVER = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _reset_load_workspace():
+    """The ownership table is process-global; no test may inherit another's."""
+    imports.load_workspace._loaded.clear()
+    yield
+    imports.load_workspace._loaded.clear()
+
+
 @pytest.fixture
 def loader(tmp_path: Path):
     from gptme.config import Config, get_config, set_config
@@ -80,3 +88,61 @@ def test_unbound_loads_keep_already_loaded(loader):
 
     assert "Successfully" in load_mcp_server("srv", loader)
     assert load_mcp_server("srv", loader) == "Server 'srv' is already loaded."
+
+
+def test_lifecycle_calls_refused_for_other_workspace(loader, tmp_path: Path):
+    """Unload, resources, prompts and roots must not reach another session's server."""
+    from gptme.tools import mcp_adapter as m
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    assert "Successfully" in _in_workspace(a, m.load_mcp_server, "srv", loader)
+
+    not_loaded = "Server 'srv' is not loaded"
+    calls = [
+        (m.unload_mcp_server, ("srv",)),
+        (m.list_mcp_resources, ("srv",)),
+        (m.read_mcp_resource, ("srv", "file:///x")),
+        (m.list_mcp_resource_templates, ("srv",)),
+        (m.list_mcp_prompts, ("srv",)),
+        (m.get_mcp_prompt, ("srv", "p", None)),
+        (m.list_mcp_roots, ("srv",)),
+        (m.add_mcp_root, ("srv", "file:///x")),
+        (m.remove_mcp_root, ("srv", "file:///x")),
+        (m.enable_mcp_elicitation, ("srv",)),
+        (m.disable_mcp_elicitation, ("srv",)),
+    ]
+    for fn, args in calls:
+        for workspace in (b, None):
+            assert not_loaded in _in_workspace(workspace, fn, *args), fn.__name__
+
+    # The aggregate roots listing does not name another session's server either.
+    assert "srv" not in _in_workspace(b, m.list_mcp_roots)
+    assert "srv" in _in_workspace(a, m.list_mcp_roots)
+    # The refused unload left the server in place for its owner.
+    assert "srv" in m._dynamic_servers
+    assert "Successfully" in _in_workspace(a, m.unload_mcp_server, "srv")
+
+
+def test_config_started_servers_are_shared(loader, tmp_path: Path):
+    """Servers started from config (create_mcp_tools) have no owning workspace."""
+    from gptme.tools import mcp_adapter as m
+
+    class _Client:
+        def get_roots(self):
+            return []
+
+    other = tmp_path / "other"
+    other.mkdir()
+    m._mcp_clients["cfg"] = _Client()  # type: ignore[assignment]
+    try:
+        assert m._get_mcp_client("cfg", session=True)
+        assert _in_workspace(other, m.list_mcp_roots, "cfg") == (
+            "No roots configured for server 'cfg'."
+        )
+        # A stale ownership row from an earlier dynamic load must not hide it.
+        imports.load_workspace._loaded["cfg"] = tmp_path / "gone"
+        assert _in_workspace(other, lambda: m._get_mcp_client("cfg", session=True))
+    finally:
+        m._mcp_clients.pop("cfg", None)
