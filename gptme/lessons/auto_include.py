@@ -597,8 +597,13 @@ def auto_include_lessons(
         logger.debug("No user message found, skipping lesson inclusion")
         return messages
 
-    # Build match context
-    context = MatchContext(message=user_msg.content)
+    # Build match context. A slash-queued skill prompt's header names the
+    # skill whose body it already carries, so it must not re-match that skill.
+    from .skill_commands import parse_skill_prompt
+
+    parsed = parse_skill_prompt(user_msg)
+    context = MatchContext(message=parsed[1] if parsed else user_msg.content)
+    invoked_skill = parsed[0].lower() if parsed else None
 
     # Find matching lessons
     try:
@@ -621,6 +626,12 @@ def auto_include_lessons(
             matcher = LessonMatcher()
 
         matches = active_matches(index, matcher.match(index.lessons, context))
+        if invoked_skill:
+            matches = [
+                m
+                for m in matches
+                if (m.lesson.metadata.name or "").strip().lower() != invoked_skill
+            ]
 
         # Limit to top N (matcher may already limit, but ensure it)
         matches = matches[:max_lessons]

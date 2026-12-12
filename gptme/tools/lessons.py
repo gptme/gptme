@@ -39,6 +39,7 @@ from ..lessons.selector import (
     is_protected_lesson,
     refine_matches,
 )
+from ..lessons.skill_commands import parse_skill_prompt
 from ..message import Message
 from ..util.workspace import current_workspace
 from .base import (
@@ -271,6 +272,22 @@ def _extract_recent_tools(log: list[Message], limit: int = 10) -> list[str]:
     return unique_tools
 
 
+def _matchable_content(msg: Message) -> str:
+    """Message text for ambient matching, minus a skill command's own header."""
+    parsed = parse_skill_prompt(msg)
+    return parsed[1] if parsed else msg.content
+
+
+def _invoked_skill_names(log: list[Message]) -> set[str]:
+    """Names of skills whose full body a slash command already put in the log."""
+    names = set()
+    for msg in log:
+        parsed = parse_skill_prompt(msg)
+        if parsed:
+            names.add(parsed[0].lower())
+    return names
+
+
 def _extract_message_content(log: list[Message], limit: int = 10) -> str:
     """Extract message content from recent user and assistant messages.
 
@@ -293,12 +310,14 @@ def _extract_message_content(log: list[Message], limit: int = 10) -> str:
     first_user_msg = None
     for msg in log:
         if msg.role == "user":
-            first_user_msg = msg.content
+            first_user_msg = _matchable_content(msg)
             break
 
     # Get recent messages
     recent = log[-limit:]
-    messages = [msg.content for msg in recent if msg.role in ("user", "assistant")]
+    messages = [
+        _matchable_content(msg) for msg in recent if msg.role in ("user", "assistant")
+    ]
 
     # Prepend first user message if not already in the recent window
     if first_user_msg and first_user_msg not in messages:
@@ -626,11 +645,14 @@ def _auto_include_lessons(
     eligible_matches = refine_matches(eligible_matches, manager, _is_holdout_lesson)
 
     # Dedup after selection keeps the service's eligible catalog stable.
+    # A skill invoked by slash command already has its full body in the log.
+    invoked_skills = _invoked_skill_names(messages)
     new_matches = [
         match
         for match in eligible_matches
         if str(match.lesson.path) not in included_lessons
         and str(match.lesson.path) not in stats.unique_lessons
+        and (match.lesson.metadata.name or "").strip().lower() not in invoked_skills
     ]
     # Drop inactive manifest stubs before the budgets, so they take no slot.
     new_matches = active_matches(index, new_matches)
