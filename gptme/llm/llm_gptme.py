@@ -520,7 +520,8 @@ def _save_token(token_data: dict, service_url: str | None = None) -> None:
     """Publish private JSON without truncating a previous usable login on failure.
 
     Refuse destination aliases rather than replacing only one hard-link name or
-    following a symlink. This is not a concurrent-writer or power-loss guarantee.
+    following a symlink. This is not a concurrent-writer guarantee; on POSIX the
+    staged file and then the directory are fsynced for power-loss durability.
     POSIX mode 0600 does not establish native Windows ACL protection.
     """
     content = json.dumps(token_data, indent=2)
@@ -546,8 +547,8 @@ def _save_token(token_data: dict, service_url: str | None = None) -> None:
         with stream:
             stream.write(content)
             # Sync before the rename publishes it, and the directory after, so
-            # neither a crash nor power loss restores a spent refresh token
-            # (gptme/gptme#6084).
+            # neither a crash nor power loss leaves a truncated or reverted
+            # token file (gptme/gptme#6084).
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, token_path)

@@ -130,6 +130,12 @@ def test_stream_failure_keeps_previous_login(token_path: Path, stage: str) -> No
             if stage == "write":
                 raise OSError("synthetic write failure")
 
+        def flush(self):
+            self.stream.flush()
+
+        def fileno(self):
+            return self.stream.fileno()
+
         def __exit__(self, *args):
             self.stream.close()
             if stage == "close":
