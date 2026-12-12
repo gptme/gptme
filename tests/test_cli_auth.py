@@ -29,7 +29,7 @@ def _login(posts: list):
     """Run `login` with the given sequence of requests.post results/exceptions."""
     runner = CliRunner()
     with (
-        patch("gptme.cli.auth.requests.post", side_effect=posts) as post,
+        patch("requests.post", side_effect=posts) as post,
         patch("gptme.cli.auth.time.sleep") as sleep,
         patch("gptme.cli.auth.webbrowser.open"),
         patch("gptme.llm.llm_gptme._save_token") as save,
@@ -124,7 +124,7 @@ def test_persistent_network_error_stops_at_deadline_and_reports_cause():
     ] * 500
     runner = CliRunner()
     with (
-        patch("gptme.cli.auth.requests.post", side_effect=posts) as post,
+        patch("requests.post", side_effect=posts) as post,
         patch("gptme.cli.auth.time.sleep", side_effect=fake_sleep),
         patch("gptme.cli.auth.time.monotonic", side_effect=lambda: clock["t"]),
         patch("gptme.cli.auth.webbrowser.open"),
