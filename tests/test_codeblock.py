@@ -4307,3 +4307,60 @@ def test_stray_backtick_run_before_openerless_closer_strips(streaming: bool) -> 
     """A stray run before a real closer does not hide it mid-stream (#6040)."""
     markdown = "```shell\nrm -rf x\n```\nDon't use ``` here.</think>"
     assert Codeblock.iter_from_markdown(markdown, streaming=streaming) == []
+
+
+@pytest.mark.parametrize("lang", ["powershell", "ps1", "fish"])
+def test_extract_codeblocks_non_posix_shell_quotes_do_not_swallow(lang: str) -> None:
+    """A Windows or fish path ending in a backslash isn't an open quote (#6020).
+
+    PowerShell escapes with a backtick, so ``Get-ChildItem "C:\\Users\\"`` is a
+    finished string; fish allows ``\\'`` inside single quotes. Read with POSIX
+    shell quoting, the scanner left the quote open and swallowed every block
+    after it — a plain ``text`` or ``bat`` block extracted both.
+    """
+    markdown = f"""On Windows you would run:
+```{lang}
+Get-ChildItem "C:\\Users\\"
+```
+
+Here on Linux, let me check:
+```shell
+ls ~
+```
+"""
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock(lang, 'Get-ChildItem "C:\\Users\\"'),
+        Codeblock("shell", "ls ~"),
+    ]
+
+
+def test_extract_codeblocks_powershell_midline_quote_is_not_posix() -> None:
+    """PowerShell's ``"C:\\temp\\"`` closes before the arguments that follow (#6020)."""
+    markdown = """```powershell
+Write-Host "Path: C:\\temp\\" -ForegroundColor Green
+```
+
+```shell
+ls
+```
+"""
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("powershell", 'Write-Host "Path: C:\\temp\\" -ForegroundColor Green'),
+        Codeblock("shell", "ls"),
+    ]
+
+
+def test_extract_codeblocks_fish_single_quote_escaped_quote() -> None:
+    """fish allows ``\\'`` inside single quotes, so the line is a finished block (#6020)."""
+    markdown = """```fish
+echo 'it\\'s fine'
+```
+
+```shell
+ls
+```
+"""
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("fish", "echo 'it\\'s fine'"),
+        Codeblock("shell", "ls"),
+    ]
