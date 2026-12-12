@@ -20,7 +20,7 @@ import subprocess
 from collections.abc import Generator
 from typing import TYPE_CHECKING
 
-from ..commands import CommandContext
+from ..commands.base import CommandContext
 from ..config import get_config
 from ..hooks import HookType, StopPropagation
 from ..logmanager import check_for_modifications

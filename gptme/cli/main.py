@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import atexit
 import importlib
-import importlib.metadata as _ilm
 import logging
 import os
 import select
@@ -11,7 +10,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 import traceback
 from datetime import datetime, timezone
@@ -68,16 +66,23 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Core scripts shipped with gptme itself — dynamically discovered from the
-# installed package's console_scripts entry points so this never drifts from
-# [project.scripts] in pyproject.toml.
-try:
-    _dist = _ilm.distribution("gptme")
-    _CORE_GPTME_SCRIPTS: frozenset[str] = frozenset(
-        ep.name for ep in _dist.entry_points if ep.group == "console_scripts"
-    )
-except _ilm.PackageNotFoundError:
-    _CORE_GPTME_SCRIPTS = frozenset()
+_core_gptme_scripts_cache: frozenset[str] | None = None
+
+
+def _get_core_gptme_scripts() -> frozenset[str]:
+    """Core scripts shipped with gptme, loaded lazily on first help/plugin scan."""
+    global _core_gptme_scripts_cache
+    if _core_gptme_scripts_cache is None:
+        import importlib.metadata as _ilm
+
+        try:
+            dist = _ilm.distribution("gptme")
+            _core_gptme_scripts_cache = frozenset(
+                ep.name for ep in dist.entry_points if ep.group == "console_scripts"
+            )
+        except _ilm.PackageNotFoundError:
+            _core_gptme_scripts_cache = frozenset()
+    return _core_gptme_scripts_cache
 
 
 def _discover_gptme_plugins() -> list[str]:
@@ -87,6 +92,7 @@ def _discover_gptme_plugins() -> list[str]:
     """
     seen: set[str] = set()
     plugins: list[str] = []
+    core_scripts = _get_core_gptme_scripts()
 
     for path_dir in os.environ.get("PATH", "").split(os.pathsep):
         if not path_dir:
@@ -96,7 +102,7 @@ def _discover_gptme_plugins() -> list[str]:
                 name = entry.name
                 if (
                     name.startswith("gptme-")
-                    and name not in _CORE_GPTME_SCRIPTS
+                    and name not in core_scripts
                     and name not in seen
                     and entry.is_file()
                     and os.access(entry, os.X_OK)
@@ -228,30 +234,20 @@ class _DynamicHelpCommand(click.Command):
 
         import textwrap
 
-        from ..commands import _gen_help
-        from ..llm.models import get_recommended_model
-        from ..tools import get_available_tools
-        from ..util import console
+        from ._help_static import (
+            format_cli_help_commands,
+            format_cli_help_model_examples,
+            get_cli_help_available_tools,
+        )
 
-        # Tool discovery loads plugins, which log status lines (e.g.
-        # "Using plugins ...") — suppress those while rendering help.
-        prev_quiet = console.quiet
-        console.quiet = True
-        try:
-            commands_help = "\n".join(_gen_help(incl_langtags=False))
-            tools = get_available_tools(include_mcp=False)
-        finally:
-            console.quiet = prev_quiet
+        commands_help = format_cli_help_commands()
         available_tools = textwrap.fill(
-            ", ".join(sorted(tool.name for tool in tools if tool.is_available)),
+            ", ".join(get_cli_help_available_tools()),
             width=76,
             initial_indent="  ",
             subsequent_indent="  ",
         )
-        model_examples = (
-            f"openai/{get_recommended_model('openai')}, "
-            f"anthropic/{get_recommended_model('anthropic')}"
-        )
+        model_examples = format_cli_help_model_examples()
 
         if self.help:
             self.help = self.help.replace("{commands_help}", commands_help).replace(
@@ -1302,6 +1298,8 @@ def main(
         return prompt_msgs
 
     if show_prompt_stats:
+        import tempfile
+
         stats_root = Path(tempfile.mkdtemp(prefix="gptme-prompt-stats-"))
         try:
             stats_logdir = stats_root / "log"
