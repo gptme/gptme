@@ -271,3 +271,27 @@ def test_refresh_replaces_client_after_server_config_changes(
     created[0].close.assert_called_once()
     assert adapter._mcp_clients == {"race-server": created[1]}
     assert [spec.name for spec in specs] == ["race-server.ping"]
+
+
+def test_refresh_reuses_reconnected_client(
+    registry: dict[str, MCPClient],
+) -> None:
+    created: list[MagicMock] = []
+
+    def make_client(**kwargs: object) -> MagicMock:
+        client = MagicMock(spec=MCPClient)
+        client.tools = ListToolsResult(tools=[])
+        client.connect.return_value = (client.tools, MagicMock())
+        created.append(client)
+        return client
+
+    with patch("gptme.mcp.client.MCPClient", side_effect=make_client):
+        config = adapter.get_config()
+        adapter.create_mcp_tools(config)
+        restarted = adapter._restart_mcp_client("race-server", config)
+        adapter.create_mcp_tools(config)
+
+    assert len(created) == 2
+    assert adapter._mcp_clients == {"race-server": restarted}
+    created[1].close.assert_not_called()
+    created[1].copy_session_settings_from.assert_called_once_with(created[0])

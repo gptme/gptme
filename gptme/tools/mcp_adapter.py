@@ -344,6 +344,7 @@ def _reconnect_mcp_client(
         new_client.close()
         raise
 
+    discovery.remember_config_definition(new_client, config, server_name)
     with _mcp_registry_lock:
         current = clients.get(server_name)
         if current is old_client:
@@ -355,6 +356,7 @@ def _reconnect_mcp_client(
             # caller retry against it instead of failing a healthy connection.
             return current
         raise RuntimeError(f"MCP server '{server_name}' changed while reconnecting")
+
 
     logger.info(f"Successfully restarted MCP client for {server_name}")
     return new_client
