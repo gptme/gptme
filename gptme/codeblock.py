@@ -277,6 +277,17 @@ class _Heredoc:
     quoted: bool
 
 
+_SHELL_KEYWORD = re.compile(
+    r"(?:case|in|esac|if|then|elif|else|while|until|do|!|\{|\[\[|\]\])(?=$|[ \t;&|()<>])"
+)
+
+
+@dataclass
+class _Case:
+    depth: int
+    phase: str = "subject"
+
+
 @dataclass
 class _CmdSub:
     """A ``$(...)`` opened while a double quote was active.
@@ -291,6 +302,60 @@ class _CmdSub:
     depth: int
     quote: str
     continues_word: list[bool] = field(default_factory=list)
+    command_start: bool = True
+    conditional_depth: int = 0
+    cases: list[_Case] = field(default_factory=list)
+
+    def scan_case(self, line: str, i: int) -> int:
+        """Track reserved words and return the length of any case syntax consumed."""
+        char = line[i]
+        match = _SHELL_KEYWORD.match(line, i)
+        word = match[0] if match else ""
+        if self.conditional_depth == self.depth:
+            if word == "]]":
+                self.conditional_depth = 0
+                self.command_start = False
+            return 0
+
+        case = self.cases[-1] if self.cases else None
+        if case and case.depth == self.depth:
+            if case.phase == "subject":
+                case.phase = "in"
+                return 0
+            if case.phase == "in":
+                if word == "in":
+                    case.phase = "pattern_start"
+                return 0
+            if case.phase == "pattern_start" and word != "esac":
+                # Once the pattern starts, even a literal esac is pattern text.
+                case.phase = "pattern"
+                if char == "(":
+                    return 1
+            if case.phase == "pattern":
+                if char == ")":
+                    case.phase = "body"
+                    self.command_start = True
+                    return 1
+                return 0
+            if line.startswith((";;", ";&"), i):
+                case.phase = "pattern_start"
+                self.command_start = True
+                return 3 if line.startswith(";;&", i) else 2
+            if word == "esac" and (case.phase == "pattern_start" or self.command_start):
+                self.cases.pop()
+                self.command_start = False
+                return 0
+
+        if self.command_start:
+            if word == "case":
+                self.cases.append(_Case(self.depth))
+            elif word == "[[":
+                self.conditional_depth = self.depth
+        self.command_start = char in ";&|(" or (
+            self.command_start
+            and word in ("if", "then", "elif", "else", "while", "until", "do", "!", "{")
+        )
+        return 0
 
 
 @dataclass
@@ -339,6 +404,8 @@ class _ShellFenceState:
     def scan(self, line: str, *, allow_heredoc: bool) -> None:
         if not self.continued and not self.quote and not self.arithmetic_depth:
             self.in_word = False
+            if self.cmdsubs:
+                self.cmdsubs[-1].command_start = True
         self.continued = False
         i = 0
         if self.expansion is not None:
@@ -353,6 +420,18 @@ class _ShellFenceState:
                 i = end
         while i < len(line):
             char = line[i]
+            if (
+                self.cmdsubs
+                and not self.quote
+                and not self.arithmetic_depth
+                and char not in " \t"
+                and (char in _SHELL_OPERATORS or (not self.in_word and char != "#"))
+            ):
+                consumed = self.cmdsubs[-1].scan_case(line, i)
+                if consumed:
+                    self.in_word = False
+                    i += consumed
+                    continue
             escaped_to = self._consume_escape(line, i)
             if escaped_to is not None:
                 i = escaped_to
