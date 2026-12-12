@@ -71,8 +71,8 @@ class UnreadableConversationError(ValueError):
     def __init__(self, logfile: Path) -> None:
         super().__init__(
             f"No valid messages in '{logfile}'. "
-            "The transcript was left unchanged. Restore a readable copy "
-            "or start a new conversation instead."
+            "The transcript was left unchanged. "
+            "Restore a readable copy or start a new conversation."
         )
 
 
