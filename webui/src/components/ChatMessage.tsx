@@ -151,14 +151,24 @@ export function isSystemErrorContent(content: string | undefined): boolean {
   return (content ?? '').startsWith('Error');
 }
 
+/** Tool provenance is independent of the model's native/markdown/XML format. */
+function hasToolProvenance(message: Message | StreamingMessage): boolean {
+  return Boolean(
+    message.call_id ||
+    message.metadata?.tool_call != null ||
+    message.metadata?.tool ||
+    message.metadata?.tool_status
+  );
+}
+
 /**
  * The persisted step error a reloaded prompt failed with, if any.
  *
  * A refused turn (e.g. 402) marks the prompt `failed` only in client state;
  * after a reload the log holds just the user message followed by the server's
  * `Error: ...` system message, which renders behind a collapsed step row.
- * Surface that error on the prompt again. Tool failures carry a call_id and
- * follow an assistant message, so they are not mistaken for it.
+ * Surface that error on the prompt again. Tool results have a call_id or
+ * tool metadata, so they are not mistaken for a provider refusal.
  *
  * `next` is the next message in the *saved log*, not the next *visible* one:
  * step grouping collapses the lone error into a "1 step — error" row, so a
@@ -178,7 +188,7 @@ export function persistedPromptError(
   next: Message | StreamingMessage | undefined,
   after?: Message | StreamingMessage | Array<Message | StreamingMessage> | undefined
 ): string | undefined {
-  if (message.role !== 'user' || !next || next.role !== 'system' || next.call_id) {
+  if (message.role !== 'user' || !next || next.role !== 'system' || hasToolProvenance(next)) {
     return undefined;
   }
   // `\s*` skips blank lines, `\S` requires a first non-space char, and the
@@ -194,7 +204,7 @@ export function persistedPromptError(
   if (!error) return undefined;
   // A retry that fails again appends another `Error:` system message, so the
   // first message after this one is not necessarily the reply. Skip over
-  // consecutive non-`call_id` system errors and stop at the first other
+  // consecutive non-tool system errors and stop at the first other
   // message: an assistant reply means the turn was answered; anything else
   // (or running out) leaves the error standing.
   const afterMessages = after === undefined ? [] : Array.isArray(after) ? after : [after];
@@ -202,7 +212,7 @@ export function persistedPromptError(
     // Skip the consecutive `Error:` rows a retried-but-failed turn appends.
     if (
       candidate.role === 'system' &&
-      !candidate.call_id &&
+      !hasToolProvenance(candidate) &&
       isSystemErrorContent(candidate.content)
     ) {
       continue;
@@ -902,11 +912,11 @@ const ChatMessageComponent: FC<Props> = ({
                             {() => {
                               const role = message$.role.get();
                               const content = message$.content.get() ?? '';
-                              // Tool failures carry a call_id and may embed a third-party
-                              // 402 body; only a step-level error is a provider refusal.
+                              // Tool results may embed a third-party 402 body;
+                              // only a step-level error is a provider refusal.
                               if (
                                 role === 'system' &&
-                                !message$.call_id.get() &&
+                                !hasToolProvenance(message$.get()) &&
                                 isSystemErrorContent(content)
                               ) {
                                 const presentation = getApiErrorPresentation(content);

@@ -16,6 +16,9 @@ export interface MessageMetadata {
   cost?: number;
   usage?: MessageUsage;
   tool?: string;
+  /** Output's call index within the assistant message, including markdown/XML calls. */
+  tool_call?: number;
+  tool_status?: 'failed' | 'denied';
 }
 
 export interface Message {
