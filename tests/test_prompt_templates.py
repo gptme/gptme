@@ -110,19 +110,44 @@ class TestGetProjectContextCmdOutput:
         assert "error" in result
         assert "exit 1" in result
 
-    def test_timeout_returns_none(self, tmp_path):
-        """Command that times out returns None."""
-        # Patch subprocess.run to raise TimeoutExpired
+    @pytest.mark.parametrize(
+        ("stdout", "stderr"),
+        [(None, None), (b"partial \xe2\x9c\x93", b"slow step"), ("partial", "")],
+    )
+    def test_timeout_keeps_error_section(self, tmp_path, stdout, stderr):
+        """A timeout renders an error section instead of dropping it (gptme#5977).
+
+        On POSIX ``TimeoutExpired`` carries raw bytes even in text mode.
+        """
         import subprocess
 
         from gptme.prompts.context_cmd import get_project_context_cmd_output
 
         with patch(
             "gptme.prompts.context_cmd.subprocess.run",
-            side_effect=subprocess.TimeoutExpired("cmd", 60),
+            side_effect=subprocess.TimeoutExpired(
+                "cmd", 60, output=stdout, stderr=stderr
+            ),
         ):
             result = get_project_context_cmd_output("sleep 999", tmp_path)
-        assert result is None
+        assert result is not None
+        assert "## Context Generation Error (timed out after 60s)" in result
+        if stdout:
+            assert "partial" in result
+        if stderr:
+            assert "slow step" in result
+
+    def test_real_timeout_keeps_partial_output(self, tmp_path, monkeypatch):
+        """A real command past the timeout still reports its partial stdout."""
+        from gptme.prompts import context_cmd
+
+        monkeypatch.setattr(context_cmd, "CONTEXT_CMD_TIMEOUT", 0.5)
+        result = context_cmd.get_project_context_cmd_output(
+            "echo started; exec sleep 5", tmp_path
+        )
+        assert result is not None
+        assert "started" in result
+        assert "## Context Generation Error (timed out after 0.5s)" in result
 
     def test_large_output_truncated(self, tmp_path):
         """Very large output is truncated before processing."""
