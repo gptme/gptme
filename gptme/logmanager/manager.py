@@ -2412,6 +2412,8 @@ def _preserve_skipped_rows(target: Path) -> None:
             ) from None
         created = False
     with os.fdopen(fd, "a+b") as file:
+        if os.name != "nt" and os.fstat(file.fileno()).st_mode & 0o077 & ~mode:
+            raise ValueError(f"Recovery file permissions exceed transcript: {sidecar}")
         file.seek(0)
         existing = file.read()
         known = set(existing.splitlines())

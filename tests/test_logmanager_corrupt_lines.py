@@ -408,3 +408,17 @@ def test_skipped_rows_refuses_unsafe_recovery_file(tmp_path: Path, kind: str):
         Log.read_jsonl(conv).write_jsonl(conv)
     assert conv.read_bytes() == original
     assert other.read_bytes() == b"unchanged\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_skipped_rows_refuses_more_public_existing_sidecar(tmp_path: Path):
+    conv = _write(tmp_path, GOOD, b"private broken row\n")
+    conv.chmod(0o600)
+    original = conv.read_bytes()
+    sidecar = conv.with_name(conv.name + ".skipped")
+    sidecar.write_bytes(b"old row\n")
+    sidecar.chmod(0o644)
+    with pytest.raises(ValueError, match="permissions"):
+        Log.read_jsonl(conv).write_jsonl(conv)
+    assert conv.read_bytes() == original
+    assert sidecar.read_bytes() == b"old row\n"
