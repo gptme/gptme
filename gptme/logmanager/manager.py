@@ -277,11 +277,16 @@ class Log:
     @classmethod
     def read_jsonl(cls, path: PathLike, limit=None) -> "Log":
         output = Path(path).resolve()
-        gen: Iterator[Message] = _gen_read_jsonl(output)
+        snapshot: dict[str, os.stat_result] = {}
+        gen: Iterator[Message] = _gen_read_jsonl(output, snapshot=snapshot)
         if limit:
             gen = islice(gen, limit)
         messages = list(gen)
-        info = output.stat()
+        # Stat the handle that was read, before it is consumed, so an append
+        # landing during or after the read is not counted in the cursor. If it
+        # were, ``_concurrent_tail`` would see the file as fully loaded and a
+        # later rewrite would drop those messages.
+        info = snapshot["info"]
         return Log(
             messages,
             persisted=tuple(messages),
@@ -2623,14 +2628,28 @@ def check_for_modifications(
     )
 
 
-def _gen_read_jsonl(path: PathLike) -> Generator[Message, None, None]:
+def _gen_read_jsonl(
+    path: PathLike, *, snapshot: dict[str, os.stat_result] | None = None
+) -> Generator[Message, None, None]:
     # Pre-compute file mtime as fallback for messages without timestamps
     _file_mtime = datetime.fromtimestamp(Path(path).stat().st_mtime, tz=timezone.utc)
 
     # errors="replace": a log truncated mid-character or otherwise corrupted must
     # not make the conversation (and every listing that reads it) unreadable.
     with open(path, encoding="utf-8", errors="replace") as file:
-        for line in file:
+        # Snapshot the open handle before consuming it. Any append after this
+        # size is not part of the messages yielded below, so callers must not
+        # record it in their persisted cursor either (see ``Log.read_jsonl``).
+        info = os.fstat(file.fileno())
+        if snapshot is not None:
+            snapshot["info"] = info
+        read_size = info.st_size
+        while True:
+            line = file.readline()
+            if not line:
+                break
+            if file.tell() > read_size:
+                break
             message = _parse_jsonl_message(line, path, _file_mtime)
             if message is not None:
                 yield message
