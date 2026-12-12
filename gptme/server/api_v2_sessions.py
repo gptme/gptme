@@ -26,6 +26,7 @@ from ..hooks.server_elicit import list_pending_events as list_pending_elicitatio
 from ..llm.models import get_default_model, get_model
 from ..logmanager import LogManager
 from ..message import Message
+from ..util.workspace import current_workspace
 from .api_v2_common import (
     EventType,
     _conversation_config_response,
@@ -47,6 +48,7 @@ def _safe_session_id_for_log(session_id: str, max_len: int = 80) -> str:
 from .approval_policy import (
     APPROVAL_POLICIES,
     POLICY_ASK,
+    SOURCE_RISK_CLASS,
     SOURCE_SESSION_POLICY,
     SOURCE_TURN,
     revoke_policy_approvals,
@@ -72,6 +74,8 @@ from .openapi_docs import (
 
 # Re-export public symbols so existing imports (e.g. ``from .api_v2_sessions
 # import SessionManager``) continue to work without changes.
+from .risk_approval import assess_tool_risk
+from .session_cwd import start_cwd
 from .session_models import (
     ConversationSession,
     SessionManager,
@@ -1379,115 +1383,132 @@ def api_conversation_rerun(conversation_id: str):
     # client's session generating into the same log must also block a rerun
     # (same class of bug as the /step guard). All work inside the lock is fast
     # and local (log read, parsing, thread spawn) — no LLM or tool execution.
-    with SessionManager.conversation_lock(conversation_id), session.step_lock:
-        if (
-            SessionManager.conversation_generating(conversation_id)
-            or SessionManager.command_is_active(conversation_id)
-            or SessionManager.conversation_executing_current_tools(conversation_id)
-        ):
-            return flask.jsonify(
-                {"error": "Cannot rerun while generation is in progress"}
-            ), 409
+    with SessionManager.conversation_lock(conversation_id):
+        with session.step_lock:
+            if (
+                SessionManager.conversation_generating(conversation_id)
+                or SessionManager.command_is_active(conversation_id)
+                or SessionManager.conversation_executing_current_tools(conversation_id)
+            ):
+                return flask.jsonify(
+                    {"error": "Cannot rerun while generation is in progress"}
+                ), 409
 
-        if SessionManager.conversation_pending_call_cleanup(conversation_id):
-            return flask.jsonify(
-                {
-                    "error": "Tool-call cleanup is pending; retry interrupt before rerunning"
-                }
-            ), 409
-        if _has_queued_execution(conversation_id):
-            return flask.jsonify(
-                {"error": "Cannot rerun while tools are waiting to run"}
-            ), 409
+            if SessionManager.conversation_pending_call_cleanup(conversation_id):
+                return flask.jsonify(
+                    {
+                        "error": "Tool-call cleanup is pending; retry interrupt before rerunning"
+                    }
+                ), 409
+            if _has_queued_execution(conversation_id):
+                return flask.jsonify(
+                    {"error": "Cannot rerun while tools are waiting to run"}
+                ), 409
 
-        # Load conversation and find the last assistant message
-        try:
-            manager = LogManager.load(conversation_id, lock=False)
-        except FileNotFoundError:
-            return flask.jsonify(
-                {"error": f"Conversation not found: {conversation_id}"}
-            ), 404
+            # Load conversation and find the last assistant message
+            try:
+                manager = LogManager.load(conversation_id, lock=False)
+            except FileNotFoundError:
+                return flask.jsonify(
+                    {"error": f"Conversation not found: {conversation_id}"}
+                ), 404
 
-        current_chat = ChatConfig.load_or_create(logdir, ChatConfig())
-        if current_chat.to_dict() != chat_snapshot:
-            return flask.jsonify(
-                {
-                    "error": "Conversation config changed while preparing rerun; retry the request",
-                    "retry": True,
-                }
-            ), 409
+            current_chat = ChatConfig.load_or_create(logdir, ChatConfig())
+            if current_chat.to_dict() != chat_snapshot:
+                return flask.jsonify(
+                    {
+                        "error": "Conversation config changed while preparing rerun; retry the request",
+                        "retry": True,
+                    }
+                ), 409
 
-        # Find the last assistant message
-        last_assistant = None
-        for msg in reversed(list(manager.log.messages)):
-            if msg.role == "assistant":
-                last_assistant = msg
-                break
+            # Find the last assistant message
+            last_assistant = None
+            for msg in reversed(list(manager.log.messages)):
+                if msg.role == "assistant":
+                    last_assistant = msg
+                    break
 
-        if not last_assistant:
-            return flask.jsonify({"error": "No assistant message found"}), 400
+            if not last_assistant:
+                return flask.jsonify({"error": "No assistant message found"}), 400
 
-        # Parse tool uses from the message content
-        # Parse with the conversation's tool format, not the process default,
-        # so native ("tool") and xml calls are recognized.
-        tooluses = list(
-            ToolUse.iter_from_content(
-                last_assistant.content, tool_format_override=chat_config.tool_format
+            # Parse tool uses from the message content
+            # Parse with the conversation's tool format, not the process default,
+            # so native ("tool") and xml calls are recognized.
+            tooluses = list(
+                ToolUse.iter_from_content(
+                    last_assistant.content, tool_format_override=chat_config.tool_format
+                )
             )
-        )
-        if not tooluses:
-            return flask.jsonify(
-                {"error": "No tool uses found in the last assistant message"}
-            ), 400
+            if not tooluses:
+                return flask.jsonify(
+                    {"error": "No tool uses found in the last assistant message"}
+                ), 400
 
-        # Set them as pending (same flow as step() tool detection)
-        first_auto_id: str | None = None
-        default_model = get_default_model()
-        model = chat_config.model or (
-            default_model.full if default_model else "anthropic"
-        )
+            # Set them as pending (same flow as step() tool detection)
+            first_auto_id: str | None = None
+            default_model = get_default_model()
+            model = chat_config.model or (
+                default_model.full if default_model else "anthropic"
+            )
 
-        # A manual rerun authorizes a new turn too. Clear the stale interrupt
-        # and revoke old workers before tagging any new approvals, even when
-        # no tool is auto-confirmed. Otherwise the last manual worker refuses
-        # to continue after an earlier interrupt.
-        superseded = _discard_pending_approvals(conversation_id)
-        session.interrupted = False
-        session.step_seq += 1
-        policy_auto = session_policy_allows(conversation_id)
-        for tooluse in tooluses:
-            tool_id = str(uuid.uuid4())
-            turn_auto = session.auto_confirm_count > 0
-            tool_exec = ToolExecution(
-                tool_id=tool_id,
-                tooluse=tooluse,
-                workspace=chat_config.workspace,
-                auto_confirm=turn_auto or policy_auto,
-                approval_source=(
-                    SOURCE_TURN
-                    if turn_auto
-                    else SOURCE_SESSION_POLICY
-                    if policy_auto
+            # A manual rerun authorizes a new turn too. Clear the stale interrupt
+            # and revoke old workers before tagging any new approvals, even when
+            # no tool is auto-confirmed. Otherwise the last manual worker refuses
+            # to continue after an earlier interrupt.
+            superseded = _discard_pending_approvals(conversation_id)
+            session.interrupted = False
+            session.step_seq += 1
+            policy_auto = session_policy_allows(conversation_id)
+            batch_auto = True
+            # Assess relative paths where the worker will run them: it starts
+            # at the conversation's last completed directory.
+            start_cwd(conversation_id, "main", chat_config.workspace)
+            for tooluse in tooluses:
+                tool_id = str(uuid.uuid4())
+                turn_auto = session.auto_confirm_count > 0
+                risk = (
+                    assess_tool_risk(
+                        tooluse, chat_config.workspace, cwd=current_workspace()
+                    )
+                    if batch_auto and not (turn_auto or policy_auto)
                     else None
-                ),
-                assistant_msg_timestamp=last_assistant.timestamp,
-                step_seq=session.step_seq,
-            )
-            session.pending_tools[tool_id] = tool_exec
+                )
+                batch_auto = batch_auto and (turn_auto or policy_auto or bool(risk))
+                tool_exec = ToolExecution(
+                    tool_id=tool_id,
+                    tooluse=tooluse,
+                    workspace=chat_config.workspace,
+                    auto_confirm=turn_auto or policy_auto or risk is not None,
+                    approval_source=(
+                        SOURCE_TURN
+                        if turn_auto
+                        else SOURCE_SESSION_POLICY
+                        if policy_auto
+                        else SOURCE_RISK_CLASS
+                        if risk
+                        else None
+                    ),
+                    risk_class=risk.risk_class if risk else None,
+                    approval_reason=risk.reason if risk else None,
+                    assistant_msg_timestamp=last_assistant.timestamp,
+                    step_seq=session.step_seq,
+                )
+                session.pending_tools[tool_id] = tool_exec
 
-            SessionManager.add_event(
-                conversation_id,
-                {
-                    "type": "tool_pending",
-                    **tool_exec.to_pending_dict(),
-                },
-            )
+                SessionManager.add_event(
+                    conversation_id,
+                    {
+                        "type": "tool_pending",
+                        **tool_exec.to_pending_dict(),
+                    },
+                )
 
-            if tool_exec.auto_confirm:
-                if tool_exec.approval_source == SOURCE_TURN:
-                    session.auto_confirm_count -= 1
-                if first_auto_id is None:
-                    first_auto_id = tool_id
+                if tool_exec.auto_confirm:
+                    if tool_exec.approval_source == SOURCE_TURN:
+                        session.auto_confirm_count -= 1
+                    if first_auto_id is None:
+                        first_auto_id = tool_id
 
         # Start execution for only the first auto-confirm tool.
         # execute_tool_thread will chain the remaining tools serially (same as step()).
@@ -1497,9 +1518,11 @@ def api_conversation_rerun(conversation_id: str):
         # _start_step_thread (reserved=True) when it starts the continuation, or
         # releases it itself if the continuation is not needed.
         if first_auto_id is not None:
-            session.generating_branch = "main"
-            session.generating = True
-            session.generating_since = datetime.now(tz=timezone.utc)
+            with session.step_lock:
+                session.generating_branch = "main"
+                session.generating = True
+                session.generating_since = datetime.now(tz=timezone.utc)
+            # Outside step_lock: dispatch takes it again to pin the log writer.
             start_tool_execution(
                 conversation_id,
                 session,

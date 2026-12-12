@@ -3308,6 +3308,7 @@ class TestRerunEndpoint:
         assert data is not None
         assert "no tool uses" in data["error"].lower()
 
+    @pytest.mark.usefixtures("manual_approval")
     def test_rerun_with_tool_uses(self, conv, client: FlaskClient):
         """Rerun with assistant message containing tool uses creates pending tools."""
         conversation_id = conv["conversation_id"]
@@ -3353,6 +3354,7 @@ class TestRerunEndpoint:
         finally:
             session.pending_tools.clear()
 
+    @pytest.mark.usefixtures("manual_approval")
     def test_rerun_initializes_tools_before_taking_locks(
         self, conv: dict[str, str], client: FlaskClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -3495,6 +3497,7 @@ class TestRerunEndpoint:
         finally:
             session.pending_tools.clear()
 
+    @pytest.mark.usefixtures("manual_approval")
     def test_rerun_replaces_pending_approvals(self, conv, client: FlaskClient):
         """A second rerun must not leave approvals from two turns live."""
         conversation_id = conv["conversation_id"]
