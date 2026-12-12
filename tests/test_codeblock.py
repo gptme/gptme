@@ -4056,9 +4056,17 @@ GREP = "```shell\ngrep -rn think src/\n```\n"
     "prefix",
     ["Let me grep:\n", "<think>\nI should search.\n</think>\nLet me grep:\n"],
 )
-def test_inline_code_closer_mention_keeps_tool_call(prefix: str, tag: str) -> None:
-    """A closer mentioned in an inline code span is prose, not end of reasoning (#6019)."""
-    markdown = prefix + GREP + f"That finds where we handle the `{tag}` tag.\n"
+@pytest.mark.parametrize("ticks", ["`", "``"])
+def test_inline_code_closer_mention_keeps_tool_call(
+    prefix: str, tag: str, ticks: str
+) -> None:
+    """A closer mentioned in an inline code span is prose, not end of reasoning (#6019).
+
+    CommonMark also allows double-backtick spans, so the span length must match.
+    """
+    markdown = (
+        prefix + GREP + f"That finds where we handle the {ticks}{tag}{ticks} tag.\n"
+    )
     assert Codeblock.iter_from_markdown(markdown) == [
         Codeblock("shell", "grep -rn think src/")
     ]

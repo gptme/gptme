@@ -551,6 +551,21 @@ def _is_valid_lang_tag(potential_lang: str) -> bool:
     )
 
 
+def _in_inline_code_span(before: str, after: str) -> bool:
+    """True if ``before`` ends inside an inline code span that ``after`` closes.
+
+    CommonMark spans open and close on backtick runs of the same length, so
+    ``code`` and ``` ``code`` ``` both count (a lone parity check misses the latter).
+    """
+    open_len = 0
+    for run in re.findall(r"`+", before):
+        if not open_len:
+            open_len = len(run)
+        elif len(run) == open_len:
+            open_len = 0
+    return bool(open_len) and any(len(r) == open_len for r in re.findall(r"`+", after))
+
+
 def _is_thinking_lang(lang: str) -> bool:
     """True for thinking-section language tags, including Gemini's `thinking>`."""
     token = lang.strip().rstrip(">")
@@ -1212,8 +1227,10 @@ def _extract_codeblocks(
                 if (
                     not _has_any
                     and _gemini_fence_start is None
-                    and markdown[_line_start:_think_end].count("`") % 2 == 1
-                    and "`" in markdown[_after_tag:_line_end]
+                    and _in_inline_code_span(
+                        markdown[_line_start:_think_end],
+                        markdown[_after_tag:_line_end],
+                    )
                 ):
                     _search_from = _think_end + 1
                     continue
