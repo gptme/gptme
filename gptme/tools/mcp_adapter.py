@@ -562,7 +562,6 @@ def create_mcp_tools(
                         _loading_servers.add(server_config.name)
                         reserved.append(server_config.name)
                 if existing_client is not None:
-                    # Borrow existing clients; discovery does not own them.
                     if existing_client.tools is not None:
                         tool_specs.extend(
                             _build_tool_specs_for_server(
@@ -864,7 +863,6 @@ def load_mcp_server(
             reserved=reserved,
         )
     finally:
-        # Published (or rolled back) by now, so the name is never unguarded.
         with _loading_lock:
             _loading_servers.difference_update(reserved)
 
