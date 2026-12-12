@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from gptme.logmanager import Log
 from gptme.logmanager import manager as manager_module
 from gptme.message import Message
@@ -461,7 +463,11 @@ def test_read_snapshot_identity_belongs_to_read_descriptor(tmp_path: Path):
     assert _contents(Log.read_jsonl(jsonl_file)) == ["prompt", "RESUME"]
 
 
-def test_edited_foreign_tail_keeps_already_written_reply_once(tmp_path: Path):
+@pytest.mark.parametrize("edit_tail", [False, True])
+@pytest.mark.parametrize("insert_before_reply", [False, True])
+def test_edited_foreign_tail_keeps_already_written_reply_once(
+    tmp_path: Path, edit_tail: bool, insert_before_reply: bool
+):
     jsonl_file = tmp_path / "conversation.jsonl"
     stale = _stale_with_tail(jsonl_file)
     real_append = manager_module._append_payload_if_size
@@ -474,9 +480,14 @@ def test_edited_foreign_tail_keeps_already_written_reply_once(tmp_path: Path):
             replaced = True
             _foreign_line(jsonl_file, "B1")
             temporary = jsonl_file.with_suffix(".swap")
-            temporary.write_bytes(
-                jsonl_file.read_bytes().replace(b'"resume"', b'"RESUME"')
-            )
+            data = jsonl_file.read_bytes()
+            if edit_tail:
+                data = data.replace(b'"resume"', b'"RESUME"')
+            if insert_before_reply:
+                rows = data.splitlines(keepends=True)
+                rows[2], rows[3] = rows[3], rows[2]
+                data = b"".join(rows)
+            temporary.write_bytes(data)
             os.replace(temporary, jsonl_file)
         return result
 
@@ -487,4 +498,9 @@ def test_edited_foreign_tail_keeps_already_written_reply_once(tmp_path: Path):
 
     assert replaced
     assert _contents(saved) == _contents(Log.read_jsonl(jsonl_file))
-    assert _contents(saved) == ["prompt", "RESUME", "reply", "B1"]
+    expected_tail = ["B1", "reply"] if insert_before_reply else ["reply", "B1"]
+    assert _contents(saved) == [
+        "prompt",
+        "RESUME" if edit_tail else "resume",
+        *expected_tail,
+    ]

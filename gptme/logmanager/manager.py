@@ -526,17 +526,16 @@ class Log:
                     ):
                         return self.write_jsonl(path, append=True)
                     cursor = len(self.persisted)
-                    pending = messages[resume_cursor[0] :]
-                    while cursor < len(replacement.messages) and pending:
-                        if replacement.messages[cursor].to_dict() == json.loads(
-                            json.dumps(pending[0].to_dict())
-                        ):
-                            break
-                        cursor += 1
                 # Use the replacement's cursor, not the old snapshot's byte
-                # size: equivalent JSON may have been compacted. Keep its tail
-                # and skip only our exact leading suffix already on disk.
+                # size: equivalent JSON may have been compacted. A foreign
+                # insertion may also precede our already-written suffix.
                 pending = messages[resume_cursor[0] :]
+                while cursor < len(replacement.messages) and pending:
+                    if replacement.messages[cursor].to_dict() == json.loads(
+                        json.dumps(pending[0].to_dict())
+                    ):
+                        break
+                    cursor += 1
                 disk_tail = replacement.messages[cursor:]
                 skipped = 0
                 while (
