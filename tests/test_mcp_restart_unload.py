@@ -1,5 +1,7 @@
 """A reconnect must not undo an explicit unload or replace a newer load."""
 
+import asyncio
+import inspect
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from threading import Barrier, Event
 from unittest.mock import MagicMock, patch
@@ -504,4 +506,72 @@ def test_closed_mid_call_is_not_a_retryable_connection_error() -> None:
     """Cancellation during a sent call keeps the plain error: the tool may have run."""
     from gptme.mcp.client import _is_connection_error
 
-    assert not _is_connection_error(RuntimeError("MCP client is closed"))
+    client = MCPClient(config=Config())
+    started = False
+
+    async def cancel_mid_call() -> None:
+        nonlocal started
+        started = True
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        await asyncio.sleep(0)
+
+    try:
+        with pytest.raises(RuntimeError, match="^MCP client is closed$") as info:
+            client._run_async(cancel_mid_call())
+        assert started
+        assert not _is_connection_error(info.value)
+        assert client._operation is None
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("call_tool", ("example", {})),
+        ("list_resources", ()),
+        ("read_resource", ("file:///example",)),
+        ("list_resource_templates", ()),
+        ("list_prompts", ()),
+        ("get_prompt", ("example",)),
+    ],
+)
+def test_sessionless_requests_are_retryable(method: str, args: tuple) -> None:
+    """Every request guard reports a pre-send failure, not an uncertain call."""
+    from gptme.mcp.client import MCPNotConnectedError, _is_connection_error
+
+    client = MCPClient(config=Config())
+    try:
+        with pytest.raises(MCPNotConnectedError, match="Not connected") as info:
+            getattr(client, method)(*args)
+        assert _is_connection_error(info.value)
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("closed_loop", [False, True])
+def test_closed_client_rejects_and_closes_unsent_coroutine(closed_loop: bool) -> None:
+    from gptme.mcp.client import MCPNotConnectedError, _is_connection_error
+
+    client = MCPClient(config=Config())
+    started = False
+
+    async def request() -> None:
+        nonlocal started
+        started = True
+
+    coro = request()
+    if closed_loop:
+        client.loop.close()
+    else:
+        client._closing.set()
+    try:
+        with pytest.raises(MCPNotConnectedError, match="MCP client is closed") as info:
+            client._run_async(coro)
+        assert _is_connection_error(info.value)
+        assert not started
+        assert inspect.getcoroutinestate(coro) == inspect.CORO_CLOSED
+    finally:
+        client.close()
