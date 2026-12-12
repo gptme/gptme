@@ -77,10 +77,8 @@ def test_provider_default_models_resolve_without_unknown_fallback(
     assert not model.deprecated, f"{full_model} is deprecated"
     assert not any("Unknown model" in record.message for record in caplog.records)
 
-    # openrouter models are dynamic (fetched from the API at runtime) and are not
-    # in the static MODELS registry. _find_closest_model_properties also suppresses
-    # log_warn_once for openrouter, so the caplog assertion above is the only live
-    # check for that provider — the MODELS[provider] lookup would always be skipped.
+    # openrouter ids keep a vendor prefix, so the bare split below does not apply.
+    # The default id is in the static registry and must not warn.
     if provider != "openrouter":
         _, model_name = full_model.split("/", 1)
         model_name = MODEL_ALIASES.get(provider, {}).get(model_name, model_name)
@@ -571,6 +569,8 @@ class TestClosestModelMatch:
         assert model.model == "gpt-6"
         assert model.context == 1_050_000
         assert model.price_input == 2
+        # gpt-6.2-sol carries a cache rate; the same major stays on gpt-6-sol.
+        assert model.price_cache_read is None
 
     def test_unknown_gemini_uses_closest_gemini(self):
         """An unknown Gemini model should inherit from the closest known Gemini."""
@@ -592,6 +592,12 @@ class TestClosestModelMatch:
         assert props is not None
         # Should get recommended model (claude-sonnet-4-6) properties
         assert props["context"] == 1_000_000  # claude-sonnet-4-6 has 1M context (GA)
+
+    def test_tier_word_without_family_falls_back_to_recommended(self):
+        """A tier word with no vendor family must not crash the ranker."""
+        props = _find_closest_model_properties("anthropic", "zzzz-haiku-latest")
+        assert props is not None
+        assert props["context"] == 1_000_000
 
     def test_closest_match_empty_provider_returns_none(self):
         """Providers with no models in registry return None."""
@@ -626,6 +632,100 @@ class TestClosestModelMatch:
         assert model.provider == "xai"
         assert model.supports_reasoning is True
         assert model.price_input > 0
+
+    def test_next_major_borrows_newest_of_nearest_major(self):
+        """Across a major gap, borrow the newest release of that major.
+
+        Component-wise distance ranks grok-4 (1, 0) ahead of grok-4.6 (1, 6)
+        and gpt-6-sol ahead of gpt-6.2-sol.
+        """
+        grok = get_model("xai/grok-5")
+        assert grok.context == 500_000
+        assert grok.price_input == 2
+        assert grok.max_output == 128_000
+
+        gpt7 = get_model("openai/gpt-7")
+        newest = get_model("openai/gpt-6.2-sol")
+        assert gpt7.context == newest.context
+        assert gpt7.price_input == newest.price_input
+        assert gpt7.price_cache_read == newest.price_cache_read
+
+    def test_tier_token_beats_a_closer_other_tier(self):
+        """A tier word wins before version distance, so prices stay on that tier."""
+        astra = get_model("openai/gpt-6.2-astra")
+        assert astra.price_input == 10
+        assert astra.price_output == 50
+
+        flash = get_model("deepseek/deepseek-v4.2-flash")
+        assert flash.price_input == 0.15
+        assert flash.price_output == 0.6
+
+    @patch(
+        "gptme.llm.models.listing._get_models_for_provider",
+        side_effect=Exception("offline"),
+    )
+    def test_openrouter_haiku_does_not_borrow_opus(self, _fetch, caplog):
+        """An unlisted Haiku must not inherit Opus price and context."""
+        from gptme.llm.models.resolution import _logged_warnings
+
+        _logged_warnings.clear()
+        with caplog.at_level(logging.WARNING):
+            model = get_model("openrouter/anthropic/claude-haiku-6")
+        assert model.model == "anthropic/claude-haiku-6"
+        assert model.price_input == 0.1
+        assert model.price_output == 0.5
+        assert model.context == 1_000_000
+        assert "anthropic/claude-haiku-5.5" in caplog.text
+
+    def test_unpinned_latest_prefers_newest_in_tier(self):
+        """Names with no version number borrow the newest same-tier model.
+
+        Padding a missing version with zeros used to select the oldest id.
+        """
+        haiku = get_model("anthropic/claude-haiku-latest")
+        assert haiku.context == 1_000_000
+        assert haiku.price_input == 0.1
+        assert haiku.max_output == 128_000
+
+        pro = get_model("gemini/gemini-pro-latest")
+        flash = get_model("gemini/gemini-flash-latest")
+        assert pro.price_input == get_model("gemini/gemini-3.1-pro-preview").price_input
+        assert pro.max_output == 64_000
+        assert flash.price_input == get_model("gemini/gemini-3.8-flash").price_input
+        assert flash.max_output == 65_536
+        assert (
+            flash.price_input != get_model("gemini/gemini-1.5-flash-latest").price_input
+        )
+
+    def test_closest_warning_names_borrowed_model(self, caplog):
+        from gptme.llm.models.resolution import _logged_warnings
+
+        _logged_warnings.clear()
+        with caplog.at_level(logging.WARNING):
+            get_model("xai/grok-5")
+        assert "using metadata from grok-4.6" in caplog.text
+
+    def test_local_and_gptme_unknown_models_warn(self, caplog):
+        from gptme.llm.models.resolution import _logged_warnings
+
+        _logged_warnings.clear()
+        with caplog.at_level(logging.WARNING):
+            local = get_model("local/llama-3-not-listed")
+        assert local.context == 128_000
+        assert "local/llama-3-not-listed" in caplog.text
+
+    @patch(
+        "gptme.llm.models.listing._get_models_for_provider",
+        side_effect=Exception("offline"),
+    )
+    def test_gptme_unknown_model_warns(self, _fetch, caplog):
+        from gptme.llm.models.resolution import _logged_warnings
+
+        _logged_warnings.clear()
+        with caplog.at_level(logging.WARNING):
+            model = get_model("gptme/totally-unknown-model-xyz")
+        assert model.context == 128_000
+        assert "gptme/totally-unknown-model-xyz" in caplog.text
 
 
 class TestSupportsParallelToolCalls:
