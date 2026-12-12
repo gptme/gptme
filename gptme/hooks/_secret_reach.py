@@ -967,9 +967,15 @@ def find_secret_reach(
     *,
     links_to_secret: Callable[[str], bool] = lambda _path: False,
     workspace: Path | None = None,
+    brace_expand: Callable[[str], list[str]] = lambda word: [word],
 ) -> str | None:
     """Find a literal reader's direct, glob or shallow recursive secret operand."""
     from ..tools.shell import _parse_bash
+
+    def brace_variants(word: str) -> list[str]:
+        # Expansion on dequoted text is conservative, but must not replace the
+        # literal spelling: quoted braces name real files and directories too.
+        return list(dict.fromkeys([word, *brace_expand(word)]))
 
     def anchor(path: str) -> str:
         # Shell sessions can have a cwd distinct from the server process. Anchor
@@ -988,7 +994,12 @@ def find_secret_reach(
         # `cat docs/*.md` as an unresolved operand. Within a command the budget
         # stays shared so no operand can starve another.
         budget = _Budget()
-        raw_words = _words(node)
+        try:
+            raw_words = [
+                variant for word in _words(node) for variant in brace_variants(word)
+            ]
+        except ValueError:
+            return (node.text or b"").decode()
         words = _unwrap(raw_words)
         if not words or Path(words[0]).name not in _READERS:
             continue
@@ -1031,25 +1042,39 @@ def find_secret_reach(
             raw = (child.text or b"").decode()
             # Quoted metacharacters are literal filenames too. Include them so
             # the lexical scanner's glob/substitution skip cannot hide a read.
-            expanded_patterns = _glob_patterns(raw, include_literal=True)
-            if expanded_patterns:
-                try:
-                    patterns.setdefault(shlex.split(raw)[0], []).extend(
-                        expanded_patterns
-                    )
-                except (ValueError, IndexError):
-                    pass
+            try:
+                raw_variants = brace_variants(raw)
+            except ValueError:
+                return raw
+            for variant in raw_variants:
+                expanded_patterns = _glob_patterns(variant, include_literal=True)
+                if expanded_patterns:
+                    try:
+                        patterns.setdefault(shlex.split(variant)[0], []).extend(
+                            expanded_patterns
+                        )
+                    except (ValueError, IndexError):
+                        pass
         stdin_operands: set[str] = set()
         for raw in _stdin_redirect_raws(node):
             try:
                 word = shlex.split(raw)[0]
             except (ValueError, IndexError):
                 continue
-            files.append(word)
-            stdin_operands.add(word)
-            expanded_patterns = _glob_patterns(raw, include_literal=True)
-            if expanded_patterns:
-                patterns.setdefault(word, []).extend(expanded_patterns)
+            try:
+                variants = brace_variants(raw)
+            except ValueError:
+                return raw
+            for variant in variants:
+                try:
+                    word = shlex.split(variant)[0]
+                except (ValueError, IndexError):
+                    continue
+                files.append(word)
+                stdin_operands.add(word)
+                expanded_patterns = _glob_patterns(variant, include_literal=True)
+                if expanded_patterns:
+                    patterns.setdefault(word, []).extend(expanded_patterns)
         check_path = partial(
             _check_reader_path,
             grep=grep,
