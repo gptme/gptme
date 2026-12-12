@@ -4373,3 +4373,32 @@ def test_non_posix_shell_quotes_do_not_swallow_later_blocks(
         Codeblock(lang, code),
         Codeblock("shell", "ls"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("lang", "code"),
+    [
+        ("powershell", "$text = '\n```\nexample\n'\nWrite-Output $text"),
+        ("fish", "set s '\n```\n'\necho $s"),
+        ("powershell", "Set-Content a.md @'\n```\ncode\n```\n'@"),
+    ],
+)
+def test_non_posix_shell_multiline_quotes_keep_embedded_fence(
+    lang: str, code: str
+) -> None:
+    """Quoted fences in PowerShell/fish stay inside the block (#6020 follow-up)."""
+    markdown = f"```{lang}\n{code}\n```\n\n```shell\nls\n```\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock(lang, code),
+        Codeblock("shell", "ls"),
+    ]
+
+
+def test_inline_span_after_nested_unclosed_think_save_still_extracts() -> None:
+    """A later ```ls``` prose line is not a tagged fence for thinking recovery."""
+    content = "intro\n```\n<think>\nexample\n```\nDone"
+    markdown = f"```save a.md\n{content}\n```\n\n```ls``` lists files.\n"
+    for streaming in (False, True):
+        assert list(_extract_codeblocks(markdown, streaming=streaming)) == [
+            Codeblock("save a.md", content)
+        ]

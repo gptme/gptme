@@ -309,6 +309,10 @@ class _ShellFenceState:
     # ``$(...)`` opened inside double quotes. The body is shell, so a heredoc
     # there is real and a ``"`` in that body does not close the outer string.
     cmdsubs: list[_CmdSub] = field(default_factory=list)
+    # posix: backslash escapes except inside single quotes.
+    # powershell: backtick escapes except inside single quotes; backslash is literal.
+    # fish: POSIX double/unquoted escapes, plus \\ and \\' inside single quotes.
+    quoting: str = "posix"
 
     def consume_heredoc_line(self, line: str) -> bool:
         """Consume one body line, including the terminator itself."""
@@ -349,12 +353,9 @@ class _ShellFenceState:
                 i = end
         while i < len(line):
             char = line[i]
-            if char == "\\" and self.quote != "'":
-                if i + 1 == len(line):
-                    self.continued = True
-                else:
-                    self.in_word = True
-                i += 2
+            escaped_to = self._consume_escape(line, i)
+            if escaped_to is not None:
+                i = escaped_to
                 continue
             if (
                 char == "$"
@@ -460,6 +461,25 @@ class _ShellFenceState:
                 continue
             self.in_word = True
             i += 1
+
+    def _consume_escape(self, line: str, i: int) -> int | None:
+        """Advance past a dialect-specific escape, or None if this char is not one."""
+        char = line[i]
+        if self.quoting == "powershell":
+            if char != "`" or self.quote == "'":
+                return None
+        elif self.quoting == "fish" and self.quote == "'":
+            if char != "\\" or line[i + 1 : i + 2] not in ("'", "\\"):
+                return None
+            self.in_word = True
+            return i + 2
+        elif char != "\\" or self.quote == "'":
+            return None
+        if i + 1 == len(line):
+            self.continued = True
+        else:
+            self.in_word = True
+        return i + 2
 
     def _read_heredoc(self, line: str, start: int) -> int:
         strip_tabs = line.startswith("-", start)
@@ -690,12 +710,22 @@ _EXEC_LANGS = frozenset(
         "py",  # python tool block type, executed like ipython
     }
 )
-# POSIX quote tracking only fits POSIX-style shells. PowerShell treats a
-# backslash as a path separator (backtick escapes) and fish allows \' inside
-# single quotes, so tracking them would leave a quote open and swallow every
-# later block (#6020). Heredocs use Bourne shell syntax.
-_SHELL_LANGS = _EXEC_LANGS - {"ipython", "py", "fish", "ps1", "powershell"}
+# Quote tracking for languages whose fences can sit inside quoted strings.
+# POSIX shells use backslash escapes; PowerShell uses backtick; fish allows
+# \' inside single quotes. Applying POSIX rules to PowerShell/fish left a
+# quote open and swallowed later blocks (#6020). Heredocs use Bourne syntax.
+_SHELL_LANGS = _EXEC_LANGS - {"ipython", "py"}
 _HEREDOC_LANGS = frozenset({"shell", "sh", "bash", "zsh", "ksh"})
+
+
+def _shell_quoting(lang: str) -> str:
+    """Quote dialect for fence tracking in ``lang`` blocks."""
+    if lang in ("ps1", "powershell"):
+        return "powershell"
+    if lang == "fish":
+        return "fish"
+    return "posix"
+
 
 # A bare run cannot be both a closer and a tagged opener.
 _JOINED_FENCE = re.compile(r"^`{3,}[^`\s]")
@@ -734,7 +764,7 @@ def _line_fence_states(
         (
             i
             for i in range(len(lines) - 1, -1, -1)
-            if re.match(r"^`{3,}\s*[^`\s]", lines[i])
+            if _match_fence_opener(lines[i]) and re.match(r"^`{3,}\s*[^`\s]", lines[i])
         ),
         -1,
     )
@@ -771,7 +801,7 @@ def _line_fence_states(
                 depth = 1
                 ambiguous_fence_kept = False
                 ipy_td = ipy_ts = ipy_s = ipy_d = False
-                shell = _ShellFenceState()
+                shell = _ShellFenceState(quoting=_shell_quoting(outer_lang))
                 continue
             states.append((0, False, ""))
             continue
@@ -793,7 +823,7 @@ def _line_fence_states(
                 depth = 1
                 ambiguous_fence_kept = False
                 ipy_td = ipy_ts = ipy_s = ipy_d = False
-                shell = _ShellFenceState()
+                shell = _ShellFenceState(quoting=_shell_quoting(outer_lang))
                 continue
             if rest.startswith(("<think>", "<thinking>")):
                 states.append((1, True, outer_lang))
@@ -1441,7 +1471,7 @@ def _extract_codeblocks(
             # heuristic. After such a guess, a final fence before prose is no
             # longer a trustworthy closer (it may merge several blocks).
             ambiguous_fence_kept = False
-            shell = _ShellFenceState()
+            shell = _ShellFenceState(quoting=_shell_quoting(lang))
             # For IPython blocks: track whether we are inside a Python triple-quoted
             # string (``"""`` or ``'''``).  A bare fence inside such a string is
             # literal Python source, not a markdown block delimiter.
