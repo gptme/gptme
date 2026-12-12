@@ -529,6 +529,9 @@ def _build_tool_specs_for_server(
                 hints=hints,
             )
         )
+    if client_registry is _mcp_clients:
+        names = _config_server_tool_names.setdefault(server_config.name, [])
+        names.extend(spec.name for spec in specs if spec.name not in names)
     return _cap_server_tool_descriptions(specs)
 
 
@@ -624,10 +627,6 @@ def create_mcp_tools(
             server_specs = _build_tool_specs_for_server(
                 server_config, tools, client_config, client_registry
             )
-            if client_registry is _mcp_clients:
-                _config_server_tool_names[server_config.name] = [
-                    spec.name for spec in server_specs
-                ]
             tool_specs.extend(server_specs)
 
         except (Exception, asyncio.CancelledError) as e:

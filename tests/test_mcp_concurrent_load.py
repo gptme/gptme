@@ -382,3 +382,30 @@ def test_failed_stale_client_close_does_not_poison_refresh(
     assert adapter._mcp_clients == {"race-server": replacement}
     old.close.assert_called_once()
     assert adapter._loading_servers == set()
+
+
+def test_refresh_tracks_reconnected_tool_names_for_unload(
+    registry: dict[str, MCPClient],
+) -> None:
+    from mcp.types import Tool
+
+    from gptme.tools import get_tool, load_dynamic_tool_specs
+
+    clients = []
+    for name in ("ping", "pong"):
+        client = MagicMock(spec=MCPClient)
+        client.tools = ListToolsResult(
+            tools=[Tool(name=name, inputSchema={"type": "object", "properties": {}})]
+        )
+        client.connect.return_value = (client.tools, MagicMock())
+        clients.append(client)
+    config = adapter.get_config()
+    with patch("gptme.mcp.client.MCPClient", side_effect=clients):
+        adapter.create_mcp_tools(config)
+        adapter._restart_mcp_client("race-server", config)
+        load_dynamic_tool_specs(adapter.create_mcp_tools(config))
+        assert get_tool("race-server.pong") is not None
+        adapter.unload_mcp_server("race-server")
+
+    assert get_tool("race-server.pong") is None
+    clients[1].close.assert_called_once()
