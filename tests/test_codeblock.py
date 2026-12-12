@@ -946,6 +946,8 @@ EOF
         ("f() case $1 in", "f a"),
         ("f ( ) { case $1 in", "}; f a"),
         ("time case $1 in", "f a"),
+        ("time -p case $1 in", "f a"),
+        ("time -- case $1 in", "f a"),
         ("function f { case $1 in", "}; f a"),
         ("function f() { case $1 in", "}; f a"),
     ],
@@ -4495,6 +4497,23 @@ def test_quoted_command_substitution_case_in_for_loop(opener: str, close: str) -
 27" monitor
 EOF
 ;; esac; {close})\""""
+    markdown = f'```shell\n{shell}\n```\n```python\nprint("after")\n```'
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", shell),
+        Codeblock("python", 'print("after")'),
+    ]
+    assert find_unterminated_heredocs(markdown) == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["ca\\\nse x in", "case x i\\\nn", "c\\\na\\\ns\\\ne x in"],
+)
+def test_quoted_command_substitution_case_keyword_continuation(command: str) -> None:
+    shell = f"""echo "$({command} x) cat <<'EOF'
+27" monitor
+EOF
+;; esac)\""""
     markdown = f'```shell\n{shell}\n```\n```python\nprint("after")\n```'
     assert Codeblock.iter_from_markdown(markdown) == [
         Codeblock("shell", shell),

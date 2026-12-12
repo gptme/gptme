@@ -468,6 +468,7 @@ class _ShellFenceState(_CmdSubContexts):
         elif char != "\\" or self.quote == "'":
             return None
         if i + 1 == len(line):
+            self._continue_cmdsub_word(line, i)
             self.continued = True
         else:
             self.in_word = True

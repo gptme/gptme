@@ -37,6 +37,7 @@ class _ShellContext:
     redirect: bool = False
     after_function: bool = False
     after_for: bool = False
+    after_time: bool = False
     # ``paren`` opened right after a command name: an empty ``()`` is a
     # function definition, so the body after it starts in command position.
     funcdef: bool = False
@@ -45,6 +46,7 @@ class _ShellContext:
     case_state: str = ""
     # Pending word: (line number, start index on that line).
     word: tuple[int, int] | None = None
+    word_prefix: str = ""
 
     @property
     def is_command_list(self) -> bool:
@@ -93,12 +95,23 @@ class _CmdSubContexts:
         context.redirect = False
         context.after_function = False
         context.after_for = False
+        context.after_time = False
 
     def _pending_word(self, line: str, end: int) -> str | None:
         word = self.cmdsubs[-1].contexts[-1].word
         if word is None or word[0] != self.line_number:
             return None
-        return line[word[1] : end]
+        return self.cmdsubs[-1].contexts[-1].word_prefix + line[word[1] : end]
+
+    def _continue_cmdsub_word(self, line: str, end: int) -> None:
+        """Remove an unquoted backslash-newline before recognizing a word."""
+        if not self.cmdsubs or self.quote or self.arithmetic_depth:
+            return
+        context = self.cmdsubs[-1].contexts[-1]
+        text = self._pending_word(line, end)
+        if text is not None:
+            context.word_prefix = text
+            context.word = (self.line_number + 1, 0)
 
     def _end_word(self, line: str, end: int) -> None:
         contexts = self.cmdsubs[-1].contexts
@@ -107,6 +120,7 @@ class _CmdSubContexts:
             return
         text = self._pending_word(line, end)
         context.word = None
+        context.word_prefix = ""
         if context.redirect:
             context.redirect = False
             return
@@ -139,6 +153,11 @@ class _CmdSubContexts:
             context.after_for = False
             context.cmd_words += 1
             return
+        after_time = context.after_time
+        context.after_time = False
+        if after_time and text in ("-p", "--"):
+            context.after_time = text == "-p"
+            return
         if self.quoting != "posix" or text is None:
             context.cmd_pos = False
             context.cmd_words = 1
@@ -151,6 +170,8 @@ class _CmdSubContexts:
         elif text == "esac" and context.kind == "case":
             contexts.pop()
             contexts[-1].cmd_pos = False
+        elif text == "time":
+            context.after_time = True
         elif text == "for":
             context.cmd_pos = False
             context.after_for = True
