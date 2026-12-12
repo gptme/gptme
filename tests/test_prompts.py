@@ -978,6 +978,52 @@ def test_prompt_workspace_skip_home_agents_md(tmp_path, monkeypatch):
     )
 
 
+def test_prompt_workspace_keeps_workspace_agents_md_without_user_context(
+    tmp_path, monkeypatch
+):
+    """include_user_context=False drops user files, not the project's own rules.
+
+    Eval workspaces often live under home, so the walk above the workspace must
+    stay gated. The workspace's own AGENTS.md is project context and still has
+    to reach the model.
+    """
+    from gptme.prompts import prompt_workspace
+
+    fake_home = tmp_path / "home" / "user"
+    fake_home.mkdir(parents=True)
+    eval_workspace = fake_home / ".local" / "share" / "gptme" / "logs" / "eval-task"
+    eval_workspace.mkdir(parents=True)
+
+    home_agents = fake_home / "AGENTS.md"
+    home_agents.write_text("# HOME_RULES_MUST_NOT_LEAK")
+    project_agents = eval_workspace / "AGENTS.md"
+    project_agents.write_text("# PROJECT_RULES MUST FOLLOW UNIQUE_C3_MARKER")
+
+    monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
+    cfg = SimpleNamespace(user=SimpleNamespace(prompt=SimpleNamespace(files=[])))
+    monkeypatch.setattr("gptme.prompts.workspace.get_config", lambda: cfg)
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.config_path",
+        str(fake_home / ".config" / "gptme" / "config.toml"),
+    )
+
+    msgs = list(
+        prompt_workspace(
+            eval_workspace,
+            include_user_context=False,
+            include_runtime_context=False,
+        )
+    )
+    content = "\n".join(msg.content for msg in msgs)
+
+    assert "UNIQUE_C3_MARKER" in content, (
+        "workspace AGENTS.md is project context and must load without user context"
+    )
+    assert "HOME_RULES_MUST_NOT_LEAK" not in content, (
+        "~/AGENTS.md must not leak when include_user_context=False"
+    )
+
+
 def test_prompt_workspace_skips_context_cmd_by_default(tmp_path, monkeypatch):
     """include_context_cmd defaults to False; opt-in still needs stored approval."""
     import sys
