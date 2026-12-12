@@ -9,6 +9,7 @@ Most tests are unit tests that mock Docker to avoid requiring actual Docker runt
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -101,7 +102,10 @@ class TestSimpleExecutionEnv:
             expected.append(call.killpg(process.pid, sigkill))
         if platform_name != "posix" or group_missing:
             expected.append(call.process.kill())
-        assert calls.mock_calls == [*expected, call.process.communicate()]
+        assert calls.mock_calls == [
+            *expected,
+            call.process.communicate(timeout=execenv._DRAIN_TIMEOUT),
+        ]
         popen.assert_called_once()
         assert popen.call_args.kwargs.get("start_new_session", False) == (
             platform_name == "posix"
@@ -127,6 +131,64 @@ class TestSimpleExecutionEnv:
             "a child process kept the pipes open"
         )
         assert "done" not in stdout
+        assert exit_code != 0
+
+    def test_run_timeout_drain_is_bounded(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A leaked pipe after the kill yields partial output instead of hanging."""
+        process = Mock(pid=123, returncode=-9)
+        process.communicate.side_effect = [
+            subprocess.TimeoutExpired("cmd", timeout=30),
+            subprocess.TimeoutExpired(
+                "cmd", timeout=execenv._DRAIN_TIMEOUT, output=b"out", stderr=b"err"
+            ),
+        ]
+        monkeypatch.setattr(execenv.subprocess, "Popen", Mock(return_value=process))
+        monkeypatch.setattr(execenv.os, "killpg", Mock())
+
+        env = SimpleExecutionEnv(working_dir=tmp_path)
+        assert env.run("cmd") == ("out", "err", -9)
+        process.stdout.close.assert_called_once()
+        process.stderr.close.assert_called_once()
+        process.wait.assert_called_once()
+
+    def test_run_keyboard_interrupt_kills_process_group(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Ctrl-C kills the check's own session, which the terminal can't reach."""
+        process = Mock(pid=123)
+        process.communicate.side_effect = KeyboardInterrupt
+        killpg = Mock()
+        monkeypatch.setattr(execenv.subprocess, "Popen", Mock(return_value=process))
+        monkeypatch.setattr(execenv.os, "killpg", killpg)
+
+        env = SimpleExecutionEnv(working_dir=tmp_path)
+        with pytest.raises(KeyboardInterrupt):
+            env.run("cmd")
+        killpg.assert_called_once_with(process.pid, execenv.signal.SIGKILL)
+
+    @pytest.mark.slow
+    @pytest.mark.skipif(os.name != "posix", reason="requires setsid/process groups")
+    def test_run_timeout_survives_setsid_child_holding_pipes(self):
+        """A child that escapes the process group must not hang run().
+
+        The background Python calls setsid(), so the group kill cannot reach
+        it, yet it keeps the inherited stdout/stderr pipes open. The drain
+        after the timeout must give up and return what was read.
+        """
+        child = "import os, time; os.setsid(); time.sleep(40)"
+        command = f"{shlex.quote(sys.executable)} -c {shlex.quote(child)} & echo started; sleep 100"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env = SimpleExecutionEnv(working_dir=Path(tmpdir))
+            start = time.monotonic()
+            stdout, _stderr, exit_code = env.run(command, silent=True)
+            elapsed = time.monotonic() - start
+
+        assert elapsed < 30 + execenv._DRAIN_TIMEOUT * 2 + 5, (
+            f"run() took {elapsed:.1f}s; a setsid child held the pipes open"
+        )
+        assert "started" in stdout
         assert exit_code != 0
 
 
