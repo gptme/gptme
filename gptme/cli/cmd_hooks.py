@@ -371,7 +371,7 @@ def run(workspace: Path | None = None) -> None:
 
     # Load lessons
     try:
-        from ..lessons.index import LessonIndex
+        from ..lessons.index import LessonIndex, active_matches
         from ..lessons.matcher import LessonMatcher, MatchContext
 
         index = LessonIndex(lesson_dirs=lesson_dirs) if lesson_dirs else None
@@ -396,16 +396,15 @@ def run(workspace: Path | None = None) -> None:
         _output_empty()
         return
 
-    # Take top N
-    new_results = new_results[:max_lessons]
-    for result in new_results:
-        if result.lesson.is_stub and index is not None:
-            result.lesson = index.materialize_lesson(result.lesson)
-    # A manifest stub defaults to active until SKILL.md is read.
-    new_results = [r for r in new_results if r.lesson.metadata.status == "active"]
+    # Drop inactive manifest stubs before truncation so they take no slot.
+    if index is not None:
+        new_results = active_matches(index, new_results)
     if not new_results:
         _output_empty()
         return
+
+    # Take top N
+    new_results = new_results[:max_lessons]
 
     # Build context text
     parts = []

@@ -1012,3 +1012,17 @@ class LessonIndex:
     def refresh(self) -> None:
         """Refresh the index by re-parsing all lessons."""
         self._index_lessons()
+
+
+def active_matches(index: "LessonIndex", matches: list) -> list:
+    """Materialize matched skill stubs and drop any that are not active.
+
+    A manifest entry without a status becomes an active stub, so matching
+    admits it before SKILL.md is read. Call this right after matching, before
+    dedup, truncation, dropout logging and budgets, so an archived or
+    deprecated skill neither takes a slot nor is recorded as injected.
+    """
+    for match in matches:
+        if match.lesson.is_stub:
+            match.lesson = index.materialize_lesson(match.lesson)
+    return [m for m in matches if m.lesson.metadata.status == "active"]

@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .index import LessonIndex
+from .index import LessonIndex, active_matches
 from .matcher import LessonMatcher, MatchContext
 
 if TYPE_CHECKING:
@@ -620,7 +620,7 @@ def auto_include_lessons(
             logger.debug("Using keyword-only lesson matcher")
             matcher = LessonMatcher()
 
-        matches = matcher.match(index.lessons, context)
+        matches = active_matches(index, matcher.match(index.lessons, context))
 
         # Limit to top N (matcher may already limit, but ensure it)
         matches = matches[:max_lessons]
@@ -630,16 +630,6 @@ def auto_include_lessons(
         matches = _apply_lesson_dropout(matches)
         if not matches:
             logger.debug("No matching lessons found (or all withheld by dropout)")
-            return messages
-
-        for match in matches:
-            if match.lesson.is_stub:
-                match.lesson = index.materialize_lesson(match.lesson)
-        # A manifest stub defaults to active before SKILL.md is read, so drop
-        # anything the materialized file marks archived/deprecated/automated.
-        matches = [m for m in matches if m.lesson.metadata.status == "active"]
-        if not matches:
-            logger.debug("All matched lessons are inactive after materializing")
             return messages
 
         # Format lessons for inclusion, respecting token budget
