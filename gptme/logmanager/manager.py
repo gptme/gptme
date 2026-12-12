@@ -67,6 +67,13 @@ RoleLiteral = Literal["user", "assistant", "system"]
 class UnreadableConversationError(ValueError):
     """An existing nonempty conversation contains no usable messages."""
 
+    def __init__(self, logfile: Path) -> None:
+        super().__init__(
+            f"No valid messages in '{logfile}'. "
+            "The transcript was left unchanged. Restore a readable copy "
+            "or start a new conversation instead."
+        )
+
 
 @dataclass
 class _WindowsLockState:
@@ -441,6 +448,7 @@ class LogManager:
         # Cleanup callbacks and descriptors survive os.fork(), ownership does not.
         self._lock_pid = os.getpid()
         self.current_branch = branch or "main"
+        self._unreadable_transcript: Path | None = None
         # View branch support: compacted views stored separately from user branches
         # When current_view is set, new messages go to BOTH master AND the view
         self.current_view: str | None = view
@@ -852,6 +860,7 @@ class LogManager:
         - Appends to the current branch (preserves full history)
         - Appends to current view (maintains compacted context)
         """
+        self._require_writable_transcript()
         # Store files by content hash and update message with hashes
         msg = self._store_message_files(msg)
 
@@ -944,6 +953,10 @@ class LogManager:
         """Snapshot message attachments while preserving valid existing hashes."""
         return [self._store_message_files(msg, preserve_existing=True) for msg in msgs]
 
+    def _require_writable_transcript(self) -> None:
+        if self._unreadable_transcript is not None:
+            raise UnreadableConversationError(self._unreadable_transcript)
+
     def write(self, branches=True, sync=False) -> None:
         """
         Writes to the conversation log.
@@ -953,6 +966,7 @@ class LogManager:
             sync: Sync written transcripts, recovery logs and namespace before
                 returning. POSIX barrier failures propagate to the caller.
         """
+        self._require_writable_transcript()
         # create directory if it doesn't exist
         Path(self.logfile).parent.mkdir(parents=True, exist_ok=True)
         paths: set[Path] = set()
@@ -1596,15 +1610,17 @@ class LogManager:
         log = Log.read_jsonl(logfile)
         # The tolerant reader may skip every row of a damaged or incompatible
         # transcript. Do not let the first write replace it with a fresh chat.
-        if not log.messages and log.persisted_size:
-            raise UnreadableConversationError(
-                f"No valid messages in '{logfile}'. "
-                "The transcript was left unchanged. Restore a readable copy "
-                "or start a new conversation instead."
-            )
+        unreadable = not log.messages and bool(log.persisted_size)
+        if unreadable and (lock or create or initial_msgs is not None):
+            raise UnreadableConversationError(logfile)
         msgs = log.messages or initial_msgs or []
         manager = cls(msgs, logdir=logdir, branch=branch, lock=lock, **kwargs)
         manager._sync_root = sync_root
+        # Read-only consumers such as search can examine the empty view. Some
+        # callers also write with lock=False under their own lock, so a plain
+        # unlocked load of this transcript must still prohibit later writes.
+        if unreadable:
+            manager._unreadable_transcript = logfile
         if log.messages:
             # Attach append-cursor metadata to the branch we just loaded, not
             # to manager.log — that may already be a restored compacted view.
@@ -1625,6 +1641,7 @@ class LogManager:
         preserved even after the active branch log is replaced. Raises on
         failure so callers can abort before touching the active transcript.
         """
+        self._require_writable_transcript()
         if not self.logdir:
             return
         lossless_path = (
@@ -1696,6 +1713,7 @@ class LogManager:
             name: View name (e.g., 'compacted-001')
             log: The compacted log to store
         """
+        self._require_writable_transcript()
         if isinstance(log, list):
             log = Log(log)
         self._views[name] = log

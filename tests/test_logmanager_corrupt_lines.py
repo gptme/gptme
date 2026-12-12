@@ -121,6 +121,28 @@ def test_load_refuses_nonempty_transcript_without_valid_messages(
     assert logfile.read_bytes() == UNREADABLE
 
 
+def test_plain_unlocked_load_can_read_but_not_write_unreadable_transcript(
+    tmp_path: Path,
+) -> None:
+    logfile = _write(tmp_path, UNREADABLE)
+    manager = LogManager.load(tmp_path, lock=False)
+
+    assert manager.log.messages == []
+    with pytest.raises(ValueError, match="No valid messages"):
+        manager.append(Message("user", "first new message"))
+    with pytest.raises(ValueError, match="No valid messages"):
+        manager.write()
+    with pytest.raises(ValueError, match="No valid messages"):
+        manager.preserve_lossless_log()
+    with pytest.raises(ValueError, match="No valid messages"):
+        manager.create_view("empty", [])
+
+    assert not (tmp_path / "lossless.jsonl").exists()
+    assert not (tmp_path / "views").exists()
+    assert manager.log.messages == []
+    assert logfile.read_bytes() == UNREADABLE
+
+
 @pytest.mark.parametrize("initial", [b"", GOOD, b"[]\n" + GOOD])
 def test_load_keeps_empty_and_recoverable_transcripts_resumable(
     tmp_path: Path, initial: bytes

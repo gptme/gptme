@@ -4,6 +4,7 @@ The optional package is deliberately absent here. These tests exercise gptme's
 scope, role-policy forwarding, rendering and error handling, not backend ranking.
 """
 
+import os
 import sqlite3
 import sys
 from dataclasses import dataclass
@@ -173,6 +174,25 @@ def test_search_backend_errors_fall_back_or_retry(backend, capsys, error_kind):
         assert "Indexed search unavailable" in output
         assert "Falling back to native substring search" in output
         assert len(si.search_calls) == (2 if error_kind == "exhausted" else 1)
+
+
+def test_native_fallback_skips_unreadable_history_and_finds_readable_match(
+    backend, capsys
+) -> None:
+    si, root, unreadable, _ = backend
+    original = unreadable.read_bytes()
+    matching = root / "readable" / "conversation.jsonl"
+    matching.parent.mkdir()
+    matching.write_text('{"role":"user","content":"needle visible in readable chat"}\n')
+    os.utime(matching, (1, 1))  # scan unreadable first
+    si.search_errors = [si.IndexMissing("missing snapshot")]
+
+    search_chats("needle", indexed=True)
+
+    output = capsys.readouterr().out
+    assert "Falling back to native substring search" in output
+    assert "**needle** visible in readable chat" in output
+    assert unreadable.read_bytes() == original
 
 
 def test_empty_queries_and_no_hits_remain_indexed(backend, capsys):
