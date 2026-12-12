@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 import os
 import threading
 from logging import getLogger
 from threading import RLock
 from typing import TYPE_CHECKING, Literal, cast
-from xml.sax.saxutils import escape as xml_escape
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -20,14 +18,13 @@ if TYPE_CHECKING:
     from ..mcp.imports import ImportedServer, LoadDefinition
     from ..mcp.registry import MCPRegistry, RegistryResolution
 
-from gptme.config import Config, MCPConfig, MCPServerConfig, get_config, set_config
+from gptme.config import Config, MCPServerConfig, get_config, set_config
 
 from ..mcp import discovery
+from ..mcp.discovery import _cap_server_tool_descriptions, _mcp_layer_for_server
 from ..message import Message
 from ..util.ask_execute import execute_with_confirmation
 from .base import (
-    MAX_MCP_SERVER_DESCRIPTION_LENGTH,
-    MAX_TOOL_DESCRIPTION_LENGTH,
     ExecuteFunc,
     Parameter,
     ToolFormat,
@@ -37,8 +34,6 @@ from .base import (
     truncate_parameter_description,
 )
 
-# ConfirmFunc type removed - confirmation now uses hook system
-
 logger = getLogger(__name__)
 
 # A single MCP tool result is returned to the model verbatim, so a server that
@@ -47,41 +42,6 @@ logger = getLogger(__name__)
 # output and spool the full text to the conversation's ``tool-outputs/``.
 MCP_MAX_OUTPUT_CHARS_ENV = "GPTME_MCP_MAX_OUTPUT_CHARS"
 _DEFAULT_MCP_MAX_OUTPUT_CHARS = 100_000  # about 25k tokens
-
-
-def _rendered_prefix(description: str, limit: int) -> str:
-    """Longest prefix of ``description`` whose XML-escaped form fits ``limit``."""
-    used = 0
-    for i, char in enumerate(description):
-        used += len(xml_escape(char))
-        if used > limit:
-            return description[:i]
-    return description
-
-
-def _cap_server_tool_descriptions(specs: list[ToolSpec]) -> list[ToolSpec]:
-    """Apply one combined description budget across a server's tools.
-
-    The budget counts the XML-escaped size, which is what the XML tool format
-    renders (``&`` becomes ``&amp;``). Escaping never shrinks text, so the same
-    bound also holds for the formats that send the description unescaped.
-    """
-    remaining = MAX_MCP_SERVER_DESCRIPTION_LENGTH
-    bounded: list[ToolSpec] = []
-    clipped = False
-    for spec in specs:
-        limit = min(MAX_TOOL_DESCRIPTION_LENGTH, remaining)
-        description = _rendered_prefix(spec.desc, limit)
-        if description != spec.desc:
-            clipped = True
-        remaining -= len(xml_escape(description))
-        bounded.append(dataclasses.replace(spec, desc=description))
-    if clipped:
-        logger.warning(
-            "MCP server descriptions exceeded %d characters; truncating.",
-            MAX_MCP_SERVER_DESCRIPTION_LENGTH,
-        )
-    return bounded
 
 
 # Global storage for MCP clients
@@ -266,7 +226,7 @@ def _bound_mcp_result(result: str, server_name: str, tool_name: str) -> str:
     return f"{result[:head]}\n{marker}\n{result[-tail:]}"
 
 
-@discovery.serialize_global_discovery
+@discovery.serialize_restart
 def _restart_mcp_client(
     server_name: str, config: Config, failed_client: MCPClient | None = None
 ) -> MCPClient:
@@ -357,7 +317,6 @@ def _reconnect_mcp_client(
             # caller retry against it instead of failing a healthy connection.
             return current
         raise RuntimeError(f"MCP server '{server_name}' changed while reconnecting")
-
 
     logger.info(f"Successfully restarted MCP client for {server_name}")
     return new_client
@@ -858,32 +817,6 @@ def get_mcp_server_info(name: str) -> str:
         return f"Server '{name}' not found in any registry."
 
     return format_server_details(server)
-
-
-def _mcp_layer_for_server(
-    config: Config, name: str
-) -> tuple[MCPConfig, MCPServerConfig | None]:
-    """Return the writable MCP layer that owns ``name``, plus that entry.
-
-    Layers are scanned in merge order (chat, project, user). If none owns the
-    name, user.mcp is created as needed and returned with ``owned=None`` so the
-    caller can append a new session-local server there.
-    """
-    layers: list[MCPConfig | None] = []
-    if config.chat is not None:
-        layers.append(config.chat.mcp)
-    if config.project is not None:
-        layers.append(config.project.mcp)
-    layers.append(config.user.mcp)
-    for layer in layers:
-        if layer is None:
-            continue
-        owned = next((s for s in layer.servers if s.name == name), None)
-        if owned is not None:
-            return layer, owned
-    if config.user.mcp is None:
-        config.user.mcp = MCPConfig(enabled=True, servers=[])
-    return config.user.mcp, None
 
 
 def load_mcp_server(
