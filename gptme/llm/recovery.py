@@ -340,10 +340,10 @@ def is_transient_provider_error(error: BaseException) -> bool:
         return error.code in _TRANSIENT_STREAM_CODES
     from . import EmptyStreamError  # fmt: skip
 
-    if isinstance(error, EmptyStreamError) and error.native_finish_reason:
-        # The provider says the output was malformed; llm_openai already retried
-        # once with a forced tool call, and replaying the same request again
-        # fails the same way (gemini-4-neon: 11/11 attempts).
+    if isinstance(error, EmptyStreamError) and not error.normal_finish:
+        # Malformed native finish, Responses `incomplete`, or billed-but-unreceived
+        # output: replaying the same request re-bills and repeats the cut-off.
+        # (native_finish_reason: gemini-4-neon 11/11 identical attempts)
         return False
     if (
         isinstance(error, EmptyStreamError)
