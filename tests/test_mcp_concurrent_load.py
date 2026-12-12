@@ -137,3 +137,56 @@ def test_create_mcp_tools_skips_a_server_being_loaded(
     assert adapter._mcp_clients == {}
     assert registry == {"race-server": created[0]}
     assert adapter._loading_servers == set()
+
+
+@pytest.mark.parametrize("connect_fails", [False, True])
+def test_load_skips_a_server_being_created_by_refresh(
+    registry: dict[str, MCPClient], connect_fails: bool
+) -> None:
+    connecting = Event()
+    release = Event()
+    created: list[MagicMock] = []
+
+    def connect(name: str) -> tuple[ListToolsResult, MagicMock]:
+        if not connecting.is_set():
+            connecting.set()
+            assert release.wait(5), "test did not release connect"
+            if connect_fails:
+                raise RuntimeError("connect failed")
+        return ListToolsResult(tools=[]), MagicMock()
+
+    def make_client(*args: object, **kwargs: object) -> MagicMock:
+        client = MagicMock(spec=MCPClient)
+        client.connect.side_effect = connect
+        client.tools = ListToolsResult(tools=[])
+        created.append(client)
+        return client
+
+    with (
+        patch("gptme.mcp.client.MCPClient", side_effect=make_client),
+        ThreadPoolExecutor(1) as pool,
+    ):
+        first = pool.submit(adapter.create_mcp_tools, adapter.get_config())
+        assert connecting.wait(5)
+        try:
+            second = adapter.load_mcp_server("race-server")
+        finally:
+            release.set()
+        first.result(5)
+
+        assert second == "Server 'race-server' is already being loaded."
+        assert len(created) == 1
+        assert registry == {}
+        assert adapter._loading_servers == set()
+        if connect_fails:
+            assert adapter._mcp_clients == {}
+            created[0].close.assert_called_once()
+            assert "Successfully loaded" in adapter.load_mcp_server("race-server")
+        else:
+            assert adapter._mcp_clients == {"race-server": created[0]}
+            created[0].close.assert_not_called()
+            assert adapter.load_mcp_server("race-server") == (
+                "Server 'race-server' is already loaded."
+            )
+            adapter.create_mcp_tools(adapter.get_config())
+            assert len(created) == 1

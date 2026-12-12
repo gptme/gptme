@@ -89,8 +89,8 @@ _mcp_clients: dict[str, MCPClient] = {}
 # Names whose load is between the already-loaded check and publication. A
 # reservation keeps a concurrent load of the same name from connecting a
 # second client that would overwrite, and leak, the first (gptme/gptme#5985).
-# create_mcp_tools also consults this set so a capabilities refresh cannot
-# connect a second client into _mcp_clients while a load is in flight.
+# create_mcp_tools also reserves names so a capabilities refresh and a load
+# cannot connect duplicate clients, regardless of which starts first.
 # The lock guards only the check and reservation, never connect().
 _loading_servers: set[str] = set()
 _loading_lock = threading.Lock()
@@ -582,30 +582,34 @@ def create_mcp_tools(
         ):
             continue
         client: MCPClient | None = None
+        reserved: list[str] = []
         try:
-            if clients is None and server_config.name in _dynamic_servers:
-                # Borrow the connection, but share per-server error handling.
-                # Do not mark it owned: discovery must not close a client
-                # previously published by load_mcp_server() on setup failure.
-                dynamic_client = _dynamic_servers[server_config.name]
-                if dynamic_client.tools is not None:
-                    tool_specs.extend(
-                        _build_tool_specs_for_server(
-                            server_config,
-                            dynamic_client.tools,
-                            client_config,
-                            _dynamic_servers,
-                        )
-                    )
-                continue
             if clients is None:
                 with _loading_lock:
-                    loading = server_config.name in _loading_servers
-                if loading:
-                    # load_mcp_server owns this name until it publishes or
-                    # rolls back. Connecting here would put a second live
-                    # client in _mcp_clients beside the load's later
-                    # _dynamic_servers entry.
+                    if server_config.name in _loading_servers:
+                        continue
+                    existing_registry = (
+                        _dynamic_servers
+                        if server_config.name in _dynamic_servers
+                        else _mcp_clients
+                    )
+                    existing_client = existing_registry.get(server_config.name)
+                    if existing_client is None:
+                        _loading_servers.add(server_config.name)
+                        reserved.append(server_config.name)
+                if existing_client is not None:
+                    # Borrow published connections without owning or closing
+                    # them if discovery fails. The check and reservation above
+                    # are atomic with load_mcp_server's reservation.
+                    if existing_client.tools is not None:
+                        tool_specs.extend(
+                            _build_tool_specs_for_server(
+                                server_config,
+                                existing_client.tools,
+                                client_config,
+                                existing_registry,
+                            )
+                        )
                     continue
             client = MCPClient(config=client_config)
 
@@ -667,6 +671,9 @@ def create_mcp_tools(
                 logger.exception(
                     "Failed to connect to MCP server %s", server_config.name
                 )
+        finally:
+            with _loading_lock:
+                _loading_servers.difference_update(reserved)
 
     return tool_specs
 
