@@ -22,8 +22,8 @@ if TYPE_CHECKING:
 from gptme.config import Config, MCPConfig, MCPServerConfig, get_config, set_config
 
 from ..message import Message
+from ..util import serialized
 from ..util.ask_execute import execute_with_confirmation
-from ..util.sync import serialized
 from .base import (
     MAX_MCP_SERVER_DESCRIPTION_LENGTH,
     MAX_TOOL_DESCRIPTION_LENGTH,

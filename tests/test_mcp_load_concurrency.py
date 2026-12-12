@@ -70,6 +70,7 @@ def test_concurrent_load_of_same_name_starts_one_client():
     results: list[str] = []
     with (
         patch("gptme.tools.mcp_adapter.get_config", return_value=_config()),
+        patch("gptme.tools.mcp_adapter.set_config"),
         patch("gptme.mcp.client.MCPClient", side_effect=make_client),
     ):
         first = threading.Thread(
