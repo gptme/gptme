@@ -617,8 +617,10 @@ def test_replacing_registration_discards_old_tokens(tmp_path: Path):
     asyncio.run(run())
 
 
-def _fail_next_read(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
-    """Make the next read of ``path`` raise EIO, as a flaky disk would."""
+def _fail_next_read(
+    monkeypatch: pytest.MonkeyPatch, path: Path, err: OSError | None = None
+) -> None:
+    """Make the next read of ``path`` raise EIO (or ``err``), as a flaky disk would."""
     from pathlib import Path as _Path
 
     real = _Path.read_text
@@ -628,7 +630,7 @@ def _fail_next_read(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
         nonlocal failed
         if self == path and not failed:
             failed = True
-            raise OSError(5, "Input/output error")
+            raise err or OSError(5, "Input/output error")
         return real(self, *args, **kwargs)
 
     monkeypatch.setattr(_Path, "read_text", read_text)
@@ -670,6 +672,23 @@ def test_read_error_while_saving_refresh_is_not_silently_dropped(
         await storage.set_tokens(_token("refreshed"))
         stored = await FileTokenStorage(path).get_tokens()
         assert stored is not None and stored.access_token == "refreshed"
+
+    asyncio.run(run())
+
+
+def test_unreadable_token_file_is_replaced_not_stuck(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """EACCES is persistent: tokens we can never read cannot be lost, so repair."""
+
+    async def run() -> None:
+        path = tmp_path / "t.json"
+        storage = FileTokenStorage(path)
+        await storage.set_tokens(_token("old"))
+        _fail_next_read(monkeypatch, path, PermissionError(13, "Permission denied"))
+        await storage.set_client_info(_client_info())
+        stored = await FileTokenStorage(path).get_client_info()
+        assert stored is not None
 
     asyncio.run(run())
 

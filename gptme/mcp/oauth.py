@@ -140,8 +140,9 @@ class FileTokenStorage(TokenStorage):
 
     A corrupt or undecodable file is treated as "no credentials yet" rather
     than a hard failure: a truncated file should cost one extra authorization,
-    not a broken config. Any other read error (EIO, EACCES) fails a write
-    instead, so a transient fault cannot wipe or silently drop a valid token.
+    not a broken config. A transient read error (EIO) fails a write instead, so
+    a flaky disk cannot wipe or silently drop a valid token. An unreadable file
+    (EACCES) is persistent, so a write replaces it.
     Writes are fsynced to a private temporary file, then published with
     ``os.replace`` so a crash cannot leave half a token file behind.
     """
@@ -159,7 +160,10 @@ class FileTokenStorage(TokenStorage):
         except OSError as e:
             # Writers merge into the stored data, so "unreadable" must not
             # become "empty": that would drop tokens the file still holds.
-            if strict:
+            # EACCES is the exception: it is persistent, and tokens we can
+            # never read are tokens we cannot lose, so replacing the file
+            # (e.g. a root-owned one) is the only way to recover.
+            if strict and not isinstance(e, PermissionError):
                 raise
             logger.warning(f"MCP OAuth: cannot read {self.path}: {e}")
             return {}
