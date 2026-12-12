@@ -66,10 +66,15 @@ def get_project_config(
 
 
 def _read_optional_config(path: Path) -> str | None:
-    """Read one config snapshot, or None if the file is absent."""
+    """Read one config snapshot, or None if the path is not a readable file.
+
+    A directory, FIFO, or unreadable path named ``gptme.toml`` is not a config
+    file. Catch ``OSError`` (not only ``FileNotFoundError``) so the caller can
+    try the next candidate instead of aborting prompt assembly.
+    """
     try:
         return _read_config_text(path)
-    except FileNotFoundError:
+    except OSError:
         return None
 
 
