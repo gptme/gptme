@@ -877,8 +877,7 @@ def test_get_prompt_with_legacy_encoded_agent_file(
     valid_rules = "Read the adjacent instructions.\n"
     valid_agent.write_text(valid_rules, encoding="ascii")
 
-    loaded: set[str] = set()
-    token = _loaded_agent_files_var.set(loaded)
+    token = _loaded_agent_files_var.set(set())
     try:
         messages = get_prompt(
             [],

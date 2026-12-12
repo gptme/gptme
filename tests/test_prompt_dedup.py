@@ -417,8 +417,7 @@ def test_prompt_workspace_captures_non_utf8_user_agent_file(
         lambda: SimpleNamespace(user=SimpleNamespace(prompt=SimpleNamespace(files=[]))),
     )
 
-    loaded: set[str] = set()
-    token = _loaded_agent_files_var.set(loaded)
+    token = _loaded_agent_files_var.set(set())
     try:
         msgs = list(
             prompt_workspace(
@@ -525,8 +524,7 @@ def test_prompt_workspace_reads_utf8_agent_files_utf8_first(
         lambda: SimpleNamespace(user=SimpleNamespace(prompt=SimpleNamespace(files=[]))),
     )
 
-    loaded: set[str] = set()
-    token = _loaded_agent_files_var.set(loaded)
+    token = _loaded_agent_files_var.set(set())
     try:
         msgs = list(
             prompt_workspace(
@@ -605,8 +603,7 @@ def test_prompt_workspace_unreadable_user_agent_file_keeps_other_instructions(
         lambda: SimpleNamespace(user=SimpleNamespace(prompt=SimpleNamespace(files=[]))),
     )
 
-    loaded: set[str] = set()
-    token = _loaded_agent_files_var.set(loaded)
+    token = _loaded_agent_files_var.set(set())
     try:
         msgs = list(
             prompt_workspace(
