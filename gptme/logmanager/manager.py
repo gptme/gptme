@@ -2367,7 +2367,7 @@ def _preserve_skipped_rows(target: Path) -> None:
     """Copy rows the tolerant reader skips to ``<name>.skipped`` before a rewrite.
 
     A full rewrite writes only parsed messages, so an unreadable row (a hand-edit
-    typo, a field from another version) would otherwise vanish from the logdir
+    typo, a field of the wrong type) would otherwise vanish from the logdir
     on the next undo/edit/fork. The raw bytes are kept; the suffix keeps the
     sidecar out of ``*.jsonl`` globs.
     """
@@ -2388,7 +2388,9 @@ def _preserve_skipped_rows(target: Path) -> None:
     new = [row for row in dict.fromkeys(skipped) if row not in known]
     if not new:
         return
-    fd = os.open(sidecar, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    # O_BINARY: without it Windows translates \n to \r\n at the fd level.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
+    fd = os.open(sidecar, flags, 0o600)
     with os.fdopen(fd, "ab") as file:
         file.writelines(row + b"\n" for row in new)
         file.flush()
