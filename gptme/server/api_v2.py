@@ -77,6 +77,7 @@ from ..config.models import (
 )
 from ..config.user import (
     _parse_mcp_config,
+    _write_config_text,
     get_default_model_source,
     get_user_config_env_source,
     get_user_config_paths,
@@ -4978,7 +4979,7 @@ def api_user_config_file_put():
         original = config_file.read_text() if config_file.exists() else ""
         write_content = _restore_redacted_secrets(content, original)
 
-        config_file.write_text(write_content)
+        _write_config_text(config_file, write_content)
         from gptme.config.core import reload_config
 
         reload_config()
@@ -5142,7 +5143,7 @@ def api_user_mcp_config_put():
         doc["mcp"] = _mcp_config_to_toml(mcp)
         config_file, _local_path = get_user_config_paths()
         config_file.parent.mkdir(parents=True, exist_ok=True)
-        config_file.write_text(tomlkit.dumps(doc))
+        _write_config_text(config_file, tomlkit.dumps(doc))
         from gptme.config.core import reload_config
 
         reload_config()
