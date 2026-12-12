@@ -186,9 +186,11 @@ export function persistedPromptError(
   const content = next.content ?? '';
   const match = /^Error:\s*(\S[^\r\n]*)/.exec(content);
   // A provider credit-limit dump is JSON on one line; surface the compact
-  // cause in this single-line indicator instead of the raw diagnostic.
-  const presentation = getApiErrorPresentation(content);
-  const error = presentation.details ? presentation.description : match?.[1].trim();
+  // cause in this single-line indicator instead of the raw diagnostic. Only
+  // `Error:` rows qualify: a non-error system message (e.g. `/shell` output)
+  // that merely contains credit JSON must not raise a failure indicator.
+  const presentation = match ? getApiErrorPresentation(content) : undefined;
+  const error = presentation?.details ? presentation.description : match?.[1].trim();
   if (!error) return undefined;
   // A retry that fails again appends another `Error:` system message, so the
   // first message after this one is not necessarily the reply. Skip over
@@ -900,7 +902,13 @@ const ChatMessageComponent: FC<Props> = ({
                             {() => {
                               const role = message$.role.get();
                               const content = message$.content.get() ?? '';
-                              if (role === 'system' && isSystemErrorContent(content)) {
+                              // Tool failures carry a call_id and may embed a third-party
+                              // 402 body; only a step-level error is a provider refusal.
+                              if (
+                                role === 'system' &&
+                                !message$.call_id.get() &&
+                                isSystemErrorContent(content)
+                              ) {
                                 const presentation = getApiErrorPresentation(content);
                                 if (presentation.details) {
                                   return (

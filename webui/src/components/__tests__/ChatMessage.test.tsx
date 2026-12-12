@@ -814,6 +814,30 @@ describe('isSystemSuccessContent', () => {
       expect(screen.queryByText(/previous_errors/)).not.toBeInTheDocument();
     });
 
+    it('does not flag a prompt for a non-error system message containing credit JSON', () => {
+      const prompt: Message = {
+        role: 'user',
+        content: 'run it',
+        timestamp: '2026-11-29T07:47:45Z',
+      };
+      expect(persistedPromptError(prompt, { ...systemDump, content: creditDump })).toBeUndefined();
+      expect(persistedPromptError(prompt, systemDump)).toBe(description);
+    });
+
+    it('keeps a tool error carrying a credit dump as plain text, not a provider refusal', () => {
+      const view = render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>({ ...systemDump, call_id: 'call_1' })}
+            conversationId="test-conversation"
+          />
+        </SettingsProvider>
+      );
+
+      expect(screen.queryByText(description)).not.toBeInTheDocument();
+      expect(view.container.querySelector('details')).toBeNull();
+    });
+
     it('renders the persisted credit-limit dump with collapsed technical details', () => {
       const view = render(
         <SettingsProvider>
