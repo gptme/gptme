@@ -188,8 +188,17 @@ def _args_list(value: Any) -> list[str]:
     instead of an array. Only ``args`` gets this: the approval/disable lists
     parsed by `_str_list` must stay fail-closed on a malformed string. The
     warning omits the value, which may carry a foreign client's secret.
+
+    A string with whitespace ("-y pkg /tmp", "--api-key sk-...") is ambiguous:
+    kept whole it is one bogus argv element, and the load prompt cannot mask a
+    credential in it. It stays dropped, as before.
     """
     if isinstance(value, str) and value:
+        if any(c.isspace() for c in value):
+            logger.warning(
+                "MCP import: ignoring a string 'args' value that contains whitespace; use an array"
+            )
+            return []
         logger.warning(
             "MCP import: treating a string 'args' value as a one-item list; use an array"
         )

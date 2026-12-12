@@ -72,6 +72,17 @@ args = "--api-key=sk-live-SECRET"
     assert "sk-live-SECRET" not in caplog.text
 
 
+def test_string_args_with_whitespace_stay_dropped_and_unlogged(
+    caplog: pytest.LogCaptureFixture,
+):
+    """A space-joined string is not one argument and may hide a credential."""
+    with caplog.at_level("WARNING", logger="gptme.mcp.imports"):
+        assert imports._args_list("--api-key sk-live-SECRET123") == []
+        assert imports._args_list("-y pkg /tmp") == []
+    assert "sk-live-SECRET123" not in caplog.text
+    assert "whitespace" in caplog.text
+
+
 def test_string_approval_lists_stay_fail_closed():
     """A malformed string approval list must not be coerced into a one-item list."""
     assert imports._str_list("foo") == []
