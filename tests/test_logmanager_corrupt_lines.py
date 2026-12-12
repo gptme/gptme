@@ -1,5 +1,6 @@
 """A corrupt conversation.jsonl must degrade to skipped lines, not crash readers."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -305,10 +306,15 @@ def test_rewrite_keeps_skipped_rows_in_a_sidecar(tmp_path: Path):
         b'{"role": "user", "content": "bad \xff byte", "files": null}',
     ]
     conv = _write(tmp_path, GOOD, *(row + b"\n" for row in bad))
+    conv.chmod(0o600)
     log = Log.read_jsonl(conv)
     assert [m.content for m in log.messages] == ["hello"]
 
     log.write_jsonl(conv)  # full rewrite, as undo/edit/fork do
+    # Put the same damaged rows back: without them a second rewrite returns
+    # before reading the sidecar and never exercises cross-rewrite dedup.
+    with conv.open("ab") as file:
+        file.writelines(row + b"\n" for row in bad)
     log.write_jsonl(conv)  # a second rewrite must not duplicate rows
 
     assert [m.content for m in Log.read_jsonl(conv).messages] == ["hello"]
@@ -316,3 +322,26 @@ def test_rewrite_keeps_skipped_rows_in_a_sidecar(tmp_path: Path):
     assert sidecar.read_bytes().splitlines() == bad
     assert sidecar.stat().st_mode & 0o777 == 0o600
     assert list(tmp_path.glob("*.jsonl")) == [conv]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shared file permissions")
+@pytest.mark.parametrize("mode", [0o600, 0o640, 0o660])
+def test_skipped_rows_sidecar_preserves_transcript_permissions(
+    tmp_path: Path, mode: int
+):
+    conv = _write(tmp_path, GOOD, b"broken row\n")
+    conv.chmod(mode)
+    log = Log.read_jsonl(conv)
+
+    # Like the replacement transcript, a new sidecar must preserve explicit
+    # sharing even when the writer's umask would remove group access.
+    old_umask = os.umask(0o077)
+    try:
+        log.write_jsonl(conv)
+    finally:
+        os.umask(old_umask)
+
+    sidecar = conv.with_name(conv.name + ".skipped")
+    assert sidecar.read_bytes() == b"broken row\n"
+    assert sidecar.stat().st_mode & 0o777 == mode
+    assert conv.stat().st_mode & 0o777 == mode

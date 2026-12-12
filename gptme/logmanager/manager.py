@@ -2390,8 +2390,21 @@ def _preserve_skipped_rows(target: Path) -> None:
         return
     # O_BINARY: without it Windows translates \n to \r\n at the fd level.
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
-    fd = os.open(sidecar, flags, 0o600)
+    mode = target.stat().st_mode & 0o777
+    try:
+        fd = os.open(sidecar, flags | os.O_EXCL, mode)
+        created = True
+    except FileExistsError:
+        fd = os.open(sidecar, flags)
+        created = False
     with os.fdopen(fd, "ab") as file:
+        if created:
+            # Match the transcript's explicit sharing even under a restrictive
+            # umask. Do not chmod an existing sidecar owned by another writer.
+            if hasattr(os, "fchmod"):
+                os.fchmod(file.fileno(), mode)
+            else:
+                os.chmod(sidecar, mode)
         file.writelines(row + b"\n" for row in new)
         file.flush()
         os.fsync(file.fileno())
