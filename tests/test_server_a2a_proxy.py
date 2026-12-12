@@ -17,6 +17,7 @@ ORIGIN = "https://local.example:8443"
 @pytest.fixture
 def app(monkeypatch: pytest.MonkeyPatch) -> Flask:
     monkeypatch.delenv("GPTME_TRUST_PROXY_HEADERS", raising=False)
+    monkeypatch.delenv("GPTME_A2A_PUBLIC_URL", raising=False)
     return Flask(__name__)
 
 
@@ -213,3 +214,103 @@ def test_wsgi_mount_is_decoded_before_url_encoding(
         "/", base_url=ORIGIN, environ_overrides={"SCRIPT_NAME": mount}
     ):
         assert endpoint_url() == ORIGIN + encoded + "/api/a2a"
+
+
+PUBLIC_URL = "https://public.example/api/v1/instances/agent_123-ABC"
+
+
+def test_public_url_overrides_request_origin_and_prefix(
+    app: Flask, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_A2A_PUBLIC_URL", PUBLIC_URL)
+    monkeypatch.setenv("GPTME_TRUST_PROXY_HEADERS", "true")
+    with app.test_request_context(
+        "/.well-known/agent-card.json",
+        base_url="http://internal.example:5700",
+        headers={
+            "X-Forwarded-Prefix": PREFIX,
+            "X-Forwarded-Host": "attacker.example",
+            "X-Forwarded-Proto": "http",
+            "Forwarded": "host=attacker.example;proto=http",
+        },
+    ):
+        assert endpoint_url() == PUBLIC_URL + "/api/a2a"
+
+
+def test_public_url_ignores_request_mounts(
+    app: Flask, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_A2A_PUBLIC_URL", PUBLIC_URL)
+    monkeypatch.setenv("GPTME_TRUST_PROXY_HEADERS", "true")
+    with app.test_request_context(
+        "/",
+        base_url=ORIGIN,
+        headers={"X-Forwarded-Prefix": PREFIX},
+        environ_overrides={"SCRIPT_NAME": "/other"},
+    ):
+        assert endpoint_url() == PUBLIC_URL + "/api/a2a"
+
+
+@pytest.mark.parametrize(
+    ("public_url", "expected"),
+    [
+        ("https://public.example", "https://public.example/api/a2a"),
+        ("https://public.example/", "https://public.example/api/a2a"),
+        ("https://public.example/prefix/", "https://public.example/prefix/api/a2a"),
+        ("http://localhost:5700", "http://localhost:5700/api/a2a"),
+        ("http://127.0.0.1:5700/", "http://127.0.0.1:5700/api/a2a"),
+        ("http://[::1]:5700", "http://[::1]:5700/api/a2a"),
+    ],
+)
+def test_public_url_is_normalized(
+    app: Flask,
+    monkeypatch: pytest.MonkeyPatch,
+    public_url: str,
+    expected: str,
+) -> None:
+    monkeypatch.setenv("GPTME_A2A_PUBLIC_URL", public_url)
+    with app.test_request_context("/", base_url=ORIGIN):
+        assert endpoint_url() == expected
+
+
+@pytest.mark.parametrize(
+    "public_url",
+    [
+        "",
+        "public.example/api",
+        "//public.example/api",
+        "ftp://public.example/api",
+        "http://public.example/api",
+        "http://0.0.0.0:5700",
+        "https://",
+        "https:///api",
+        "https://user:pass@public.example/api",
+        "https://public.example/api?query=1",
+        "https://public.example/api?",
+        "https://public.example/api#fragment",
+        "https://public.example/api#",
+        "https://public.example/a/../b",
+        "https://public.example/a/./b",
+        "https://public.example/a/%2e%2e/b",
+        "https://public.example/a/%2E./b",
+        "https://public.example/a\\..\\b",
+        "https://public.example/api\n",
+    ],
+)
+def test_invalid_public_url_fails_closed(
+    app: Flask, monkeypatch: pytest.MonkeyPatch, public_url: str
+) -> None:
+    monkeypatch.setenv("GPTME_A2A_PUBLIC_URL", public_url)
+    with (
+        app.test_request_context("/", base_url=ORIGIN),
+        pytest.raises(ValueError, match="GPTME_A2A_PUBLIC_URL"),
+    ):
+        endpoint_url()
+
+
+def test_invalid_public_url_fails_at_startup(monkeypatch: pytest.MonkeyPatch) -> None:
+    from gptme.server.app import create_app
+
+    monkeypatch.setenv("GPTME_A2A_PUBLIC_URL", "http://public.example/api")
+    with pytest.raises(ValueError, match="GPTME_A2A_PUBLIC_URL"):
+        create_app()

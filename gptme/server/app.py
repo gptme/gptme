@@ -143,6 +143,12 @@ def create_app(
             Docker container) where every session should use a specific
             backend-selection policy without requiring the client to set it.
     """
+    # Fail startup on an invalid operator-set A2A public URL instead of
+    # advertising an unsafe endpoint on the agent card.
+    from .a2a_proxy import validate_configured_public_url
+
+    validate_configured_public_url()
+
     # Before any request: trust prompts must never reach the server's console.
     disable_prompts()
 
