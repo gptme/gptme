@@ -217,15 +217,39 @@ def test_print_msg_highlight_path_like_bracket_is_escaped(monkeypatch):
     assert mock_console.print.call_args.kwargs == {"markup": True, "emoji": False}
 
 
-def test_format_msgs_preserves_codeblocks():
-    """Test that code blocks are not escaped (for syntax highlighting)."""
-    from gptme.message import Message, format_msgs
+@pytest.mark.parametrize(
+    ("lang", "code"),
+    [
+        ("python", "[1, 2, 3]"),
+        ("python", r're.compile(r"\[a-z]+\[/0-9]")'),
+        ("stdout", r"regex: \[a-z]+ and \[red]RED\[/red]"),
+        ("stdout", r"\[0-9] \[A-Z] \\[red] \["),
+        ("stdout", r"\[link=https://example.org/]visit\[/link]"),
+        ("stdout", "[bold]literal[/bold]\\"),
+    ],
+)
+def test_print_msg_highlight_preserves_codeblocks(
+    monkeypatch: pytest.MonkeyPatch, lang: str, code: str
+) -> None:
+    """Print literal code through Rich while still styling the fence label."""
+    from rich.console import Console
+    from rich.text import Text
 
-    msg = Message("user", "```python\n[1, 2, 3]\n```")
+    from gptme.message import print_msg
 
-    outputs = format_msgs([msg], highlight=True)
-    assert len(outputs) == 1
-    # Code blocks should still work with syntax highlighting
+    # The link fits before escaping, but not if escapes are added before Syntax.
+    monkeypatch.setenv("COLUMNS", "42")
+
+    captured = StringIO()
+    console = Console(file=captured, force_terminal=True, no_color=False, width=120)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("gptme.message.console", console)
+
+    block = f"```{lang}\n{code}\n```"
+    assert print_msg(Message("system", block), highlight=True) == 1
+    rendered = Text.from_ansi(captured.getvalue())
+    assert block in rendered.plain
+    assert rendered.get_style_at_offset(console, rendered.plain.index(lang)).underline
 
 
 def test_format_msgs_strips_think_sig():
