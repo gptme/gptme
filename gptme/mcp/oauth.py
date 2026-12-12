@@ -143,6 +143,16 @@ class FileTokenStorage(TokenStorage):
     not a broken config. A transient read error (EIO) fails a write instead, so
     a flaky disk cannot wipe or silently drop a valid token. An unreadable file
     (EACCES) is persistent, so a write replaces it.
+
+    An unreadable file also hides which registration it holds, so the write
+    that replaces it cannot check for a newer one. It publishes this session's
+    registration together with the tokens issued under it, a pair the provider
+    has just accepted. If another session had registered a newer client in the
+    meantime, that pair overwrites it, and the other session's later token
+    writes are refused as a registration change: it keeps its tokens in memory,
+    and the next start uses the published pair. Refusing the write instead
+    would leave the file unreadable and drop a refresh token the provider may
+    already have rotated.
     Writes are fsynced to a private temporary file, then published with
     ``os.replace`` so a crash cannot leave half a token file behind.
     """
