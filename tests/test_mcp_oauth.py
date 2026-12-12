@@ -617,6 +617,97 @@ def test_replacing_registration_discards_old_tokens(tmp_path: Path):
     asyncio.run(run())
 
 
+def _fail_next_read(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    """Make the next read of ``path`` raise EIO, as a flaky disk would."""
+    from pathlib import Path as _Path
+
+    real = _Path.read_text
+    failed = False
+
+    def read_text(self, *args, **kwargs):
+        nonlocal failed
+        if self == path and not failed:
+            failed = True
+            raise OSError(5, "Input/output error")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(_Path, "read_text", read_text)
+
+
+def test_read_error_while_saving_registration_keeps_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A transient read error must not look like "no registration" and wipe tokens."""
+
+    async def run() -> None:
+        path = tmp_path / "t.json"
+        storage = FileTokenStorage(path)
+        await storage.set_client_info(_client_info())
+        await storage.set_tokens(_token("keep"))
+        _fail_next_read(monkeypatch, path)
+        with pytest.raises(OSError, match="Input/output error"):
+            await storage.set_client_info(_client_info())
+        stored = await FileTokenStorage(path).get_tokens()
+        assert stored is not None and stored.access_token == "keep"
+
+    asyncio.run(run())
+
+
+def test_read_error_while_saving_refresh_is_not_silently_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A refresh the provider issued must not vanish behind a read error."""
+
+    async def run() -> None:
+        path = tmp_path / "t.json"
+        await FileTokenStorage(path).set_client_info(_client_info())
+        storage = FileTokenStorage(path)
+        await storage.get_client_info()
+        _fail_next_read(monkeypatch, path)
+        # Before the fix this returned silently and left the old token on disk.
+        with pytest.raises(OSError, match="Input/output error"):
+            await storage.set_tokens(_token("refreshed"))
+        await storage.set_tokens(_token("refreshed"))
+        stored = await FileTokenStorage(path).get_tokens()
+        assert stored is not None and stored.access_token == "refreshed"
+
+    asyncio.run(run())
+
+
+def test_read_error_on_get_still_means_no_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    path = tmp_path / "t.json"
+    storage = FileTokenStorage(path)
+    asyncio.run(storage.set_tokens(_token()))
+    _fail_next_read(monkeypatch, path)
+    assert asyncio.run(storage.get_tokens()) is None
+
+
+def test_token_file_is_fsynced_before_it_replaces_the_old_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The provider may have spent the old refresh token: flush it to disk first."""
+    import os as _os
+
+    events: list[str] = []
+    real_fsync, real_replace = _os.fsync, _os.replace
+
+    def fsync(fd):
+        events.append("fsync")
+        return real_fsync(fd)
+
+    def replace(src, dst, *args, **kwargs):
+        events.append("replace")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr("gptme.mcp.oauth.os.fsync", fsync)
+    monkeypatch.setattr("gptme.mcp.oauth.os.replace", replace)
+    asyncio.run(FileTokenStorage(tmp_path / "t.json").set_tokens(_token()))
+    assert "replace" in events
+    assert "fsync" in events[: events.index("replace")]
+
+
 @pytest.mark.slow
 def test_token_identity_check_and_write_are_atomic(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -632,9 +723,9 @@ def test_token_identity_check_and_write_are_atomic(
     read = old._read
     writer = None
 
-    def read_while_another_process_registers():
+    def read_while_another_process_registers(**kwargs):
         nonlocal writer
-        data = read()
+        data = read(**kwargs)
         if writer is None:
             writer = subprocess.Popen(
                 [

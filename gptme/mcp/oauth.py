@@ -138,10 +138,12 @@ def _token_write_lock(path: Path) -> Iterator[None]:
 class FileTokenStorage(TokenStorage):
     """Persist client registration and tokens as one private JSON file.
 
-    A read error is treated as "no credentials yet" rather than a hard failure:
-    a truncated file should cost one extra authorization, not a broken config.
-    Writes go through a private temporary file and ``os.replace`` so a crash
-    cannot leave half a token file behind.
+    A corrupt or undecodable file is treated as "no credentials yet" rather
+    than a hard failure: a truncated file should cost one extra authorization,
+    not a broken config. Any other read error (EIO, EACCES) fails a write
+    instead, so a transient fault cannot wipe or silently drop a valid token.
+    Writes are fsynced to a private temporary file, then published with
+    ``os.replace`` so a crash cannot leave half a token file behind.
     """
 
     def __init__(self, path: Path) -> None:
@@ -149,12 +151,16 @@ class FileTokenStorage(TokenStorage):
         # The client this session's tokens belong to.
         self._client_id: str | None = None
 
-    def _read(self) -> dict:
+    def _read(self, *, strict: bool = False) -> dict:
         try:
             raw = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return {}
         except OSError as e:
+            # Writers merge into the stored data, so "unreadable" must not
+            # become "empty": that would drop tokens the file still holds.
+            if strict:
+                raise
             logger.warning(f"MCP OAuth: cannot read {self.path}: {e}")
             return {}
         except UnicodeDecodeError:
@@ -171,7 +177,7 @@ class FileTokenStorage(TokenStorage):
 
     def _write(self, key: str, value: dict) -> None:
         with _token_write_lock(self.path):
-            data = self._read()
+            data = self._read(strict=True)
             stored = data.get("client_info")
             stored_id = stored.get("client_id") if isinstance(stored, dict) else None
             if key == "tokens" and self._client_id and stored_id != self._client_id:
@@ -192,6 +198,10 @@ class FileTokenStorage(TokenStorage):
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump(data, fh, indent=2)
+                # The provider may already have spent the old refresh token, so
+                # the new one must be on disk before it replaces the old file.
+                fh.flush()
+                os.fsync(fh.fileno())
             os.replace(tmp_name, self.path)
         except BaseException:
             Path(tmp_name).unlink(missing_ok=True)
