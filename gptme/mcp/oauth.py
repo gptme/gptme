@@ -151,6 +151,9 @@ class FileTokenStorage(TokenStorage):
         self.path = path
         # The client this session's tokens belong to.
         self._client_id: str | None = None
+        # The registration this session's tokens belong to, kept so a file that
+        # becomes unreadable can be rebuilt with it instead of orphaning tokens.
+        self._client_info: dict | None = None
 
     def _read(self, *, strict: bool = False) -> dict:
         try:
@@ -190,6 +193,8 @@ class FileTokenStorage(TokenStorage):
                 # Persistent: nothing stored can be lost, so replace the file.
                 logger.warning(f"MCP OAuth: cannot read {self.path}: {e}")
                 data, unreadable = {}, True
+                if self._client_info:
+                    data["client_info"] = self._client_info
             stored = data.get("client_info")
             stored_id = stored.get("client_id") if isinstance(stored, dict) else None
             # An unreadable file says nothing about the registration, so it must
@@ -252,6 +257,7 @@ class FileTokenStorage(TokenStorage):
         try:
             info = OAuthClientInformationFull.model_validate(raw)
             self._client_id = info.client_id
+            self._client_info = raw
             return info
         except ValidationError:
             logger.warning(f"MCP OAuth: ignoring malformed client info in {self.path}")
@@ -259,9 +265,9 @@ class FileTokenStorage(TokenStorage):
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
         self._client_id = client_info.client_id
-        self._write(
-            "client_info", client_info.model_dump(mode="json", exclude_none=True)
-        )
+        dumped = client_info.model_dump(mode="json", exclude_none=True)
+        self._client_info = dumped
+        self._write("client_info", dumped)
 
     def registered_port(self) -> int | None:
         """Port of the loopback redirect URI in the stored registration, if any."""

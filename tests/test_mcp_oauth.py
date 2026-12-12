@@ -894,6 +894,12 @@ def test_unreadable_file_does_not_drop_a_token_for_a_known_client(
         await storage.set_tokens(_token("rotated"))
         stored = await FileTokenStorage(path).get_tokens()
         assert stored is not None and stored.access_token == "rotated"
+        # The replaced file keeps the registration, so the token is not orphaned
+        # and a later refresh in the same session still persists.
+        assert await FileTokenStorage(path).get_client_info() is not None
+        await storage.set_tokens(_token("rotated-again"))
+        stored = await FileTokenStorage(path).get_tokens()
+        assert stored is not None and stored.access_token == "rotated-again"
 
     asyncio.run(run())
 
