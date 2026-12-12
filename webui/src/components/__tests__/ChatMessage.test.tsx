@@ -794,25 +794,31 @@ describe('isSystemSuccessContent', () => {
       timestamp: '2026-11-29T07:47:46Z',
     };
 
-    it('shows the compact credit-limit cause inline after reload instead of the dump', () => {
-      render(
-        <SettingsProvider>
-          <ChatMessage
-            message$={observable<Message>({
-              role: 'user',
-              content: 'say hi',
-              timestamp: '2026-11-29T07:47:45Z',
-            })}
-            nextLogMessage$={observable<Message | undefined>(systemDump)}
-            conversationId="test-conversation"
-            onRetry={jest.fn()}
-          />
-        </SettingsProvider>
-      );
+    it.each([
+      ['wrapped', systemDump],
+      ['raw', { ...systemDump, content: creditDump }],
+    ])(
+      'shows the compact credit-limit cause inline after reload for a %s error',
+      (_kind, persistedError) => {
+        render(
+          <SettingsProvider>
+            <ChatMessage
+              message$={observable<Message>({
+                role: 'user',
+                content: 'say hi',
+                timestamp: '2026-11-29T07:47:45Z',
+              })}
+              nextLogMessage$={observable<Message | undefined>(persistedError)}
+              conversationId="test-conversation"
+              onRetry={jest.fn()}
+            />
+          </SettingsProvider>
+        );
 
-      expect(screen.getByText(description)).toBeInTheDocument();
-      expect(screen.queryByText(/previous_errors/)).not.toBeInTheDocument();
-    });
+        expect(screen.getByText(description)).toBeInTheDocument();
+        expect(screen.queryByText(/previous_errors/)).not.toBeInTheDocument();
+      }
+    );
 
     it('does not flag a prompt for a non-error system message containing credit JSON', () => {
       const prompt: Message = {
@@ -820,7 +826,9 @@ describe('isSystemSuccessContent', () => {
         content: 'run it',
         timestamp: '2026-11-29T07:47:45Z',
       };
-      expect(persistedPromptError(prompt, { ...systemDump, content: creditDump })).toBeUndefined();
+      expect(
+        persistedPromptError(prompt, { ...systemDump, content: `Command output:\n${creditDump}` })
+      ).toBeUndefined();
       expect(persistedPromptError(prompt, systemDump)).toBe(description);
     });
 

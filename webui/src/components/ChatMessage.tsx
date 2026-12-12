@@ -186,10 +186,10 @@ export function persistedPromptError(
   const content = next.content ?? '';
   const match = /^Error:\s*(\S[^\r\n]*)/.exec(content);
   // A provider credit-limit dump is JSON on one line; surface the compact
-  // cause in this single-line indicator instead of the raw diagnostic. Only
-  // `Error:` rows qualify: a non-error system message (e.g. `/shell` output)
-  // that merely contains credit JSON must not raise a failure indicator.
-  const presentation = match ? getApiErrorPresentation(content) : undefined;
+  // cause in this single-line indicator instead of the raw diagnostic. Use the
+  // same error classifier as the step row, including raw `Error code:` dumps;
+  // non-error system output containing credit JSON must not flag the prompt.
+  const presentation = isSystemErrorContent(content) ? getApiErrorPresentation(content) : undefined;
   const error = presentation?.details ? presentation.description : match?.[1].trim();
   if (!error) return undefined;
   // A retry that fails again appends another `Error:` system message, so the
