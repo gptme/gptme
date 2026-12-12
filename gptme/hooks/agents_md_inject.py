@@ -14,10 +14,12 @@ _loaded_agent_files_var ContextVar defined in prompts.py, which seeds it at star
 Subscribes to the centralized CWD_CHANGED hook type instead of independently
 tracking pre/post CWD values.
 
-In server mode (Flask), ContextVars don't propagate across HTTP request contexts, so
-_loaded_agent_files_var starts as None on each request. To avoid re-injecting
-already-loaded files, _get_loaded_files() falls back to scanning the conversation log
-for startup provenance and <agent-instructions> system messages.
+Each prompt build publishes a fresh loaded-files set (see prompt_workspace()),
+so a reused worker thread or a context copied into a step thread never carries
+another conversation's files. When no set is bound (for example a conversation
+resumed from a log after a restart), _get_loaded_files() falls back to scanning
+the conversation log for startup provenance and <agent-instructions> system
+messages to avoid re-injecting already-loaded files.
 
 Agent-identity guard: instruction files inside a *different gptme agent workspace*
 (a directory whose ``gptme.toml`` declares an ``[agent]`` name other than the
@@ -133,16 +135,32 @@ def _foreign_root_id(root: Path) -> str:
 def _get_loaded_files(log: Log | None = None) -> set[str]:
     """Get (or lazily initialize) the loaded agent files set for this context.
 
-    Normally populated by prompt_workspace() at session start. In server mode,
-    the ContextVar starts as None on each request (ContextVars don't propagate
-    across Flask request contexts). When the ContextVar is empty and a log is
-    provided, falls back to scanning the log for already-injected files to avoid
+    Normally populated by prompt_workspace() with a fresh set for each prompt
+    build, so a reused worker thread or a copy_context() step does not inherit
+    another conversation's files. When no set is bound (for example when a
+    conversation is resumed from a log after a restart) and a log is provided,
+    falls back to scanning the log for already-injected files to avoid
     re-injection after CWD changes.
     """
     files = _loaded_agent_files_var.get()
     if files is None:
         files = _derive_loaded_files_from_log(log) if log is not None else set()
         _loaded_agent_files_var.set(files)
+    elif log is not None:
+        # A set bound by a request/worker that did not build this conversation's
+        # prompt is stale. The log is authoritative for which files this
+        # conversation already injected, so replace a set that is missing any
+        # path recorded there. (Hashes and foreign notices are not compared:
+        # their log representation is not always identical to the in-memory key.)
+        derived = _derive_loaded_files_from_log(log)
+        derived_paths = {
+            entry
+            for entry in derived
+            if not entry.startswith((_HASH_PREFIX, _FOREIGN_PREFIX))
+        }
+        if derived_paths and not derived_paths <= files:
+            files = derived
+            _loaded_agent_files_var.set(files)
     return files
 
 

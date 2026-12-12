@@ -417,8 +417,7 @@ def test_prompt_workspace_captures_non_utf8_user_agent_file(
         lambda: SimpleNamespace(user=SimpleNamespace(prompt=SimpleNamespace(files=[]))),
     )
 
-    loaded: set[str] = set()
-    token = _loaded_agent_files_var.set(loaded)
+    token = _loaded_agent_files_var.set(set())
     try:
         msgs = list(
             prompt_workspace(
@@ -427,6 +426,8 @@ def test_prompt_workspace_captures_non_utf8_user_agent_file(
                 include_runtime_context=False,
             )
         )
+        loaded = _loaded_agent_files_var.get()
+        assert loaded is not None
     finally:
         _loaded_agent_files_var.reset(token)
 
@@ -523,8 +524,7 @@ def test_prompt_workspace_reads_utf8_agent_files_utf8_first(
         lambda: SimpleNamespace(user=SimpleNamespace(prompt=SimpleNamespace(files=[]))),
     )
 
-    loaded: set[str] = set()
-    token = _loaded_agent_files_var.set(loaded)
+    token = _loaded_agent_files_var.set(set())
     try:
         msgs = list(
             prompt_workspace(
@@ -533,6 +533,8 @@ def test_prompt_workspace_reads_utf8_agent_files_utf8_first(
                 include_runtime_context=False,
             )
         )
+        loaded = _loaded_agent_files_var.get()
+        assert loaded is not None
     finally:
         _loaded_agent_files_var.reset(token)
 
@@ -601,8 +603,7 @@ def test_prompt_workspace_unreadable_user_agent_file_keeps_other_instructions(
         lambda: SimpleNamespace(user=SimpleNamespace(prompt=SimpleNamespace(files=[]))),
     )
 
-    loaded: set[str] = set()
-    token = _loaded_agent_files_var.set(loaded)
+    token = _loaded_agent_files_var.set(set())
     try:
         msgs = list(
             prompt_workspace(
@@ -611,6 +612,8 @@ def test_prompt_workspace_unreadable_user_agent_file_keeps_other_instructions(
                 include_runtime_context=False,
             )
         )
+        loaded = _loaded_agent_files_var.get()
+        assert loaded is not None
     finally:
         _loaded_agent_files_var.reset(token)
 
@@ -627,3 +630,75 @@ def test_prompt_workspace_unreadable_user_agent_file_keeps_other_instructions(
     assert {item for item in loaded if item.startswith("ch:")} == {
         f"ch:{_content_hash(project_rules)}"
     }
+
+
+@pytest.mark.parametrize("entrypoint", ["get_prompt", "prompt_workspace"])
+def test_loaded_agent_files_do_not_leak_across_conversations(
+    tmp_path, monkeypatch, entrypoint
+):
+    """A copied context must not mutate another conversation's loaded-file set.
+
+    ContextVars copy their binding, not the mutable set they point at. A
+    server step thread (``copy_context()``) or a reused worker thread used to
+    add the second conversation's files to the first conversation's set, so
+    the first conversation could skip those files later (gptme#5982).
+    """
+    import contextvars
+
+    from gptme.prompts import _loaded_agent_files_var, get_prompt, prompt_workspace
+
+    home = tmp_path / "home"
+    ws_a = home / "conversation-a"
+    ws_b = home / "conversation-b"
+    ws_a.mkdir(parents=True)
+    ws_b.mkdir()
+    (ws_a / "AGENTS.md").write_text("# marker-a\n")
+    (ws_b / "AGENTS.md").write_text("# marker-b\n")
+    monkeypatch.setattr("gptme.prompts.workspace.Path.home", lambda: home)
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.config_path",
+        str(home / ".config" / "gptme" / "config.toml"),
+    )
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.get_config",
+        lambda: SimpleNamespace(user=SimpleNamespace(prompt=SimpleNamespace(files=[]))),
+    )
+
+    def load(workspace: Path):
+        if entrypoint == "get_prompt":
+            return get_prompt(
+                [],
+                prompt="short",
+                interactive=False,
+                workspace=workspace,
+                include_user_context=True,
+            )
+        return list(
+            prompt_workspace(
+                workspace,
+                include_user_context=True,
+                include_runtime_context=False,
+            )
+        )
+
+    token = _loaded_agent_files_var.set(None)
+    try:
+        load(ws_a)
+        set_a = _loaded_agent_files_var.get()
+        assert set_a is not None
+        assert str((ws_a / "AGENTS.md").resolve()) in set_a
+
+        ctx = contextvars.copy_context()
+
+        def run_b():
+            messages = load(ws_b)
+            return _loaded_agent_files_var.get(), messages
+
+        loaded_b, messages_b = ctx.run(run_b)
+
+        assert loaded_b is not set_a
+        assert str((ws_b / "AGENTS.md").resolve()) not in set_a
+        assert str((ws_b / "AGENTS.md").resolve()) in loaded_b
+        assert any("marker-b" in msg.content for msg in messages_b)
+    finally:
+        _loaded_agent_files_var.reset(token)

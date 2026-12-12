@@ -705,6 +705,14 @@ def get_prompt(
     if prompt == "full-noexamples":
         prompt = "full"
         include_examples = False
+    # A new conversation owns a fresh instruction-dedup set. A ContextVar
+    # bound by an earlier conversation on a pooled worker thread (or inherited
+    # via copy_context()) must not seed this one; prompt_workspace() publishes
+    # a new set while building the workspace sections (gptme#5982). Rebuilds of
+    # an existing conversation keep the set so files injected mid-session stay
+    # deduplicated.
+    if previous_messages is None:
+        _loaded_agent_files_var.set(None)
     recorded = (
         None
         if previous_messages is None
