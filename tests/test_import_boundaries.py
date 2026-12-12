@@ -125,6 +125,15 @@ assert BASIC_TESTS and PRACTICAL_TESTS
     assert result.returncode == 0, result.stderr
 
 
+def test_eval_leaderboard_wildcard_keeps_suite_constants():
+    result = _run_in_checkout(
+        "from gptme.eval.leaderboard import *; "
+        "assert BASIC_TESTS and PRACTICAL_TESTS; "
+        "assert callable(aggregate_results) and callable(parse_model_format)"
+    )
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize(
     ("module", "names"),
     [

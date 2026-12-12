@@ -23,6 +23,11 @@ import sys
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    BASIC_TESTS: frozenset[str]
+    PRACTICAL_TESTS: frozenset[str]
 
 logger = logging.getLogger(__name__)
 
@@ -1509,6 +1514,13 @@ def main():
         print(output, end="")
     else:
         print(output)
+
+
+# Preserve the previous wildcard export surface, including the lazy constants.
+__all__ = [name for name in globals() if not name.startswith("_")] + [
+    "BASIC_TESTS",
+    "PRACTICAL_TESTS",
+]
 
 
 if __name__ == "__main__":
