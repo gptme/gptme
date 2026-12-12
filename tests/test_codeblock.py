@@ -4116,3 +4116,33 @@ def test_openerless_closer_still_strips_reasoning(reasoning: str) -> None:
     """A real closer with no opener still strips the reasoning before it."""
     markdown = "```shell\nrm -rf x\n```\n" + reasoning + "```shell\nls\n```\n"
     assert Codeblock.iter_from_markdown(markdown) == [Codeblock("shell", "ls")]
+
+
+def test_escaped_backtick_does_not_open_inline_span() -> None:
+    """A backslash-escaped backtick is literal, so it cannot hide a real closer."""
+    markdown = (
+        "```shell\nrm -rf x\n```\n"
+        "Reasoning uses \\` literally </think> then ` prose.\n"
+        "```shell\nls\n```\n"
+    )
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("shell", "ls")]
+    # An escaped backslash leaves the backtick unescaped: still a span.
+    markdown = GREP + "Search \\\\`</think>` here.\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", "grep -rn think src/")
+    ]
+
+
+def test_escaped_first_backtick_of_run_opens_shorter_span() -> None:
+    """Escaping the first backtick of a run leaves the rest as a shorter opener."""
+    markdown = GREP + "See \\``</think>` tag.\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", "grep -rn think src/")
+    ]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_stray_backtick_run_before_openerless_closer_strips(streaming: bool) -> None:
+    """A stray run before a real closer does not hide it mid-stream (#6040)."""
+    markdown = "```shell\nrm -rf x\n```\nDon't use ``` here.</think>"
+    assert Codeblock.iter_from_markdown(markdown, streaming=streaming) == []
