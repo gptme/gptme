@@ -687,9 +687,14 @@ _EXEC_LANGS = frozenset(
         "py",  # python tool block type, executed like ipython
     }
 )
-# Keep shell quote tracking for executable shell tags. Heredocs use Bourne
-# shell syntax, which other executable tags such as fish and PowerShell lack.
-_SHELL_LANGS = _EXEC_LANGS - {"ipython", "py"}
+# Keep shell quote tracking for executable shell tags. Only Bourne-style shells
+# quote the way the scanner below does: a backslash escapes the next character
+# (but not inside single quotes), and a quote runs on across lines. PowerShell
+# escapes with a backtick, so `Get-ChildItem "C:\Users\"` is a finished
+# string that the scanner read as an open one; fish allows `\'` inside single
+# quotes. A block of theirs left the quote open and swallowed every block after
+# it. Heredocs are Bourne shell's too.
+_SHELL_LANGS = _EXEC_LANGS - {"ipython", "py", "fish", "ps1", "powershell"}
 _HEREDOC_LANGS = frozenset({"shell", "sh", "bash", "zsh", "ksh"})
 
 # A bare run cannot be both a closer and a tagged opener.
