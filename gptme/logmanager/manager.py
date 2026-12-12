@@ -992,6 +992,13 @@ class LogManager:
         if path := self._unreadable_transcripts.get(branch):
             raise UnreadableConversationError(path)
 
+    def _flush_before_switch(self) -> None:
+        # An unreadable current branch is only reachable from an unlocked load,
+        # holds nothing of ours to save, and write() would refuse it. Leaving it
+        # must not require writing it.
+        if self.current_branch not in self._unreadable_transcripts:
+            self.write()
+
     def write(self, branches=True, sync=False) -> None:
         """
         Writes to the conversation log.
@@ -1191,6 +1198,7 @@ class LogManager:
 
     def edit(self, new_log: Log | list[Message]) -> None:
         """Edits the log."""
+        self._require_writable_transcript()
         if isinstance(new_log, list):
             new_log = Log(new_log)
         self._save_backup_branch(type="edit")
@@ -1287,6 +1295,7 @@ class LogManager:
         gets ``msg`` appended at its end, or is left unchanged when
         ``append_if_missing`` is false.
         """
+        self._require_writable_transcript()
         msg = self._store_message_files(msg)
 
         def inserted(log: Log) -> Log:
@@ -1337,7 +1346,7 @@ class LogManager:
         message objects it leaves alone. No backup branch is saved. Writes
         when ``write`` is true, and returns whether anything changed.
         """
-
+        self._require_writable_transcript()
         changed = False
 
         def updated(log: Log) -> Log:
@@ -1554,6 +1563,7 @@ class LogManager:
         A trailing ``/undo`` command line counts like any other message: the
         command wrapper auto-undoes it before ``cmd_undo`` runs.
         """
+        self._require_writable_transcript()
         # don't save backup branch if undoing a command
         if self.log and not self.log[-1].content.startswith("/"):
             self._save_backup_branch(type="undo")
@@ -1710,7 +1720,11 @@ class LogManager:
     def branch(self, name: str) -> None:
         """Switches to a branch."""
         self._require_writable_transcript(name)
-        self.write()
+        if name not in self._branches:
+            # Creating a branch inherits history; an unreadable source is not
+            # an empty history, even if a readable view is selected.
+            self._require_writable_transcript()
+        self._flush_before_switch()
         if name == self.current_branch:
             return
         if name not in self._branches:
@@ -1788,7 +1802,7 @@ class LogManager:
         """
         if name not in self._views:
             raise ValueError(f"View '{name}' does not exist")
-        self.write()  # Save current state first
+        self._flush_before_switch()  # Save current state first
         self.current_view = name
         self._persist_current_view()
         # log getter now returns view when current_view is set
@@ -1796,7 +1810,7 @@ class LogManager:
 
     def switch_to_master(self) -> None:
         """Switch back to master (full uncompacted history)."""
-        self.write()  # Save current state first
+        self._flush_before_switch()  # Save current state first
         self.current_view = None
         self._persist_current_view()
         # log getter now returns branch when current_view is None
@@ -1836,7 +1850,11 @@ class LogManager:
         # Non-main views are intentionally not restored because doing so would
         # redirect later appends away from the requested branch. They must not
         # overwrite or clear the marker owned by the main branch either.
-        if self.current_branch != "main":
+        # Inspecting an unreadable main may select views in memory only.
+        if (
+            self.current_branch != "main"
+            or self.current_branch in self._unreadable_transcripts
+        ):
             return
         marker = self._current_view_marker()
         if self.current_view is None:
@@ -1865,6 +1883,16 @@ class LogManager:
             return
         if not name or "/" in name or "\\" in name or name not in self._views:
             logger.warning("Ignoring invalid current view marker: %r", name)
+            return
+        view = self._views[name]
+        if not view.messages and view.persisted_size:
+            # Bytes but no readable rows: selecting it would hide the readable
+            # history. Stay on master; a rewrite keeps its rows in a sidecar.
+            logger.warning(
+                "Ignoring current view %r: %s has no readable messages",
+                name,
+                view.persisted_path,
+            )
             return
         self.current_view = name
         logger.info("Restored active view: %s", name)
