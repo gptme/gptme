@@ -401,3 +401,78 @@ class TestHybridMatcherBm25Fallback:
         ctx = MatchContext(message="lesson about topic with details")
         results = matcher.match(corpus, ctx)
         assert len(results) <= 5
+
+    def test_short_natural_language_prompt_surfaces_topical_lesson(self):
+        """Short paraphrased prompts (no literal keywords) should match via BM25
+        when the corpus has enough distinct background lessons."""
+        corpus = [
+            make_lesson(
+                "browser-verification",
+                title="Browser Verification",
+                description="Verify web frontend CSS changes visually in Chrome before pushing a PR",
+                keywords=["push without browser check"],
+            ),
+            *[
+                make_lesson(
+                    f"bg-{i}",
+                    title=f"Background Topic {i}",
+                    description=f"unrelated workflow note number {i} covering storage network index",
+                    keywords=[],
+                )
+                for i in range(15)
+            ],
+        ]
+        matcher = make_matcher_no_embedder()
+        ctx = MatchContext(
+            message="How do I visually check my frontend CSS changes in Chrome before pushing?"
+        )
+        results = matcher.match(corpus, ctx)
+        slugs = [r.lesson.path.stem for r in results]
+        assert "browser-verification" in slugs
+
+    def test_long_repeated_offtopic_prompt_does_not_false_inject(self):
+        """Sublinear query-TF + stopword + overlap gating prevent repeated common
+        words in long off-topic prompts from triggering false BM25 injections."""
+        corpus = [
+            make_lesson(
+                "git-safety",
+                title="Shared Checkout Git Safety",
+                description="Never stash or reset in a shared git checkout edited by another session",
+                keywords=["git stash"],
+            ),
+            *[
+                make_lesson(
+                    f"bg-{i}",
+                    title=f"Agent Pattern {i}",
+                    description=f"autonomous agent task selection workflow pattern {i} with checks",
+                    keywords=[],
+                )
+                for i in range(20)
+            ],
+        ]
+        matcher = make_matcher_no_embedder()
+        long_offtopic = (
+            "Write a SQL query joining orders, customers, and shipments with window "
+            "functions for rolling 30-day revenue totals by region and product category. "
+        ) * 15
+        results = matcher.match(corpus, MatchContext(message=long_offtopic))
+        assert results == []
+
+    def test_keyword_score_does_not_penalize_more_synonyms(self):
+        """Adding extra synonym keywords must not reduce a lesson's _keyword_score."""
+        matcher = make_matcher_no_embedder()
+        narrow = make_lesson("narrow", keywords=["git stash"])
+        rich = make_lesson(
+            "rich",
+            keywords=[
+                "git stash",
+                "autostash",
+                "shared checkout",
+                "dirty tree",
+                "worktree",
+            ],
+        )
+        ctx = MatchContext(message="never run git stash here")
+        assert matcher._keyword_score(rich, ctx) == pytest.approx(
+            matcher._keyword_score(narrow, ctx)
+        )
