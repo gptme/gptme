@@ -1501,15 +1501,20 @@ class GptmeAgent:
             return _PromptResponse(stop_reason="cancelled")
         # Update last_activity timestamp for cleanup tracking
         session.touch()
-        # MCP import discovery (/mcp list, the imported-server advert) reads the
-        # session's workspace, not this process's launch cwd. Always rebind, so
-        # a previous prompt's session can't leak into this one.
-        from ..mcp.imports import set_discovery_workspace  # fmt: skip
-
-        set_discovery_workspace(Path(session.cwd) if session.cwd else None)
         log = session.log
         if log is None:
             raise RuntimeError("ACP sessions must have a log")
+        # MCP import discovery (/mcp list, the imported-server advert) reads the
+        # session's workspace, not this process's launch cwd. Always rebind, so
+        # a previous prompt's session can't leak into this one. A session that
+        # load_session() registered first has no cwd, so fall back to the
+        # workspace its log was created with.
+        from ..mcp.imports import set_discovery_workspace  # fmt: skip
+
+        workspace = Path(session.cwd) if session.cwd else log.workspace
+        set_discovery_workspace(
+            Path(workspace) if workspace and Path(workspace).is_dir() else None
+        )
 
         # Convert ACP prompt to gptme message
         msg = acp_content_to_gptme_message(prompt, "user")
