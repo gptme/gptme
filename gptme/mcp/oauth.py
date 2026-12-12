@@ -41,6 +41,7 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAu
 from pydantic import AnyUrl, ValidationError
 
 from ..dirs import get_config_dir
+from ..util.file_write import fsync_directory
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Iterator
@@ -154,7 +155,9 @@ class FileTokenStorage(TokenStorage):
     would leave the file unreadable and drop a refresh token the provider may
     already have rotated.
     Writes are fsynced to a private temporary file, then published with
-    ``os.replace`` so a crash cannot leave half a token file behind.
+    ``os.replace`` so a crash cannot leave half a token file behind. The
+    directory is synced best effort after the replace for power-loss durability
+    on filesystems where directory fsync is supported and succeeds.
     """
 
     def __init__(self, path: Path) -> None:
@@ -240,6 +243,7 @@ class FileTokenStorage(TokenStorage):
         except BaseException:
             Path(tmp_name).unlink(missing_ok=True)
             raise
+        fsync_directory(self.path.parent)
         # mkstemp already creates 0600; chmod keeps it after replacement on
         # platforms where the mode survives the rename differently.
         try:
