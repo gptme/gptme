@@ -56,6 +56,7 @@ from .openai_responses import (
     _keep_calls_outside_fences,
     _messages_dicts_to_responses_input,
     _obj_get,
+    _ResponseFunctionCall,
     _stream_responses_events,
     _tool_spec_to_responses_tool,
     served_model_from,
@@ -1425,10 +1426,15 @@ def chat(
                         (f"<think>\n{reasoning_text}\n</think>", False)
                     )
             elif item_type == "function_call":
-                name = canonical_tool_name(_obj_get(item, "name", "").strip())
-                call_id = _obj_get(item, "call_id", "").strip()
-                arguments = _obj_get(item, "arguments", "")
-                output_chunks.append((f"@{name}({call_id}): {arguments}", True))
+                call = _ResponseFunctionCall(
+                    item_id=(_obj_get(item, "id") or "").strip()
+                )
+                call.snapshot(item)
+                call.name = call.name.strip()
+                call.call_id = call.call_id.strip()
+                if chunk := call.chunk():
+                    # Non-streaming output joins all chunks with a newline below.
+                    output_chunks.append((chunk.removeprefix("\n"), True))
             elif item_type == "message":
                 parts: list[str] = []
                 for part in _obj_get(item, "content", []) or []:

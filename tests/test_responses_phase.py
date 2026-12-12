@@ -751,6 +751,39 @@ def test_opt_in_compaction_keeps_unmatched_tag_and_following_prose(
     assert compacted.content == text
 
 
+@pytest.mark.parametrize("provider", ["sdk", "sdk_nonstream"])
+@pytest.mark.parametrize(
+    ("status", "arguments"),
+    [("incomplete", "{}"), ("completed", '{"command":'), ("completed", "[]")],
+)
+def test_rejected_responses_call_is_not_saved_or_replayed(
+    monkeypatch: pytest.MonkeyPatch, provider: str, status: str, arguments: str
+) -> None:
+    items = [
+        _message("Checking.", "commentary"),
+        {
+            "type": "function_call",
+            "name": "shell",
+            "call_id": "rejected",
+            "status": status,
+            "arguments": arguments,
+        },
+        {
+            "type": "function_call",
+            "name": "shell",
+            "call_id": "call_1",
+            "arguments": '{"command":"pwd"}',
+        },
+    ]
+    msg = _reload(_generate(monkeypatch, provider, items, "terminal"), "json")
+    assert "rejected" not in msg.content
+    replay = _prepare(msg, provider)
+    assert replay[0]["content"] == "Checking."
+    assert [i["call_id"] for i in replay if i.get("type") == "function_call"] == [
+        "call_1"
+    ]
+
+
 def test_rejected_call_not_reinstated_and_no_opaque_data() -> None:
     from gptme.llm.responses_phase import ResponsesPhaseCapture
 
