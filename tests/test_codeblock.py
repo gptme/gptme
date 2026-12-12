@@ -940,6 +940,22 @@ EOF
 
 
 @pytest.mark.parametrize(
+    "opener", ["f() { case $1 in", "f() case $1 in", "time case $1 in"]
+)
+def test_quoted_command_substitution_case_after_function_or_time(opener: str) -> None:
+    close = "}; f a" if opener.startswith("f() {") else "f a"
+    shell = f"""echo "$({opener} a) cat <<'EOF'
+27" monitor
+EOF
+;; esac; {close})\""""
+    markdown = f'```shell\n{shell}\n```\n```python\nprint("after")\n```'
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", shell),
+        Codeblock("python", 'print("after")'),
+    ]
+
+
+@pytest.mark.parametrize(
     "shell", ['echo "$( [[ x == x || case == in ]] )"', 'echo "$(<case echo in y)"']
 )
 def test_quoted_command_substitution_non_keyword_case(shell: str) -> None:
