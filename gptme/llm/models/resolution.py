@@ -520,14 +520,14 @@ def _resolve_model(model: str) -> ModelMeta:
                     )
 
             # Unknown model, try to find base model properties (for variants with date suffixes)
-            base_props = _find_base_model_properties(provider, model_name)
+            base_props = _find_base_model_properties(provider, lookup_model_name)
             if base_props:
                 return ModelMeta(provider, model_name, **base_props)
 
             # Try closest-match heuristic: find the most similar known model.
             # Name the borrowed id. openrouter, gptme and local used to stay
             # silent, so a wrong rate card was easy to miss.
-            closest = _find_closest_model(provider, model_name)
+            closest = _find_closest_model(provider, lookup_model_name)
             if closest:
                 borrowed, closest_props = closest
                 log_warn_once(
