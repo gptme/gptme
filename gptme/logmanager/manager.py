@@ -340,6 +340,15 @@ class Log:
         if append_safe:
             with open(output, "a", encoding="utf-8") as file:
                 file.writelines(lines)
+                file.flush()
+                written = os.fstat(file.fileno())
+            current = output.stat()
+            if (written.st_dev, written.st_ino) != (current.st_dev, current.st_ino):
+                # Another writer replaced the file under our append, so the
+                # lines went to the orphaned inode (#5974). ``self`` still has
+                # the pre-append cursor: write again, which keeps the
+                # replacement's tail and rewrites with our messages.
+                return self.write_jsonl(path, append=True)
         else:
             # Never truncate an acknowledged transcript in place. A failed
             # rewrite leaves the old inode recoverable until replacement.
