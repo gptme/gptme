@@ -169,10 +169,18 @@ def _expand(
     return _VAR_RE.sub(sub, value)
 
 
+def _str_string(value: Any) -> str:
+    # Unquoted TOML true/false is the documented footgun: a server testing
+    # os.environ["FLAG"] == "true" never sees Python's "True". gptme's own [env]
+    # already lowercases booleans (gptme/config/models.py), so an imported one
+    # reads the same as a configured one.
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
 def _str_dict(value: Any) -> dict[str, str]:
     if not isinstance(value, dict):
         return {}
-    return {str(k): str(v) for k, v in value.items() if v is not None}
+    return {str(k): _str_string(v) for k, v in value.items() if v is not None}
 
 
 def _str_list(value: Any) -> list[str]:
