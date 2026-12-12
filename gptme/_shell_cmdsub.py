@@ -36,6 +36,7 @@ class _ShellContext:
     cmd_words: int = 0
     redirect: bool = False
     after_function: bool = False
+    after_for: bool = False
     # ``paren`` opened right after a command name: an empty ``()`` is a
     # function definition, so the body after it starts in command position.
     funcdef: bool = False
@@ -91,6 +92,7 @@ class _CmdSubContexts:
         context.cmd_words = 0
         context.redirect = False
         context.after_function = False
+        context.after_for = False
 
     def _pending_word(self, line: str, end: int) -> str | None:
         word = self.cmdsubs[-1].contexts[-1].word
@@ -134,6 +136,7 @@ class _CmdSubContexts:
             self._start_command(context)
             return
         if not context.cmd_pos:
+            context.after_for = False
             context.cmd_words += 1
             return
         if self.quoting != "posix" or text is None:
@@ -148,6 +151,9 @@ class _CmdSubContexts:
         elif text == "esac" and context.kind == "case":
             contexts.pop()
             contexts[-1].cmd_pos = False
+        elif text == "for":
+            context.cmd_pos = False
+            context.after_for = True
         elif text == "function":
             context.cmd_pos = False
             context.after_function = True

@@ -416,6 +416,13 @@ class _ShellFenceState(_CmdSubContexts):
                 line.startswith("((", i)
                 and (not self.in_word or _ARITHMETIC_KEYWORD.search(line, 0, i))
             ):
+                if self.cmdsubs and char == "(" and self.quoting == "posix":
+                    self._end_word(line, i)
+                    context = self.cmdsubs[-1].contexts[-1]
+                    if context.after_for:
+                        # Arithmetic for permits ``)) do`` / ``)) {`` without
+                        # a separator. Its body starts in command position.
+                        self._start_command(context)
                 self.arithmetic_depth = 2
                 self.in_word = True
                 i += 3 if char == "$" else 2

@@ -4481,6 +4481,28 @@ def test_quoted_command_substitution_array_assignment(shell: str) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("opener", "close"),
+    [
+        ("for ((i=0;i<1;i++)) do", "done"),
+        ("for ((i=0;i<1;i++)) {", "}"),
+        ("for ((i=0;i<1;i++)); do", "done"),
+        ("for i in $((1+1)); do", "done"),
+    ],
+)
+def test_quoted_command_substitution_case_in_for_loop(opener: str, close: str) -> None:
+    shell = f"""echo "$({opener} case $i in 0) cat <<'EOF'
+27" monitor
+EOF
+;; esac; {close})\""""
+    markdown = f'```shell\n{shell}\n```\n```python\nprint("after")\n```'
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", shell),
+        Codeblock("python", 'print("after")'),
+    ]
+    assert find_unterminated_heredocs(markdown) == []
+
+
 def test_quoted_command_substitution_case_after_line_continuation() -> None:
     """A trailing ``\\`` before ``case`` keeps the next line in command position."""
     shell = """echo "$(cd /tmp && \\
