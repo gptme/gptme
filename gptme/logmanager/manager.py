@@ -512,7 +512,7 @@ class Log:
                 # append was based on, not ``self``: its cursor is before the
                 # foreign tail, so a replacement that already holds our suffix
                 # would get it appended a second time (#5974).
-                cursor, size, file_id = resume_cursor
+                cursor, _, _ = resume_cursor
                 replacement = Log.read_jsonl(output)
                 if [m.to_dict() for m in replacement.messages[:cursor]] != [
                     json.loads(json.dumps(m.to_dict())) for m in messages[:cursor]
@@ -521,13 +521,21 @@ class Log:
                     # persisted prefix anymore: retry from the original cursor
                     # so that the replacement's tail is read and merged again.
                     return self.write_jsonl(path, append=True)
-                return self.replace(
-                    loaded=None,
-                    messages=messages,
-                    persisted=tuple(messages[:cursor]),
-                    persisted_path=output.resolve(),
-                    persisted_size=size,
-                    persisted_file_id=file_id,
+                # Use the replacement's cursor, not the old snapshot's byte
+                # size: equivalent JSON may have been compacted. Keep its tail
+                # and skip only our exact leading suffix already on disk.
+                pending = messages[cursor:]
+                disk_tail = replacement.messages[cursor:]
+                skipped = 0
+                while (
+                    skipped < len(disk_tail)
+                    and skipped < len(pending)
+                    and disk_tail[skipped].to_dict()
+                    == json.loads(json.dumps(pending[skipped].to_dict()))
+                ):
+                    skipped += 1
+                return replacement.replace(
+                    messages=replacement.messages + pending[skipped:]
                 ).write_jsonl(path, append=True)
             if info.st_size != acked_size:
                 return _log_from_disk(self, output)
