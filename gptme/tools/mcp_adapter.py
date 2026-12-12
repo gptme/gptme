@@ -305,6 +305,10 @@ def _restart_mcp_client(server_name: str, config: Config) -> MCPClient:
             clients[server_name] = new_client
     if current is not old_client:
         new_client.close()
+        if current is not None:
+            # Another reconnect (or an explicit reload) already won. Let the
+            # caller retry against it instead of failing a healthy connection.
+            return current
         raise RuntimeError(f"MCP server '{server_name}' changed while reconnecting")
 
     logger.info(f"Successfully restarted MCP client for {server_name}")
