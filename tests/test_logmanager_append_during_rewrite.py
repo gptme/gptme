@@ -504,3 +504,61 @@ def test_edited_foreign_tail_keeps_already_written_reply_once(
         "RESUME" if edit_tail else "resume",
         *expected_tail,
     ]
+
+
+def test_retained_multi_message_suffix_with_interleaved_foreign_row(tmp_path: Path):
+    jsonl_file = tmp_path / "conversation.jsonl"
+    stale = _stale_with_tail(jsonl_file).append(Message("assistant", "reply2"))
+    real_append = manager_module._append_payload_if_size
+    replaced = False
+
+    def append_then_replace(output, payload, expected_size, expected_file_id=None):
+        nonlocal replaced
+        result = real_append(output, payload, expected_size, expected_file_id)
+        if not replaced and result[0] == "ok":
+            replaced = True
+            _foreign_line(jsonl_file, "B1")
+            rows = jsonl_file.read_bytes().splitlines(keepends=True)
+            rows[3], rows[4] = rows[4], rows[3]
+            temporary = jsonl_file.with_suffix(".swap")
+            temporary.write_bytes(b"".join(rows))
+            os.replace(temporary, jsonl_file)
+        return result
+
+    with patch.object(
+        manager_module, "_append_payload_if_size", side_effect=append_then_replace
+    ):
+        saved = stale.write_jsonl(jsonl_file, append=True)
+    assert replaced
+    assert _contents(saved) == _contents(Log.read_jsonl(jsonl_file))
+    assert _contents(saved) == ["prompt", "resume", "reply", "B1", "reply2"]
+
+
+def test_read_cursor_counts_append_observed_during_iteration(tmp_path: Path):
+    jsonl_file = tmp_path / "conversation.jsonl"
+    Log([Message("user", "prompt")]).write_jsonl(jsonl_file, append=True)
+    original_size = jsonl_file.stat().st_size
+    real_parse = manager_module._parse_jsonl_message
+    appended = False
+
+    def parse_then_append(*args, **kwargs):
+        nonlocal appended
+        message = real_parse(*args, **kwargs)
+        if not appended:
+            appended = True
+            _foreign_line(jsonl_file, "resume")
+        return message
+
+    with patch.object(
+        manager_module, "_parse_jsonl_message", side_effect=parse_then_append
+    ):
+        loaded = Log.read_jsonl(jsonl_file)
+    assert _contents(loaded) == ["prompt", "resume"]
+    assert loaded.persisted_size == jsonl_file.stat().st_size
+    with open(jsonl_file, "r+b") as file:
+        file.truncate(original_size)
+    saved = loaded.append(Message("assistant", "reply")).write_jsonl(
+        jsonl_file, append=True
+    )
+    assert _contents(saved) == _contents(Log.read_jsonl(jsonl_file))
+    assert _contents(saved) == ["prompt", "resume", "reply"]

@@ -530,21 +530,14 @@ class Log:
                 # size: equivalent JSON may have been compacted. A foreign
                 # insertion may also precede our already-written suffix.
                 pending = messages[resume_cursor[0] :]
-                while cursor < len(replacement.messages) and pending:
-                    if replacement.messages[cursor].to_dict() == json.loads(
-                        json.dumps(pending[0].to_dict())
-                    ):
-                        break
-                    cursor += 1
-                disk_tail = replacement.messages[cursor:]
                 skipped = 0
-                while (
-                    skipped < len(disk_tail)
-                    and skipped < len(pending)
-                    and disk_tail[skipped].to_dict()
-                    == json.loads(json.dumps(pending[skipped].to_dict()))
-                ):
-                    skipped += 1
+                for retained in replacement.messages[cursor:]:
+                    if skipped == len(pending):
+                        break
+                    if retained.to_dict() == json.loads(
+                        json.dumps(pending[skipped].to_dict())
+                    ):
+                        skipped += 1
                 return replacement.replace(
                     messages=replacement.messages + pending[skipped:]
                 ).write_jsonl(path, append=True)
@@ -2688,10 +2681,16 @@ def _gen_read_jsonl(
         if snapshot is not None:
             snapshot.append(info)
         _file_mtime = datetime.fromtimestamp(info.st_mtime, tz=timezone.utc)
-        for line in file:
+        for line in iter(file.readline, ""):
             message = _parse_jsonl_message(line, path, _file_mtime)
             if message is not None:
                 yield message
+        if snapshot is not None:
+            # Record the bytes actually consumed, including appends observed
+            # during iteration, without adopting bytes appended after EOF.
+            fields = list(info)
+            fields[6] = file.tell()
+            snapshot[0] = os.stat_result(fields)
 
 
 def _preserve_skipped_rows(target: Path) -> None:
