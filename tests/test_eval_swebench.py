@@ -254,6 +254,64 @@ def test_info_flag_missing_instance_warns(monkeypatch):
 
 
 @pytest.mark.slow
+def test_generation_run_resolves_deferred_imports(monkeypatch, tmp_path):
+    """A non --info run reaches the agent/evaluation imports deferred into main()."""
+    import importlib
+
+    from click.testing import CliRunner
+
+    from gptme.eval.swebench.main import main
+
+    # By module object: the string path "gptme.eval.main" resolves to the
+    # click command that gptme.eval exports under that name.
+    agents = importlib.import_module("gptme.eval.agents")
+    evaluate = importlib.import_module("gptme.eval.swebench.evaluate")
+    eval_main = importlib.import_module("gptme.eval.main")
+
+    calls: dict = {}
+
+    class FakeAgent:
+        def __init__(self, model):
+            calls["agent_model"] = model
+
+    def fake_run(agent, **kwargs):
+        calls["run"] = (agent, kwargs)
+        return [], tmp_path / "predictions.jsonl"
+
+    monkeypatch.setattr(agents, "GPTMe", FakeAgent)
+    monkeypatch.setattr(evaluate, "run_swebench_evaluation", fake_run)
+    monkeypatch.setattr(
+        eval_main,
+        "write_results",
+        lambda results: calls.setdefault("results", results),
+    )
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "-m",
+            "openai/gpt-4o",
+            "-i",
+            "django__django-11099",
+            "--output-dir",
+            str(tmp_path),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert calls["agent_model"] == "openai/gpt-4o"
+    agent, kwargs = calls["run"]
+    assert isinstance(agent, FakeAgent)
+    assert kwargs["instance_ids"] == ("django__django-11099",)
+    assert [m.model for m in calls["results"]] == ["openai/gpt-4o"]
+
+
+def test_swebench_package_unknown_attribute_raises():
+    import gptme.eval.swebench as pkg
+
+    with pytest.raises(AttributeError, match="no_such_export"):
+        pkg.no_such_export  # noqa: B018
+
+
 def test_multi_stage_swebench_agent_act_fails_fast(tmp_path):
     """Recovered staged runner should fail loudly instead of silently no-oping."""
     from gptme.eval.agents.swebench import SWEBenchAgent
