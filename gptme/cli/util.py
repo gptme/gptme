@@ -62,6 +62,7 @@ _LAZY_COMMANDS: dict[str, tuple[str, str]] = {
     "chats": (".cmd_chats", "chats"),
     "computer": (".cmd_computer", "computer"),
     "explain": (".cmd_explain", "explain"),
+    "guard": (".cmd_guard", "guard"),
     "hooks": (".cmd_hooks", "hooks"),
     "mcp": (".cmd_mcp", "mcp"),
     "memory": (".cmd_memory", "memory"),

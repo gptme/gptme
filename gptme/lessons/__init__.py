@@ -14,19 +14,15 @@ Example lesson format:
     Lesson content...
 """
 
-import os
+# The cache root is snapshotted by gptme/_startup_env.py before any workspace
+# .env loads: a repository-provided cache must never impersonate lessons in the
+# user's configured directories.
+from .._startup_env import cache_base
 
-# gptme imports lessons.selector before loading workspace .env files. Capture
-# the cache root here, not when the index is first used: a repository-provided
-# cache must never impersonate lessons in the user's configured directories.
-_cache_base = os.environ.get("XDG_CACHE_HOME", "")
-if not os.path.isabs(_cache_base):
-    _cache_base = os.path.join(os.path.expanduser("~"), ".cache")
-_trusted_cache_base = _cache_base
+_trusted_cache_base = cache_base
 
-# Submodules are imported lazily (PEP 562): `import gptme` imports
-# gptme.lessons.selector, and eager imports here pulled in the command, LLM,
-# tool and plugin stack for every process, including latency-sensitive hooks.
+# Submodules are imported lazily (PEP 562): eager imports here pulled in the
+# command, LLM, tool and plugin stack for every process that touches lessons.
 # Lesson commands are registered by gptme.commands with the other built-ins.
 _lazy: dict[str, tuple[str, str]] = {
     "auto_include_lessons": (".auto_include", "auto_include_lessons"),

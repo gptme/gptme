@@ -1,0 +1,130 @@
+"""Pre-execution command guards shared by gptme and other agent harnesses.
+
+``check()`` runs every registered rule against a shell command line and returns
+a :class:`Decision`. The rules are guards against common mistakes, not a sandbox.
+
+This package must stay import-light (stdlib plus its own modules): external
+harnesses run it once per tool call. Do not import ``gptme.tools``,
+``gptme.message`` or anything that reaches the LLM stack.
+
+Plugins add rules through the ``gptme.guards`` entry-point group. The entry
+point's name is the rule's registry name and its value is a :data:`Rule`::
+
+    [project.entry-points."gptme.guards"]
+    merge-policy = "my_agent.guards:check_merge"
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from . import gh, git, tmux
+
+__all__ = ["ALLOW", "Decision", "Rule", "check", "register_rule"]
+
+ENTRYPOINT_GROUP = "gptme.guards"
+
+
+@dataclass(frozen=True)
+class Decision:
+    """What to do with a command, why, and which rule said so."""
+
+    action: Literal["allow", "deny", "ask"] = "allow"
+    reason: str = ""
+    rule: str = ""
+
+
+ALLOW = Decision()
+
+# ``(command, cwd, env)``; return None (or ALLOW) to leave the command alone.
+Rule = Callable[[str, Path, Mapping[str, str]], "Decision | None"]
+
+_rules: dict[str, Rule] = {}
+_plugins_loaded = False
+
+
+def _warn(message: str, name: str) -> None:
+    import logging  # only on failure: keeps hook startup cheap
+
+    logging.getLogger(__name__).warning(message, name, exc_info=True)
+
+
+def register_rule(name: str, rule: Rule) -> None:
+    """Add a rule. Names are unique, so a plugin cannot replace a built-in."""
+    if _rules.get(name, rule) is not rule:
+        raise ValueError(f"guard rule {name!r} is already registered")
+    _rules[name] = rule
+
+
+def _tmux_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
+    reason = tmux.detect(command, env.get("TMUX"))
+    return Decision("deny", reason, tmux.RULE) if reason else None
+
+
+def _git_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
+    if "git" not in command.translate(str.maketrans("", "", "'\"\\\n")):
+        return None
+    found = git.detect(command, cwd.resolve(), env=env)
+    return Decision("deny", found[1], found[0]) if found else None
+
+
+def _gh_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
+    reason = gh.evaluate(command)
+    return Decision("deny", reason, "gh-body-quoting") if reason else None
+
+
+register_rule("tmux-server", _tmux_rule)
+register_rule("git-safety", _git_rule)
+register_rule("gh-quoting", _gh_rule)
+
+
+def _load_plugins() -> None:
+    global _plugins_loaded
+    if _plugins_loaded:
+        return
+    _plugins_loaded = True
+    from importlib.metadata import entry_points
+
+    for ep in entry_points(group=ENTRYPOINT_GROUP):
+        try:
+            register_rule(ep.name, ep.load())
+        except Exception:
+            # A broken plugin must not make every command unrunnable.
+            _warn("Failed to load guard rule %r", ep.name)
+
+
+def check(
+    command: str,
+    *,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> Decision:
+    """Judge *command* as run from *cwd* with environment *env*.
+
+    The first ``deny`` wins; otherwise the first ``ask``; otherwise ``allow``.
+    A rule that raises denies the command (fail closed).
+    """
+    _load_plugins()
+    environ = os.environ if env is None else env
+    result = ALLOW
+    for name, rule in list(_rules.items()):
+        try:
+            decision = rule(command, Path(cwd or os.getcwd()), environ)
+        except Exception:
+            _warn("Guard rule %r failed", name)
+            decision = Decision(
+                "deny",
+                f"Blocked: guard rule {name!r} failed internally (fail closed).",
+                name,
+            )
+        if decision is None:
+            continue
+        if decision.action == "deny":
+            return decision
+        if decision.action == "ask" and result.action == "allow":
+            result = decision
+    return result

@@ -1,0 +1,239 @@
+"""``gptme.guards``: engine, harness adapters, gptme hook and import cost.
+
+One corpus runs through every harness format and gptme's own guardrail, so a
+command gets the same decision everywhere.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from gptme import guards
+from gptme.guards import adapters, shell
+from gptme.guards.shell import Op
+
+# 2026-12-08 incident and variants: all must be denied by the tmux rule.
+DENIED = [
+    "TMUX_TMPDIR=/tmp/scratch tmux kill-server",
+    "env TMUX_TMPDIR=/tmp/scratch timeout 5 tmux kill-server",
+    "tmux ls \\; kill-server",
+    "tmux ls\\; kill-server",
+    "tmux kill-server >/dev/null 2>&1 || true",
+    "bash <<'EOF'\nTMUX_TMPDIR=/tmp/s tmux kill-server\nEOF",
+    "cat <<EOF\n$(tmux kill-server)\nEOF",
+    "diff <(tmux kill-server) /dev/null",
+    "t'm'ux kill-server",
+    "(( n = 1<<2 ))\ntmux kill-server",
+]
+ALLOWED = [
+    "tmux -L scratch kill-server",
+    "echo 'tmux kill-server'",
+    "ls -la # tmux kill-server",
+    "find . -name '*.py' -exec grep -l kill {} \\;",
+    "grep -n 'TODO$' src/x.py 2>/dev/null",
+    'grep "^foo$" log > out',
+    r"IFS=$'\n' read -r a < f",
+]
+
+
+def _payload(fmt: str, command: str, cwd: Path) -> dict:
+    if fmt == "agy":
+        return {
+            "toolCall": {"name": "run_command", "args": {"CommandLine": command}},
+            "cwd": str(cwd),
+        }
+    return {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
+
+
+def _action(fmt: str, response: dict | None) -> str:
+    if fmt == "agy":
+        assert response is not None
+        return response["decision"]
+    if response is None:
+        return "allow"
+    return response["hookSpecificOutput"]["permissionDecision"]
+
+
+@pytest.fixture(autouse=True)
+def _no_tmux_env(monkeypatch):
+    monkeypatch.delenv("TMUX", raising=False)
+
+
+@pytest.mark.parametrize("fmt", adapters.FORMATS)
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [(c, "deny") for c in DENIED] + [(c, "allow") for c in ALLOWED],
+)
+def test_same_decision_in_every_format(fmt, command, expected, tmp_path):
+    response = adapters.respond(fmt, _payload(fmt, command, tmp_path))
+    assert _action(fmt, response) == expected
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [(c, True) for c in DENIED] + [(c, False) for c in ALLOWED],
+)
+def test_gptme_guardrail_agrees(command, expected, tmp_path):
+    from gptme.hooks.guardrails import _shell_text_block_reason
+
+    reason = _shell_text_block_reason(command, "shell command", tmp_path)
+    assert (reason is not None) is expected, reason
+
+
+def test_cwd_from_payload_selects_the_repo(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    payload = _payload("claude", "git add -A", tmp_path)
+    assert adapters.respond("claude", payload) is None  # unborn repo
+    subprocess.run([*git, "commit", "-qm", "x", "--allow-empty"], check=True)
+    response = adapters.respond("claude", payload)
+    assert response is not None
+    reason = response["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "[rule: git-broad-staging]" in reason
+    subprocess.run([*git, "config", "safety.allowBroadStaging", "true"], check=True)
+    assert adapters.respond("claude", payload) is None
+
+
+@pytest.mark.parametrize("fmt", adapters.FORMATS)
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        [],
+        {},
+        {"tool_name": "Read", "tool_input": {"command": "tmux kill-server"}},
+        {"tool_name": "Bash", "tool_input": "tmux kill-server"},
+        {"toolCall": {"name": "view_file", "args": {}}},
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": 1}}},
+    ],
+)
+def test_unrelated_or_malformed_payload_is_left_alone(fmt, payload):
+    assert _action(fmt, adapters.respond(fmt, payload)) == "allow"
+
+
+def test_ask_becomes_deny_for_codex(monkeypatch):
+    monkeypatch.setattr(guards, "_rules", {})
+    guards.register_rule("p", lambda *_: guards.Decision("ask", "sure?", "p"))
+    payload = _payload("claude", "ls", Path())
+    assert _action("claude", adapters.respond("claude", payload)) == "ask"
+    assert _action("codex", adapters.respond("codex", payload)) == "deny"
+    payload = _payload("agy", "ls", Path())
+    assert _action("agy", adapters.respond("agy", payload)) == "ask"
+
+
+def test_deny_beats_ask_and_a_failing_rule_denies(monkeypatch):
+    def boom(*_):
+        raise RuntimeError
+
+    monkeypatch.setattr(guards, "_rules", {})
+    guards.register_rule("a", lambda *_: guards.Decision("ask", "?", "a"))
+    guards.register_rule("b", boom)
+    assert guards.check("ls").action == "deny"
+    assert guards.check("ls").rule == "b"
+    with pytest.raises(ValueError, match="already registered"):
+        guards.register_rule("a", boom)
+
+
+def test_plugin_rules_load_from_entry_points(monkeypatch):
+    class EntryPoint:
+        def __init__(self, name, load):
+            self.name, self.load = name, load
+
+    def broken():
+        raise ImportError
+
+    deny = guards.Decision("deny", "no", "mine")
+    monkeypatch.setattr(guards, "_rules", {})
+    monkeypatch.setattr(guards, "_plugins_loaded", False)
+    monkeypatch.setattr(
+        "importlib.metadata.entry_points",
+        lambda group: [
+            EntryPoint("broken", broken),
+            EntryPoint("mine", lambda: lambda *_: deny),
+        ],
+    )
+    assert guards.check("ls") == deny
+
+
+def test_tokenizer_keeps_escaped_semicolon_as_a_word():
+    tokens = shell.tokenize("a \\; b; c")
+    assert tokens == ["a", ";", "b", ";", "c"]
+    assert [isinstance(t, Op) for t in tokens] == [False, False, False, True, False]
+
+
+@pytest.mark.parametrize("fmt", adapters.FORMATS)
+def test_main_reads_stdin(fmt, monkeypatch, capsys, tmp_path):
+    payload = json.dumps(_payload(fmt, DENIED[0], tmp_path))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+    assert adapters.main(["--format", fmt]) == 0
+    assert _action(fmt, json.loads(capsys.readouterr().out)) == "deny"
+
+
+def test_usage_error_does_not_exit_2(capsys):
+    # Exit 2 means "block the tool call" to a harness.
+    assert adapters.main(["--format", "nope"]) == 1
+
+
+_PROBE = """
+import io, sys
+sys.stdin = io.StringIO('{"tool_name":"Bash","tool_input":{"command":"ls"}}')
+sys.argv = ["gptme-util", "guard", "check", "--format", "claude"]
+from gptme.cli.util_entry import main
+try:
+    main()
+except SystemExit as e:
+    assert e.code == 0
+heavy = ("gptme.tools", "gptme.message", "gptme.llm", "gptme.hooks",
+         "gptme.lessons", "gptme.cli.util.", "click", "rich", "tomlkit")
+print([m for m in sys.modules if m == "gptme.cli.util" or m.startswith(heavy)
+       and m != "gptme.cli.util_entry"])
+"""
+
+
+def test_hook_path_imports_only_the_guards():
+    result = subprocess.run(
+        [sys.executable, "-c", _PROBE], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip() == "[]"
+
+
+def test_hook_latency():
+    # Target is 40 ms warm on a dev machine. The bound is loose so that a busy
+    # CI runner passes, but still catches importing the tool stack (~100 ms+).
+    def best(*args: str) -> float:
+        times = []
+        for _ in range(5):
+            start = time.perf_counter()
+            subprocess.run(
+                [sys.executable, *args], input="{}", text=True, check=True,
+                capture_output=True,
+            )  # fmt: skip
+            times.append(time.perf_counter() - start)
+        return min(times)
+
+    overhead = best("-m", "gptme.guards", "check", "--format", "claude") - best(
+        "-c", "pass"
+    )
+    assert overhead < 0.15
+
+
+def test_guardrail_hook_enforces_the_shared_rules(monkeypatch, tmp_path):
+    from gptme.hooks.guardrails import guardrail_hook
+    from gptme.tools.base import ToolUse
+
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    denied = guardrail_hook(
+        ToolUse("shell", [], "tmux kill-server"), workspace=tmp_path
+    )
+    assert denied is not None
+    assert "[rule: tmux-kill-server]" in str(denied.message)
+    allowed = ToolUse("shell", [], "tmux -L scratch kill-server")
+    assert guardrail_hook(allowed, workspace=tmp_path) is None

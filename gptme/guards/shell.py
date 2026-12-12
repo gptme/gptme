@@ -1,0 +1,653 @@
+"""Shell tokenizing shared by the guard rules. Stdlib only.
+
+Two entry points, and nothing is ever executed or expanded:
+
+* :func:`split_commands` is the strict model: simple commands of :class:`Word`
+  objects that keep their quoting structure. Syntax outside the model raises
+  :class:`Unsupported`. Use it when a rule must refuse what it cannot verify.
+* :func:`tokenize` is the one fallback for everything else: redirections,
+  heredocs, command substitutions, subshells and background jobs. Use it when a
+  rule needs to find the programs a command line runs. :func:`simple_commands`
+  groups its result.
+
+Neither is a full shell parser, and neither interprets nested program strings
+(``bash -c``, ``eval``).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+FragmentKind = Literal["single", "double", "unquoted", "escaped"]
+
+_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# Globs and brace lists that bash expands in unquoted text. ``{owner}`` alone is
+# not a brace expansion, so braces only count with a comma or ``..`` inside.
+_GLOB_RE = re.compile(r"[*?\[]|\{[^{}]*(?:,|\.\.)[^{}]*\}")
+
+
+class Unsupported(ValueError):
+    """Shell syntax outside the bounded tokenizer model."""
+
+
+@dataclass(frozen=True)
+class Fragment:
+    kind: FragmentKind
+    text: str
+    # True for unquoted/double text holding an unescaped ``$`` (a parameter
+    # reference the shell would expand). Single-quoted and escaped text never does.
+    expands: bool = False
+
+
+@dataclass(frozen=True)
+class Word:
+    fragments: tuple[Fragment, ...]
+
+    @property
+    def value(self) -> str:
+        """Literal text with quotes and escapes removed (no expansion applied)."""
+        return "".join(f.text for f in self.fragments)
+
+    @property
+    def expands(self) -> bool:
+        """True if the shell would expand a parameter reference in this word."""
+        return any(f.expands for f in self.fragments)
+
+    @property
+    def globs(self) -> bool:
+        """True if unquoted text would be pathname- or brace-expanded."""
+        unquoted = "".join(f.text for f in self.fragments if f.kind == "unquoted")
+        return bool(_GLOB_RE.search(unquoted))
+
+    @property
+    def dynamic(self) -> bool:
+        """True if the word's run-time value differs from its literal text."""
+        # Bash also expands tildes after =/: in assignment-shaped arguments
+        # such as gh api -f body=~. Conservatively refuse unquoted tildes
+        # anywhere; single-quoted/escaped literals remain available.
+        tilde = any("~" in f.text for f in self.fragments if f.kind == "unquoted")
+        return self.expands or self.globs or tilde
+
+
+def split_commands(command: str) -> list[tuple[Word, ...]]:
+    """Split *command* into simple commands of words.
+
+    Raises :class:`Unsupported` for syntax outside the model. Empty commands
+    (for example from ``;;`` or a trailing separator) are dropped.
+    """
+    return _Scanner(command).run()
+
+
+class _Scanner:
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.pos = 0
+        self.commands: list[tuple[Word, ...]] = []
+        self.words: list[Word] = []
+        self.frags: list[Fragment] | None = None  # word in progress, if any
+
+    def run(self) -> list[tuple[Word, ...]]:
+        text = self.text
+        while self.pos < len(text):
+            char = text[self.pos]
+            nxt = text[self.pos + 1] if self.pos + 1 < len(text) else ""
+            if char in " \t":
+                self._end_word()
+                self.pos += 1
+            elif char == "\n" or char == ";":
+                self._end_command()
+                self.pos += 1
+            elif char == "|":
+                self._end_command()
+                self.pos += 2 if nxt == "|" else 1
+            elif char == "&":
+                if nxt != "&":
+                    raise Unsupported("background jobs are not supported")
+                self._end_command()
+                self.pos += 2
+            elif char == "#" and self.frags is None:
+                end = text.find("\n", self.pos)
+                self.pos = len(text) if end == -1 else end
+            elif char in "()<>":
+                raise Unsupported(
+                    "grouping, subshells and redirections are not supported"
+                )
+            elif char == "'":
+                self._single_quoted()
+            elif char == '"':
+                self._double_quoted()
+            elif char == "\\":
+                self._escaped()
+            elif char == "$":
+                self._dollar()
+            elif char == "`":
+                raise Unsupported("command substitution is not supported")
+            else:
+                self._add("unquoted", char)
+                self.pos += 1
+        self._end_command()
+        return self.commands
+
+    def _add(self, kind: FragmentKind, text: str, expands: bool = False) -> None:
+        if self.frags is None:
+            self.frags = []
+        last = self.frags[-1] if self.frags else None
+        if last is not None and text and last.kind == kind and last.expands == expands:
+            self.frags[-1] = Fragment(kind, last.text + text, expands)
+        else:
+            self.frags.append(Fragment(kind, text, expands))
+
+    def _end_word(self) -> None:
+        if self.frags is not None:
+            self.words.append(Word(tuple(self.frags)))
+            self.frags = None
+
+    def _end_command(self) -> None:
+        self._end_word()
+        if self.words:
+            self.commands.append(tuple(self.words))
+            self.words = []
+
+    def _single_quoted(self) -> None:
+        close = self.text.find("'", self.pos + 1)
+        if close == -1:
+            raise Unsupported("unbalanced single quote")
+        self._add("single", self.text[self.pos + 1 : close])  # '' still makes a word
+        self.pos = close + 1
+
+    def _double_quoted(self) -> None:
+        if self.frags is None:
+            self.frags = []
+        text = self.text
+        j = self.pos + 1
+        while True:
+            if j >= len(text):
+                raise Unsupported("unbalanced double quote")
+            char = text[j]
+            if char == '"':
+                break
+            if char == "\\":
+                if j + 1 >= len(text):
+                    raise Unsupported("unbalanced double quote")
+                nxt = text[j + 1]
+                if nxt == "\n":
+                    raise Unsupported("backslash-newline continuation is not supported")
+                if nxt in '$`"\\':
+                    self._add("escaped", nxt)
+                else:
+                    self._add("double", "\\" + nxt)
+                    j += 2
+                    continue
+                j += 2
+            elif char == "`":
+                raise Unsupported("command substitution is not supported")
+            elif char == "$":
+                self._check_dollar_form(
+                    text[j + 1] if j + 1 < len(text) else "", quoted=True
+                )
+                self._add("double", "$", expands=True)
+                j += 1
+            else:
+                self._add("double", char)
+                j += 1
+        self.pos = j + 1
+
+    def _escaped(self) -> None:
+        if self.pos + 1 >= len(self.text):
+            raise Unsupported("trailing backslash")
+        nxt = self.text[self.pos + 1]
+        if nxt == "\n":
+            raise Unsupported("backslash-newline continuation is not supported")
+        self._add("escaped", nxt)
+        self.pos += 2
+
+    def _dollar(self) -> None:
+        nxt = self.text[self.pos + 1] if self.pos + 1 < len(self.text) else ""
+        self._check_dollar_form(nxt, quoted=False)
+        self._add("unquoted", "$", expands=True)
+        self.pos += 1
+
+    @staticmethod
+    def _check_dollar_form(nxt: str, *, quoted: bool) -> None:
+        # ``$(`` and ``${`` run or expand nested text. Outside double quotes,
+        # ``$'`` and ``$"`` start ANSI-C and locale quoting, which are refused
+        # too. Bare ``$NAME`` is kept and flagged as expanding.
+        if nxt in "({":
+            raise Unsupported(
+                "command or ${...} parameter substitution is not supported"
+            )
+        if not quoted and nxt in "'\"":
+            raise Unsupported("ANSI-C and locale quoting are not supported")
+
+
+# --- Command wrappers -------------------------------------------------------
+
+# Programs that run their remaining arguments as a command:
+# name -> (options that take a separate argument, positionals before the command).
+WRAPPERS: dict[str, tuple[frozenset[str], int]] = {
+    "env": (frozenset({"-u", "--unset", "-C", "--chdir"}), 0),
+    "sudo": (
+        frozenset(
+            {
+                "-u",
+                "-g",
+                "-h",
+                "-p",
+                "-C",
+                "-D",
+                "-R",
+                "-T",
+                "-U",
+                "--user",
+                "--group",
+                "--host",
+                "--prompt",
+                "--close-from",
+                "--chdir",
+                "--role",
+                "--command-timeout",
+                "--other-user",
+            }
+        ),
+        0,
+    ),
+    "doas": (frozenset({"-u", "-C"}), 0),
+    "timeout": (frozenset({"-s", "-k", "--signal", "--kill-after"}), 1),
+    "nice": (frozenset({"-n", "--adjustment"}), 0),
+    "ionice": (frozenset({"-c", "-n", "-p", "-P", "-u", "--class", "--classdata"}), 0),
+    "setsid": (frozenset(), 0),
+    "stdbuf": (frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}), 0),
+    "time": (frozenset({"-f", "-o", "--format", "--output"}), 0),
+    "watch": (frozenset({"-n", "--interval", "-q", "--equexit"}), 0),
+    "xargs": (
+        frozenset(
+            {
+                "-I",
+                "-n",
+                "-P",
+                "-L",
+                "-s",
+                "-d",
+                "-a",
+                "-E",
+                "--max-args",
+                "--max-procs",
+                "--max-lines",
+                "--max-chars",
+                "--delimiter",
+                "--arg-file",
+                "--eof",
+            }
+        ),
+        0,
+    ),
+    "flock": (frozenset({"-w", "--timeout", "-E", "--conflict-exit-code"}), 1),
+    "chronic": (frozenset(), 0),
+    "unbuffer": (frozenset(), 0),
+    "command": (frozenset(), 0),
+    "exec": (frozenset({"-a"}), 0),
+    "nohup": (frozenset(), 0),
+    "builtin": (frozenset(), 0),
+}
+# Shell keywords that may precede a command in the same simple command.
+_KEYWORDS = frozenset(
+    {"if", "then", "elif", "else", "do", "while", "until", "coproc", "!", "{"}
+)
+
+
+def strip_wrappers(argv: Sequence[str]) -> list[str]:
+    """Drop leading assignments, shell keywords and command-running wrappers."""
+    args = list(argv)
+    while args:
+        word = args[0]
+        head = os.path.basename(word)
+        if _ASSIGNMENT_RE.match(word) or word in _KEYWORDS:
+            args.pop(0)
+            continue
+        if head not in WRAPPERS:
+            break
+        with_arg, positionals = WRAPPERS[head]
+        args.pop(0)
+        while args and args[0].startswith("-") and args[0] != "-":
+            opt = args.pop(0)
+            if opt == "--":
+                break
+            if opt in with_arg and args:
+                args.pop(0)
+        if head == "env":
+            while args and _ASSIGNMENT_RE.match(args[0]):
+                args.pop(0)
+        for _ in range(positionals):
+            if args:
+                args.pop(0)
+    return args
+
+
+# --- Lenient fallback ------------------------------------------------------
+
+
+class Op(str):
+    """A shell operator token, as opposed to a word with the same text (typed ``\\;``)."""
+
+
+_HEREDOC_RE = re.compile(r"""(['"]?)([^\s;&|()<>'"]+)\1""")
+_OPERATORS = ("&&", "||", ";;", "|&", ";", "&", "|", "(", ")")
+# Operators that do not end the pipeline a heredoc belongs to.
+_PIPELINE_OPS = ("|", "|&", "(", ")")
+_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
+
+
+def _heredoc_header(command: str, i: int) -> tuple[str, bool, bool, int] | None:
+    """Parse ``<<[-] DELIM`` at *i*: ``(delimiter, strip_tabs, quoted, end)``."""
+    j = i + 2
+    strip_tabs = command.startswith("-", j)
+    j += strip_tabs
+    while j < len(command) and command[j] in " \t":
+        j += 1
+    escaped = command.startswith("\\", j)
+    j += escaped
+    m = _HEREDOC_RE.match(command, j)
+    if m is None:
+        return None
+    return m.group(2), strip_tabs, escaped or bool(m.group(1)), m.end()
+
+
+def _heredoc_body(
+    command: str, i: int, delimiter: str, strip_tabs: bool
+) -> tuple[str, bool, int]:
+    """Read a body starting at *i*: ``(body, terminated, end)``."""
+    lines: list[str] = []
+    n = len(command)
+    while i < n:
+        newline = command.find("\n", i)
+        end = n if newline < 0 else newline
+        line = command[i:end]
+        i = end + 1
+        if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+            return "\n".join(lines), True, i
+        lines.append(line)
+    return "\n".join(lines), False, i
+
+
+def _substitution_end(command: str, start: int) -> int | None:
+    """Index just past the command substitution starting at *start*.
+
+    *start* is at a backtick or at the ``$`` of ``$(``. Returns None when it
+    is not closed.
+    """
+    n = len(command)
+    if command[start] == "`":
+        j = start + 1
+        while j < n:
+            if command[j] == "\\":
+                j += 2
+            elif command[j] == "`":
+                return j + 1
+            else:
+                j += 1
+        return None
+    depth, j = 0, start + 1
+    heredocs: list[tuple[str, bool]] = []  # bodies start after this line
+    while j < n:
+        c = command[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == "\n" and heredocs:
+            # Skip each body: a commit message's ")" must not end the
+            # substitution early.
+            j += 1
+            for delimiter, strip_tabs in heredocs:
+                j = _heredoc_body(command, j, delimiter, strip_tabs)[2]
+            heredocs.clear()
+            continue
+        if command.startswith("<<", j) and not command.startswith("<<<", j):
+            header = _heredoc_header(command, j)
+            if header is None:
+                return None
+            heredocs.append(header[:2])
+            j = header[3]
+            continue
+        if c == "'":
+            close = command.find("'", j + 1)
+            if close < 0:
+                return None
+            j = close + 1
+            continue
+        if c == '"':
+            j += 1
+            while j < n and command[j] != '"':
+                j += 2 if command[j] == "\\" else 1
+            if j >= n:
+                return None
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        j += 1
+    return None
+
+
+def _body_substitutions(body: str) -> list[str]:
+    """Subshell tokens for the substitutions an unquoted heredoc body runs."""
+    out: list[str] = []
+    i, n = 0, len(body)
+    while i < n:
+        if body[i] == "\\":
+            i += 2
+        elif body[i] == "`" or body.startswith("$(", i):
+            end = _substitution_end(body, i)
+            if end is None:
+                i += 1
+                continue
+            inner = tokenize(body[i + (1 if body[i] == "`" else 2) : end - 1])
+            out += [Op("("), *(inner or []), Op(")")]
+            i = end
+        else:
+            i += 1
+    return out
+
+
+def _feeds_shell(pipeline: list[str]) -> bool:
+    """True if a command in this pipeline is a shell that may read stdin."""
+    command: list[str] = []
+    for token in [*pipeline, Op(";")]:
+        if not isinstance(token, Op):
+            command.append(token)
+            continue
+        args = strip_wrappers(command)
+        if args and os.path.basename(args[0]) in _SHELLS:
+            return True
+        command = []
+    return False
+
+
+def tokenize(command: str) -> list[str] | None:
+    """Split *command* into words and :class:`Op` tokens, roughly like a shell.
+
+    Quotes and backslashes are removed, ``#`` comments dropped, newlines become
+    ``;``, and redirections (with their targets) are left out of the words. A
+    command substitution stays inside its word, and its own command is added as
+    a subshell before the command containing it. A heredoc body is data, unless
+    its pipeline runs a shell (then it is tokenized as commands), its unquoted
+    text substitutes commands, or it is never terminated (fail closed).
+    Returns None for unbalanced quotes or substitutions.
+    """
+    tokens: list[str] = []
+    word: list[str] = []
+    in_word = False
+    drop_next_word = False
+    # (delimiter, strip_tabs, quoted, token index of the redirection),
+    # waiting for the end of the header line
+    pending: list[tuple[str, bool, bool, int]] = []
+    # (body, quoted, terminated, token index) resolved once pipelines are known
+    heredocs: list[tuple[str, bool, bool, int]] = []
+    i, n = 0, len(command)
+    cmd_start = 0  # where the current command's tokens begin
+
+    def substitute(start: int) -> int | None:
+        """Queue the substitution at *start* as a subshell; return its end."""
+        nonlocal cmd_start
+        end = _substitution_end(command, start)
+        if end is None:
+            return None
+        inner_start = start + 1 if command[start] == "`" else start + 2
+        inner = tokenize(command[inner_start : end - 1])
+        if inner is None:
+            return None
+        subshell = [Op("("), *inner, Op(")"), Op("&&")]
+        tokens[cmd_start:cmd_start] = subshell
+        # Heredocs of this command moved along with it.
+        pending[:] = [
+            (*item[:3], item[3] + len(subshell) if item[3] >= cmd_start else item[3])
+            for item in pending
+        ]
+        cmd_start += len(subshell)
+        return end
+
+    def end_word() -> None:
+        nonlocal in_word, drop_next_word
+        if in_word:
+            if drop_next_word:
+                drop_next_word = False
+            else:
+                tokens.append("".join(word))
+        word.clear()
+        in_word = False
+
+    while i < n:
+        c = command[i]
+        if c == "\\" and i + 1 < n:
+            if command[i + 1] != "\n":  # \<newline> continues the line
+                word.append(command[i + 1])
+                in_word = True
+            i += 2
+        elif c == "'":
+            close = command.find("'", i + 1)
+            if close < 0:
+                return None
+            word.append(command[i + 1 : close])
+            in_word = True
+            i = close + 1
+        elif c == '"':
+            j, buf = i + 1, []
+            while j < n and command[j] != '"':
+                if command[j] == "\\" and j + 1 < n and command[j + 1] in '"\\$`\n':
+                    if command[j + 1] != "\n":
+                        buf.append(command[j + 1])
+                    j += 2
+                elif command[j] == "`" or command.startswith("$(", j):
+                    end = substitute(j)
+                    if end is None:
+                        return None
+                    buf.append(command[j:end])
+                    j = end
+                else:
+                    buf.append(command[j])
+                    j += 1
+            if j >= n:
+                return None
+            word.append("".join(buf))
+            in_word = True
+            i = j + 1
+        elif c == "`" or command.startswith("$(", i):
+            end = substitute(i)
+            if end is None:
+                return None
+            word.append(command[i:end])
+            in_word = True
+            i = end
+        elif c == "#" and not in_word:
+            newline = command.find("\n", i)
+            i = n if newline < 0 else newline
+        elif c == "\n":
+            end_word()
+            # A trailing |, && or || continues onto the next line.
+            last = tokens[-1] if tokens else None
+            if not (isinstance(last, Op) and last in ("|", "|&", "&&", "||")):
+                tokens.append(Op(";"))
+            cmd_start = len(tokens)
+            i += 1
+            for delimiter, strip_tabs, quoted, at in pending:
+                body, terminated, i = _heredoc_body(command, i, delimiter, strip_tabs)
+                heredocs.append((body, quoted, terminated, at))
+            pending.clear()
+        elif c in " \t":
+            end_word()
+            i += 1
+        elif command.startswith("<<", i) and not command.startswith("<<<", i):
+            end_word()
+            header = _heredoc_header(command, i)
+            if header is None:
+                return None
+            pending.append((*header[:3], len(tokens)))
+            i = header[3]
+        elif c in "<>" or command.startswith("&>", i):
+            # A redirection: drop a pending fd number and the target word.
+            if in_word and "".join(word).isdigit():
+                word.clear()
+                in_word = False
+            end_word()
+            i += 1
+            while i < n and command[i] in "<>&|":
+                i += 1
+            # `<(cmd)` is a process substitution: its words are a command.
+            drop_next_word = not command.startswith("(", i)
+        elif c in ";&|()":
+            end_word()
+            drop_next_word = False
+            op = next(o for o in _OPERATORS if command.startswith(o, i))
+            tokens.append(Op(op))
+            cmd_start = len(tokens)
+            i += len(op)
+        else:
+            word.append(c)
+            in_word = True
+            i += 1
+    end_word()
+
+    # Last first, so earlier insertion indexes stay valid.
+    for body, quoted, terminated, at in reversed(heredocs):
+        start = end = at
+        while start > 0:
+            token = tokens[start - 1]
+            if isinstance(token, Op) and token not in _PIPELINE_OPS:
+                break
+            start -= 1
+        while end < len(tokens):
+            token = tokens[end]
+            if isinstance(token, Op) and token not in _PIPELINE_OPS:
+                break
+            end += 1
+        extra: list[str] = []
+        if not terminated or _feeds_shell(tokens[start:end]):
+            inner = tokenize(body)
+            if inner is None:
+                return None
+            extra = [Op(";"), Op("("), *inner, Op(")")]
+        elif not quoted and (substitutions := _body_substitutions(body)):
+            extra = [Op(";"), *substitutions]
+        tokens[end:end] = extra
+    return tokens
+
+
+def simple_commands(tokens: list[str]) -> list[list[str]]:
+    """The argument lists of every simple command in *tokens*."""
+    commands: list[list[str]] = []
+    argv: list[str] = []
+    for token in [*tokens, Op(";")]:
+        if isinstance(token, Op):
+            if argv:
+                commands.append(argv)
+                argv = []
+        else:
+            argv.append(token)
+    return commands
