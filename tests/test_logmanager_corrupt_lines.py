@@ -258,6 +258,9 @@ def test_cli_resume_refuses_to_modify_unreadable_transcript(
     chat = importlib.import_module("gptme.chat")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(chat, "init", lambda *args, **kwargs: None)
+    # The CLI's logging setup replaces the process-wide handlers. Keep this
+    # resume regression from changing logging for later tests.
+    monkeypatch.setattr("gptme.init.init_logging", lambda *args, **kwargs: None)
     logfile = _write(get_logs_dir() / "corrupt-resume", UNREADABLE)
     sent: list[str] = []
 
