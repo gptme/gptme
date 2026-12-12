@@ -107,4 +107,4 @@ def test_empty_prefix_with_nonzero_cursor_does_not_adopt_foreign_tail(
         file.write(json.dumps(Message("user", "later row").to_dict()) + "\n")
 
     assert not log._can_append(path)
-    assert log._concurrent_tail(path) == (0, (), None)
+    assert log._concurrent_tail(path) == (0, (), None, None)
