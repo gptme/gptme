@@ -1045,3 +1045,89 @@ def test_autouse_fixture_isolates_memory_roots_from_mocked_config():
     assert not any(roots[0].path.iterdir())
     with patch("gptme.tools.lessons.get_config", return_value=MagicMock()):
         assert _get_memory_lessons(None) == []
+
+
+# --- Slash-invoked skills must not re-match themselves (gptme/gptme#6001) ---
+
+
+def _skill(name: str, body: str) -> Lesson:
+    return Lesson(
+        path=Path(f"/skills/{name}/SKILL.md"),
+        metadata=LessonMetadata(name=name),
+        title=name,
+        description="test skill",
+        category="skills",
+        body=body,
+    )
+
+
+def _skill_prompt(skill: Lesson, args: str = "") -> Message:
+    from gptme.lessons.skill_commands import build_skill_prompt
+
+    content = build_skill_prompt(skill, MagicMock(), args, args.split())
+    return Message("user", content, metadata={"skill_invocation_id": "inv-1"})
+
+
+class TestSlashInvokedSkillIsNotAmbientMatched:
+    def _run_hook(self, messages: list[Message], lessons: list[Lesson]):
+        manager = MagicMock()
+        manager.log.messages = messages
+        manager.chat_id = "test-chat"
+        config = MagicMock()
+        config.get_env_bool.side_effect = lambda key, default: default
+        config.get_env.return_value = None
+        idx = MagicMock()
+        idx.lessons = lessons
+        with (
+            patch("gptme.tools.lessons.get_config", return_value=config),
+            patch("gptme.tools.lessons._get_lesson_index", return_value=idx),
+            patch("gptme.tools.lessons.active_matches", side_effect=lambda _i, m: m),
+        ):
+            return list(auto_include_lessons_hook(manager))
+
+    @pytest.mark.parametrize(
+        ("name", "body"),
+        [
+            # Long name: also mentioned in its own body.
+            ("python-repl", "Use the python-repl to evaluate snippets."),
+            # Short name: matched only through the /skill:plan header.
+            ("plan", "Write a step-by-step plan before editing."),
+        ],
+    )
+    def test_invoked_skill_is_not_reincluded(self, name: str, body: str):
+        skill = _skill(name, body)
+        assert self._run_hook([_skill_prompt(skill)], [skill]) == []
+
+    def test_invoked_skill_stays_deduped_on_later_turns(self):
+        skill = _skill("plan", "Write a step-by-step plan before editing.")
+        messages = [
+            _skill_prompt(skill),
+            _msg("assistant", "Here is the plan."),
+            _msg("user", "now run /skill:plan again mentally"),
+        ]
+        assert self._run_hook(messages, [skill]) == []
+
+    def test_other_lessons_still_match_skill_body_and_args(self):
+        skill = _skill("plan", "Write a plan. Consider the database migration.")
+        by_body = _lesson("/lessons/db.md", "DB", keywords=["database migration"])
+        by_args = _lesson("/lessons/auth.md", "Auth", keywords=["oauth refresh"])
+        results = self._run_hook(
+            [_skill_prompt(skill, "fix oauth refresh")], [skill, by_body, by_args]
+        )
+        assert len(results) == 1
+        content = results[0].content
+        assert "/lessons/db.md" in content
+        assert "/lessons/auth.md" in content
+        assert "/skills/plan/SKILL.md" not in content
+
+    def test_typed_header_without_invocation_metadata_still_matches(self):
+        skill = _skill("plan", "Write a plan.")
+        results = self._run_hook([_msg("user", "Skill invoked: /skill:plan")], [skill])
+        assert len(results) == 1
+        assert "/skills/plan/SKILL.md" in results[0].content
+
+    def test_extract_message_content_drops_skill_header(self):
+        skill = _skill("plan", "Write a plan.")
+        content = _extract_message_content([_skill_prompt(skill, "now")])
+        assert "skill:plan" not in content
+        assert content == "now\n\nWrite a plan."

@@ -735,6 +735,26 @@ class TestClosestModelMatch:
             get_model("xai/grok-5")
         assert "using metadata from grok-4.6" in caplog.text
 
+    @patch(
+        "gptme.llm.models.listing._get_models_for_provider",
+        side_effect=Exception("offline"),
+    )
+    def test_host_suffix_does_not_defeat_date_strip(self, fetch, caplog):
+        """An @host suffix is routing, not part of the name the date strip sees."""
+        from gptme.llm.models.resolution import _logged_warnings
+
+        _logged_warnings.clear()
+        with caplog.at_level(logging.WARNING):
+            dated = get_model(
+                "openrouter/anthropic/claude-sonnet-5.5-20261201@anthropic"
+            )
+        base = get_model("openrouter/anthropic/claude-sonnet-5.5")
+        assert dated.model == "anthropic/claude-sonnet-5.5-20261201@anthropic"
+        assert dated.context == base.context
+        assert dated.price_input == base.price_input
+        assert "using metadata from" not in caplog.text
+        fetch.assert_called_once_with("openrouter", dynamic_fetch=True)
+
     def test_local_and_gptme_unknown_models_warn(self, caplog):
         from gptme.llm.models.resolution import _logged_warnings
 

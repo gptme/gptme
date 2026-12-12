@@ -41,6 +41,13 @@ _REPO_ROOT = str(Path(__file__).parent.parent)
         # gptme-attest --help must not resolve a default model (gptme.llm).
         ("gptme.attestation", "gptme.llm"),
         ("gptme.cli.cmd_attest", "gptme.llm"),
+        # Light MCP helpers must not load the registry or its HTTP dependency.
+        ("gptme.mcp", "requests"),
+        ("gptme.mcp", "tomlkit"),
+        ("gptme.mcp.imports", "requests"),
+        ("gptme.mcp.display", "gptme.mcp.registry"),
+        ("gptme.mcp.pinning", "gptme.mcp.registry"),
+        ("gptme.mcp.launch_code", "gptme.mcp.registry"),
     ],
 )
 def test_module_does_not_import(module: str, heavy: str):
@@ -99,6 +106,56 @@ def _run_in_checkout(code: str) -> subprocess.CompletedProcess[str]:
         check=False,
         env=env,
     )
+
+
+def test_mcp_registry_reexports_stay_available():
+    result = _run_in_checkout(
+        "import gptme.mcp as p;"
+        "from gptme.mcp import (MCPRegistry, MCPServerInfo, "
+        "format_server_details, format_server_list);"
+        "from gptme.mcp import registry;"
+        "names = ('MCPRegistry', 'MCPServerInfo', 'format_server_details', "
+        "'format_server_list');"
+        "assert all(getattr(p, n) is getattr(registry, n) for n in names);"
+        "assert (MCPRegistry, MCPServerInfo, format_server_details, format_server_list) == "
+        "tuple(getattr(registry, n) for n in names)"
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_mcp_registry_submodule_still_reachable_as_attribute():
+    result = _run_in_checkout(
+        "import gptme.mcp as p;"
+        "m = p.registry;"
+        "from gptme.mcp.registry import MCPRegistry;"
+        "assert m.MCPRegistry is MCPRegistry;"
+        "assert p.registry is m"
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_mcp_dir_lists_registry_exports_without_importing_registry():
+    result = _run_in_checkout(
+        "import sys, gptme.mcp as p;"
+        "names = dir(p);"
+        "assert all(n in names for n in ('MCPRegistry', 'MCPServerInfo', "
+        "'format_server_details', 'format_server_list', 'registry'));"
+        "assert 'gptme.mcp.registry' not in sys.modules"
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_unknown_mcp_attribute_still_raises():
+    result = _run_in_checkout(
+        "import gptme.mcp as p\n"
+        "try:\n"
+        "    p.no_such_thing\n"
+        "except AttributeError as exc:\n"
+        "    assert 'no_such_thing' in str(exc)\n"
+        "else:\n"
+        "    raise AssertionError('missing AttributeError')\n"
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_setup_config_from_cli_still_importable_from_package():

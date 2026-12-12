@@ -251,6 +251,31 @@ Execute Python code interactively.
     assert "Execute Python code interactively." in lesson_msg.content
 
 
+def test_auto_include_skips_slash_invoked_skill(tmp_path: Path, monkeypatch):
+    """A /skill:<name> prompt carries the body already; its header must not re-match it."""
+    skill_dir = tmp_path / "skills" / "python-repl"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: python-repl\ndescription: Use the python-repl\n---\n\n"
+        "# Python REPL Skill\n\nUse the python-repl for computations.\n"
+    )
+    monkeypatch.setattr(
+        LessonIndex, "_default_dirs", staticmethod(lambda: [tmp_path / "skills"])
+    )
+    clear_cache()
+    from gptme.lessons.skill_commands import build_skill_prompt
+
+    index = LessonIndex()
+    (skill,) = index.lessons
+    prompt = build_skill_prompt(skill, index, "", [])
+    invoked = Message("user", prompt, metadata={"skill_invocation_id": "inv-1"})
+    typed = Message("user", prompt)
+
+    assert len(auto_include_lessons([Message("system", "S"), invoked])) == 2
+    # Without invocation metadata the same text is ordinary user prose.
+    assert len(auto_include_lessons([Message("system", "S"), typed])) == 3
+
+
 # --- Randomized lesson dropout (causal LOO measurement) ---
 
 from gptme.lessons.auto_include import (

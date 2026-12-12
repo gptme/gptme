@@ -12,9 +12,10 @@ fall back to the generic LLM checkpoint path.
 """
 
 import logging
-from typing import TYPE_CHECKING, cast
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
 
-from ...message import Message, MessageMetadata
+from ...message import Message, MessageMetadata, UsageData
 
 if TYPE_CHECKING:
     from anthropic.types.beta import (
@@ -25,10 +26,22 @@ if TYPE_CHECKING:
 if TYPE_CHECKING:
     from anthropic._client import Anthropic
 
+    from ...llm.llm_anthropic import _UsageMetrics
+
 logger = logging.getLogger(__name__)
 
 COMPACT_BETA = "compact-2026-09-04"
-COMPACT_MAX_TOKENS = 1024
+# ``max_tokens`` caps the whole call, including thinking before the summary.
+COMPACT_MAX_TOKENS = 4096
+# One retry with more room if the provider reports a ``max_tokens`` cut-off.
+COMPACT_RETRY_MAX_TOKENS = 8192
+_TRUNCATED_STOP_REASONS = frozenset({"max_tokens", "model_context_window_exceeded"})
+_USAGE_FIELDS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+)
 
 # Metadata key carrying the signed compaction block (round-tripped verbatim).
 COMPACTION_BLOCK_KEY = "anthropic_compaction_block"
@@ -82,6 +95,73 @@ def anthropic_compaction_supported(model: str) -> bool:
     return supported
 
 
+def _int_token(value: object) -> int | None:
+    """Return a provider token count, ignoring mocked or malformed values."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _compaction_usage(usage: object) -> object | None:
+    """Return usage with the billed token totals from ``usage.iterations``.
+
+    Compaction responses report zero top-level ``input_tokens``/``output_tokens``;
+    the billed counts live in ``iterations`` and must be summed. Fall back to the
+    top-level fields when the provider does not send iterations. Return None when
+    the object has no usable integer token fields (e.g. an unconfigured mock).
+    """
+    iterations = getattr(usage, "iterations", None)
+    if iterations is not None:
+        try:
+            iteration_list = list(iterations)
+        except TypeError:
+            iteration_list = []
+        if iteration_list:
+            totals = dict.fromkeys(_USAGE_FIELDS, 0)
+            found = False
+            for iteration in iteration_list:
+                for field in _USAGE_FIELDS:
+                    value = _int_token(getattr(iteration, field, None))
+                    if value is not None:
+                        totals[field] += value
+                        found = True
+            if found:
+                return SimpleNamespace(**totals)
+
+    if usage is None:
+        return None
+    values = {field: _int_token(getattr(usage, field, None)) for field in _USAGE_FIELDS}
+    if not any(value is not None for value in values.values()):
+        return None
+    return SimpleNamespace(**values)
+
+
+def _merge_usage_metadata(
+    target: MessageMetadata, extra: MessageMetadata | None
+) -> None:
+    """Add one attempt's usage/cost to another attempt's message metadata."""
+    if not extra:
+        return
+    usage = extra.get("usage")
+    if isinstance(usage, dict):
+        merged: dict[str, int] = {
+            key: value
+            for key, value in (target.get("usage") or {}).items()
+            if isinstance(value, int)
+        }
+        for key in (
+            "input_tokens",
+            "output_tokens",
+            "cache_creation_tokens",
+            "cache_read_tokens",
+        ):
+            value = usage.get(key)
+            if isinstance(value, int):
+                merged[key] = merged.get(key, 0) + value
+        target["usage"] = cast(UsageData, merged)
+    cost = extra.get("cost")
+    if isinstance(cost, int | float):
+        target["cost"] = target.get("cost", 0.0) + cost
+
+
 def anthropic_native_compact(
     prefix_msgs: list[Message],
     model: str,
@@ -120,18 +200,53 @@ def anthropic_native_compact(
     if instructions and instructions.strip():
         compaction_param["instructions"] = instructions
 
-    try:
-        response = client.beta.messages.create(
+    def create(max_tokens: int) -> Any:
+        return client.beta.messages.create(
             model=model,
             messages=cast("list[BetaMessageParam]", messages_dicts),
             system=system_messages or omit,
-            max_tokens=COMPACT_MAX_TOKENS,
+            max_tokens=max_tokens,
             betas=[COMPACT_BETA],
             compaction=compaction_param,
         )
+
+    usage_parts: list[MessageMetadata] = []
+
+    def record_usage(response: Any, success: bool) -> None:
+        compact_usage = _compaction_usage(getattr(response, "usage", None))
+        if compact_usage is None:
+            return
+        usage_metadata = llm_anthropic._record_usage(
+            cast("_UsageMetrics", compact_usage), model, success=success
+        )
+        if usage_metadata:
+            usage_parts.append(usage_metadata)
+
+    try:
+        response = create(COMPACT_MAX_TOKENS)
     except Exception as e:
         logger.warning("Anthropic native compaction request failed: %s", e)
         return None
+
+    stop_reason = getattr(response, "stop_reason", None)
+    if stop_reason in _TRUNCATED_STOP_REASONS:
+        # The cut-off request was billed even though its summary is unusable.
+        record_usage(response, success=False)
+        logger.warning(
+            "Anthropic native compaction was cut off (stop_reason=%s at "
+            "max_tokens=%d); retrying once with max_tokens=%d",
+            stop_reason,
+            COMPACT_MAX_TOKENS,
+            COMPACT_RETRY_MAX_TOKENS,
+        )
+        try:
+            response = create(COMPACT_RETRY_MAX_TOKENS)
+        except Exception as e:
+            logger.warning("Anthropic native compaction retry failed: %s", e)
+            return None
+        stop_reason = getattr(response, "stop_reason", None)
+
+    record_usage(response, success=stop_reason not in _TRUNCATED_STOP_REASONS)
 
     block = next(
         (b for b in response.content if getattr(b, "type", None) == "compaction"),
@@ -139,7 +254,14 @@ def anthropic_native_compact(
     )
     signature = getattr(block, "signature", None) if block is not None else None
     if block is None or not signature:
-        logger.warning("Anthropic native compaction returned no signed block")
+        if stop_reason in _TRUNCATED_STOP_REASONS:
+            logger.warning(
+                "Anthropic native compaction was cut off (stop_reason=%s) and "
+                "returned no signed block",
+                stop_reason,
+            )
+        else:
+            logger.warning("Anthropic native compaction returned no signed block")
         return None
 
     # Signed blocks must be replayed unchanged, including tool_changes and
@@ -155,8 +277,11 @@ def anthropic_native_compact(
         else f"[Conversation compacted via Anthropic native compaction: "
         f"{summarized} messages summarized into a signed provider block.]"
     )
+    metadata = cast(MessageMetadata, {COMPACTION_BLOCK_KEY: block_dict})
+    for usage_part in usage_parts:
+        _merge_usage_metadata(metadata, usage_part)
     return Message(
         "assistant",
         body,
-        metadata=cast(MessageMetadata, {COMPACTION_BLOCK_KEY: block_dict}),
+        metadata=cast(MessageMetadata, metadata),
     )

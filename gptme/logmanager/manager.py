@@ -46,7 +46,13 @@ from rich import print
 
 from ..config import ChatConfig
 from ..dirs import get_logs_dir
-from ..message import Message, _migrate_metadata, len_tokens, print_msg
+from ..message import (
+    Message,
+    _migrate_metadata,
+    attachment_hash_key,
+    len_tokens,
+    print_msg,
+)
 from ..tools import ToolUse
 from ..util.context import enrich_messages_with_context
 from ..util.conversation_ids import conversation_id_error, validate_conversation_id
@@ -189,6 +195,33 @@ def _log_from_disk(log: "Log", output: Path) -> "Log":
         persisted_size=disk.persisted_size,
         persisted_file_id=disk.persisted_file_id,
     )
+
+
+def _text_append_bytes(payload: str) -> int:
+    """Bytes text-mode ``open(..., "a")`` writes for ``payload``.
+
+    The default newline translation expands each line feed to ``os.linesep``.
+    ``json.dumps`` escapes every other control character, so the separators
+    added after each JSON object are the only ones that expand.
+    """
+    raw = payload.encode("utf-8")
+    linesep = os.linesep.encode("utf-8")
+    if linesep != b"\n":
+        raw = raw.replace(b"\n", linesep)
+    return len(raw)
+
+
+def _append_covers_foreign_bytes(
+    cursor: int | None, written_size: int, payload: str
+) -> bool:
+    """Whether this inode holds bytes besides the cursor and this append.
+
+    A writer that appends between ``_can_append`` and ``open("a")`` extends
+    the same file. ``fstat`` after our write then covers that line, and
+    storing it as the cursor would let a later undo or edit rewrite it away.
+    """
+    expected = 0 if cursor is None else cursor
+    return written_size - _text_append_bytes(payload) != expected
 
 
 @dataclass(frozen=True, repr=False)
@@ -472,8 +505,11 @@ class Log:
                 persisted_size=acked_size,
                 persisted_file_id=(info.st_dev, info.st_ino),
             )
-        lines = (json.dumps(msg.to_dict()) + "\n" for msg in messages[start:])
         if append_safe:
+            # Materialize only the unsaved suffix so its byte length can be
+            # compared with the inode. A full rewrite below still streams.
+            lines = [json.dumps(msg.to_dict()) + "\n" for msg in messages[start:]]
+            payload = "".join(lines)
             with open(output, "a", encoding="utf-8") as file:
                 file.writelines(lines)
                 file.flush()
@@ -485,6 +521,13 @@ class Log:
                 # the pre-append cursor: write again, which keeps the
                 # replacement's tail and rewrites with our messages.
                 return self.write_jsonl(path, append=True)
+            if _append_covers_foreign_bytes(
+                self.persisted_size, written.st_size, payload
+            ):
+                # Same inode, but it grew by more than this append. Those
+                # bytes are not in memory. Re-read instead of advancing the
+                # cursor over them.
+                return Log.read_jsonl(output)
         else:
             # Never truncate an acknowledged transcript in place. A failed
             # rewrite leaves the old inode recoverable until replacement.
@@ -497,12 +540,13 @@ class Log:
             _preserve_skipped_rows(target)
             existing_mode = target.stat().st_mode if target.exists() else None
             temp_path: Path | None = None
+            streamed = (json.dumps(msg.to_dict()) + "\n" for msg in messages[start:])
             try:
                 with NamedTemporaryFile(
                     mode="w", encoding="utf-8", dir=target.parent, delete=False
                 ) as file:
                     temp_path = Path(file.name)
-                    file.writelines(lines)
+                    file.writelines(streamed)
                     file.flush()
                     if existing_mode is not None:
                         # fchmod is Unix-only; chmod-by-path is the Windows
@@ -556,6 +600,14 @@ def _is_backup_branch(name: str, branches: Iterable[str]) -> bool:
         if found and parent in branches and suffix.isdigit():
             return True
     return False
+
+
+def _legacy_alias_hash(file_hashes: dict[str, str], key: str) -> str | None:
+    """Return a hash stored under another spelling of the attachment at ``key``."""
+    for path, digest in file_hashes.items():
+        if path != key and attachment_hash_key(Path(path)) == key:
+            return digest
+    return None
 
 
 class LogManager:
@@ -1082,7 +1134,18 @@ class LogManager:
             if isinstance(filepath, URI):
                 continue
             try:
-                existing_hash = file_hashes.get(str(filepath))
+                key = attachment_hash_key(filepath)
+                if preserve_existing:
+                    # Before #5991 the attach-time hash was keyed by the path
+                    # as typed, so a reload missed it and snapshotted the
+                    # file's current content under the resolved key. That
+                    # alias is the version the user attached: adopt it.
+                    alias_hash = _legacy_alias_hash(file_hashes, key)
+                    if alias_hash and get_stored_path(
+                        self.logdir, alias_hash, filepath.suffix
+                    ):
+                        file_hashes[key] = alias_hash
+                existing_hash = file_hashes.get(key)
                 if (
                     preserve_existing
                     and existing_hash
@@ -1097,7 +1160,7 @@ class LogManager:
                 logger.warning("Could not snapshot attached file %s: %s", filepath, exc)
                 continue
             # Use full path as key to avoid collisions with same-named files
-            file_hashes[str(filepath)] = file_hash
+            file_hashes[key] = file_hash
 
         if file_hashes == msg.file_hashes:
             return msg

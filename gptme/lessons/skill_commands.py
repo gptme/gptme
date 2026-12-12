@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 SKILL_COMMAND_PREFIX = "skill:"
+SKILL_PROMPT_HEADER = f"Skill invoked: /{SKILL_COMMAND_PREFIX}"
 
 # Names registered by the most recent register_skill_commands() call.
 # Used to make re-registration idempotent and to let our own previous bare
@@ -73,11 +74,31 @@ def build_skill_prompt(
     if skill.is_stub:
         skill = index.materialize_lesson(skill)
     name = (skill.metadata.name or skill.path.stem).strip()
-    header = f"Skill invoked: /{SKILL_COMMAND_PREFIX}{name}"
+    header = f"{SKILL_PROMPT_HEADER}{name}"
     if full_args:
         header += f" {full_args}"
     body = substitute_arguments(skill.body, full_args, args)
     return f"{header}\n\n{body}".rstrip()
+
+
+def parse_skill_prompt(msg: Message) -> tuple[str, str] | None:
+    """Split a slash-queued skill prompt into its skill name and the rest.
+
+    Returns ``(name, remainder)`` where ``remainder`` is the content after
+    the ``Skill invoked: /skill:<name>`` header (any arguments plus the skill
+    body), or ``None`` if ``msg`` is not a prompt queued by a skill command.
+    Ambient lesson matching uses this so the synthetic header does not
+    re-match the skill whose full body the prompt already carries.
+    """
+    if msg.role != "user" or not (msg.metadata or {}).get("skill_invocation_id"):
+        return None
+    if not msg.content.startswith(SKILL_PROMPT_HEADER):
+        return None
+    rest = msg.content[len(SKILL_PROMPT_HEADER) :]
+    name = rest.split(maxsplit=1)[0] if rest.strip() else ""
+    if not name or not rest.startswith(name):
+        return None
+    return name, rest[len(name) :].lstrip()
 
 
 def _make_skill_handler(skill: Lesson, index: LessonIndex) -> CommandHandler:

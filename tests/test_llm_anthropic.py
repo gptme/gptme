@@ -2163,3 +2163,35 @@ def test_short_thinking_budget_model_boundaries(
 ) -> None:
     _, enabled = _adjust_thinking_budget(limit, 16000, True, model=model)
     assert enabled is expected
+
+
+def test_chat_marks_max_tokens_response_incomplete(monkeypatch):
+    """Non-streaming chat must expose a max_tokens cut-off in metadata."""
+
+    def serve(request):
+        return httpx2.Response(
+            200,
+            json={
+                "id": "msg_cut",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-test",
+                "content": [{"type": "text", "text": "partial answer"}],
+                "stop_reason": "max_tokens",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            },
+        )
+
+    with httpx2.Client(transport=httpx2.MockTransport(serve)) as http_client:
+        client = Anthropic(api_key="test-key", http_client=http_client, timeout=600)
+        monkeypatch.setattr(llm_anthropic, "_anthropic", client)
+        answer, metadata = llm_anthropic.chat(
+            [Message("system", "Be helpful."), Message("user", "Write a lot")],
+            "claude-test",
+            tools=None,
+        )
+
+    assert answer == "partial answer"
+    assert metadata is not None
+    assert metadata.get("incomplete") is True

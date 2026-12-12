@@ -39,6 +39,7 @@ from ..lessons.selector import (
     is_protected_lesson,
     refine_matches,
 )
+from ..lessons.skill_commands import parse_skill_prompt
 from ..message import Message
 from ..util.workspace import current_workspace
 from .base import (
@@ -111,6 +112,11 @@ def _get_ace_components() -> tuple[type | None, type | None]:
 _lesson_index_var: ContextVar[LessonIndex | None] = ContextVar(
     "lesson_index", default=None
 )
+# Bumped by /lesson refresh. A context whose index predates the current
+# generation rebuilds it, so a refresh reaches every session's auto-include,
+# not just the context that ran the command (ContextVar.set does not propagate).
+_lesson_index_generation = 0
+_lesson_index_gen_var: ContextVar[int] = ContextVar("lesson_index_gen", default=-1)
 
 
 @dataclass
@@ -202,12 +208,25 @@ def _get_memory_lessons(workspace: Path | None) -> list[Lesson]:
 
 
 def _get_lesson_index() -> LessonIndex:
-    """Get context-local lesson index, creating it if needed."""
+    """Get context-local lesson index, creating it if needed or stale."""
     index = _lesson_index_var.get()
-    if index is None:
+    # Capture before LessonIndex() scans disk. A concurrent /lesson refresh
+    # can bump the global during that scan; stamping the post-scan value
+    # would treat a pre-refresh index as current and skip the rebuild.
+    generation = _lesson_index_generation
+    if index is None or _lesson_index_gen_var.get() != generation:
         index = LessonIndex()
         _lesson_index_var.set(index)
+        _lesson_index_gen_var.set(generation)
     return index
+
+
+def replace_lesson_index(index: LessonIndex) -> None:
+    """Install a refreshed index here and mark every other context's stale."""
+    global _lesson_index_generation
+    _lesson_index_generation += 1
+    _lesson_index_var.set(index)
+    _lesson_index_gen_var.set(_lesson_index_generation)
 
 
 _LESSON_PATH_RE = re.compile(r"^\*Path:\s+(.+)\*$")
@@ -271,6 +290,22 @@ def _extract_recent_tools(log: list[Message], limit: int = 10) -> list[str]:
     return unique_tools
 
 
+def _matchable_content(msg: Message) -> str:
+    """Message text for ambient matching, minus a skill command's own header."""
+    parsed = parse_skill_prompt(msg)
+    return parsed[1] if parsed else msg.content
+
+
+def _invoked_skill_names(log: list[Message]) -> set[str]:
+    """Names of skills whose full body a slash command already put in the log."""
+    names = set()
+    for msg in log:
+        parsed = parse_skill_prompt(msg)
+        if parsed:
+            names.add(parsed[0].lower())
+    return names
+
+
 def _extract_message_content(log: list[Message], limit: int = 10) -> str:
     """Extract message content from recent user and assistant messages.
 
@@ -293,12 +328,14 @@ def _extract_message_content(log: list[Message], limit: int = 10) -> str:
     first_user_msg = None
     for msg in log:
         if msg.role == "user":
-            first_user_msg = msg.content
+            first_user_msg = _matchable_content(msg)
             break
 
     # Get recent messages
     recent = log[-limit:]
-    messages = [msg.content for msg in recent if msg.role in ("user", "assistant")]
+    messages = [
+        _matchable_content(msg) for msg in recent if msg.role in ("user", "assistant")
+    ]
 
     # Prepend first user message if not already in the recent window
     if first_user_msg and first_user_msg not in messages:
@@ -626,11 +663,14 @@ def _auto_include_lessons(
     eligible_matches = refine_matches(eligible_matches, manager, _is_holdout_lesson)
 
     # Dedup after selection keeps the service's eligible catalog stable.
+    # A skill invoked by slash command already has its full body in the log.
+    invoked_skills = _invoked_skill_names(messages)
     new_matches = [
         match
         for match in eligible_matches
         if str(match.lesson.path) not in included_lessons
         and str(match.lesson.path) not in stats.unique_lessons
+        and (match.lesson.metadata.name or "").strip().lower() not in invoked_skills
     ]
     # Drop inactive manifest stubs before the budgets, so they take no slot.
     new_matches = active_matches(index, new_matches)
