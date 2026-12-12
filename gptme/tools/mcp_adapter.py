@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 import os
+import threading
 from logging import getLogger
 from threading import RLock
 from typing import TYPE_CHECKING, Literal, cast
-from xml.sax.saxutils import escape as xml_escape
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -19,13 +18,13 @@ if TYPE_CHECKING:
     from ..mcp.imports import ImportedServer, LoadDefinition
     from ..mcp.registry import MCPRegistry, RegistryResolution
 
-from gptme.config import Config, MCPConfig, MCPServerConfig, get_config, set_config
+from gptme.config import Config, MCPServerConfig, get_config, set_config
 
+from ..mcp import discovery
+from ..mcp.discovery import _cap_server_tool_descriptions, _mcp_layer_for_server
 from ..message import Message
 from ..util.ask_execute import execute_with_confirmation
 from .base import (
-    MAX_MCP_SERVER_DESCRIPTION_LENGTH,
-    MAX_TOOL_DESCRIPTION_LENGTH,
     ExecuteFunc,
     Parameter,
     ToolFormat,
@@ -34,8 +33,6 @@ from .base import (
     bounded_parameter_enum,
     truncate_parameter_description,
 )
-
-# ConfirmFunc type removed - confirmation now uses hook system
 
 logger = getLogger(__name__)
 
@@ -47,43 +44,28 @@ MCP_MAX_OUTPUT_CHARS_ENV = "GPTME_MCP_MAX_OUTPUT_CHARS"
 _DEFAULT_MCP_MAX_OUTPUT_CHARS = 100_000  # about 25k tokens
 
 
-def _rendered_prefix(description: str, limit: int) -> str:
-    """Longest prefix of ``description`` whose XML-escaped form fits ``limit``."""
-    used = 0
-    for i, char in enumerate(description):
-        used += len(xml_escape(char))
-        if used > limit:
-            return description[:i]
-    return description
-
-
-def _cap_server_tool_descriptions(specs: list[ToolSpec]) -> list[ToolSpec]:
-    """Apply one combined description budget across a server's tools.
-
-    The budget counts the XML-escaped size, which is what the XML tool format
-    renders (``&`` becomes ``&amp;``). Escaping never shrinks text, so the same
-    bound also holds for the formats that send the description unescaped.
-    """
-    remaining = MAX_MCP_SERVER_DESCRIPTION_LENGTH
-    bounded: list[ToolSpec] = []
-    clipped = False
-    for spec in specs:
-        limit = min(MAX_TOOL_DESCRIPTION_LENGTH, remaining)
-        description = _rendered_prefix(spec.desc, limit)
-        if description != spec.desc:
-            clipped = True
-        remaining -= len(xml_escape(description))
-        bounded.append(dataclasses.replace(spec, desc=description))
-    if clipped:
-        logger.warning(
-            "MCP server descriptions exceeded %d characters; truncating.",
-            MAX_MCP_SERVER_DESCRIPTION_LENGTH,
-        )
-    return bounded
-
-
 # Global storage for MCP clients
 _mcp_clients: dict[str, MCPClient] = {}
+
+# Loads and global discovery reserve names through publication/rollback to
+# prevent duplicate clients (#5985). This lock never spans connect().
+_loading_servers: set[str] = set()
+_loading_lock = threading.Lock()
+
+
+def _reserve_load(name: str, reserved: list[str]) -> str | None:
+    """Reserve ``name`` for this load, or return why it cannot be loaded."""
+    from ..mcp.imports import load_workspace
+
+    with _loading_lock:
+        if name in _dynamic_servers or name in _mcp_clients:
+            return load_workspace.refuse(name) or f"Server '{name}' is already loaded."
+        if name in _loading_servers:
+            return f"Server '{name}' is already being loaded."
+        _loading_servers.add(name)
+        reserved.append(name)
+    return None
+
 
 # Add type annotation for tool_specs
 tool_specs: list[ToolSpec] = []
@@ -256,6 +238,7 @@ def _bound_mcp_result(result: str, server_name: str, tool_name: str) -> str:
     return f"{result[:head]}\n{marker}\n{result[-tail:]}"
 
 
+@discovery.serialize_restart
 def _restart_mcp_client(
     server_name: str, config: Config, failed_client: MCPClient | None = None
 ) -> MCPClient:
@@ -328,12 +311,15 @@ def _reconnect_mcp_client(
         else MCPClient(config=config)
     )
     try:
+        connected_definition = discovery.snapshot_named_definition(config, server_name)
         new_client.copy_session_settings_from(old_client)
         tools, session = new_client.connect(server_name)
     except Exception:
         new_client.close()
         raise
 
+    if connected_definition is not None:
+        discovery.remember_definition(new_client, connected_definition)
     with _mcp_registry_lock:
         current = clients.get(server_name)
         if current is old_client:
@@ -516,10 +502,14 @@ def _build_tool_specs_for_server(
                 hints=hints,
             )
         )
+    if client_registry is _mcp_clients:
+        names = _config_server_tool_names.setdefault(server_config.name, [])
+        names.extend(spec.name for spec in specs if spec.name not in names)
     return _cap_server_tool_descriptions(specs)
 
 
 # Function to create MCP tools
+@discovery.serialize_global_discovery
 def create_mcp_tools(
     config: Config,
     *,
@@ -569,38 +559,45 @@ def create_mcp_tools(
         ):
             continue
         client: MCPClient | None = None
+        reserved: list[str] = []
         try:
-            if clients is None and server_config.name in _dynamic_servers:
-                # Borrow the connection, but share per-server error handling.
-                # Do not mark it owned: discovery must not close a client
-                # previously published by load_mcp_server() on setup failure.
-                dynamic_client = _dynamic_servers[server_config.name]
-                if dynamic_client.tools is not None:
-                    tool_specs.extend(
-                        _build_tool_specs_for_server(
-                            server_config,
-                            dynamic_client.tools,
-                            client_config,
-                            _dynamic_servers,
-                        )
+            if clients is None:
+                discovery.discard_changed_client(
+                    _mcp_clients, server_config, _config_server_tool_names
+                )
+                with _loading_lock:
+                    if server_config.name in _loading_servers:
+                        continue
+                    existing_registry = (
+                        _dynamic_servers
+                        if server_config.name in _dynamic_servers
+                        else _mcp_clients
                     )
-                continue
+                    existing_client = existing_registry.get(server_config.name)
+                    if existing_client is None:
+                        _loading_servers.add(server_config.name)
+                        reserved.append(server_config.name)
+                if existing_client is not None:
+                    if existing_client.tools is not None:
+                        tool_specs.extend(
+                            _build_tool_specs_for_server(
+                                server_config,
+                                existing_client.tools,
+                                client_config,
+                                existing_registry,
+                            )
+                        )
+                    continue
             client = MCPClient(config=client_config)
-
-            # Connect to server
+            connected_definition = discovery.snapshot_definition(server_config)
             tools, session = client.connect(server_config.name)
-
-            # Store the client in the caller-selected registry for execution/restart.
             client_registry[server_config.name] = client
+            discovery.remember_definition(client, connected_definition)
             owned_this_call.append(server_config.name)
 
             server_specs = _build_tool_specs_for_server(
                 server_config, tools, client_config, client_registry
             )
-            if client_registry is _mcp_clients:
-                _config_server_tool_names[server_config.name] = [
-                    spec.name for spec in server_specs
-                ]
             tool_specs.extend(server_specs)
 
         except (Exception, asyncio.CancelledError) as e:
@@ -645,6 +642,9 @@ def create_mcp_tools(
                 logger.exception(
                     "Failed to connect to MCP server %s", server_config.name
                 )
+        finally:
+            with _loading_lock:
+                _loading_servers.difference_update(reserved)
 
     return tool_specs
 
@@ -831,32 +831,6 @@ def get_mcp_server_info(name: str) -> str:
     return format_server_details(server)
 
 
-def _mcp_layer_for_server(
-    config: Config, name: str
-) -> tuple[MCPConfig, MCPServerConfig | None]:
-    """Return the writable MCP layer that owns ``name``, plus that entry.
-
-    Layers are scanned in merge order (chat, project, user). If none owns the
-    name, user.mcp is created as needed and returned with ``owned=None`` so the
-    caller can append a new session-local server there.
-    """
-    layers: list[MCPConfig | None] = []
-    if config.chat is not None:
-        layers.append(config.chat.mcp)
-    if config.project is not None:
-        layers.append(config.project.mcp)
-    layers.append(config.user.mcp)
-    for layer in layers:
-        if layer is None:
-            continue
-        owned = next((s for s in layer.servers if s.name == name), None)
-        if owned is not None:
-            return layer, owned
-    if config.user.mcp is None:
-        config.user.mcp = MCPConfig(enabled=True, servers=[])
-    return config.user.mcp, None
-
-
 def load_mcp_server(
     name: str,
     config_override: dict | None = None,
@@ -890,6 +864,32 @@ def load_mcp_server(
         child will not expose those tools to the parent context.  Always pair
         ``load_mcp_server`` and ``unload_mcp_server`` within the same context.
     """
+    reserved: list[str] = []
+    try:
+        return _load_mcp_server(
+            name,
+            config_override,
+            human_approved=human_approved,
+            expected_import=expected_import,
+            registry_resolution=registry_resolution,
+            expected_definition=expected_definition,
+            reserved=reserved,
+        )
+    finally:
+        with _loading_lock:
+            _loading_servers.difference_update(reserved)
+
+
+def _load_mcp_server(
+    name: str,
+    config_override: dict | None = None,
+    *,
+    human_approved: bool = False,
+    expected_import: ImportedServer | None = None,
+    registry_resolution: RegistryResolution | None = None,
+    expected_definition: LoadDefinition | None = None,
+    reserved: list[str],
+) -> str:
     config = get_config()
 
     # Check if server is in config
@@ -907,9 +907,9 @@ def load_mcp_server(
         project_server_trusted,
     )
 
-    # Check if server already loaded
-    if name in _dynamic_servers or name in _mcp_clients:
-        return load_workspace.refuse(name) or f"Server '{name}' is already loaded."
+    # Check if server already loaded (or loading), and reserve the name
+    if refusal := _reserve_load(name, reserved):
+        return refusal
 
     if (
         expected_definition is not None
@@ -1058,8 +1058,8 @@ def load_mcp_server(
                 f"is already configured. Request `load {server_info.name}` instead."
             )
         name = server_info.name
-        if name in _dynamic_servers or name in _mcp_clients:
-            return load_workspace.refuse(name) or f"Server '{name}' is already loaded."
+        if name not in reserved and (refusal := _reserve_load(name, reserved)):
+            return refusal
         # Replacing args does not authorize an arbitrary registry executable.
         try:
             server_info.require_pinned_package(
