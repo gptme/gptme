@@ -273,24 +273,44 @@ def _tool_spec_to_responses_tool(spec: ToolSpec) -> dict[str, Any]:
     return tool
 
 
-def _pair_missing_tool_results(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _mark_call_turn(
+    call_turns: dict[int, int],
+    items: list[dict[str, Any]],
+    start: int,
+    turn: int,
+) -> None:
+    """Record the originating assistant turn for newly appended function_call items."""
+    for idx in range(start, len(items)):
+        if items[idx].get("type") == "function_call":
+            call_turns[idx] = turn
+
+
+def _pair_missing_tool_results(
+    items: list[dict[str, Any]],
+    call_turns: dict[int, int] | None = None,
+) -> list[dict[str, Any]]:
     """Keep interrupted or unexecuted tool calls replayable without inventing results.
 
-    A result belongs to the nearest preceding unpaired call with its ID, so a
-    reused ID can neither hide a later orphaned call nor steal an earlier
-    call's result.
+    A result belongs to the nearest preceding turn with an unpaired call of its
+    ID, and within that turn to the earliest unanswered call, so a reused ID
+    neither hides a later orphaned call nor reverses calls in the same turn.
     """
-    pending: dict[str, list[int]] = {}
+    pending: dict[str, list[tuple[int, int]]] = {}
     matched_output_indices: set[int] = set()
     for idx, item in enumerate(items):
         if item.get("type") == "function_call":
-            pending.setdefault(item["call_id"], []).append(idx)
+            turn = call_turns.get(idx, idx) if call_turns is not None else idx
+            pending.setdefault(item["call_id"], []).append((turn, idx))
         elif item.get("type") == "function_call_output":
             calls = pending.get(item["call_id"])
             if calls:
-                calls.pop()
+                latest_turn = calls[-1][0]
+                match_pos = next(
+                    i for i, (turn, _) in enumerate(calls) if turn == latest_turn
+                )
+                calls.pop(match_pos)
                 matched_output_indices.add(idx)
-    orphan_calls = {idx for calls in pending.values() for idx in calls}
+    orphan_calls = {idx for calls in pending.values() for _, idx in calls}
 
     paired_items: list[dict[str, Any]] = []
     for idx, item in enumerate(items):
@@ -342,8 +362,9 @@ def _messages_dicts_to_responses_input(
 ) -> tuple[str | None, list[dict[str, Any]]]:
     instructions_parts: list[str] = []
     items: list[dict[str, Any]] = []
+    call_turns: dict[int, int] = {}
 
-    for message in messages_dicts:
+    for turn, message in enumerate(messages_dicts):
         role = message["role"]
         tool_call_id = _obj_get(message, "tool_call_id") or _obj_get(message, "call_id")
 
@@ -374,7 +395,9 @@ def _messages_dicts_to_responses_input(
             continue
 
         if role == "assistant" and "responses_items" in message:
+            start = len(items)
             items.extend(message["responses_items"])
+            _mark_call_turn(call_turns, items, start, turn)
             continue
 
         if role == "assistant" and message.get("tool_calls"):
@@ -384,6 +407,7 @@ def _messages_dicts_to_responses_input(
                 content = content.strip()
             if content:
                 items.append({"role": "assistant", "content": content})
+            start = len(items)
             for tool_call in message["tool_calls"]:
                 function = tool_call["function"]
                 items.append(
@@ -394,6 +418,7 @@ def _messages_dicts_to_responses_input(
                         "arguments": function["arguments"],
                     }
                 )
+            _mark_call_turn(call_turns, items, start, turn)
             continue
 
         items.append(
@@ -406,7 +431,7 @@ def _messages_dicts_to_responses_input(
     instructions = (
         clamp_responses_instructions(instructions_parts) if instructions_parts else None
     )
-    return instructions, _pair_missing_tool_results(items)
+    return instructions, _pair_missing_tool_results(items, call_turns)
 
 
 def _messages_to_responses_input(
@@ -415,8 +440,9 @@ def _messages_to_responses_input(
     """Convert gptme messages to Responses API instructions and input items."""
     instructions_parts: list[str] = []
     items: list[dict[str, Any]] = []
+    call_turns: dict[int, int] = {}
 
-    for msg in messages:
+    for turn, msg in enumerate(messages):
         if msg.role == "system" and msg.call_id:
             items.append(
                 {
@@ -445,7 +471,9 @@ def _messages_to_responses_input(
                 else None
             )
             if replay is not None:
+                start = len(items)
                 items.extend(replay)
+                _mark_call_turn(call_turns, items, start, turn)
                 continue
             content_parts, tool_uses = extract_tool_uses_from_assistant_message(
                 msg.content, tool_format_override="tool"
@@ -458,6 +486,7 @@ def _messages_to_responses_input(
                 items.append({"role": "assistant", "content": text})
             elif not tool_uses:
                 items.append({"role": "assistant", "content": msg.content})
+            start = len(items)
             items.extend(
                 {
                     "type": "function_call",
@@ -467,6 +496,7 @@ def _messages_to_responses_input(
                 }
                 for tooluse in tool_uses
             )
+            _mark_call_turn(call_turns, items, start, turn)
             continue
 
         items.append(
@@ -479,7 +509,7 @@ def _messages_to_responses_input(
     instructions = (
         clamp_responses_instructions(instructions_parts) if instructions_parts else None
     )
-    return instructions, _pair_missing_tool_results(items)
+    return instructions, _pair_missing_tool_results(items, call_turns)
 
 
 @dataclass
