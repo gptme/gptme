@@ -117,6 +117,13 @@ class MCPInterruptedError(Exception):
     """
 
 
+class MCPNotConnectedError(RuntimeError):
+    """No request was sent: the client has no live session, or is closing.
+
+    Safe to retry against a reconnected client, unlike a failure mid-call.
+    """
+
+
 class MCPToolCallError(RuntimeError):
     """A tool call failed and must not be retried, even with connection text."""
 
@@ -251,6 +258,10 @@ def _is_connection_error(error: Exception) -> bool:
     """Check if error indicates MCP connection failure"""
     if isinstance(error, MCPToolCallError):
         return False
+    # Raised before any request is sent, e.g. while a sibling call is
+    # restarting this server, so reconnecting and retrying is safe.
+    if isinstance(error, MCPNotConnectedError):
+        return True
     # A closed or broken transport stream: str() of these is empty.
     if isinstance(
         error,
@@ -744,7 +755,7 @@ class MCPClient:
         with self._op_lock:
             if self._closing.is_set() or self.loop.is_closed():
                 coro.close()
-                raise RuntimeError("MCP client is closed")
+                raise MCPNotConnectedError("MCP client is closed")
             self._operation = coro
             try:
                 logger.debug(f"_run_async start - Loop ID: {id(self.loop)}")
@@ -1355,7 +1366,7 @@ class MCPClient:
                 should treat this as a transient error and surface it to the user.
         """
         if not self.session:
-            raise RuntimeError("Not connected to MCP server")
+            raise MCPNotConnectedError("Not connected to MCP server")
         # A known-dead transport needs replacement, not another request. Let
         # the adapter reconnect even if the uncertain call opened the breaker.
         if self._tool_transport_failed:
@@ -1423,7 +1434,7 @@ class MCPClient:
             RuntimeError: If not connected to an MCP server.
         """
         if not self.session:
-            raise RuntimeError("Not connected to MCP server")
+            raise MCPNotConnectedError("Not connected to MCP server")
 
         async def _list_resources():
             session = self.session
@@ -1449,7 +1460,7 @@ class MCPClient:
             RuntimeError: If not connected to an MCP server.
         """
         if not self.session:
-            raise RuntimeError("Not connected to MCP server")
+            raise MCPNotConnectedError("Not connected to MCP server")
 
         async def _read_resource():
             session = self.session
@@ -1476,7 +1487,7 @@ class MCPClient:
             RuntimeError: If not connected to an MCP server.
         """
         if not self.session:
-            raise RuntimeError("Not connected to MCP server")
+            raise MCPNotConnectedError("Not connected to MCP server")
 
         async def _list_templates():
             session = self.session
@@ -1501,7 +1512,7 @@ class MCPClient:
             RuntimeError: If not connected to an MCP server.
         """
         if not self.session:
-            raise RuntimeError("Not connected to MCP server")
+            raise MCPNotConnectedError("Not connected to MCP server")
 
         async def _list_prompts():
             session = self.session
@@ -1530,7 +1541,7 @@ class MCPClient:
             RuntimeError: If not connected to an MCP server.
         """
         if not self.session:
-            raise RuntimeError("Not connected to MCP server")
+            raise MCPNotConnectedError("Not connected to MCP server")
 
         async def _get_prompt():
             session = self.session
