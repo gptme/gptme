@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import atexit
+import gc
 import importlib
 import importlib.metadata as _ilm
 import logging
@@ -18,7 +19,7 @@ from datetime import datetime, timezone
 from difflib import get_close_matches
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import click
 from click.core import ParameterSource
@@ -120,6 +121,24 @@ class _DynamicHelpCommand(click.Command):
     """
 
     _help_expanded = False
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        """Console-script/``python -m gptme`` path: this run owns the process.
+
+        Both call the command object, and in standalone mode it ends with
+        ``sys.exit``. CliRunner calls ``.main()`` instead; embedders may also
+        call this object with ``standalone_mode=False``. Neither owns GC.
+        """
+        global _owns_process_gc
+        previous_owner = _owns_process_gc
+        # Click also accepts standalone_mode as its fourth positional argument.
+        _owns_process_gc = (
+            args[3] if len(args) > 3 else kwargs.get("standalone_mode", True)
+        )
+        try:
+            return super().__call__(*args, **kwargs)
+        finally:
+            _owns_process_gc = previous_owner
 
     def shell_complete(
         self, ctx: click.Context, incomplete: str
@@ -713,6 +732,34 @@ def _same_env_executable(name: str) -> str | None:
     if sibling.is_file() and os.access(sibling, os.X_OK):
         return str(sibling)
     return shutil.which(name)
+
+
+# Scoped to a standalone call of the command object (console script, ``python
+# -m gptme``). CliRunner and embedders keep their own GC state.
+_owns_process_gc = False
+_startup_heap_frozen = False
+
+
+def _freeze_startup_heap(*, interactive: bool = False) -> None:
+    """Move the startup heap into the permanent generation before chatting.
+
+    Startup imports and initialization leave ~60k long-lived objects that every
+    later full collection rescans. Freezing them after a successful startup cut
+    ~100 ms from ``gptme -n`` wall time in an isolated A/B.
+    Collect first so cyclic garbage from startup (e.g. plugin initializers) is
+    freed instead of becoming uncollectable. No-op unless this process is the
+    non-interactive CLI entrypoint and GC is enabled. Interactive sessions keep
+    normal collection: their long-lived retention trade-off is not measured.
+    Never unfreezes: objects the interpreter or a caller already froze stay frozen.
+    """
+    global _startup_heap_frozen
+    if interactive or not _owns_process_gc or _startup_heap_frozen:
+        return
+    if not gc.isenabled():
+        return
+    _startup_heap_frozen = True
+    gc.collect()
+    gc.freeze()
 
 
 @click.command(
@@ -1651,6 +1698,8 @@ def main(
     previous_sigterm = signal.getsignal(signal.SIGTERM)
     if previous_sigterm == signal.SIG_DFL:
         signal.signal(signal.SIGTERM, handle_sigterm)
+
+    _freeze_startup_heap(interactive=config.chat.interactive)
 
     try:
         chat(

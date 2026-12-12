@@ -4,6 +4,8 @@ Log is an immutable wrapper around a list of Messages with JSON serialization.
 LogManager handles conversation persistence, branching, views, and file locking.
 """
 
+import errno
+import hashlib
 import importlib
 import json
 import logging
@@ -231,11 +233,20 @@ def _append_covers_foreign_bytes(
     return written_size - _text_append_bytes(payload) != expected
 
 
+@dataclass(frozen=True)
+class _UndoRebase:
+    """Fingerprint of the exact JSONL prefix replaced before a failed sync."""
+
+    rows: int
+    saved_pending: int
+    digest: bytes
+
+
 @dataclass
 class _TranscriptRetry:
     """Shared by pending messages until the next persisted cursor is created."""
 
-    undo_rebased: bool = False
+    undo_rebased: _UndoRebase | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -426,8 +437,8 @@ class Log:
             skipped += 1
         return skipped, tuple(tail[skipped:]), read_size, read_file_id
 
-    def _undone_prefix(self, output: Path) -> tuple[tuple[Message, ...], int] | None:
-        """Return a rebased disk history and the number of saved pending rows.
+    def _undone_prefix(self, output: Path) -> tuple[Message, ...] | None:
+        """The shorter history another manager left behind by undoing messages.
 
         Another manager's undo replaces the file (new inode) with a strict
         prefix of our loaded history. That manager also snapshots attachments
@@ -435,13 +446,11 @@ class Log:
         against raw ``persisted`` rows (legacy ``{}`` or a missing store
         entry) looks like divergence and would resurrect the undone
         messages. Use ``loaded`` for the local identity check, and allow
-        load-time hash migrations in the serialized prefix comparison.
-
-        The disk can also contain a leading run of our own pending rows if a
-        rebased rewrite replaced the file but failed to sync the directory.
-        Match those rows exactly so a retry neither duplicates them nor brings
-        back the undone rows. A pure same-inode shrink or a divergent rewrite
-        is not an undo, and a local edit still wins.
+        load-time hash migrations in the serialized prefix comparison. Returns
+        ``None`` unless it is exactly that: the same-inode shrink of a
+        damaged file, a diverging rewrite, or an unreadable file keep
+        rewrite semantics, as does any local change to the persisted prefix
+        (our own edit must win over their undo).
         """
         # Snapshotting attachments on load can replace objects without an edit.
         baseline = self.loaded if self.loaded is not None else self.persisted
@@ -455,8 +464,7 @@ class Log:
             return None
         try:
             info = output.stat()
-            replaced = self._replaced(info)
-            if not replaced and (not self._retry.undo_rebased or info.st_size == 0):
+            if not self._replaced(info):
                 return None
             on_disk = Log.read_jsonl(output).messages
             # The tolerant reader skips rows it cannot parse. A shortfall from
@@ -465,14 +473,11 @@ class Log:
             rows = sum(1 for line in output.read_bytes().splitlines() if line.strip())
         except (OSError, ValueError):
             return None
-        if rows != len(on_disk) or (
-            not self._retry.undo_rebased and len(on_disk) >= len(self.persisted)
-        ):
+        if rows != len(on_disk) or len(on_disk) >= len(self.persisted):
             return None
         from ..util.file_storage import get_stored_path
 
         logdir = _conversation_logdir(output)
-        prefix = 0
         for raw, old, disk in zip(self.persisted, baseline, on_disk):
             # Either load may have skipped a missing/unreadable attachment.
             # Only hashes without a valid original snapshot may migrate;
@@ -492,27 +497,91 @@ class Log:
                         hashes.pop(key, None)
             candidate = disk.replace(file_hashes=hashes)
             if candidate.to_dict() != json.loads(json.dumps(old.to_dict())):
-                break
-            prefix += 1
-        if prefix == len(self.persisted):
-            return None  # No undo; leave extensions to the normal append path.
-        skipped = len(on_disk) - prefix
-        if not skipped:
-            return (tuple(on_disk), 0) if replaced else None
-        # Only trust a saved suffix after this writer observed the failed
-        # barrier; an ordinary divergent rewrite must keep its old semantics.
+                return None
+        return tuple(on_disk)
+
+    def _retry_undo_rebase(self, output: Path, rebase: _UndoRebase) -> "Log | None":
+        """Sync a known published prefix, preserving any append to that prefix."""
+        target = output.resolve()
+        baseline = self.loaded if self.loaded is not None else self.persisted
         pending = self.messages[len(self.persisted) :]
         if (
-            not self._retry.undo_rebased
-            or skipped > len(pending)
-            or not _jsonl_ends_with_newline(output)
-            or any(
-                disk.to_dict() != json.loads(json.dumps(ours.to_dict()))
-                for disk, ours in zip(on_disk[prefix:], pending)
-            )
+            target != self.persisted_path
+            or len(pending) < rebase.saved_pending
+            or any(old is not new for old, new in zip(baseline, self.messages))
         ):
+            return None  # A local edit or a different destination wins.
+        try:
+            with target.open("rb") as file:
+                info = os.fstat(file.fileno())
+                mtime = datetime.fromtimestamp(info.st_mtime, tz=timezone.utc)
+                digest = hashlib.sha256()
+                messages: list[Message] = []
+                damaged = False
+                for index, raw in enumerate(file):
+                    if index < rebase.rows:
+                        digest.update(raw)
+                    elif index == rebase.rows and digest.digest() != rebase.digest:
+                        return None  # A divergent rewrite is not a retry.
+                    if raw.strip():
+                        msg = _parse_jsonl_message(
+                            raw.decode("utf-8", errors="replace"), target, mtime
+                        )
+                        if msg is None or not raw.endswith(b"\n"):
+                            damaged = True
+                        else:
+                            messages.append(msg)
+                read_size = file.tell()
+        except FileNotFoundError:
             return None
-        return tuple(on_disk), skipped
+        if digest.digest() != rebase.digest:
+            return None
+        if damaged:
+            # A live writer may be finishing a row. Do not replace its file.
+            raise BlockingIOError(
+                errno.EAGAIN, "incomplete undo retry transcript", target
+            )
+        first_saved = rebase.rows - rebase.saved_pending
+        if any(
+            disk.to_dict() != json.loads(json.dumps(ours.to_dict()))
+            for disk, ours in zip(messages[first_saved : rebase.rows], pending)
+        ):
+            return None  # The caller changed values which it had already written.
+
+        # The tempfile was already fsynced. Retry the failed namespace barrier
+        # before acknowledging its contents or appending any additional rows.
+        sync_directory(target.parent)
+        file_id = (info.st_dev, info.st_ino)
+        extra = pending[rebase.saved_pending :]
+        if extra:
+            payload = "".join(json.dumps(msg.to_dict()) + "\n" for msg in extra)
+            status, read_size, actual_id = _append_payload_if_size(
+                target, payload, read_size, file_id
+            )
+            current = target.stat()
+            if status == "mismatch" or actual_id != (current.st_dev, current.st_ino):
+                # Another writer changed the snapshot; let the caller retry
+                # rather than replacing the log and discarding their writes.
+                raise BlockingIOError(
+                    errno.EAGAIN, "transcript changed during undo retry", target
+                )
+            if status == "raced":
+                latest = Log.read_jsonl(target)
+                if latest.persisted_file_id != file_id:
+                    raise BlockingIOError(
+                        errno.EAGAIN, "transcript changed during undo retry", target
+                    )
+                return latest
+            messages.extend(extra)
+        return self.replace(
+            loaded=None,
+            messages=messages,
+            persisted=tuple(messages),
+            persisted_path=target,
+            persisted_size=read_size,
+            persisted_file_id=file_id,
+            _retry=_TranscriptRetry(),
+        )
 
     def write_jsonl(self, path: PathLike, *, append: bool = False) -> "Log":
         output = Path(path)
@@ -538,31 +607,22 @@ class Log:
                 and _unchanged_since_persisted(self, output)
             ):
                 return self
+        if append and (rebase := self._retry.undo_rebased) is not None:
+            recovered = self._retry_undo_rebase(output, rebase)
+            if recovered is not None:
+                return recovered
         append_safe = append and self._can_append(output)
-        # A previous failed rebase may be the same byte size as the old file,
-        # and the filesystem can reuse the old inode after both replacements.
-        undone = (
-            self._undone_prefix(output)
-            if append and (not append_safe or self._retry.undo_rebased)
-            else None
-        )
-        if undone is not None:
-            append_safe = False
         start = len(self.persisted) if append_safe else 0
         messages = self.messages
         written_directly = False
         acked_size = 0
         acked_file_id: tuple[int, int] | None = None
         resume_cursor: tuple[int, int | None, tuple[int, int] | None] | None = None
+        undone = self._undone_prefix(output) if append and not append_safe else None
         if undone is not None:
-            on_disk, skipped = undone
-            pending = messages[len(self.persisted) + skipped :]
-            if skipped and not pending:
-                # The previous replace landed, but its namespace barrier
-                # failed. Retry the barrier rather than replacing it again.
-                sync_directory(output.resolve().parent)
-                return _log_from_disk(self, output)
-            messages = [*on_disk, *pending]
+            # Another manager undid messages we still hold. Keep their shorter
+            # history and add only our unsaved messages after it.
+            messages = [*undone, *messages[len(self.persisted) :]]
         elif append and not append_safe:
             # Keep appends that landed after our snapshot. Without this the
             # size/id mismatch below would rewrite the transcript from our
@@ -718,32 +778,44 @@ class Log:
             _preserve_skipped_rows(target)
             existing_mode = target.stat().st_mode if target.exists() else None
             temp_path: Path | None = None
-            streamed = (json.dumps(msg.to_dict()) + "\n" for msg in messages[start:])
+            digest = hashlib.sha256() if undone is not None else None
+
+            def rewritten_rows() -> Iterator[str]:
+                for msg in messages[start:]:
+                    row = json.dumps(msg.to_dict())
+                    if digest is not None:
+                        # Match default text-mode newline translation.
+                        digest.update((row + os.linesep).encode("utf-8"))
+                    yield row + "\n"
+
             try:
                 with NamedTemporaryFile(
                     mode="w", encoding="utf-8", dir=target.parent, delete=False
-                ) as file:
-                    temp_path = Path(file.name)
-                    file.writelines(streamed)
-                    file.flush()
+                ) as temp:
+                    temp_path = Path(temp.name)
+                    temp.writelines(rewritten_rows())
+                    temp.flush()
                     if existing_mode is not None:
                         # fchmod is Unix-only; chmod-by-path is the Windows
                         # fallback. Either way the mode lands before fsync so
                         # a crash after replacement cannot revive the temp
                         # file's default permissions.
                         if hasattr(os, "fchmod"):
-                            os.fchmod(file.fileno(), existing_mode)
+                            os.fchmod(temp.fileno(), existing_mode)
                         else:
                             os.chmod(temp_path, existing_mode)
-                    os.fsync(file.fileno())
+                    os.fsync(temp.fileno())
                 os.replace(temp_path, target)
                 # Direct rewrite callers (fork, undo, edit) acknowledge here
                 # without a later write(sync=True). No-op on Windows.
                 try:
                     sync_directory(target.parent)
                 except OSError:
-                    if undone is not None:
-                        self._retry.undo_rebased = True
+                    if digest is not None:
+                        saved_pending = len(self.messages) - len(self.persisted)
+                        self._retry.undo_rebased = _UndoRebase(
+                            len(messages), saved_pending, digest.digest()
+                        )
                     raise
             finally:
                 if temp_path is not None:
