@@ -119,3 +119,36 @@ def test_only_calling_the_command_object_claims_process_gc():
         assert m._owns_process_gc is True
         """
     )
+
+
+# In-process variants with gc.collect/gc.freeze faked, so the test runner's own
+# heap is never frozen (and coverage sees the lines).
+def test_in_process_collects_before_freezing(monkeypatch):
+    import gc
+
+    import gptme.cli.main as m
+
+    calls: list[str] = []
+    monkeypatch.setattr(gc, "collect", lambda: calls.append("collect"))
+    monkeypatch.setattr(gc, "freeze", lambda: calls.append("freeze"))
+    monkeypatch.setattr(m, "_owns_process_gc", True)
+    monkeypatch.setattr(m, "_startup_heap_frozen", False)
+    m._freeze_startup_heap()
+    m._freeze_startup_heap()
+    assert calls == ["collect", "freeze"]
+
+    monkeypatch.setattr(m, "_startup_heap_frozen", False)
+    monkeypatch.setattr(gc, "isenabled", lambda: False)
+    m._freeze_startup_heap()
+    assert calls == ["collect", "freeze"]
+
+
+def test_in_process_command_call_claims_process_gc(monkeypatch):
+    import click
+
+    import gptme.cli.main as m
+
+    monkeypatch.setattr(click.Command, "__call__", lambda self, *a, **kw: None)
+    monkeypatch.setattr(m, "_owns_process_gc", False)
+    m.main()
+    assert m._owns_process_gc is True
