@@ -1078,7 +1078,7 @@ def chat(
     if not client:
         raise RuntimeError("LLM not initialized")
     messages_dicts, system_messages, tools_dict = _prepare_messages_for_api(
-        messages, tools
+        messages, tools, model=model
     )
 
     # Add schema tool for constrained output
