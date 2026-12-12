@@ -1,11 +1,13 @@
 """Summary configuration, selection, and bounded unavailable-model fallback."""
 
+from unittest.mock import Mock
+
 import httpx
 import pytest
 from openai import AuthenticationError, NotFoundError, RateLimitError
 
 from gptme.config.user import load_user_config
-from gptme.llm.models.resolution import get_summary_model_for
+from gptme.llm.models.resolution import get_model, get_summary_model_for
 from gptme.message import Message
 from gptme.util.summary import complete_summary
 
@@ -72,6 +74,33 @@ def test_summary_error_policy(
         with pytest.raises(error_type):
             complete_summary(messages, "gemini/main")
         assert calls == ["gemini/unavailable"]
+
+
+def test_summarize_str_rejects_incomplete_nonempty_output(monkeypatch) -> None:
+    from gptme.llm import _summarize_str
+
+    model = get_model("openai/gpt-5-mini")
+    monkeypatch.setattr("gptme.llm.get_default_model_summary", lambda: model)
+    complete = Mock(return_value=("partial summary", {"incomplete": True}))
+    monkeypatch.setattr("gptme.llm._chat_complete", complete)
+
+    with pytest.raises(RuntimeError, match="cut off at the output token limit"):
+        _summarize_str("Please summarize this")
+    complete.assert_called_once()
+
+
+def test_complete_summary_rejects_incomplete_output_without_fallback(
+    monkeypatch,
+) -> None:
+    summary_model = "openai/gpt-5-mini"
+    _configure(monkeypatch, summary_model)
+    complete = Mock(return_value=("partial summary", {"incomplete": True}))
+    monkeypatch.setattr("gptme.llm._chat_complete", complete)
+    messages = [Message("user", "Please summarize this")]
+
+    with pytest.raises(RuntimeError, match="cut off at the output token limit"):
+        complete_summary(messages, "gemini/main")
+    complete.assert_called_once_with(messages, summary_model, None)
 
 
 def test_no_retry_when_summary_is_main(monkeypatch) -> None:
