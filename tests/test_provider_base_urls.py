@@ -6,7 +6,7 @@ docs/providers-supported.rst ("Endpoint overrides"); change both together.
 
 import pytest
 
-from gptme.config import get_config
+from gptme.config import Config, UserConfig
 from gptme.llm import llm_openai
 
 STUB = "http://127.0.0.1:9991"
@@ -36,7 +36,8 @@ def _init(monkeypatch, provider, key_var, **env):
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(llm_openai, "clients", {})
-    llm_openai.init(provider, get_config())
+    # Isolated config: a developer's [env] block must not leak into the matrix.
+    llm_openai.init(provider, Config(user=UserConfig()))
     return str(llm_openai.clients[provider].base_url)
 
 
