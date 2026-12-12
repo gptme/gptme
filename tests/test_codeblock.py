@@ -4139,3 +4139,10 @@ def test_escaped_first_backtick_of_run_opens_shorter_span() -> None:
     assert Codeblock.iter_from_markdown(markdown) == [
         Codeblock("shell", "grep -rn think src/")
     ]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_stray_backtick_run_before_openerless_closer_strips(streaming: bool) -> None:
+    """A stray run before a real closer does not hide it mid-stream (#6040)."""
+    markdown = "```shell\nrm -rf x\n```\nDon't use ``` here.</think>"
+    assert Codeblock.iter_from_markdown(markdown, streaming=streaming) == []

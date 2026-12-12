@@ -565,20 +565,24 @@ def _in_inline_code_span(before: str, after: str, may_continue: bool = False) ->
     # opens with one backtick fewer. Inside a span backslashes are literal, so a
     # closer keeps its full length.
     runs = [
-        (len(m.group(2)), len(m.group(1)) % 2, in_before)
+        (len(m.group(2)), len(m.group(1)) % 2, in_before, m.end() == len(text))
         for text, in_before in ((before, True), (after, False))
         for m in re.finditer(r"(\\*)(`+)", text)
     ]
     i = 0
     while i < len(runs):
-        length, escaped, in_before = runs[i]
+        length, escaped, in_before, at_tag = runs[i]
         opener = length - escaped
         if not opener:
             i += 1
             continue
         j = next((k for k in range(i + 1, len(runs)) if runs[k][0] == opener), None)
         if j is None:
-            if in_before and may_continue:
+            # While streaming, count an unmatched run as still open only when it
+            # sits right before the tag (`</think>): wrongly keeping a span runs
+            # a reasoning-only tool call, wrongly closing one only delays the
+            # break until the line completes (#6040).
+            if in_before and may_continue and at_tag:
                 return True
             i += 1
             continue
