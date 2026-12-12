@@ -112,6 +112,11 @@ def _get_ace_components() -> tuple[type | None, type | None]:
 _lesson_index_var: ContextVar[LessonIndex | None] = ContextVar(
     "lesson_index", default=None
 )
+# Bumped by /lesson refresh. A context whose index predates the current
+# generation rebuilds it, so a refresh reaches every session's auto-include,
+# not just the context that ran the command (ContextVar.set does not propagate).
+_lesson_index_generation = 0
+_lesson_index_gen_var: ContextVar[int] = ContextVar("lesson_index_gen", default=-1)
 
 
 @dataclass
@@ -203,12 +208,25 @@ def _get_memory_lessons(workspace: Path | None) -> list[Lesson]:
 
 
 def _get_lesson_index() -> LessonIndex:
-    """Get context-local lesson index, creating it if needed."""
+    """Get context-local lesson index, creating it if needed or stale."""
     index = _lesson_index_var.get()
-    if index is None:
+    # Capture before LessonIndex() scans disk. A concurrent /lesson refresh
+    # can bump the global during that scan; stamping the post-scan value
+    # would treat a pre-refresh index as current and skip the rebuild.
+    generation = _lesson_index_generation
+    if index is None or _lesson_index_gen_var.get() != generation:
         index = LessonIndex()
         _lesson_index_var.set(index)
+        _lesson_index_gen_var.set(generation)
     return index
+
+
+def replace_lesson_index(index: LessonIndex) -> None:
+    """Install a refreshed index here and mark every other context's stale."""
+    global _lesson_index_generation
+    _lesson_index_generation += 1
+    _lesson_index_var.set(index)
+    _lesson_index_gen_var.set(_lesson_index_generation)
 
 
 _LESSON_PATH_RE = re.compile(r"^\*Path:\s+(.+)\*$")
