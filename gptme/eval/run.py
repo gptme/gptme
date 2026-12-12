@@ -445,12 +445,16 @@ def run_evals(
             )
 
             # Cancel any remaining futures. Queued futures cancel immediately;
-            # running ones cannot be cancelled. The executor waits for those on
-            # shutdown, so collect their real results below instead of
-            # synthesizing a timeout before they finish.
+            # running ones cannot be cancelled.
             for future in futures:
                 if future not in completed:
                     future.cancel()
+
+            # Wait here while Ctrl-C still reaches pool cleanup. Letting the
+            # executor context do the first wait would exit our cleanup
+            # context before blocking on the running evals. Once the wait
+            # succeeds, the executor's context exit is a no-op.
+            executor.shutdown(wait=True)
 
     # Record futures left over from a drain timeout now that executor shutdown
     # has waited for running work to finish (or cancelled the queued work).

@@ -1099,7 +1099,11 @@ def test_run_evals_top_level_timeout_cancels_pending_futures(tmp_path):
             return self
 
         def __exit__(self, exc_type, exc, tb):
+            self.shutdown()
             return False
+
+        def shutdown(self, wait: bool = True) -> None:
+            assert wait
 
         def submit(
             self, fn, test, agent, timeout, parallel, use_docker, **kwargs
@@ -1172,7 +1176,10 @@ def test_run_evals_top_level_timeout_cancels_pending_futures(tmp_path):
     assert model_results[1].gen_stderr == "Process-level CancelledError"
 
 
-def test_run_evals_drain_timeout_keeps_future_that_finishes(tmp_path):
+@pytest.mark.parametrize("interrupt_shutdown", [False, True])
+def test_run_evals_drain_timeout_keeps_future_that_finishes(
+    tmp_path, interrupt_shutdown: bool
+) -> None:
     """A running eval that finishes during executor shutdown keeps its result.
 
     ``ProcessPoolExecutor`` cannot cancel a running future and waits for it on
@@ -1205,13 +1212,28 @@ def test_run_evals_drain_timeout_keeps_future_that_finishes(tmp_path):
         def __init__(self, max_workers, *, initializer=None):
             self.max_workers = max_workers
             self.futures: list[FakeFuture] = []
+            self.stopped = False
+
+        def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+            if self.stopped:
+                return
+            if not wait:
+                self.stopped = True
+                assert cancel_futures
+                shutdown_events.append("cleanup")
+                return
+            shutdown_events.append("wait")
+            if interrupt_shutdown:
+                raise KeyboardInterrupt
+            self.stopped = True
+            for future in self.futures:
+                future.finish()
 
         def __enter__(self):
             return self
 
         def __exit__(self, exc_type, exc, tb):
-            for future in self.futures:
-                future.finish()
+            self.shutdown()
             return False
 
         def submit(
@@ -1233,6 +1255,7 @@ def test_run_evals_drain_timeout_keeps_future_that_finishes(tmp_path):
             self.futures.append(future)
             return future
 
+    shutdown_events: list[str] = []
     agent_counter = {"value": 0}
 
     def fake_agent(*args, **kwargs):
@@ -1271,6 +1294,14 @@ def test_run_evals_drain_timeout_keeps_future_that_finishes(tmp_path):
             ),
         ),
     ):
+        if interrupt_shutdown:
+            with pytest.raises(KeyboardInterrupt):
+                run_evals(evals, [model_config], 20, 4, on_result=snapshots.append)
+            assert shutdown_events == ["wait", "cleanup"]
+            assert len(snapshots) == 5
+            assert [r.name for r in snapshots[-1][model_config]] == names[:-1]
+            return
+
         results = run_evals(
             evals=evals,
             model_configs=[model_config],
@@ -1279,6 +1310,7 @@ def test_run_evals_drain_timeout_keeps_future_that_finishes(tmp_path):
             on_result=snapshots.append,
         )
 
+    assert shutdown_events == ["wait"]
     model_results = results[model_config]
     assert [result.name for result in model_results] == names
     assert [result.status for result in model_results] == ["timeout"] * 4 + ["success"]
