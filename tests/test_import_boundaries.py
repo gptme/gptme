@@ -81,6 +81,17 @@ def test_module_does_not_import(module: str, heavy: str):
         ("gptme.eval", "gptme.eval.suites"),
         ("gptme.eval.main", "tabulate"),
         ("gptme.eval.main", "multiprocessing_logging"),
+        # gptme-eval --help must not load the runner, model registry, config,
+        # tools/message or the suites (stacked on the lazy gptme.eval exports).
+        ("gptme.eval.main", "gptme.eval.run"),
+        ("gptme.eval.main", "gptme.eval.suites"),
+        ("gptme.eval.main", "gptme.llm"),
+        ("gptme.eval.main", "gptme.config"),
+        ("gptme.eval.main", "gptme.tools"),
+        ("gptme.eval.main", "gptme.message"),
+        ("gptme.eval.main", "httpx"),
+        ("gptme.eval.types", "gptme.tools"),
+        ("gptme.eval.types", "gptme.message"),
     ],
 )
 def test_eval_module_does_not_import(module: str, heavy: str):
@@ -190,6 +201,59 @@ def test_eval_package_setattr_skips_submodule_shadow():
     assert pkg.__dict__["suites"] is sentinel
     pkg.__setattr__("execute", sentinel)
     assert pkg.__dict__["execute"] is sentinel
+
+
+def test_eval_spec_notrequired_keys_stay_optional():
+    """types.py must not use postponed annotations: TypedDict would lose NotRequired."""
+    from gptme.eval.types import EvalSpec
+
+    assert EvalSpec.__optional_keys__ == frozenset(
+        {"check_log", "tools", "task_type", "restore_files"}
+    )
+    assert EvalSpec.__required_keys__ == frozenset(
+        {"name", "files", "run", "prompt", "expect"}
+    )
+
+
+def test_eval_tool_formats_match_tool_format_literal():
+    from typing import get_args
+
+    from gptme.eval.types import TOOL_FORMATS
+    from gptme.tools.base import ToolFormat
+
+    assert set(TOOL_FORMATS) == set(get_args(ToolFormat))
+
+
+def test_eval_main_lazy_wrappers_delegate(monkeypatch):
+    """get_config/get_model/len_tokens/run_evals resolve their target at call time."""
+    import importlib
+
+    import gptme.config
+    import gptme.eval.run
+    import gptme.llm.models
+    import gptme.message
+
+    eval_main = importlib.import_module("gptme.eval.main")
+
+    # Patching the source module after eval.main is imported must reach the
+    # wrapper; an import-time binding would still call the original.
+    targets = [
+        (gptme.config, "get_config"),
+        (gptme.llm.models, "get_model"),
+        (gptme.message, "len_tokens"),
+        (gptme.eval.run, "run_evals"),
+    ]
+    for module, name in targets:
+        sentinel = object()
+        calls: list[tuple[tuple, dict]] = []
+
+        def fake(*args, _sentinel=sentinel, _calls=calls, **kwargs):
+            _calls.append((args, kwargs))
+            return _sentinel
+
+        monkeypatch.setattr(module, name, fake)
+        assert getattr(eval_main, name)("a", k=1) is sentinel, name
+        assert calls == [(("a",), {"k": 1})], name
 
 
 @pytest.mark.slow
