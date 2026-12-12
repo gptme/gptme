@@ -944,6 +944,7 @@ EOF
     [
         ("f() { case $1 in", "}; f a"),
         ("f() case $1 in", "f a"),
+        ("f ( ) { case $1 in", "}; f a"),
         ("time case $1 in", "f a"),
         ("function f { case $1 in", "}; f a"),
         ("function f() { case $1 in", "}; f a"),

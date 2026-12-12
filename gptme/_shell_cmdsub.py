@@ -8,6 +8,14 @@ _SHELL_KEYWORD = re.compile(
 )
 
 
+def _closes_empty_parens(line: str, i: int) -> bool:
+    """True when ``line[i]`` is the ``)`` of ``()`` / ``( )``."""
+    j = i - 1
+    while j >= 0 and line[j] in " \t":
+        j -= 1
+    return j >= 0 and line[j] == "("
+
+
 @dataclass
 class Case:
     depth: int
@@ -84,7 +92,7 @@ class CmdSub:
         self.command_start = (
             char in ";&|("
             # ``name() {`` / ``name() case``: the body follows the empty ``()``.
-            or (char == ")" and line[i - 1 : i] == "(")
+            or (char == ")" and _closes_empty_parens(line, i))
             or self.after_function
             or (
                 self.command_start
