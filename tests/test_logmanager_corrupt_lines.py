@@ -454,3 +454,22 @@ def test_unlocked_load_can_navigate_away_from_unreadable_branch(
         with pytest.raises(ValueError, match="No valid messages"):
             manager.write()
         assert feature.read_bytes() == UNREADABLE
+
+
+def test_resume_ignores_current_view_without_readable_rows(tmp_path: Path) -> None:
+    _write(tmp_path, GOOD)
+    view = tmp_path / "views" / "compacted-001.jsonl"
+    view.parent.mkdir()
+    view.write_bytes(UNREADABLE)
+    (tmp_path / "views" / ".current").write_text("compacted-001")
+
+    manager = LogManager.load(tmp_path, lock=False)
+
+    assert manager.current_view is None
+    assert [msg.content for msg in manager.log] == ["hello"]
+    manager.append(Message("user", "next", quiet=True))
+    assert [msg.content for msg in Log.read_jsonl(tmp_path / "conversation.jsonl")] == [
+        "hello",
+        "next",
+    ]
+    assert view.read_bytes() == UNREADABLE

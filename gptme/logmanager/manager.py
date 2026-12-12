@@ -1850,6 +1850,16 @@ class LogManager:
         if not name or "/" in name or "\\" in name or name not in self._views:
             logger.warning("Ignoring invalid current view marker: %r", name)
             return
+        view = self._views[name]
+        if not view.messages and view.persisted_size:
+            # Bytes but no readable rows: selecting it would hide the readable
+            # history. Stay on master; a rewrite keeps its rows in a sidecar.
+            logger.warning(
+                "Ignoring current view %r: %s has no readable messages",
+                name,
+                view.persisted_path,
+            )
+            return
         self.current_view = name
         logger.info("Restored active view: %s", name)
 
