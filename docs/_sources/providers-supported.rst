@@ -16,6 +16,47 @@ These providers authenticate with an API key. Providers without a section
 below (Anthropic, Gemini, xAI, DeepSeek, Moonshot, NVIDIA, Azure) only need
 their key — see the table in :ref:`providers:Supported providers`.
 
+.. _endpoint-overrides:
+
+Endpoint overrides
+~~~~~~~~~~~~~~~~~~
+
+Which variable reroutes which provider (shell or ``[env]`` in ``config.toml``
+both work):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Provider
+     - ``LLM_PROXY_URL``
+     - ``OPENAI_BASE_URL``
+     - Provider-specific URL variable
+   * - ``openai``, ``openrouter``, ``requesty``
+     - yes (``/messages`` is appended)
+     - no (never read, so the key is not sent to the wrong server)
+     - none
+   * - ``anthropic``
+     - yes
+     - no
+     - ``ANTHROPIC_BASE_URL``
+   * - ``local``
+     - no
+     - **required**
+     - none (``OPENAI_API_BASE`` also accepted)
+   * - ``gemini``, ``xai``, ``groq``, ``deepseek``, ``moonshot``, ``nvidia``
+     - no
+     - no
+     - none: fixed host
+   * - ``azure``
+     - no
+     - no
+     - ``AZURE_OPENAI_ENDPOINT``
+
+To send one of the fixed-host providers through a gateway, declare a
+``[[providers]]`` entry under a **different name** (see :doc:`providers-custom`),
+for example ``name = "gemini-gw"``. An entry named like a built-in provider
+(``groq``) is shadowed by the built-in and its ``base_url`` is ignored.
+
 .. _openai-platform:
 
 OpenAI Platform

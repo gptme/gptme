@@ -4491,6 +4491,47 @@ These providers authenticate with an API key. Providers without a section
 below (Anthropic, Gemini, xAI, DeepSeek, Moonshot, NVIDIA, Azure) only need
 their key — see the table in :ref:`providers:Supported providers`.
 
+.. _endpoint-overrides:
+
+Endpoint overrides
+~~~~~~~~~~~~~~~~~~
+
+Which variable reroutes which provider (shell or ``[env]`` in ``config.toml``
+both work):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Provider
+     - ``LLM_PROXY_URL``
+     - ``OPENAI_BASE_URL``
+     - Provider-specific URL variable
+   * - ``openai``, ``openrouter``, ``requesty``
+     - yes (``/messages`` is appended)
+     - no (never read, so the key is not sent to the wrong server)
+     - none
+   * - ``anthropic``
+     - yes
+     - no
+     - ``ANTHROPIC_BASE_URL``
+   * - ``local``
+     - no
+     - **required**
+     - none (``OPENAI_API_BASE`` also accepted)
+   * - ``gemini``, ``xai``, ``groq``, ``deepseek``, ``moonshot``, ``nvidia``
+     - no
+     - no
+     - none: fixed host
+   * - ``azure``
+     - no
+     - no
+     - ``AZURE_OPENAI_ENDPOINT``
+
+To send one of the fixed-host providers through a gateway, declare a
+``[[providers]]`` entry under a **different name** (see :doc:`providers-custom`),
+for example ``name = "gemini-gw"``. An entry named like a built-in provider
+(``groq``) is shadowed by the built-in and its ``base_url`` is ignored.
+
 .. _openai-platform:
 
 OpenAI Platform
@@ -22273,7 +22314,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 336,740 source lines · 492,300 test lines · generated 2026-12-12T16:38:16+00:00
+Profile: **monorepo** · 336,740 source lines · 492,377 test lines · generated 2026-12-12T17:45:39+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22337,7 +22378,7 @@ Counts exclude prose and configuration files.
 | site | 3,238 | 130 | 4% | 2026-12-01 |
 | docs | 478 | 0 | 0% | 2026-12-12 |
 | .github | 88 | 0 | 0% | 2026-12-12 |
-| Tests | 0 | 425,687 | 100% | 2026-12-12 |
+| Tests | 0 | 425,764 | 100% | 2026-12-12 |
 
 # Trend (weekly git samples)
 
@@ -22350,7 +22391,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | 506dc822c5 | 336,740 | 492,300 | `gptme/tui/app.py` (5,925) |
+| 2026-W50 | 482b79a7df | 336,740 | 492,377 | `gptme/tui/app.py` (5,925) |
 
 
    :parser: myst_parser.parsers.docutils_
