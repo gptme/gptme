@@ -880,10 +880,6 @@ def load_mcp_server(
     """
     config = get_config()
 
-    # Check if server already loaded
-    if name in _dynamic_servers or name in _mcp_clients:
-        return f"Server '{name}' is already loaded."
-
     # Check if server is in config
     server_config = next((s for s in config.mcp.servers if s.name == name), None)
 
@@ -894,9 +890,14 @@ def load_mcp_server(
         enabled_copy,
         find_imported_server,
         load_definition,
+        load_workspace,
         loaded_project_import,
         project_server_trusted,
     )
+
+    # Check if server already loaded
+    if name in _dynamic_servers or name in _mcp_clients:
+        return load_workspace.refuse(name) or f"Server '{name}' is already loaded."
 
     if (
         expected_definition is not None
@@ -1046,7 +1047,7 @@ def load_mcp_server(
             )
         name = server_info.name
         if name in _dynamic_servers or name in _mcp_clients:
-            return f"Server '{name}' is already loaded."
+            return load_workspace.refuse(name) or f"Server '{name}' is already loaded."
         # Replacing args does not authorize an arbitrary registry executable.
         try:
             server_info.require_pinned_package(
@@ -1223,6 +1224,7 @@ def load_mcp_server(
         # discovered: the available-tools cache (prompt/listing) and the
         # context-local loaded set (get_tools()/get_tool() selection+execution).
         _dynamic_servers[name] = client
+        load_workspace.record(name)
         if from_import:
             # Only after a successful connect: a failed load rolls the entry
             # back, and the name must not stay marked for a later definition.
