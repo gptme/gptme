@@ -1167,3 +1167,22 @@ def test_tool_formats_match_tool_format_literal():
     from gptme.tools.base import ToolFormat
 
     assert set(TOOL_FORMATS) == set(get_args(ToolFormat))
+
+
+def test_aggregate_results_honors_patched_test_set_constants(monkeypatch):
+    """Assigning leaderboard.BASIC_TESTS must still drive aggregation."""
+    from gptme.eval import leaderboard as lb
+
+    monkeypatch.setattr(lb, "BASIC_TESTS", frozenset({"zz-only-basic"}))
+    monkeypatch.setattr(lb, "PRACTICAL_TESTS", frozenset())
+    rows = [
+        {
+            "model": "m",
+            "format": "markdown",
+            "test": "zz-only-basic",
+            "passed": True,
+            "run_dir": "r1",
+        }
+    ]
+    out = lb.aggregate_results(rows, min_tests=1)
+    assert out[0]["basic_total"] == 1

@@ -63,6 +63,135 @@ def test_module_does_not_import(module: str, heavy: str):
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize(
+    ("module", "heavy"),
+    [
+        # gptme-eval-trends / -tbench --help must not load the eval runner.
+        ("gptme.eval.trends", "gptme.eval.main"),
+        ("gptme.eval.trends", "gptme.eval.suites"),
+        ("gptme.eval.trends", "gptme.llm"),
+        ("gptme.eval.trends", "httpx"),
+        ("gptme.eval.tbench.run", "gptme.eval.main"),
+        ("gptme.eval.tbench.run", "gptme.llm"),
+        ("gptme.eval.tbench.run", "httpx"),
+        ("gptme.eval.leaderboard", "gptme.eval.suites"),
+        ("gptme.eval.dspy", "gptme.eval.main"),
+        ("gptme.eval.dspy", "gptme.llm"),
+        ("gptme.eval", "gptme.eval.main"),
+        ("gptme.eval", "gptme.eval.suites"),
+        ("gptme.eval.main", "tabulate"),
+        ("gptme.eval.main", "multiprocessing_logging"),
+    ],
+)
+def test_eval_module_does_not_import(module: str, heavy: str):
+    code = f"import sys, {module}; assert {heavy!r} not in sys.modules"
+    env = {**os.environ, "PYTHONPATH": _REPO_ROOT}
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "preload",
+    [
+        "",
+        "import gptme.eval.main, gptme.eval.suites",
+        "import importlib; importlib.import_module('gptme.eval.suites')",
+    ],
+)
+def test_eval_package_reexports_survive_submodule_import(preload: str):
+    """`from gptme.eval import main, suites, ...` keeps the objects (not submodules)."""
+    code = f"""
+{preload}
+import click
+from gptme.eval import execute, main, suites, tests
+assert isinstance(main, click.Command), type(main)
+assert isinstance(suites, dict) and suites, type(suites)
+assert callable(execute) and tests
+from importlib import import_module
+assert main is import_module('gptme.eval.main').main
+assert suites is import_module('gptme.eval.suites').suites
+assert execute is import_module('gptme.eval.run').execute
+assert tests is import_module('gptme.eval.suites').tests
+from gptme.eval.leaderboard import BASIC_TESTS, PRACTICAL_TESTS
+assert BASIC_TESTS and PRACTICAL_TESTS
+"""
+    env = {**os.environ, "PYTHONPATH": _REPO_ROOT}
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_eval_leaderboard_wildcard_keeps_suite_constants():
+    result = _run_in_checkout(
+        "from gptme.eval.leaderboard import *; "
+        "assert BASIC_TESTS and PRACTICAL_TESTS; "
+        "assert callable(aggregate_results) and callable(parse_model_format)"
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("module", "names"),
+    [
+        ("gptme.eval", ["main", "execute", "suites", "tests"]),
+        ("gptme.eval.leaderboard", ["BASIC_TESTS", "PRACTICAL_TESTS"]),
+    ],
+)
+def test_eval_lazy_exports_are_discoverable(module: str, names: list[str]):
+    result = _run_in_checkout(
+        f"import importlib, sys; m = importlib.import_module({module!r}); "
+        f"assert set({names!r}) <= set(dir(m)); "
+        "assert 'gptme.eval.suites' not in sys.modules"
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_unknown_eval_attribute_still_raises():
+    import gptme.eval
+
+    with pytest.raises(AttributeError, match="no_such_thing"):
+        gptme.eval.no_such_thing  # noqa: B018
+
+
+def test_unknown_eval_leaderboard_attribute_still_raises():
+    import gptme.eval.leaderboard as lb
+
+    with pytest.raises(AttributeError, match="no_such_thing"):
+        lb.no_such_thing  # noqa: B018
+
+
+def test_eval_package_setattr_skips_submodule_shadow():
+    """Same-named submodules must not replace the lazy Click/dict re-exports."""
+    import types
+
+    from gptme.eval import _EvalPackage
+
+    pkg = types.ModuleType("gptme.eval._setattr_probe")
+    pkg.__class__ = _EvalPackage
+    sentinel = object()
+    pkg.__setattr__("main", sentinel)
+    pkg.__setattr__("suites", sentinel)
+    assert pkg.__dict__["main"] is sentinel
+    assert pkg.__dict__["suites"] is sentinel
+    pkg.__setattr__("main", types.ModuleType("gptme.eval._setattr_probe.main"))
+    pkg.__setattr__("suites", types.ModuleType("gptme.eval._setattr_probe.suites"))
+    assert pkg.__dict__["main"] is sentinel
+    assert pkg.__dict__["suites"] is sentinel
+    pkg.__setattr__("execute", sentinel)
+    assert pkg.__dict__["execute"] is sentinel
+
+
 @pytest.mark.slow
 def test_noninteractive_cli_does_not_import_prompt_toolkit(tmp_path: Path):
     code = """
