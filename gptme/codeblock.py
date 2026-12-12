@@ -868,7 +868,7 @@ def _line_fence_states(
                                 for k in range(j + 1, min(j + 5, len(lines)))
                             )
                             break
-                        if re.match(r"^`{3,}", lines[j]) and len(lines[j].strip()) > 3:
+                        if _match_fence_opener(lines[j]) and len(lines[j].strip()) > 3:
                             has_following_tagged_fence = True
                             following_tagged_idx = j
                             break

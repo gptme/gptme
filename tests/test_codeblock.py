@@ -4341,6 +4341,20 @@ def test_inline_triple_backtick_span_is_not_a_fence(
     assert Codeblock.iter_from_markdown(markdown) == expected
 
 
+def test_line_fence_states_ignores_inline_span_in_nested_lookahead() -> None:
+    """`_line_fence_states` must not treat ```ls``` prose as a tagged opener (#6022).
+
+    The nested-fence lookahead mirrors extraction, which skips inline spans.
+    """
+    from gptme.codeblock import _line_fence_states
+
+    with_span = "```save a.md\nexample\n```\nmore\n```ls``` runs ls\nmore\n```\nend\n"
+    plain = with_span.replace("```ls``` runs ls", "runs ls")
+    assert [d for d, _, _ in _line_fence_states(with_span)] == [
+        d for d, _, _ in _line_fence_states(plain)
+    ]
+
+
 @pytest.mark.parametrize(
     ("lang", "code"),
     [
