@@ -51,3 +51,28 @@ args = "-y"
     assert found[0].config.command == "npx"
     assert found[0].config.args == ["-y"]
     assert any("one-item list" in rec.message for rec in caplog.records)
+
+
+def test_string_args_warning_does_not_leak_the_value(
+    isolated_home: Path, caplog: pytest.LogCaptureFixture
+):
+    """The value may be a secret from another client's config; never log it."""
+    path = isolated_home / ".codex" / "config.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        """
+[mcp_servers.stdio]
+command = "npx"
+args = "--api-key=sk-live-SECRET"
+"""
+    )
+    with caplog.at_level("WARNING", logger="gptme.mcp.imports"):
+        found = discover_servers(["codex"], None, env={})
+    assert found[0].config.args == ["--api-key=sk-live-SECRET"]
+    assert "sk-live-SECRET" not in caplog.text
+
+
+def test_string_approval_lists_stay_fail_closed():
+    """A malformed string approval list must not be coerced into a one-item list."""
+    assert imports._str_list("foo") == []
+    assert imports._args_list("foo") == ["foo"]
