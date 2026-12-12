@@ -173,7 +173,13 @@ def _expand(
 def _str_dict(value: Any) -> dict[str, str]:
     if not isinstance(value, dict):
         return {}
-    return {str(k): str(v) for k, v in value.items() if v is not None}
+    # Match gptme's own [env] handling in config/models.py: unquoted TOML
+    # true/false must become "true"/"false", not Python "True"/"False".
+    return {
+        str(k): str(v).lower() if isinstance(v, bool) else str(v)
+        for k, v in value.items()
+        if v is not None
+    }
 
 
 def _str_list(value: Any) -> list[str]:
