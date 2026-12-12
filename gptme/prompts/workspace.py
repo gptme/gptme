@@ -22,12 +22,40 @@ from .context_cmd import get_project_context_cmd_output
 
 _HASH_PREFIX = "ch:"
 _MEMORY_BUDGET_BYTES = 64 * 1024  # 64 KB cap to avoid consuming excessive prompt budget
+_MEMORY_PROMPT_BUDGET_ENV = "GPTME_MEMORY_PROMPT_BUDGET"
 
 if TYPE_CHECKING:
     from ..message import MessageMetadata
     from ..util.uri import FilePath
 
 logger = logging.getLogger(__name__)
+
+
+def _memory_prompt_budget() -> int:
+    """Byte budget for the always-on Persistent Memory view.
+
+    ``GPTME_MEMORY_PROMPT_BUDGET`` can only lower the built-in cap: a launcher
+    running short, narrow sessions can shrink the view or turn it off with
+    ``0``. Memory roots, the memory tool and recall are unaffected. A
+    non-integer or negative value warns and keeps the default.
+    """
+    raw = os.environ.get(_MEMORY_PROMPT_BUDGET_ENV, "").strip()
+    if not raw:
+        return _MEMORY_BUDGET_BYTES
+    try:
+        budget = int(raw)
+    except ValueError:
+        budget = -1
+    if budget < 0:
+        logger.warning(
+            "%s=%r is not a non-negative integer, using default %d",
+            _MEMORY_PROMPT_BUDGET_ENV,
+            raw,
+            _MEMORY_BUDGET_BYTES,
+        )
+        return _MEMORY_BUDGET_BYTES
+    return min(budget, _MEMORY_BUDGET_BYTES)
+
 
 # Canonical checkout root and the UID vouched for within it.
 CheckoutTrust = tuple[Path, int]
@@ -1068,13 +1096,14 @@ def prompt_workspace(
     # Load persistent memories from all layered roots (project, CC, agent, user).
     # This makes memories written by any harness (gptme, Claude Code, Codex) visible
     # in gptme sessions — the cross-harness read path for #3625.
-    if include_user_context:
+    memory_budget = _memory_prompt_budget() if include_user_context else 0
+    if memory_budget > 0:
         try:
             roots = resolve_roots(workspace_resolved)
             existing_roots = [r for r in roots if r.exists]
             if existing_roots:
                 parts: list[str] = []
-                remaining = _MEMORY_BUDGET_BYTES
+                remaining = memory_budget
                 for root in existing_roots:
                     # Separators count against the shared prompt budget too.
                     separator_bytes = 2 if parts else 0
