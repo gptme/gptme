@@ -949,6 +949,30 @@ def test_extract_codeblocks_unterminated_heredoc_in_quoted_command_substitution(
 27" monitor
 EOF
 ;; esac)\"""",
+        # A command substitution in a pattern has its own closing ``)``.
+        """echo "$(case x in $(echo x)) cat <<'EOF'
+27" monitor
+EOF
+;; esac)\"""",
+        # Its commands (including nested cases) do not consume the outer pattern.
+        """echo "$(case x in $(case y in y) echo x ;; esac)) cat <<'EOF'
+27" monitor
+EOF
+;; esac)\"""",
+        # Extended globs nest within the pattern, not the command body.
+        """echo "$(case x in @(@(x)|y)) cat <<'EOF'
+27" monitor
+EOF
+;; esac)\"""",
+        # Optional leading ``(`` can precede a substitution or an extended glob.
+        """echo "$(case x in ($(echo x)) cat <<'EOF'
+27" monitor
+EOF
+;; esac)\"""",
+        """echo "$(case x in (@(x|y)) cat <<'EOF'
+27" monitor
+EOF
+;; esac)\"""",
         # Optional leading ``(``, several items and ``;&``/``;;&`` terminators.
         """echo "$(case x in (y) echo y ;& (x) cat <<'EOF'
 27" monitor
@@ -973,6 +997,19 @@ def test_extract_codeblocks_case_pattern_in_quoted_command_substitution(shell: s
         Codeblock("python", 'print("after")'),
     ]
     assert find_unterminated_heredocs(markdown) == []
+
+
+@pytest.mark.parametrize("pattern", ["$(echo x)", "@(@(x)|y)"])
+def test_unterminated_heredoc_after_nested_case_pattern(pattern: str):
+    """The real item body must register its heredoc after nested pattern parens."""
+    markdown = (
+        f"```shell\necho \"$(case x in {pattern}) cat <<'EOF'\n27\" monitor\n"
+        '```\n```python\nprint("after")\n```\n'
+    )
+    assert Codeblock.iter_from_markdown(markdown) == []
+    assert find_unterminated_heredocs(markdown) == [
+        UnterminatedHeredoc(lang="shell", line=1, delimiter="EOF")
+    ]
 
 
 @pytest.mark.parametrize(

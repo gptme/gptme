@@ -286,7 +286,7 @@ class _Heredoc:
 
 @dataclass
 class _CmdSub:
-    """A ``$(...)`` opened while a double quote was active.
+    """A ``$(...)`` opened inside double quotes or a case pattern.
 
     ``depth`` counts parentheses still open in that substitution. ``quote`` is
     restored when the depth returns to 0. ``continues_word`` records, for each
@@ -306,6 +306,8 @@ class _CmdSub:
     continues_word: list[bool] = field(default_factory=list)
     cases: list[str] = field(default_factory=list)
     at_command: bool = True
+    # Extglob parens inside the current pattern, excluding its optional ``(``.
+    pattern_depth: int = 0
 
     def see_word(self, word: str) -> None:
         """Update ``case`` tracking for a word starting here (``""`` if not bare)."""
@@ -318,7 +320,7 @@ class _CmdSub:
                 self.cases[-1] = "pattern"
             return
         if state == "pattern":
-            if word == "esac":
+            if word == "esac" and not self.pattern_depth:
                 self.cases.pop()
                 self.at_command = False
             return
@@ -345,7 +347,7 @@ class _ShellFenceState:
     # An unclosed multiline ``${...}``/``$[...]``: (opener, depth). Its ``<<``
     # is a pattern or a shift, never a heredoc operator.
     expansion: tuple[str, int] | None = None
-    # ``$(...)`` opened inside double quotes. The body is shell, so a heredoc
+    # ``$(...)`` opened inside double quotes or case patterns. The body is shell, so a heredoc
     # there is real and a ``"`` in that body does not close the outer string.
     cmdsubs: list[_CmdSub] = field(default_factory=list)
 
@@ -419,9 +421,17 @@ class _ShellFenceState:
             # ``$(...)`` inside double quotes is a command substitution, not
             # quoted text. Scan it as shell so ``<<`` is a heredoc and a ``"``
             # in its body cannot close the outer string (gptme/gptme#6021).
-            # ``$((`` stays quoted: ``<<`` there is an arithmetic shift.
+            # A substitution in a case pattern also needs its own shell state.
+            # ``$((`` is handled separately: ``<<`` there is an arithmetic shift.
             if (
-                self.quote == '"'
+                (
+                    self.quote == '"'
+                    or (
+                        not self.quote
+                        and self.cmdsubs
+                        and self.cmdsubs[-1].cases[-1:] == ["pattern"]
+                    )
+                )
                 and char == "$"
                 and line.startswith("$(", i)
                 and not line.startswith("$((", i)
@@ -480,12 +490,18 @@ class _ShellFenceState:
             elif self.cmdsubs and char in "()":
                 frame = self.cmdsubs[-1]
                 if frame.cases[-1:] == ["pattern"]:
-                    # ``(`` may open a pattern and ``)`` ends it; neither
-                    # nests or closes the substitution.
-                    if char == ")":
+                    # An optional leading ``(`` does not nest, but extglobs do.
+                    # Substitutions in a pattern have a separate frame, so
+                    # their shell commands cannot change this case's state.
+                    if char == "(":
+                        if frame.pattern_depth or (i > 0 and line[i - 1] in "@!?*+"):
+                            frame.pattern_depth += 1
+                    elif frame.pattern_depth:
+                        frame.pattern_depth -= 1
+                    else:
                         frame.cases[-1] = "body"
                         frame.at_command = True
-                    self.in_word = False
+                    self.in_word = bool(frame.pattern_depth)
                     i += 1
                     continue
                 if char == "(":
