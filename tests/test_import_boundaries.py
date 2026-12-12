@@ -203,6 +203,18 @@ def test_eval_package_setattr_skips_submodule_shadow():
     assert pkg.__dict__["execute"] is sentinel
 
 
+def test_eval_spec_notrequired_keys_stay_optional():
+    """types.py must not use postponed annotations: TypedDict would lose NotRequired."""
+    from gptme.eval.types import EvalSpec
+
+    assert EvalSpec.__optional_keys__ == frozenset(
+        {"check_log", "tools", "task_type", "restore_files"}
+    )
+    assert EvalSpec.__required_keys__ == frozenset(
+        {"name", "files", "run", "prompt", "expect"}
+    )
+
+
 def test_eval_tool_formats_match_tool_format_literal():
     from typing import get_args
 
@@ -213,17 +225,35 @@ def test_eval_tool_formats_match_tool_format_literal():
 
 
 def test_eval_main_lazy_wrappers_delegate(monkeypatch):
-    """get_config/get_model/len_tokens/run_evals resolve at call time and stay patchable."""
+    """get_config/get_model/len_tokens/run_evals resolve their target at call time."""
     import importlib
 
-    eval_main = importlib.import_module("gptme.eval.main")
-    from gptme.message import len_tokens
+    import gptme.config
+    import gptme.eval.run
+    import gptme.llm.models
+    import gptme.message
 
-    assert eval_main.len_tokens("hello world", "gpt-4") == len_tokens(
-        "hello world", "gpt-4"
-    )
-    monkeypatch.setattr(eval_main, "run_evals", lambda *a, **k: "patched")
-    assert eval_main.run_evals() == "patched"
+    eval_main = importlib.import_module("gptme.eval.main")
+
+    # Patching the source module after eval.main is imported must reach the
+    # wrapper; an import-time binding would still call the original.
+    targets = [
+        (gptme.config, "get_config"),
+        (gptme.llm.models, "get_model"),
+        (gptme.message, "len_tokens"),
+        (gptme.eval.run, "run_evals"),
+    ]
+    for module, name in targets:
+        sentinel = object()
+        calls: list[tuple[tuple, dict]] = []
+
+        def fake(*args, _sentinel=sentinel, _calls=calls, **kwargs):
+            _calls.append((args, kwargs))
+            return _sentinel
+
+        monkeypatch.setattr(module, name, fake)
+        assert getattr(eval_main, name)("a", k=1) is sentinel, name
+        assert calls == [(("a",), {"k": 1})], name
 
 
 @pytest.mark.slow
