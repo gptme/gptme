@@ -999,6 +999,37 @@ def test_extract_codeblocks_case_pattern_in_quoted_command_substitution(shell: s
     assert find_unterminated_heredocs(markdown) == []
 
 
+def test_fish_switch_case_does_not_start_bourne_case_tracking():
+    shell = 'echo "$(switch $x; case a; for f in *.txt; echo $f; end; end)"'
+    markdown = f"```fish\n{shell}\n```\n```python\nprint(1)\n```\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("fish", shell),
+        Codeblock("python", "print(1)"),
+    ]
+    assert find_unterminated_heredocs(markdown) == []
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "kw=(case do in while)",
+        "kw+=(case do in while)",
+        "kw=(\ncase do in while\n)",
+        "kw=(first\ncase do in while\n)",
+        "kw=($(echo first) case do in while)",
+        "kw=($(case x in x) echo first ;; esac) case do in while)",
+    ],
+)
+def test_array_keywords_are_not_commands_in_quoted_substitution(assignment: str):
+    shell = f'echo "$({assignment}; echo ok)"'
+    markdown = f"```bash\n{shell}\n```\n```python\nprint(1)\n```\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("bash", shell),
+        Codeblock("python", "print(1)"),
+    ]
+    assert find_unterminated_heredocs(markdown) == []
+
+
 @pytest.mark.parametrize("subject", ["${x}", "${1:-x}", "$[1]", r"\x", "${x:-\nx}"])
 def test_case_expanded_or_escaped_subject(subject: str):
     shell = f'echo "$(case {subject} in *) cat <<\'EOF\'\n27" monitor\nEOF\n;; esac)"'

@@ -288,17 +288,11 @@ class _Heredoc:
 class _CmdSub:
     """A ``$(...)`` opened inside double quotes or a case pattern.
 
-    ``depth`` counts parentheses still open in that substitution. ``quote`` is
-    restored when the depth returns to 0. ``continues_word`` records, for each
-    parenthesis opened inside the substitution, whether closing it continues
-    the current word (the ``(`` of a nested ``$(``) or starts a new one (a
-    grouping subshell).
-
-    ``cases`` tracks open ``case`` commands so the ``)`` ending a pattern does
-    not close the substitution (gptme/gptme#6067). Each entry is ``subject``
-    (before the subject word), ``in`` (before ``in``), ``pattern`` (before the
-    pattern's ``)``) or ``body``. ``at_command`` is true when the next word is
-    in command position, where ``case`` and ``esac`` are reserved words.
+    At ``depth`` zero, restore ``quote``. ``continues_word`` distinguishes a
+    nested ``$(`` (continues the word) from a grouping subshell (new word).
+    ``cases`` tracks ``subject`` → ``in`` → ``pattern`` → ``body`` so pattern
+    terminators cannot close the substitution (gptme/gptme#6067).
+    ``at_command`` marks where ``case`` and ``esac`` are reserved words.
     """
 
     depth: int
@@ -306,6 +300,9 @@ class _CmdSub:
     continues_word: list[bool] = field(default_factory=list)
     cases: list[str] = field(default_factory=list)
     at_command: bool = True
+    bourne_syntax: bool = True
+    # Array elements are words, not commands; nested substitutions get a frame.
+    array_depth: int = 0
     # Extglob parens inside the current pattern, excluding its optional ``(``.
     pattern_depth: int = 0
     # Function headers: a possible name, ``function`` awaiting a name,
@@ -314,6 +311,8 @@ class _CmdSub:
 
     def see_word(self, word: str) -> None:
         """Update ``case`` tracking for a word starting here (``""`` if not bare)."""
+        if not self.bourne_syntax or self.array_depth:
+            return
         state = self.cases[-1] if self.cases else ""
         if state == "subject":
             self.cases[-1] = "in"
@@ -449,14 +448,18 @@ class _ShellFenceState:
                     or (
                         not self.quote
                         and self.cmdsubs
-                        and self.cmdsubs[-1].cases[-1:] == ["pattern"]
+                        and (
+                            self.cmdsubs[-1].cases[-1:] == ["pattern"]
+                            or self.cmdsubs[-1].array_depth
+                        )
                     )
                 )
                 and char == "$"
                 and line.startswith("$(", i)
                 and not line.startswith("$((", i)
             ):
-                self.cmdsubs.append(_CmdSub(1, self.quote))
+                # The heredoc-capable dialects also share Bourne case syntax.
+                self.cmdsubs.append(_CmdSub(1, self.quote, bourne_syntax=allow_heredoc))
                 self.quote = ""
                 self.in_word = False
                 i += 2
@@ -532,7 +535,9 @@ class _ShellFenceState:
                         else ""
                     )
                     frame.depth += 1
-                    frame.at_command = True
+                    if self.in_word and i > 0 and line[i - 1] == "=":
+                        frame.array_depth = frame.depth
+                    frame.at_command = not frame.array_depth
                     # The ``(`` of a nested ``$(`` continues the surrounding
                     # word when it closes (``$(date)#tag``). A grouping ``(``
                     # does not: ``(echo hi)#note`` starts a comment.
@@ -543,6 +548,8 @@ class _ShellFenceState:
                     )
                     self.in_word = False
                 else:
+                    if frame.depth == frame.array_depth:
+                        frame.array_depth = 0
                     frame.depth -= 1
                     if frame.depth == 0:
                         # Back in the double-quoted word that opened this
