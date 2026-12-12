@@ -52,6 +52,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..config import Config
+from ..credentials import get_credentials_dir
 
 logger = logging.getLogger(__name__)
 
@@ -90,9 +91,9 @@ DEFAULT_SERVICE_URL = _SUPABASE_URL
 DEFAULT_DEVICE_AUTH_URL = f"{_SUPABASE_FUNCTIONS_V1}/device-auth"
 
 # Token storage directory
-_TOKEN_DIR = (
-    Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "gptme" / "auth"
-)
+# get_credentials_dir() rejects an empty or relative XDG_CONFIG_HOME, which
+# would otherwise put tokens under the current directory.
+_TOKEN_DIR = get_credentials_dir() / "auth"
 
 # Raw Supabase project URL that auth.gptme.ai fronts. Still served by Supabase;
 # tokens created before the custom domain are keyed by it and carry it as base_url.

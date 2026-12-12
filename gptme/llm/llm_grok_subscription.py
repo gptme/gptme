@@ -36,6 +36,7 @@ from typing import Any
 
 import requests
 
+from ..credentials import get_credentials_dir
 from ..util.file_write import write_private_text
 
 logger = logging.getLogger(__name__)
@@ -67,8 +68,7 @@ def _get_grok_cli_auth_path() -> Path:
 
 def _get_token_storage_path() -> Path:
     """Get path to store gptme-managed grok subscription tokens."""
-    config_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    token_dir = config_dir / "gptme" / "oauth"
+    token_dir = get_credentials_dir() / "oauth"
     return token_dir / "grok_subscription.json"
 
 
