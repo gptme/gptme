@@ -117,7 +117,7 @@ def context_hook(
 
         try:
             display_path = file_to_display_path(f, workspace)
-            with open(f) as file:
+            with open(f, encoding="utf-8") as file:
                 content = file.read()
             if len(content) > 100_000:
                 logger.info(f"Skipping large file: {display_path}")
