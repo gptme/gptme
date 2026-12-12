@@ -886,6 +886,8 @@ def test_get_prompt_with_legacy_encoded_agent_file(
             context_mode="selective",
             context_include=["files"],
         )
+        loaded = _loaded_agent_files_var.get()
+        assert loaded is not None
     finally:
         _loaded_agent_files_var.reset(token)
 
