@@ -134,10 +134,18 @@ class TestSimpleExecutionEnv:
         assert "done" not in stdout
         assert exit_code != 0
 
+    @pytest.mark.parametrize("platform_name", ["posix", "nt"])
     def test_run_timeout_drain_is_bounded(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        platform_name: str,
     ) -> None:
-        """A leaked pipe after the kill yields partial output instead of hanging."""
+        """A leaked pipe after the kill yields partial output instead of hanging.
+
+        POSIX close() unblocks the parent. Windows close() can block on the
+        communicate() reader-thread lock, so that platform must skip it.
+        """
         process = Mock(pid=123, returncode=-9)
         process.communicate.side_effect = [
             subprocess.TimeoutExpired("cmd", timeout=30),
@@ -145,29 +153,94 @@ class TestSimpleExecutionEnv:
                 "cmd", timeout=execenv._DRAIN_TIMEOUT, output=b"out", stderr=b"err"
             ),
         ]
+        killpg = Mock()
+        monkeypatch.setattr(
+            execenv,
+            "os",
+            SimpleNamespace(
+                name=platform_name,
+                environ=os.environ,
+                pathsep=os.pathsep,
+                killpg=killpg,
+            ),
+        )
         monkeypatch.setattr(execenv.subprocess, "Popen", Mock(return_value=process))
-        monkeypatch.setattr(execenv.os, "killpg", Mock())
+        monkeypatch.setattr(
+            execenv, "signal", SimpleNamespace(SIGKILL=9), raising=False
+        )
 
         env = SimpleExecutionEnv(working_dir=tmp_path)
         assert env.run("cmd") == ("out", "err", -9)
-        process.stdout.close.assert_called_once()
-        process.stderr.close.assert_called_once()
+        if platform_name == "posix":
+            process.stdout.close.assert_called_once()
+            process.stderr.close.assert_called_once()
+            killpg.assert_called_once()
+        else:
+            process.stdout.close.assert_not_called()
+            process.stderr.close.assert_not_called()
+            process.kill.assert_called_once()
         process.wait.assert_called_once()
+
+    def test_run_timeout_drain_unreaped_process_returns_nonzero(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A wait that also times out still returns a failure status, not None."""
+        process = Mock(pid=123, returncode=None)
+        process.communicate.side_effect = [
+            subprocess.TimeoutExpired("cmd", timeout=30),
+            subprocess.TimeoutExpired(
+                "cmd", timeout=execenv._DRAIN_TIMEOUT, output=b"", stderr=b""
+            ),
+        ]
+        process.wait.side_effect = subprocess.TimeoutExpired(
+            "cmd", timeout=execenv._DRAIN_TIMEOUT
+        )
+        monkeypatch.setattr(
+            execenv,
+            "os",
+            SimpleNamespace(
+                name="posix",
+                environ=os.environ,
+                pathsep=os.pathsep,
+                killpg=Mock(),
+            ),
+        )
+        monkeypatch.setattr(execenv.subprocess, "Popen", Mock(return_value=process))
+        monkeypatch.setattr(
+            execenv, "signal", SimpleNamespace(SIGKILL=9), raising=False
+        )
+
+        env = SimpleExecutionEnv(working_dir=tmp_path)
+        assert env.run("cmd") == ("", "", -9)
 
     def test_run_keyboard_interrupt_kills_process_group(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Ctrl-C kills the check's own session, which the terminal can't reach."""
-        process = Mock(pid=123)
-        process.communicate.side_effect = KeyboardInterrupt
+        process = Mock(pid=123, returncode=-9)
+        process.communicate.side_effect = [KeyboardInterrupt, ("", "")]
         killpg = Mock()
+        monkeypatch.setattr(
+            execenv,
+            "os",
+            SimpleNamespace(
+                name="posix",
+                environ=os.environ,
+                pathsep=os.pathsep,
+                killpg=killpg,
+            ),
+        )
         monkeypatch.setattr(execenv.subprocess, "Popen", Mock(return_value=process))
-        monkeypatch.setattr(execenv.os, "killpg", killpg)
+        monkeypatch.setattr(
+            execenv, "signal", SimpleNamespace(SIGKILL=9), raising=False
+        )
 
         env = SimpleExecutionEnv(working_dir=tmp_path)
         with pytest.raises(KeyboardInterrupt):
             env.run("cmd")
-        killpg.assert_called_once_with(process.pid, execenv.signal.SIGKILL)
+        killpg.assert_called_once_with(process.pid, 9)
+        assert process.communicate.call_count == 2
+        process.communicate.assert_called_with(timeout=execenv._DRAIN_TIMEOUT)
 
     @pytest.mark.slow
     @pytest.mark.skipif(os.name != "posix", reason="requires setsid/process groups")
