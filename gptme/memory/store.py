@@ -479,22 +479,24 @@ class MemoryStore:
                 previous = parse_entry(path, scope=root.scope, strict=True)
                 existing_source = previous.metadata.get("source_name")
                 # Allow updating via:
-                # 1. the explicit canonical filename stem (requested_name == slug),
-                # 2. legacy pre-upgrade entries that have no recorded source_name, or
-                # 3. the same original name (case-insensitively, so case-only updates work).
+                # 1. the explicit canonical filename stem (requested_name == slug), or
+                # 2. the same original name (case-insensitively, so case-only updates work).
+                # Entries without a recorded source_name default to their canonical slug.
+                effective_source = str(existing_source or slug)
                 if (
                     requested_name != slug
-                    and existing_source is not None
-                    and requested_name.casefold() != str(existing_source).casefold()
+                    and requested_name.casefold() != effective_source.casefold()
                 ):
                     raise ValueError(
-                        f"memory slug {slug!r} already exists for {existing_source!r}; "
-                        f"cannot overwrite with distinct name {requested_name!r}"
+                        f"memory slug {slug!r} already exists for {effective_source!r}; "
+                        f"cannot overwrite with distinct name {requested_name!r} "
+                        f"(update it via {slug!r})"
                     )
             else:
                 previous = MemoryEntry(name=slug, path=path, scope=root.scope)
             merged_metadata = {**previous.metadata, **(metadata or {})}
-            merged_metadata.setdefault("source_name", requested_name)
+            if requested_name != slug:
+                merged_metadata.setdefault("source_name", requested_name)
             entry = replace(
                 previous,
                 description=description.strip(),
