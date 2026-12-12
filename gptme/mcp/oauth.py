@@ -156,8 +156,8 @@ class FileTokenStorage(TokenStorage):
     already have rotated.
     Writes are fsynced to a private temporary file, then published with
     ``os.replace`` so a crash cannot leave half a token file behind. The
-    directory is fsynced after the replace, so on POSIX the new file also
-    survives power loss instead of reverting to a spent refresh token.
+    directory is synced best effort after the replace for power-loss durability
+    on filesystems where directory fsync is supported and succeeds.
     """
 
     def __init__(self, path: Path) -> None:
