@@ -50,14 +50,21 @@ def test_fixed_host_providers_ignore_generic_overrides(monkeypatch, provider, va
     them; a gateway needs a custom `[[providers]]` entry under another name.
     """
     key_var, host = FIXED_HOST[provider]
-    url = _init(monkeypatch, provider, key_var, **{var: STUB + "/v1"})
+    url = _init(
+        monkeypatch,
+        provider,
+        key_var,
+        **{var: STUB + "/v1", f"{provider.upper()}_BASE_URL": STUB + "/v1"},
+    )
     assert host in url and "127.0.0.1" not in url
 
 
 @pytest.mark.parametrize("provider", sorted(PROXYABLE))
 def test_proxyable_providers_honour_llm_proxy_url_only(monkeypatch, provider):
     key_var, host = PROXYABLE[provider]
-    assert "127.0.0.1:9991" in _init(monkeypatch, provider, key_var, LLM_PROXY_URL=STUB)
+    assert _init(monkeypatch, provider, key_var, LLM_PROXY_URL=STUB) == (
+        STUB + "/messages/"
+    )
     # OPENAI_BASE_URL must not reroute (it would leak the provider key, #5179)
     assert host in _init(monkeypatch, provider, key_var, OPENAI_BASE_URL=STUB + "/v1")
 
