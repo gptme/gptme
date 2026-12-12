@@ -765,26 +765,22 @@ def init(provider: Provider, config: Config):
             timeout=timeout,
         )
     elif provider == "gptme":
-        from .llm_gptme import (
-            GptmeAuthError,
-            get_api_key,
-            get_base_url,
-            is_gptme_proxy_url,
-        )
+        from .llm_gptme import get_api_key, get_base_url, is_gptme_proxy_url
 
-        base_url = proxy_url or get_base_url(config)
-        if proxy_key:
-            api_key = proxy_key
+        instance_id = (config.get_env("GPTME_INSTANCE_ID") or "").strip()
+        if proxy_url and (proxy_key or is_gptme_proxy_url(proxy_url, instance_id)):
+            base_url = proxy_url
+            api_key = proxy_key or get_api_key(config)
         else:
-            # LLM_PROXY_URL is process-wide and may name a non-gptme proxy.
-            # Send the gptme.ai credential only to the gptme proxy (#6006).
-            instance_id = (config.get_env("GPTME_INSTANCE_ID") or "").strip()
-            if proxy_url and not is_gptme_proxy_url(proxy_url, instance_id):
-                raise GptmeAuthError(
-                    "LLM_PROXY_URL is not the gptme.ai proxy, so the gptme.ai "
-                    "credential is not sent to it. Set "
-                    "LLM_PROXY_API_KEY for that proxy, or unset LLM_PROXY_URL."
+            # LLM_PROXY_URL is process-wide and may name a proxy for another
+            # provider. Without its own key, keep the gptme.ai credential off
+            # it and talk to gptme.ai directly (#6006).
+            if proxy_url:
+                logger.debug(
+                    "LLM_PROXY_URL is not the gptme.ai proxy and LLM_PROXY_API_KEY "
+                    "is unset; sending gptme models to gptme.ai directly"
                 )
+            base_url = get_base_url(config)
             api_key = get_api_key(config)
         _init_openai_client(
             provider, api_key=api_key, base_url=base_url, timeout=timeout

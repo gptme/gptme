@@ -460,6 +460,7 @@ def _init_gptme_with_device_token(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 
     monkeypatch.delenv("LLM_PROXY_API_KEY", raising=False)
     monkeypatch.delenv("GPTME_CLOUD_API_KEY", raising=False)
+    monkeypatch.delenv("GPTME_CLOUD_BASE_URL", raising=False)
     monkeypatch.setattr(
         llm_gptme, "_load_token", lambda *a, **k: {"access_token": "device-token"}
     )
@@ -469,25 +470,28 @@ def _init_gptme_with_device_token(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return init_client
 
 
+@pytest.mark.parametrize(
+    "proxy_url",
+    [
+        "https://evil.example/v1",
+        # A messages-path proxy is only trusted on a managed instance.
+        IN_CLUSTER_PROXY,
+    ],
+)
 def test_device_token_not_sent_to_foreign_proxy(
-    monkeypatch: pytest.MonkeyPatch,
+    proxy_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A non-gptme LLM_PROXY_URL without its own key must not get the gptme token (#6006)."""
-    from gptme.llm.llm_gptme import GptmeAuthError
+    """Without LLM_PROXY_API_KEY, a non-gptme LLM_PROXY_URL is bypassed (#6006).
 
-    monkeypatch.setenv("LLM_PROXY_URL", "https://evil.example/v1")
-    with pytest.raises(GptmeAuthError, match="LLM_PROXY_API_KEY"):
-        _init_gptme_with_device_token(monkeypatch)
+    The gptme token goes to gptme.ai directly, never to the proxy, and other
+    providers can keep using that proxy.
+    """
+    from gptme.llm.llm_gptme import DEFAULT_BASE_URL
 
-
-def test_device_token_not_sent_to_unconfigured_cluster_proxy_off_instance(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A messages-path proxy is only trusted on a managed instance."""
-    from gptme.llm.llm_gptme import GptmeAuthError
-
-    with pytest.raises(GptmeAuthError):
-        _init_gptme_with_device_token(monkeypatch)
+    monkeypatch.setenv("LLM_PROXY_URL", proxy_url)
+    init_client = _init_gptme_with_device_token(monkeypatch)
+    assert init_client.call_args.kwargs["api_key"] == "device-token"
+    assert init_client.call_args.kwargs["base_url"] == DEFAULT_BASE_URL
 
 
 @pytest.mark.parametrize("proxy_url", [MANAGED_PROXY, IN_CLUSTER_PROXY])
