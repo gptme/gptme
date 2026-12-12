@@ -415,6 +415,69 @@ class Log:
             skipped += 1
         return skipped, tuple(tail[skipped:]), read_size, read_file_id
 
+    def _undone_prefix(self, output: Path) -> tuple[Message, ...] | None:
+        """The shorter history another manager left behind by undoing messages.
+
+        Another manager's undo replaces the file (new inode) with a strict
+        prefix of our loaded history. That manager also snapshots attachments
+        on load, so the bytes it writes carry content hashes; comparing them
+        against raw ``persisted`` rows (legacy ``{}`` or a missing store
+        entry) looks like divergence and would resurrect the undone
+        messages. Use ``loaded`` for the local identity check, and allow
+        load-time hash migrations in the serialized prefix comparison. Returns
+        ``None`` unless it is exactly that: the same-inode shrink of a
+        damaged file, a diverging rewrite, or an unreadable file keep
+        rewrite semantics, as does any local change to the persisted prefix
+        (our own edit must win over their undo).
+        """
+        # Snapshotting attachments on load can replace objects without an edit.
+        baseline = self.loaded if self.loaded is not None else self.persisted
+        if (
+            self.persisted_path != output.resolve()
+            or self.persisted_file_id is None
+            or not self.persisted
+            or len(self.messages) < len(self.persisted)
+            or any(old is not new for old, new in zip(baseline, self.messages))
+        ):
+            return None
+        try:
+            info = output.stat()
+            if not self._replaced(info):
+                return None
+            on_disk = Log.read_jsonl(output).messages
+            # The tolerant reader skips rows it cannot parse. A shortfall from
+            # skipped rows is damage, not an undo: refuse so the rewrite keeps
+            # our full history instead of replacing it with the parsed rows.
+            rows = sum(1 for line in output.read_bytes().splitlines() if line.strip())
+        except (OSError, ValueError):
+            return None
+        if rows != len(on_disk) or len(on_disk) >= len(self.persisted):
+            return None
+        from ..util.file_storage import get_stored_path
+
+        logdir = _conversation_logdir(output)
+        for raw, old, disk in zip(self.persisted, baseline, on_disk):
+            # Either load may have skipped a missing/unreadable attachment.
+            # Only hashes without a valid original snapshot may migrate;
+            # preserve divergence for real edits to an existing snapshot.
+            hashes = dict(disk.file_hashes)
+            for filepath in raw.files:
+                if not isinstance(filepath, Path):
+                    continue  # URI attachments are not snapshotted on load.
+                key = str(filepath)
+                original = raw.file_hashes.get(key)
+                if not original or not get_stored_path(
+                    logdir, original, filepath.suffix
+                ):
+                    if key in old.file_hashes:
+                        hashes[key] = old.file_hashes[key]
+                    else:
+                        hashes.pop(key, None)
+            candidate = disk.replace(file_hashes=hashes)
+            if candidate.to_dict() != json.loads(json.dumps(old.to_dict())):
+                return None
+        return tuple(on_disk)
+
     def write_jsonl(self, path: PathLike, *, append: bool = False) -> "Log":
         output = Path(path)
         if append and self.persisted_path == output.resolve() and output.exists():
@@ -446,7 +509,12 @@ class Log:
         acked_size = 0
         acked_file_id: tuple[int, int] | None = None
         resume_cursor: tuple[int, int | None, tuple[int, int] | None] | None = None
-        if append and not append_safe:
+        undone = self._undone_prefix(output) if append and not append_safe else None
+        if undone is not None:
+            # Another manager undid messages we still hold. Keep their shorter
+            # history and add only our unsaved messages after it.
+            messages = [*undone, *messages[len(self.persisted) :]]
+        elif append and not append_safe:
             # Keep appends that landed after our snapshot. Without this the
             # size/id mismatch below would rewrite the transcript from our
             # stale copy and silently drop them (e.g. a resume/A2A append that
@@ -2681,6 +2749,26 @@ def check_for_modifications(
         for m in assistants
         for tu in ToolUse.iter_from_content(m.content)
     )
+
+
+def _conversation_logdir(output: Path) -> Path:
+    """The conversation logdir (home of ``files/``) a transcript path belongs to.
+
+    Transcripts live in the logdir itself, or in ``branches/``, ``views/``,
+    ``branch-archives/`` or legacy ``branches/<name>/`` below it. The directory
+    holding ``conversation.jsonl`` wins, so a conversation whose id is literally
+    ``branches`` or ``views`` still resolves to itself.
+    """
+    candidates = [output.parent, *output.parent.parents[:2]]
+    for candidate in candidates:
+        if (candidate / "conversation.jsonl").is_file():
+            return candidate
+    logdir = output.parent
+    if logdir.name in ("branches", "views", "branch-archives"):
+        return logdir.parent
+    if logdir.parent.name == "branches":
+        return logdir.parent.parent
+    return logdir
 
 
 def _gen_read_jsonl(
