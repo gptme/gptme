@@ -4189,3 +4189,46 @@ class TestPromptToolPermission:
 
         assert ran == []
         assert agent._conn.request_permission.call_count == 1
+
+
+def test_prompt_binds_session_workspace_for_mcp_discovery(tmp_path, monkeypatch):
+    """#5506: /mcp discovery in a prompt sees the session cwd, not the launch cwd.
+
+    The process cwd is left alone, so shell ``cd`` semantics are unchanged.
+    """
+    if not _import_acp():
+        pytest.skip("acp not installed")
+
+    from pathlib import Path
+
+    from gptme.config import Config
+    from gptme.mcp.imports import _session_workspace
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    launch = tmp_path / "launch"
+    launch.mkdir()
+    monkeypatch.chdir(launch)
+
+    agent = GptmeAgent()
+    agent._conn = MagicMock()
+    agent._conn.session_update = AsyncMock()
+    agent._session_commands_advertised.update({"s1", "s2"})
+    seen: list[tuple[Path, Path]] = []
+
+    async def record(*args, **kwargs):
+        seen.append((_session_workspace(Config()), Path.cwd()))
+
+    monkeypatch.setattr(agent, "_handle_slash_command", record)
+    for session_id, cwd in (("s1", str(repo)), ("s2", None)):
+        log = _make_mock_log()
+        log.log = []
+        agent._registry.create(session_id, log=log, cwd=cwd)
+        _run(
+            agent.prompt(
+                prompt=[{"type": "text", "text": "/mcp list"}],
+                session_id=session_id,
+            )
+        )
+
+    assert seen == [(repo, launch), (launch, launch)]
