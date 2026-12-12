@@ -184,6 +184,55 @@ def get_new_issue_comments(
     return data
 
 
+def get_new_reviews(
+    owner: str,
+    repo: str,
+    pr_num: int,
+    since: str,
+) -> list[dict]:
+    """Fetch submitted PR review summaries posted after *since*.
+
+    Review summary bodies live on the ``pulls/{n}/reviews`` endpoint, not on
+    the inline-comment or issue-comment endpoints.  This endpoint has no
+    ``since`` query parameter, so all pages are fetched and filtered locally
+    by ``submitted_at``.  Pending reviews (no ``submitted_at``) and reviews
+    submitted at or before *since* are skipped.  Bodies may also accompany
+    inline comments, in which case both the summary and the comments are
+    included in the fix prompt.
+    """
+    data = _gh_json(
+        [
+            "gh",
+            "api",
+            "--paginate",
+            "--slurp",
+            f"/repos/{owner}/{repo}/pulls/{pr_num}/reviews?per_page=100",
+        ],
+        timeout=60,
+    )
+    if not isinstance(data, list):
+        return []
+    # --slurp wraps each page array as an element of an outer array when
+    # multiple pages exist. Flatten one level so callers always receive a
+    # flat list of review dicts.
+    if data and isinstance(data[0], list):
+        data = [item for page in data for item in page]
+
+    reviews: list[dict] = []
+    for review in data:
+        if not isinstance(review, dict):
+            continue
+        submitted_at = review.get("submitted_at") or ""
+        if not submitted_at or submitted_at <= since:
+            continue
+        if review.get("state") == "PENDING":
+            continue
+        if not (review.get("body") or "").strip():
+            continue
+        reviews.append(review)
+    return reviews
+
+
 # ---------------------------------------------------------------------------
 # Session spawning
 # ---------------------------------------------------------------------------
@@ -197,6 +246,7 @@ def _build_review_prompt(
     pr_branch: str,
     inline_comments: list[dict],
     conversation_comments: list[dict],
+    reviews: list[dict] | None = None,
 ) -> str:
     """Construct the prompt passed to the continuation gptme session.
 
@@ -248,6 +298,20 @@ def _build_review_prompt(
             user = c.get("user", {}).get("login", "reviewer")
             body = c.get("body", "").strip()
             lines.append(f"**{user}:**")
+            lines.append(f"> {body}")
+            lines.append("")
+
+    if reviews:
+        lines.append("## Review summaries")
+        lines.append("")
+        for review in reviews:
+            user = review.get("user", {}).get("login", "reviewer")
+            state = review.get("state", "")
+            body = review.get("body", "").strip()
+            header = f"**{user}**"
+            if state:
+                header += f" ({state.replace('_', ' ').title()})"
+            lines.append(f"{header}:")
             lines.append(f"> {body}")
             lines.append("")
 
@@ -1002,9 +1066,10 @@ def review_watch(
                 )
                 break
 
-            # --- Fetch new comments ---
+            # --- Fetch new comments and review summaries ---
             inline = get_new_review_comments(owner, repo_name, pr_number, since_ts)
             conversation = get_new_issue_comments(owner, repo_name, pr_number, since_ts)
+            reviews = get_new_reviews(owner, repo_name, pr_number, since_ts)
 
             # A failed fetch returns None, which is distinct from a successful
             # fetch with no comments ([]). Processing only the endpoint that
@@ -1044,6 +1109,7 @@ def review_watch(
             # The trust gate is implemented in gptme.util.gh.is_trusted_reviewer.
             inline = [c for c in inline if is_trusted_reviewer(c)]
             conversation = [c for c in conversation if is_trusted_reviewer(c)]
+            reviews = [r for r in reviews if is_trusted_reviewer(r)]
 
             # Drop comments already handled in a prior iteration *and
             # unchanged since*. Needed because the cursor is advanced with a
@@ -1054,15 +1120,20 @@ def review_watch(
             # after it was processed is treated as new feedback rather than
             # silently discarded — GitHub's `since` filter matches on
             # `updated_at`, so edits are already being fetched; only the
-            # dedup step was dropping them.
+            # dedup step was dropping them. Reviews use `submitted_at` (there
+            # is no `updated_at` on that endpoint).
+            def _stamp(c: dict) -> str:
+                return c.get("updated_at") or c.get("submitted_at") or ""
+
             def _is_unchanged(c: dict) -> bool:
                 cid = c.get("id")
-                return cid in processed and processed[cid] == c.get("updated_at", "")
+                return cid in processed and processed[cid] == _stamp(c)
 
             inline = [c for c in inline if not _is_unchanged(c)]
             conversation = [c for c in conversation if not _is_unchanged(c)]
+            reviews = [r for r in reviews if not _is_unchanged(r)]
 
-            new_count = len(inline) + len(conversation)
+            new_count = len(inline) + len(conversation) + len(reviews)
             click.echo(
                 f"  [{since_ts}] {new_count} new comment(s) — "
                 f"decision: {review_decision or 'none'}",
@@ -1084,6 +1155,7 @@ def review_watch(
                     pr_branch=pr_branch,
                     inline_comments=inline,
                     conversation_comments=conversation,
+                    reviews=reviews,
                 )
 
                 # Snapshot the time BEFORE spawning so comments that arrive
@@ -1114,10 +1186,10 @@ def review_watch(
                 # timeout or error the comments were not fixed; leaving the
                 # cursor in place lets the next poll retry them.
                 if summary.get("exit_reason") == "done":
-                    for c in (*inline, *conversation):
+                    for c in (*inline, *conversation, *reviews):
                         cid = c.get("id")
                         if cid is not None:
-                            processed[cid] = c.get("updated_at", "")
+                            processed[cid] = _stamp(c)
                     # Back the cursor off by one second so a comment created
                     # in the same wall-clock second as session_start_ts (the
                     # GitHub `since` filter has second granularity and treats
