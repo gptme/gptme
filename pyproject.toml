@@ -159,7 +159,7 @@ auto_snapshots = "gptme.hooks.auto_snapshots:plugin"
 aw_watcher_agent = "gptme.hooks.aw_watcher_agent:plugin"
 
 [project.scripts]
-gptme = "gptme.cli.main:entrypoint"
+gptme = "gptme.cli.main:main"
 gptme-tui = "gptme.tui.main:main"
 gptme-server = "gptme.server.cli:main"
 gptme-acp = "gptme.acp.__main__:main"

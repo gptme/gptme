@@ -105,11 +105,17 @@ def test_preserves_existing_frozen_objects():
     )
 
 
-def test_entrypoint_marks_process_owner(monkeypatch):
-    import gptme.cli.main as m
+def test_only_calling_the_command_object_claims_process_gc():
+    _run(
+        """
+        from click.testing import CliRunner
 
-    calls = []
-    monkeypatch.setattr(m, "main", lambda: calls.append(m._owns_process_gc))
-    monkeypatch.setattr(m, "_owns_process_gc", False)
-    m.entrypoint()
-    assert calls == [True]
+        CliRunner().invoke(m.main, ["--help"])
+        assert m._owns_process_gc is False, "CliRunner must not claim process GC"
+        try:
+            m.main(["--help"])  # console-script / python -m gptme path
+        except SystemExit:
+            pass
+        assert m._owns_process_gc is True
+        """
+    )

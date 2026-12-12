@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from difflib import get_close_matches
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import click
 from click.core import ParameterSource
@@ -121,6 +121,17 @@ class _DynamicHelpCommand(click.Command):
     """
 
     _help_expanded = False
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        """Console-script/``python -m gptme`` path: this run owns the process.
+
+        Both call the command object, and in standalone mode it ends with
+        ``sys.exit``. CliRunner and embedders call ``.main()`` instead, so
+        their GC state is left alone (see ``_freeze_startup_heap``).
+        """
+        global _owns_process_gc
+        _owns_process_gc = True
+        return super().__call__(*args, **kwargs)
 
     def shell_complete(
         self, ctx: click.Context, incomplete: str
@@ -716,9 +727,9 @@ def _same_env_executable(name: str) -> str | None:
     return shutil.which(name)
 
 
-# Set by entrypoint(): only the console-script/``python -m gptme`` process owns
-# the interpreter's GC. Library callers and in-process test runners that invoke
-# main() directly keep their own GC state.
+# Set when the command object itself is called (console script, ``python -m
+# gptme``): only that process owns the interpreter's GC. CliRunner and other
+# callers of ``main.main()`` keep their own GC state.
 _owns_process_gc = False
 _startup_heap_frozen = False
 
@@ -1940,10 +1951,3 @@ def _read_stdin() -> str:
         pass
 
     return all_data
-
-
-def entrypoint() -> None:
-    """Console-script entrypoint: owns the process, so may tune its GC."""
-    global _owns_process_gc
-    _owns_process_gc = True
-    main()
