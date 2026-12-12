@@ -122,7 +122,8 @@ def _load_json(path: Path) -> Any | None:
 
 
 def _load_toml(path: Path) -> Any | None:
-    return _load_file(path, lambda b: tomllib.loads(b.decode()))
+    # utf-8-sig: Windows editors write a BOM that tomllib rejects.
+    return _load_file(path, lambda b: tomllib.loads(b.decode("utf-8-sig")))
 
 
 def _tilde(path: Path) -> str:
