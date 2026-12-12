@@ -53,6 +53,7 @@ from pathlib import Path
 
 from ..config import Config
 from ..credentials import get_credentials_dir
+from ..util.file_write import fsync_directory
 
 logger = logging.getLogger(__name__)
 
@@ -544,6 +545,12 @@ def _save_token(token_data: dict, service_url: str | None = None) -> None:
             raise
         with stream:
             stream.write(content)
+            # Sync before the rename publishes it, and the directory after, so
+            # neither a crash nor power loss restores a spent refresh token
+            # (gptme/gptme#6084).
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(temporary, token_path)
+        fsync_directory(token_path.parent)
     finally:
         temporary.unlink(missing_ok=True)

@@ -183,7 +183,8 @@ def test_update_grok_cli_tokens_writes_back_variant_key(tmp_path):
 
 @pytest.mark.skipif(os.name != "posix", reason="grok CLI write-back uses flock")
 def test_update_grok_cli_tokens_fsyncs_before_replace(tmp_path):
-    """Rotated tokens must reach disk before the rename publishes them.
+    """Rotated tokens must reach disk before the rename publishes them, and the
+    directory is synced after it (power-loss durability, gptme/gptme#6084).
 
     The provider may already have spent the old refresh token, so a crash after
     the rename must not leave an empty auth.json (forces ``grok login``).
@@ -224,10 +225,14 @@ def test_update_grok_cli_tokens_fsyncs_before_replace(tmp_path):
         ),
         patch("os.fsync", _fsync),
         patch("os.replace", _replace),
+        patch(
+            "gptme.llm.llm_grok_subscription.fsync_directory",
+            lambda d: events.append(f"dir:{d}"),
+        ),
     ):
         _update_grok_cli_tokens(refreshed)
 
-    assert events == ["fsync", "replace"]
+    assert events == ["fsync", "replace", f"dir:{tmp_path}"]
     assert json.loads(auth_file.read_text())[GROK_AUTH_KEY]["key"] == "new-token"
 
 

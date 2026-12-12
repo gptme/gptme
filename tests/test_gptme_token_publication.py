@@ -25,6 +25,34 @@ def token(label: str = "synthetic") -> dict:
     return {"access_token": label, "expires_at": time.time() + 3600}
 
 
+def test_token_is_synced_before_and_directory_after_replace(
+    token_path: Path,
+) -> None:
+    """Power loss must not revert the published token (gptme/gptme#6084)."""
+    events: list[str] = []
+    real_fsync = os.fsync
+    real_replace = os.replace
+
+    def fsync(fd: int) -> None:
+        events.append("fsync")
+        real_fsync(fd)
+
+    def replace(source: str | Path, destination: str | Path) -> None:
+        events.append("replace")
+        real_replace(source, destination)
+
+    with (
+        patch("os.fsync", fsync),
+        patch("os.replace", replace),
+        patch.object(provider, "fsync_directory", lambda d: events.append(f"dir:{d}")),
+    ):
+        provider._save_token(token())
+
+    assert events == ["fsync", "replace", f"dir:{token_path.parent}"]
+    loaded = provider._load_token()
+    assert loaded is not None and loaded["access_token"] == "synthetic"
+
+
 def test_save_load_and_service_keying(token_path: Path) -> None:
     value = token()
     provider._save_token(value)
