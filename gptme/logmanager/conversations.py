@@ -577,6 +577,11 @@ def get_conversations(
         except FileNotFoundError:
             # Deleted by another process after the directory scan.
             continue
+        except OSError as e:
+            # One unreadable entry (mode 000, root-owned 0600, or a directory
+            # named conversation.jsonl) must not take the whole listing down.
+            logger.warning("Skipping unreadable conversation %s: %s", conv_fn, e)
+            continue
         yield meta
 
 

@@ -91,6 +91,36 @@ def test_list_conversations_survives_corrupt_metadata(
         assert convs[0].messages == (padding + GOOD + BAD_METADATA).count(b"\n")
 
 
+@pytest.mark.parametrize("kind", ["directory", "mode000"])
+def test_list_conversations_skips_unreadable_entry(
+    tmp_path: Path, monkeypatch, kind: str
+):
+    """One unreadable conversation must not make the whole listing raise."""
+    if kind == "mode000" and (os.name == "nt" or os.geteuid() == 0):
+        pytest.skip("needs POSIX permissions enforced for this user")
+    logs = tmp_path / "logs"
+    for name in ("2026-10-05-good-1", "2026-10-05-good-2"):
+        _write(logs / name, GOOD)
+    bad = logs / "2026-10-05-bad" / "conversation.jsonl"
+    if kind == "directory":
+        bad.mkdir(parents=True)
+    else:
+        _write(bad.parent, GOOD)
+        bad.chmod(0)
+    monkeypatch.setattr("gptme.logmanager.conversations.get_logs_dir", lambda: logs)
+
+    try:
+        for detail in (True, False):
+            convs = list_conversations(limit=10, include_test=True, detail=detail)
+            assert sorted(c.id for c in convs) == [
+                "2026-10-05-good-1",
+                "2026-10-05-good-2",
+            ], detail
+    finally:
+        if kind == "mode000":
+            bad.chmod(0o644)
+
+
 # A JSONL row from a different schema, and a malformed row with no final
 # newline. Neither can be safely treated as an empty conversation.
 UNREADABLE = b'{"role":"user","content":[{"type":"text","text":"original"}]}\n\xffbad'
