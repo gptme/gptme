@@ -917,10 +917,10 @@ def _create_subagent_thread(
             )
         )
 
-    # Store an absolute deadline so every Anthropic request and retry can
+    # Store an absolute deadline so every in-process provider request and retry can
     # recompute its shrinking budget. Clear it below to avoid thread-local leaks.
     if max_time is not None and started_at is not None:
-        from ...llm.llm_anthropic import set_subagent_request_deadline  # fmt: skip
+        from ...llm.subagent_deadline import set_subagent_request_deadline  # fmt: skip
 
         set_subagent_request_deadline(started_at + max_time)
 
@@ -958,8 +958,6 @@ def _create_subagent_thread(
     finally:
         # Clear the deadline so it does not leak to a later call on this thread.
         if max_time is not None and started_at is not None:
-            from ...llm.llm_anthropic import set_subagent_request_deadline  # fmt: skip
-
             set_subagent_request_deadline(None)
         # Signal immediately when chat() returns — before any caller cleanup.
         # This closes the window between "chat() last drain" and the caller

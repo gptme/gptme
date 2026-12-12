@@ -2,6 +2,8 @@
 
 import asyncio
 import copy
+import time
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
 
 import httpx
@@ -438,6 +440,86 @@ def test_reset_callback_consumes_deadline(monkeypatch):
         llm.reply([Message("user", "hi")], MODEL, stream=True)
     assert len(calls) == 1
     wait.assert_not_called()
+
+
+def test_subagent_deadline_prevents_retry_after_retry_after(monkeypatch):
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    response = requests.Response()
+    response.status_code = 429
+    response.headers["Retry-After"] = "60"
+    error = requests.HTTPError(response=response)
+    calls, _ = install_stream(monkeypatch, [[error]])
+    wait = Mock(return_value=False)
+    monkeypatch.setattr(recovery, "backoff_wait", wait)
+    max_time = 0.1
+
+    def subagent_request():
+        set_subagent_request_deadline(time.time() + max_time)
+        try:
+            return llm.reply([Message("user", "hi")], MODEL, stream=True)
+        finally:
+            set_subagent_request_deadline(None)
+
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        worker = executor.submit(subagent_request)
+        with pytest.raises(requests.HTTPError):
+            worker.result(timeout=1.0)
+
+    assert worker.done()
+    assert len(calls) == 1
+    wait.assert_not_called()
+    assert time.monotonic() - started < 1.0
+
+
+def test_anthropic_asymmetric_timeout_inside_recovery_scope(monkeypatch):
+    import httpx2
+    from anthropic import Anthropic
+
+    import gptme.llm.llm_anthropic as llm_anthropic
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    requests_seen = []
+
+    def serve(request: httpx2.Request) -> httpx2.Response:
+        requests_seen.append(request)
+        return httpx2.Response(
+            200,
+            json={
+                "id": "msg_timeout",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-4-6",
+                "content": [{"type": "text", "text": "offline response"}],
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 10, "output_tokens": 3},
+            },
+        )
+
+    timeout = httpx2.Timeout(connect=2.0, read=60.0, write=5.0, pool=12.0)
+    with httpx2.Client(transport=httpx2.MockTransport(serve)) as http_client:
+        client = Anthropic(
+            api_key="offline-test-key",
+            http_client=http_client,
+            max_retries=0,
+            timeout=timeout,
+        )
+        monkeypatch.setattr(llm_anthropic, "_anthropic", client)
+        set_subagent_request_deadline(time.time() + 30.0)
+        try:
+            with recovery.recovery_scope():
+                answer, _ = llm_anthropic.chat(
+                    [Message("system", "sys"), Message("user", "hello")],
+                    model="claude-sonnet-4-6",
+                    tools=None,
+                )
+        finally:
+            set_subagent_request_deadline(None)
+
+    assert answer == "offline response"
+    assert len(requests_seen) == 1
 
 
 def test_actual_sends_share_budget_even_with_fallback(monkeypatch):

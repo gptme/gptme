@@ -1,5 +1,8 @@
 import logging
+import threading
+import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock, Mock, patch
@@ -66,6 +69,156 @@ def _collect_stream_result(generator):
             chunks.append(next(generator))
         except StopIteration as exc:
             return "".join(chunks), exc.value
+
+
+def test_openai_request_timeout_respects_subagent_deadline(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    now = 1000.0
+    monkeypatch.setattr(llm_openai.time, "time", lambda: now)
+    client = SimpleNamespace(timeout=60.0)
+    set_subagent_request_deadline(now + 30.0)
+    try:
+        assert llm_openai._subagent_timeout_kwargs(client) == {"timeout": 30.0}
+        now += 20.0
+        assert llm_openai._subagent_timeout_kwargs(client) == {"timeout": 10.0}
+    finally:
+        set_subagent_request_deadline(None)
+
+
+def test_openai_request_timeout_keeps_shorter_client_timeout(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    now = 1000.0
+    monkeypatch.setattr(llm_openai.time, "time", lambda: now)
+    client = SimpleNamespace(timeout=5.0)
+    set_subagent_request_deadline(now + 30.0)
+    try:
+        assert llm_openai._subagent_timeout_kwargs(client) == {"timeout": 5.0}
+    finally:
+        set_subagent_request_deadline(None)
+
+
+def test_openai_request_timeout_caps_each_httpx_phase(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    now = 1000.0
+    monkeypatch.setattr(llm_openai.time, "time", lambda: now)
+    client = SimpleNamespace(
+        timeout=httpx.Timeout(connect=2.0, read=15.0, write=5.0, pool=12.0)
+    )
+    set_subagent_request_deadline(now + 10.0)
+    try:
+        timeout = llm_openai._subagent_timeout_kwargs(client)["timeout"]
+    finally:
+        set_subagent_request_deadline(None)
+
+    assert isinstance(timeout, httpx.Timeout)
+    assert timeout.connect == 2.0
+    assert timeout.read == 10.0
+    assert timeout.write == 5.0
+    assert timeout.pool == 10.0
+
+
+def test_subagent_timeout_caps_none_httpx_phases(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import (
+        set_subagent_request_deadline,
+        subagent_request_timeout,
+    )
+
+    now = 1000.0
+    monkeypatch.setattr(llm_openai.time, "time", lambda: now)
+    set_subagent_request_deadline(now + 10.0)
+    try:
+        timeout = subagent_request_timeout(
+            httpx.Timeout(connect=2.0, read=None, write=5.0, pool=12.0)
+        )
+    finally:
+        set_subagent_request_deadline(None)
+
+    assert isinstance(timeout, httpx.Timeout)
+    assert (timeout.connect, timeout.read, timeout.write, timeout.pool) == (
+        2.0,
+        10.0,
+        5.0,
+        10.0,
+    )
+
+
+def test_subagent_request_timeout_without_deadline() -> None:
+    from gptme.llm.subagent_deadline import (
+        set_subagent_request_deadline,
+        subagent_request_timeout,
+    )
+
+    set_subagent_request_deadline(None)
+    try:
+        assert subagent_request_timeout(60.0) is None
+    finally:
+        set_subagent_request_deadline(None)
+
+
+def test_stalled_openai_subagent_request_releases_worker(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    max_time = 0.2
+    request_started = threading.Event()
+    request_calls = 0
+
+    def stalled_response(**kwargs):
+        nonlocal request_calls
+        request_calls += 1
+        timeout = kwargs["timeout"]
+        assert 0 < timeout <= max_time
+        request_started.set()
+        threading.Event().wait(timeout)
+        raise httpx.ReadTimeout("fake provider stalled")
+
+    mock_client = SimpleNamespace(
+        responses=SimpleNamespace(create=stalled_response),
+        timeout=60.0,
+    )
+    monkeypatch.setattr(llm_openai, "get_client", lambda _provider: mock_client)
+    monkeypatch.setattr(llm_openai, "_is_proxy", lambda _client: False)
+
+    def subagent_request():
+        set_subagent_request_deadline(time.time() + max_time)
+        try:
+            return llm_openai.chat(
+                [Message(role="user", content="Say hello.")],
+                "openai/gpt-5",
+                None,
+            )
+        finally:
+            set_subagent_request_deadline(None)
+
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(subagent_request)
+        assert request_started.wait(timeout=1.0)
+        with pytest.raises(httpx.ReadTimeout, match="fake provider stalled"):
+            future.result(timeout=1.0)
+
+    assert future.done()
+    assert request_calls == 1
+    assert time.monotonic() - started < 1.0
+
+
+def test_openai_request_timeout_rejects_expired_deadline(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    monkeypatch.setattr(llm_openai.time, "time", lambda: 1000.0)
+    client = SimpleNamespace(timeout=60.0)
+    set_subagent_request_deadline(999.0)
+    try:
+        with pytest.raises(TimeoutError, match="deadline expired"):
+            llm_openai._subagent_timeout_kwargs(client)
+    finally:
+        set_subagent_request_deadline(None)
+
+
+def test_openai_request_timeout_is_omitted_without_subagent_deadline() -> None:
+    assert llm_openai._subagent_timeout_kwargs(SimpleNamespace()) == {}
 
 
 @pytest.mark.parametrize("consume_all", [False, True], ids=["early-close", "eof"])
@@ -923,19 +1076,28 @@ def test_chat_uses_responses_api_for_gpt5_by_default(monkeypatch):
     mock_client = SimpleNamespace(
         responses=SimpleNamespace(create=responses_create),
         chat=SimpleNamespace(completions=SimpleNamespace(create=Mock())),
+        timeout=60.0,
     )
 
     monkeypatch.setattr(llm_openai, "get_client", lambda provider: mock_client)
     monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
 
-    result, metadata = llm_openai.chat(
-        [
-            Message(role="system", content="You are concise."),
-            Message(role="user", content="Say hello."),
-        ],
-        "openai/gpt-5",
-        None,
-    )
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    now = 1000.0
+    monkeypatch.setattr(llm_openai.time, "time", lambda: now)
+    set_subagent_request_deadline(now + 30.0)
+    try:
+        result, metadata = llm_openai.chat(
+            [
+                Message(role="system", content="You are concise."),
+                Message(role="user", content="Say hello."),
+            ],
+            "openai/gpt-5",
+            None,
+        )
+    finally:
+        set_subagent_request_deadline(None)
 
     # Reasoning summary is embedded as a <think> block, consistent with the
     # streaming path and the Anthropic provider (instead of being dropped).
@@ -949,7 +1111,33 @@ def test_chat_uses_responses_api_for_gpt5_by_default(monkeypatch):
     assert kwargs["instructions"] == "You are concise."
     assert kwargs["input"] == [{"role": "user", "content": "Say hello."}]
     assert kwargs["store"] is False
+    assert kwargs["timeout"] == pytest.approx(30.0, abs=0.1)
     mock_client.chat.completions.create.assert_not_called()
+
+
+def test_chat_does_not_send_after_subagent_deadline_expires(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    responses_create = Mock()
+    mock_client = SimpleNamespace(
+        responses=SimpleNamespace(create=responses_create),
+        timeout=60.0,
+    )
+    monkeypatch.setattr(llm_openai, "get_client", lambda _provider: mock_client)
+    monkeypatch.setattr(llm_openai, "_is_proxy", lambda _client: False)
+    monkeypatch.setattr(llm_openai.time, "time", lambda: 1000.0)
+    set_subagent_request_deadline(999.0)
+    try:
+        with pytest.raises(TimeoutError, match="deadline expired"):
+            llm_openai.chat(
+                [Message(role="user", content="Say hello.")],
+                "openai/gpt-5",
+                None,
+            )
+    finally:
+        set_subagent_request_deadline(None)
+
+    responses_create.assert_not_called()
 
 
 def test_chat_responses_api_formats_function_calls(monkeypatch):
@@ -1011,20 +1199,32 @@ def test_chat_completions_embeds_reasoning_content(monkeypatch):
             completions=SimpleNamespace(
                 with_raw_response=SimpleNamespace(create=completions_create)
             )
-        )
+        ),
+        timeout=60.0,
     )
 
     monkeypatch.setattr(llm_openai, "get_client", lambda provider: mock_client)
     monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
     monkeypatch.setattr(llm_openai, "_should_use_responses_api", lambda *args: False)
 
-    result, _ = llm_openai.chat(
-        [Message(role="user", content="What is 2+2?")],
-        "openai/gpt-4o",
-        None,
-    )
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    now = 1000.0
+    monkeypatch.setattr(llm_openai.time, "time", lambda: now)
+    set_subagent_request_deadline(now + 30.0)
+    try:
+        result, _ = llm_openai.chat(
+            [Message(role="user", content="What is 2+2?")],
+            "openai/gpt-4o",
+            None,
+        )
+    finally:
+        set_subagent_request_deadline(None)
 
     assert result == "<think>\nAdding 2 and 2 gives 4.\n</think>\n\nThe answer is 4."
+    assert completions_create.call_args.kwargs["timeout"] == pytest.approx(
+        30.0, abs=0.1
+    )
 
 
 def test_extract_responses_reasoning_prefers_summary_over_content():
@@ -1264,24 +1464,35 @@ def test_stream_responses_includes_output_schema_in_text_config(monkeypatch):
         ),
     ]
     responses_create = Mock(return_value=events)
-    mock_client = SimpleNamespace(responses=SimpleNamespace(create=responses_create))
+    mock_client = SimpleNamespace(
+        responses=SimpleNamespace(create=responses_create), timeout=60.0
+    )
 
     monkeypatch.setattr(llm_openai, "get_client", lambda provider: mock_client)
     monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
 
-    text, metadata = _collect_stream_result(
-        llm_openai._stream_responses(
-            [Message(role="user", content="Return structured output.")],
-            "openai/gpt-5",
-            None,
-            get_model("openai/gpt-5"),
-            output_schema=OutputSchema,
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    now = 1000.0
+    monkeypatch.setattr(llm_openai.time, "time", lambda: now)
+    set_subagent_request_deadline(now + 30.0)
+    try:
+        text, metadata = _collect_stream_result(
+            llm_openai._stream_responses(
+                [Message(role="user", content="Return structured output.")],
+                "openai/gpt-5",
+                None,
+                get_model("openai/gpt-5"),
+                output_schema=OutputSchema,
+            )
         )
-    )
+    finally:
+        set_subagent_request_deadline(None)
 
     assert text == ""
     assert metadata is None
     responses_create.assert_called_once()
+    assert responses_create.call_args.kwargs["timeout"] == pytest.approx(30.0, abs=0.1)
     assert responses_create.call_args.kwargs["text"] == {
         "format": {
             "type": "json_schema",
@@ -5818,7 +6029,12 @@ def test_stream_completions_captures_gemini_thought_signature(monkeypatch, tmp_p
     }
 
 
-def _stream_text(monkeypatch, deltas: list[dict], model: str) -> str:
+def _stream_text(
+    monkeypatch,
+    deltas: list[dict],
+    model: str,
+    create_calls: list[Mock] | None = None,
+) -> str:
     """Run llm_openai.stream() over fake Chat Completions deltas and join it."""
     from openai.types.chat.chat_completion_chunk import ChoiceDeltaToolCall
 
@@ -5846,8 +6062,10 @@ def _stream_text(monkeypatch, deltas: list[dict], model: str) -> str:
     chunks = [chunk(d) for d in deltas] + [chunk({}, finish_reason="stop")]
     create = Mock(return_value=chunks)
     client = SimpleNamespace(
-        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+        timeout=60.0, chat=SimpleNamespace(completions=SimpleNamespace(create=create))
     )
+    if create_calls is not None:
+        create_calls.append(create)
     monkeypatch.setattr(llm_openai, "get_client", lambda provider: client)
     monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
     monkeypatch.setattr(llm_openai, "_should_use_responses_api", lambda *a: False)
@@ -5855,6 +6073,28 @@ def _stream_text(monkeypatch, deltas: list[dict], model: str) -> str:
 
 
 _OPENCODE_DEEPSEEK = "opencode-go/deepseek-v4.1-flash"
+
+
+def test_stream_chat_completions_passes_subagent_timeout(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    create_calls: list[Mock] = []
+    now = 1000.0
+    monkeypatch.setattr(llm_openai.time, "time", lambda: now)
+    set_subagent_request_deadline(now + 30.0)
+    try:
+        text = _stream_text(
+            monkeypatch,
+            [{"content": "Hello"}],
+            _OPENCODE_DEEPSEEK,
+            create_calls,
+        )
+    finally:
+        set_subagent_request_deadline(None)
+
+    assert text == "Hello"
+    assert len(create_calls) == 1
+    assert create_calls[0].call_args.kwargs["timeout"] == pytest.approx(30.0, abs=0.1)
 
 
 def test_stream_transition_delta_with_reasoning_and_content_keeps_content(
