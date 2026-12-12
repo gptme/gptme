@@ -404,6 +404,10 @@ def test_prompt_workspace_captures_non_utf8_user_agent_file(
 
     monkeypatch.setattr(Path, "read_text", locale_read_text)
     monkeypatch.setattr(os, "fdopen", locale_fdopen)
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.locale.getpreferredencoding",
+        lambda do_setlocale=True: locale_encoding,
+    )
     monkeypatch.setattr("gptme.prompts.workspace.Path.home", lambda: home)
     monkeypatch.setattr(
         "gptme.prompts.workspace.config_path", str(config_dir / "config.toml")
@@ -426,7 +430,8 @@ def test_prompt_workspace_captures_non_utf8_user_agent_file(
     finally:
         _loaded_agent_files_var.reset(token)
 
-    # Same decoding as read_agent_file and the agents_md_inject hook.
+    # Same decoding as read_agent_file and the agents_md_inject hook. The raw
+    # bytes are not valid UTF-8, so every reader falls back to the locale codec.
     captured = raw.decode(encoding, errors="backslashreplace")
     expected = _content_hash(captured)
     assert f"{_HASH_PREFIX}{expected}" in loaded
@@ -462,12 +467,19 @@ def test_prompt_workspace_captures_non_utf8_user_agent_file(
         _loaded_agent_files_var.reset(token)
 
 
-@pytest.mark.parametrize("fail_on_fallback", [False, True])
-def test_prompt_workspace_unreadable_user_agent_file_keeps_other_instructions(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_on_fallback: bool
+def test_prompt_workspace_reads_utf8_agent_files_utf8_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An I/O error, including after a decode failure, must not abort startup."""
+    """Valid UTF-8 instructions are not escaped on a non-UTF-8 locale (gptme#5984).
+
+    ``Path.read_text()`` and text-mode ``fdopen`` use the locale codec, so on a
+    C/POSIX locale ``café`` became ``caf\\xc3\\xa9`` in both the user-level file
+    and tree-walk files. Decode UTF-8 first, as the attachment reader does.
+    """
+    import os
+
     from gptme.prompts import _loaded_agent_files_var, prompt_workspace
+    from gptme.prompts.workspace import _HASH_PREFIX, read_agent_file
     from gptme.util.context_dedup import _content_hash
 
     home = tmp_path / "home"
@@ -475,24 +487,33 @@ def test_prompt_workspace_unreadable_user_agent_file_keeps_other_instructions(
     project = home / "proj"
     config_dir.mkdir(parents=True)
     project.mkdir()
+    user_rules = "Always greet the user in French: caf\u00e9\n"
+    project_rules = "Ship with na\u00efve confidence\r\n"
     user_agents = config_dir / "AGENTS.md"
-    user_agents.write_bytes(b"# broken \x81\n")
+    user_agents.write_bytes(user_rules.encode("utf-8"))
     project_agents = project / "AGENTS.md"
-    project_rules = "# Project instructions survive\n"
-    project_agents.write_text(project_rules)
+    project_agents.write_bytes(project_rules.encode("utf-8"))
 
+    # Simulate an ASCII (LC_ALL=C) default encoding at every reader boundary.
     original_read_text = Path.read_text
-    reads: list[str | None] = []
+    original_fdopen = os.fdopen
 
-    def failing_read_text(path, encoding=None, errors=None, **kwargs):
-        if path == user_agents:
-            reads.append(errors)
-            if fail_on_fallback and errors is None:
-                raise UnicodeDecodeError("utf-8", b"\x81", 0, 1, "invalid byte")
-            raise PermissionError("user instruction file became unreadable")
-        return original_read_text(path, encoding=encoding, errors=errors, **kwargs)
+    def locale_read_text(path, encoding=None, errors=None, **kwargs):
+        return original_read_text(
+            path, encoding=encoding or "ascii", errors=errors, **kwargs
+        )
 
-    monkeypatch.setattr(Path, "read_text", failing_read_text)
+    def locale_fdopen(fd, mode="r", buffering=-1, encoding=None, **kwargs):
+        if "b" not in mode and encoding is None:
+            encoding = "ascii"
+        return original_fdopen(fd, mode, buffering, encoding=encoding, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", locale_read_text)
+    monkeypatch.setattr(os, "fdopen", locale_fdopen)
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.locale.getpreferredencoding",
+        lambda do_setlocale=True: "ascii",
+    )
     monkeypatch.setattr("gptme.prompts.workspace.Path.home", lambda: home)
     monkeypatch.setattr(
         "gptme.prompts.workspace.config_path", str(config_dir / "config.toml")
@@ -515,7 +536,85 @@ def test_prompt_workspace_unreadable_user_agent_file_keeps_other_instructions(
     finally:
         _loaded_agent_files_var.reset(token)
 
-    assert reads == ([None, "backslashreplace"] if fail_on_fallback else [None])
+    instructions = [
+        m for m in msgs if m.metadata and "startup_agent_instructions" in m.metadata
+    ]
+    assert len(instructions) == 1
+    content = instructions[0].content
+    assert "\\x" not in content
+    # The decodable user-level file stays an attachment; the attachment reader
+    # is UTF-8 first too, so its hash is of the same UTF-8 text.
+    assert user_agents in instructions[0].files
+    # Tree-walk files are captured at load, with newlines normalized as before.
+    expected_project = project_rules.replace("\r\n", "\n")
+    assert expected_project in content
+    assert read_agent_file(project_agents) == expected_project
+    assert instructions[0].metadata is not None
+    assert instructions[0].metadata["startup_agent_instructions"] == {
+        str(user_agents.resolve()): _content_hash(user_rules),
+        str(project_agents.resolve()): _content_hash(expected_project),
+    }
+    assert {
+        f"{_HASH_PREFIX}{_content_hash(user_rules)}",
+        f"{_HASH_PREFIX}{_content_hash(expected_project)}",
+    } <= loaded
+
+
+def test_prompt_workspace_unreadable_user_agent_file_keeps_other_instructions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An I/O error reading a user-level file must not abort startup.
+
+    The file is read once as bytes and decoded in memory, so a decode failure
+    can no longer be followed by a second, failing read.
+    """
+    from gptme.prompts import _loaded_agent_files_var, prompt_workspace
+    from gptme.util.context_dedup import _content_hash
+
+    home = tmp_path / "home"
+    config_dir = home / ".config" / "gptme"
+    project = home / "proj"
+    config_dir.mkdir(parents=True)
+    project.mkdir()
+    user_agents = config_dir / "AGENTS.md"
+    user_agents.write_bytes(b"# broken \x81\n")
+    project_agents = project / "AGENTS.md"
+    project_rules = "# Project instructions survive\n"
+    project_agents.write_text(project_rules)
+
+    original_read_bytes = Path.read_bytes
+    reads: list[Path] = []
+
+    def failing_read_bytes(path):
+        if path == user_agents:
+            reads.append(path)
+            raise PermissionError("user instruction file became unreadable")
+        return original_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", failing_read_bytes)
+    monkeypatch.setattr("gptme.prompts.workspace.Path.home", lambda: home)
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.config_path", str(config_dir / "config.toml")
+    )
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.get_config",
+        lambda: SimpleNamespace(user=SimpleNamespace(prompt=SimpleNamespace(files=[]))),
+    )
+
+    loaded: set[str] = set()
+    token = _loaded_agent_files_var.set(loaded)
+    try:
+        msgs = list(
+            prompt_workspace(
+                project,
+                include_user_context=True,
+                include_runtime_context=False,
+            )
+        )
+    finally:
+        _loaded_agent_files_var.reset(token)
+
+    assert reads == [user_agents]
     instructions = [
         msg for msg in msgs if (msg.metadata or {}).get("startup_agent_instructions")
     ]
