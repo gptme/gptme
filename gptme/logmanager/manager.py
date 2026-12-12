@@ -404,6 +404,74 @@ class Log:
             skipped += 1
         return skipped, tuple(tail[skipped:]), read_size
 
+    def _undone_prefix(self, output: Path) -> tuple[tuple[Message, ...], int] | None:
+        """A shorter history another manager left behind by undoing messages.
+
+        Another manager's undo replaces the file (new inode) with a prefix of
+        what we persisted, optionally followed by a leading run of our own
+        unsaved messages. That happens when a write we made after the undo
+        replaced the file but raised before updating our cursor: the retry sees
+        the rebased history instead of our stale ``persisted`` prefix. Reusing
+        our stale copy would resurrect the undone messages, so the caller
+        rebases onto this history and skips the already-written run.
+
+        Returns ``(on_disk, skipped)`` where ``skipped`` counts our unsaved
+        messages that the on-disk file already contains. The file may be
+        longer than ``persisted`` once several of our messages landed. Returns
+        ``None`` for a same-inode shrink of a damaged file, a diverging
+        rewrite, or an unreadable file, as well as any local change to the
+        persisted prefix (our own edit must win over their undo).
+        """
+        # Snapshotting attachments on load can replace objects without an edit.
+        baseline = self.loaded if self.loaded is not None else self.persisted
+        if (
+            self.persisted_path != output.resolve()
+            or self.persisted_file_id is None
+            or not self.persisted
+            or len(self.messages) < len(self.persisted)
+            or any(old is not new for old, new in zip(baseline, self.messages))
+        ):
+            return None
+        try:
+            info = output.stat()
+            replaced = self._replaced(info)
+            # A file with no complete line is an in-place truncation or a
+            # partial append, never a replacement that could carry our unsaved
+            # suffix. Skip the read so repair keeps its existing shape.
+            if info.st_size == 0 or not _jsonl_ends_with_newline(output):
+                return None
+            on_disk = tuple(Log.read_jsonl(output).messages)
+        except (OSError, ValueError):
+            return None
+        # Compare what each message serializes to, not ``Message.__eq__`` (role
+        # and content only): another writer's identical message differs by
+        # timestamp or attachments and is not ours to skip.
+        disk_rows = [json.loads(json.dumps(message.to_dict())) for message in on_disk]
+        baseline_rows = [
+            json.loads(json.dumps(message.to_dict())) for message in baseline
+        ]
+        own_new = self.messages[len(self.persisted) :]
+        prefix = 0
+        while (
+            prefix < len(disk_rows)
+            and prefix < len(baseline_rows)
+            and disk_rows[prefix] == baseline_rows[prefix]
+        ):
+            prefix += 1
+        skipped = len(disk_rows) - prefix
+        if skipped > len(own_new) or any(
+            disk != json.loads(json.dumps(own_new[index].to_dict()))
+            for index, disk in enumerate(disk_rows[prefix:])
+        ):
+            return None
+        if skipped == 0 and not replaced:
+            # A pure prefix in the same inode is an in-place truncation (file
+            # damage), not an undo. A prefix followed by our own written
+            # messages is the retry state even if the filesystem reused the
+            # previous inode number after the failed replacement.
+            return None
+        return on_disk, skipped
+
     def write_jsonl(self, path: PathLike, *, append: bool = False) -> "Log":
         output = Path(path)
         if append and self.persisted_path == output.resolve() and output.exists():
@@ -434,7 +502,21 @@ class Log:
         written_directly = False
         acked_size = 0
         acked_file_id: tuple[int, int] | None = None
-        if append and not append_safe:
+        undone = self._undone_prefix(output) if append and not append_safe else None
+        if undone is not None:
+            on_disk, skipped = undone
+            # Another manager undid messages we still hold (and a failed write
+            # may already have rebased our unsaved suffix onto their history).
+            # Keep their shorter history and add only the messages it lacks.
+            messages = [*on_disk, *self.messages[len(self.persisted) + skipped :]]
+            if len(messages) == len(on_disk) and all(
+                written.to_dict() == existing.to_dict()
+                for written, existing in zip(messages, on_disk)
+            ):
+                # The retry's payload is already on disk: acknowledge it
+                # without rewriting (and possibly resurrecting undone rows).
+                return _log_from_disk(self, output)
+        elif append and not append_safe:
             # Keep appends that landed after our snapshot. Without this the
             # size/id mismatch below would rewrite the transcript from our
             # stale copy and silently drop them (e.g. a resume/A2A append that
