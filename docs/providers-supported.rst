@@ -72,6 +72,11 @@ conversations.
     export ANTHROPIC_API_KEY="your-api-key"   # or: gptme '/account setup anthropic'
     gptme "hello" -m anthropic/claude-sonnet-4-6
 
+To send Anthropic-format requests to another host (a local stub or compatible
+gateway), set ``ANTHROPIC_BASE_URL`` in the shell or in ``[env]`` in
+``config.toml``. ``LLM_PROXY_URL`` still wins when set, and prefixes the model
+name with ``anthropic/`` for generic proxies; ``ANTHROPIC_BASE_URL`` does not.
+
 Set ``GPTME_ANTHROPIC_WEB_SEARCH=true`` to let Claude use Anthropic's native web
 search. A Claude Max subscription can't be used from gptme; see
 :ref:`providers-subscriptions`.
