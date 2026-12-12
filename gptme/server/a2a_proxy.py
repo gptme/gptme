@@ -26,10 +26,8 @@ def _loopback_host(hostname: str) -> bool:
 def _validate_public_url(value: str) -> str:
     """Validate an operator-set public base URL and return it without a slash."""
     name = _PUBLIC_URL_ENV
-    if not value:
-        raise ValueError(f"{name} must not be empty")
-    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
-        raise ValueError(f"{name} must not contain control characters")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F or char == " " for char in value):
+        raise ValueError(f"{name} must not contain whitespace or control characters")
     if "\\" in value:
         raise ValueError(f"{name} must not contain backslashes")
     if "?" in value or "#" in value:
@@ -70,7 +68,7 @@ def _validate_public_url(value: str) -> str:
 def configured_public_url() -> str | None:
     """Return the validated explicit public base URL, if one is configured."""
     value = os.environ.get(_PUBLIC_URL_ENV)
-    if value is None:
+    if not value:  # unset or empty: same convention as GPTME_TRUST_PROXY_HEADERS
         return None
     return _validate_public_url(value)
 

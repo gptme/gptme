@@ -197,7 +197,9 @@ def agent_card() -> flask.Response:
     try:
         return _json_response(_agent_card())
     except ValueError:
-        return _json_response({"error": "Invalid trusted mount prefix"}, status=400)
+        return _json_response(
+            {"error": "Invalid A2A endpoint configuration"}, status=400
+        )
 
 
 def _request_jsonrpc() -> dict[str, Any] | A2AError:

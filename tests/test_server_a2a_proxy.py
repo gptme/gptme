@@ -276,7 +276,8 @@ def test_public_url_is_normalized(
 @pytest.mark.parametrize(
     "public_url",
     [
-        "",
+        "https://public.example/a b",
+        " https://public.example",
         "public.example/api",
         "//public.example/api",
         "ftp://public.example/api",
@@ -306,6 +307,14 @@ def test_invalid_public_url_fails_closed(
         pytest.raises(ValueError, match="GPTME_A2A_PUBLIC_URL"),
     ):
         endpoint_url()
+
+
+def test_empty_public_url_is_treated_as_unset(
+    app: Flask, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_A2A_PUBLIC_URL", "")
+    with app.test_request_context("/", base_url=ORIGIN):
+        assert endpoint_url() == ORIGIN + "/api/a2a"
 
 
 def test_invalid_public_url_fails_at_startup(monkeypatch: pytest.MonkeyPatch) -> None:
