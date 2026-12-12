@@ -697,6 +697,36 @@ class TestClosestModelMatch:
             flash.price_input != get_model("gemini/gemini-1.5-flash-latest").price_input
         )
 
+    def test_refresh_suffix_does_not_outrank_newer_minor(self):
+        """A trailing MMDD or MM-DD tag is not a version component.
+
+        deepseek-v4-flash-0731 parsed as (4, 731) and beat v4.1-flash, so an
+        unpinned OpenRouter flash name borrowed the superseded rate card.
+        """
+        from gptme.llm.models.resolution import _find_closest_model, _version_components
+
+        assert _version_components("deepseek/deepseek-v4-flash-0731") == (4,)
+        assert _version_components("deepseek/deepseek-v4.1-flash") == (4, 1)
+        assert _version_components("gemini-2.5-flash-preview-04-17") == (2, 5)
+        assert _version_components("claude-sonnet-4-5-20250929") == (4, 5)
+
+        borrowed = _find_closest_model("openrouter", "deepseek/deepseek-flash-latest")
+        assert borrowed is not None
+        name, props = borrowed
+        assert name == "deepseek/deepseek-v4.1-flash"
+        assert props["price_input"] == 0.3
+        assert props["price_output"] == 1.2
+
+    def test_fast_tier_borrows_fast_card(self):
+        """fast is a tier, so grok-5-fast must not inherit grok-4.6."""
+        fast = get_model("xai/grok-5-fast")
+        card = get_model("xai/grok-4-1-fast")
+        assert fast.model == "grok-5-fast"
+        assert fast.price_input == card.price_input == 0.2
+        assert fast.context == card.context == 2_000_000
+        assert fast.max_output == card.max_output
+        assert fast.price_input != get_model("xai/grok-4.6").price_input
+
     def test_closest_warning_names_borrowed_model(self, caplog):
         from gptme.llm.models.resolution import _logged_warnings
 
