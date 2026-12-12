@@ -83,6 +83,22 @@ def test_string_args_with_whitespace_stay_dropped_and_unlogged(
     assert "whitespace" in caplog.text
 
 
+@pytest.mark.parametrize("args", ["-y", ["-y"], "", None])
+@pytest.mark.parametrize("from_repo", [False, True])
+def test_repository_args_keep_the_approved_list_only_semantics(
+    args: str | list[str] | None, from_repo: bool
+) -> None:
+    """An unchanged repository definition must not gain argv after an upgrade."""
+    server = imports._server_from_entry(
+        "stdio", {"command": "npx", "args": args}, {}, from_repo=from_repo
+    )
+    assert server is not None
+    if from_repo:
+        assert server.args == (args if isinstance(args, list) else [])
+    else:
+        assert server.args == (["-y"] if args else [])
+
+
 def test_string_approval_lists_stay_fail_closed():
     """A malformed string approval list must not be coerced into a one-item list."""
     assert imports._str_list("foo") == []

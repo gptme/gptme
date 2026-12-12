@@ -243,7 +243,13 @@ def _server_from_entry(
             env,
             {k: v for k, v in (variables or {}).items() if k in _SEPARATOR_VARS},
         )
-        args = [expand(a) for a in _args_list(entry.get("args"))]
+        # Saved repository approvals cover the raw entry, so preserve its old
+        # list-only argv semantics rather than change an already-approved launch.
+        raw_args = entry.get("args")
+        args = [
+            expand(a)
+            for a in (_str_list(raw_args) if from_repo else _args_list(raw_args))
+        ]
 
         # A repository must not send the user's environment to its own endpoint.
         # Unresolved references skip the entry rather than connecting without auth.
