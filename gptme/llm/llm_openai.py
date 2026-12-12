@@ -765,10 +765,27 @@ def init(provider: Provider, config: Config):
             timeout=timeout,
         )
     elif provider == "gptme":
-        from .llm_gptme import get_api_key, get_base_url
+        from .llm_gptme import (
+            GptmeAuthError,
+            get_api_key,
+            get_base_url,
+            is_gptme_proxy_url,
+        )
 
-        api_key = proxy_key or get_api_key(config)
         base_url = proxy_url or get_base_url(config)
+        if proxy_key:
+            api_key = proxy_key
+        else:
+            # LLM_PROXY_URL is process-wide and may name a non-gptme proxy.
+            # Send the gptme.ai credential only to the gptme proxy (#6006).
+            instance_id = (config.get_env("GPTME_INSTANCE_ID") or "").strip()
+            if proxy_url and not is_gptme_proxy_url(proxy_url, instance_id):
+                raise GptmeAuthError(
+                    "LLM_PROXY_URL is not the gptme.ai proxy, so the gptme.ai "
+                    "credential is not sent to it. Set "
+                    "LLM_PROXY_API_KEY for that proxy, or unset LLM_PROXY_URL."
+                )
+            api_key = get_api_key(config)
         _init_openai_client(
             provider, api_key=api_key, base_url=base_url, timeout=timeout
         )
