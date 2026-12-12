@@ -4483,6 +4483,17 @@ def test_quoted_command_substitution_array_assignment(shell: str) -> None:
     ]
 
 
+@pytest.mark.parametrize("body", ["case y in y) :;; esac", "case y in esac"])
+def test_quoted_command_substitution_case_after_compound(body: str) -> None:
+    shell = f'echo "$(case x in x) {body} esac)"'
+    markdown = f'```shell\n{shell}\n```\n```python\nprint("after")\n```'
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", shell),
+        Codeblock("python", 'print("after")'),
+    ]
+    assert find_unterminated_heredocs(markdown) == []
+
+
 @pytest.mark.parametrize(
     ("opener", "close"),
     [
