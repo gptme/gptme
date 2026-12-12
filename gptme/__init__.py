@@ -2,10 +2,15 @@ from __future__ import annotations
 
 import warnings
 
-# Capture selector authority before any workspace .env can set it.
-from .lessons.selector import capture_trusted_selector_env
-
-capture_trusted_selector_env()
+# Snapshot selector authority and cache base before any workspace .env can set
+# them. Keep this lightweight (stdlib os only) so `import gptme` stays fast for
+# latency-sensitive hooks and CLI subcommands.
+from ._trusted_env import (
+    _trusted_cache_base as _trusted_cache_base,
+)
+from ._trusted_env import (
+    _trusted_selector_env as _trusted_selector_env,
+)
 
 # Suppress requests' overly-strict version-compatibility warning.
 # Newer urllib3/chardet/charset_normalizer work fine with requests;

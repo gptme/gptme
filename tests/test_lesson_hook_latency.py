@@ -418,7 +418,11 @@ def test_hook_uses_user_config_lessons_outside_a_workspace(tmp_path, monkeypatch
     assert "Keep transcripts" in out["hookSpecificOutput"]["additionalContext"]
     cache_path = tmp_path / "cache" / "gptme" / "lessons-cache.json"
     assert index_mod._disk_cache_path() == cache_path
-    assert str(lessons / "persist.md") in json.loads(cache_path.read_text())["entries"]
+    # The hook indexes metadata-only: it persists the compact metadata cache and
+    # never rewrites the full cache from its partial view of lessons.
+    meta_path = tmp_path / "cache" / "gptme" / "lessons-meta-cache.json"
+    assert str(lessons / "persist.md") in json.loads(meta_path.read_text())["entries"]
+    assert not cache_path.exists()
 
 
 def test_pretooluse_matcher_covers_all_tools():
@@ -650,3 +654,277 @@ def test_hooks_run_skips_archived_manifest_stubs_before_the_cap(tmp_path, monkey
     context = _json.loads(result.output)["hookSpecificOutput"]["additionalContext"]
     assert "Skill z-live" in context
     assert "-old" not in context
+
+
+def _fresh_memory_cache(store_mod, monkeypatch, tmp_path):
+    monkeypatch.setattr(store_mod, "_trusted_cache_base", str(tmp_path / "cache"))
+    monkeypatch.setenv("GPTME_MEMORY_CACHE", "1")
+    monkeypatch.setattr(store_mod, "_MEMORY_META_CACHE", {})
+    monkeypatch.setattr(store_mod, "_memory_cache_loaded", False)
+    monkeypatch.setattr(store_mod, "_memory_cache_dirty", False)
+
+
+def _backdate(directory: Path, seconds: int = 10) -> None:
+    """Move every file's mtime out of the racy-clean window so it can be cached."""
+    import os
+
+    for f in directory.iterdir():
+        st = f.stat()
+        os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns - seconds * 1_000_000_000))
+
+
+def test_memory_disk_cache_round_trip_and_invalidation(tmp_path, monkeypatch):
+    """Memory metadata disk cache serves hits without re-parsing and invalidates on edit."""
+    import os
+
+    from gptme.memory import store as store_mod
+    from gptme.memory.match import match_memories
+    from gptme.memory.roots import MemoryRoot
+
+    _fresh_memory_cache(store_mod, monkeypatch, tmp_path)
+    mem_dir = tmp_path / "memory"
+    mem_dir.mkdir()
+    entry_file = mem_dir / "rule.md"
+    entry_file.write_text(
+        "---\nname: rule\ndescription: A rule\nmetadata:\n  type: feedback\n"
+        "keywords:\n  - alpha\n---\nBody one.\n"
+    )
+    (mem_dir / "plain.md").write_text(
+        "---\nname: plain\ndescription: No keywords\nmetadata:\n  type: reference\n---\nPlain.\n"
+    )
+    _backdate(mem_dir)
+    store = store_mod.MemoryStore([MemoryRoot("project", mem_dir)])
+
+    hits = match_memories(store, "alpha")
+    assert len(hits) == 1 and hits[0].entry.name == "rule"
+    assert hits[0].entry.body == "Body one."
+    cache_path = tmp_path / "cache" / "gptme" / "memory-cache.json"
+    assert cache_path.exists()
+
+    # Fresh process state: must serve metadata from disk cache without calling parse_entry.
+    _fresh_memory_cache(store_mod, monkeypatch, tmp_path)
+    calls: list[Path] = []
+    real_parse = store_mod.parse_entry
+
+    def counting_parse(p, *args, **kwargs):
+        calls.append(p)
+        return real_parse(p, *args, **kwargs)
+
+    monkeypatch.setattr(store_mod, "parse_entry", counting_parse)
+    hits2 = match_memories(store, "alpha")
+    assert len(hits2) == 1 and hits2[0].entry.body == "Body one."
+    assert calls == []
+
+    # Editing the file invalidates the cache entry and returns updated keywords/body.
+    _fresh_memory_cache(store_mod, monkeypatch, tmp_path)
+    entry_file.write_text(
+        "---\nname: rule\ndescription: A rule\nmetadata:\n  type: feedback\n"
+        "keywords:\n  - beta\n---\nBody two.\n"
+    )
+    st = entry_file.stat()
+    os.utime(entry_file, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    assert match_memories(store, "alpha") == []
+    hits3 = match_memories(store, "beta")
+    assert len(hits3) == 1 and hits3[0].entry.body == "Body two."
+
+
+def test_memory_disk_cache_disabled_and_prefilter(tmp_path, monkeypatch):
+    """GPTME_MEMORY_CACHE=0 disables disk cache while raw-text prefilter still matches."""
+    from gptme.memory import store as store_mod
+    from gptme.memory.match import match_memories
+    from gptme.memory.roots import MemoryRoot
+
+    monkeypatch.setenv("GPTME_MEMORY_CACHE", "0")
+    assert store_mod._memory_cache_path() is None
+    mem_dir = tmp_path / "memory"
+    mem_dir.mkdir()
+    (mem_dir / "kw.md").write_text(
+        "---\nname: kw\ndescription: d\nkeywords: [needle]\n---\nFound it.\n"
+    )
+    (mem_dir / "nokw.md").write_text(
+        "---\nname: nokw\ndescription: d\n---\nNo trigger.\n"
+    )
+    store = store_mod.MemoryStore([MemoryRoot("project", mem_dir)])
+    hits = match_memories(store, "find the needle here")
+    assert [h.entry.name for h in hits] == ["kw"]
+    assert hits[0].entry.body == "Found it."
+
+
+def test_fast_util_skips_click_and_yaml_on_warm_cache(tmp_path):
+    """Warm ``gptme-util memory match`` and ``hooks run`` skip click, yaml, and config."""
+    import json
+    import os
+
+    mem_dir = tmp_path / "memory"
+    mem_dir.mkdir()
+    (mem_dir / "rule.md").write_text(
+        "---\nname: rule\ndescription: d\nkeywords: [alpha]\n---\nRule body.\n"
+    )
+    lessons_dir = tmp_path / "lessons"
+    lessons_dir.mkdir()
+    (lessons_dir / "l.md").write_text(
+        "---\nmatch:\n  keywords: [beta]\n---\n# Beta Lesson\nLesson body.\n"
+    )
+    config_dir = tmp_path / "config" / "gptme"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.toml").write_text(f'[lessons]\ndirs = ["{lessons_dir}"]\n')
+
+    # A just-written lesson intentionally bypasses the cache until it is outside
+    # the racy timestamp window. This test exercises the stable, warm-cache path.
+    import time
+
+    stable_ns = time.time_ns() - 3_000_000_000
+    os.utime(lessons_dir / "l.md", ns=(stable_ns, stable_ns))
+    os.utime(mem_dir / "rule.md", ns=(stable_ns, stable_ns))
+
+    env = {
+        **{
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GPTME_LESSONS_")
+        },
+        "HOME": str(tmp_path / "home"),
+        "XDG_DATA_HOME": str(tmp_path / "data"),
+        "GPTME_MEMORY_DIRS": str(mem_dir),
+        "GPTME_LESSONS_INCLUDE_MEMORIES": "true",
+        "XDG_CACHE_HOME": str(tmp_path / "cache"),
+        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "TMPDIR": str(tmp_path / "tmp"),
+        "GPTME_MEMORY_CACHE": "1",
+        "GPTME_LESSON_CACHE": "1",
+    }
+    (tmp_path / "tmp").mkdir()
+
+    # Warm caches first
+    warm_code = (
+        "import sys; sys.argv=['gptme-util','memory','match','--lessons','alpha beta']; "
+        "from gptme.cli._fast_util import main; main()"
+    )
+    warm = subprocess.run(
+        [sys.executable, "-c", warm_code],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Rule body." in warm.stdout and "Lesson body." in warm.stdout
+
+    # Now verify warm memory match imports neither click, yaml, gptme.config, nor gptme.cli.util
+    check_match = (
+        "import sys; sys.argv=['gptme-util','memory','match','--lessons','--format','json','alpha']; "
+        "from gptme.cli._fast_util import main; main(); "
+        "bad = [m for m in ('click', 'yaml', 'gptme.config', 'gptme.cli.util') if m in sys.modules]; "
+        "assert not bad, f'unexpected imports: {bad}'"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", check_match],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(out.stdout)
+    assert [h["name"] for h in payload["hits"]] == ["rule"]
+
+    # Verify warm hooks run also skips click, yaml, gptme.config, and gptme.cli.util
+    hook_payload = json.dumps(
+        {
+            "hook_event_name": "PreToolUse",
+            "session_id": "fast-util-test",
+            "tool_name": "Bash",
+            "tool_input": {"command": "echo alpha"},
+        }
+    )
+    check_hook = (
+        "import sys; sys.argv=['gptme-util','hooks','run']; "
+        "from gptme.cli._fast_util import main; main(); "
+        "bad = [m for m in ('click', 'yaml', 'gptme.config', 'gptme.cli.util') if m in sys.modules]; "
+        "assert not bad, f'unexpected imports: {bad}'"
+    )
+    out_hook = subprocess.run(
+        [sys.executable, "-c", check_hook],
+        cwd=tmp_path,
+        input=hook_payload,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    hook_resp = json.loads(out_hook.stdout)
+    assert "Rule body." in hook_resp["hookSpecificOutput"]["additionalContext"]
+
+
+def test_memory_cache_skips_racily_clean_files(tmp_path, monkeypatch):
+    """A memory written within the racy window is parsed but never cached."""
+    from gptme.memory import store as store_mod
+    from gptme.memory.match import match_memories
+    from gptme.memory.roots import MemoryRoot
+
+    _fresh_memory_cache(store_mod, monkeypatch, tmp_path)
+    mem_dir = tmp_path / "memory"
+    mem_dir.mkdir()
+    entry_file = mem_dir / "rule.md"
+    entry_file.write_text(
+        "---\nname: rule\ndescription: A rule\nmetadata:\n  type: feedback\n"
+        "keywords:\n  - alpha\n---\nBody.\n"
+    )
+    store = store_mod.MemoryStore([MemoryRoot("project", mem_dir)])
+
+    assert len(match_memories(store, "alpha")) == 1
+    assert str(entry_file) not in store_mod._MEMORY_META_CACHE
+
+    _backdate(mem_dir)
+    assert len(match_memories(store, "alpha")) == 1
+    assert str(entry_file) in store_mod._MEMORY_META_CACHE
+
+
+def test_metadata_only_miss_keeps_full_disk_cache(tmp_path, monkeypatch):
+    """A metadata-only cache miss must not rewrite lessons-cache.json from a partial view."""
+    import json
+
+    from gptme.lessons import index as index_mod
+
+    _fresh_cache(index_mod, monkeypatch, tmp_path)
+    lessons_dir = tmp_path / "lessons"
+    lessons_dir.mkdir()
+    for name in ("a", "b"):
+        (lessons_dir / f"{name}.md").write_text(
+            f"---\nmatch:\n  keywords: [{name}]\n---\n# {name.upper()}\nbody\n"
+        )
+    _backdate(lessons_dir)
+
+    def fresh_process_state():
+        monkeypatch.setattr(index_mod, "_FILE_SIGNATURES", {})
+        monkeypatch.setattr(index_mod, "_LESSON_CACHE", {})
+        monkeypatch.setattr(index_mod, "_disk_cache_loaded", False)
+        monkeypatch.setattr(index_mod, "_disk_cache_dirty", False)
+        monkeypatch.setattr(index_mod, "_META_RAW_CACHE", {})
+        monkeypatch.setattr(index_mod, "_meta_cache_loaded", False)
+        monkeypatch.setattr(index_mod, "_meta_cache_dirty", False)
+
+    fresh_process_state()
+    index_mod.LessonIndex(lesson_dirs=[lessons_dir])
+    full_cache = tmp_path / "cache" / "gptme" / "lessons-cache.json"
+    assert len(json.loads(full_cache.read_text())["entries"]) == 2
+
+    # Warm the compact metadata cache so a and b become metadata-only hits.
+    fresh_process_state()
+    index_mod.LessonIndex(lesson_dirs=[lessons_dir], metadata_only=True)
+    if index_mod._disk_cache_dirty:
+        index_mod._save_disk_cache()
+
+    # A new lesson is the only metadata-only miss in a fresh process.
+    import os
+
+    new_lesson = lessons_dir / "c.md"
+    new_lesson.write_text("---\nmatch:\n  keywords: [c]\n---\n# C\nbody\n")
+    st = new_lesson.stat()
+    os.utime(new_lesson, ns=(st.st_atime_ns, st.st_mtime_ns - 10_000_000_000))
+    fresh_process_state()
+    index_mod.LessonIndex(lesson_dirs=[lessons_dir], metadata_only=True)
+    if index_mod._disk_cache_dirty:
+        index_mod._save_disk_cache()
+    names = {Path(k).name for k in json.loads(full_cache.read_text())["entries"]}
+    assert {"a.md", "b.md"} <= names

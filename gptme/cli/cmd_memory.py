@@ -47,7 +47,7 @@ def _as_str_list(value: object) -> list[str]:
 
 
 def _store():
-    from ..memory import MemoryStore  # fmt: skip
+    from ..memory.store import MemoryStore  # fmt: skip
 
     return MemoryStore.from_workspace()
 
@@ -111,7 +111,7 @@ def memory_list(
 ):
     """List entries across all roots (nearest root wins on name collision)."""
     store = _store()
-    entries = store.entries(type=type_, status=status, scope=scope)
+    entries = store.entries(type=type_, status=status, scope=scope, include_body=False)
     if as_json:
         click.echo(json.dumps([e.to_dict() for e in entries], indent=2, default=str))
     else:
@@ -468,7 +468,7 @@ def memory_match(
             raise click.UsageError(message)
         click.echo(f"Warning: {message}", err=True)
     lessons = (
-        lesson_candidates(lesson_dirs, include_default=with_lessons)
+        lesson_candidates(lesson_dirs, include_default=with_lessons, lazy_body=True)
         if text.strip() and (with_lessons or lesson_dirs)
         else None
     )
