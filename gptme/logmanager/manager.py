@@ -513,6 +513,14 @@ class Log:
                 # foreign tail, so a replacement that already holds our suffix
                 # would get it appended a second time (#5974).
                 cursor, size, file_id = resume_cursor
+                replacement = Log.read_jsonl(output)
+                if [m.to_dict() for m in replacement.messages[:cursor]] != [
+                    json.loads(json.dumps(m.to_dict())) for m in messages[:cursor]
+                ]:
+                    # The foreign tail was edited or removed. It is not our
+                    # persisted prefix anymore: retry from the original cursor
+                    # so that the replacement's tail is read and merged again.
+                    return self.write_jsonl(path, append=True)
                 return self.replace(
                     loaded=None,
                     messages=messages,

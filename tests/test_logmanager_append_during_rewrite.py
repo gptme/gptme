@@ -275,6 +275,47 @@ def test_replacement_without_our_append_gets_it_appended_once(tmp_path: Path):
     assert _contents(saved) == _contents(disk)
 
 
+def test_same_size_replacement_with_edited_tail_is_reloaded(tmp_path: Path) -> None:
+    """The retry must not acknowledge the old tail over an edited replacement."""
+    jsonl_file = tmp_path / "conversation.jsonl"
+    stale = _stale_with_tail(jsonl_file)
+    before_append = jsonl_file.read_bytes()
+    real_append = manager_module._append_payload_if_size
+    replaced = False
+
+    def append_then_replace(output, payload, expected_size, expected_file_id=None):
+        nonlocal replaced
+        result = real_append(output, payload, expected_size, expected_file_id)
+        if not replaced and result[0] == "ok":
+            replaced = True
+            temporary = jsonl_file.with_name("conversation.jsonl.swap")
+            edited = before_append.replace(b'"resume"', b'"RESUME"', 1)
+            assert len(edited) == expected_size
+            assert edited != before_append
+            temporary.write_bytes(edited)
+            os.replace(temporary, jsonl_file)
+        return result
+
+    with patch.object(
+        manager_module, "_append_payload_if_size", side_effect=append_then_replace
+    ):
+        saved = stale.write_jsonl(jsonl_file, append=True)
+
+    assert replaced
+    disk = Log.read_jsonl(jsonl_file)
+    assert _contents(disk) == ["prompt", "RESUME", "reply"]
+    assert [m.to_dict() for m in saved] == [m.to_dict() for m in disk]
+    info = jsonl_file.stat()
+    assert saved.persisted_file_id == (info.st_dev, info.st_ino)
+    assert saved.persisted_size == info.st_size
+
+    # A later undo rewrite must not restore the stale lowercase foreign tail.
+    saved = saved.pop().write_jsonl(jsonl_file, append=True)
+    disk = Log.read_jsonl(jsonl_file)
+    assert _contents(disk) == ["prompt", "RESUME"]
+    assert [m.to_dict() for m in saved] == [m.to_dict() for m in disk]
+
+
 def test_foreign_line_during_append_returns_the_file(tmp_path: Path):
     """A line landing inside ``open('a')`` makes the fd bigger than we wrote.
 
