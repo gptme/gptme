@@ -352,6 +352,21 @@ def test_non_string_args_do_not_crash(server, monkeypatch):
     assert unpinned_reason(S("python", ["nested"])) is None
 
 
+@pytest.mark.parametrize("args", [1, None, {"k": "v"}], ids=["int", "none", "mapping"])
+def test_non_sequence_args_do_not_crash(args, monkeypatch):
+    """Hand-edited TOML can set args to a scalar or table (gptme/gptme#6013)."""
+    from gptme.cli.doctor import CheckStatus, _check_mcp_stdio_server
+
+    server = MCPServerConfig(name="x", command="npx", args=args)
+    assert unpinned_reason(server)
+    monkeypatch.setattr("shutil.which", lambda c: "/usr/bin/" + c)
+    (res,) = _check_mcp_stdio_server(server, verbose=True)
+    assert res.status == CheckStatus.WARNING
+    assert (
+        unpinned_reason(MCPServerConfig(name="x", command="python", args=args)) is None
+    )
+
+
 @pytest.mark.parametrize(
     "version",
     ["1.0-post1", "1.0.post1", "1.0-1", "1.0RC1", "1.0.0a1.dev2", "2026.12.5"],
