@@ -10581,6 +10581,13 @@ server bearer authentication. Peer headers do not authenticate a caller.
 For an isolated ingress that authenticates peers, overwrites their headers,
 and prevents direct access to the server, operators may explicitly enable:
 
+* ``GPTME_A2A_PUBLIC_URL=https://host/api/v1/instances/<id>``: explicit public
+  base URL for card discovery. When set, the card advertises
+  ``<that>/api/a2a`` and ignores the request origin, WSGI mount and
+  ``X-Forwarded-Prefix``. Operators behind a TLS-terminating proxy should set
+  this rather than relying on forwarded headers, which are not trusted for the
+  origin. Startup validation requires ``https`` (``http`` is allowed only for
+  loopback hosts), no query or fragment, and no ``.``/``..`` path segments.
 * ``GPTME_TRUST_PROXY_HEADERS=true``: use ``X-Forwarded-Prefix`` for card
   discovery. It must match ``/api/v1/instances/<id>`` with one ASCII
   alphanumeric/underscore/hyphen ID segment. Invalid or conflicting mounts
@@ -22335,7 +22342,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 337,007 source lines · 493,320 test lines · generated 2026-12-12T21:10:18+00:00
+Profile: **monorepo** · 337,089 source lines · 493,421 test lines · generated 2026-12-12T22:48:06+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22392,14 +22399,14 @@ Counts exclude prose and configuration files.
 | Tools | 64,163 | 0 | 0% | 2026-12-12 |
 | Web UI | 56,280 | 55,037 | 49% | 2026-12-12 |
 | Eval | 33,069 | 153 | 0% | 2026-12-12 |
-| Server | 27,520 | 0 | 0% | 2026-12-12 |
+| Server | 27,602 | 0 | 0% | 2026-12-12 |
 | LLM | 17,358 | 0 | 0% | 2026-12-12 |
 | scripts | 9,875 | 0 | 0% | 2026-12-11 |
 | Desktop | 3,341 | 267 | 7% | 2026-12-08 |
 | site | 3,238 | 130 | 4% | 2026-12-01 |
 | docs | 478 | 0 | 0% | 2026-12-12 |
 | .github | 88 | 0 | 0% | 2026-12-12 |
-| Tests | 0 | 426,542 | 100% | 2026-12-12 |
+| Tests | 0 | 426,643 | 100% | 2026-12-12 |
 
 # Trend (weekly git samples)
 
@@ -22412,7 +22419,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | 2829722ba4 | 337,007 | 493,320 | `gptme/tui/app.py` (5,925) |
+| 2026-W50 | 3274d8f3a3 | 337,089 | 493,421 | `gptme/tui/app.py` (5,925) |
 
 
    :parser: myst_parser.parsers.docutils_

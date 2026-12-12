@@ -36,6 +36,13 @@ server bearer authentication. Peer headers do not authenticate a caller.
 For an isolated ingress that authenticates peers, overwrites their headers,
 and prevents direct access to the server, operators may explicitly enable:
 
+* ``GPTME_A2A_PUBLIC_URL=https://host/api/v1/instances/<id>``: explicit public
+  base URL for card discovery. When set, the card advertises
+  ``<that>/api/a2a`` and ignores the request origin, WSGI mount and
+  ``X-Forwarded-Prefix``. Operators behind a TLS-terminating proxy should set
+  this rather than relying on forwarded headers, which are not trusted for the
+  origin. Startup validation requires ``https`` (``http`` is allowed only for
+  loopback hosts), no query or fragment, and no ``.``/``..`` path segments.
 * ``GPTME_TRUST_PROXY_HEADERS=true``: use ``X-Forwarded-Prefix`` for card
   discovery. It must match ``/api/v1/instances/<id>`` with one ASCII
   alphanumeric/underscore/hyphen ID segment. Invalid or conflicting mounts
