@@ -143,6 +143,81 @@ def test_plain_unlocked_load_can_read_but_not_write_unreadable_transcript(
     assert logfile.read_bytes() == UNREADABLE
 
 
+@pytest.mark.parametrize(
+    ("readable_branch", "unreadable_branch"),
+    [
+        ("main", "feature"),
+        ("feature", "main"),
+    ],
+)
+def test_switching_to_unreadable_transcript_does_not_rewrite_it(
+    tmp_path: Path, readable_branch: str, unreadable_branch: str
+) -> None:
+    main = _write(tmp_path, GOOD if readable_branch == "main" else UNREADABLE)
+    feature = tmp_path / "branches" / "feature.jsonl"
+    feature.parent.mkdir()
+    feature.write_bytes(GOOD if readable_branch == "feature" else UNREADABLE)
+    readable, unreadable = (
+        (main, feature) if readable_branch == "main" else (feature, main)
+    )
+    empty = feature.with_name("empty.jsonl")
+    empty.touch()
+
+    manager = LogManager.load(tmp_path, branch=readable_branch, lock=False)
+    manager.append(Message("user", "before switch", quiet=True))
+
+    with pytest.raises(ValueError, match="No valid messages") as exc:
+        manager.branch(unreadable_branch)
+
+    assert str(unreadable) in str(exc.value)
+    assert manager.current_branch == readable_branch
+    assert unreadable.read_bytes() == UNREADABLE
+
+    manager.branch("empty")
+    manager.append(Message("user", "new history", quiet=True))
+    manager.branch(readable_branch)
+    manager.append(Message("user", "after switch", quiet=True))
+
+    assert [msg.content for msg in Log.read_jsonl(readable)] == [
+        "hello",
+        "before switch",
+        "after switch",
+    ]
+    assert [msg.content for msg in Log.read_jsonl(empty)] == ["new history"]
+    assert unreadable.read_bytes() == UNREADABLE
+
+
+@pytest.mark.parametrize(
+    ("readable_branch", "unreadable_branch"),
+    [
+        ("main", "feature"),
+        ("feature", "main"),
+    ],
+)
+def test_writing_healthy_branch_leaves_unreadable_sibling_alone(
+    tmp_path: Path, readable_branch: str, unreadable_branch: str
+) -> None:
+    def transcript(branch: str) -> Path:
+        return tmp_path / (
+            "conversation.jsonl" if branch == "main" else f"branches/{branch}.jsonl"
+        )
+
+    good = transcript(readable_branch)
+    bad = transcript(unreadable_branch)
+    (tmp_path / "branches").mkdir()
+    good.write_bytes(GOOD)
+    bad.write_bytes(UNREADABLE)
+    manager = LogManager.load(tmp_path, branch=readable_branch, lock=False)
+
+    # Shrinking the unreadable file in place must not trigger a rewrite from
+    # the stale empty parse while the manager writes a different branch.
+    bad.write_bytes(UNREADABLE[:-1])
+    manager.append(Message("user", "keep working", quiet=True))
+
+    assert [msg.content for msg in Log.read_jsonl(good)] == ["hello", "keep working"]
+    assert bad.read_bytes() == UNREADABLE[:-1]
+
+
 @pytest.mark.parametrize("initial", [b"", GOOD, b"[]\n" + GOOD])
 def test_load_keeps_empty_and_recoverable_transcripts_resumable(
     tmp_path: Path, initial: bytes

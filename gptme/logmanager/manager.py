@@ -448,7 +448,6 @@ class LogManager:
         # Cleanup callbacks and descriptors survive os.fork(), ownership does not.
         self._lock_pid = os.getpid()
         self.current_branch = branch or "main"
-        self._unreadable_transcript: Path | None = None
         # View branch support: compacted views stored separately from user branches
         # When current_view is set, new messages go to BOTH master AND the view
         self.current_view: str | None = view
@@ -507,6 +506,16 @@ class LogManager:
             _branch = file.stem
             if _branch not in self._branches:
                 self._branches[_branch] = self._load_snapshotted(file)
+
+        # Remember unreadable sibling transcripts independently of the active
+        # branch. An empty parse is not permission to replace its source file.
+        self._unreadable_transcripts = {
+            name: path
+            for name, log in self._branches.items()
+            if (path := log.persisted_path) is not None
+            and not log.messages
+            and log.persisted_size
+        }
 
         # Load lossless snapshot (written by manual compaction to preserve full history)
         self._lossless_log: Log | None = None
@@ -953,9 +962,11 @@ class LogManager:
         """Snapshot message attachments while preserving valid existing hashes."""
         return [self._store_message_files(msg, preserve_existing=True) for msg in msgs]
 
-    def _require_writable_transcript(self) -> None:
-        if self._unreadable_transcript is not None:
-            raise UnreadableConversationError(self._unreadable_transcript)
+    def _require_writable_transcript(self, branch: str | None = None) -> None:
+        if branch is None:
+            branch = self.current_branch
+        if path := self._unreadable_transcripts.get(branch):
+            raise UnreadableConversationError(path)
 
     def write(self, branches=True, sync=False) -> None:
         """
@@ -1030,6 +1041,8 @@ class LogManager:
             branches_dir = self.logdir / "branches"
             branches_dir.mkdir(parents=True, exist_ok=True)
             for branch, log in self._branches.items():
+                if branch in self._unreadable_transcripts:
+                    continue
                 if branch == "main":
                     # when on a non-main branch, also persist main to conversation.jsonl
                     if self.current_branch != "main":
@@ -1620,7 +1633,7 @@ class LogManager:
         # callers also write with lock=False under their own lock, so a plain
         # unlocked load of this transcript must still prohibit later writes.
         if unreadable:
-            manager._unreadable_transcript = logfile
+            manager._unreadable_transcripts[branch] = logfile
         if log.messages:
             # Attach append-cursor metadata to the branch we just loaded, not
             # to manager.log — that may already be a restored compacted view.
@@ -1660,6 +1673,7 @@ class LogManager:
 
     def branch(self, name: str) -> None:
         """Switches to a branch."""
+        self._require_writable_transcript(name)
         self.write()
         if name == self.current_branch:
             return
