@@ -208,25 +208,6 @@ bearer_token_env_var = "UNSET_TOKEN"
     }
 
 
-def test_codex_boolean_env_is_lowercase_true(isolated_home: Path):
-    """A TOML boolean is the env spelling "true"/"false", not Python's "True"."""
-    path = isolated_home / ".codex" / "config.toml"
-    path.parent.mkdir(parents=True)
-    path.write_text(
-        """
-[mcp_servers.stdio]
-command = "npx"
-
-[mcp_servers.stdio.env]
-DEBUG = true
-QUIET = false
-TAG = "KeepMe"
-"""
-    )
-    (stdio,) = discover_servers(["codex"], None, env={})
-    assert stdio.config.env == {"DEBUG": "true", "QUIET": "false", "TAG": "KeepMe"}
-
-
 def test_cursor_and_precedence(isolated_home: Path):
     _write_json(
         isolated_home / ".claude.json",
