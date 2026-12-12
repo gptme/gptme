@@ -1830,5 +1830,7 @@ def test_config_put_never_truncates_on_write_failure(client, home, endpoint):
         response = client.put(path, json=payload)
 
     saved = home.read_text()
-    assert "sk-or-keep" in saved, (response.status_code, saved)
+    assert response.status_code == 200, (response.status_code, saved)
+    assert "sk-or-keep" in saved, saved
     assert 'name = "kept"' in saved
+    assert ('name = "added"' in saved) if endpoint == "mcp" else ("[prompt]" in saved)
