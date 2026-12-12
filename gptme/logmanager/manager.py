@@ -64,6 +64,10 @@ logger = logging.getLogger(__name__)
 RoleLiteral = Literal["user", "assistant", "system"]
 
 
+class UnreadableConversationError(ValueError):
+    """An existing nonempty conversation contains no usable messages."""
+
+
 @dataclass
 class _WindowsLockState:
     fd: FileIO
@@ -1590,6 +1594,14 @@ class LogManager:
                 raise FileNotFoundError(f"Could not find logfile {logfile}")
 
         log = Log.read_jsonl(logfile)
+        # The tolerant reader may skip every row of a damaged or incompatible
+        # transcript. Do not let the first write replace it with a fresh chat.
+        if not log.messages and log.persisted_size:
+            raise UnreadableConversationError(
+                f"No valid messages in '{logfile}'. "
+                "The transcript was left unchanged. Restore a readable copy "
+                "or start a new conversation instead."
+            )
         msgs = log.messages or initial_msgs or []
         manager = cls(msgs, logdir=logdir, branch=branch, lock=lock, **kwargs)
         manager._sync_root = sync_root

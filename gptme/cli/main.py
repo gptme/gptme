@@ -1179,6 +1179,7 @@ def main(
     from ..init import init_logging
     from ..llm import get_provider_from_model, is_custom_provider
     from ..llm.models import PROVIDERS, get_model
+    from ..logmanager.manager import UnreadableConversationError
     from ..message import Message
     from ..profiles import get_profile
     from ..prompts import (
@@ -1673,6 +1674,10 @@ def main(
         show_resume_hint_on_exit = True
     except click.ClickException:
         raise  # let Click handle proper exit code (2 for UsageError)
+    except UnreadableConversationError as e:
+        # Do not append a terminal-error row to a transcript we cannot read.
+        # That row would make it appear resumable on the next attempt.
+        raise click.ClickException(str(e)) from e
     except (RuntimeError, Exception) as e:
         logger.error("Fatal error occurred")
         if verbose:
