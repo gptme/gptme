@@ -89,6 +89,8 @@ _mcp_clients: dict[str, MCPClient] = {}
 # Names whose load is between the already-loaded check and publication. A
 # reservation keeps a concurrent load of the same name from connecting a
 # second client that would overwrite, and leak, the first (gptme/gptme#5985).
+# create_mcp_tools also consults this set so a capabilities refresh cannot
+# connect a second client into _mcp_clients while a load is in flight.
 # The lock guards only the check and reservation, never connect().
 _loading_servers: set[str] = set()
 _loading_lock = threading.Lock()
@@ -596,6 +598,15 @@ def create_mcp_tools(
                         )
                     )
                 continue
+            if clients is None:
+                with _loading_lock:
+                    loading = server_config.name in _loading_servers
+                if loading:
+                    # load_mcp_server owns this name until it publishes or
+                    # rolls back. Connecting here would put a second live
+                    # client in _mcp_clients beside the load's later
+                    # _dynamic_servers entry.
+                    continue
             client = MCPClient(config=client_config)
 
             # Connect to server

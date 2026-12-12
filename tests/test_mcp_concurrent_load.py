@@ -94,3 +94,46 @@ def test_failed_load_releases_reservation_for_retry(
     assert adapter.load_mcp_server("race-server") == (
         "Server 'race-server' is already loaded."
     )
+
+
+def test_create_mcp_tools_skips_a_server_being_loaded(
+    registry: dict[str, MCPClient],
+) -> None:
+    connecting = Event()
+    release = Event()
+    created: list[MagicMock] = []
+    connects = 0
+
+    def connect(name: str) -> tuple[ListToolsResult, MagicMock]:
+        nonlocal connects
+        connects += 1
+        if connects == 1:
+            connecting.set()
+            assert release.wait(5), "test did not release connect"
+        return ListToolsResult(tools=[]), MagicMock()
+
+    def make_client(*args: object, **kwargs: object) -> MagicMock:
+        client = MagicMock(spec=MCPClient)
+        client.connect.side_effect = connect
+        client.tools = ListToolsResult(tools=[])
+        created.append(client)
+        return client
+
+    with (
+        patch("gptme.mcp.client.MCPClient", side_effect=make_client),
+        ThreadPoolExecutor(1) as pool,
+    ):
+        first = pool.submit(adapter.load_mcp_server, "race-server")
+        assert connecting.wait(5)
+        # A capabilities refresh must not connect a second client while the
+        # load is still inside connect() and has not published yet.
+        adapter.create_mcp_tools(adapter.get_config())
+        release.set()
+        first_result = first.result(5)
+
+    assert "Successfully loaded" in first_result
+    assert connects == 1
+    assert len(created) == 1
+    assert adapter._mcp_clients == {}
+    assert registry == {"race-server": created[0]}
+    assert adapter._loading_servers == set()
