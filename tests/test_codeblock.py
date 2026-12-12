@@ -4046,3 +4046,73 @@ def test_shell_expansion_shift_keeps_later_blocks(
         Codeblock("shell", command),
         Codeblock("shell", "echo next"),
     ]
+
+
+GREP = "```shell\ngrep -rn think src/\n```\n"
+
+
+@pytest.mark.parametrize("tag", ["</think>", "</thinking>"])
+@pytest.mark.parametrize(
+    "prefix",
+    ["Let me grep:\n", "<think>\nI should search.\n</think>\nLet me grep:\n"],
+)
+@pytest.mark.parametrize("ticks", ["`", "``"])
+def test_inline_code_closer_mention_keeps_tool_call(
+    prefix: str, tag: str, ticks: str
+) -> None:
+    """A closer mentioned in an inline code span is prose, not end of reasoning (#6019).
+
+    CommonMark also allows double-backtick spans, so the span length must match.
+    """
+    markdown = (
+        prefix + GREP + f"That finds where we handle the {ticks}{tag}{ticks} tag.\n"
+    )
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", "grep -rn think src/")
+    ]
+
+
+def test_inline_code_closer_mention_after_unmatched_backtick_run() -> None:
+    """An unmatched earlier backtick run is literal; it must not hide the real span."""
+    markdown = GREP + "Search for ``` fences and the `</think>` tag.\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", "grep -rn think src/")
+    ]
+    # Same while the closing backtick has not streamed in yet.
+    partial = GREP + "Search for ``` fences and the `</think>"
+    assert Codeblock.iter_from_markdown(partial, streaming=True) == [
+        Codeblock("shell", "grep -rn think src/")
+    ]
+
+
+@pytest.mark.parametrize("tag", ["</think>", "</thinking>"])
+def test_inline_code_closer_mention_survives_partial_stream(tag: str) -> None:
+    """Every streamed prefix keeps the finished tool call while the span is open."""
+    full = GREP + f"That finds where we handle the `{tag}` tag.\n"
+    start = full.index("`" + tag)
+    for end in range(start + 1, len(full) + 1):
+        assert Codeblock.iter_from_markdown(full[:end], streaming=True) == [
+            Codeblock("shell", "grep -rn think src/")
+        ], full[:end]
+
+
+def test_inline_code_closer_mentions_reuse_fence_scan() -> None:
+    """Many inline mentions must not rescan the fences once per mention."""
+    from unittest.mock import patch
+
+    from gptme.codeblock import _line_fence_states
+
+    markdown = GREP + "see `</think>` and `</think>`\n" * 50
+    with patch("gptme.codeblock._line_fence_states", wraps=_line_fence_states) as scan:
+        blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [Codeblock("shell", "grep -rn think src/")]
+    assert scan.call_count <= 3
+
+
+@pytest.mark.parametrize(
+    "reasoning", ["Reasoning without opener.\n</think>\n", "Reasoning.</think>\n"]
+)
+def test_openerless_closer_still_strips_reasoning(reasoning: str) -> None:
+    """A real closer with no opener still strips the reasoning before it."""
+    markdown = "```shell\nrm -rf x\n```\n" + reasoning + "```shell\nls\n```\n"
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("shell", "ls")]

@@ -551,6 +551,33 @@ def _is_valid_lang_tag(potential_lang: str) -> bool:
     )
 
 
+def _in_inline_code_span(before: str, after: str, may_continue: bool = False) -> bool:
+    """True if ``before`` ends inside an inline code span that ``after`` closes.
+
+    CommonMark spans open and close on backtick runs of the same length, so
+    ``code`` and ``` ``code`` ``` both count (a lone parity check misses the latter).
+    ``may_continue`` means the line is still streaming in, so an open span
+    counts even though its closing run has not arrived yet.
+    """
+    # Pair runs left to right the CommonMark way: a run with no later run of the
+    # same length is literal text, so skip it and try the next run as an opener.
+    runs = [(len(r), True) for r in re.findall(r"`+", before)]
+    runs += [(len(r), False) for r in re.findall(r"`+", after)]
+    i = 0
+    while i < len(runs):
+        length, in_before = runs[i]
+        j = next((k for k in range(i + 1, len(runs)) if runs[k][0] == length), None)
+        if j is None:
+            if in_before and may_continue:
+                return True
+            i += 1
+            continue
+        if in_before and not runs[j][1]:
+            return True
+        i = j + 1
+    return False
+
+
 def _is_thinking_lang(lang: str) -> bool:
     """True for thinking-section language tags, including Gemini's `thinking>`."""
     token = lang.strip().rstrip(">")
@@ -1142,6 +1169,10 @@ def _extract_codeblocks(
         )
         for _think_end_tag in ["</thinking>", "</think>"]:
             _search_from = 0
+            # ``markdown`` only changes in the strip branch, which breaks, so
+            # the line split and fence states are reusable across closers.
+            _lines_cache: list[str] | None = None
+            _states_cache: list | None = None
             while True:
                 _think_end = markdown.find(_think_end_tag, _search_from)
                 if _think_end == -1:
@@ -1161,10 +1192,13 @@ def _extract_codeblocks(
                 _gemini_fence_start = None
                 _has_any = False
                 _offset = 0
+                if _states_cache is None or _lines_cache is None:
+                    _lines_cache = markdown.split("\n")
+                    _states_cache = list(
+                        _line_fence_states(markdown, streaming=streaming)
+                    )
                 for _line, (_depth, _delim, _outer) in zip(
-                    markdown.split("\n"),
-                    _line_fence_states(markdown, streaming=streaming),
-                    strict=True,
+                    _lines_cache, _states_cache, strict=True
                 ):
                     if _offset >= _think_end:
                         break
@@ -1201,6 +1235,25 @@ def _extract_codeblocks(
                             _gemini_fence_start = _offset
                     _offset += len(_line) + 1
                 _has_standalone = _standalone_start is not None
+                # With no opener, a closer inside an inline code span is prose
+                # mentioning the tag, not the end of reasoning. Stripping from
+                # offset 0 would delete every tool call before it.
+                _line_start = markdown.rfind("\n", 0, _think_end) + 1
+                _after_tag = _think_end + len(_think_end_tag)
+                _line_end = markdown.find("\n", _after_tag)
+                if _line_end == -1:
+                    _line_end = len(markdown)
+                if (
+                    not _has_any
+                    and _gemini_fence_start is None
+                    and _in_inline_code_span(
+                        markdown[_line_start:_think_end],
+                        markdown[_after_tag:_line_end],
+                        may_continue=streaming and _line_end == len(markdown),
+                    )
+                ):
+                    _search_from = _think_end + 1
+                    continue
                 # Strip if standalone opening exists, concatenated ```<think>
                 # is closed, or there is no real opening tag outside literal
                 # file content (Gemini ```thinking>).
