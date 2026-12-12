@@ -124,6 +124,112 @@ def test_stale_manager_undo_with_resnapshotted_retained_attachment(
     assert _contents(path) == [*expected, "z"]
 
 
+@pytest.mark.parametrize("stored_hash", [None, "missing-store-entry"])
+@pytest.mark.parametrize("stale_snapshots", [False, True])
+@pytest.mark.parametrize("failure", ["missing", "unreadable"])
+@pytest.mark.parametrize("local_edit", [False, True])
+def test_stale_manager_undo_with_different_attachment_snapshots(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stored_hash: str | None,
+    stale_snapshots: bool,
+    failure: str,
+    local_edit: bool,
+) -> None:
+    """A failed snapshot in either manager is not a divergent history edit."""
+    from gptme.util import file_storage
+
+    attachment = tmp_path / "attached.txt"
+    attachment.write_text("attached content")
+    logdir = tmp_path / "conv"
+    logdir.mkdir()
+    path = logdir / "conversation.jsonl"
+    Log(
+        [
+            Message(
+                "user",
+                "p",
+                files=[attachment],
+                file_hashes={str(attachment): stored_hash} if stored_hash else {},
+            ),
+            Message("assistant", "x"),
+        ]
+    ).write_jsonl(path)
+
+    def fail_store(*args, **kwargs):
+        raise OSError("attachment unreadable")
+
+    # Use real loads; make only one of them fail to snapshot the retained row.
+    if stale_snapshots:
+        stale = LogManager.load(logdir, lock=False)
+    else:
+        undoer = LogManager.load(logdir, lock=False)
+    with monkeypatch.context() as patch:
+        if failure == "missing":
+            attachment.unlink()
+        else:
+            patch.setattr(file_storage, "store_file", fail_store)
+        if stale_snapshots:
+            undoer = LogManager.load(logdir, lock=False)
+        else:
+            stale = LogManager.load(logdir, lock=False)
+    attachment.write_text("attached content")
+    assert stale.log.messages[0].file_hashes != undoer.log.messages[0].file_hashes
+
+    undoer.undo(quiet=True)
+    assert _contents(path) == ["p"]
+    if local_edit:
+        stale.log.messages[0] = stale.log.messages[0].replace(content="p (edited)")
+    stale.append(Message("user", "y"))
+
+    expected = ["p (edited)", "x", "y"] if local_edit else ["p", "y"]
+    assert _contents(path) == expected
+    assert [m.content for m in stale.log] == expected
+    stale.append(Message("assistant", "z"))
+    assert _contents(path) == [*expected, "z"]
+
+
+@pytest.mark.parametrize("stored_snapshot", [False, True])
+def test_stale_manager_attachment_change_and_undo(
+    tmp_path: Path, stored_snapshot: bool
+) -> None:
+    """Repair migrations, but do not conflate an edit to a valid stored hash."""
+    from gptme.util.file_storage import store_file
+
+    attachment = tmp_path / "attached.txt"
+    attachment.write_text("old content")
+    logdir = tmp_path / "conv"
+    logdir.mkdir()
+    hashes = {}
+    if stored_snapshot:
+        hashes[str(attachment)] = store_file(logdir, attachment)[0]
+    path = logdir / "conversation.jsonl"
+    Log(
+        [
+            Message("user", "p", files=[attachment], file_hashes=hashes),
+            Message("assistant", "x"),
+        ]
+    ).write_jsonl(path)
+    stale = LogManager.load(logdir, lock=False)
+    attachment.write_text("new content")
+    undoer = LogManager.load(logdir, lock=False)
+    if stored_snapshot:
+        # An explicit edit to a valid snapshot is divergence, not migration.
+        new_hash = store_file(logdir, attachment)[0]
+        undoer.log.messages[0] = undoer.log.messages[0].replace(
+            file_hashes={str(attachment): new_hash}
+        )
+    undoer.undo(quiet=True)
+    disk_hashes = Log.read_jsonl(path).messages[0].file_hashes
+    assert disk_hashes != stale.log.messages[0].file_hashes
+
+    stale.append(Message("user", "y"))
+
+    assert _contents(path) == (["p", "x", "y"] if stored_snapshot else ["p", "y"])
+    if not stored_snapshot:
+        assert Log.read_jsonl(path).messages[0].file_hashes == disk_hashes
+
+
 def test_write_jsonl_undo_of_everything_then_stale_append(tmp_path: Path):
     """Undoing every message leaves an empty file; the stale append still lands."""
     jsonl_file = tmp_path / "conversation.jsonl"

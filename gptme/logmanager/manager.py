@@ -423,8 +423,8 @@ class Log:
         on load, so the bytes it writes carry content hashes; comparing them
         against raw ``persisted`` rows (legacy ``{}`` or a missing store
         entry) looks like divergence and would resurrect the undone
-        messages. Use the snapshotted ``loaded`` baseline for both the
-        identity check and the serialized prefix comparison. Returns
+        messages. Use ``loaded`` for the local identity check, and allow
+        load-time hash migrations in the serialized prefix comparison. Returns
         ``None`` unless it is exactly that: the same-inode shrink of a
         damaged file, a diverging rewrite, or an unreadable file keep
         rewrite semantics, as does any local change to the persisted prefix
@@ -447,11 +447,33 @@ class Log:
             on_disk = Log.read_jsonl(output).messages
         except (OSError, ValueError):
             return None
-        if len(on_disk) >= len(self.persisted) or any(
-            disk.to_dict() != json.loads(json.dumps(old.to_dict()))
-            for old, disk in zip(baseline, on_disk)
-        ):
+        if len(on_disk) >= len(self.persisted):
             return None
+        from ..util.file_storage import get_stored_path
+
+        logdir = output.parent
+        if logdir.name in ("branches", "views"):
+            logdir = logdir.parent
+        for raw, old, disk in zip(self.persisted, baseline, on_disk):
+            # Either load may have skipped a missing/unreadable attachment.
+            # Only hashes without a valid original snapshot may migrate;
+            # preserve divergence for real edits to an existing snapshot.
+            hashes = dict(disk.file_hashes)
+            for filepath in raw.files:
+                if not isinstance(filepath, Path):
+                    continue  # URI attachments are not snapshotted on load.
+                key = str(filepath)
+                original = raw.file_hashes.get(key)
+                if not original or not get_stored_path(
+                    logdir, original, filepath.suffix
+                ):
+                    if key in old.file_hashes:
+                        hashes[key] = old.file_hashes[key]
+                    else:
+                        hashes.pop(key, None)
+            candidate = disk.replace(file_hashes=hashes)
+            if candidate.to_dict() != json.loads(json.dumps(old.to_dict())):
+                return None
         return tuple(on_disk)
 
     def write_jsonl(self, path: PathLike, *, append: bool = False) -> "Log":
