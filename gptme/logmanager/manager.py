@@ -981,6 +981,13 @@ class LogManager:
         if path := self._unreadable_transcripts.get(branch):
             raise UnreadableConversationError(path)
 
+    def _flush_before_switch(self) -> None:
+        # An unreadable current branch is only reachable from an unlocked load,
+        # holds nothing of ours to save, and write() would refuse it. Leaving it
+        # must not require writing it.
+        if self.current_branch not in self._unreadable_transcripts:
+            self.write()
+
     def write(self, branches=True, sync=False) -> None:
         """
         Writes to the conversation log.
@@ -1687,7 +1694,7 @@ class LogManager:
     def branch(self, name: str) -> None:
         """Switches to a branch."""
         self._require_writable_transcript(name)
-        self.write()
+        self._flush_before_switch()
         if name == self.current_branch:
             return
         if name not in self._branches:
@@ -1765,7 +1772,7 @@ class LogManager:
         """
         if name not in self._views:
             raise ValueError(f"View '{name}' does not exist")
-        self.write()  # Save current state first
+        self._flush_before_switch()  # Save current state first
         self.current_view = name
         self._persist_current_view()
         # log getter now returns view when current_view is set
@@ -1773,7 +1780,7 @@ class LogManager:
 
     def switch_to_master(self) -> None:
         """Switch back to master (full uncompacted history)."""
-        self.write()  # Save current state first
+        self._flush_before_switch()  # Save current state first
         self.current_view = None
         self._persist_current_view()
         # log getter now returns branch when current_view is None

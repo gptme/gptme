@@ -422,3 +422,35 @@ def test_skipped_rows_refuses_more_public_existing_sidecar(tmp_path: Path):
         Log.read_jsonl(conv).write_jsonl(conv)
     assert conv.read_bytes() == original
     assert sidecar.read_bytes() == b"old row\n"
+
+
+@pytest.mark.parametrize("navigation", ["branch", "switch_view", "switch_to_master"])
+def test_unlocked_load_can_navigate_away_from_unreadable_branch(
+    tmp_path: Path, navigation: str
+) -> None:
+    _write(tmp_path, GOOD)
+    feature = tmp_path / "branches" / "feature.jsonl"
+    feature.parent.mkdir()
+    feature.write_bytes(UNREADABLE)
+    view = tmp_path / "views" / "compacted.jsonl"
+    view.parent.mkdir()
+    view.write_bytes(GOOD)
+
+    manager = LogManager.load(tmp_path, branch="feature", lock=False)
+    if navigation == "branch":
+        manager.branch("main")
+        assert manager.current_branch == "main"
+        assert [msg.content for msg in manager.log] == ["hello"]
+    elif navigation == "switch_view":
+        manager.switch_view("compacted")
+        assert manager.current_view == "compacted"
+    else:
+        manager.switch_to_master()
+        assert manager.current_view is None
+
+    assert feature.read_bytes() == UNREADABLE
+    if navigation != "branch":
+        # Still on the unreadable branch: writes to it stay refused.
+        with pytest.raises(ValueError, match="No valid messages"):
+            manager.write()
+        assert feature.read_bytes() == UNREADABLE
