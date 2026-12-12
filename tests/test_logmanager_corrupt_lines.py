@@ -1,5 +1,6 @@
 """A corrupt conversation.jsonl must degrade to skipped lines, not crash readers."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -294,3 +295,130 @@ def test_cli_resume_refuses_to_modify_unreadable_transcript(
         assert logfile.read_bytes() == UNREADABLE
 
     assert sent == []
+
+
+def test_rewrite_keeps_skipped_rows_in_a_sidecar(tmp_path: Path):
+    """gptme/gptme#5987: a full rewrite (undo/edit/fork) erased unreadable rows."""
+    bad = [
+        b'{"role": "assistant", "content": "reply B", "metadata": ["oops"]}',
+        b'{"role": "user", "content": "text C", "timestamp": null}',
+        b'{"role": "user", "content": "trailing comma",}',
+        b'{"role": "user", "content": "bad \xff byte", "files": null}',
+    ]
+    conv = _write(tmp_path, GOOD, *(row + b"\n" for row in bad))
+    conv.chmod(0o600)
+    log = Log.read_jsonl(conv)
+    assert [m.content for m in log.messages] == ["hello"]
+
+    log.write_jsonl(conv)  # full rewrite, as undo/edit/fork do
+    # Put the same damaged rows back: without them a second rewrite returns
+    # before reading the sidecar and never exercises cross-rewrite dedup.
+    with conv.open("ab") as file:
+        file.writelines(row + b"\n" for row in bad)
+    log.write_jsonl(conv)  # a second rewrite must not duplicate rows
+
+    assert [m.content for m in Log.read_jsonl(conv).messages] == ["hello"]
+    sidecar = tmp_path / "conversation.jsonl.skipped"
+    assert sidecar.read_bytes().splitlines() == bad
+    assert sidecar.stat().st_mode & 0o777 == conv.stat().st_mode & 0o777
+    assert list(tmp_path.glob("*.jsonl")) == [conv]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shared file permissions")
+@pytest.mark.parametrize("mode", [0o600, 0o640, 0o660])
+def test_skipped_rows_sidecar_preserves_transcript_permissions(
+    tmp_path: Path, mode: int
+):
+    conv = _write(tmp_path, GOOD, b"broken row\n")
+    conv.chmod(mode)
+    log = Log.read_jsonl(conv)
+
+    # Like the replacement transcript, a new sidecar must preserve explicit
+    # sharing even when the writer's umask would remove group access.
+    old_umask = os.umask(0o077)
+    try:
+        log.write_jsonl(conv)
+    finally:
+        os.umask(old_umask)
+
+    sidecar = conv.with_name(conv.name + ".skipped")
+    assert sidecar.read_bytes() == b"broken row\n"
+    assert sidecar.stat().st_mode & 0o777 == mode
+    assert conv.stat().st_mode & 0o777 == mode
+
+
+@pytest.mark.parametrize("tail", [b"broken", b"broken row"])
+def test_skipped_rows_retry_after_partial_sidecar_write(tmp_path: Path, tail: bytes):
+    """An interrupted append must not glue the next recovery row to its tail."""
+    conv = _write(tmp_path, GOOD, b"broken row\nanother broken row\n")
+    sidecar = conv.with_name(conv.name + ".skipped")
+    sidecar.write_bytes(b"previous row\n" + tail)
+    log = Log.read_jsonl(conv)
+
+    log.write_jsonl(conv)
+
+    expected = b"previous row\n" + tail + b"\n"
+    if tail != b"broken row":
+        expected += b"broken row\n"
+    expected += b"another broken row\n"
+    assert sidecar.read_bytes() == expected
+    assert [m.content for m in Log.read_jsonl(conv).messages] == ["hello"]
+    with conv.open("ab") as file:
+        file.write(b"broken row\nanother broken row\n")
+    log.write_jsonl(conv)
+    assert sidecar.read_bytes() == expected
+
+
+def test_skipped_rows_directory_sync_failure_keeps_transcript(
+    tmp_path: Path, monkeypatch
+):
+    """The recovery namespace must be durable before dropping the original rows."""
+    conv = _write(tmp_path, GOOD, b"broken row\n")
+    original = conv.read_bytes()
+    log = Log.read_jsonl(conv)
+
+    def fail_sync(path: Path) -> None:
+        assert path == tmp_path
+        raise OSError("directory sync failed")
+
+    monkeypatch.setattr("gptme.logmanager.manager.sync_directory", fail_sync)
+    for _ in range(2):  # Retry also needs the barrier when all rows are known.
+        with pytest.raises(OSError, match="directory sync failed"):
+            log.write_jsonl(conv)
+        assert conv.read_bytes() == original
+        assert conv.with_name(conv.name + ".skipped").read_bytes() == b"broken row\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX link fixtures")
+@pytest.mark.parametrize("kind", ["symlink", "hardlink", "directory"])
+def test_skipped_rows_refuses_unsafe_recovery_file(tmp_path: Path, kind: str):
+    """An unsafe recovery name must abort before changing either file."""
+    conv = _write(tmp_path, GOOD, b"broken row\n")
+    original = conv.read_bytes()
+    sidecar = conv.with_name(conv.name + ".skipped")
+    other = tmp_path / "other"
+    other.write_bytes(b"unchanged\n")
+    if kind == "symlink":
+        sidecar.symlink_to(other)
+    elif kind == "hardlink":
+        os.link(other, sidecar)
+    else:
+        sidecar.mkdir()
+    with pytest.raises(ValueError, match="Unsafe recovery file"):
+        Log.read_jsonl(conv).write_jsonl(conv)
+    assert conv.read_bytes() == original
+    assert other.read_bytes() == b"unchanged\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_skipped_rows_refuses_more_public_existing_sidecar(tmp_path: Path):
+    conv = _write(tmp_path, GOOD, b"private broken row\n")
+    conv.chmod(0o600)
+    original = conv.read_bytes()
+    sidecar = conv.with_name(conv.name + ".skipped")
+    sidecar.write_bytes(b"old row\n")
+    sidecar.chmod(0o644)
+    with pytest.raises(ValueError, match="permissions"):
+        Log.read_jsonl(conv).write_jsonl(conv)
+    assert conv.read_bytes() == original
+    assert sidecar.read_bytes() == b"old row\n"

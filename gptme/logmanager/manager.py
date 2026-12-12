@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import textwrap
 import threading
 from typing import Any
@@ -348,6 +349,7 @@ class Log:
             # temporary file goes in the *target* directory so the replacement
             # stays on one filesystem. The append path follows symlinks too.
             target = output.resolve()
+            _preserve_skipped_rows(target)
             existing_mode = target.stat().st_mode if target.exists() else None
             temp_path: Path | None = None
             try:
@@ -2360,6 +2362,80 @@ def _gen_read_jsonl(path: PathLike) -> Generator[Message, None, None]:
             message = _parse_jsonl_message(line, path, _file_mtime)
             if message is not None:
                 yield message
+
+
+def _preserve_skipped_rows(target: Path) -> None:
+    """Copy rows the tolerant reader skips to ``<name>.skipped`` before a rewrite.
+
+    A full rewrite writes only parsed messages, so an unreadable row (a hand-edit
+    typo, a field of the wrong type) would otherwise vanish from the logdir
+    on the next undo/edit/fork. The raw bytes are kept; the suffix keeps the
+    sidecar out of ``*.jsonl`` globs.
+    """
+    if not target.exists():
+        return
+    mtime = datetime.fromtimestamp(target.stat().st_mtime, tz=timezone.utc)
+    skipped = [
+        raw.rstrip(b"\r\n")
+        for raw in target.read_bytes().splitlines(keepends=True)
+        if raw.strip()
+        and _parse_jsonl_message(raw.decode("utf-8", errors="replace"), target, mtime)
+        is None
+    ]
+    if not skipped:
+        return
+    sidecar = target.with_name(target.name + ".skipped")
+    # Read and append through the same validated descriptor. Do not follow a
+    # recovery name that points at another file, even on platforms without
+    # O_NOFOLLOW (the lstat/fstat identity check covers that fallback).
+    flags = (
+        os.O_RDWR
+        | os.O_APPEND
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    mode = target.stat().st_mode & 0o777
+    try:
+        fd = os.open(sidecar, flags | os.O_CREAT | os.O_EXCL, mode)
+        created = True
+    except FileExistsError:
+        info = sidecar.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"Unsafe recovery file: {sidecar}") from None
+        fd = os.open(sidecar, flags)
+        opened = os.fstat(fd)
+        if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+            os.close(fd)
+            raise ValueError(
+                f"Recovery file changed while opening: {sidecar}"
+            ) from None
+        created = False
+    with os.fdopen(fd, "a+b") as file:
+        if os.name != "nt" and os.fstat(file.fileno()).st_mode & 0o077 & ~mode:
+            raise ValueError(f"Recovery file permissions exceed transcript: {sidecar}")
+        file.seek(0)
+        existing = file.read()
+        known = set(existing.splitlines())
+        new = [row for row in dict.fromkeys(skipped) if row not in known]
+        if created:
+            # Match the transcript's explicit sharing even under a restrictive
+            # umask. Do not chmod an existing sidecar owned by another writer.
+            if hasattr(os, "fchmod"):
+                os.fchmod(file.fileno(), mode)
+            else:
+                os.chmod(sidecar, mode)
+        # A previous interrupted write may have left an unterminated fragment.
+        # Keep it, but separate it from the next row so recovery stays usable.
+        if existing and not existing.endswith(b"\n"):
+            file.write(b"\n")
+        file.writelines(row + b"\n" for row in new)
+        file.flush()
+        os.fsync(file.fileno())
+    # Persist the recovery name before replacing the only original copy. Retry
+    # the barriers even when all rows are known after an earlier failed sync.
+    sync_directory(sidecar.parent)
+    logger.warning(f"Kept {len(new)} unreadable row(s) from {target} in {sidecar}")
 
 
 def _parse_jsonl_message(
