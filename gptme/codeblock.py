@@ -551,11 +551,13 @@ def _is_valid_lang_tag(potential_lang: str) -> bool:
     )
 
 
-def _in_inline_code_span(before: str, after: str) -> bool:
+def _in_inline_code_span(before: str, after: str, may_continue: bool = False) -> bool:
     """True if ``before`` ends inside an inline code span that ``after`` closes.
 
     CommonMark spans open and close on backtick runs of the same length, so
     ``code`` and ``` ``code`` ``` both count (a lone parity check misses the latter).
+    ``may_continue`` means the line is still streaming in, so an open span
+    counts even though its closing run has not arrived yet.
     """
     open_len = 0
     for run in re.findall(r"`+", before):
@@ -563,7 +565,9 @@ def _in_inline_code_span(before: str, after: str) -> bool:
             open_len = len(run)
         elif len(run) == open_len:
             open_len = 0
-    return bool(open_len) and any(len(r) == open_len for r in re.findall(r"`+", after))
+    if not open_len:
+        return False
+    return may_continue or any(len(r) == open_len for r in re.findall(r"`+", after))
 
 
 def _is_thinking_lang(lang: str) -> bool:
@@ -1157,6 +1161,10 @@ def _extract_codeblocks(
         )
         for _think_end_tag in ["</thinking>", "</think>"]:
             _search_from = 0
+            # ``markdown`` only changes in the strip branch, which breaks, so
+            # the line split and fence states are reusable across closers.
+            _lines_cache: list[str] | None = None
+            _states_cache: list | None = None
             while True:
                 _think_end = markdown.find(_think_end_tag, _search_from)
                 if _think_end == -1:
@@ -1176,10 +1184,13 @@ def _extract_codeblocks(
                 _gemini_fence_start = None
                 _has_any = False
                 _offset = 0
+                if _states_cache is None or _lines_cache is None:
+                    _lines_cache = markdown.split("\n")
+                    _states_cache = list(
+                        _line_fence_states(markdown, streaming=streaming)
+                    )
                 for _line, (_depth, _delim, _outer) in zip(
-                    markdown.split("\n"),
-                    _line_fence_states(markdown, streaming=streaming),
-                    strict=True,
+                    _lines_cache, _states_cache, strict=True
                 ):
                     if _offset >= _think_end:
                         break
@@ -1230,6 +1241,7 @@ def _extract_codeblocks(
                     and _in_inline_code_span(
                         markdown[_line_start:_think_end],
                         markdown[_after_tag:_line_end],
+                        may_continue=streaming and _line_end == len(markdown),
                     )
                 ):
                     _search_from = _think_end + 1

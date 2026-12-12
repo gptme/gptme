@@ -4072,6 +4072,30 @@ def test_inline_code_closer_mention_keeps_tool_call(
     ]
 
 
+@pytest.mark.parametrize("tag", ["</think>", "</thinking>"])
+def test_inline_code_closer_mention_survives_partial_stream(tag: str) -> None:
+    """Every streamed prefix keeps the finished tool call while the span is open."""
+    full = GREP + f"That finds where we handle the `{tag}` tag.\n"
+    start = full.index("`" + tag)
+    for end in range(start + 1, len(full) + 1):
+        assert Codeblock.iter_from_markdown(full[:end], streaming=True) == [
+            Codeblock("shell", "grep -rn think src/")
+        ], full[:end]
+
+
+def test_inline_code_closer_mentions_reuse_fence_scan() -> None:
+    """Many inline mentions must not rescan the fences once per mention."""
+    from unittest.mock import patch
+
+    from gptme.codeblock import _line_fence_states
+
+    markdown = GREP + "see `</think>` and `</think>`\n" * 50
+    with patch("gptme.codeblock._line_fence_states", wraps=_line_fence_states) as scan:
+        blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [Codeblock("shell", "grep -rn think src/")]
+    assert scan.call_count <= 3
+
+
 @pytest.mark.parametrize(
     "reasoning", ["Reasoning without opener.\n</think>\n", "Reasoning.</think>\n"]
 )
