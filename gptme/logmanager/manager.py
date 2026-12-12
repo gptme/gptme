@@ -149,27 +149,33 @@ def _jsonl_ends_with_newline(output: Path) -> bool:
 
 def _append_payload_if_size(
     output: Path, payload: str, expected_size: int
-) -> tuple[Literal["ok", "mismatch", "raced"], int]:
+) -> tuple[Literal["ok", "mismatch", "raced"], int, tuple[int, int] | None]:
     """Append ``payload`` only while ``output`` is still ``expected_size`` bytes.
 
-    Returns ``(status, size)``. ``mismatch`` means the file changed before this
-    write, so nothing was written. ``raced`` means the payload was written, but
-    the file is not ``expected_size`` plus those bytes. ``size`` is the fd size
-    observed with that status.
+    Returns ``(status, size, file_id)``. ``mismatch`` means the file changed
+    before this write, so nothing was written. ``raced`` means the payload was
+    written, but the fd is not ``expected_size`` plus those bytes. ``size`` is
+    the fd size observed with that status. ``file_id`` is ``(st_dev, st_ino)``
+    of that fd, so the caller can tell a same-size ``os.replace`` from growth
+    of the inode that was written.
     """
     written = payload.encode("utf-8")
     if os.linesep != "\n":
         written = payload.replace("\n", os.linesep).encode("utf-8")
     with open(output, "a", encoding="utf-8") as file:
-        size_now = os.fstat(file.fileno()).st_size
+        info = os.fstat(file.fileno())
+        size_now = info.st_size
+        file_id = (info.st_dev, info.st_ino)
         if size_now != expected_size:
-            return "mismatch", size_now
+            return "mismatch", size_now, file_id
         file.write(payload)
         file.flush()
-        size_after = os.fstat(file.fileno()).st_size
+        info = os.fstat(file.fileno())
+        size_after = info.st_size
+        file_id = (info.st_dev, info.st_ino)
     if size_after != expected_size + len(written):
-        return "raced", size_after
-    return "ok", size_after
+        return "raced", size_after, file_id
+    return "ok", size_after, file_id
 
 
 def _log_from_disk(log: "Log", output: Path) -> "Log":
@@ -394,6 +400,7 @@ class Log:
         messages = self.messages
         written_directly = False
         acked_size = 0
+        acked_file_id: tuple[int, int] | None = None
         if append and not append_safe:
             # Keep appends that landed after our snapshot. Without this the
             # size/id mismatch below would rewrite the transcript from our
@@ -425,12 +432,13 @@ class Log:
                     payload = "".join(
                         json.dumps(msg.to_dict()) + "\n" for msg in unsaved
                     )
-                    status, observed = _append_payload_if_size(
+                    status, observed, written_id = _append_payload_if_size(
                         output, payload, read_size
                     )
                     if status == "ok":
                         written_directly = True
                         acked_size = observed
+                        acked_file_id = written_id
                         break
                     if status == "raced":
                         # The suffix is on disk, and so is a line that was not
@@ -444,6 +452,16 @@ class Log:
                         break
         if written_directly:
             info = output.stat()
+            if (
+                acked_file_id is not None
+                and (info.st_dev, info.st_ino) != acked_file_id
+            ):
+                # Another writer replaced the file under this append, so the
+                # lines went to the orphaned inode. A same-size replacement
+                # passes the size check. ``self`` still has the pre-append
+                # cursor: write again, which keeps the replacement's tail
+                # (#5974).
+                return self.write_jsonl(path, append=True)
             if info.st_size != acked_size:
                 return _log_from_disk(self, output)
             return self.replace(
