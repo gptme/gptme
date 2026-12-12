@@ -3987,12 +3987,16 @@ def api_conversation_config_patch(conversation_id: str):
         # Load under the lock. Loading before acquisition can leave a stale
         # snapshot that overwrites messages generated while PATCH waited.
         try:
-            manager = LogManager.load(conversation_id, lock=False)
+            # This route will write. Reject unreadable transcripts before saving
+            # config or changing process-global model/tool state.
+            manager = LogManager.load(conversation_id, lock=False, initial_msgs=[])
         except FileNotFoundError:
             return (
                 flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
                 404,
             )
+        except UnreadableConversationError as exc:
+            return flask.jsonify({"error": str(exc)}), 409
 
         if (
             SessionManager.conversation_generating(conversation_id)

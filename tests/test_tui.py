@@ -3055,7 +3055,8 @@ def test_unreadable_conversation_exits_with_message(
     assert isinstance(result.exception, SystemExit)  # ClickException, not traceback
     assert "No valid messages" in result.output
     assert str(logfile) in result.output
-    assert "mv " in result.output  # concrete way to start fresh
+    assert "Restore a readable copy or start a new conversation" in result.output
+    assert "mv " not in result.output
     assert logfile.read_bytes() == unreadable
 
 
