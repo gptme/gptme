@@ -404,7 +404,13 @@ class Log:
             skipped += 1
         return skipped, tuple(tail[skipped:]), read_size
 
-    def write_jsonl(self, path: PathLike, *, append: bool = False) -> "Log":
+    def write_jsonl(
+        self,
+        path: PathLike,
+        *,
+        append: bool = False,
+        before_concurrent_tail: bool = False,
+    ) -> "Log":
         output = Path(path)
         if append and self.persisted_path == output.resolve() and output.exists():
             # Preserve concurrent replacements as well as growth. A shorter
@@ -443,6 +449,10 @@ class Log:
             if tail:
                 # Already-written messages stay in front of ours. The other
                 # writer's persisted prefix then remains a prefix of the file.
+                # A caller that commits a reply to content already in its
+                # persisted prefix asks for the opposite: its new messages must
+                # stay ahead of the concurrent tail (a resume appended during
+                # generation) so that tail is not read as answered.
                 own = messages
                 # Same objects: the caller did not edit, undo, or drop the
                 # persisted prefix. Appending the unsaved suffix then matches
@@ -455,6 +465,12 @@ class Log:
                 for attempt in (1, 2):
                     pivot = len(self.persisted) + skipped
                     unsaved = own[pivot:]
+                    if before_concurrent_tail:
+                        # Keep the new messages ahead of the foreign tail. A
+                        # rewrite is required because the suffix no longer goes
+                        # at the end of the file.
+                        messages = [*own[:pivot], *unsaved, *tail]
+                        break
                     messages = [*own[:pivot], *tail, *unsaved]
                     if (
                         not prefix_intact
@@ -494,7 +510,11 @@ class Log:
                 # passes the size check. ``self`` still has the pre-append
                 # cursor: write again, which keeps the replacement's tail
                 # (#5974).
-                return self.write_jsonl(path, append=True)
+                return self.write_jsonl(
+                    path,
+                    append=True,
+                    before_concurrent_tail=before_concurrent_tail,
+                )
             if info.st_size != acked_size:
                 return _log_from_disk(self, output)
             return self.replace(
@@ -520,7 +540,11 @@ class Log:
                 # lines went to the orphaned inode (#5974). ``self`` still has
                 # the pre-append cursor: write again, which keeps the
                 # replacement's tail and rewrites with our messages.
-                return self.write_jsonl(path, append=True)
+                return self.write_jsonl(
+                    path,
+                    append=True,
+                    before_concurrent_tail=before_concurrent_tail,
+                )
             if _append_covers_foreign_bytes(
                 self.persisted_size, written.st_size, payload
             ):
@@ -1092,12 +1116,17 @@ class LogManager:
             messages=self._branches[self.current_branch].messages,
         )
 
-    def append(self, msg: Message) -> None:
+    def append(self, msg: Message, *, before_concurrent_tail: bool = False) -> None:
         """Appends a message to the log, writes the log, prints the message.
 
         When on a view branch, implements dual-write:
         - Appends to the current branch (preserves full history)
         - Appends to current view (maintains compacted context)
+
+        With ``before_concurrent_tail``, new messages are committed before a
+        tail another writer appended after our snapshot. A server reply uses
+        this so it stays next to the prompt it answers instead of appearing
+        after a resume that arrived during generation.
         """
         self._require_writable_transcript()
         # Store files by content hash and update message with hashes
@@ -1129,7 +1158,7 @@ class LogManager:
                     self._branch_lossless_logs[self.current_branch].append(msg)
                 )
 
-        self.write()
+        self.write(before_concurrent_tail=before_concurrent_tail)
         if self._branches[self.current_branch].messages[-1] is msg:
             self._write_event_log(eventlog.EVENT_MESSAGE_APPEND, message=msg)
         else:
@@ -1220,7 +1249,7 @@ class LogManager:
         if self.current_branch not in self._unreadable_transcripts:
             self.write()
 
-    def write(self, branches=True, sync=False) -> None:
+    def write(self, branches=True, sync=False, *, before_concurrent_tail=False) -> None:
         """
         Writes to the conversation log.
 
@@ -1228,6 +1257,9 @@ class LogManager:
             branches: Whether to write other branches
             sync: Sync written transcripts, recovery logs and namespace before
                 returning. POSIX barrier failures propagate to the caller.
+            before_concurrent_tail: Commit new messages ahead of a concurrent
+                tail another writer appended after our snapshot. Used by the
+                server reply commit; other callers keep the existing order.
         """
         self._require_writable_transcript()
         # create directory if it doesn't exist
@@ -1242,7 +1274,9 @@ class LogManager:
                 self._lossless_log, lossless_path
             ):
                 self._lossless_log = self._lossless_log.write_jsonl(
-                    lossless_path, append=True
+                    lossless_path,
+                    append=True,
+                    before_concurrent_tail=before_concurrent_tail,
                 )
             paths.add(lossless_path)
 
@@ -1273,7 +1307,11 @@ class LogManager:
                 continue
             archive_path.parent.mkdir(parents=True, exist_ok=True)
             self._branch_lossless_logs[branch] = archive.write_jsonl(
-                archive_path, append=True
+                archive_path,
+                append=True,
+                before_concurrent_tail=(
+                    before_concurrent_tail and branch == self.current_branch
+                ),
             )
 
         # Write the underlying current branch, not its compacted view.
@@ -1281,11 +1319,17 @@ class LogManager:
         if self.current_view is not None:
             branch_log = self._branches[self.current_branch]
             self._branches[self.current_branch] = branch_log.write_jsonl(
-                self.logfile, append=True
+                self.logfile,
+                append=True,
+                before_concurrent_tail=before_concurrent_tail,
             )
             paths.add(self.logfile)
         else:
-            self.log = self.log.write_jsonl(self.logfile, append=True)
+            self.log = self.log.write_jsonl(
+                self.logfile,
+                append=True,
+                before_concurrent_tail=before_concurrent_tail,
+            )
             paths.add(self.logfile)
 
         # write other branches
@@ -1312,7 +1356,13 @@ class LogManager:
                 # its view's underlying branch); others may belong to a
                 # concurrent manager, so leave them alone when unchanged here.
                 if not _unchanged_since_persisted(log, branch_path):
-                    self._branches[branch] = log.write_jsonl(branch_path, append=True)
+                    self._branches[branch] = log.write_jsonl(
+                        branch_path,
+                        append=True,
+                        before_concurrent_tail=(
+                            before_concurrent_tail and branch == self.current_branch
+                        ),
+                    )
 
             # Write view branches
             if self._views:
@@ -1324,7 +1374,14 @@ class LogManager:
                     if view_name == self.current_view or not _unchanged_since_persisted(
                         log, view_path
                     ):
-                        self._views[view_name] = log.write_jsonl(view_path, append=True)
+                        self._views[view_name] = log.write_jsonl(
+                            view_path,
+                            append=True,
+                            before_concurrent_tail=(
+                                before_concurrent_tail
+                                and view_name == self.current_view
+                            ),
+                        )
 
         # Persist model selection trace alongside the conversation
         trace_path = self.write_model_trace()

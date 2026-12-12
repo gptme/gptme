@@ -1424,10 +1424,11 @@ def test_history_log_reads_branch_lossless_archive(tmp_path: Path):
 def test_write_jsonl_preserves_concurrent_appends(tmp_path: Path):
     """A writer holding a stale snapshot must not drop newer appends.
 
-    The server step loads its ``LogManager`` before a long generation and then
-    appends its reply. A resume/A2A writer can append meanwhile. The stale
-    writer's append fallback must keep that message instead of rewriting the
-    transcript from its pre-generation copy.
+    A resume/A2A writer can append while another manager holds an older
+    snapshot. The stale writer's default append fallback must keep that message
+    instead of rewriting the transcript from its pre-generation copy. This is
+    the turn-taking order; the server reply commit asks for the opposite order
+    explicitly (see ``test_reply_commit_keeps_concurrent_resume_append``).
     """
     jsonl_file = tmp_path / "conversation.jsonl"
     stale = Log([Message("user", "prompt")]).write_jsonl(jsonl_file, append=True)

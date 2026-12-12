@@ -504,10 +504,10 @@ def test_backup_retry_replaces_orphaned_archive(tmp_path: Path) -> None:
     original_write = Log.write_jsonl
     backup_path = tmp_path / "branches" / "dev-edit-0.jsonl"
 
-    def fail_backup_branch(self, path, *, append=False):
+    def fail_backup_branch(self, path, *, append=False, **kwargs):
         if path == backup_path:
             raise OSError("backup branch write failed")
-        return original_write(self, path, append=append)
+        return original_write(self, path, append=append, **kwargs)
 
     with (
         patch.object(Log, "write_jsonl", fail_backup_branch),
