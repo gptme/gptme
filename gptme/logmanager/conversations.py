@@ -6,6 +6,7 @@ and mutation operations (rename, delete) that work on persisted conversation log
 
 import errno
 import functools
+import heapq
 import json
 import logging
 import os
@@ -28,6 +29,7 @@ from ..config import ChatConfig, get_project_config
 from ..config.chat import chat_config_lock
 from ..config.user import _back_up_before_reencoding, _read_config_text
 from ..dirs import get_logs_dir
+from . import conv_index
 from .metadata import read_metadata
 
 logger = logging.getLogger(__name__)
@@ -58,18 +60,62 @@ def _format_duration(seconds: float) -> str:
     return f"{secs}s"
 
 
+def _scan_conversation_files(
+    *,
+    include_test: bool = True,
+    limit: int | None = None,
+    logs_dir: Path | None = None,
+) -> list[tuple[Path, os.stat_result]]:
+    """Scan conversation directories using ``os.scandir`` (newest first).
+
+    Avoids ``pathlib.Path.glob("*/conversation.jsonl")``'s double-stat overhead,
+    skips test/eval directory names before statting ``conversation.jsonl``, and
+    uses ``heapq.nlargest`` when ``limit`` is small compared to total entries.
+    """
+    logsdir = get_logs_dir() if logs_dir is None else logs_dir
+    if limit is not None and limit <= 0:
+        return []
+
+    entries: list[tuple[float, str, os.stat_result]] = []
+    try:
+        with os.scandir(logsdir) as it:
+            for de in it:
+                name = de.name
+                if not include_test and is_test_conversation_id(name):
+                    continue
+                try:
+                    if not de.is_dir(follow_symlinks=True):
+                        continue
+                    conv_path = os.path.join(de.path, "conversation.jsonl")
+                    st = os.stat(conv_path)
+                    if not stat.S_ISREG(st.st_mode):
+                        continue
+                except OSError:
+                    continue
+                entries.append((st.st_mtime, conv_path, st))
+    except OSError:
+        return []
+
+    if limit is not None and limit < len(entries):
+        if limit <= len(entries) // 4:
+            selected = heapq.nlargest(limit, entries, key=lambda item: item[0])
+        else:
+            entries.sort(key=lambda item: item[0], reverse=True)
+            selected = entries[:limit]
+    else:
+        entries.sort(key=lambda item: item[0], reverse=True)
+        selected = entries
+
+    return [(Path(conv_path), st) for _, conv_path, st in selected]
+
+
 def _conversation_files() -> list[Path]:
     # NOTE: only returns the main conversation, not branches (to avoid duplicates)
     # returns the conversation files sorted by modified time (newest first)
-    logsdir = get_logs_dir()
+    return [conv_fn for conv_fn, _ in _scan_conversation_files(include_test=True)]
 
-    def _mtime(f: Path) -> float:
-        try:
-            return f.stat().st_mtime
-        except FileNotFoundError:
-            return 0.0
 
-    return sorted(logsdir.glob("*/conversation.jsonl"), key=lambda f: -_mtime(f))
+_default_conversation_files = _conversation_files
 
 
 def is_test_conversation_id(conv_id: str) -> bool:
@@ -392,7 +438,9 @@ def _full_scan(
     )
 
 
-def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
+def _meta_from_file(
+    conv_fn: Path, *, detail: bool = True, conv_stat: os.stat_result | None = None
+) -> ConversationMeta:
     """Build ConversationMeta from a single conversation file path.
 
     Reads only that one file — no glob scan over other conversations.
@@ -403,7 +451,8 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
 
     log = Log.read_jsonl(conv_fn, limit=1)
 
-    conv_stat = conv_fn.stat()
+    if conv_stat is None:
+        conv_stat = conv_fn.stat()
     file_size = conv_stat.st_size
 
     if detail or file_size <= _TAIL_BYTES:
@@ -554,6 +603,48 @@ def get_conversation_meta_direct(
     return _meta_from_file(conv_fn, detail=detail)
 
 
+def _iter_metas_with_cache(
+    logs_dir: Path,
+    scanned: list[tuple[Path, os.stat_result]],
+    *,
+    detail: bool,
+) -> Generator[ConversationMeta, None, None]:
+    """Yield ConversationMeta for ``scanned`` using lazy-batched SQLite caching."""
+    idx = 0
+    total = len(scanned)
+    batch_size = 64
+    pending_writes: list[tuple[Path, os.stat_result, ConversationMeta]] = []
+    try:
+        while idx < total:
+            batch = scanned[idx : idx + batch_size]
+            idx += len(batch)
+            batch_size = 256
+            cached = conv_index.get_cached_metas(logs_dir, batch, detail=detail)
+            for conv_fn, st in batch:
+                conv_id = conv_fn.parent.name
+                meta = cached.get(conv_id)
+                if meta is None:
+                    try:
+                        meta = _meta_from_file(conv_fn, detail=detail, conv_stat=st)
+                    except FileNotFoundError:
+                        # Deleted by another process after the directory scan.
+                        continue
+                    except OSError as e:
+                        # One unreadable entry must not take the whole listing down.
+                        logger.warning(
+                            "Skipping unreadable conversation %s: %s", conv_fn, e
+                        )
+                        continue
+                    pending_writes.append((conv_fn, st, meta))
+                yield meta
+            if len(pending_writes) >= 256:
+                conv_index.put_cached_metas(logs_dir, pending_writes, detail=detail)
+                pending_writes.clear()
+    finally:
+        if pending_writes:
+            conv_index.put_cached_metas(logs_dir, pending_writes, detail=detail)
+
+
 def get_conversations(
     *, detail: bool = True, include_test: bool = True
 ) -> Generator[ConversationMeta, None, None]:
@@ -568,21 +659,30 @@ def get_conversations(
             If False, skips them before scanning any files or loading
             per-conversation config.
     """
-    for conv_fn in _conversation_files():
-        conv_id = conv_fn.parent.name
-        if not include_test and is_test_conversation_id(conv_id):
-            continue
-        try:
-            meta = _meta_from_file(conv_fn, detail=detail)
-        except FileNotFoundError:
-            # Deleted by another process after the directory scan.
-            continue
-        except OSError as e:
-            # One unreadable entry (mode 000, root-owned 0600, or a directory
-            # named conversation.jsonl) must not take the whole listing down.
-            logger.warning("Skipping unreadable conversation %s: %s", conv_fn, e)
-            continue
-        yield meta
+    if _conversation_files is not _default_conversation_files:
+        for conv_fn in _conversation_files():
+            conv_id = conv_fn.parent.name
+            if not include_test and is_test_conversation_id(conv_id):
+                continue
+            try:
+                meta = _meta_from_file(conv_fn, detail=detail)
+            except FileNotFoundError:
+                # Deleted by another process after the directory scan.
+                continue
+            except OSError as e:
+                # One unreadable entry (mode 000, root-owned 0600, or a directory
+                # named conversation.jsonl) must not take the whole listing down.
+                logger.warning("Skipping unreadable conversation %s: %s", conv_fn, e)
+                continue
+            yield meta
+        return
+
+    logs_dir = get_logs_dir()
+    scanned = _scan_conversation_files(include_test=include_test, logs_dir=logs_dir)
+    yield from _iter_metas_with_cache(logs_dir, scanned, detail=detail)
+
+
+_default_get_conversations = get_conversations
 
 
 def get_user_conversations(
@@ -590,6 +690,9 @@ def get_user_conversations(
 ) -> Generator[ConversationMeta, None, None]:
     """Returns all user conversations, excluding ones used for testing, evals, etc."""
     yield from get_conversations(detail=detail, include_test=False)
+
+
+_default_get_user_conversations = get_user_conversations
 
 
 def list_conversations(
@@ -607,14 +710,30 @@ def list_conversations(
         detail: If True, performs full JSONL scan for costs/tokens.
             If False, uses fast tail-only scan.
     """
-    conversation_iter = get_conversations(detail=detail, include_test=include_test)
     # islice() raises ValueError when the stop value is negative OR greater than
     # sys.maxsize, so clamp into the valid [0, sys.maxsize] range. A negative
     # limit yields an empty result, and an over-large limit (e.g. ?limit=10**30
     # or `chats list --limit 999...`) returns everything instead of crashing.
     # The CLI rejects negatives earlier, but this also guards non-CLI callers
     # (webui/server) and over-large values that pass the CLI's IntRange(min=1).
-    return list(islice(conversation_iter, min(max(limit, 0), sys.maxsize)))
+    clamped = min(max(limit, 0), sys.maxsize)
+    if clamped == 0:
+        return []
+    if (
+        get_conversations is _default_get_conversations
+        and _conversation_files is _default_conversation_files
+    ):
+        logs_dir = get_logs_dir()
+        scan_limit = clamped + 4 if clamped < sys.maxsize - 4 else None
+        scanned = _scan_conversation_files(
+            include_test=include_test, limit=scan_limit, logs_dir=logs_dir
+        )
+        return list(
+            islice(_iter_metas_with_cache(logs_dir, scanned, detail=detail), clamped)
+        )
+
+    conversation_iter = get_conversations(detail=detail, include_test=include_test)
+    return list(islice(conversation_iter, clamped))
 
 
 def get_conversation_by_id(
