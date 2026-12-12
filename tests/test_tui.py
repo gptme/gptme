@@ -3025,6 +3025,40 @@ async def test_paste_placeholder_survives_other_edits(tmp_path):
         )
 
 
+@pytest.mark.timeout(30)
+def test_unreadable_conversation_exits_with_message(
+    tmp_path: Path, isolate_user_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transcript with bytes but no readable rows exits cleanly, untouched."""
+    from click.testing import CliRunner
+
+    from gptme.tools import clear_tools
+    from gptme.tui import main as tui_main
+
+    logs = tmp_path / "logs"
+    logfile = logs / "torn" / "conversation.jsonl"
+    logfile.parent.mkdir(parents=True)
+    unreadable = b'{"role": "user", "content": '  # torn first line
+    logfile.write_bytes(unreadable)
+
+    clear_tools()
+    monkeypatch.setattr("gptme.init._init_done", False)
+    monkeypatch.setattr("gptme.init.init_model", lambda *_: None)
+    monkeypatch.setattr(tui_main, "get_logs_dir", lambda: logs)
+    monkeypatch.setattr(GptmeApp, "run", lambda self: pytest.fail("TUI started"))
+
+    result = CliRunner().invoke(
+        tui_main.main, ["--name", "torn", "--workspace", str(tmp_path)]
+    )
+
+    assert result.exit_code == 1, (result.output, result.exception)
+    assert isinstance(result.exception, SystemExit)  # ClickException, not traceback
+    assert "No valid messages" in result.output
+    assert str(logfile) in result.output
+    assert "mv " in result.output  # concrete way to start fresh
+    assert logfile.read_bytes() == unreadable
+
+
 def test_tui_accepts_prompt_arguments():
     from gptme.tui.main import main
     from gptme.util.multiprompt import group_prompt_args

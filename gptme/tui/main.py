@@ -22,6 +22,7 @@ from ..config import setup_config_from_cli
 from ..dirs import get_logs_dir
 from ..init import init, init_logging
 from ..logmanager import LogManager
+from ..logmanager.manager import UnreadableConversationError
 from ..message import set_output_format
 from ..prompts import get_prompt
 from ..tools import get_tools
@@ -491,7 +492,10 @@ def main(
 
     try:
         manager = LogManager.load(logdir, initial_msgs=initial_msgs, create=True)
-    except RuntimeError as e:  # e.g. the conversation is open in another process
+    except (RuntimeError, UnreadableConversationError) as e:
+        # RuntimeError: e.g. the conversation is open in another process.
+        # UnreadableConversationError (a ValueError): the transcript has bytes
+        # but no readable rows; it was left untouched.
         raise click.ClickException(str(e)) from e
     os.chdir(workspace_path)
 

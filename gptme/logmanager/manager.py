@@ -72,7 +72,9 @@ class UnreadableConversationError(ValueError):
         super().__init__(
             f"No valid messages in '{logfile}'. "
             "The transcript was left unchanged. Restore a readable copy "
-            "or start a new conversation instead."
+            "or start fresh by moving it aside "
+            f"(e.g. `mv '{logfile}' '{logfile}.unreadable'`), "
+            "or start a new conversation."
         )
 
 

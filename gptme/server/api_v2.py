@@ -94,6 +94,7 @@ from ..logmanager import (
 )
 from ..logmanager import conversations as conversations_module
 from ..logmanager.fork import copy_messages_for_fork as _copy_messages_for_fork
+from ..logmanager.manager import UnreadableConversationError
 from ..logmanager.metadata import (
     MetadataUnreadableError,
     read_metadata,
@@ -2743,6 +2744,10 @@ def api_conversation_post(conversation_id: str):
                 flask.jsonify({"error": f"Branch not found: {branch}"}),
                 404,
             )
+        except UnreadableConversationError as exc:
+            # The transcript has bytes but no readable rows. Appending would
+            # replace it, so refuse and leave it untouched.
+            return flask.jsonify({"error": str(exc)}), 409
 
         try:
             init_tools(tool_allowlist)

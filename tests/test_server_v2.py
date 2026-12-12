@@ -3300,6 +3300,31 @@ def test_v2_conversation_post_nonexistent_branch_returns_404(
     assert "no-such-branch" in data["error"]
 
 
+def test_v2_conversation_post_unreadable_transcript_returns_409(
+    v2_conv, client: FlaskClient
+):
+    """A transcript with bytes but no readable rows is refused, not a 500, and
+    is left byte-for-byte untouched."""
+    conversation_id = v2_conv["conversation_id"]
+    from gptme.dirs import get_logs_dir
+
+    logfile = get_logs_dir() / conversation_id / "conversation.jsonl"
+    unreadable = b'{"role": "user", "content": '  # torn first line
+    logfile.write_bytes(unreadable)
+
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}",
+        json={"role": "user", "content": "hello"},
+    )
+
+    assert response.status_code == 409
+    data = response.get_json()
+    assert data is not None
+    assert "No valid messages" in data["error"]
+    assert str(logfile) in data["error"]
+    assert logfile.read_bytes() == unreadable
+
+
 @pytest.mark.parametrize(
     "cmd", ["exit", "restart", "edit", "delete", "rm", "rm abc123", "export"]
 )
