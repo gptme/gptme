@@ -4,6 +4,7 @@ import os
 import shutil
 import struct
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 from platformdirs import user_config_dir, user_data_dir, user_state_dir
@@ -52,17 +53,29 @@ def resolve_claude_config_dir(raw: str | None) -> Path | None:
         _warned_claude_config_dirs.add(value)
         logger.warning(
             "Ignoring CLAUDE_CONFIG_DIR=%r: it must be an absolute path (``~`` is "
-            "expanded); using ~/.claude instead",
+            "expanded). Claude Code memory and MCP import are disabled until it is "
+            "fixed or unset",
             value,
         )
     return None
 
 
+def claude_config_dir_rejected(raw: str | None) -> bool:
+    """True when ``raw`` is a non-empty ``CLAUDE_CONFIG_DIR`` that was rejected.
+
+    The user pointed away from the default profile, so readers must not fall
+    back to ``~/.claude`` / ``~/.claude.json``: they disable the Claude Code
+    memory scope and the Claude Code import source instead.
+    """
+    return bool((raw or "").strip()) and resolve_claude_config_dir(raw) is None
+
+
 def _claude_config_dir() -> Path:
     """Resolve Claude Code's config root: ``CLAUDE_CONFIG_DIR`` or ``~/.claude``.
 
-    A rejected non-empty value falls back to ``~/.claude`` (with a warning, see
-    :func:`resolve_claude_config_dir`).
+    A rejected non-empty value (see :func:`claude_config_dir_rejected`) still
+    yields ``~/.claude`` here; callers that must not read that profile check the
+    sentinel first.
     """
     return resolve_claude_config_dir(os.environ.get("CLAUDE_CONFIG_DIR")) or (
         Path.home() / ".claude"
@@ -387,7 +400,7 @@ def _cc_auto_memory_directory(config_dir: Path) -> Path | None:
     return None
 
 
-def get_cc_memory_dir(workspace: Path) -> Path:
+def get_cc_memory_dir(workspace: Path, *, env: Mapping[str, str] | None = None) -> Path:
     """Get the Claude Code memory directory for a given workspace.
 
     Claude Code stores per-project memories at:
@@ -411,6 +424,7 @@ def get_cc_memory_dir(workspace: Path) -> Path:
 
     Args:
         workspace: Absolute path to the workspace root
+        env: Environment containing CLAUDE_CONFIG_DIR; defaults to os.environ.
 
     Returns:
         Path to the CC memory directory (may not exist)
@@ -423,7 +437,10 @@ def get_cc_memory_dir(workspace: Path) -> Path:
         The collision risk is inherited from CC's design and cannot be resolved
         without diverging from CC's path formula.
     """
-    config_dir = _claude_config_dir()
+    env = os.environ if env is None else env
+    config_dir = resolve_claude_config_dir(env.get("CLAUDE_CONFIG_DIR")) or (
+        Path.home() / ".claude"
+    )
     resolved = workspace.resolve()
     encoded = resolved
     # Tests patch Path.resolve to a non-Path stand-in; keep hashing str() only.

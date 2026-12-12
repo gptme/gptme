@@ -1009,3 +1009,91 @@ def test_mcp_import_resolves_a_rejected_config_dir_like_memory():
     env = {"CLAUDE_CONFIG_DIR": "relative-claude"}
     assert imports._claude_code_dir(env) == Path.home() / ".claude"
     assert imports._claude_code_config_path(env) == Path.home() / ".claude.json"
+
+
+@pytest.mark.parametrize("value", ["relative-claude", " rel/claude "])
+def test_rejected_config_dir_does_not_read_the_default_profile(
+    tmp_path, monkeypatch, value
+):
+    """A rejected value must not fall back to ~/.claude or ~/.claude.json.
+
+    The user pointed away from the default profile; reading it anyway would
+    import MCP servers and CC memory from a profile they did not choose.
+    """
+    from gptme.mcp import imports
+    from gptme.memory.roots import default_write_root, resolve_roots
+
+    home = Path.home()
+    (home / ".claude.json").parent.mkdir(parents=True, exist_ok=True)
+    (home / ".claude.json").write_text(
+        json.dumps({"mcpServers": {"home-server": {"command": "x"}}}),
+        encoding="utf-8",
+    )
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    (cwd / "relative-claude").mkdir()
+    (cwd / "relative-claude" / ".claude.json").write_text(
+        json.dumps({"mcpServers": {"cwd-server": {"command": "y"}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
+    imports._file_cache.clear()
+
+    assert (
+        imports.discover_servers(["claude-code"], cwd, env={"CLAUDE_CONFIG_DIR": value})
+        == []
+    )
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    roots = resolve_roots(
+        ws, env={"CLAUDE_CONFIG_DIR": value}, config_dir=tmp_path / "cfg"
+    )
+    assert "cc" not in {r.scope for r in roots}
+    # An unscoped save must not fall through to a user-wide root.
+    with pytest.raises(KeyError, match="no default memory root"):
+        default_write_root(roots)
+
+
+@pytest.mark.parametrize("process_value", [None, "relative-process", "absolute"])
+@pytest.mark.parametrize("mapped_value", [None, "relative-mapped", "absolute"])
+def test_memory_roots_use_the_supplied_config_environment(
+    tmp_path, monkeypatch, process_value, mapped_value
+):
+    from gptme.memory.roots import resolve_roots
+
+    process_dir = tmp_path / "process-profile"
+    mapped_dir = tmp_path / "mapped-profile"
+    if process_value is not None:
+        monkeypatch.setenv(
+            "CLAUDE_CONFIG_DIR",
+            str(process_dir) if process_value == "absolute" else process_value,
+        )
+    env = {}
+    if mapped_value is not None:
+        env["CLAUDE_CONFIG_DIR"] = (
+            str(mapped_dir) if mapped_value == "absolute" else mapped_value
+        )
+    # Distinct user settings expose accidental reads from the process profile.
+    for profile in (Path.home() / ".claude", process_dir, mapped_dir):
+        profile.mkdir(parents=True)
+        (profile / "settings.json").write_text(
+            json.dumps({"autoMemoryDirectory": str(profile / "notes")}),
+            encoding="utf-8",
+        )
+    roots = resolve_roots(tmp_path / "ws", env=env, config_dir=tmp_path / "cfg")
+    cc_roots = [root.path for root in roots if root.scope == "cc"]
+    if mapped_value == "relative-mapped":
+        assert cc_roots == []
+    else:
+        profile = mapped_dir if mapped_value == "absolute" else Path.home() / ".claude"
+        assert cc_roots == [profile / "notes"]
+
+
+def test_unset_config_dir_keeps_the_default_profile(tmp_path, monkeypatch):
+    from gptme.memory.roots import resolve_roots
+
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    assert "cc" in {r.scope for r in resolve_roots(ws, env={})}

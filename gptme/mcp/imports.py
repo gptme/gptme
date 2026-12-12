@@ -64,6 +64,7 @@ from ..config.trust import sanitize_for_prompt
 from ..dirs import (
     _claude_code_project_root,
     _up_to_git_root,
+    claude_config_dir_rejected,
     resolve_claude_config_dir,
 )
 from .display import redact_url, server_sources, session_changes
@@ -545,6 +546,8 @@ def _read_project_mcp(
 
 
 def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
+    if claude_config_dir_rejected(env.get("CLAUDE_CONFIG_DIR")):
+        return []  # the user pointed away from ~/.claude; do not read that profile
     path = _claude_code_config_path(env)
     # No file means no servers of its own, but plugins are configured elsewhere.
     # An unreadable one hides the disabled list, so nothing is imported.
