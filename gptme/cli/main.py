@@ -126,12 +126,16 @@ class _DynamicHelpCommand(click.Command):
         """Console-script/``python -m gptme`` path: this run owns the process.
 
         Both call the command object, and in standalone mode it ends with
-        ``sys.exit``. CliRunner and embedders call ``.main()`` instead, so
-        their GC state is left alone (see ``_freeze_startup_heap``).
+        ``sys.exit``. CliRunner calls ``.main()`` instead; embedders may also
+        call this object with ``standalone_mode=False``. Neither owns GC.
         """
         global _owns_process_gc
-        _owns_process_gc = True
-        return super().__call__(*args, **kwargs)
+        previous_owner = _owns_process_gc
+        _owns_process_gc = kwargs.get("standalone_mode", True)
+        try:
+            return super().__call__(*args, **kwargs)
+        finally:
+            _owns_process_gc = previous_owner
 
     def shell_complete(
         self, ctx: click.Context, incomplete: str
@@ -727,14 +731,13 @@ def _same_env_executable(name: str) -> str | None:
     return shutil.which(name)
 
 
-# Set when the command object itself is called (console script, ``python -m
-# gptme``): only that process owns the interpreter's GC. CliRunner and other
-# callers of ``main.main()`` keep their own GC state.
+# Scoped to a standalone call of the command object (console script, ``python
+# -m gptme``). CliRunner and embedders keep their own GC state.
 _owns_process_gc = False
 _startup_heap_frozen = False
 
 
-def _freeze_startup_heap() -> None:
+def _freeze_startup_heap(*, interactive: bool = False) -> None:
     """Move the startup heap into the permanent generation before chatting.
 
     Startup imports and initialization leave ~60k long-lived objects that every
@@ -742,11 +745,12 @@ def _freeze_startup_heap() -> None:
     ~100 ms from ``gptme -n`` wall time in an isolated A/B.
     Collect first so cyclic garbage from startup (e.g. plugin initializers) is
     freed instead of becoming uncollectable. No-op unless this process is the
-    CLI entrypoint and GC is enabled. Never unfreezes: objects the interpreter
-    or a caller already froze stay frozen.
+    non-interactive CLI entrypoint and GC is enabled. Interactive sessions keep
+    normal collection: their long-lived retention trade-off is not measured.
+    Never unfreezes: objects the interpreter or a caller already froze stay frozen.
     """
     global _startup_heap_frozen
-    if not _owns_process_gc or _startup_heap_frozen:
+    if interactive or not _owns_process_gc or _startup_heap_frozen:
         return
     if not gc.isenabled():
         return
@@ -1692,7 +1696,7 @@ def main(
     if previous_sigterm == signal.SIG_DFL:
         signal.signal(signal.SIGTERM, handle_sigterm)
 
-    _freeze_startup_heap()
+    _freeze_startup_heap(interactive=config.chat.interactive)
 
     try:
         chat(

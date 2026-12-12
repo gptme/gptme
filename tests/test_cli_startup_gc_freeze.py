@@ -96,10 +96,14 @@ def test_noop_when_process_gc_is_not_ours(setup: str):
 def test_preserves_existing_frozen_objects():
     _run(
         """
+        gc.disable()
+        frozen_cycle = make_cycle()
         gc.freeze()
+        gc.enable()
         before = gc.get_freeze_count()
         m._owns_process_gc = True
         m._freeze_startup_heap()
+        assert frozen_cycle() is not None, "already-frozen cycle was collected"
         assert gc.get_freeze_count() >= before
         """
     )
@@ -116,7 +120,37 @@ def test_only_calling_the_command_object_claims_process_gc():
             m.main(["--help"])  # console-script / python -m gptme path
         except SystemExit:
             pass
-        assert m._owns_process_gc is True
+        assert m._owns_process_gc is False, "ownership must not leak after exit"
+        """
+    )
+
+
+@pytest.mark.parametrize("previous_owner", [False, True])
+def test_nonstandalone_command_does_not_claim_process_gc(monkeypatch, previous_owner):
+    import click
+
+    import gptme.cli.main as m
+
+    ownership = []
+    monkeypatch.setattr(
+        click.Command,
+        "__call__",
+        lambda self, *a, **kw: ownership.append(m._owns_process_gc),
+    )
+    monkeypatch.setattr(m, "_owns_process_gc", previous_owner)
+    m.main([], standalone_mode=False)
+    assert ownership == [False]
+    assert m._owns_process_gc is previous_owner
+
+
+def test_interactive_run_does_not_freeze():
+    _run(
+        """
+        m._owns_process_gc = True
+        frozen = gc.get_freeze_count()
+        m._freeze_startup_heap(interactive=True)
+        assert gc.get_freeze_count() == frozen
+        assert not m._startup_heap_frozen
         """
     )
 
@@ -148,7 +182,13 @@ def test_in_process_command_call_claims_process_gc(monkeypatch):
 
     import gptme.cli.main as m
 
-    monkeypatch.setattr(click.Command, "__call__", lambda self, *a, **kw: None)
+    ownership = []
+    monkeypatch.setattr(
+        click.Command,
+        "__call__",
+        lambda self, *a, **kw: ownership.append(m._owns_process_gc),
+    )
     monkeypatch.setattr(m, "_owns_process_gc", False)
     m.main()
-    assert m._owns_process_gc is True
+    assert ownership == [True]
+    assert m._owns_process_gc is False
