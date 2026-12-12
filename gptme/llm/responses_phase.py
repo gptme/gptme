@@ -29,12 +29,16 @@ if TYPE_CHECKING:
 _THINK_SIG = re.compile(r"<!--\s*think-sig:.*?-->\s*", re.DOTALL)
 
 
-def _reasoning_spans(content: str, *, drop_unclosed: bool) -> Iterator[tuple[int, int]]:
+def _reasoning_spans(
+    content: str, *, drop_unclosed: bool, preserve_inline_tags: bool
+) -> Iterator[tuple[int, int]]:
     """Use the shared fence scan while retaining offsets for item replay."""
     from ..context.compress import _reasoning_segments
 
     offset = text_start = 0
-    for kind, segment in _reasoning_segments(content, drop_unclosed=drop_unclosed):
+    for kind, segment in _reasoning_segments(
+        content, drop_unclosed=drop_unclosed, preserve_inline_tags=preserve_inline_tags
+    ):
         if kind != "text":
             for sig in _THINK_SIG.finditer(content, text_start, offset):
                 yield sig.span()
@@ -47,11 +51,17 @@ def _reasoning_spans(content: str, *, drop_unclosed: bool) -> Iterator[tuple[int
 
 
 def _normalize_prose(
-    parts: list[str], separator: str = "", *, drop_unclosed: bool = False
+    parts: list[str],
+    separator: str = "",
+    *,
+    drop_unclosed: bool = False,
+    preserve_inline_tags: bool = False,
 ) -> Iterator[str]:
     """Scan rendered prose but return text using only the original item spans."""
     content = separator.join(parts)
-    spans = _reasoning_spans(content, drop_unclosed=drop_unclosed)
+    spans = _reasoning_spans(
+        content, drop_unclosed=drop_unclosed, preserve_inline_tags=preserve_inline_tags
+    )
     span = next(spans, None)
     start = 0
     for part in parts:
@@ -76,8 +86,12 @@ def _prose(content: str) -> str:
     from ..context.compress import remove_reasoning
 
     if re.search(r"<think(?:ing)?>", content) and not _THINK_SIG.search(content):
-        return remove_reasoning(content, drop_unclosed=True, preserve_edges=True)
-    return next(_normalize_prose([content], drop_unclosed=True))
+        return remove_reasoning(
+            content, drop_unclosed=True, preserve_edges=True, preserve_inline_tags=True
+        )
+    return next(
+        _normalize_prose([content], drop_unclosed=True, preserve_inline_tags=True)
+    )
 
 
 def _native_parts(content: str) -> tuple[list[str], list[ToolUse], list[str]] | None:
@@ -107,8 +121,12 @@ def _digest(content: str) -> str:
     return hashlib.sha256(content.encode()).hexdigest()
 
 
-def _strip_prose_around_calls(prose: list[str], raw_calls: list[str]) -> str | None:
-    normalized = list(_normalize_prose(prose))
+def _strip_prose_around_calls(
+    prose: list[str], raw_calls: list[str], *, preserve_inline_tags: bool
+) -> str | None:
+    normalized = list(
+        _normalize_prose(prose, preserve_inline_tags=preserve_inline_tags)
+    )
     if normalized == prose:
         return None
     leading = prose[0][: len(prose[0]) - len(prose[0].lstrip())]
@@ -127,7 +145,11 @@ def _strip_prose_around_calls(prose: list[str], raw_calls: list[str]) -> str | N
 
 
 def _stripped_content(
-    content: str, prose: list[str], raw_calls: list[str]
+    content: str,
+    prose: list[str],
+    raw_calls: list[str],
+    *,
+    preserve_inline_tags: bool,
 ) -> str | None:
     """Choose one compaction result without changing or hiding any native call."""
     from ..context.compress import remove_reasoning
@@ -135,7 +157,7 @@ def _stripped_content(
     # Prefer the normal compactor's output. Its whitespace cleanup must not
     # change literal native arguments or make a call disappear from replay.
     if any(re.search(r"<think(?:ing)?>", part) for part in prose):
-        stripped = remove_reasoning(content)
+        stripped = remove_reasoning(content, preserve_inline_tags=preserve_inline_tags)
         parts = _native_parts(stripped)
         if stripped != content and parts is not None and parts[2] == raw_calls:
             return stripped
@@ -143,7 +165,9 @@ def _stripped_content(
     # Literal tags in native JSON can make the whole-message strip unsafe.
     # Strip only the original prose slices, keep the calls byte-for-byte, and
     # check that they are still parsed as calls before authorizing the digest.
-    safe = _strip_prose_around_calls(prose, raw_calls)
+    safe = _strip_prose_around_calls(
+        prose, raw_calls, preserve_inline_tags=preserve_inline_tags
+    )
     if safe is not None:
         parts = _native_parts(safe)
         if parts is not None and parts[2] == raw_calls:
@@ -151,13 +175,29 @@ def _stripped_content(
     return None
 
 
+def _message_item_count(items: Iterable[object]) -> int:
+    return sum(
+        isinstance(item, dict) and item.get("type") == "message" for item in items
+    )
+
+
 def strip_responses_reasoning(
     content: str, output: ResponsesOutput | None = None
 ) -> str:
     """Apply a reasoning-only edit, preserving visible text in saved phase anchors."""
+    preserve_inline_tags = True
+    if output is not None:
+        captured = output.get("items") if isinstance(output, dict) else None
+        if not isinstance(captured, list):
+            return content
+        preserve_inline_tags = _message_item_count(captured) == 1
+
     if (parts := _native_parts(content)) is not None:
         prose, _, raw_calls = parts
-        if (stripped := _stripped_content(content, prose, raw_calls)) is not None and (
+        stripped = _stripped_content(
+            content, prose, raw_calls, preserve_inline_tags=preserve_inline_tags
+        )
+        if stripped is not None and (
             output is None or replay_responses_output(stripped, output) is not None
         ):
             return stripped
@@ -216,14 +256,16 @@ def replay_responses_output(
     # Keep single-item replay's established treatment of interrupted thinking.
     # With multiple message items an unmatched literal opener cannot consume a
     # later answer. This also rejects older stored anchors missing that text.
-    message_count = sum(
-        isinstance(item, dict) and item.get("type") == "message" for item in captured
-    )
-    remaining = [
-        _comparison_text(
-            "".join(_normalize_prose(text_parts, drop_unclosed=message_count == 1))
+    message_count = _message_item_count(captured)
+    single_message = message_count == 1
+    normalized_prose = "".join(
+        _normalize_prose(
+            text_parts,
+            drop_unclosed=single_message,
+            preserve_inline_tags=single_message,
         )
-    ]
+    )
+    remaining = [_comparison_text(normalized_prose)]
     # Flattening erases boundaries between adjacent provider text items.
     # Also compare the unstripped text against the already-normalized anchors.
     if message_count > 1:
@@ -240,6 +282,14 @@ def replay_responses_output(
             # Item whitespace is retained in replay, while display separators
             # and reasoning-strip whitespace are not item content.
             match = _comparison_text(text)
+            if single_message and match != remaining[0]:
+                # Older anchors could truncate at a literal tag. Recover only
+                # when the saved text matches the entire legacy normalization.
+                legacy_prose = "".join(_normalize_prose(text_parts, drop_unclosed=True))
+                if match == _comparison_text(legacy_prose):
+                    leading = text[: len(text) - len(text.lstrip())]
+                    text = leading + normalized_prose.strip()
+                    match = remaining[0]
             remaining = [
                 candidate[len(match) :]
                 for candidate in map(str.lstrip, remaining)
@@ -345,9 +395,10 @@ class ResponsesPhaseCapture:
         calls = [call.call_id for call in parsed_calls]
         filtered: list[ResponsesTextItem | ResponsesCallItem] = []
         text_items = [item["text"] for item in ordered if item["type"] == "message"]
+        single_message = len(text_items) == 1
         normalized = (
             iter([_prose(text_items[0])])
-            if len(text_items) == 1
+            if single_message
             else _normalize_prose(text_items, prose_separator)
         )
         for item in ordered:
@@ -364,7 +415,10 @@ class ResponsesPhaseCapture:
         }
         # Allow a prose-only reasoning-strip edit, never a transform of argument
         # strings. Every native span is copied byte-for-byte into this anchor.
-        if (stripped := _stripped_content(content, prose, raw_calls)) is not None:
+        stripped = _stripped_content(
+            content, prose, raw_calls, preserve_inline_tags=single_message
+        )
+        if stripped is not None:
             output["reasoning_stripped_digest"] = _digest(stripped)
             if replay_responses_output(stripped, output) is None:
                 del output["reasoning_stripped_digest"]
