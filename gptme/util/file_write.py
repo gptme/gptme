@@ -202,7 +202,10 @@ def fsync_directory(directory: Path) -> None:
     except OSError:
         pass
     finally:
-        os.close(fd)
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 def write_private_text(path: Path, content: str) -> None:
