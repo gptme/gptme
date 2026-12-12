@@ -323,4 +323,5 @@ class _CmdSubContexts:
             self.in_word = context.continues_word
             if context.kind == "list" and not context.continues_word:
                 parent.cmd_pos = False
+                parent.after_compound = True
         return i + 1
