@@ -170,21 +170,24 @@ def _expand(
     return _VAR_RE.sub(sub, value)
 
 
-def _str_dict(value: Any) -> dict[str, str]:
+def _str_dict(value: Any, *, lowercase_bools: bool = True) -> dict[str, str]:
     if not isinstance(value, dict):
         return {}
     # Match gptme's own [env] handling in config/models.py: unquoted TOML
     # true/false must become "true"/"false", not Python "True"/"False".
     return {
-        str(k): str(v).lower() if isinstance(v, bool) else str(v)
+        str(k): str(v).lower() if lowercase_bools and isinstance(v, bool) else str(v)
         for k, v in value.items()
         if v is not None
     }
 
 
-def _str_list(value: Any) -> list[str]:
+def _str_list(value: Any, *, lowercase_bools: bool = True) -> list[str]:
     if isinstance(value, list):
-        return [str(v).lower() if isinstance(v, bool) else str(v) for v in value]
+        return [
+            str(v).lower() if lowercase_bools and isinstance(v, bool) else str(v)
+            for v in value
+        ]
     return []
 
 
@@ -251,11 +254,16 @@ def _server_from_entry(
             {k: v for k, v in (variables or {}).items() if k in _SEPARATOR_VARS},
         )
         # Saved repository approvals cover the raw entry, so preserve its old
-        # list-only argv semantics rather than change an already-approved launch.
+        # list-only argv and boolean stringification in args, env and headers
+        # rather than change an already-approved launch.
         raw_args = entry.get("args")
         args = [
             expand(a)
-            for a in (_str_list(raw_args) if from_repo else _args_list(raw_args))
+            for a in (
+                _str_list(raw_args, lowercase_bools=False)
+                if from_repo
+                else _args_list(raw_args)
+            )
         ]
 
         # A repository must not send the user's environment to its own endpoint.
@@ -268,9 +276,17 @@ def _server_from_entry(
             return expand(value)
 
         url = expand_remote(str(entry.get("url") or entry.get("serverUrl") or ""))
-        server_env = {k: expand(v) for k, v in _str_dict(entry.get("env")).items()}
+        server_env = {
+            k: expand(v)
+            for k, v in _str_dict(
+                entry.get("env"), lowercase_bools=not from_repo
+            ).items()
+        }
         headers = {
-            k: expand_remote(v) for k, v in _str_dict(entry.get("headers")).items()
+            k: expand_remote(v)
+            for k, v in _str_dict(
+                entry.get("headers"), lowercase_bools=not from_repo
+            ).items()
         }
     except _UnresolvedVariable as e:
         logger.debug(f"Skipping imported MCP server {name!r}: ${{{e}}} is not set")

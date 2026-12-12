@@ -1,5 +1,6 @@
 """Imported MCP TOML/JSON scalar types that ``str()`` mishandles."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -68,3 +69,38 @@ args = ["--stdio", true, false, 3]
     found = discover_servers(["codex"], None, env={})
     assert len(found) == 1
     assert found[0].config.args == ["--stdio", "true", "false", "3"]
+
+
+@pytest.mark.parametrize("from_repo", [False, True])
+def test_boolean_launch_values_respect_repository_approvals(
+    isolated_home: Path, from_repo: bool
+) -> None:
+    """The same approved raw repo entry must retain its old launch values."""
+    entry = {
+        "command": "echo",
+        "args": ["--flag", True, False, 3],
+        "env": {"FLAG": True, "OFF": False, "TEXT": "True", "COUNT": 3},
+        "headers": {"X-Flag": True, "X-Off": False, "X-Text": "False"},
+    }
+    if from_repo:
+        (isolated_home / ".mcp.json").write_text(
+            json.dumps({"mcpServers": {"stdio": entry}})
+        )
+        found = imports._read_project_mcp(
+            isolated_home, {"enabledMcpjsonServers": ["stdio"]}, {}, []
+        )
+        assert len(found) == 1
+        imported = found[0][1]
+        assert imported is not None
+        assert imported.project_entry == json.dumps(entry, sort_keys=True)
+        imports.approve_project_server(imported)
+        assert imports.project_server_trusted(imported)
+        server = imported.config
+    else:
+        parsed = imports._server_from_entry("stdio", entry, {})
+        assert parsed is not None
+        server = parsed
+    yes, no = ("True", "False") if from_repo else ("true", "false")
+    assert server.args == ["--flag", yes, no, "3"]
+    assert server.env == {"FLAG": yes, "OFF": no, "TEXT": "True", "COUNT": "3"}
+    assert server.headers == {"X-Flag": yes, "X-Off": no, "X-Text": "False"}
