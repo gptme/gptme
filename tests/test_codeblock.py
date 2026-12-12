@@ -4331,3 +4331,23 @@ def test_inline_triple_backtick_span_is_not_a_fence(
 ) -> None:
     """A backtick fence's info string cannot contain backticks (#6022)."""
     assert Codeblock.iter_from_markdown(markdown) == expected
+
+
+@pytest.mark.parametrize(
+    ("lang", "code"),
+    [
+        ("powershell", 'Get-ChildItem "C:\\Users\\"'),
+        ("ps1", "Set-Location C:\\Users\\"),
+        ("powershell", 'Write-Output "Quote: `""'),
+        ("fish", "echo 'it\\'s fine'"),
+    ],
+)
+def test_non_posix_shell_quotes_do_not_swallow_later_blocks(
+    lang: str, code: str
+) -> None:
+    """PowerShell and fish quoting is not POSIX; later blocks survive (#6020)."""
+    markdown = f"```{lang}\n{code}\n```\n\n```shell\nls\n```\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock(lang, code),
+        Codeblock("shell", "ls"),
+    ]
