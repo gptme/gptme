@@ -3467,8 +3467,7 @@ def api_conversation_delete(conversation_id: str):
         # delayed end_session then deletes.
         SessionManager.clear_pending_continuations(conversation_id)
         CostTracker.end_session(cost_session_id)
-
-    SessionManager.remove_all_sessions_for_conversation(conversation_id)
+        SessionManager.remove_all_sessions_for_conversation(conversation_id)
 
     _invalidate_conversations_cache()
     return flask.jsonify({"status": "ok"})

@@ -5621,6 +5621,64 @@ def test_v2_conversation_delete_rechecks_existence_under_lock(client: FlaskClien
     }
 
 
+def test_v2_conversation_delete_keeps_session_recreated_after_unlock(
+    client: FlaskClient,
+):
+    """A PUT that recreates the id as DELETE releases its lock must survive.
+
+    Session eviction used to run after ``conversation_lock`` was released, so
+    it looked up sessions at call time and removed the one a concurrent PUT had
+    just returned to its client.
+    """
+    import threading
+
+    from gptme.server.session_models import SessionManager
+
+    conv = create_conversation(client)
+    conversation_id = conv["conversation_id"]
+    real_conversation_lock = SessionManager.conversation_lock
+    app = client.application
+    recreated: dict[str, str] = {}
+    put_errors: list[Exception] = []
+
+    def recreate():
+        try:
+            with app.test_client() as put_client:
+                response = put_client.put(
+                    f"/api/v2/conversations/{conversation_id}",
+                    json={"prompt": "recreated while delete finishes"},
+                )
+            assert response.status_code == 200, response.get_json()
+            recreated["session_id"] = response.get_json()["session_id"]
+        except Exception as exc:
+            put_errors.append(exc)
+
+    class RecreateAfterUnlock:
+        def __init__(self, lock):
+            self._lock = lock
+
+        def __enter__(self):
+            return self._lock.__enter__()
+
+        def __exit__(self, *args):
+            result = self._lock.__exit__(*args)
+            if not recreated and not put_errors:
+                put_thread = threading.Thread(target=recreate)
+                put_thread.start()
+                put_thread.join()
+            return result
+
+    with unittest.mock.patch(
+        "gptme.server.api_v2.SessionManager.conversation_lock",
+        return_value=RecreateAfterUnlock(real_conversation_lock(conversation_id)),
+    ):
+        response = client.delete(f"/api/v2/conversations/{conversation_id}")
+
+    assert response.status_code == 200
+    assert not put_errors, put_errors
+    assert SessionManager.get_session(recreated["session_id"]) is not None
+
+
 def test_v2_conversation_delete_while_cwd_inside_keeps_server_usable(
     client: FlaskClient,
 ):
