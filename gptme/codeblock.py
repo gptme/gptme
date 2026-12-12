@@ -561,18 +561,28 @@ def _in_inline_code_span(before: str, after: str, may_continue: bool = False) ->
     """
     # Pair runs left to right the CommonMark way: a run with no later run of the
     # same length is literal text, so skip it and try the next run as an opener.
-    runs = [(len(r), True) for r in re.findall(r"`+", before)]
-    runs += [(len(r), False) for r in re.findall(r"`+", after)]
+    # Outside a span, a backslash escapes the first backtick of a run, so the run
+    # opens with one backtick fewer. Inside a span backslashes are literal, so a
+    # closer keeps its full length.
+    runs = [
+        (len(m.group(2)), len(m.group(1)) % 2, in_before)
+        for text, in_before in ((before, True), (after, False))
+        for m in re.finditer(r"(\\*)(`+)", text)
+    ]
     i = 0
     while i < len(runs):
-        length, in_before = runs[i]
-        j = next((k for k in range(i + 1, len(runs)) if runs[k][0] == length), None)
+        length, escaped, in_before = runs[i]
+        opener = length - escaped
+        if not opener:
+            i += 1
+            continue
+        j = next((k for k in range(i + 1, len(runs)) if runs[k][0] == opener), None)
         if j is None:
             if in_before and may_continue:
                 return True
             i += 1
             continue
-        if in_before and not runs[j][1]:
+        if in_before and not runs[j][2]:
             return True
         i = j + 1
     return False
