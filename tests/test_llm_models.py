@@ -564,11 +564,13 @@ class TestClosestModelMatch:
         assert model.price_input == get_model("anthropic/claude-opus-5-5").price_input
 
     def test_unknown_openai_gpt_uses_closest_gpt(self):
-        """An unknown GPT model should inherit from the latest known GPT."""
+        """An unknown GPT model should inherit the closest version, not the newest cutoff."""
         model = get_model("openai/gpt-6")
         assert model.provider == "openai"
-        assert model.context > 0
-        assert model.price_input > 0
+        # The requested id is kept; metadata comes from gpt-6-sol.
+        assert model.model == "gpt-6"
+        assert model.context == 1_050_000
+        assert model.price_input == 2
 
     def test_unknown_gemini_uses_closest_gemini(self):
         """An unknown Gemini model should inherit from the closest known Gemini."""
@@ -602,12 +604,21 @@ class TestClosestModelMatch:
         assert props is None
 
     def test_get_model_unknown_anthropic_not_generic_fallback(self):
-        """Verify unknown Anthropic models don't get $0 pricing (the old behavior)."""
+        """Unknown Haiku 5.x inherits Haiku 5.5, not Haiku 4.5."""
         model = get_model("anthropic/claude-haiku-5-0")
-        # Old behavior: price_input=0, price_output=0
-        # New behavior: inherits from closest haiku match
-        assert model.price_input > 0
-        assert model.price_output > 0
+        assert model.model == "claude-haiku-5-0"
+        assert model.context == 1_000_000
+        assert model.price_input == 0.1
+        assert model.price_output == 0.5
+        assert model.max_output == 128_000
+        assert model.supports_parallel_tool_calls is True
+
+    def test_unknown_haiku_4_stays_on_haiku_4_5(self):
+        """A Haiku 4.x name still inherits Haiku 4.5, not Haiku 5.5."""
+        model = get_model("anthropic/claude-haiku-4-0")
+        assert model.model == "claude-haiku-4-0"
+        assert model.context == 200_000
+        assert model.price_input == 1
 
     def test_get_model_unknown_xai_uses_closest_grok(self):
         """An unknown grok model should match the grok family."""

@@ -1,8 +1,8 @@
 import logging
+import re
 import threading
 from contextvars import ContextVar
 from dataclasses import replace
-from datetime import datetime, timezone
 from typing import cast
 
 from .data import MODELS, OPENAI_COMPAT_PROVIDERS
@@ -20,6 +20,33 @@ from .types import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Dotted numeric tokens in a model id ("5", "6.2", "4.5"). Dates are stripped first.
+_VERSION_TOKEN = re.compile(r"\d+(?:\.\d+)*")
+
+
+def _version_components(name: str) -> tuple[int, ...]:
+    """Integers from each dotted numeric token, after a trailing date is removed."""
+    base = _DATE_SUFFIX_PATTERN.sub("", name)
+    parts: list[int] = []
+    for token in _VERSION_TOKEN.findall(base):
+        parts.extend(int(piece) for piece in token.split("."))
+    return tuple(parts)
+
+
+def _version_distance(wanted: str, known: str) -> tuple[int, ...]:
+    """Component-wise absolute distance. The shorter version is padded with zeros.
+
+    The first component dominates, so 5.0 is nearer 5.5 than 4.5. A single float
+    would call those equal, and a cutoff tie would keep the older dated sibling.
+    """
+    left = _version_components(wanted)
+    right = _version_components(known)
+    width = max(len(left), len(right))
+    left = left + (0,) * (width - len(left))
+    right = right + (0,) * (width - len(right))
+    return tuple(abs(a - b) for a, b in zip(left, right, strict=True))
+
 
 # default model - using ContextVar for thread safety
 _default_model_var: ContextVar[ModelMeta | None] = ContextVar(
@@ -130,8 +157,8 @@ def _find_closest_model_properties(
 
     Used as a last resort when exact match, alias, and date-suffix lookups all fail.
     Uses prefix matching to find models in the same family (e.g. claude-sonnet-*),
-    preferring the latest non-deprecated model. Falls back to the provider's
-    recommended model.
+    preferring the closest version among non-deprecated models. Falls back to the
+    provider's recommended model.
 
     Returns:
         Model properties dict from the closest match, or None if provider has no models.
@@ -152,11 +179,15 @@ def _find_closest_model_properties(
                 candidates.append((name, props))
 
         if candidates:
-            # Pick the candidate with the latest knowledge cutoff, or first if none have cutoffs
-            best = max(
+            # Closest version, then the shorter name, then lexicographic order.
+            # A missing cutoff used to sort as datetime.min, so a newer name
+            # without one (Haiku 5.5, GPT-6 Sol) lost to an older dated sibling.
+            best = min(
                 candidates,
-                key=lambda c: c[1].get(
-                    "knowledge_cutoff", datetime.min.replace(tzinfo=timezone.utc)
+                key=lambda c: (
+                    _version_distance(model_name, c[0]),
+                    len(c[0]),
+                    c[0],
                 ),
             )
             logger.debug(
