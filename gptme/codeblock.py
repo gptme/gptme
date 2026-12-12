@@ -7,6 +7,7 @@ from xml.etree import ElementTree
 from xml.sax.saxutils import escape as xml_escape
 from xml.sax.saxutils import quoteattr
 
+from ._shell_cmdsub import _CmdSub, _CmdSubContexts
 from .telemetry import trace_function
 
 
@@ -278,23 +279,7 @@ class _Heredoc:
 
 
 @dataclass
-class _CmdSub:
-    """A ``$(...)`` opened while a double quote was active.
-
-    ``depth`` counts parentheses still open in that substitution. ``quote`` is
-    restored when the depth returns to 0. ``continues_word`` records, for each
-    parenthesis opened inside the substitution, whether closing it continues
-    the current word (the ``(`` of a nested ``$(``) or starts a new one (a
-    grouping subshell).
-    """
-
-    depth: int
-    quote: str
-    continues_word: list[bool] = field(default_factory=list)
-
-
-@dataclass
-class _ShellFenceState:
+class _ShellFenceState(_CmdSubContexts):
     """Track the shell syntax that can make Markdown fence lines literal."""
 
     quote: str = ""
@@ -313,6 +298,7 @@ class _ShellFenceState:
     # powershell: backtick escapes except inside single quotes; backslash is literal.
     # fish: POSIX double/unquoted escapes, plus \\ and \\' inside single quotes.
     quoting: str = "posix"
+    line_number: int = 0
 
     def consume_heredoc_line(self, line: str) -> bool:
         """Consume one body line, including the terminator itself."""
@@ -340,6 +326,7 @@ class _ShellFenceState:
         if not self.continued and not self.quote and not self.arithmetic_depth:
             self.in_word = False
         self.continued = False
+        self.line_number += 1
         i = 0
         if self.expansion is not None:
             opener, depth = self.expansion
@@ -353,6 +340,16 @@ class _ShellFenceState:
                 i = end
         while i < len(line):
             char = line[i]
+            if (
+                self.cmdsubs
+                and not self.quote
+                and not self.arithmetic_depth
+                and char not in " \t#"
+                and char not in _SHELL_OPERATORS
+            ):
+                context = self.cmdsubs[-1].contexts[-1]
+                if context.word is None:
+                    context.word = (self.line_number, i)
             escaped_to = self._consume_escape(line, i)
             if escaped_to is not None:
                 i = escaped_to
@@ -385,7 +382,7 @@ class _ShellFenceState:
                 and line.startswith("$(", i)
                 and not line.startswith("$((", i)
             ):
-                self.cmdsubs.append(_CmdSub(1, self.quote))
+                self.cmdsubs.append(_CmdSub(self.quote))
                 self.quote = ""
                 self.in_word = False
                 i += 2
@@ -396,7 +393,8 @@ class _ShellFenceState:
                 i += 1
                 continue
             if char == "#" and not self.in_word and not self.arithmetic_depth:
-                break
+                self._end_cmdsub_line(line, i)
+                return
             if line.startswith("$'", i):
                 self.quote = "$'"
                 self.in_word = True
@@ -418,42 +416,22 @@ class _ShellFenceState:
                 i += 3 if char == "$" else 2
                 continue
             elif line.startswith("<<<", i):
+                if self.cmdsubs:
+                    self._end_word(line, i)
+                    self.cmdsubs[-1].contexts[-1].redirect = True
                 self.in_word = False
                 i += 3
                 continue
             elif line.startswith("<<", i):
+                if self.cmdsubs:
+                    self._end_word(line, i)
                 i += 2
                 if allow_heredoc:
                     i = self._read_heredoc(line, i)
                 self.in_word = False
                 continue
-            elif self.cmdsubs and char in "()":
-                frame = self.cmdsubs[-1]
-                if char == "(":
-                    frame.depth += 1
-                    # The ``(`` of a nested ``$(`` continues the surrounding
-                    # word when it closes (``$(date)#tag``). A grouping ``(``
-                    # does not: ``(echo hi)#note`` starts a comment.
-                    frame.continues_word.append(
-                        i > 0
-                        and line[i - 1] == "$"
-                        and not line.startswith("$((", i - 1)
-                    )
-                    self.in_word = False
-                else:
-                    frame.depth -= 1
-                    if frame.depth == 0:
-                        # Back in the double-quoted word that opened this
-                        # substitution. ``"$(date)"#tag`` is still one word.
-                        self.quote = self.cmdsubs.pop().quote
-                        self.in_word = True
-                    else:
-                        self.in_word = (
-                            frame.continues_word.pop()
-                            if frame.continues_word
-                            else False
-                        )
-                i += 1
+            elif self.cmdsubs and (char in " \t" or char in _SHELL_OPERATORS):
+                i = self._scan_cmdsub_operator(line, i)
                 continue
             elif char in " \t" or char in _SHELL_OPERATORS:
                 self.in_word = False
@@ -461,6 +439,8 @@ class _ShellFenceState:
                 continue
             self.in_word = True
             i += 1
+        if not self.continued:
+            self._end_cmdsub_line(line, len(line))
 
     def _consume_escape(self, line: str, i: int) -> int | None:
         """Advance past a dialect-specific escape, or None if this char is not one."""

@@ -925,6 +925,67 @@ EOF
         ]
 
 
+@pytest.mark.parametrize("pattern", ["x)", "(esac|x)", "(esac)", "(x|esac)"])
+def test_quoted_command_substitution_case_heredoc(pattern: str) -> None:
+    shell = f"""echo "$(case x in {pattern} cat <<'EOF'
+27" monitor
+EOF
+;; esac)\""""
+    markdown = f'```shell\n{shell}\n```\n```python\nprint("after")\n```'
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", shell),
+        Codeblock("python", 'print("after")'),
+    ]
+    assert find_unterminated_heredocs(markdown) == []
+
+
+@pytest.mark.parametrize(
+    ("opener", "close"),
+    [
+        ("f() { case $1 in", "}; f a"),
+        ("f() case $1 in", "f a"),
+        ("f ( ) { case $1 in", "}; f a"),
+        ("time case $1 in", "f a"),
+        ("function f { case $1 in", "}; f a"),
+        ("function f() { case $1 in", "}; f a"),
+    ],
+)
+def test_quoted_command_substitution_case_after_function_or_time(
+    opener: str, close: str
+) -> None:
+    shell = f"""echo "$({opener} a) cat <<'EOF'
+27" monitor
+EOF
+;; esac; {close})\""""
+    markdown = f'```shell\n{shell}\n```\n```python\nprint("after")\n```'
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", shell),
+        Codeblock("python", 'print("after")'),
+    ]
+
+
+def test_quoted_command_substitution_fish_switch_case_is_not_bash_case() -> None:
+    """Fish ``switch``/``case`` must not steal the closing ``)`` of ``"$(...)"``."""
+    shell = 'echo "$(switch $x; case foo; for i in a b; echo $i; end; end)"'
+    markdown = f'```fish\n{shell}\n```\n```python\nprint("after")\n```'
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("fish", shell),
+        Codeblock("python", 'print("after")'),
+    ]
+
+
+@pytest.mark.parametrize(
+    "shell", ['echo "$( [[ x == x || case == in ]] )"', 'echo "$(<case echo in y)"']
+)
+def test_quoted_command_substitution_non_keyword_case(shell: str) -> None:
+    markdown = f'```shell\n{shell}\n```\n```python\nprint("after")\n```'
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", shell),
+        Codeblock("python", 'print("after")'),
+    ]
+    assert find_unterminated_heredocs(markdown) == []
+
+
 def test_extract_codeblocks_unterminated_heredoc_in_quoted_command_substitution():
     """An open heredoc inside ``"$(...)"`` is reported, not dropped silently."""
     fence = "```"
@@ -4402,3 +4463,19 @@ def test_inline_span_after_nested_unclosed_think_save_still_extracts() -> None:
         assert list(_extract_codeblocks(markdown, streaming=streaming)) == [
             Codeblock("save a.md", content)
         ]
+
+
+@pytest.mark.parametrize(
+    "shell",
+    [
+        'echo "$(a=(case x in y); echo ok)"',
+        'echo "$(words=(case x in y); echo ${#words[@]})"',
+    ],
+)
+def test_quoted_command_substitution_array_assignment(shell: str) -> None:
+    """Array words are data: ``case``/``in``/``)`` there are not a case command."""
+    markdown = f'```shell\n{shell}\n```\n```python\nprint("after")\n```'
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", shell),
+        Codeblock("python", 'print("after")'),
+    ]
