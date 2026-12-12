@@ -24,6 +24,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> dict[str, MCPClient]:
     monkeypatch.setattr(adapter, "_dynamic_servers", dynamic)
     monkeypatch.setattr(adapter, "_mcp_clients", {})
     monkeypatch.setattr(adapter, "_dynamic_server_tool_names", {})
+    monkeypatch.setattr(adapter, "_config_server_tool_names", {})
     monkeypatch.setattr(adapter, "_loading_servers", set())
     monkeypatch.setattr(adapter, "get_config", lambda: config)
     monkeypatch.setattr(adapter, "set_config", lambda _: None)
@@ -295,3 +296,89 @@ def test_refresh_reuses_reconnected_client(
     assert adapter._mcp_clients == {"race-server": restarted}
     created[1].close.assert_not_called()
     created[1].copy_session_settings_from.assert_called_once_with(created[0])
+
+
+def test_restart_waits_for_refresh_replacement(
+    registry: dict[str, MCPClient],
+) -> None:
+    from concurrent.futures import TimeoutError
+
+    connecting = Event()
+    release = Event()
+    restarting = Event()
+    created: list[MagicMock] = []
+
+    def make_client(**kwargs: object) -> MagicMock:
+        client = MagicMock(spec=MCPClient)
+        client.tools = ListToolsResult(tools=[])
+        client.connect.return_value = (client.tools, MagicMock())
+        created.append(client)
+        if len(created) == 2:
+
+            def connect(name: str) -> tuple[ListToolsResult, MagicMock]:
+                connecting.set()
+                assert release.wait(5)
+                return client.tools, MagicMock()
+
+            client.connect.side_effect = connect
+        return client
+
+    def restart(config: Config) -> MCPClient:
+        restarting.set()
+        return adapter._restart_mcp_client("race-server", config)
+
+    with (
+        patch("gptme.mcp.client.MCPClient", side_effect=make_client),
+        ThreadPoolExecutor(2) as pool,
+    ):
+        config = adapter.get_config()
+        adapter.create_mcp_tools(config)
+        assert config.user.mcp is not None
+        config.user.mcp.servers[0].command = "changed"
+        refresh = pool.submit(adapter.create_mcp_tools, config)
+        assert connecting.wait(5)
+        reconnect = pool.submit(restart, config)
+        assert restarting.wait(5)
+        try:
+            with pytest.raises(TimeoutError):
+                reconnect.result(timeout=0.1)
+        finally:
+            release.set()
+        refresh.result(5)
+        replacement = reconnect.result(5)
+
+    assert adapter._mcp_clients == {"race-server": replacement}
+    assert len(created) == 3
+    created[0].close.assert_called_once()
+    created[1].close.assert_called_once()
+    created[2].close.assert_not_called()
+    assert adapter._loading_servers == set()
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_failed_stale_client_close_does_not_poison_refresh(
+    registry: dict[str, MCPClient], strict: bool
+) -> None:
+    old = MagicMock(spec=MCPClient)
+    old.tools = ListToolsResult(tools=[])
+    old.connect.return_value = (old.tools, MagicMock())
+    replacement = MagicMock(spec=MCPClient)
+    replacement.tools = ListToolsResult(tools=[])
+    replacement.connect.return_value = (replacement.tools, MagicMock())
+    config = adapter.get_config()
+    with patch("gptme.mcp.client.MCPClient", side_effect=[old, replacement]):
+        adapter.create_mcp_tools(config)
+        old.close.side_effect = RuntimeError("close failed")
+        assert config.user.mcp is not None
+        config.user.mcp.servers[0].command = "changed"
+        if strict:
+            with pytest.raises(RuntimeError, match="close failed"):
+                adapter.create_mcp_tools(config, strict=True)
+        else:
+            adapter.create_mcp_tools(config)
+        assert adapter._mcp_clients == {}
+        adapter.create_mcp_tools(config, strict=strict)
+
+    assert adapter._mcp_clients == {"race-server": replacement}
+    old.close.assert_called_once()
+    assert adapter._loading_servers == set()

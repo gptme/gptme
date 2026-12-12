@@ -266,6 +266,7 @@ def _bound_mcp_result(result: str, server_name: str, tool_name: str) -> str:
     return f"{result[:head]}\n{marker}\n{result[-tail:]}"
 
 
+@discovery.serialize_global_discovery
 def _restart_mcp_client(
     server_name: str, config: Config, failed_client: MCPClient | None = None
 ) -> MCPClient:
