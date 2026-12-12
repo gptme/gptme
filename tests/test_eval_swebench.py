@@ -305,8 +305,16 @@ def test_generation_run_resolves_deferred_imports(monkeypatch, tmp_path):
     assert [m.model for m in calls["results"]] == ["openai/gpt-4o"]
 
 
-def test_swebench_package_unknown_attribute_raises():
+def test_swebench_package_lazy_exports_in_process(monkeypatch):
+    """In-process counterpart of the subprocess boundary test (coverage)."""
     import gptme.eval.swebench as pkg
+    from gptme.eval.swebench.evaluate import run_swebench_evaluation
+
+    # Another test may already have resolved (and cached) the export.
+    monkeypatch.delitem(vars(pkg), "run_swebench_evaluation", raising=False)
+    assert "run_swebench_evaluation" in dir(pkg)
+    assert pkg.run_swebench_evaluation is run_swebench_evaluation
+    assert vars(pkg)["run_swebench_evaluation"] is run_swebench_evaluation
 
     with pytest.raises(AttributeError, match="no_such_export"):
         pkg.no_such_export  # noqa: B018
