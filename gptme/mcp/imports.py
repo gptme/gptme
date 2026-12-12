@@ -796,8 +796,10 @@ def discover_servers(
 
 # The conversation workspace for import discovery, bound per ACP prompt
 # (gptme/gptme#5506). An ACP process runs with its launch cwd, which need not
-# be the session's repo. Only discovery reads this: shell cwd and
-# ``set_workspace_cwd`` are untouched, so a ``cd`` still carries across prompts.
+# be the session's repo. Readers are import discovery and ``describe_launch``
+# (which decides which env values the load prompt shows), both via
+# ``_session_workspace``. Shell cwd and ``set_workspace_cwd`` are untouched, so
+# a ``cd`` still carries across prompts.
 _discovery_workspace: ContextVar[Path | None] = ContextVar(
     "mcp_discovery_workspace", default=None
 )
