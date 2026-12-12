@@ -7,9 +7,15 @@ import logging
 import re
 import shutil
 import textwrap
+import threading
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
+from typing import ParamSpec, TypeVar
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 EMOJI_WARN = "⚠️"
 
@@ -228,3 +234,15 @@ def get_installed_programs(candidates: tuple[str, ...]) -> set[str]:
         if shutil.which(candidate) is not None:
             installed.add(candidate)
     return installed
+
+
+def serialized(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Run ``fn`` under its own lock, so concurrent calls execute one at a time."""
+    lock = threading.RLock()
+
+    @functools.wraps(fn)
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with lock:
+            return fn(*args, **kwargs)
+
+    return wrapper
