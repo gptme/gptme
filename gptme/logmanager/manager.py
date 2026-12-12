@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import textwrap
 import threading
 from typing import Any
@@ -62,6 +63,17 @@ PathLike: TypeAlias = str | Path
 logger = logging.getLogger(__name__)
 
 RoleLiteral = Literal["user", "assistant", "system"]
+
+
+class UnreadableConversationError(ValueError):
+    """An existing nonempty conversation contains no usable messages."""
+
+    def __init__(self, logfile: Path) -> None:
+        super().__init__(
+            f"No valid messages in '{logfile}'. "
+            "The transcript was left unchanged. "
+            "Restore a readable copy or start a new conversation."
+        )
 
 
 @dataclass
@@ -267,8 +279,15 @@ class Log:
         if len(prefix) > len(self.messages):
             return False
         if not prefix:
-            # Nothing known-persisted: appending would duplicate existing lines.
-            return not output.exists()
+            if not output.exists():
+                return True
+            # A zero-byte file we loaded (cursor at offset 0) is still safe to
+            # append to while it stays empty. Anything else would duplicate
+            # existing lines.
+            try:
+                return self.persisted_size == 0 and output.stat().st_size == 0
+            except OSError:
+                return False
         try:
             if (
                 self.persisted_size is None
@@ -305,7 +324,11 @@ class Log:
         prefix and deletes the message. Truncation, in-place edits or a
         different destination are not appends and keep rewrite semantics.
         """
-        if not self.persisted or self.persisted_path != output.resolve():
+        if self.persisted_path != output.resolve():
+            return 0, (), None
+        # With nothing persisted, only a zero-byte cursor proves the whole file
+        # is another writer's tail; otherwise it may be rows we failed to read.
+        if not self.persisted and self.persisted_size != 0:
             return 0, (), None
         try:
             if (
@@ -435,6 +458,15 @@ class Log:
         if append_safe:
             with open(output, "a", encoding="utf-8") as file:
                 file.writelines(lines)
+                file.flush()
+                written = os.fstat(file.fileno())
+            current = output.stat()
+            if (written.st_dev, written.st_ino) != (current.st_dev, current.st_ino):
+                # Another writer replaced the file under our append, so the
+                # lines went to the orphaned inode (#5974). ``self`` still has
+                # the pre-append cursor: write again, which keeps the
+                # replacement's tail and rewrites with our messages.
+                return self.write_jsonl(path, append=True)
         else:
             # Never truncate an acknowledged transcript in place. A failed
             # rewrite leaves the old inode recoverable until replacement.
@@ -444,6 +476,7 @@ class Log:
             # temporary file goes in the *target* directory so the replacement
             # stays on one filesystem. The append path follows symlinks too.
             target = output.resolve()
+            _preserve_skipped_rows(target)
             existing_mode = target.stat().st_mode if target.exists() else None
             temp_path: Path | None = None
             try:
@@ -470,7 +503,9 @@ class Log:
             finally:
                 if temp_path is not None:
                     temp_path.unlink(missing_ok=True)
-        info = output.stat()
+        # An append cursor belongs to the handle we wrote, not a replacement
+        # that may have landed after the inode check. Keep later drift visible.
+        info = written if append_safe else output.stat()
         return self.replace(
             loaded=None,
             messages=messages,
@@ -612,6 +647,16 @@ class LogManager:
             _branch = file.stem
             if _branch not in self._branches:
                 self._branches[_branch] = self._load_snapshotted(file)
+
+        # Remember unreadable sibling transcripts independently of the active
+        # branch. An empty parse is not permission to replace its source file.
+        self._unreadable_transcripts = {
+            name: path
+            for name, log in self._branches.items()
+            if (path := log.persisted_path) is not None
+            and not log.messages
+            and log.persisted_size
+        }
 
         # Load lossless snapshot (written by manual compaction to preserve full history)
         self._lossless_log: Log | None = None
@@ -966,6 +1011,7 @@ class LogManager:
         - Appends to the current branch (preserves full history)
         - Appends to current view (maintains compacted context)
         """
+        self._require_writable_transcript()
         # Store files by content hash and update message with hashes
         msg = self._store_message_files(msg)
 
@@ -1058,6 +1104,19 @@ class LogManager:
         """Snapshot message attachments while preserving valid existing hashes."""
         return [self._store_message_files(msg, preserve_existing=True) for msg in msgs]
 
+    def _require_writable_transcript(self, branch: str | None = None) -> None:
+        if branch is None:
+            branch = self.current_branch
+        if path := self._unreadable_transcripts.get(branch):
+            raise UnreadableConversationError(path)
+
+    def _flush_before_switch(self) -> None:
+        # An unreadable current branch is only reachable from an unlocked load,
+        # holds nothing of ours to save, and write() would refuse it. Leaving it
+        # must not require writing it.
+        if self.current_branch not in self._unreadable_transcripts:
+            self.write()
+
     def write(self, branches=True, sync=False) -> None:
         """
         Writes to the conversation log.
@@ -1067,6 +1126,7 @@ class LogManager:
             sync: Sync written transcripts, recovery logs and namespace before
                 returning. POSIX barrier failures propagate to the caller.
         """
+        self._require_writable_transcript()
         # create directory if it doesn't exist
         Path(self.logfile).parent.mkdir(parents=True, exist_ok=True)
         paths: set[Path] = set()
@@ -1130,6 +1190,8 @@ class LogManager:
             branches_dir = self.logdir / "branches"
             branches_dir.mkdir(parents=True, exist_ok=True)
             for branch, log in self._branches.items():
+                if branch in self._unreadable_transcripts:
+                    continue
                 if branch == "main":
                     # when on a non-main branch, also persist main to conversation.jsonl
                     if self.current_branch != "main":
@@ -1254,6 +1316,7 @@ class LogManager:
 
     def edit(self, new_log: Log | list[Message]) -> None:
         """Edits the log."""
+        self._require_writable_transcript()
         if isinstance(new_log, list):
             new_log = Log(new_log)
         self._save_backup_branch(type="edit")
@@ -1350,6 +1413,7 @@ class LogManager:
         gets ``msg`` appended at its end, or is left unchanged when
         ``append_if_missing`` is false.
         """
+        self._require_writable_transcript()
         msg = self._store_message_files(msg)
 
         def inserted(log: Log) -> Log:
@@ -1400,7 +1464,7 @@ class LogManager:
         message objects it leaves alone. No backup branch is saved. Writes
         when ``write`` is true, and returns whether anything changed.
         """
-
+        self._require_writable_transcript()
         changed = False
 
         def updated(log: Log) -> Log:
@@ -1617,6 +1681,7 @@ class LogManager:
         A trailing ``/undo`` command line counts like any other message: the
         command wrapper auto-undoes it before ``cmd_undo`` runs.
         """
+        self._require_writable_transcript()
         # don't save backup branch if undoing a command
         if self.log and not self.log[-1].content.startswith("/"):
             self._save_backup_branch(type="undo")
@@ -1708,10 +1773,32 @@ class LogManager:
                 raise FileNotFoundError(f"Could not find logfile {logfile}")
 
         log = Log.read_jsonl(logfile)
+        # The tolerant reader may skip every row of a damaged or incompatible
+        # transcript. Do not let the first write replace it with a fresh chat.
+        unreadable = not log.messages and bool(log.persisted_size)
+        if unreadable and (lock or create or initial_msgs is not None):
+            raise UnreadableConversationError(logfile)
         msgs = log.messages or initial_msgs or []
         manager = cls(msgs, logdir=logdir, branch=branch, lock=lock, **kwargs)
         manager._sync_root = sync_root
-        if log.messages:
+        # Read-only consumers such as search can examine the empty view. Some
+        # callers also write with lock=False under their own lock, so a plain
+        # unlocked load of this transcript must still prohibit later writes.
+        if unreadable:
+            manager._unreadable_transcripts[branch] = logfile
+        if not log.messages:
+            # A zero-byte file still gets a cursor at offset 0 with the file's
+            # identity, so the first write takes the append path and merges
+            # rows another writer appended meanwhile instead of replacing the
+            # file. ``loaded`` stays unset: initial messages are ours to write.
+            branch_log = manager._branches[manager.current_branch]
+            manager._branches[manager.current_branch] = branch_log.replace(
+                persisted=log.persisted,
+                persisted_path=log.persisted_path,
+                persisted_size=log.persisted_size,
+                persisted_file_id=log.persisted_file_id,
+            )
+        else:
             # Attach append-cursor metadata to the branch we just loaded, not
             # to manager.log — that may already be a restored compacted view.
             branch_log = manager._branches[manager.current_branch]
@@ -1731,6 +1818,7 @@ class LogManager:
         preserved even after the active branch log is replaced. Raises on
         failure so callers can abort before touching the active transcript.
         """
+        self._require_writable_transcript()
         if not self.logdir:
             return
         lossless_path = (
@@ -1749,7 +1837,12 @@ class LogManager:
 
     def branch(self, name: str) -> None:
         """Switches to a branch."""
-        self.write()
+        self._require_writable_transcript(name)
+        if name not in self._branches:
+            # Creating a branch inherits history; an unreadable source is not
+            # an empty history, even if a readable view is selected.
+            self._require_writable_transcript()
+        self._flush_before_switch()
         if name == self.current_branch:
             return
         if name not in self._branches:
@@ -1802,6 +1895,7 @@ class LogManager:
             name: View name (e.g., 'compacted-001')
             log: The compacted log to store
         """
+        self._require_writable_transcript()
         if isinstance(log, list):
             log = Log(log)
         self._views[name] = log
@@ -1826,7 +1920,7 @@ class LogManager:
         """
         if name not in self._views:
             raise ValueError(f"View '{name}' does not exist")
-        self.write()  # Save current state first
+        self._flush_before_switch()  # Save current state first
         self.current_view = name
         self._persist_current_view()
         # log getter now returns view when current_view is set
@@ -1834,7 +1928,7 @@ class LogManager:
 
     def switch_to_master(self) -> None:
         """Switch back to master (full uncompacted history)."""
-        self.write()  # Save current state first
+        self._flush_before_switch()  # Save current state first
         self.current_view = None
         self._persist_current_view()
         # log getter now returns branch when current_view is None
@@ -1874,7 +1968,11 @@ class LogManager:
         # Non-main views are intentionally not restored because doing so would
         # redirect later appends away from the requested branch. They must not
         # overwrite or clear the marker owned by the main branch either.
-        if self.current_branch != "main":
+        # Inspecting an unreadable main may select views in memory only.
+        if (
+            self.current_branch != "main"
+            or self.current_branch in self._unreadable_transcripts
+        ):
             return
         marker = self._current_view_marker()
         if self.current_view is None:
@@ -1903,6 +2001,16 @@ class LogManager:
             return
         if not name or "/" in name or "\\" in name or name not in self._views:
             logger.warning("Ignoring invalid current view marker: %r", name)
+            return
+        view = self._views[name]
+        if not view.messages and view.persisted_size:
+            # Bytes but no readable rows: selecting it would hide the readable
+            # history. Stay on master; a rewrite keeps its rows in a sidecar.
+            logger.warning(
+                "Ignoring current view %r: %s has no readable messages",
+                name,
+                view.persisted_path,
+            )
             return
         self.current_view = name
         logger.info("Restored active view: %s", name)
@@ -2423,6 +2531,80 @@ def _gen_read_jsonl(path: PathLike) -> Generator[Message, None, None]:
             message = _parse_jsonl_message(line, path, _file_mtime)
             if message is not None:
                 yield message
+
+
+def _preserve_skipped_rows(target: Path) -> None:
+    """Copy rows the tolerant reader skips to ``<name>.skipped`` before a rewrite.
+
+    A full rewrite writes only parsed messages, so an unreadable row (a hand-edit
+    typo, a field of the wrong type) would otherwise vanish from the logdir
+    on the next undo/edit/fork. The raw bytes are kept; the suffix keeps the
+    sidecar out of ``*.jsonl`` globs.
+    """
+    if not target.exists():
+        return
+    mtime = datetime.fromtimestamp(target.stat().st_mtime, tz=timezone.utc)
+    skipped = [
+        raw.rstrip(b"\r\n")
+        for raw in target.read_bytes().splitlines(keepends=True)
+        if raw.strip()
+        and _parse_jsonl_message(raw.decode("utf-8", errors="replace"), target, mtime)
+        is None
+    ]
+    if not skipped:
+        return
+    sidecar = target.with_name(target.name + ".skipped")
+    # Read and append through the same validated descriptor. Do not follow a
+    # recovery name that points at another file, even on platforms without
+    # O_NOFOLLOW (the lstat/fstat identity check covers that fallback).
+    flags = (
+        os.O_RDWR
+        | os.O_APPEND
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    mode = target.stat().st_mode & 0o777
+    try:
+        fd = os.open(sidecar, flags | os.O_CREAT | os.O_EXCL, mode)
+        created = True
+    except FileExistsError:
+        info = sidecar.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"Unsafe recovery file: {sidecar}") from None
+        fd = os.open(sidecar, flags)
+        opened = os.fstat(fd)
+        if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+            os.close(fd)
+            raise ValueError(
+                f"Recovery file changed while opening: {sidecar}"
+            ) from None
+        created = False
+    with os.fdopen(fd, "a+b") as file:
+        if os.name != "nt" and os.fstat(file.fileno()).st_mode & 0o077 & ~mode:
+            raise ValueError(f"Recovery file permissions exceed transcript: {sidecar}")
+        file.seek(0)
+        existing = file.read()
+        known = set(existing.splitlines())
+        new = [row for row in dict.fromkeys(skipped) if row not in known]
+        if created:
+            # Match the transcript's explicit sharing even under a restrictive
+            # umask. Do not chmod an existing sidecar owned by another writer.
+            if hasattr(os, "fchmod"):
+                os.fchmod(file.fileno(), mode)
+            else:
+                os.chmod(sidecar, mode)
+        # A previous interrupted write may have left an unterminated fragment.
+        # Keep it, but separate it from the next row so recovery stays usable.
+        if existing and not existing.endswith(b"\n"):
+            file.write(b"\n")
+        file.writelines(row + b"\n" for row in new)
+        file.flush()
+        os.fsync(file.fileno())
+    # Persist the recovery name before replacing the only original copy. Retry
+    # the barriers even when all rows are known after an earlier failed sync.
+    sync_directory(sidecar.parent)
+    logger.warning(f"Kept {len(new)} unreadable row(s) from {target} in {sidecar}")
 
 
 def _parse_jsonl_message(

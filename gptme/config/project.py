@@ -5,6 +5,7 @@ in workspace directories, with caching and local config merging.
 """
 
 import logging
+import stat
 from functools import lru_cache
 from pathlib import Path
 
@@ -70,9 +71,13 @@ def _read_optional_config(path: Path) -> str | None:
 
     A directory, FIFO, or unreadable path named ``gptme.toml`` is not a config
     file. Catch ``OSError`` (not only ``FileNotFoundError``) so the caller can
-    try the next candidate instead of aborting prompt assembly.
+    try the next candidate instead of aborting prompt assembly. Check for a
+    regular file first: opening a FIFO with no writer blocks forever rather
+    than raising.
     """
     try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            return None
         return _read_config_text(path)
     except OSError:
         return None

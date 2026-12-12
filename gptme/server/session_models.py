@@ -181,6 +181,12 @@ class ConversationSession(BaseSession):
     # user-authorized generation chain is successfully dispatched. Tells tool
     # workers not to continue the agent loop after their current tool completes.
     interrupted: bool = False
+    # Set on every session by a user stop, idle or not, and cleared on every
+    # session when a new turn is reserved (step, rerun, tool confirm, A2A or
+    # watch wake). Unlike ``interrupted``, step start does not reset it, so a
+    # stop on an idle session still blocks a later background-shell completion
+    # or peer wake from restarting the conversation (#5617).
+    shell_wake_stopped: bool = False
     last_error: str | None = None
     events: list[EventType] = field(default_factory=list)
     _events_offset: int = 0  # number of events trimmed from front of list
@@ -427,6 +433,23 @@ class SessionManager:
     def set_server_default_model(cls, model: str | None) -> None:
         """Record the process-wide server default model for watch-wake."""
         cls._server_default_model_full = model
+
+    @classmethod
+    def release_shell_wake_hold(
+        cls, conversation_id: str
+    ) -> list[tuple["ConversationSession", bool]]:
+        """Clear the idle-stop shell-wake hold on every session (#5617).
+
+        A stop sets the hold conversation-wide and shell wakes are keyed on the
+        job's origin session, so a resume from any tab must release it on all
+        of them. Caller holds ``conversation_lock``. Returns the previous
+        values so a failed dispatch can restore them.
+        """
+        previous = []
+        for sess in cls.get_sessions_for_conversation(conversation_id):
+            previous.append((sess, sess.shell_wake_stopped))
+            sess.shell_wake_stopped = False
+        return previous
 
     @classmethod
     def conversation_lock(cls, conversation_id: str) -> threading.RLock:
@@ -833,7 +856,9 @@ class SessionManager:
                     return False
                 # An explicit stop suppresses shell wakes, without changing
                 # the separate watch and subagent completion policy.
-                if shell_session_id is not None and session.interrupted:
+                if shell_session_id is not None and (
+                    session.interrupted or session.shell_wake_stopped
+                ):
                     return False
                 config = ChatConfig.load_or_create(
                     get_logs_dir() / conversation_id, ChatConfig()
@@ -879,6 +904,9 @@ class SessionManager:
                 session.generating_branch = branch
                 session.generating_since = datetime.now(tz=timezone.utc)
                 session.interrupted = False
+                # A watch wake restarts the conversation, so jobs launched by
+                # the resumed turn must be able to wake it again.
+                cls.release_shell_wake_hold(conversation_id)
         return cls._dispatch_reserved_step(
             conversation_id,
             session,
@@ -1004,7 +1032,14 @@ class SessionManager:
                 # in-process and deliver the same input again on the next ACP step.
                 # ACP ownership is per conversation: a newer plain observer
                 # (e.g. a web UI tab) does not release it.
-                if session.interrupted or any(item.use_acp for item in sessions):
+                # An idle stop sets only the shell-wake hold, so check it too.
+                # The hold is conversation-wide (release clears every session),
+                # so a tab opened after the stop must not lift it.
+                if (
+                    session.interrupted
+                    or any(item.shell_wake_stopped for item in sessions)
+                    or any(item.use_acp for item in sessions)
+                ):
                     return False
                 config = ChatConfig.load_or_create(logdir, ChatConfig())
                 # Same autowake policy as watch wake and the TUI: an explicit

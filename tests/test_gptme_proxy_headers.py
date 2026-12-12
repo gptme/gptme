@@ -452,3 +452,74 @@ def test_trace_id_is_stable_opaque_uuid() -> None:
     assert proxy_trace_id("acme-merger-plan") == proxy_trace_id(" acme-merger-plan ")
     assert proxy_trace_id("a") != proxy_trace_id("b")
     assert proxy_trace_id("conv-123") == "a8bc1cc7-b814-53e1-aeda-07b20c328a33"
+
+
+def _init_gptme_with_device_token(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    from gptme.config import get_config
+    from gptme.llm import llm_gptme
+
+    monkeypatch.delenv("LLM_PROXY_API_KEY", raising=False)
+    monkeypatch.delenv("GPTME_CLOUD_API_KEY", raising=False)
+    monkeypatch.delenv("GPTME_CLOUD_BASE_URL", raising=False)
+    monkeypatch.setattr(
+        llm_gptme, "_load_token", lambda *a, **k: {"access_token": "device-token"}
+    )
+    monkeypatch.setitem(llm_openai.clients, "gptme", MagicMock())
+    with patch.object(llm_openai, "_init_openai_client") as init_client:
+        llm_openai.init("gptme", get_config())
+    return init_client
+
+
+@pytest.mark.parametrize(
+    "proxy_url",
+    [
+        "https://evil.example/v1",
+        # A messages-path proxy is only trusted on a managed instance.
+        IN_CLUSTER_PROXY,
+    ],
+)
+def test_device_token_not_sent_to_foreign_proxy(
+    proxy_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without LLM_PROXY_API_KEY, a non-gptme LLM_PROXY_URL is bypassed (#6006).
+
+    The gptme token goes to gptme.ai directly, never to the proxy, and other
+    providers can keep using that proxy.
+    """
+    from gptme.llm.llm_gptme import DEFAULT_BASE_URL
+
+    monkeypatch.setenv("LLM_PROXY_URL", proxy_url)
+    init_client = _init_gptme_with_device_token(monkeypatch)
+    assert init_client.call_args.kwargs["api_key"] == "device-token"
+    assert init_client.call_args.kwargs["base_url"] == DEFAULT_BASE_URL
+
+
+@pytest.mark.parametrize("proxy_url", [MANAGED_PROXY, IN_CLUSTER_PROXY])
+def test_device_token_sent_to_gptme_proxy(
+    proxy_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_INSTANCE_ID", INSTANCE)
+    monkeypatch.setenv("LLM_PROXY_URL", proxy_url)
+    init_client = _init_gptme_with_device_token(monkeypatch)
+    assert init_client.call_args.kwargs["api_key"] == "device-token"
+    assert init_client.call_args.kwargs["base_url"] == proxy_url
+
+
+def test_device_token_used_without_proxy_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LLM_PROXY_URL", raising=False)
+    init_client = _init_gptme_with_device_token(monkeypatch)
+    assert init_client.call_args.kwargs["api_key"] == "device-token"
+
+
+def test_foreign_proxy_with_its_own_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    from gptme.config import get_config
+
+    monkeypatch.setenv("LLM_PROXY_URL", "https://proxy.example/v1")
+    monkeypatch.setenv("LLM_PROXY_API_KEY", "proxy-key")
+    monkeypatch.setitem(llm_openai.clients, "gptme", MagicMock())
+    with patch.object(llm_openai, "_init_openai_client") as init_client:
+        llm_openai.init("gptme", get_config())
+    assert init_client.call_args.kwargs["api_key"] == "proxy-key"
+    assert (
+        init_client.call_args.kwargs["base_url"] == "https://proxy.example/v1/messages"
+    )
