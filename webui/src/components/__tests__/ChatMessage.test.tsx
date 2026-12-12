@@ -794,24 +794,65 @@ describe('isSystemSuccessContent', () => {
       timestamp: '2026-11-29T07:47:46Z',
     };
 
-    it('shows the compact credit-limit cause inline after reload instead of the dump', () => {
-      render(
+    it.each([
+      ['wrapped', systemDump],
+      ['raw', { ...systemDump, content: creditDump }],
+    ])(
+      'shows the compact credit-limit cause inline after reload for a %s error',
+      (_kind, persistedError) => {
+        render(
+          <SettingsProvider>
+            <ChatMessage
+              message$={observable<Message>({
+                role: 'user',
+                content: 'say hi',
+                timestamp: '2026-11-29T07:47:45Z',
+              })}
+              nextLogMessage$={observable<Message | undefined>(persistedError)}
+              conversationId="test-conversation"
+              onRetry={jest.fn()}
+            />
+          </SettingsProvider>
+        );
+
+        expect(screen.getByText(description)).toBeInTheDocument();
+        expect(screen.queryByText(/previous_errors/)).not.toBeInTheDocument();
+      }
+    );
+
+    it('does not flag a prompt for a non-error system message containing credit JSON', () => {
+      const prompt: Message = {
+        role: 'user',
+        content: 'run it',
+        timestamp: '2026-11-29T07:47:45Z',
+      };
+      expect(
+        persistedPromptError(prompt, { ...systemDump, content: `Command output:\n${creditDump}` })
+      ).toBeUndefined();
+      expect(persistedPromptError(prompt, systemDump)).toBe(description);
+    });
+
+    it.each<Partial<Message>>([
+      { call_id: 'call_1' },
+      { metadata: { tool_call: 0 } },
+      { metadata: { tool: 'shell' } },
+      { metadata: { tool_status: 'failed' } },
+    ])('keeps a tool credit dump as plain text with provenance %j', (provenance) => {
+      const toolError = { ...systemDump, ...provenance };
+      const view = render(
         <SettingsProvider>
           <ChatMessage
-            message$={observable<Message>({
-              role: 'user',
-              content: 'say hi',
-              timestamp: '2026-11-29T07:47:45Z',
-            })}
-            nextLogMessage$={observable<Message | undefined>(systemDump)}
+            message$={observable<Message>(toolError)}
             conversationId="test-conversation"
-            onRetry={jest.fn()}
           />
         </SettingsProvider>
       );
 
-      expect(screen.getByText(description)).toBeInTheDocument();
-      expect(screen.queryByText(/previous_errors/)).not.toBeInTheDocument();
+      expect(screen.queryByText(description)).not.toBeInTheDocument();
+      expect(view.container.querySelector('details')).toBeNull();
+      expect(view.container).toHaveTextContent(/previous_errors/);
+      // Direct tool commands can follow a user row, not just an assistant.
+      expect(persistedPromptError({ role: 'user', content: '/shell' }, toolError)).toBeUndefined();
     });
 
     it('renders the persisted credit-limit dump with collapsed technical details', () => {
