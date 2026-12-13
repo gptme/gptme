@@ -2879,7 +2879,7 @@ def subagent_wait_any(
         ``"failure"`` / ``"clarification_needed"``) and ``"result"`` keys.
 
     Raises:
-        ValueError: If ``agent_ids`` is empty.
+        ValueError: If ``agent_ids`` is empty or contains an unknown ID.
         TimeoutError: If no agent completes within ``timeout`` seconds.
 
     Example::
@@ -2900,7 +2900,8 @@ def subagent_wait_any(
     # Waiting is a read: BatchJob's workers inherit this conversation's context,
     # so each ID resolves to this conversation's run (or its shadowed copy).
     for aid in agent_ids:
-        _find_subagent(aid, newest=True)
+        if _find_subagent(aid, newest=True) is None:
+            raise ValueError(f"Subagent with ID {aid} not found.")
     from .batch import BatchJob
 
     job = BatchJob(agent_ids=list(agent_ids))

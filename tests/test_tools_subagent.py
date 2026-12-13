@@ -1,4 +1,5 @@
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -3899,6 +3900,62 @@ def test_subagent_wait_any_raises_on_empty_list():
         subagent_wait_any([])
 
 
+def test_subagent_wait_any_raises_on_unknown_id(tmp_path: Path):
+    """An unknown ID must raise before waiting instead of winning as a failure."""
+    import threading
+
+    from gptme.tools.subagent import Subagent, _subagents_lock, subagent_wait_any
+
+    release = threading.Event()
+    logdir = tmp_path / "real"
+    logdir.mkdir()
+    thread = threading.Thread(target=release.wait, daemon=True)
+    real = Subagent(
+        agent_id="wait-any-real",
+        prompt="real task",
+        thread=thread,
+        logdir=logdir,
+        model=None,
+    )
+    with _subagents_lock:
+        _subagents.append(real)
+    thread.start()
+    try:
+        with pytest.raises(ValueError, match="not found"):
+            subagent_wait_any(["wait-any-real", "wait-any-reall"], timeout=5)
+        assert real.is_running()
+    finally:
+        release.set()
+        thread.join(timeout=5)
+        with _subagents_lock:
+            _subagents.remove(real)
+
+
+@contextmanager
+def _registered_wait_agents(*agent_ids: str):
+    """Register lightweight agents so wait_any's up-front ID check succeeds."""
+    from gptme.tools.subagent import Subagent, _subagents_lock
+
+    agents = [
+        Subagent(
+            agent_id=aid,
+            prompt="test",
+            thread=None,
+            logdir=Path("/tmp"),
+            model=None,
+        )
+        for aid in agent_ids
+    ]
+    with _subagents_lock:
+        _subagents.extend(agents)
+    try:
+        yield
+    finally:
+        with _subagents_lock:
+            for sa in agents:
+                _subagents.remove(sa)
+
+
 def test_subagent_wait_any_returns_first_completed():
     """subagent_wait_any should return the first agent that completes."""
     from unittest.mock import patch
@@ -3914,7 +3971,10 @@ def test_subagent_wait_any_returns_first_completed():
         # "slow" blocks longer — in practice the thread pool handles it
         return {"status": "success", "result": "slow result"}
 
-    with patch("gptme.tools.subagent.batch.subagent_wait", side_effect=fake_wait):
+    with (
+        _registered_wait_agents("fast", "slow"),
+        patch("gptme.tools.subagent.batch.subagent_wait", side_effect=fake_wait),
+    ):
         first_id, result = subagent_wait_any(["fast", "slow"], timeout=10)
 
     assert first_id in ("fast", "slow")
@@ -3937,6 +3997,7 @@ def test_subagent_wait_any_timeout_raises():
         return {"status": "running", "result": None}
 
     with (
+        _registered_wait_agents("a", "b"),
         patch(
             "gptme.tools.subagent.batch.subagent_wait", side_effect=still_running_wait
         ),
@@ -3995,9 +4056,15 @@ def test_subagent_wait_any_returns_child_timeout():
 
     from gptme.tools.subagent import subagent_wait_any
 
-    with patch(
-        "gptme.tools.subagent.batch.subagent_wait",
-        return_value={"status": "timeout", "result": "Process killed after 1s timeout"},
+    with (
+        _registered_wait_agents("expired"),
+        patch(
+            "gptme.tools.subagent.batch.subagent_wait",
+            return_value={
+                "status": "timeout",
+                "result": "Process killed after 1s timeout",
+            },
+        ),
     ):
         first_id, result = subagent_wait_any(["expired"], timeout=1)
 
