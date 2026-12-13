@@ -556,8 +556,9 @@ def test_proc_comm_and_wrapper_chain_depth(
 
 
 def test_kill_promoted_targets_inner_bash_under_sandbox(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, isolate_user_config: Path
 ) -> None:
+    import gptme.config as config_module
     from gptme.tools.shell_background import (
         list_background_jobs,
         reset_background_jobs,
@@ -568,23 +569,43 @@ def test_kill_promoted_targets_inner_bash_under_sandbox(
     set_shell(shell)
     killed: list[int] = []
     inner_bash = 424242
-    monkeypatch.setattr(ShellSession, "_command_parent_pid", lambda self: inner_bash)
-    monkeypatch.setattr(shell_module, "_kill_descendants", killed.append)
+    # The env var stays on the shared fixture monkeypatch: undoing it early is
+    # harmless, and pytest restores it after every fixture has torn down.
     monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0.05")
-    monkeypatch.setattr(
-        "gptme.tools.shell_background._current_log_dir", lambda: tmp_path / "log"
-    )
-    try:
-        messages = list(
-            shell_module.execute_shell_impl("sleep 5", logdir=None, timeout=10)
+    # Attribute patches go on a private MonkeyPatch. Undoing the shared one
+    # before cleanup would also undo the autouse isolation fixtures (config
+    # path, memory dirs, ...) while the promotion's publish thread still runs
+    # (gptme/gptme#6238).
+    with pytest.MonkeyPatch.context() as local:
+        local.setattr(ShellSession, "_command_parent_pid", lambda self: inner_bash)
+        local.setattr(shell_module, "_kill_descendants", killed.append)
+        local.setattr(
+            "gptme.tools.shell_background._current_log_dir",
+            lambda: tmp_path / "log",
         )
-        assert "Promoted" in messages[-1].content
-        list_background_jobs()[0].kill()
-        assert killed == [inner_bash]
-    finally:
-        monkeypatch.undo()
-        shell.close()
-        reset_background_jobs()
+        job = None
+        try:
+            messages = list(
+                shell_module.execute_shell_impl("sleep 5", logdir=None, timeout=10)
+            )
+            assert "Promoted" in messages[-1].content
+            job = list_background_jobs()[0]
+            assert job.log_dir == tmp_path / "log"
+            job.kill()
+            assert killed == [inner_bash]
+        finally:
+            shell.close()
+            reset_background_jobs()
+            # Publishing ends by clearing the close callback. Wait for it while
+            # the local patches still apply; it must not outlive this test.
+            deadline = time.monotonic() + 10
+            while job is not None and job._close_callback is not None:
+                assert time.monotonic() < deadline, "promoted job never published"
+                time.sleep(0.01)
+    assert job is not None
+    assert job.is_output_complete()
+    # Cleanup ran with the fixture isolation intact, and left it intact.
+    assert config_module.config_path == str(isolate_user_config)
 
 
 def _bwrap_works() -> bool:
