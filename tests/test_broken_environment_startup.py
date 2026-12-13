@@ -132,3 +132,69 @@ def test_credential_writers_still_reject_a_broken_directory(
     with pytest.raises(OSError, match="[Nn]ot a directory"):
         credentials.set_stored_api_key("openai", "sk-test")
     assert bad.read_text() == "preserve me"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires unprivileged symlink creation")
+@pytest.mark.parametrize("dangling_parent", [False, True])
+def test_doctor_rejects_dangling_logs_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dangling_parent: bool
+) -> None:
+    from gptme.cli.doctor import CheckStatus, _check_permissions
+
+    link = tmp_path / "dangling"
+    link.symlink_to(tmp_path / "missing", target_is_directory=True)
+    logs = link / "logs" if dangling_parent else link
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    result = next(r for r in _check_permissions() if r.name == "Permissions: Logs")
+    assert result.status == CheckStatus.ERROR
+    assert str(link) in (result.fix_hint or "")
+    assert link.is_symlink()
+    assert not (tmp_path / "missing").exists()
+
+
+def test_init_paths_continues_after_obstructed_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme import dirs
+
+    obstruction = tmp_path / "file"
+    obstruction.write_text("keep")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(obstruction))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(obstruction / "logs"))
+    dirs._init_paths()
+    assert dirs.get_data_dir().is_dir()
+    assert obstruction.read_text() == "keep"
+
+
+def test_credential_readers_ignore_directory_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme import credentials
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    store = credentials.get_credentials_dir() / "credentials.toml"
+    store.mkdir(parents=True)
+    assert credentials.list_stored_credentials() == []
+    assert credentials.get_stored_api_key("openai") is None
+    assert store.is_dir()
+
+
+@pytest.mark.parametrize("obstructed", [False, True])
+def test_doctor_checks_missing_logs_without_creating_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, obstructed: bool
+) -> None:
+    from gptme.cli.doctor import CheckStatus, _check_permissions
+
+    parent = tmp_path / "parent"
+    if obstructed:
+        parent.write_text("keep")
+    logs = parent / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    result = next(r for r in _check_permissions() if r.name == "Permissions: Logs")
+    assert result.status == (CheckStatus.ERROR if obstructed else CheckStatus.OK)
+    assert not logs.exists()
+    if obstructed:
+        assert parent.read_text() == "keep"
+    else:
+        assert not parent.exists()

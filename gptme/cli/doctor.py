@@ -1052,7 +1052,7 @@ def _check_permissions(verbose: bool = False) -> list[CheckResult]:
     # Check logs directory (create=False: a diagnostic must not crash, or create
     # directories, while looking at a broken environment)
     logs_dir = get_logs_dir(create=False)
-    if logs_dir.exists() and not logs_dir.is_dir():
+    if (logs_dir.exists() or logs_dir.is_symlink()) and not logs_dir.is_dir():
         results.append(
             CheckResult(
                 name="Permissions: Logs",
@@ -1082,7 +1082,9 @@ def _check_permissions(verbose: bool = False) -> list[CheckResult]:
             )
     else:
         # Will be created on first use, if the nearest existing parent allows it
-        parent = next((p for p in logs_dir.parents if p.exists()), None)
+        parent = next(
+            (p for p in logs_dir.parents if p.exists() or p.is_symlink()), None
+        )
         if (
             parent is None
             or not parent.is_dir()
