@@ -4,6 +4,8 @@ Log is an immutable wrapper around a list of Messages with JSON serialization.
 LogManager handles conversation persistence, branching, views, and file locking.
 """
 
+import errno
+import hashlib
 import importlib
 import json
 import logging
@@ -155,24 +157,24 @@ def _jsonl_ends_with_newline(output: Path) -> bool:
 
 def _append_payload_if_size(
     output: Path,
-    payload: str,
+    payload: str | bytes,
     expected_size: int,
     expected_file_id: tuple[int, int] | None = None,
+    *,
+    on_write: Callable[[int, int, tuple[int, int]], None] | None = None,
 ) -> tuple[Literal["ok", "mismatch", "raced"], int, tuple[int, int] | None]:
-    """Append ``payload`` only while ``output`` is still ``expected_size`` bytes.
+    """Append only to the expected inode and size, without writing on mismatch.
 
-    When ``expected_file_id`` is given, the opened fd must also be that inode:
-    a same-size ``os.replace`` between the tail read and this open is a
-    mismatch, not our file.
-
-    Returns ``(status, size, file_id)``. ``mismatch`` means the file changed
-    before this write, so nothing was written. ``raced`` means the payload was
-    written, but the fd is not ``expected_size`` plus those bytes. ``size`` is
-    the fd size observed with that status. ``file_id`` is ``(st_dev, st_ino)``
-    of that fd, so the caller can tell a same-size ``os.replace`` from growth
-    of the inode that was written.
+    The undo retry supplies bytes to make a single unbuffered append. Its
+    observer receives the actual byte count and end offset from this file
+    description before fstat or close can raise. A short write leaves only
+    the prefix acknowledged by that syscall; there is no implicit flush.
     """
-    with open(output, "a", encoding="utf-8") as file:
+    with (
+        open(output, "ab", buffering=0)
+        if isinstance(payload, bytes)
+        else open(output, "a", encoding="utf-8")
+    ) as file:
         info = os.fstat(file.fileno())
         size_now = info.st_size
         file_id = (info.st_dev, info.st_ino)
@@ -180,12 +182,19 @@ def _append_payload_if_size(
             expected_file_id is not None and file_id != expected_file_id
         ):
             return "mismatch", size_now, file_id
-        file.write(payload)
-        file.flush()
-        info = os.fstat(file.fileno())
-        size_after = info.st_size
-        file_id = (info.st_dev, info.st_ino)
-    if size_after != expected_size + _text_append_bytes(payload):
+        if isinstance(payload, bytes):
+            count = os.write(file.fileno(), payload)
+            if count and on_write is not None:
+                on_write(count, os.lseek(file.fileno(), 0, os.SEEK_CUR), file_id)
+            if count != len(payload):
+                raise OSError(errno.EIO, "short transcript append", output)
+            payload_size = len(payload)
+        else:
+            file.write(payload)  # type: ignore[arg-type]
+            file.flush()
+            payload_size = _text_append_bytes(payload)
+        size_after = os.fstat(file.fileno()).st_size
+    if size_after != expected_size + payload_size:
         return "raced", size_after, file_id
     return "ok", size_after, file_id
 
@@ -200,10 +209,11 @@ def _log_from_disk(log: "Log", output: Path) -> "Log":
         persisted_path=output.resolve(),
         persisted_size=disk.persisted_size,
         persisted_file_id=disk.persisted_file_id,
+        _retry=_TranscriptRetry(),
     )
 
 
-def _text_append_bytes(payload: str) -> int:
+def _encoded_append(payload: str) -> bytes:
     """Bytes text-mode ``open(..., "a")`` writes for ``payload``.
 
     The default newline translation expands each line feed to ``os.linesep``.
@@ -214,7 +224,11 @@ def _text_append_bytes(payload: str) -> int:
     linesep = os.linesep.encode("utf-8")
     if linesep != b"\n":
         raw = raw.replace(b"\n", linesep)
-    return len(raw)
+    return raw
+
+
+def _text_append_bytes(payload: str) -> int:
+    return len(_encoded_append(payload))
 
 
 def _append_covers_foreign_bytes(
@@ -228,6 +242,40 @@ def _append_covers_foreign_bytes(
     """
     expected = 0 if cursor is None else cursor
     return written_size - _text_append_bytes(payload) != expected
+
+
+def _jsonl_row_fingerprint(row: str) -> bytes:
+    """Compare complete serialized rows independent of JSON object key order."""
+    normalized = json.dumps(json.loads(row), sort_keys=True)
+    return hashlib.sha256(normalized.encode("utf-8")).digest()
+
+
+@dataclass(frozen=True)
+class _RetryFragment:
+    file_id: tuple[int, int]
+    start: int
+    pending_offset: int
+    row: bytes
+    size: int
+
+
+@dataclass
+class _UndoRebase:
+    """Fingerprint of the exact JSONL prefix replaced before a failed sync."""
+
+    rows: int
+    saved_pending: int
+    digest: bytes
+    # Pending offsets whose guarded writes published complete rows.
+    emitted: dict[int, bytes] = field(default_factory=dict)
+    fragment: _RetryFragment | None = None
+
+
+@dataclass
+class _TranscriptRetry:
+    """Shared by pending messages until the next persisted cursor is created."""
+
+    undo_rebased: _UndoRebase | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -250,6 +298,9 @@ class Log:
     # In-memory baseline after load-time attachment snapshotting. Unlike
     # persisted, these objects may contain hashes not yet present on disk.
     loaded: tuple[Message, ...] | None = field(default=None, compare=False, repr=False)
+    _retry: _TranscriptRetry = field(
+        default_factory=_TranscriptRetry, compare=False, repr=False
+    )
 
     def __getitem__(self, key):
         return self.messages[key]
@@ -478,6 +529,151 @@ class Log:
                 return None
         return tuple(on_disk)
 
+    def _retry_undo_rebase(self, output: Path, rebase: _UndoRebase) -> "Log | None":
+        """Sync a known published prefix, preserving any append to that prefix."""
+        target = output.resolve()
+        baseline = self.loaded if self.loaded is not None else self.persisted
+        pending = self.messages[len(self.persisted) :]
+        if (
+            target != self.persisted_path
+            or len(pending) < rebase.saved_pending
+            or any(old is not new for old, new in zip(baseline, self.messages))
+        ):
+            return None  # A local edit or a different destination wins.
+        try:
+            with target.open("rb") as file:
+                info = os.fstat(file.fileno())
+                mtime = datetime.fromtimestamp(info.st_mtime, tz=timezone.utc)
+                digest = hashlib.sha256()
+                messages: list[Message] = []
+                damaged = False
+                file_id = (info.st_dev, info.st_ino)
+                repair = None
+                read_size = 0
+                for index, raw in enumerate(file):
+                    start = read_size
+                    read_size += len(raw)
+                    if index < rebase.rows:
+                        digest.update(raw)
+                    elif index == rebase.rows and digest.digest() != rebase.digest:
+                        return None  # A divergent rewrite is not a retry.
+                    if not raw.endswith(b"\n"):
+                        fragment = rebase.fragment
+                        if (
+                            index >= rebase.rows
+                            and fragment is not None
+                            and file_id == fragment.file_id
+                            and start == fragment.start
+                            and raw == fragment.row[: fragment.size]
+                        ):
+                            repair = fragment
+                        else:
+                            damaged = True
+                    elif raw.strip():
+                        msg = _parse_jsonl_message(
+                            raw.decode("utf-8", errors="replace"), target, mtime
+                        )
+                        if msg is None:
+                            damaged = True
+                        else:
+                            messages.append(msg)
+        except FileNotFoundError:
+            return None
+        if digest.digest() != rebase.digest:
+            return None
+        if damaged:
+            # A live writer may be finishing a row. Do not replace its file.
+            raise BlockingIOError(
+                errno.EAGAIN, "incomplete undo retry transcript", target
+            )
+        first_saved = rebase.rows - rebase.saved_pending
+        if any(
+            disk.to_dict() != json.loads(json.dumps(ours.to_dict()))
+            for disk, ours in zip(messages[first_saved : rebase.rows], pending)
+        ):
+            return None  # The caller changed values which it had already written.
+
+        # The tempfile was already fsynced. Retry the failed namespace barrier
+        # before acknowledging its contents or appending any additional rows.
+        sync_directory(target.parent)
+        retained: Counter[bytes] = Counter()
+        if rebase.emitted:
+            fingerprints = set(rebase.emitted.values())
+            for msg in messages[rebase.rows :]:
+                fingerprint = _jsonl_row_fingerprint(json.dumps(msg.to_dict()))
+                if fingerprint in fingerprints:
+                    retained[fingerprint] += 1
+        extra: list[tuple[int, Message, str, bytes]] = []
+        for offset, msg in enumerate(
+            pending[rebase.saved_pending :], start=rebase.saved_pending
+        ):
+            row = json.dumps(msg.to_dict())
+            fingerprint = _jsonl_row_fingerprint(row)
+            if rebase.emitted.get(offset) == fingerprint and retained[fingerprint]:
+                # Like the regular append retry, consume each exact row once.
+                retained[fingerprint] -= 1
+            else:
+                extra.append((offset, msg, row, fingerprint))
+        rows = [_encoded_append(row + "\n") for _, _, row, _ in extra]
+        skip = 0
+        if repair is not None:
+            if not extra or (extra[0][0], rows[0]) != (
+                repair.pending_offset,
+                repair.row,
+            ):
+                raise BlockingIOError(
+                    errno.EAGAIN, "pending row changed during undo retry", target
+                )
+            skip = repair.size
+        if extra:
+            payload = rows[0][skip:] + b"".join(rows[1:])
+
+            def record_write(count: int, end: int, written_id: tuple[int, int]) -> None:
+                # O_APPEND places the bytes after any independent append. The
+                # descriptor offset belongs to this write, not the global EOF.
+                pos = end - count
+                for (offset, _, _, fingerprint), row in zip(extra, rows):
+                    needed = len(row) - skip if offset == extra[0][0] else len(row)
+                    if count < needed:
+                        if count:
+                            prefix = len(row) - needed
+                            rebase.fragment = _RetryFragment(
+                                written_id, pos - prefix, offset, row, prefix + count
+                            )
+                        break
+                    rebase.emitted[offset] = fingerprint
+                    rebase.fragment = None
+                    pos += needed
+                    count -= needed
+
+            status, read_size, actual_id = _append_payload_if_size(
+                target, payload, read_size, file_id, on_write=record_write
+            )
+            current = target.stat()
+            if status == "mismatch" or actual_id != (current.st_dev, current.st_ino):
+                # Another writer changed the snapshot; let the caller retry
+                # rather than replacing the log and discarding their writes.
+                raise BlockingIOError(
+                    errno.EAGAIN, "transcript changed during undo retry", target
+                )
+            if status == "raced":
+                latest = Log.read_jsonl(target)
+                if latest.persisted_file_id != file_id:
+                    raise BlockingIOError(
+                        errno.EAGAIN, "transcript changed during undo retry", target
+                    )
+                return latest
+            messages.extend(msg for _, msg, _, _ in extra)
+        return self.replace(
+            loaded=None,
+            messages=messages,
+            persisted=tuple(messages),
+            persisted_path=target,
+            persisted_size=read_size,
+            persisted_file_id=file_id,
+            _retry=_TranscriptRetry(),
+        )
+
     def write_jsonl(self, path: PathLike, *, append: bool = False) -> "Log":
         output = Path(path)
         if append and self.persisted_path == output.resolve() and output.exists():
@@ -502,6 +698,10 @@ class Log:
                 and _unchanged_since_persisted(self, output)
             ):
                 return self
+        if append and (rebase := self._retry.undo_rebased) is not None:
+            recovered = self._retry_undo_rebase(output, rebase)
+            if recovered is not None:
+                return recovered
         append_safe = append and self._can_append(output)
         start = len(self.persisted) if append_safe else 0
         messages = self.messages
@@ -632,6 +832,7 @@ class Log:
                 persisted_path=output.resolve(),
                 persisted_size=acked_size,
                 persisted_file_id=(info.st_dev, info.st_ino),
+                _retry=_TranscriptRetry(),
             )
         if append_safe:
             # Materialize only the unsaved suffix so its byte length can be
@@ -668,28 +869,45 @@ class Log:
             _preserve_skipped_rows(target)
             existing_mode = target.stat().st_mode if target.exists() else None
             temp_path: Path | None = None
-            streamed = (json.dumps(msg.to_dict()) + "\n" for msg in messages[start:])
+            digest = hashlib.sha256() if undone is not None else None
+
+            def rewritten_rows() -> Iterator[str]:
+                for msg in messages[start:]:
+                    row = json.dumps(msg.to_dict())
+                    if digest is not None:
+                        # Match default text-mode newline translation.
+                        digest.update((row + os.linesep).encode("utf-8"))
+                    yield row + "\n"
+
             try:
                 with NamedTemporaryFile(
                     mode="w", encoding="utf-8", dir=target.parent, delete=False
-                ) as file:
-                    temp_path = Path(file.name)
-                    file.writelines(streamed)
-                    file.flush()
+                ) as temp:
+                    temp_path = Path(temp.name)
+                    temp.writelines(rewritten_rows())
+                    temp.flush()
                     if existing_mode is not None:
                         # fchmod is Unix-only; chmod-by-path is the Windows
                         # fallback. Either way the mode lands before fsync so
                         # a crash after replacement cannot revive the temp
                         # file's default permissions.
                         if hasattr(os, "fchmod"):
-                            os.fchmod(file.fileno(), existing_mode)
+                            os.fchmod(temp.fileno(), existing_mode)
                         else:
                             os.chmod(temp_path, existing_mode)
-                    os.fsync(file.fileno())
+                    os.fsync(temp.fileno())
                 os.replace(temp_path, target)
                 # Direct rewrite callers (fork, undo, edit) acknowledge here
                 # without a later write(sync=True). No-op on Windows.
-                sync_directory(target.parent)
+                try:
+                    sync_directory(target.parent)
+                except OSError:
+                    if digest is not None:
+                        saved_pending = len(self.messages) - len(self.persisted)
+                        self._retry.undo_rebased = _UndoRebase(
+                            len(messages), saved_pending, digest.digest()
+                        )
+                    raise
             finally:
                 if temp_path is not None:
                     temp_path.unlink(missing_ok=True)
@@ -703,6 +921,7 @@ class Log:
             persisted_path=output.resolve(),
             persisted_size=info.st_size,
             persisted_file_id=(info.st_dev, info.st_ino),
+            _retry=_TranscriptRetry(),
         )
 
     def print(self, show_hidden: bool = False) -> int:
