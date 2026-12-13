@@ -11,13 +11,20 @@ from unittest.mock import patch
 
 import pytest
 
+from gptme.tools.subagent import batch
 from gptme.tools.subagent.batch import (
     BatchJob,
     subagent_batch,
     subagent_parallel,
     subagent_pipeline,
 )
-from gptme.tools.subagent.types import ReturnType, SubagentBudget
+from gptme.tools.subagent.types import (
+    ReturnType,
+    Subagent,
+    SubagentBudget,
+    _subagents,
+    _subagents_lock,
+)
 
 # ---------------------------------------------------------------------------
 # SubagentBudget unit tests
@@ -891,6 +898,68 @@ class TestSubagentParallelMaxConcurrent:
         # Should return within 2× the overall timeout, not wait for the 5s worker
         assert elapsed < 3.0, f"shutdown blocked for {elapsed:.1f}s (expected <3s)"
         assert results[0]["status"] in {"timeout", "cancelled"}
+
+    @pytest.mark.slow
+    def test_max_concurrent_timeout_reports_timeout_and_cancels(self, tmp_path):
+        """A capped agent that exceeds the overall timeout reports "timeout" and
+        is cancelled, matching the uncapped path.
+
+        Regression for the capped path calling subagent_wait() with a rounded-down
+        timeout: the worker's wait expired before the outer deadline, the live
+        agent's "running" status was stored as the final result, and the timeout
+        handler that cancels never ran.
+        """
+        spawned: dict[str, tuple[Subagent, threading.Event]] = {}
+        cancelled_ids: list[str] = []
+        real_cancel = batch.subagent_cancel
+
+        def fake_subagent(agent_id, prompt, **kwargs):
+            stop = threading.Event()
+            thread = threading.Thread(target=lambda: stop.wait(30), daemon=True)
+            logdir = tmp_path / agent_id
+            logdir.mkdir()
+            sa = Subagent(
+                agent_id=agent_id,
+                prompt=prompt,
+                thread=thread,
+                logdir=logdir,
+                model=None,
+            )
+            with _subagents_lock:
+                _subagents.append(sa)
+            thread.start()
+            spawned[agent_id] = (sa, stop)
+
+        def spy_cancel(agent_id):
+            cancelled_ids.append(agent_id)
+            return real_cancel(agent_id)
+
+        try:
+            with (
+                patch.object(batch, "subagent", side_effect=fake_subagent),
+                patch.object(batch, "subagent_cancel", side_effect=spy_cancel),
+            ):
+                start = time.monotonic()
+                results = subagent_parallel(
+                    [("slow-capped", "task")], timeout=3, max_concurrent=2
+                )
+                elapsed = time.monotonic() - start
+
+            result = results[0]
+            sa = spawned["slow-capped"][0]
+            assert result["status"] == "timeout", (
+                f"expected timeout, got status={result['status']!r} "
+                f"result={result['result']!r} after {elapsed:.1f}s"
+            )
+            assert result["result"] == "Timed out after 3s"
+            assert "slow-capped" in cancelled_ids, "timed-out agent was not cancelled"
+            assert sa.status().status == "cancelled"
+        finally:
+            for _, stop in spawned.values():
+                stop.set()
+            for sa, _ in spawned.values():
+                if sa.thread is not None:
+                    sa.thread.join(timeout=5)
 
     def test_cancel_on_failure_race_between_check_and_inflight_registration(self):
         """cancel_on_failure race: an agent spawns after the initial cancel_event check
