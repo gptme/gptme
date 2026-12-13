@@ -7,6 +7,7 @@ preservation, branch scoping, and one real cross-process publication (a
 separate interpreter writes the queue record).
 """
 
+import shutil
 import subprocess
 import sys
 import unittest.mock
@@ -294,6 +295,7 @@ def test_step_resume_clears_stale_sibling_interrupt_for_peer_wake(
     finally:
         SessionManager.remove_session(stopped.id)
         SessionManager.remove_session(resumed.id)
+        shutil.rmtree(logdir, ignore_errors=True)
 
 
 def test_watch_wake_clears_stale_sibling_interrupt_for_peer_wake(
@@ -342,6 +344,7 @@ def test_watch_wake_clears_stale_sibling_interrupt_for_peer_wake(
     finally:
         SessionManager.remove_session(stopped.id)
         SessionManager.remove_session(newer.id)
+        shutil.rmtree(logdir, ignore_errors=True)
 
 
 def test_autowake_opt_out_defers(
