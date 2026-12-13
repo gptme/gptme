@@ -29,7 +29,7 @@ if os.name == "nt":
         pass
 from collections import Counter
 from collections.abc import Callable, Generator, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
@@ -160,6 +160,8 @@ def _append_payload_if_size(
     payload: str,
     expected_size: int,
     expected_file_id: tuple[int, int] | None = None,
+    *,
+    on_write_error: Callable[[int], None] | None = None,
 ) -> tuple[Literal["ok", "mismatch", "raced"], int, tuple[int, int] | None]:
     """Append ``payload`` only while ``output`` is still ``expected_size`` bytes.
 
@@ -173,20 +175,45 @@ def _append_payload_if_size(
     the fd size observed with that status. ``file_id`` is ``(st_dev, st_ino)``
     of that fd, so the caller can tell a same-size ``os.replace`` from growth
     of the inode that was written.
+
+    If writing raises, report the prefix of complete rows visible on the
+    guarded inode. Never report rows on a guard mismatch (no write attempted).
     """
-    with open(output, "a", encoding="utf-8") as file:
-        info = os.fstat(file.fileno())
-        size_now = info.st_size
-        file_id = (info.st_dev, info.st_ino)
-        if size_now != expected_size or (
-            expected_file_id is not None and file_id != expected_file_id
-        ):
-            return "mismatch", size_now, file_id
-        file.write(payload)
-        file.flush()
-        info = os.fstat(file.fileno())
-        size_after = info.st_size
-        file_id = (info.st_dev, info.st_ino)
+    mode = "a+" if on_write_error is not None else "a"
+    with ExitStack() as stack:
+        reader = None
+        try:
+            with open(output, mode, encoding="utf-8") as file:
+                info = os.fstat(file.fileno())
+                size_now = info.st_size
+                file_id = (info.st_dev, info.st_ino)
+                if size_now != expected_size or (
+                    expected_file_id is not None and file_id != expected_file_id
+                ):
+                    return "mismatch", size_now, file_id
+                if on_write_error is not None:
+                    # Keep this inode readable across close: close can flush
+                    # pending bytes, and the path may already be replaced.
+                    reader = stack.enter_context(os.fdopen(os.dup(file.fileno()), "rb"))
+                file.write(payload)
+                file.flush()
+                info = os.fstat(file.fileno())
+                size_after = info.st_size
+                file_id = (info.st_dev, info.st_ino)
+        except OSError:
+            if reader is not None and on_write_error is not None:
+                matched = 0
+                try:
+                    reader.seek(expected_size)
+                    for row in payload.split("\n")[:-1]:
+                        expected = _encoded_append(row + "\n")
+                        if reader.readline(len(expected)) != expected:
+                            break
+                        matched += 1
+                except OSError:
+                    pass  # Retain the original write error.
+                on_write_error(matched)
+            raise
     if size_after != expected_size + _text_append_bytes(payload):
         return "raced", size_after, file_id
     return "ok", size_after, file_id
@@ -206,7 +233,7 @@ def _log_from_disk(log: "Log", output: Path) -> "Log":
     )
 
 
-def _text_append_bytes(payload: str) -> int:
+def _encoded_append(payload: str) -> bytes:
     """Bytes text-mode ``open(..., "a")`` writes for ``payload``.
 
     The default newline translation expands each line feed to ``os.linesep``.
@@ -217,7 +244,11 @@ def _text_append_bytes(payload: str) -> int:
     linesep = os.linesep.encode("utf-8")
     if linesep != b"\n":
         raw = raw.replace(b"\n", linesep)
-    return len(raw)
+    return raw
+
+
+def _text_append_bytes(payload: str) -> int:
+    return len(_encoded_append(payload))
 
 
 def _append_covers_foreign_bytes(
@@ -246,7 +277,7 @@ class _UndoRebase:
     rows: int
     saved_pending: int
     digest: bytes
-    # Pending offsets whose guarded writes completed before acknowledgment.
+    # Pending offsets whose guarded writes published complete rows.
     emitted: dict[int, bytes] = field(default_factory=dict)
 
 
@@ -580,16 +611,18 @@ class Log:
                 extra.append((offset, msg, row, fingerprint))
         if extra:
             payload = "".join(row + "\n" for _, _, row, _ in extra)
+
+            def record_emitted(count: int) -> None:
+                rebase.emitted.update(
+                    (offset, fingerprint) for offset, _, _, fingerprint in extra[:count]
+                )
+
             status, read_size, actual_id = _append_payload_if_size(
-                target, payload, read_size, file_id
+                target, payload, read_size, file_id, on_write_error=record_emitted
             )
             if status != "mismatch":
-                # Even a raced write reported by the helper emitted all rows.
-                # On an inode change, only rows retained in the next verified
-                # snapshot will be skipped; those lost with the old inode retry.
-                rebase.emitted.update(
-                    (offset, fingerprint) for offset, _, _, fingerprint in extra
-                )
+                # Successful and raced returns both emitted the whole payload.
+                record_emitted(len(extra))
             current = target.stat()
             if status == "mismatch" or actual_id != (current.st_dev, current.st_ino):
                 # Another writer changed the snapshot; let the caller retry

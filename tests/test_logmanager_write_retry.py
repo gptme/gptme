@@ -1,9 +1,11 @@
 """Regression coverage for retrying failed transcript writes."""
 
+from builtins import open as real_open
+from collections.abc import Callable
 from datetime import datetime, timezone
 from os import stat_result
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TextIO
 
 import pytest
 
@@ -187,10 +189,18 @@ def test_write_jsonl_retry_after_undo_keeps_foreign_append(
             payload: str,
             expected_size: int,
             expected_file_id: tuple[int, int] | None = None,
+            *,
+            on_write_error: Callable[[int], None] | None = None,
         ) -> tuple[Literal["ok", "mismatch", "raced"], int, tuple[int, int] | None]:
             monkeypatch.setattr(manager_module, "_append_payload_if_size", real_append)
             Log.read_jsonl(output).append(late).write_jsonl(output, append=True)
-            return real_append(output, payload, expected_size, expected_file_id)
+            return real_append(
+                output,
+                payload,
+                expected_size,
+                expected_file_id,
+                on_write_error=on_write_error,
+            )
 
         monkeypatch.setattr(manager_module, "_append_payload_if_size", append_at_guard)
         with pytest.raises(
@@ -287,9 +297,17 @@ def test_write_jsonl_retry_after_undo_does_not_repeat_published_append(
         payload: str,
         expected_size: int,
         expected_file_id: tuple[int, int] | None = None,
+        *,
+        on_write_error: Callable[[int], None] | None = None,
     ) -> tuple[Literal["ok", "mismatch", "raced"], int, tuple[int, int] | None]:
         monkeypatch.setattr(manager_module, "_append_payload_if_size", real_append)
-        result = real_append(path, payload, expected_size, expected_file_id)
+        result = real_append(
+            path,
+            payload,
+            expected_size,
+            expected_file_id,
+            on_write_error=on_write_error,
+        )
         assert result[0] == "ok"
         disk = Log.read_jsonl(path)
         assert [m.content for m in disk] == (
@@ -331,10 +349,18 @@ def test_write_jsonl_retry_does_not_ack_append_that_missed_its_guard(
         payload: str,
         expected_size: int,
         expected_file_id: tuple[int, int] | None = None,
+        *,
+        on_write_error: Callable[[int], None] | None = None,
     ) -> tuple[Literal["ok", "mismatch", "raced"], int, tuple[int, int] | None]:
         monkeypatch.setattr(manager_module, "_append_payload_if_size", real_append)
         Log.read_jsonl(path).append(extra).write_jsonl(path, append=True)
-        result = real_append(path, payload, expected_size, expected_file_id)
+        result = real_append(
+            path,
+            payload,
+            expected_size,
+            expected_file_id,
+            on_write_error=on_write_error,
+        )
         assert result[0] == "mismatch"
         return result
 
@@ -367,6 +393,8 @@ def test_write_jsonl_retry_keeps_append_between_size_check_and_write(
         payload: str,
         expected_size: int,
         expected_file_id: tuple[int, int] | None = None,
+        *,
+        on_write_error: Callable[[int], None] | None = None,
     ) -> tuple[Literal["ok", "mismatch", "raced"], int, tuple[int, int] | None]:
         def stat_then_publish(fd: int) -> stat_result:
             nonlocal published
@@ -378,7 +406,13 @@ def test_write_jsonl_retry_keeps_append_between_size_check_and_write(
 
         with monkeypatch.context() as patch:
             patch.setattr(manager_module.os, "fstat", stat_then_publish)
-            result = real_append(path, payload, expected_size, expected_file_id)
+            result = real_append(
+                path,
+                payload,
+                expected_size,
+                expected_file_id,
+                on_write_error=on_write_error,
+            )
         assert result[0] == "raced"
         return result
 
@@ -402,3 +436,61 @@ def test_write_jsonl_retry_does_not_overwrite_unfinished_foreign_row(
     with pytest.raises(BlockingIOError, match="incomplete undo retry transcript"):
         stale.write_jsonl(output, append=True)
     assert output.read_bytes() == saved
+
+
+@pytest.mark.parametrize("published", [0, 1, 2], ids=["none", "partial", "complete"])
+def test_write_jsonl_retry_after_undo_reconciles_flush_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, published: int
+) -> None:
+    """Count only complete rows that reached disk despite the flush error."""
+    output, stale = _failed_undo_rebase(tmp_path, monkeypatch)
+    pending = Message("assistant", "z")
+    # An identical row is already present, but belongs to another writer.
+    Log.read_jsonl(output).append(pending).write_jsonl(output, append=True)
+    stale = stale.append(pending).append(Message("assistant", "ω"))
+
+    class FlushFailure:
+        def __init__(self, file: TextIO) -> None:
+            self.file = file
+            self.payload = ""
+
+        def __enter__(self) -> "FlushFailure":
+            self.file.__enter__()
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            self.file.close()
+
+        def fileno(self) -> int:
+            return self.file.fileno()
+
+        def write(self, payload: str) -> int:
+            self.payload = payload
+            return len(payload)
+
+        def flush(self) -> None:
+            rows = self.payload.splitlines(keepends=True)
+            assert len(rows) == 2
+            self.file.write("".join(rows[:published]))
+            self.file.flush()
+            raise OSError("injected flush failure")
+
+    def open_with_flush_error(
+        path: Path, mode: Literal["a", "a+"], *, encoding: str
+    ) -> FlushFailure:
+        assert path == output
+        return FlushFailure(real_open(path, mode, encoding=encoding))
+
+    expected = ["p", "y", "z", "z", "ω"]
+    with monkeypatch.context() as patch:
+        patch.setattr(manager_module, "open", open_with_flush_error, raising=False)
+        with pytest.raises(OSError, match="injected flush failure"):
+            stale.write_jsonl(output, append=True)
+    assert [m.content for m in Log.read_jsonl(output)] == expected[: 3 + published]
+    prefix = output.read_bytes()
+
+    recovered = stale.write_jsonl(output, append=True)
+    assert [m.content for m in recovered] == expected
+    assert [m.content for m in Log.read_jsonl(output)] == expected
+    assert output.read_bytes().startswith(prefix)
+    assert recovered.persisted_size == output.stat().st_size
