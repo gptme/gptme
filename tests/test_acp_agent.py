@@ -4212,3 +4212,149 @@ def test_prompt_survives_unreadable_session_workspace(tmp_path, monkeypatch):
         blocked.chmod(0o700)
 
     assert seen == [launch]
+
+
+def _write_conversation(logdir, messages):
+    """Write a conversation.jsonl with the given (role, content, hide) rows."""
+    import json
+
+    logdir.mkdir(parents=True)
+    rows = [
+        {
+            "role": role,
+            "content": content,
+            "hide": hide,
+            "timestamp": "2025-01-01T00:00:00+00:00",
+        }
+        for role, content, hide in messages
+    ]
+    (logdir / "conversation.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in rows)
+    )
+
+
+def _session_cwd(agent, session_id):
+    session = agent._registry.get(session_id)
+    assert session is not None
+    return session.cwd
+
+
+class TestLoadSessionResume:
+    """session/load is advertised and replays the conversation (ACP spec)."""
+
+    @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+    @pytest.mark.parametrize("init_fails", [False, True])
+    def test_initialize_advertises_load_session(self, init_fails):
+        """Both initialize return paths advertise agentCapabilities.loadSession."""
+        agent = GptmeAgent()
+        side_effect = RuntimeError("no api key") if init_fails else None
+        with patch("gptme.acp.agent.init", side_effect=side_effect):
+            result = _run(agent.initialize(protocol_version=1))
+        wire = result.model_dump(by_alias=True, exclude_none=True)
+        assert wire["agentCapabilities"]["loadSession"] is True
+
+    @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+    def test_load_from_disk_replays_visible_messages_before_responding(self, tmp_path):
+        """User/assistant messages replay in order; system and hidden ones do not."""
+        _write_conversation(
+            tmp_path / "resume-me",
+            [
+                ("system", "system prompt", False),
+                ("user", "first question", False),
+                ("assistant", "first answer", False),
+                ("system", "hidden hook context", True),
+                ("user", "second question", False),
+                ("assistant", "second answer", False),
+            ],
+        )
+        agent = GptmeAgent()
+        events: list = []
+        conn = MagicMock()
+
+        async def record(session_id, update, **kwargs):
+            events.append((session_id, update))
+
+        conn.session_update = AsyncMock(side_effect=record)
+        agent._conn = conn
+
+        async def load():
+            result = await agent.load_session(
+                session_id="resume-me", cwd=str(tmp_path), mcp_servers=[]
+            )
+            # Snapshot before the deferred session-open notifications run.
+            return result, list(events)
+
+        with patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path):
+            result, replayed = _run(load())
+
+        assert result is not None
+        wire = [u.model_dump(by_alias=True) for _, u in replayed]
+        assert [(w["sessionUpdate"], w["content"]["text"]) for w in wire] == [
+            ("user_message_chunk", "first question"),
+            ("agent_message_chunk", "first answer"),
+            ("user_message_chunk", "second question"),
+            ("agent_message_chunk", "second answer"),
+        ]
+        assert {sid for sid, _ in replayed} == {"resume-me"}
+        assert _session_cwd(agent, "resume-me") == str(tmp_path.resolve())
+
+    @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+    def test_load_of_in_memory_session_replays_history(self):
+        """A session still in memory is replayed too: the client asked to load it."""
+        from gptme.message import Message
+
+        agent = GptmeAgent()
+        log = MagicMock()
+        log.log = [Message("user", "hi"), Message("assistant", "hello")]
+        agent._registry.create("live", log=log)
+        conn = MagicMock()
+        conn.session_update = AsyncMock()
+        agent._conn = conn
+
+        async def load():
+            await agent.load_session(session_id="live")
+            return conn.session_update.await_count
+
+        assert _run(load()) == 2
+
+    @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+    def test_load_from_disk_hosts_requested_mcp_servers(self, tmp_path):
+        """mcp_servers on session/load become this session's tools, as in new."""
+        _write_conversation(tmp_path / "with-mcp", [("user", "hi", False)])
+        agent = GptmeAgent()
+        base = MagicMock()
+        agent._tools = [base]
+        tool, client = MagicMock(), MagicMock()
+        create = AsyncMock(return_value=([tool], {"srv": client}))
+
+        with (
+            patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+            patch.object(agent, "_create_session_mcp_tools", create),
+        ):
+            result = _run(
+                agent.load_session(
+                    session_id="with-mcp", cwd=str(tmp_path), mcp_servers=["srv"]
+                )
+            )
+
+        assert result is not None
+        create.assert_awaited_once_with(["srv"])
+        assert agent._session_tools["with-mcp"] == [base, tool]
+        assert agent._session_mcp_clients["with-mcp"] == {"srv": client}
+
+    @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+    def test_load_from_disk_falls_back_to_saved_workspace(self, tmp_path):
+        """Without a cwd, the conversation's saved workspace is the session cwd."""
+        _write_conversation(tmp_path / "saved-ws", [("user", "hi", False)])
+        workspace = tmp_path / "project"
+        workspace.mkdir()
+        saved = MagicMock(workspace=workspace)
+        agent = GptmeAgent()
+
+        with (
+            patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+            patch("gptme.acp.agent.ChatConfig.from_logdir", return_value=saved),
+        ):
+            _run(agent.load_session(session_id="saved-ws"))
+
+        assert _session_cwd(agent, "saved-ws") == str(workspace.resolve())
