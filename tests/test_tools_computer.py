@@ -723,6 +723,32 @@ def test_linux_type_long_text_chunked(mock_xdotool):
     assert mock_xdotool.call_count == 4  # 3 full chunks + 1 remainder
 
 
+# === _macos_type() tests ===
+
+
+def test_macos_type_passes_text_unquoted():
+    """Test typing text does not shell-quote the cliclick argv argument."""
+    from gptme.tools.computer import _macos_type
+
+    for text in ("hello world", "it's", "$HOME; echo hi"):
+        with mock.patch("gptme.tools.computer.subprocess.run") as mock_run:
+            _macos_type(text)
+        assert mock_run.call_args[0][0] == ["cliclick", "t:" + text]
+
+
+@mock.patch("gptme.tools.computer.IS_MACOS", True)
+@mock.patch("gptme.tools.computer.get_transport", return_value=None)
+@mock.patch("gptme.tools.computer._get_display_resolution", return_value=(1920, 1080))
+def test_computer_type_macos_preserves_text(mock_res, mock_transport):
+    """Test the type action sends literal text, with no quotes added by chunking."""
+    text = "Hello World, it's a test with $HOME and ; punctuation long enough to chunk."
+    with mock.patch("gptme.tools.computer.subprocess.run") as mock_run:
+        computer("type", text=text)
+
+    typed = "".join(call.args[0][1][len("t:") :] for call in mock_run.call_args_list)
+    assert typed == text
+
+
 # === Screenshot action tests ===
 
 
