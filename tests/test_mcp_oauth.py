@@ -997,3 +997,106 @@ def test_storage_oserror_is_recorded_and_names_the_token_file(
         close_oauth_provider(handler)
     assert isinstance(handler.last_error, OSError)
     assert "t.json" in _describe_oauth_error(handler.last_error)
+
+
+def _static_server(**kw):
+    from gptme.config import MCPServerConfig
+
+    return MCPServerConfig(name="demo", url=URL, **kw)
+
+
+def test_static_client_is_none_without_client_id():
+    from gptme.mcp.oauth import static_oauth_client
+
+    assert static_oauth_client(_static_server()) is None
+
+
+def test_static_client_requires_a_redirect_port():
+    from gptme.mcp.oauth import MCPOAuthError, static_oauth_client
+
+    with pytest.raises(MCPOAuthError, match="oauth_redirect_port"):
+        static_oauth_client(_static_server(oauth_client_id="abc"))
+
+
+def test_static_client_reads_secret_from_the_named_env(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from gptme.mcp.oauth import MCPOAuthError, static_oauth_client
+
+    server = _static_server(
+        oauth_client_id="abc",
+        oauth_redirect_port=_free_port(),
+        oauth_client_secret_env="DEMO_SECRET",
+    )
+    monkeypatch.delenv("DEMO_SECRET", raising=False)
+    with pytest.raises(MCPOAuthError, match="DEMO_SECRET"):
+        static_oauth_client(server)
+    monkeypatch.setenv("DEMO_SECRET", "s3cret")
+    client = static_oauth_client(server)
+    assert client is not None
+    assert client.client_secret == "s3cret"
+    assert client.client_info().token_endpoint_auth_method == "client_secret_post"
+
+
+def test_static_client_is_used_instead_of_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from gptme.mcp.oauth import StaticOAuthClient
+
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    port = _free_port()
+    static = StaticOAuthClient("abc", port, client_secret="s3cret")
+    handler = build_oauth_provider(
+        "demo", URL, config_dir=tmp_path, can_prompt=False, static_client=static
+    )
+    assert handler is not None
+    try:
+        redirect = str(handler.provider.context.client_metadata.redirect_uris[0])
+        assert redirect == f"http://127.0.0.1:{port}/callback"
+        storage = handler.provider.context.storage
+        info = asyncio.run(storage.get_client_info())
+        assert info.client_id == "abc"
+        assert info.client_secret == "s3cret"
+        # A registration result never replaces the configured client.
+        asyncio.run(storage.set_client_info(_client_info()))
+        assert asyncio.run(storage.get_client_info()).client_id == "abc"
+        # The secret is not written to disk, and tokens for this client persist.
+        assert "s3cret" not in storage.path.read_text()
+        asyncio.run(storage.set_tokens(_token()))
+        assert asyncio.run(storage.get_tokens()) is not None
+    finally:
+        close_oauth_provider(handler)
+
+
+def test_changing_the_static_client_discards_old_tokens(tmp_path: Path):
+    from gptme.mcp.oauth import StaticClientTokenStorage, StaticOAuthClient
+
+    path = tmp_path / "tokens.json"
+    first = StaticClientTokenStorage(path, StaticOAuthClient("abc", 4321))
+    asyncio.run(first.get_client_info())
+    asyncio.run(first.set_tokens(_token()))
+    second = StaticClientTokenStorage(path, StaticOAuthClient("xyz", 4321))
+    asyncio.run(second.get_client_info())
+    assert asyncio.run(second.get_tokens()) is None
+
+
+def test_static_client_refuses_a_taken_port(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import socket
+
+    from gptme.mcp.oauth import MCPOAuthError, StaticOAuthClient
+
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        port = busy.getsockname()[1]
+        with pytest.raises(MCPOAuthError, match="in use"):
+            build_oauth_provider(
+                "demo",
+                URL,
+                config_dir=tmp_path,
+                can_prompt=False,
+                static_client=StaticOAuthClient("abc", port),
+            )

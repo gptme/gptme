@@ -319,6 +319,23 @@ A session that cannot open a browser (server mode, CI) fails with an actionable
 error instead of waiting for a redirect: authorize once interactively to fill the
 cache, or keep using static headers.
 
+Some servers do not support dynamic client registration and expect an OAuth app
+you create in their developer settings. Register it with the redirect URI
+``http://127.0.0.1:<port>/callback``, then configure it on the server:
+
+.. code-block:: toml
+
+    [[mcp.servers]]
+    name = "example"
+    url = "https://mcp.example.com/mcp"
+    oauth_client_id = "your-client-id"
+    oauth_redirect_port = 33418
+    # Optional, for confidential clients: the secret is read from this variable
+    oauth_client_secret_env = "EXAMPLE_OAUTH_CLIENT_SECRET"
+
+gptme then uses that client instead of registering one, and refuses to start the
+flow if the port is taken, because the client is only valid for that redirect URI.
+
 Large tool results
 ~~~~~~~~~~~~~~~~~~
 
