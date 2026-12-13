@@ -29,25 +29,11 @@ HEAVY = (
     "rich",
     "pygments",
     "pydantic",
-)
-
-_CHATS = (
-    "gptme.llm",
-    "gptme.tools",
-    "gptme.config",
-    "gptme.message",
-    "gptme.logmanager",
-    "httpx",
-    "tomlkit",
-    "rich",
-    "pygments",
+    "playwright",
 )
 
 # subcommand -> heavy modules its --help may load (reason: module-level imports).
 BUDGET: dict[str, tuple[str, ...]] = {
-    # cmd_chats / cmd_computer import LogManager, tools and tools.chats at module top.
-    "chats": _CHATS,
-    "computer": _CHATS,
     # cmd_mcp imports gptme.config (Config, user config) at module top.
     "mcp": ("gptme.config", "tomlkit"),
     # cmd_memory / cmd_explain parse YAML front matter at module top.
@@ -116,6 +102,51 @@ with patch("gptme.mcp.registry.requests.get") as get:
     get.assert_called_once_with("https://example.invalid")
 try:
     registry.missing_attribute
+except AttributeError as exc:
+    assert "missing_attribute" in str(exc)
+else:
+    raise AssertionError("unknown attributes must raise AttributeError")
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        cwd=ROOT,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.slow
+def test_computer_lazy_exports_compatibility() -> None:
+    """Risk re-exports and the optional Playwright patch target stay usable."""
+    code = """
+import importlib.abc
+import sys
+from unittest.mock import patch
+from gptme.cli import cmd_computer
+assert "gptme.tools" not in sys.modules
+assert "playwright" not in sys.modules
+
+class NoPlaywright(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "playwright" or fullname.startswith("playwright."):
+            raise ModuleNotFoundError("browser extra absent")
+
+sys.meta_path.insert(0, NoPlaywright())
+assert cmd_computer.sync_playwright is None
+with patch("gptme.cli.cmd_computer.sync_playwright", None):
+    assert cmd_computer._get_sync_playwright() is None
+sentinel = object()
+with patch("gptme.cli.cmd_computer.sync_playwright", sentinel):
+    assert cmd_computer._get_sync_playwright() is sentinel
+assert cmd_computer.sync_playwright is None
+from gptme.tools import _computer_gate
+for name in cmd_computer.__all__:
+    assert getattr(cmd_computer, name) is getattr(_computer_gate, name)
+try:
+    cmd_computer.missing_attribute
 except AttributeError as exc:
     assert "missing_attribute" in str(exc)
 else:
