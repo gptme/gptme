@@ -34,6 +34,8 @@ interface InlineToolConfirmationProps {
   onAuto: (count: number) => Promise<void>;
   /** Save session-wide approval for this conversation, then run this tool. */
   onAcceptSession?: () => Promise<void>;
+  /** In split view, only the active pane may react to the window-wide Enter key. */
+  isActivePane?: () => boolean;
 }
 
 export function InlineToolConfirmation({
@@ -43,6 +45,7 @@ export function InlineToolConfirmation({
   onSkip,
   onAuto,
   onAcceptSession,
+  isActivePane,
 }: InlineToolConfirmationProps) {
   const [editedContent, setEditedContent] = useState('');
   const [isEditing, setIsEditing] = useState(false);
@@ -132,6 +135,7 @@ export function InlineToolConfirmation({
   // Add keyboard handler for Enter key
   React.useEffect(() => {
     const handleKeyPress = async (e: KeyboardEvent) => {
+      if (isActivePane && !isActivePane()) return;
       // Preview controls (copy, disclosure, wrapping) must not approve a tool
       // when activated from the keyboard.
       if (
@@ -157,7 +161,7 @@ export function InlineToolConfirmation({
 
     window.addEventListener('keypress', handleKeyPress);
     return () => window.removeEventListener('keypress', handleKeyPress);
-  }, [pendingTool, isEditing, confirmLoading, isConfirmed, handleConfirm]);
+  }, [pendingTool, isEditing, confirmLoading, isConfirmed, handleConfirm, isActivePane]);
 
   const handleEdit = async () => {
     // Check synchronously before any async work (prevents render-time race)

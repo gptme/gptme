@@ -345,3 +345,31 @@ it('does not execute when Enter activates a preview control', () => {
   });
   expect(onConfirm).not.toHaveBeenCalled();
 });
+
+// gptme/gptme#6166: in split view the window-wide Enter handler approved the
+// pending tool in every pane, not only the active one.
+it('Enter approves only the tool in the active pane', async () => {
+  const confirmActive = jest.fn().mockResolvedValue(undefined);
+  const confirmOther = jest.fn().mockResolvedValue(undefined);
+  const pane = (id: string, active: boolean, onConfirm: jest.Mock) => (
+    <InlineToolConfirmation
+      pendingTool$={observable<PendingTool | null>({ ...makePendingTool(), id })}
+      onConfirm={onConfirm}
+      onEdit={jest.fn().mockResolvedValue(undefined)}
+      onSkip={jest.fn().mockResolvedValue(undefined)}
+      onAuto={jest.fn().mockResolvedValue(undefined)}
+      isActivePane={() => active}
+    />
+  );
+  render(
+    <>
+      {pane('tool-a', true, confirmActive)}
+      {pane('tool-b', false, confirmOther)}
+    </>
+  );
+  await act(async () => {
+    fireEvent.keyPress(document.body, { key: 'Enter', code: 'Enter', charCode: 13 });
+  });
+  expect(confirmActive).toHaveBeenCalledTimes(1);
+  expect(confirmOther).not.toHaveBeenCalled();
+});

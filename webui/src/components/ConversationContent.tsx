@@ -1341,6 +1341,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           onSkip={handleSkipTool}
           onAuto={handleAutoConfirmTool}
           onAcceptSession={isReadOnly ? undefined : handleAcceptSession}
+          isActivePane={isActivePane}
         />
 
         {/* Agent question (elicit tool): text, choice, form, ... */}
