@@ -546,7 +546,30 @@ def test_append_to_binary_file(tmp_path: Path):
     assert len(messages) == 1
     assert messages[0].role == "system"
     assert "Appended to" in messages[0].content
-    assert path.read_bytes() == b"existing\xff\xfenew line\n"
+    assert path.read_bytes() == b"existing\xff\xfe\nnew line\n"
+
+
+@pytest.mark.parametrize(
+    ("original", "expected"),
+    [
+        (b"caf\xe9", b"caf\xe9\nmore\nnext\n"),
+        (b"caf\xe9\n", b"caf\xe9\nmore\nnext\n"),
+        (b"caf\xe9\r\n", b"caf\xe9\r\nmore\r\nnext\r\n"),
+        (b"caf\xe9\r\nold", b"caf\xe9\r\nold\r\nmore\r\nnext\r\n"),
+    ],
+)
+def test_append_to_non_utf8_file_separates_and_preserves_line_endings(
+    tmp_path: Path, original: bytes, expected: bytes
+) -> None:
+    """Appending must not treat a non-UTF-8 file as empty or mix its line endings."""
+    path = tmp_path / "non-utf8.txt"
+    path.write_bytes(original)
+
+    messages = list(execute_append("more\nnext", [str(path)], None))
+
+    assert len(messages) == 1
+    assert "Appended to" in messages[0].content
+    assert path.read_bytes() == expected
 
 
 def test_get_preview_lang_binary_file(tmp_path: Path):

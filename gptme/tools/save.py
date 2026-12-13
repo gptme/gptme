@@ -388,12 +388,16 @@ def execute_append_impl(
     if not content.endswith("\n"):
         content += "\n"
 
-    # Add newline before content if existing file doesn't end with one
-    before = _read_text_safe(path) or ""
-    newline = file_newline(path) if before else ""
-    if before:
+    # Decide the separator and line ending from raw bytes: a non-UTF-8 file is
+    # not empty, and a CRLF file must not get LF lines appended.
+    try:
+        before_bytes = path.read_bytes() if path.exists() else b""
+    except OSError:
+        before_bytes = b""
+    newline = file_newline(path) if before_bytes else ""
+    if before_bytes:
         content = content.replace("\r\n", "\n")
-    if before and not before.endswith("\n"):
+    if before_bytes and not before_bytes.endswith(b"\n"):
         content = "\n" + content
 
     # Hooks may have replaced the destination; do not open a FIFO or device.
