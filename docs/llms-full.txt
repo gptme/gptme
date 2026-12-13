@@ -22367,7 +22367,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 338,346 source lines · 498,434 test lines · generated 2026-12-13T18:35:21+00:00
+Profile: **monorepo** · 338,346 source lines · 498,434 test lines · generated 2026-12-13T19:53:00+00:00
 
 Counts exclude prose and configuration files.
 
