@@ -4320,28 +4320,61 @@ class TestLoadSessionResume:
 
     @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
     def test_load_from_disk_hosts_requested_mcp_servers(self, tmp_path):
-        """mcp_servers on session/load become this session's tools, as in new."""
+        """mcp_servers on session/load become this session's tools, as in new.
+
+        The saved system prompt predates them, so a hidden system message
+        describes them to the model, once per conversation.
+        """
+        from gptme.tools.base import ToolSpec
+
         _write_conversation(tmp_path / "with-mcp", [("user", "hi", False)])
-        agent = GptmeAgent()
         base = MagicMock()
-        agent._tools = [base]
-        tool, client = MagicMock(), MagicMock()
-        create = AsyncMock(return_value=([tool], {"srv": client}))
+        tool = ToolSpec(
+            name="notebook_search",
+            desc="[notebook] Search the notebook",
+            execute=MagicMock(),
+            block_types=["notebook_search"],
+        )
+        client = MagicMock()
 
-        with (
-            patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
-            patch.object(agent, "_create_session_mcp_tools", create),
-        ):
-            result = _run(
-                agent.load_session(
-                    session_id="with-mcp", cwd=str(tmp_path), mcp_servers=["srv"]
+        def load(agent):
+            agent._tools = [base]
+            create = AsyncMock(return_value=([tool], {"srv": client}))
+            conn = MagicMock()
+            conn.session_update = AsyncMock()
+            agent._conn = conn
+            with (
+                patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+                patch.object(agent, "_create_session_mcp_tools", create),
+            ):
+                result = _run(
+                    agent.load_session(
+                        session_id="with-mcp", cwd=str(tmp_path), mcp_servers=["srv"]
+                    )
                 )
-            )
+            create.assert_awaited_once_with(["srv"])
+            return result, conn
 
+        agent = GptmeAgent()
+        result, conn = load(agent)
         assert result is not None
-        create.assert_awaited_once_with(["srv"])
         assert agent._session_tools["with-mcp"] == [base, tool]
         assert agent._session_mcp_clients["with-mcp"] == {"srv": client}
+        described = [
+            m
+            for m in _session_log(agent, "with-mcp").log
+            if "notebook_search" in m.content
+        ]
+        assert len(described) == 1
+        assert described[0].role == "system" and described[0].hide
+        # Replay shows the client only the user message, not the description.
+        assert conn.session_update.await_count == 1
+
+        # Resuming again (new process) does not describe the same tools twice.
+        again = GptmeAgent()
+        load(again)
+        log = _session_log(again, "with-mcp").log
+        assert sum("notebook_search" in m.content for m in log) == 1
 
     @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
     def test_load_from_disk_falls_back_to_saved_workspace(self, tmp_path):

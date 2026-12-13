@@ -30,7 +30,7 @@ from ..init import init
 from ..llm.models import get_default_model, set_default_model
 from ..logmanager import LogManager, get_conversations
 from ..model_attestation import record_runtime_selection
-from ..prompts import get_prompt
+from ..prompts import get_prompt, prompt_tools
 from ..session import SessionRegistry
 from ..tools import ToolUse, get_tools, set_tools
 from ..tools.mcp_adapter import create_mcp_tools
@@ -2170,6 +2170,18 @@ class GptmeAgent:
                 *injected_tools,
             ]
             self._session_mcp_clients[session_id] = session_clients
+        if injected_tools:
+            # The saved system prompt predates these tools, so describe them
+            # (hidden from the client, still sent to the model). Skip it when
+            # an earlier load of the same servers already added it.
+            for msg in prompt_tools(
+                tools=injected_tools,
+                tool_format="markdown",
+                model=self._session_models.get(session_id, self._model),
+            ):
+                msg = msg.replace(hide=True)
+                if all(m.content != msg.content for m in log.log):
+                    log.append(msg)
 
         self._registry.create(
             session_id, log=log, cwd=str(Path(cwd).resolve()) if cwd else None
