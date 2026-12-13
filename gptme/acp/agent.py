@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import hashlib
 import logging
 import os
 import threading
@@ -16,6 +15,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -28,7 +28,7 @@ from ..hooks.registry import HookRegistry, get_registry, set_registry
 from ..hooks.types import emit_turn_blocked
 from ..init import init
 from ..llm.models import get_default_model, set_default_model
-from ..logmanager import LogManager, list_conversations
+from ..logmanager import LogManager, get_conversations
 from ..model_attestation import record_runtime_selection
 from ..prompts import get_prompt
 from ..session import SessionRegistry
@@ -341,16 +341,6 @@ def _mcp_server_configs(descriptors: list[Any]) -> list[MCPServerConfig]:
             )
         )
     return configs
-
-
-def _cwd_session_id(cwd: str) -> str:
-    """Derive a deterministic session ID from a workspace path.
-
-    Returns a stable ID like ``acp-<hash8>`` so that the same CWD always
-    maps to the same session, enabling session resume across editor restarts.
-    """
-    h = hashlib.sha256(str(Path(cwd).resolve()).encode()).hexdigest()[:8]
-    return f"acp-{h}"
 
 
 class GptmeAgent:
@@ -965,12 +955,12 @@ class GptmeAgent:
         mcp_servers: list[Any],
         **kwargs: Any,
     ) -> Any:
-        """Create or resume a gptme session for the given workspace.
+        """Create a fresh gptme session for the given workspace.
 
-        When a CWD is provided, derives a deterministic session ID from the
-        workspace path so that reconnecting clients (e.g. editor restart)
-        automatically resume the previous conversation instead of creating
-        a new one.
+        Every call gets a new conversation ID, even for a workspace that
+        already has sessions: clients may run several chats in one workspace,
+        and each must start with its own history. Resuming an existing
+        conversation goes through ``session/load``.
 
         Args:
             cwd: Working directory for the session
@@ -1033,95 +1023,30 @@ class GptmeAgent:
                 )
 
         logs_dir = get_logs_dir()
-        resumed = False
-
-        # --- Session resume: derive a deterministic ID from CWD ---
-        # This ensures the same workspace always maps to the same session,
-        # so editor restarts resume the previous conversation.
-        if cwd:
-            session_id = _cwd_session_id(cwd)
-            if self._session_is_finishing(session_id):
-                if session_clients:
-                    await self._close_mcp_clients(list(session_clients.values()))
-                raise RuntimeError(f"Session {session_id} is still finishing its turn")
-            logdir = logs_dir / session_id
-            logfile = logdir / "conversation.jsonl"
-
-            # Already loaded in this server process?
-            existing = self._registry.get(session_id)
-            if existing and existing.log is not None:
-                logger.info(
-                    f"ACP NewSession: reusing in-memory session {session_id} for {cwd}"
-                )
-                resumed = True
-                log = existing.log
-            elif logfile.exists():
-                # Resume from disk
-                try:
-                    log = LogManager.load(
-                        logdir=logdir,
-                        create=False,
-                        lock=False,
-                    )
-                    resumed = True
-                    n_msgs = len(log.log)
-                    logger.info(
-                        f"ACP NewSession: resumed session {session_id} from disk "
-                        f"({n_msgs} messages) for {cwd}"
-                    )
-                except Exception as e:
-                    logger.warning(
-                        f"ACP NewSession: failed to load {session_id}: {e}, "
-                        "creating fresh session"
-                    )
-                    resumed = False
-        else:
-            session_id = generate_conversation_id(name=None, logs_dir=logs_dir)
-
+        session_id = generate_conversation_id(name=None, logs_dir=logs_dir)
         logdir = logs_dir / session_id
-
-        existing_tools = self._session_tools.get(session_id)
-        if resumed and existing_tools is not None and not server_configs:
-            session_tools = existing_tools
-        else:
-            session_tools = requested_session_tools
-            old_clients = self._session_mcp_clients.pop(session_id, {})
-            if old_clients:
-                loop = asyncio.get_running_loop()
-                await loop.run_in_executor(
-                    None, lambda: [client.close() for client in old_clients.values()]
-                )
-            # Stop may have arrived while old clients were closing. Do not
-            # publish replacement tools or a second writer after that await.
-            if self._session_is_finishing(session_id):
-                if session_clients:
-                    await self._close_mcp_clients(list(session_clients.values()))
-                raise RuntimeError(f"Session {session_id} is still finishing its turn")
-            self._session_tools[session_id] = session_tools
-            self._session_mcp_clients[session_id] = session_clients
+        self._session_tools[session_id] = requested_session_tools
+        self._session_mcp_clients[session_id] = session_clients
         self._session_models[session_id] = session_model
 
         # Apply session model to context for this task
         if session_model and session_model != self._model:
             set_default_model(session_model)
 
-        if not resumed:
-            # Get tools and initial prompt for a fresh session
-            initial_msgs = get_prompt(
-                tools=session_tools,
-                tool_format="markdown",
-                prompt="full",
-                interactive=False,
-                model=session_model,
-                workspace=Path(cwd) if cwd else None,
-            )
-
-            log = LogManager.load(
-                logdir=logdir,
-                initial_msgs=initial_msgs,
-                create=True,
-                lock=False,
-            )
+        initial_msgs = get_prompt(
+            tools=requested_session_tools,
+            tool_format="markdown",
+            prompt="full",
+            interactive=False,
+            model=session_model,
+            workspace=Path(cwd) if cwd else None,
+        )
+        log = LogManager.load(
+            logdir=logdir,
+            initial_msgs=initial_msgs,
+            create=True,
+            lock=False,
+        )
 
         # Persist workspace metadata so list_sessions/list_conversations can
         # find this session by CWD, and so resumed sessions resolve workspace.
@@ -1135,21 +1060,11 @@ class GptmeAgent:
             except Exception as e:
                 logger.debug("Failed to save ChatConfig for %s: %s", session_id, e)
 
-        # Register in the in-memory session registry or update existing
-        existing_session = self._registry.get(session_id)
-        if not existing_session:
-            self._registry.create(session_id, log=log, cwd=str(cwd) if cwd else None)
-        else:
-            # Update log reference if the existing entry has no log (e.g. registry
-            # entry existed with log=None from a prior in-memory registration or
-            # a session resumed from disk when the registry entry lacked a log).
-            if log and existing_session.log is None:
-                existing_session.log = log
-            existing_session.touch()
-
-        logger.info(
-            f"ACP NewSession: session_id={session_id}, cwd={cwd}, resumed={resumed}"
+        self._registry.create(
+            session_id, log=log, cwd=str(Path(cwd).resolve()) if cwd else None
         )
+
+        logger.info(f"ACP NewSession: session_id={session_id}, cwd={cwd}")
 
         # Schedule session-open notifications to run AFTER NewSessionResponse is
         # returned. Sending session/update notifications synchronously during
@@ -1160,7 +1075,7 @@ class GptmeAgent:
         if self._conn:
             self._create_background_task(
                 self._send_session_open_notifications(
-                    session_id, session_model, cwd, resumed=resumed
+                    session_id, session_model, cwd, resumed=False
                 )
             )
 
@@ -2331,14 +2246,20 @@ class GptmeAgent:
         )
         from acp.schema import SessionInfo
 
-        # Get persistent conversations from disk
-        conversations = list_conversations(limit=50)
+        # Filter the complete metadata stream: a global limit before the cwd
+        # filter hides older workspaces. Listing doesn't need token/cost scans.
+        conversations = get_conversations(detail=False, include_test=False)
+        workspace_filter = Path(cwd).resolve() if cwd else None
+        # Preserve the unfiltered listing's existing disk-conversation bound.
+        listed_conversations = (
+            conversations if workspace_filter else islice(conversations, 50)
+        )
 
         # Build session list, merging disk metadata with in-memory state
         active_ids = set(self._registry.list_sessions())
         sessions: list[Any] = []
 
-        for conv in conversations:
+        for conv in listed_conversations:
             # Prefer in-memory cwd (set at session creation) over disk workspace
             in_memory = self._registry.get(conv.id)
             session_cwd = (
@@ -2347,8 +2268,10 @@ class GptmeAgent:
                 else (conv.workspace if conv.workspace != "." else "")
             )
 
-            # Apply cwd filter if specified
-            if cwd and session_cwd != cwd:
+            # Compare canonical paths, including legacy in-memory cwd values.
+            if workspace_filter and (
+                not session_cwd or Path(session_cwd).resolve() != workspace_filter
+            ):
                 active_ids.discard(conv.id)
                 continue
 
@@ -2368,7 +2291,9 @@ class GptmeAgent:
         for sid in active_ids:
             in_memory = self._registry.get(sid)
             session_cwd = (in_memory.cwd or "") if in_memory else ""
-            if cwd and session_cwd != cwd:
+            if workspace_filter and (
+                not session_cwd or Path(session_cwd).resolve() != workspace_filter
+            ):
                 continue
             sessions.append(
                 SessionInfo(
