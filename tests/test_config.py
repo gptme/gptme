@@ -1393,8 +1393,11 @@ def test_non_list_mcp_servers_does_not_crash_local_merge(tmp_path: Path) -> None
     assert [s.name for s in config.mcp.servers] == ["from-local"]
 
 
-def test_malformed_local_mcp_override_keeps_valid_server(tmp_path: Path) -> None:
-    """A same-name local override with an unknown key must not drop the valid server."""
+@pytest.mark.parametrize("override", ["bogus_key = true", 'credential_source = "mine"'])
+def test_malformed_local_mcp_override_keeps_valid_server(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, override: str
+) -> None:
+    """A malformed same-name local override must not crash or drop the valid server."""
     main = tmp_path / "config.toml"
     main.write_text(
         "[mcp]\nenabled = true\n\n"
@@ -1404,7 +1407,7 @@ def test_malformed_local_mcp_override_keeps_valid_server(tmp_path: Path) -> None
         encoding="utf-8",
     )
     (tmp_path / "config.local.toml").write_text(
-        '[[mcp.servers]]\nname = "keep-me"\nbogus_key = true\n',
+        f'[[mcp.servers]]\nname = "keep-me"\n{override}\n',
         encoding="utf-8",
     )
 
@@ -1412,6 +1415,8 @@ def test_malformed_local_mcp_override_keeps_valid_server(tmp_path: Path) -> None
     assert config.mcp is not None
     assert [s.name for s in config.mcp.servers] == ["keep-me"]
     assert config.mcp.servers[0].command == "server-command"
+    assert config.mcp.servers[0].credential_source == "global"
+    assert "Skipping malformed override for MCP server 'keep-me'" in caplog.text
 
 
 def test_mcp_config_loaded_from_toml():

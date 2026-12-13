@@ -601,7 +601,7 @@ def _mcp_server_entry_constructs(server: dict[str, Any]) -> bool:
     """Return True if ``server`` can construct an ``MCPServerConfig``."""
     try:
         MCPServerConfig(**server)
-    except TypeError:
+    except (TypeError, ValueError):
         return False
     return True
 
