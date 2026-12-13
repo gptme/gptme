@@ -997,8 +997,13 @@ def execute_hashline_edit(
 
     if code is None and kwargs:
         code = kwargs.get("edit")
-    body = (code or "").strip()
-    if not body:
+    # Trim leading whitespace/blank lines and trailing line breaks, but keep
+    # trailing spaces on the final content line: they may be significant (e.g.
+    # Markdown hard line breaks or string literals).
+    body = (code or "").lstrip()
+    if body:
+        body = body.rstrip("\r\n")
+    if not body.strip():
         yield Message("system", "hashline_edit: empty edit block")
         return
 
