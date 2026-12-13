@@ -64,12 +64,13 @@ jest.mock('@/utils/notifications', () => ({
 }));
 
 function ExistingComposer() {
-  const { sendMessage } = useConversation('upload-existing');
+  const { sendMessage, interruptGeneration } = useConversation('upload-existing');
   return (
     <ChatInput
       conversationId="upload-existing"
       autoFocus$={observable(false)}
       onSend={(message, options) => sendMessage({ message, options })}
+      onInterrupt={interruptGeneration}
     />
   );
 }
@@ -332,6 +333,40 @@ it('keeps a new-chat attachment draft locked until message persistence finishes'
   await waitFor(() => expect(input).not.toBeDisabled());
   expect(input).toHaveValue('');
   expect(screen.queryByText('one.txt')).not.toBeInTheDocument();
+});
+
+it('does not send a canceled composer message after Stop and a fresh send', async () => {
+  let onMessageStart!: () => void;
+  jest.spyOn(mockClient, 'subscribeToEvents').mockImplementation(async (_id, callbacks) => {
+    onMessageStart = callbacks.onMessageStart;
+    callbacks.onConnected?.();
+  });
+  let releaseFirst!: () => void;
+  const post = jest
+    .spyOn(mockClient, 'sendMessage')
+    .mockImplementationOnce(() => new Promise<void>((resolve) => (releaseFirst = resolve)))
+    .mockResolvedValue(undefined);
+  const interrupt = jest.spyOn(mockClient, 'interruptGeneration').mockResolvedValue(undefined);
+  render(<ExistingComposer />);
+  await waitFor(() => expect(onMessageStart).toBeDefined());
+  const input = screen.getByRole('textbox', { name: 'Chat message' });
+  const send = (text: string) => {
+    fireEvent.change(input, { target: { value: text } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+  };
+
+  send('A');
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  send('B');
+  act(() => onMessageStart());
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Stop generation' }));
+  });
+  expect(interrupt).toHaveBeenCalledTimes(1);
+  send('C');
+  expect(post.mock.calls.map(([, message]) => message.content)).toEqual(['A']);
+  await act(async () => releaseFirst());
+  expect(post.mock.calls.map(([, message]) => message.content)).toEqual(['A', 'C']);
 });
 
 it('sends the next queued message when a failed head upload is discarded', async () => {
