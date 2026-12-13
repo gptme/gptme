@@ -900,6 +900,33 @@ def test_get_logdir_resume_named_conversation_skips_conversation_scan(
     assert cli.get_logdir_resume(conv_id) == conv_dir
 
 
+@pytest.mark.parametrize(
+    "prefix",
+    [b"not json\n", b"\xff\n", b"[]\n", b'{"role":"system"}\n'],
+)
+def test_resume_turn_scan_skips_invalid_or_non_turn_rows(
+    tmp_path: Path, prefix: bytes
+) -> None:
+    log_file = tmp_path / "conversation.jsonl"
+    content = prefix + b'{"role":"user","content":"hello"}\n'
+    log_file.write_bytes(content)
+
+    assert cli._has_conversation_turn(log_file)
+    assert log_file.read_bytes() == content
+
+
+@pytest.mark.parametrize("path_kind", ["missing", "directory"])
+def test_resume_turn_scan_handles_unreadable_log(
+    tmp_path: Path, path_kind: str
+) -> None:
+    log_file = tmp_path / "conversation.jsonl"
+    if path_kind == "directory":
+        log_file.mkdir()
+
+    assert not cli._has_conversation_turn(log_file)
+    assert log_file.is_dir() if path_kind == "directory" else not log_file.exists()
+
+
 @pytest.mark.parametrize("workspace_scoped", [False, True])
 def test_get_logdir_resume_skips_startup_stubs(
     tmp_path: Path, runid: int, workspace_scoped: bool
