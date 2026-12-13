@@ -686,16 +686,6 @@ def api_conversation_step(conversation_id: str):
                 return flask.jsonify({"error": str(exc)}), 400
             chat_config.reasoning_effort = effort_config.reasoning_effort or ""
         model_changed = bool(model) and model != chat_config.model
-        if model and model_changed:
-            # Same check as config PATCH (gptme/gptme#5187): get_model accepts
-            # unknown providers, and saving one would fail every later step
-            # (gptme/gptme#6193). Imported lazily: api_v2 imports this module.
-            from .api_v2 import _validate_conversation_model
-
-            try:
-                _validate_conversation_model(model)
-            except ValueError as exc:
-                return flask.jsonify({"error": str(exc)}), 400
         effort_reset = False
         if (use_acp or session.use_acp) and chat_config.reasoning_effort:
             # Only an explicit selection conflicts with the transport. An
@@ -724,7 +714,15 @@ def api_conversation_step(conversation_id: str):
 
             # Resolve the model first: an unresolvable model is a request error that
             # an effort reset cannot fix, so it must not be swallowed by the reset path.
+            # Same check as config PATCH (gptme/gptme#5187): get_model accepts
+            # unknown providers, so an unroutable model would be saved and fail
+            # every later step (gptme/gptme#6193). Run it on the effective model,
+            # not only a changed one, so an already-stored bad model gets a 400
+            # too. Imported lazily: api_v2 imports this module.
+            from .api_v2 import _validate_conversation_model
+
             try:
+                _validate_conversation_model(effective_model)
                 resolved_model = get_model(effective_model)
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
