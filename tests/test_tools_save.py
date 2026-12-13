@@ -572,6 +572,28 @@ def test_append_to_non_utf8_file_separates_and_preserves_line_endings(
     assert path.read_bytes() == expected
 
 
+def test_append_survives_unreadable_existing_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If the existing bytes can't be read, append still writes the new content."""
+    path = tmp_path / "unreadable.txt"
+    path.write_bytes(b"old")
+    real_read_bytes = Path.read_bytes
+
+    def fake_read_bytes(self: Path) -> bytes:
+        if self == path:
+            raise PermissionError("denied")
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", fake_read_bytes)
+
+    messages = list(execute_append("more", [str(path)], None))
+
+    assert len(messages) == 1
+    assert "Appended to" in messages[0].content
+    assert real_read_bytes(path) == b"oldmore\n"
+
+
 def test_get_preview_lang_binary_file(tmp_path: Path):
     """Test that binary files don't get diff preview highlighting."""
     path = tmp_path / "binary.bin"
