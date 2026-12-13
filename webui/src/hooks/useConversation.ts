@@ -92,6 +92,10 @@ export function useConversation(conversationId: string, serverId?: string) {
   // snapshots in that window can restore canceled approvals.
   const stopUnsettledRef = useRef(false);
   const generationEpochRef = useRef(0);
+  // Incremented only by actions that replace queued work (edit/rerun/regenerate/
+  // retry). Plain sends still bump the generation epoch so they supersede an
+  // in-flight step, but must not drop earlier sends waiting behind it.
+  const actionEpochRef = useRef(0);
   const generationChainRef = useRef<Promise<void> | null>(null);
   // Deferred step: set when post-persistence 409 retries exhaust; fired by onStepComplete.
   const pendingStepRef = useRef<(() => Promise<void>) | null>(null);
@@ -1136,8 +1140,11 @@ export function useConversation(conversationId: string, serverId?: string) {
   // must still re-interrupt leftover auto-confirm tools before the newer path
   // starts its first API call. The chain serializes those paths so the
   // re-interrupt cannot kill the new generation.
-  const beginGeneration = () => {
+  const beginGeneration = (queuedSend = false) => {
     generationEpochRef.current += 1;
+    if (!queuedSend) {
+      actionEpochRef.current += 1;
+    }
     stopRequestedRef.current = false;
     stopUnsettledRef.current = false;
     return generationEpochRef.current;
@@ -1146,8 +1153,12 @@ export function useConversation(conversationId: string, serverId?: string) {
   const generationIsStale = (epoch: number) =>
     stopRequestedRef.current || generationEpochRef.current !== epoch;
 
-  const runGeneration = async (work: (epoch: number) => Promise<void>) => {
-    const epoch = beginGeneration();
+  const runGeneration = async (
+    work: (epoch: number) => Promise<void>,
+    { queuedSend = false }: { queuedSend?: boolean } = {}
+  ) => {
+    const epoch = beginGeneration(queuedSend);
+    const actionEpoch = actionEpochRef.current;
     const previous = generationChainRef.current;
     let release: () => void = () => {};
     const current = new Promise<void>((resolve) => {
@@ -1161,7 +1172,13 @@ export function useConversation(conversationId: string, serverId?: string) {
       if (previous) {
         await previous.catch(() => undefined);
       }
-      if (generationIsStale(epoch)) return;
+      // A newer plain send makes this generation's step stale, but it must not
+      // discard a message that is still waiting to be persisted. Only Stop or a
+      // newer replacing action may drop queued work before it starts.
+      const superseded = queuedSend
+        ? stopRequestedRef.current || actionEpochRef.current !== actionEpoch
+        : generationIsStale(epoch);
+      if (superseded) return;
       await work(epoch);
     } finally {
       release();
@@ -1171,12 +1188,15 @@ export function useConversation(conversationId: string, serverId?: string) {
     }
   };
 
+  const runQueuedSend = (work: (epoch: number) => Promise<void>) =>
+    runGeneration(work, { queuedSend: true });
+
   const sendMessage = async ({ message, options }: { message: string; options?: ChatOptions }) => {
     if (!conversation$) {
       throw new Error('Conversation not initialized');
     }
 
-    await runGeneration(async (epoch) => {
+    await runQueuedSend(async (epoch) => {
       // Clear any pending or executing tool when sending a new message
       const pendingTool = conversation$?.pendingTool.get();
       const executingTool = conversation$?.executingTool.get();
