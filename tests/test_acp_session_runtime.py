@@ -11,9 +11,10 @@ import threading
 import time
 import uuid
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import pytest
+from pydantic import BaseModel
 
 pytest.importorskip(
     "flask", reason="flask not installed, install server extras (-E server)"
@@ -194,6 +195,89 @@ def test_runtime_prompt_returns_streamed_text_when_response_has_none(
     text, raw = _run(runtime.prompt("hi there"))
     assert text == "hello world"
     assert raw.stop_reason == "end_turn"
+
+
+class _TextBlock(BaseModel):  # shape of acp.schema.TextContentBlock
+    type: Literal["text"] = "text"
+    text: str
+
+
+class _AgentMessageChunk(BaseModel):  # shape of acp.schema.AgentMessageChunk
+    session_update: Literal["agent_message_chunk"] = "agent_message_chunk"
+    content: _TextBlock
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        # What GptmeAcpClient delivers for gptme's own agent
+        # (``update_agent_message(text_block(...))``): one content block object.
+        _AgentMessageChunk(content=_TextBlock(text="hello")),
+        # The same update as plain JSON.
+        {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "hello"},
+        },
+    ],
+    ids=["object", "dict"],
+)
+def test_iter_text_reads_single_content_block(update):
+    from gptme.server.acp_session_runtime import iter_text_from_acp_update
+
+    assert list(iter_text_from_acp_update(update)) == ["hello"]
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        _AgentMessageChunk.model_construct(
+            session_update="agent_thought_chunk", content=_TextBlock(text="hmm")
+        ),
+        {
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": "hi"},
+        },
+        {
+            "session_update": "agent_thought_chunk",  # model_dump() without by_alias
+            "content": {"type": "text", "text": "private thought"},
+        },
+    ],
+    ids=["thought-object", "user-dict", "thought-dict-snake-case"],
+)
+def test_iter_text_skips_non_reply_chunks(update):
+    from gptme.server.acp_session_runtime import iter_text_from_acp_update
+
+    assert list(iter_text_from_acp_update(update)) == []
+
+
+def test_iter_text_reads_real_acp_agent_message_chunk():
+    schema = pytest.importorskip("acp.schema")
+    from gptme.server.acp_session_runtime import iter_text_from_acp_update
+
+    update = schema.AgentMessageChunk(
+        session_update="agent_message_chunk",
+        content=schema.TextContentBlock(type="text", text="hello"),
+    )
+    assert list(iter_text_from_acp_update(update)) == ["hello"]
+
+
+def test_runtime_prompt_returns_agent_message_chunk_text(monkeypatch, tmp_path):
+    """A reply streamed as AgentMessageChunk objects must not be saved empty."""
+    import gptme.server.acp_session_runtime as mod
+
+    class _ChunkClient(_StreamingOnlyClient):
+        async def prompt(self, session_id, message, max_tokens=None):
+            assert self._on_update is not None
+            await self._on_update(
+                session_id, _AgentMessageChunk(content=_TextBlock(text="REPLY"))
+            )
+            return SimpleNamespace(stop_reason="end_turn")
+
+    monkeypatch.setattr(mod, "GptmeAcpClient", _ChunkClient)
+    runtime = mod.AcpSessionRuntime(workspace=tmp_path)
+
+    text, _ = _run(runtime.prompt("hi"))
+    assert text == "REPLY"
 
 
 def test_runtime_prompt_text_survives_callback_replacement(monkeypatch, tmp_path):

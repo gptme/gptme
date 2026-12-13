@@ -1810,7 +1810,11 @@ def file_newline(path: Path) -> str:
     and should write back with ``newline=file_newline(path)`` so that CRLF files
     aren't rewritten as LF (and LF files aren't rewritten as CRLF on Windows).
     """
-    data = path.read_bytes()
+    return detect_newline(path.read_bytes())
+
+
+def detect_newline(data: bytes) -> str:
+    """Return the dominant line ending from already-inspected file bytes."""
     crlf = data.count(b"\r\n")
     return "\r\n" if crlf and crlf >= data.count(b"\n") - crlf else "\n"
 

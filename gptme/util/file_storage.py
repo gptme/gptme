@@ -105,7 +105,9 @@ def get_stored_path(logdir: Path, file_hash: str, suffix: str = "") -> Path | No
         if stored_path_no_ext.exists():
             return stored_path_no_ext
 
-    return None
+    # Same content under another suffix: a symlinked attachment is stored with
+    # the link's suffix but looked up with its target's after a reload.
+    return next(files_dir.glob(f"{file_hash}.*"), None)
 
 
 def read_stored_content(logdir: Path, file_hash: str, suffix: str = "") -> str | None:

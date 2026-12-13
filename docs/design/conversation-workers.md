@@ -233,6 +233,12 @@ conversation. That difference is pinned by
 `test_interrupted_peer_wake_leaves_conversation_stopped`. The unified admission step
 of §5.1 must make this policy explicit per event kind.
 
+A stop on an idle session sets no `interrupted`, so every stop also sets
+`session.shell_wake_stopped`, which suppresses shell and peer wakes (a peer wake is
+held if any session of the conversation carries it). Reserving a new turn (`/step`,
+`/rerun`, a skipped tool, A2A, or a watch wake) clears it on every session, so jobs
+started by that turn can wake the conversation.
+
 The idle/busy/ACP/interrupted matrix for peer, watch, and shell wakes is exercised against the
 real `SessionManager` (dispatcher and config mocked) in
 `tests/test_wake_admission_matrix.py`; run it with

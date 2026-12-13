@@ -368,6 +368,20 @@ def clear_session_deadline_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def clear_lesson_dropout_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the host's randomized lesson-dropout rate out of every test.
+
+    Agent hosts that measure lesson effects export ``LESSON_DROPOUT_EPSILON``
+    (and ``LESSON_DROPOUT_EPSILON_VALIDATED_CORE``). Inherited by the suite,
+    ``auto_include_lessons`` withholds a random share of matched lessons, so
+    tests that count included lessons fail intermittently. Tests that exercise
+    dropout set these variables explicitly with ``monkeypatch.setenv``.
+    """
+    for name in ("LESSON_DROPOUT_EPSILON", "LESSON_DROPOUT_EPSILON_VALIDATED_CORE"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def reset_session_allow_hosts() -> Iterator[None]:
     """Clear the web-tool host allowlist around every test.
 

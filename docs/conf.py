@@ -380,6 +380,9 @@ nitpick_ignore = [
     ("py:class", "gptme.tools.shell.ShellSession"),
     # Save's confirmation baseline is private, not a public autodoc target.
     ("py:class", "gptme.tools.save._SaveBaseline"),
+    # replace_lesson_index (tools/lessons.py) takes the internal index type,
+    # which has no API documentation target.
+    ("py:class", "gptme.lessons.index.LessonIndex"),
     # convert/patch_many docstrings: these converter implementation types have
     # no API documentation targets, and Patch is re-exported from patch.py.
     ("py:class", "gptme.tools.convert.ConversionResult"),

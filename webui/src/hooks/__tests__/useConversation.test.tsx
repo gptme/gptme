@@ -1728,6 +1728,35 @@ describe('useConversation', () => {
     }
   });
 
+  it('sends every message when three quick sends race a slow POST', async () => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.needsInitialStep.set(false);
+    conv$.data.log.set([]);
+    let releaseFirst!: () => void;
+    sendMessageApi
+      .mockImplementationOnce(() => new Promise<void>((resolve) => (releaseFirst = resolve)))
+      .mockResolvedValue(undefined);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+
+    let sendA!: Promise<void>;
+    let sendB!: Promise<void>;
+    let sendC!: Promise<void>;
+    await act(async () => {
+      sendA = result.current.sendMessage({ message: 'A' });
+      sendB = result.current.sendMessage({ message: 'B' });
+      sendC = result.current.sendMessage({ message: 'C' });
+      releaseFirst();
+      await Promise.all([sendA, sendB, sendC]);
+    });
+
+    const posted = sendMessageApi.mock.calls.map((call) => call[1].content);
+    const contents = conv$.data.log.get().map((message) => message.content);
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(posted).toEqual(['A', 'B', 'C']);
+    expect(contents).toEqual(['A', 'B', 'C']);
+  });
+
   it('does not start generation when Stop races a successful save', async () => {
     conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
     let finishSave: () => void = () => {};
@@ -1748,6 +1777,29 @@ describe('useConversation', () => {
     });
     expect(step).not.toHaveBeenCalled();
     expect(sendMessageApi).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps queued sends canceled if the Stop request fails', async () => {
+    conversations$.get('chat-placeholder')!.needsInitialStep.set(false);
+    let releaseFirst!: () => void;
+    sendMessageApi.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (releaseFirst = resolve))
+    );
+    interruptGenerationApi.mockRejectedValueOnce(new Error('Offline'));
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+
+    await act(async () => {
+      const sendA = result.current.sendMessage({ message: 'A' });
+      const sendB = result.current.sendMessage({ message: 'B' });
+      await result.current.interruptGeneration();
+      expect(primaryClient.refreshEventState).toHaveBeenCalledTimes(1);
+      releaseFirst();
+      await Promise.all([sendA, sendB]);
+    });
+
+    expect(sendMessageApi.mock.calls.map(([, message]) => message.content)).toEqual(['A']);
+    expect(step).not.toHaveBeenCalled();
   });
 
   it('keeps retry state across hook instances and preserves ordinary successful send', async () => {

@@ -94,6 +94,7 @@ from ..logmanager import (
 )
 from ..logmanager import conversations as conversations_module
 from ..logmanager.fork import copy_messages_for_fork as _copy_messages_for_fork
+from ..logmanager.manager import UnreadableConversationError
 from ..logmanager.metadata import (
     MetadataUnreadableError,
     read_metadata,
@@ -721,6 +722,21 @@ def _get_user_config_file_response(content: str) -> dict[str, str | bool]:
         "runtime_config_exists": runtime_info["runtime_config_exists"],
         "runtime_is_defaults": runtime_info["runtime_is_defaults"],
     }
+
+
+def _keep_user_config_if_loadable(config_file: Path, original: bytes | None) -> None:
+    """Restore ``original`` and raise ValueError if the strict loader rejects
+    the config just written; a rejected write must not stay on disk, where it
+    would fail every later config load (gptme/gptme#6190)."""
+    try:
+        load_user_config()
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        if original is None:
+            config_file.unlink(missing_ok=True)
+        else:
+            # Verbatim bytes: the original may not be valid UTF-8.
+            config_file.write_bytes(original)
+        raise ValueError(f"Invalid config: {exc}") from exc
 
 
 def _read_user_config_file_text() -> str:
@@ -2743,6 +2759,10 @@ def api_conversation_post(conversation_id: str):
                 flask.jsonify({"error": f"Branch not found: {branch}"}),
                 404,
             )
+        except UnreadableConversationError as exc:
+            # The transcript has bytes but no readable rows. Appending would
+            # replace it, so refuse and leave it untouched.
+            return flask.jsonify({"error": str(exc)}), 409
 
         try:
             init_tools(tool_allowlist)
@@ -3982,12 +4002,16 @@ def api_conversation_config_patch(conversation_id: str):
         # Load under the lock. Loading before acquisition can leave a stale
         # snapshot that overwrites messages generated while PATCH waited.
         try:
-            manager = LogManager.load(conversation_id, lock=False)
+            # This route will write. Reject unreadable transcripts before saving
+            # config or changing process-global model/tool state.
+            manager = LogManager.load(conversation_id, lock=False, initial_msgs=[])
         except FileNotFoundError:
             return (
                 flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
                 404,
             )
+        except UnreadableConversationError as exc:
+            return flask.jsonify({"error": str(exc)}), 409
 
         if (
             SessionManager.conversation_generating(conversation_id)
@@ -4129,7 +4153,18 @@ def api_conversation_config_patch(conversation_id: str):
                     break
                 first_non_system += 1
             existing_system_msgs = manager.log.messages[:first_non_system]
-            remaining_msgs = list(manager.log.messages[first_non_system:])
+            # PATCH replaces the startup prompt in place. Drop appended runtime
+            # prompt generations too, or provider context and instruction dedup
+            # would still select their later markers over this replacement.
+            remaining_msgs = [
+                m
+                for m in manager.log.messages[first_non_system:]
+                if not (
+                    m.role == "system"
+                    and m.metadata
+                    and "prompt_generation" in m.metadata
+                )
+            ]
             had_webui_html_hint = any(
                 _WEBUI_HTML_HINT in m.content for m in existing_system_msgs
             )
@@ -4970,7 +5005,12 @@ def api_user_config_file_put():
     except Exception as exc:
         return flask.jsonify({"error": f"Invalid TOML: {exc}"}), 400
 
-    with _config_write_lock:
+    from ..config import user as user_config
+
+    with (
+        _config_write_lock,
+        user_config._config_write_lock(user_config.config_path),
+    ):
         config_file, _local_path = get_user_config_paths()
         config_file.parent.mkdir(parents=True, exist_ok=True)
 
@@ -4979,7 +5019,12 @@ def api_user_config_file_put():
         original = config_file.read_text() if config_file.exists() else ""
         write_content = _restore_redacted_secrets(content, original)
 
+        original_bytes = config_file.read_bytes() if config_file.exists() else None
         _write_config_text(config_file, write_content)
+        try:
+            _keep_user_config_if_loadable(config_file, original_bytes)
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
         from gptme.config.core import reload_config
 
         reload_config()
@@ -5027,9 +5072,21 @@ def api_user_config_file_patch():
     except ValueError as exc:
         return flask.jsonify({"error": str(exc)}), 400
 
+    from ..config import user as user_config
+
     try:
-        with _config_write_lock:
-            set_config_value(key, value, reload=reload_config)
+        with (
+            _config_write_lock,
+            user_config._config_write_lock(user_config.config_path),
+        ):
+            config_file, _local_path = get_user_config_paths()
+            original_bytes = config_file.read_bytes() if config_file.exists() else None
+            set_config_value(key, value, reload=False)
+            _keep_user_config_if_loadable(config_file, original_bytes)
+            if reload_config:
+                from gptme.config.core import reload_config as _reload
+
+                _reload()
     except ValueError as exc:
         return flask.jsonify({"error": str(exc)}), 400
     content = _read_user_config_file_text()
@@ -5685,4 +5742,8 @@ def _update_conversation_in_cache(conv_id: str) -> None:
         # its complete flag wins. An invalidation leaves no list to update.
         current = _conversations_cache
         if current is not None and any(c is stale_entry for c in current):
-            _conversations_cache = [updated if c is stale_entry else c for c in current]
+            _conversations_cache = sorted(
+                (updated if c is stale_entry else c for c in current),
+                key=lambda c: (c.modified, c.id),
+                reverse=True,
+            )

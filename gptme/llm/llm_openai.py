@@ -765,10 +765,23 @@ def init(provider: Provider, config: Config):
             timeout=timeout,
         )
     elif provider == "gptme":
-        from .llm_gptme import get_api_key, get_base_url
+        from .llm_gptme import get_api_key, get_base_url, is_gptme_proxy_url
 
-        api_key = proxy_key or get_api_key(config)
-        base_url = proxy_url or get_base_url(config)
+        instance_id = (config.get_env("GPTME_INSTANCE_ID") or "").strip()
+        if proxy_url and (proxy_key or is_gptme_proxy_url(proxy_url, instance_id)):
+            base_url = proxy_url
+            api_key = proxy_key or get_api_key(config)
+        else:
+            # LLM_PROXY_URL is process-wide and may name a proxy for another
+            # provider. Without its own key, keep the gptme.ai credential off
+            # it and talk to gptme.ai directly (#6006).
+            if proxy_url:
+                logger.debug(
+                    "LLM_PROXY_URL is not the gptme.ai proxy and LLM_PROXY_API_KEY "
+                    "is unset; sending gptme models to gptme.ai directly"
+                )
+            base_url = get_base_url(config)
+            api_key = get_api_key(config)
         _init_openai_client(
             provider, api_key=api_key, base_url=base_url, timeout=timeout
         )
@@ -1407,6 +1420,9 @@ def chat(
             served_model=served_model_from(response),
             success=not incomplete,
         )
+        if incomplete:
+            metadata = metadata or {"model": model}
+            metadata["incomplete"] = True
 
         output_chunks: list[tuple[str, bool]] = []
         phases = ResponsesPhaseCapture()
@@ -1552,6 +1568,13 @@ def chat(
     if not response.choices:
         raise ValueError("OpenAI API returned empty choices list")
     choice = response.choices[0]
+    if choice.finish_reason in _CUTOFF_FINISH_REASONS:
+        logger.warning(
+            "OpenAI chat response ended with finish_reason=%s; output may be truncated",
+            choice.finish_reason,
+        )
+        metadata = metadata or {"model": model}
+        metadata["incomplete"] = True
     result = []
     # Don't gate on finish_reason: some OpenAI-compatible backends return tool
     # calls with finish_reason="stop", and a "tool_calls" response can carry

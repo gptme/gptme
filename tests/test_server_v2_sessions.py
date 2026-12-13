@@ -616,6 +616,42 @@ class TestStepEndpoint:
         assert "model" in data["error"]
         assert session.generating is False
 
+    def test_unroutable_model_rejected_and_not_saved(self, conv, client: FlaskClient):
+        """An unknown provider gets 400 and is not saved (gptme/gptme#6193).
+
+        Saving it would make every later step fail on the stored model.
+        """
+        cid = conv["conversation_id"]
+        response = client.post(
+            f"/api/v2/conversations/{cid}/step",
+            json={"session_id": conv["session_id"], "model": "nonexistent/zz"},
+        )
+
+        assert response.status_code == 400
+        data = response.get_json()
+        assert data == {"error": "Unknown provider: nonexistent"}
+        saved = client.get(f"/api/v2/conversations/{cid}/config").get_json()
+        assert saved["chat"].get("model") != "nonexistent/zz"
+
+    def test_stored_unroutable_model_returns_400(self, conv, client: FlaskClient):
+        """A model already stored on the conversation gets 400, not a worker 500."""
+        from gptme.config import ChatConfig
+        from gptme.dirs import get_logs_dir
+
+        cid = conv["conversation_id"]
+        logdir = get_logs_dir() / cid
+        cfg = ChatConfig.load_or_create(logdir, ChatConfig())
+        cfg.model = "nonexistent/zz"
+        cfg.save()
+
+        response = client.post(
+            f"/api/v2/conversations/{cid}/step",
+            json={"session_id": conv["session_id"]},
+        )
+
+        assert response.status_code == 400
+        assert response.get_json() == {"error": "Unknown provider: nonexistent"}
+
     def test_no_model_returns_400(self, conv, client: FlaskClient):
         """Step without model when no default model set returns 400."""
         with (

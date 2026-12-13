@@ -1347,7 +1347,12 @@ def _summarize_str(content: str) -> str:
             f"Cannot summarize more than {model.context} tokens, got {len_tokens(messages, model.model)}"
         )
 
-    summary, _metadata = _chat_complete(messages, model.full, None)
+    summary, metadata = _chat_complete(messages, model.full, None)
+    if metadata and metadata.get("incomplete"):
+        raise RuntimeError(
+            "Summarization was cut off at the output token limit; retry with "
+            "less content or a larger max_tokens"
+        )
     if not summary:
         raise RuntimeError("Summarization produced no output")
     logger.debug(

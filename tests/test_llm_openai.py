@@ -5995,3 +5995,45 @@ def test_prepare_non_gemini_does_not_send_thought_signature():
     tool_call = result[1]["tool_calls"][0]
     assert tool_call["id"] == "call_1"
     assert "extra_content" not in tool_call
+
+
+def test_nonstream_chat_marks_length_response_incomplete(monkeypatch):
+    """Non-streaming Chat Completions must expose finish_reason=length."""
+    from openai.types.completion_usage import CompletionUsage
+
+    completion = SimpleNamespace(
+        usage=CompletionUsage.model_validate(
+            {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        ),
+        choices=[
+            SimpleNamespace(
+                finish_reason="length",
+                message=SimpleNamespace(
+                    content="partial answer",
+                    tool_calls=None,
+                    reasoning_content=None,
+                ),
+            )
+        ],
+    )
+    raw = SimpleNamespace(parse=lambda: completion, headers={})
+    mock_client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                with_raw_response=SimpleNamespace(create=Mock(return_value=raw))
+            )
+        )
+    )
+    monkeypatch.setattr(llm_openai, "get_client", lambda provider: mock_client)
+    monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
+    monkeypatch.setattr(llm_openai, "_should_use_responses_api", lambda *args: False)
+
+    result, metadata = llm_openai.chat(
+        [Message(role="user", content="Write a lot")],
+        "openrouter/deepseek/deepseek-v4-flash-0731",
+        None,
+    )
+
+    assert result == "partial answer"
+    assert metadata is not None
+    assert metadata.get("incomplete") is True

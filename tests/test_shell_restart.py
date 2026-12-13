@@ -20,9 +20,12 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import pytest
 
+import gptme.tools.shell as shell_module
 from gptme.tools.shell import ShellSession, execute_shell_impl, get_shell
 
 pytestmark = pytest.mark.skipif(
@@ -317,6 +320,251 @@ def test_timeout_kills_grandchildren_and_term_ignoring_children(shell, tmp_path)
     assert shell.process.pid == pid
     rc, out, _ = shell.run("pgrep -f 'sleep 7979$' | wc -l", output=False)
     assert out.strip() == "0"
+
+
+def test_timeout_signals_only_unprotected_descendants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    children = {100: [200, 300], 200: [201], 201: [202], 300: [301]}
+    signals: list[tuple[int, int]] = []
+
+    def advance_process_tree(_seconds: float) -> None:
+        # Both jobs spawn a child between SIGTERM and SIGKILL.
+        children[202] = [203]
+        children[300].append(302)
+
+    monkeypatch.setattr(shell_module, "_child_pids", lambda pid: children.get(pid, []))
+    monkeypatch.setattr(
+        shell_module.os, "kill", lambda pid, sig: signals.append((pid, sig))
+    )
+    monkeypatch.setattr(shell_module.time, "sleep", advance_process_tree)
+
+    shell_module._kill_descendants(100, keep={200, 201, 400})
+
+    assert signals == [
+        (300, signal.SIGTERM),
+        (301, signal.SIGTERM),
+        (300, signal.SIGKILL),
+        (301, signal.SIGKILL),
+        (302, signal.SIGKILL),
+    ]
+
+
+@pytest.mark.parametrize("advancing", [False, True], ids=["waiting", "advancing"])
+def test_unix_timeout_retries_cleanup_before_returning(
+    monkeypatch: pytest.MonkeyPatch, advancing: bool
+) -> None:
+    shell = ShellSession.__new__(ShellSession)
+    shell.process = Mock(pid=100)
+    shell.stdout_fd, shell.stderr_fd = 101, 102
+    shell.delimiter = "END"
+    restart = Mock()
+    monkeypatch.setattr(shell, "_restart_after_death", restart)
+
+    now = 10.0
+    signals: list[tuple[float, int, int]] = []
+
+    def child_pids(pid: int) -> list[int]:
+        if pid != 100:
+            return []
+        if advancing:
+            return [200, 300 if now < 12.0 else 301]
+        return [200]
+
+    def wait_readable(fds: list[int], _timeout: float | None) -> list[int]:
+        nonlocal now
+        if fds == [shell.stderr_fd]:
+            return []  # Nothing left to drain after the delimiter.
+        now += 1
+        return [shell.stdout_fd] if now == 13.0 else []
+
+    monkeypatch.setattr(
+        shell_module,
+        "time",
+        SimpleNamespace(time=lambda: now, monotonic=lambda: now, sleep=lambda _: None),
+    )
+    monkeypatch.setattr(shell_module, "_child_pids", child_pids)
+    monkeypatch.setattr(
+        shell_module.os, "kill", lambda pid, sig: signals.append((now, pid, sig))
+    )
+    monkeypatch.setattr(shell_module, "_wait_readable", wait_readable)
+    monkeypatch.setattr(shell_module.os, "read", lambda *_: b"ReturnCode:137 END_1\n")
+
+    result = shell._read_output_unix(
+        "unused",
+        False,
+        [],
+        [],
+        None,
+        True,
+        "START_1",
+        "END_1",
+        8.0,
+        1.0,
+        protected_pids={200},
+    )
+
+    assert result == (-124, "", "")
+    restart.assert_not_called()
+    retry_targets = [
+        (12.0, 301 if advancing else 200, signal.SIGTERM),
+        (12.0, 301 if advancing else 200, signal.SIGKILL),
+    ]
+    assert (
+        signals
+        == (
+            [(10.0, 300, signal.SIGTERM), (10.0, 300, signal.SIGKILL)]
+            if advancing
+            else []
+        )
+        + retry_targets
+    )
+
+
+@pytest.mark.parametrize("replaced", [False, True], ids=["same-shell", "new-shell"])
+def test_shell_run_shares_prior_job_snapshot_across_lines(
+    monkeypatch: pytest.MonkeyPatch, replaced: bool
+) -> None:
+    shell = ShellSession.__new__(ShellSession)
+    shell.process = Mock(pid=100)
+    snapshot = Mock(return_value=[200])
+
+    def run_segment(*args: object, **kwargs: object) -> tuple[int, str, str]:
+        if replaced:
+            shell.process = Mock(pid=101)
+        return 0, "", ""
+
+    run = Mock(side_effect=run_segment)
+    monkeypatch.setattr(shell_module, "_descendant_pids", snapshot)
+    monkeypatch.setattr(shell, "_run", run)
+
+    assert shell.run("first\nsecond", output=False, timeout=1) == (0, "", "")
+    snapshot.assert_called_once_with(100)
+    assert run.call_args_list == [
+        call("first", output=False, timeout=1, protected_pids={200}),
+        call(
+            "second",
+            output=False,
+            timeout=1,
+            protected_pids=None if replaced else {200},
+        ),
+    ]
+
+
+def _process_is_running(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+@pytest.mark.timeout(30)
+def test_timeout_preserves_earlier_background_job(
+    shell: ShellSession, tmp_path: Path
+) -> None:
+    bash_pid = shell.process.pid
+    rc, out, err = shell.run(
+        "sleep 60 >/dev/null 2>&1 & printf '%s\n' \"$!\"",
+        output=False,
+        timeout=5,
+    )
+    assert rc == 0, (rc, out, err)
+    background_pid = int(out)
+    assert _process_is_running(background_pid)
+
+    rc, out, err = shell.run(
+        """sh -c 'echo "$$" > foreground.pid; exec sleep 30'""",
+        output=False,
+        timeout=1,
+    )
+    assert rc == -124, (rc, out, err)
+    foreground_pid = int((tmp_path / "foreground.pid").read_text())
+    assert not _process_is_running(foreground_pid), "timed-out foreground job survived"
+    assert _process_is_running(background_pid), "timeout killed earlier background job"
+    assert _state(shell) == (str(tmp_path), "alive", bash_pid)
+    assert shell.consume_restart_notice() is None
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+@pytest.mark.timeout(30)
+def test_timeout_retries_advancing_command_without_killing_earlier_job(
+    shell: ShellSession, tmp_path: Path
+) -> None:
+    bash_pid = shell.process.pid
+    rc, out, err = shell.run(
+        "sleep 60 >/dev/null 2>&1 & printf '%s\\n' \"$!\"",
+        output=False,
+    )
+    assert rc == 0, (rc, out, err)
+    earlier_pid = int(out)
+
+    # Each child ignores TERM, so the second iteration is not spawned until
+    # the first cleanup sends SIGKILL. It is still running at the grace deadline.
+    rc, out, err = shell.run(
+        """for iteration in first second; do
+            printf '%s\\n' "$iteration"
+            bash -c 'trap "" TERM; exec sleep 30'
+        done""",
+        output=False,
+        timeout=1,
+    )
+
+    assert (rc, out) == (-124, "first\nsecond"), err
+    assert _process_is_running(earlier_pid)
+    assert _state(shell) == (str(tmp_path), "alive", bash_pid)
+    assert shell.consume_restart_notice() is None
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("separator", [" ", "\n"], ids=["same-line", "split-lines"])
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+@pytest.mark.timeout(30)
+def test_timeout_cleans_up_background_jobs_from_any_line_of_the_same_call(
+    shell: ShellSession, tmp_path: Path, separator: str
+) -> None:
+    bash_pid = shell.process.pid
+    rc, out, err = shell.run(
+        "sleep 60 >/dev/null 2>&1 &"
+        f"{separator}printf '%s\\n' \"$!\" > background.pid;"
+        f"{separator}sleep 30",
+        output=False,
+        timeout=1,
+    )
+
+    assert rc == -124, (rc, out, err)
+    assert not _process_is_running(int((tmp_path / "background.pid").read_text()))
+    assert _state(shell) == (str(tmp_path), "alive", bash_pid)
+    assert shell.consume_restart_notice() is None
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("command", ["wait", 'wait "$WAIT_JOB_PID"'])
+@pytest.mark.timeout(30)
+def test_timeout_waiting_for_earlier_job_keeps_shell(
+    shell: ShellSession, tmp_path: Path, command: str
+) -> None:
+    bash_pid = shell.process.pid
+    rc, out, err = shell.run(
+        "WAIT_LOCAL_STATE=kept\n"
+        'wait_state() { printf "%s\\n" "$WAIT_LOCAL_STATE"; }\n'
+        "sleep 60 >/dev/null 2>&1 &\n"
+        "WAIT_JOB_PID=$!\n"
+        "jobs -pr",
+        output=False,
+        timeout=5,
+    )
+    assert rc == 0 and out.strip().isdigit(), (rc, out, err)
+
+    rc, out, err = shell.run(command, output=False, timeout=1)
+    assert rc == -124, (rc, out, err)
+    assert shell.process.pid == bash_pid
+    assert shell.consume_restart_notice() is None
+    assert _state(shell) == (str(tmp_path), "alive", bash_pid)
+    assert shell.run("wait_state; jobs -pr", output=False)[:2] == (0, "kept")
 
 
 @pytest.mark.slow

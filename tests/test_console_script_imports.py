@@ -40,6 +40,131 @@ def _scripts() -> dict[str, str]:
     return data["project"]["scripts"]
 
 
+# Heavier-than-the-CLI-needs modules, tracked per script with exact names (not just
+# top-level packages): a script may load one only if it is in BUDGET below.
+HEAVY_INTERNAL = (
+    "gptme.llm",
+    "gptme.tools",
+    "gptme.config",
+    "gptme.server",
+    "gptme.prompts",
+    "gptme.init",
+)
+HEAVY_THIRD_PARTY = (
+    "requests",
+    "httpx",
+    "tomlkit",
+    "yaml",
+    "rich",
+    "pygments",
+    "anyio",
+    "pydantic",
+    "tiktoken",
+)
+# script -> heavy modules it may load for --help, measured on Python 3.11, 3.12
+# (all extras) and 3.15.
+# Ratchet: the test also fails when an entry is no longer loaded, so remove it.
+BUDGET: dict[str, tuple[str, ...]] = {
+    "gptme": (
+        "gptme.llm",
+        "gptme.tools",
+        "gptme.config",
+        "gptme.server",
+        "httpx",
+        "tomlkit",
+        "yaml",
+        "rich",
+        "pygments",
+    ),
+    "gptme-acp": (
+        "gptme.llm",
+        "gptme.tools",
+        "gptme.config",
+        "gptme.prompts",
+        "gptme.init",
+        "httpx",
+        "tomlkit",
+        "yaml",
+        "rich",
+        "pygments",
+    ),
+    "gptme-agent": ("gptme.config", "tomlkit", "yaml"),
+    "gptme-auth": (
+        "gptme.llm",
+        "gptme.tools",
+        "gptme.config",
+        "requests",
+        "httpx",
+        "tomlkit",
+        "rich",
+        "pygments",
+    ),
+    "gptme-cloud": ("requests",),
+    "gptme-convert": ("gptme.tools", "tomlkit", "rich", "pygments"),
+    "gptme-doctor": (
+        "gptme.llm",
+        "gptme.tools",
+        "gptme.config",
+        "requests",
+        "httpx",
+        "tomlkit",
+        "rich",
+        "pygments",
+    ),
+    "gptme-init": ("tomlkit",),
+    "gptme-onboard": (
+        "gptme.llm",
+        "gptme.tools",
+        "gptme.config",
+        "requests",
+        "httpx",
+        "tomlkit",
+        "rich",
+        "pygments",
+    ),
+    "gptme-server": (
+        "gptme.llm",
+        "gptme.tools",
+        "gptme.config",
+        "gptme.server",
+        "gptme.init",
+        "httpx",
+        "tomlkit",
+        "yaml",
+        "rich",
+        "pygments",
+    ),
+    "gptme-tui": (
+        "gptme.llm",
+        "gptme.tools",
+        "gptme.config",
+        "gptme.prompts",
+        "gptme.init",
+        "httpx",
+        "tomlkit",
+        "yaml",
+        "rich",
+        "pygments",
+    ),
+}
+# With DSPy installed (CI's --all-extras job), gptme-dspy runs its real CLI for
+# --help instead of exiting with an installation hint.
+if "gptme-dspy" not in IMPORT_ONLY:
+    BUDGET["gptme-dspy"] = (
+        "gptme.llm",
+        "gptme.tools",
+        "gptme.config",
+        "gptme.prompts",
+        "gptme.init",
+        "requests",
+        "httpx",
+        "tomlkit",
+        "yaml",
+        "rich",
+        "pygments",
+        "pydantic",
+    )
+
 PROBE = """
 import importlib, json, sys
 mod, attr = sys.argv[1].split(":")
@@ -51,8 +176,7 @@ try:
 except SystemExit as exc:
     if exc.code not in (None, 0):
         raise
-tops = {m.split(".")[0] for m in sys.modules}
-print("PROBE:" + json.dumps(sorted(tops)))
+print("PROBE:" + json.dumps(sorted(sys.modules)))
 """
 
 
@@ -77,7 +201,17 @@ def test_console_script_help_imports(name: str) -> None:
     assert proc.returncode == 0, f"probe failed for {name}: {proc.stderr}"
     if line is None:
         pytest.fail(f"probe failed for {name}: {proc.stderr}")
-    tops = set(json.loads(line[len("PROBE:") :]))
+    loaded = set(json.loads(line[len("PROBE:") :]))
+    tops = {m.split(".")[0] for m in loaded}
+    heavy = {m for m in HEAVY_INTERNAL if m in loaded} | (set(HEAVY_THIRD_PARTY) & tops)
+    over = sorted(heavy - set(BUDGET.get(name, ())))
+    assert not over, (
+        f"{name} --help now loads {over}; defer the import, or add it to BUDGET with a reason"
+    )
+    stale = sorted(set(BUDGET.get(name, ())) - heavy)
+    assert not stale, (
+        f"{name} no longer loads {stale}; drop it from BUDGET to keep the ratchet"
+    )
     bad = sorted((set(FORBIDDEN) & tops) - set(ALLOW.get(name, ())))
     assert not bad, (
         f"{name} --help imports {bad}; defer them or add to ALLOW with a reason"

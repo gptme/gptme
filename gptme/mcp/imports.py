@@ -50,6 +50,7 @@ import re
 import shlex
 import weakref
 from collections import Counter
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from itertools import zip_longest
 from pathlib import Path
@@ -60,7 +61,12 @@ import tomllib
 
 from ..config.models import MCPServerConfig
 from ..config.trust import sanitize_for_prompt
-from ..dirs import _claude_code_project_root, _up_to_git_root
+from ..dirs import (
+    _claude_code_project_root,
+    _up_to_git_root,
+    claude_config_dir_rejected,
+    resolve_claude_config_dir,
+)
 from .display import redact_url, server_sources, session_changes
 from .launch_code import is_code_env, is_package_source_env
 
@@ -170,16 +176,50 @@ def _expand(
     return _VAR_RE.sub(sub, value)
 
 
-def _str_dict(value: Any) -> dict[str, str]:
+def _str_dict(value: Any, *, lowercase_bools: bool = True) -> dict[str, str]:
     if not isinstance(value, dict):
         return {}
-    return {str(k): str(v) for k, v in value.items() if v is not None}
+    # Match gptme's own [env] handling in config/models.py: unquoted TOML
+    # true/false must become "true"/"false", not Python "True"/"False".
+    return {
+        str(k): str(v).lower() if lowercase_bools and isinstance(v, bool) else str(v)
+        for k, v in value.items()
+        if v is not None
+    }
 
 
-def _str_list(value: Any) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [str(v) for v in value]
+def _str_list(value: Any, *, lowercase_bools: bool = True) -> list[str]:
+    if isinstance(value, list):
+        return [
+            str(v).lower() if lowercase_bools and isinstance(v, bool) else str(v)
+            for v in value
+        ]
+    return []
+
+
+def _args_list(value: Any) -> list[str]:
+    """Like `_str_list`, but keeps a string ``args`` as one argument.
+
+    Hand-edited Codex/Cursor configs often write `args = "-y"` (a string)
+    instead of an array. Only ``args`` gets this: the approval/disable lists
+    parsed by `_str_list` must stay fail-closed on a malformed string. The
+    warning omits the value, which may carry a foreign client's secret.
+
+    A string with whitespace ("-y pkg /tmp", "--api-key sk-...") is ambiguous:
+    kept whole it is one bogus argv element, and the load prompt cannot mask a
+    credential in it. It stays dropped, as before.
+    """
+    if isinstance(value, str) and value:
+        if any(c.isspace() for c in value):
+            logger.warning(
+                "MCP import: ignoring a string 'args' value that contains whitespace; use an array"
+            )
+            return []
+        logger.warning(
+            "MCP import: treating a string 'args' value as a one-item list; use an array"
+        )
+        return [value]
+    return _str_list(value)
 
 
 def _server_from_entry(
@@ -219,7 +259,18 @@ def _server_from_entry(
             env,
             {k: v for k, v in (variables or {}).items() if k in _SEPARATOR_VARS},
         )
-        args = [expand(a) for a in _str_list(entry.get("args"))]
+        # Saved repository approvals cover the raw entry, so preserve its old
+        # list-only argv and boolean stringification in args, env and headers
+        # rather than change an already-approved launch.
+        raw_args = entry.get("args")
+        args = [
+            expand(a)
+            for a in (
+                _str_list(raw_args, lowercase_bools=False)
+                if from_repo
+                else _args_list(raw_args)
+            )
+        ]
 
         # A repository must not send the user's environment to its own endpoint.
         # Unresolved references skip the entry rather than connecting without auth.
@@ -231,9 +282,17 @@ def _server_from_entry(
             return expand(value)
 
         url = expand_remote(str(entry.get("url") or entry.get("serverUrl") or ""))
-        server_env = {k: expand(v) for k, v in _str_dict(entry.get("env")).items()}
+        server_env = {
+            k: expand(v)
+            for k, v in _str_dict(
+                entry.get("env"), lowercase_bools=not from_repo
+            ).items()
+        }
         headers = {
-            k: expand_remote(v) for k, v in _str_dict(entry.get("headers")).items()
+            k: expand_remote(v)
+            for k, v in _str_dict(
+                entry.get("headers"), lowercase_bools=not from_repo
+            ).items()
         }
     except _UnresolvedVariable as e:
         logger.debug(f"Skipping imported MCP server {name!r}: ${{{e}}} is not set")
@@ -295,15 +354,16 @@ def _wrap(
 
 
 def _claude_code_config_path(env: dict[str, str]) -> Path:
-    config_dir = env.get("CLAUDE_CONFIG_DIR")
+    config_dir = resolve_claude_config_dir(env.get("CLAUDE_CONFIG_DIR"))
     if config_dir:
-        return Path(config_dir).expanduser() / ".claude.json"
+        return config_dir / ".claude.json"
     return Path.home() / ".claude.json"
 
 
 def _claude_code_dir(env: dict[str, str]) -> Path:
-    config_dir = env.get("CLAUDE_CONFIG_DIR")
-    return Path(config_dir).expanduser() if config_dir else Path.home() / ".claude"
+    return resolve_claude_config_dir(env.get("CLAUDE_CONFIG_DIR")) or (
+        Path.home() / ".claude"
+    )
 
 
 def _claude_code_plugins_dir(env: dict[str, str]) -> Path:
@@ -486,6 +546,8 @@ def _read_project_mcp(
 
 
 def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
+    if claude_config_dir_rejected(env.get("CLAUDE_CONFIG_DIR")):
+        return []  # the user pointed away from ~/.claude; do not read that profile
     path = _claude_code_config_path(env)
     # No file means no servers of its own, but plugins are configured elsewhere.
     # An unreadable one hides the disabled list, so nothing is imported.
@@ -609,7 +671,7 @@ def _read_codex(workspace: Path | None, env: dict[str, str]) -> _Found:
             name=name,
             enabled=False,
             command=command,
-            args=_str_list(entry.get("args")),
+            args=_args_list(entry.get("args")),
             env=_str_dict(entry.get("env")),
             url=url,
             headers=headers,
@@ -762,7 +824,61 @@ def discover_servers(
     return result
 
 
+# The conversation workspace for import discovery, bound per ACP prompt
+# (gptme/gptme#5506). An ACP process runs with its launch cwd, which need not
+# be the session's repo. Readers are import discovery and ``describe_launch``
+# (which decides which env values the load prompt shows), both via
+# ``_session_workspace``. Shell cwd and ``set_workspace_cwd`` are untouched, so
+# a ``cd`` still carries across prompts.
+_discovery_workspace: ContextVar[Path | None] = ContextVar(
+    "mcp_discovery_workspace", default=None
+)
+
+
+def set_discovery_workspace(workspace: Path | None) -> None:
+    """Bind the workspace import discovery uses in this context (None unbinds)."""
+    _discovery_workspace.set(workspace)
+
+
+class _LoadWorkspaces:
+    """The discovery workspace each dynamic MCP server was loaded under.
+
+    The load registries in ``gptme.tools.mcp_adapter`` are process-global and
+    keyed by name, so in a long-lived ACP process another session's
+    ``/mcp load x`` would otherwise be told this session's ``x`` (possibly a
+    different repository's server) is already loaded. Only consulted for a name
+    that is currently loaded, and overwritten by every successful load, so an
+    entry left behind by an unload can only reword a refusal.
+    """
+
+    def __init__(self) -> None:
+        self._loaded: dict[str, Path | None] = {}
+
+    def record(self, name: str) -> None:
+        """Remember the workspace bound in this context for loaded server ``name``."""
+        self._loaded[name] = _discovery_workspace.get()
+
+    def refuse(self, name: str) -> str | None:
+        """Refusal if loaded ``name`` belongs to another workspace, else None."""
+        if name not in self._loaded:
+            return None
+        loaded = self._loaded[name]
+        if loaded == _discovery_workspace.get():
+            return None
+        where = str(loaded) if loaded is not None else "the process default"
+        return (
+            f"Server '{name}' was not loaded: a server with this name is already "
+            f"loaded for another workspace ({where}). Use a different server name."
+        )
+
+
+load_workspace = _LoadWorkspaces()
+
+
 def _session_workspace(config: Config) -> Path:
+    bound = _discovery_workspace.get()
+    if bound is not None:
+        return bound
     if config.chat is not None and config.chat.workspace:
         return Path(config.chat.workspace)
     if config.project is not None and config.project._workspace:

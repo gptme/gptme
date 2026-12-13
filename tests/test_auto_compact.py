@@ -4683,7 +4683,8 @@ def test_native_compaction_tail_targets_ratio(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(native, "anthropic_native_compact", compact)
-    budget = 6000
+    # Leave room for whole steps after reserving the native summary output.
+    budget = 7_000
     monkeypatch.setattr(
         "gptme.tools.autocompact.resume.get_context_budget",
         lambda *args, **kwargs: budget,
@@ -4702,7 +4703,7 @@ def test_native_compaction_tail_targets_ratio(tmp_path, monkeypatch):
     )
     _, target_tail = _split_recent_tail(body, target_limit, model="gpt-4")
     # Sanity: the fixture must discriminate the two sizings.
-    assert target_tail and len(target_tail) < len(full_budget_tail)
+    assert 0 < len(target_tail) < len(full_budget_tail) < len(body)
 
     results = list(
         _apply_native_compaction(

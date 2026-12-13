@@ -714,8 +714,22 @@ def api_conversation_step(conversation_id: str):
 
             # Resolve the model first: an unresolvable model is a request error that
             # an effort reset cannot fix, so it must not be swallowed by the reset path.
+            # Same check as config PATCH (gptme/gptme#5187): get_model accepts
+            # unknown providers, so an unroutable model would be saved and fail
+            # every later step (gptme/gptme#6193). Run it on the effective model,
+            # not only a changed one, so an already-stored bad model gets a 400
+            # too. Imported lazily: api_v2 imports this module.
+            from .api_v2 import _validate_conversation_model
+
+            # ACP sessions may inherit a server-default model the ACP subprocess
+            # never uses, so only validate strictly when the step or conversation
+            # pins a model, or the step is non-ACP (same gating as the effort reset).
             try:
+                # get_model first: its error (e.g. a custom provider without a
+                # default_model) is more specific than the validator's.
                 resolved_model = get_model(effective_model)
+                if not (use_acp or session.use_acp) or model or chat_config.model:
+                    _validate_conversation_model(effective_model)
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
             try:
@@ -775,8 +789,10 @@ def api_conversation_step(conversation_id: str):
         session.generating_since = datetime.now(tz=timezone.utc)
         # Claim a new generation epoch before dispatch. If later setup fails,
         # finally rolls it back so an existing worker retains its ownership.
-        previous_interrupted = session.interrupted
-        session.interrupted = False
+        previous_interrupts = SessionManager.clear_interrupted(conversation_id)
+        previous_shell_wake_holds = SessionManager.release_shell_wake_hold(
+            conversation_id
+        )
         session.step_seq += 1
         step_seq = session.step_seq
         SessionManager.clear_pending_continuations(conversation_id, branch=branch)
@@ -874,7 +890,10 @@ def api_conversation_step(conversation_id: str):
             with SessionManager.conversation_lock(conversation_id), session.step_lock:
                 if session.step_seq == step_seq:
                     session.step_seq -= 1
-                    session.interrupted = previous_interrupted
+                    for held, was_interrupted in previous_interrupts:
+                        held.interrupted = was_interrupted
+                    for held, was_held in previous_shell_wake_holds:
+                        held.shell_wake_stopped = was_held
                     session.generating = False
                     session.generating_since = None
 
@@ -1227,7 +1246,8 @@ def api_conversation_tool_confirm(conversation_id: str):
                 # (/step, A2A, /rerun). Without this, step() returns at its
                 # entry guard before the release finally and the session stays
                 # generating until the stuck sweep.
-                session.interrupted = False
+                SessionManager.clear_interrupted(conversation_id)
+                SessionManager.release_shell_wake_hold(conversation_id)
                 session.generating = True
                 session.generating_branch = current_tool.branch
                 session.generating_since = datetime.now(tz=timezone.utc)
@@ -1448,11 +1468,13 @@ def api_conversation_rerun(conversation_id: str):
         )
 
         # A manual rerun authorizes a new turn too. Clear the stale interrupt
-        # and revoke old workers before tagging any new approvals, even when
-        # no tool is auto-confirmed. Otherwise the last manual worker refuses
-        # to continue after an earlier interrupt.
+        # on every session and revoke old workers before tagging any new
+        # approvals, even when no tool is auto-confirmed. Otherwise the last
+        # manual worker refuses to continue after an earlier interrupt, and a
+        # sibling's stale marker can refuse a later peer wake.
         superseded = _discard_pending_approvals(conversation_id)
-        session.interrupted = False
+        SessionManager.clear_interrupted(conversation_id)
+        SessionManager.release_shell_wake_hold(conversation_id)
         session.step_seq += 1
         policy_auto = session_policy_allows(conversation_id)
         for tooluse in tooluses:
@@ -1860,6 +1882,8 @@ def api_conversation_interrupt(conversation_id: str):
         SessionManager.clear_pending_continuations(conversation_id)
         for sess in SessionManager.get_sessions_for_conversation(conversation_id):
             with sess.step_lock:
+                # A stop holds shell wakes even when nothing is running (#5617).
+                sess.shell_wake_stopped = True
                 active = bool(
                     sess.generating
                     or sess.pending_tools

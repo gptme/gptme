@@ -370,13 +370,43 @@ function replaceMessageByTimestamp(conversationId: string, timestamp: string, ne
   replaceLog(conversationId, updated);
 }
 
+/** Compact user-facing cause for a provider credit-limit refusal. */
+const CREDIT_LIMIT_ERROR_DESCRIPTION =
+  'Provider credit limit reached. Select another available model or provider, or replenish the provider balance.';
+
+/**
+ * A raw provider payload (OpenRouter et al.) is unreadable on a phone: it can
+ * repeat nested `previous_errors` and bury the cause in JSON. Detect only
+ * structured payloads with a credit/payment signal so ordinary diagnostics
+ * that merely mention credits keep their original text.
+ */
+function isProviderCreditLimitDump(message: string): boolean {
+  if (!/[{}[\]]/.test(message)) return false;
+
+  const hasProviderPayload =
+    /previous_errors/i.test(message) || /["'](?:error|message|metadata)["']\s*:/.test(message);
+  const hasCreditSignal =
+    /\b(?:can only afford|requires more credits|not enough credits|out of credits|insufficient credits?|credit balance)\b/i.test(
+      message
+    ) ||
+    /["'](?:type|code)["']\s*:\s*["'](?:payment_required|insufficient_credits|no_subscription)["']/i.test(
+      message
+    );
+  const hasPaymentStatus =
+    /["'](?:code|status)["']\s*:\s*["']?402\b/.test(message) ||
+    /^\s*(?:error:\s*)?(?:error code|http(?: status)?)\s*:?\s*402\b/i.test(message) ||
+    /^\s*402\s*[:-]/.test(message);
+
+  return hasProviderPayload && (hasCreditSignal || hasPaymentStatus);
+}
+
 export function getApiErrorPresentation(
   error: unknown,
   options?: {
     fallbackTitle?: string;
     fallbackDescription?: string;
   }
-): { title: string; description: string } {
+): { title: string; description: string; details?: string } {
   let title = options?.fallbackTitle ?? 'Error';
   let description = options?.fallbackDescription ?? 'Something went wrong';
 
@@ -414,6 +444,19 @@ export function getApiErrorPresentation(
     } else if (status === '401' || /^(?:error:\s*)?unauthori[sz]ed\b/i.test(message.trim())) {
       title = 'Authentication failed';
     }
+  }
+
+  // Keep a raw nested provider dump out of the compact message, but hand it
+  // back as `details` so the UI can show it in a collapsed technical section.
+  // An explicit auth refusal stays auth even if the payload also mentions a
+  // nested 402.
+  if (title !== 'Authentication failed' && isProviderCreditLimitDump(message)) {
+    title = 'Payment required';
+    return {
+      title,
+      description: CREDIT_LIMIT_ERROR_DESCRIPTION,
+      details: message,
+    };
   }
 
   return { title, description };
