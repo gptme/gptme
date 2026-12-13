@@ -135,7 +135,8 @@ The agent implements the following ACP methods:
     including tool output, are not replayed. ``cwd`` sets the session's
     workspace and defaults to the conversation's saved workspace.
     ``mcp_servers`` connects host MCP servers, as in ``new_session``.
-    ``list_sessions`` lists the conversations available to load.
+    ``list_sessions`` lists the conversations available to load, and is
+    advertised through ``sessionCapabilities.list``.
 
 **prompt**
     Handles user prompts by:

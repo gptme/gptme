@@ -4252,6 +4252,7 @@ class TestLoadSessionResume:
             result = _run(agent.initialize(protocol_version=1))
         wire = result.model_dump(by_alias=True, exclude_none=True)
         assert wire["agentCapabilities"]["loadSession"] is True
+        assert "list" in wire["agentCapabilities"]["sessionCapabilities"]
 
     @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
     def test_load_from_disk_replays_visible_messages_before_responding(self, tmp_path):

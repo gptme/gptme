@@ -238,11 +238,20 @@ def _agent_capabilities() -> Any:
     """Build the agentCapabilities for InitializeResponse.
 
     ``load_session`` tells clients they may resume a conversation with
-    ``session/load``; without it they never call it.
+    ``session/load``, and ``session_capabilities.list`` that ``session/list``
+    finds the conversations to resume; clients call neither unless advertised.
     """
     from acp.schema import AgentCapabilities
 
-    return AgentCapabilities(load_session=True)
+    try:
+        from acp.schema import SessionCapabilities, SessionListCapabilities
+    except ImportError:
+        # Older SDKs predate session capabilities; loadSession still works.
+        return AgentCapabilities(load_session=True)
+    return AgentCapabilities(
+        load_session=True,
+        session_capabilities=SessionCapabilities(list=SessionListCapabilities()),
+    )
 
 
 def _auth_methods() -> list:
