@@ -1151,6 +1151,9 @@ class _PipelineStage:
     agent_id: str
     attempt: Subagent
     result: dict | None = None
+    # Position in the pipeline, so the timeout sweep can publish a terminal
+    # result the worker observed but could not publish before the deadline.
+    stage_idx: int | None = None
 
     def output_tokens(self, result: dict | None) -> int | None:
         count = result.get("output_tokens") if result is not None else None
@@ -1368,7 +1371,9 @@ def subagent_pipeline(
                     return
                 registered_stage: _PipelineStage | None = None
 
-                def register_subprocess(attempt: Subagent) -> None:
+                def register_subprocess(
+                    attempt: Subagent, stage_idx: int = stage_idx
+                ) -> None:
                     nonlocal registered_stage
                     with pending_lock:
                         if stop_event.is_set():
@@ -1376,11 +1381,19 @@ def subagent_pipeline(
                             # child before it can escape the timeout snapshot.
                             attempt.cancel_event.set()
                         else:
-                            registered_stage = _PipelineStage(attempt.agent_id, attempt)
+                            registered_stage = _PipelineStage(
+                                attempt.agent_id, attempt, stage_idx=stage_idx
+                            )
                             pending[item_idx] = registered_stage
 
-                registration = _pipeline_subprocess_registration.set(
-                    register_subprocess
+                # Only subprocess spawns call the hook (ACP takes precedence).
+                # Threads inherit context on free-threaded Python, so setting
+                # it in thread mode would let a nested subprocess subagent
+                # replace this stage in ``pending``.
+                registration = (
+                    _pipeline_subprocess_registration.set(register_subprocess)
+                    if use_subprocess and not use_acp
+                    else None
                 )
                 try:
                     attempt = subagent(
@@ -1399,8 +1412,11 @@ def subagent_pipeline(
                         redact_secrets=redact_secrets,
                     )
                 finally:
-                    _pipeline_subprocess_registration.reset(registration)
-                stage = registered_stage or _PipelineStage(agent_id, attempt)
+                    if registration is not None:
+                        _pipeline_subprocess_registration.reset(registration)
+                stage = registered_stage or _PipelineStage(
+                    agent_id, attempt, stage_idx=stage_idx
+                )
                 if registered_stage is None:
                     with pending_lock:
                         stopped = stop_event.is_set()
@@ -1486,17 +1502,32 @@ def subagent_pipeline(
     # before asynchronous cancellation and without waiting for cleanup.
     with pending_lock:
         stop_event.set()
-        unfinished = [(stage, stage.result) for stage in pending.values()]
+        unfinished = [
+            (item_idx, stage, stage.result) for item_idx, stage in pending.items()
+        ]
     if budget is not None:
-        for stage, result in unfinished:
+        for _, stage, result in unfinished:
             out_tok = stage.output_tokens(result)
             if out_tok is not None:
                 budget.record(out_tok)
-    for stage, result in unfinished:
+    for _, stage, result in unfinished:
         if result is None:
             stage.cancel_in_background()
 
     with results_lock:
+        # A stage that finished at the deadline has a terminal result its
+        # worker could not publish. Report it rather than "timeout".
+        for item_idx, stage, result in unfinished:
+            idx = stage.stage_idx
+            if result is None or idx is None or all_results[item_idx][idx] is not None:
+                continue
+            all_results[item_idx][idx] = result
+            if result.get("status") != "success":
+                for later in range(idx + 1, len(stages)):
+                    all_results[item_idx][later] = {
+                        "status": "skipped",
+                        "result": f"Skipped: stage {idx} failed",
+                    }
         # Fill any missing results (thread timed out before join). Threads may
         # continue running after this point, so return a deep-copied snapshot
         # rather than the mutable worker-owned result matrix.

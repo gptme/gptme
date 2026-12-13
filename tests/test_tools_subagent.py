@@ -4162,10 +4162,16 @@ def test_pipeline_spawns_and_waits_using_its_internal_handle() -> None:
         assert all(not p.name.startswith("_") for p in function.parameters)
 
 
+@pytest.mark.parametrize(
+    ("status", "later"), [("success", "timeout"), ("failure", "skipped")]
+)
 def test_subagent_pipeline_accounts_for_terminal_stage_racing_stop(
-    tmp_path: Path,
+    tmp_path: Path, status: str, later: str
 ) -> None:
-    """The worker has a terminal outcome but has not yet committed its budget."""
+    """The worker has a terminal outcome but has not yet committed its budget.
+
+    The sweep counts its usage and reports the outcome, not "timeout".
+    """
     import threading
     from types import SimpleNamespace
 
@@ -4191,7 +4197,7 @@ def test_subagent_pipeline_accounts_for_terminal_stage_racing_stop(
             assert ready.wait(timeout=5)
 
     budget = SubagentBudget(total=10)
-    finished = TerminalResult(status="success", result="done", output_tokens=7)
+    finished = TerminalResult(status=status, result="done", output_tokens=7)
 
     with (
         patch.object(
@@ -4213,7 +4219,7 @@ def test_subagent_pipeline_accounts_for_terminal_stage_racing_stop(
                 timeout=10,
                 budget=budget,
             )
-            assert result[0][0]["status"] == "timeout"
+            assert [r["status"] for r in result[0]] == [status, later]
             assert budget.spent() == 7
             cancel.assert_not_called()
         finally:
@@ -4223,8 +4229,47 @@ def test_subagent_pipeline_accounts_for_terminal_stage_racing_stop(
                 assert not worker.is_alive()
 
     assert budget.spent() == 7
-    assert result[0][0]["status"] == "timeout"
+    assert [r["status"] for r in result[0]] == [status, later]
+    assert result[0][0]["result"] == "done"
     spawn.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("use_subprocess", "use_acp", "registered"),
+    [(False, False, False), (True, False, True), (True, True, False)],
+)
+def test_subagent_pipeline_sets_registration_hook_only_for_subprocess(
+    use_subprocess: bool, use_acp: bool, registered: bool
+) -> None:
+    """Thread/ACP stages must not expose the hook to nested subprocess spawns."""
+    from gptme.tools.subagent import api, batch, subagent_pipeline
+
+    seen: list[object] = []
+
+    def spawn(**kwargs: object) -> MagicMock:
+        seen.append(api._pipeline_subprocess_registration.get())
+        return MagicMock()
+
+    with (
+        patch.object(batch, "subagent", side_effect=spawn),
+        patch.object(
+            batch,
+            "subagent_wait",
+            return_value={"status": "success", "result": "ok"},
+        ),
+    ):
+        results = subagent_pipeline(
+            [("item", "task")],
+            lambda item, prev: item,
+            timeout=10,
+            use_subprocess=use_subprocess,
+            use_acp=use_acp,
+        )
+
+    assert results[0][0]["status"] == "success"
+    assert len(seen) == 1
+    assert (seen[0] is not None) is registered
+    assert api._pipeline_subprocess_registration.get() is None
 
 
 def test_subagent_pipeline_does_not_spawn_after_prompt_crosses_deadline():
