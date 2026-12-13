@@ -220,7 +220,7 @@ def _extract_pretooluse_text(hook_input: dict) -> str:
     return "\n".join(parts)
 
 
-def _active_non_memory(index: "LessonIndex", matches: list) -> list:
+def _active_non_memory(index: LessonIndex, matches: list) -> list:
     """Like ``active_matches`` but leaves memory stubs alone (not in the index)."""
     kept = []
     for match in matches:
