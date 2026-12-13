@@ -1523,3 +1523,90 @@ def test_plain_429_is_still_retried(_backoff_delays):
     assert _backoff_delays
     mark_llm_reply_origin(ei.value)
     assert is_transient_provider_error(ei.value)
+
+
+def _reset_callback_state(state: str) -> None:
+    handler = llm_openai_subscription._OAuthCallbackHandler
+    handler.authorization_code = None
+    handler.error = None
+    handler.expected_state = state
+
+
+def test_pasted_callback_url_rejects_wrong_state_then_accepts(capsys):
+    _reset_callback_state("good-state")
+    lines = iter(
+        [
+            "",
+            "http://localhost:1455/auth/callback?code=stale&state=old-state",
+            "http://localhost:1455/auth/callback?state=good-state",
+            "http://localhost:1455/auth/callback?code=the-code&state=good-state",
+        ]
+    )
+    llm_openai_subscription._read_pasted_callback(lambda: next(lines), "good-state")
+    handler = llm_openai_subscription._OAuthCallbackHandler
+    assert handler.authorization_code == "the-code"
+    assert handler.error is None
+    out = capsys.readouterr().out
+    assert "state mismatch" in out
+    assert "No authorization code" in out
+
+
+def test_pasted_callback_url_error_and_eof():
+    _reset_callback_state("s")
+    lines = iter(["http://localhost:1455/auth/callback?error=access_denied&state=s"])
+    llm_openai_subscription._read_pasted_callback(lambda: next(lines), "s")
+    assert llm_openai_subscription._OAuthCallbackHandler.error == "access_denied"
+
+    _reset_callback_state("s")
+
+    def eof() -> str:
+        raise EOFError
+
+    llm_openai_subscription._read_pasted_callback(eof, "s")
+    assert llm_openai_subscription._OAuthCallbackHandler.authorization_code is None
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(10)
+def test_oauth_authenticate_accepts_pasted_callback_url(monkeypatch):
+    """--no-browser on a remote host: the pasted redirect URL completes the login."""
+    import queue
+    from urllib.parse import parse_qs, urlparse
+
+    # Bind the callback server to a free port so the test doesn't depend on 1455.
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        free_port = s.getsockname()[1]
+    monkeypatch.setattr(llm_openai_subscription, "OAUTH_CALLBACK_PORT", free_port)
+
+    pasted: queue.Queue[str] = queue.Queue()
+
+    def on_url_ready(url: str) -> bool:
+        state = parse_qs(urlparse(url).query)["state"][0]
+        pasted.put(
+            f"{llm_openai_subscription.OAUTH_REDIRECT_URI}?code=c0de&state={state}"
+        )
+        return False
+
+    token_resp = MagicMock(status_code=200)
+    token_resp.json.return_value = {"access_token": "a.eyJzdWIiOiJ1In0.s"}
+    with (
+        patch("gptme.llm.llm_openai_subscription.webbrowser.open") as browser,
+        patch(
+            "gptme.llm.llm_openai_subscription.requests.post", return_value=token_resp
+        ) as post,
+        patch("gptme.llm.llm_openai_subscription._save_tokens") as save,
+    ):
+        auth = llm_openai_subscription.oauth_authenticate(
+            timeout=5.0,
+            on_url_ready=on_url_ready,
+            read_callback_url=lambda: pasted.get(timeout=5),
+        )
+    browser.assert_not_called()
+    assert post.call_args.kwargs["data"]["code"] == "c0de"
+    assert (
+        post.call_args.kwargs["data"]["redirect_uri"]
+        == llm_openai_subscription.OAUTH_REDIRECT_URI
+    )
+    assert auth.account_id == "u"
+    save.assert_called_once()

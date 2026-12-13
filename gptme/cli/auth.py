@@ -7,19 +7,28 @@ Usage:
     gptme-auth logout              # Remove stored gptme credentials
     gptme-auth status              # Show current login status
     gptme-auth openai-subscription # Authenticate for OpenAI subscription
+    gptme-auth openai-subscription --device-auth  # ...with a one-time code (SSH/headless)
     gptme-auth grok-subscription   # Authenticate for SuperGrok subscription
 """
 
 import json
 import logging
+import os
 import sys
 import time
 import webbrowser
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, NoReturn, TypeVar
 
 import click
 from rich.console import Console
+from rich.markup import escape
 
 from ..constants import DEFAULT_SERVICE_URL, is_supabase_service_url
+
+if TYPE_CHECKING:
+    from ..llm.llm_openai_subscription import DeviceCodeGrant, SubscriptionAuth
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -55,6 +64,108 @@ def _print_callback_hint(port: int) -> None:
         "  From another computer, forward the port before opening the URL:\n"
         f"    [cyan]ssh -L {port}:localhost:{port} <this host>[/cyan]\n"
     )
+
+
+T = TypeVar("T")
+
+
+def _print_device_code_prompt(
+    verification_uri: str,
+    user_code: str,
+    expires_in: int,
+    verification_uri_complete: str | None = None,
+) -> None:
+    """Show the device-flow instructions (shared by all device-code logins)."""
+    if verification_uri_complete:
+        console.print("  Open this URL in your browser:")
+        console.print(f"\n  [bold cyan]{verification_uri_complete}[/bold cyan]\n")
+        console.print(f"  Or go to [cyan]{verification_uri}[/cyan] and enter code:")
+    else:
+        console.print("  Open this URL in a browser on any device:")
+        console.print(f"\n  [bold cyan]{verification_uri}[/bold cyan]\n")
+        console.print("  and enter code:")
+    console.print(f"\n  [bold yellow]{user_code}[/bold yellow]\n")
+    console.print(f"  Code expires in {expires_in // 60} minutes.\n")
+
+
+def _maybe_open_browser(url: str, no_browser: bool) -> None:
+    """Best-effort browser launch, skipped with --no-browser or on headless hosts."""
+    if not _should_open_browser(no_browser):
+        return
+    try:
+        webbrowser.open(url)
+        console.print("  [dim](Opened browser automatically)[/dim]\n")
+    except Exception:
+        pass  # Browser open is best-effort
+
+
+@dataclass
+class _SlowDown:
+    """Poll result asking to back off to a new polling interval."""
+
+    interval: float
+
+
+class _DeviceAuthError(Exception):
+    """Terminal device-flow failure; the message is shown to the user."""
+
+
+def _fail(message: str) -> NoReturn:
+    console.print("\n")
+    console.print(f"[red]✗ {escape(message)}[/red]")
+    sys.exit(1)
+
+
+def _poll_device_authorization(
+    poll: Callable[[], "T | _SlowDown | None"],
+    *,
+    interval: float,
+    expires_in: float,
+) -> T:
+    """Poll a device-flow token endpoint until approval, denial or expiry.
+
+    ``poll`` returns ``None`` while authorization is pending, ``_SlowDown`` to
+    back off, or the final result. It raises ``_DeviceAuthError`` for terminal
+    failures. Network errors are retried until the deadline: the device code
+    stays valid, so a blip during browser approval shouldn't abort the login.
+    """
+    console.print("  Waiting for authorization", end="")
+    deadline = time.monotonic() + expires_in
+    current_interval = interval
+    last_network_error: Exception | None = None
+
+    while time.monotonic() < deadline:
+        time.sleep(current_interval)
+        console.print(".", end="")  # progress dots while polling
+
+        try:
+            outcome = poll()
+        except (
+            requests.exceptions.ConnectionError,
+            requests.exceptions.Timeout,
+        ) as e:
+            last_network_error = e
+            console.print("[dim]![/dim]", end="")
+            continue
+        except _DeviceAuthError as e:
+            _fail(str(e))
+        last_network_error = None
+
+        if outcome is None:
+            continue  # authorization pending
+        if isinstance(outcome, _SlowDown):
+            current_interval = outcome.interval
+            continue
+        console.print("\n")
+        return outcome
+
+    console.print("\n")
+    console.print("[red]✗ Timed out waiting for authorization.[/red]")
+    if last_network_error is not None:
+        console.print(
+            f"  The token endpoint was unreachable at the end: {last_network_error}"
+        )
+    sys.exit(1)
 
 
 @click.group()
@@ -142,117 +253,75 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
     interval = data.get("interval", 5)
 
     # Step 2: Show the user what to do
-    console.print("  Open this URL in your browser:")
-    console.print(f"\n  [bold cyan]{verification_uri_complete}[/bold cyan]\n")
-    console.print(f"  Or go to [cyan]{verification_uri}[/cyan] and enter code:")
-    console.print(f"\n  [bold yellow]{user_code}[/bold yellow]\n")
-    console.print(f"  Code expires in {expires_in // 60} minutes.\n")
-
-    if _should_open_browser(no_browser):
-        try:
-            webbrowser.open(verification_uri_complete)
-            console.print("  [dim](Opened browser automatically)[/dim]\n")
-        except Exception:
-            pass  # Browser open is best-effort
-
-    console.print("  Waiting for authorization", end="")
+    _print_device_code_prompt(
+        verification_uri, user_code, expires_in, verification_uri_complete
+    )
+    _maybe_open_browser(verification_uri_complete, no_browser)
 
     # Step 3: Poll for token
-    deadline = time.monotonic() + expires_in
-    current_interval = interval
-    last_network_error: Exception | None = None
-
-    while time.monotonic() < deadline:
-        time.sleep(current_interval)
-        console.print(".", end="")  # progress dots while polling
-
-        try:
-            poll_resp = requests.post(
-                token_url,
-                json={
-                    "client_id": "gptme-cli",
-                    "device_code": device_code,
-                    "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
-                },
-                timeout=15,
-            )
-        except (
-            requests.exceptions.ConnectionError,
-            requests.exceptions.Timeout,
-        ) as e:
-            # The device code stays valid until the deadline; a network blip
-            # during browser approval shouldn't abort the whole login.
-            last_network_error = e
-            console.print("[dim]![/dim]", end="")
-            continue
-        last_network_error = None
-
+    def poll() -> dict | _SlowDown | None:
+        nonlocal interval
+        poll_resp = requests.post(
+            token_url,
+            json={
+                "client_id": "gptme-cli",
+                "device_code": device_code,
+                "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            },
+            timeout=15,
+        )
         if poll_resp.status_code == 200:
             try:
                 token_data = poll_resp.json()
-                access_token = token_data["access_token"]
+                token_data["access_token"]
             except (json.JSONDecodeError, KeyError) as e:
-                console.print(f"\n[red]✗ Unexpected token response: {e}[/red]")
-                sys.exit(1)
-            sub = token_data.get("sub")
-
-            from ..llm.llm_gptme import _save_token
-
-            token_entry: dict = {
-                "access_token": access_token,
-                "expires_at": time.time() + token_data.get("expires_in", 86400),
-                "server_url": base_url,
-                "sub": sub,
-            }
-            # Only store base_url for the default Supabase service.
-            # Custom server tokens rely on the server_url+/v1 fallback in get_base_url().
-            if is_supabase_service_url(base_url):
-                token_entry["base_url"] = f"{base_url}/functions/v1/messages"
-            _save_token(token_entry, base_url)
-
-            console.print("\n")
-            console.print("[green bold]✓ Authorization successful![/green bold]")
-            if sub:
-                console.print(f"  Logged in as: {sub}")
-            console.print(f"  Token saved for {base_url}")
-            console.print(
-                "\n  You can now use: [cyan]gptme -m gptme/claude-sonnet-4-6[/cyan]"
-            )
-            return
+                raise _DeviceAuthError(f"Unexpected token response: {e}") from e
+            return token_data
 
         try:
             error_data = poll_resp.json()
             error = error_data.get("error", "unknown_error")
         except json.JSONDecodeError:
-            console.print(
-                f"\n[red]✗ Unexpected server response (HTTP {poll_resp.status_code})[/red]"
-            )
-            sys.exit(1)
+            raise _DeviceAuthError(
+                f"Unexpected server response (HTTP {poll_resp.status_code})"
+            ) from None
 
         if error == "authorization_pending":
-            continue  # normal, keep polling
+            return None  # normal, keep polling
         if error == "slow_down":
-            current_interval = error_data.get("interval", current_interval + 5)
-            continue
+            interval = error_data.get("interval", interval + 5)
+            return _SlowDown(interval)
         if error == "access_denied":
-            console.print("\n")
-            console.print("[red]✗ Authorization was denied.[/red]")
-            sys.exit(1)
-        elif error == "expired_token":
-            console.print("\n")
-            console.print("[red]✗ Device code expired. Please try again.[/red]")
-            sys.exit(1)
-        else:
-            console.print(f"\n[red]✗ Unexpected error: {error}[/red]")
-            sys.exit(1)
+            raise _DeviceAuthError("Authorization was denied.")
+        if error == "expired_token":
+            raise _DeviceAuthError("Device code expired. Please try again.")
+        raise _DeviceAuthError(f"Unexpected error: {error}")
 
-    console.print("\n")
-    console.print("[red]✗ Timed out waiting for authorization.[/red]")
-    if last_network_error is not None:
-        console.print(
-            f"  The token endpoint was unreachable at the end: {last_network_error}"
-        )
-    sys.exit(1)
+    token_data = _poll_device_authorization(
+        poll, interval=interval, expires_in=expires_in
+    )
+    access_token = token_data["access_token"]
+    sub = token_data.get("sub")
+
+    from ..llm.llm_gptme import _save_token
+
+    token_entry: dict = {
+        "access_token": access_token,
+        "expires_at": time.time() + token_data.get("expires_in", 86400),
+        "server_url": base_url,
+        "sub": sub,
+    }
+    # Only store base_url for the default Supabase service.
+    # Custom server tokens rely on the server_url+/v1 fallback in get_base_url().
+    if is_supabase_service_url(base_url):
+        token_entry["base_url"] = f"{base_url}/functions/v1/messages"
+    _save_token(token_entry, base_url)
+
+    console.print("[green bold]✓ Authorization successful![/green bold]")
+    if sub:
+        console.print(f"  Logged in as: {sub}")
+    console.print(f"  Token saved for {base_url}")
+    console.print("\n  You can now use: [cyan]gptme -m gptme/claude-sonnet-4-6[/cyan]")
 
 
 @main.command("logout")
@@ -330,45 +399,114 @@ def auth_status(url: str):
 
 
 @main.command("openai-subscription")
-@click.option("--no-browser", is_flag=True, default=False, help=_NO_BROWSER_HELP)
-def auth_openai_subscription(no_browser: bool):
+@click.option(
+    "--device-auth",
+    is_flag=True,
+    default=False,
+    help=(
+        "Sign in with a one-time code entered on any device (like "
+        "`codex login --device-auth`). Default when no display is detected."
+    ),
+)
+@click.option(
+    "--no-browser",
+    is_flag=True,
+    default=False,
+    help="Don't open the browser automatically; print the sign-in URL instead.",
+)
+def auth_openai_subscription(device_auth: bool, no_browser: bool):
     """Authenticate with OpenAI using your ChatGPT Plus/Pro subscription.
 
-    This opens a browser for you to log in with your OpenAI account (or, over
-    SSH or without a display, prints the URL to open elsewhere).
+    By default this opens a browser for you to log in with your OpenAI
+    account. On SSH/headless hosts (no DISPLAY), it uses device code login
+    instead: open the printed URL on any device and enter the code.
     After successful login, tokens are stored locally for future use.
+
+    With --no-browser (browser login), if the browser can't reach this
+    host's localhost:1455 callback, paste the final URL into the terminal.
     """
+    console.print("\n[bold]OpenAI Subscription Authentication[/bold]\n")
+
+    if not device_auth and not no_browser and _is_headless():
+        console.print(
+            "No display detected (SSH/headless session); using device code login."
+        )
+        console.print(
+            "  [dim](Pass --no-browser to use the localhost-callback login instead.)[/dim]\n"
+        )
+        device_auth = True
+
     try:
-        from ..llm.llm_openai_subscription import (
-            OAUTH_CALLBACK_PORT,
-            oauth_authenticate,
-        )
-
-        open_browser = _should_open_browser(no_browser)
-        console.print("\n[bold]OpenAI Subscription Authentication[/bold]\n")
-        if open_browser:
-            console.print(
-                "This will open your browser to log in with your OpenAI account."
-            )
+        if device_auth:
+            auth = _openai_subscription_device_login(no_browser)
         else:
-            _print_callback_hint(OAUTH_CALLBACK_PORT)
-        console.print(
-            "Your ChatGPT Plus/Pro subscription will be used for API access.\n"
-        )
-
-        auth = oauth_authenticate(on_url_ready=lambda _url: open_browser)
-
-        console.print("\n[green bold]✓ Authentication successful![/green bold]")
-        console.print(f"  Account ID: {auth.account_id[:20]}...")
-        console.print(
-            "\nYou can now use models like: [cyan]openai-subscription/gpt-5.2[/cyan]"
-        )
-
+            auth = _openai_subscription_browser_login(no_browser)
     except Exception as e:
         console.print("\n[red bold]✗ Authentication failed[/red bold]")
-        console.print(f"  Error: {e}")
+        console.print(f"  Error: {escape(str(e))}")
         logger.debug("Full error:", exc_info=True)
         sys.exit(1)
+
+    console.print("\n[green bold]✓ Authentication successful![/green bold]")
+    console.print(f"  Account ID: {auth.account_id[:20]}...")
+    console.print(
+        "\nYou can now use models like: [cyan]openai-subscription/gpt-5.2[/cyan]"
+    )
+
+
+def _openai_subscription_browser_login(no_browser: bool) -> "SubscriptionAuth":
+    from ..llm.llm_openai_subscription import OAUTH_CALLBACK_PORT, oauth_authenticate
+
+    open_browser = _should_open_browser(no_browser)
+    if open_browser:
+        console.print("This will open your browser to log in with your OpenAI account.")
+    else:
+        _print_callback_hint(OAUTH_CALLBACK_PORT)
+    console.print("Your ChatGPT Plus/Pro subscription will be used for API access.\n")
+
+    read_callback_url = None
+    if not open_browser and sys.stdin.isatty():
+        read_callback_url = input
+
+    return oauth_authenticate(
+        on_url_ready=lambda _url: open_browser,
+        read_callback_url=read_callback_url,
+    )
+
+
+def _openai_subscription_device_login(no_browser: bool) -> "SubscriptionAuth":
+    from ..llm.llm_openai_subscription import (
+        DEVICE_AUTH_EXPIRES_IN,
+        complete_device_code_login,
+        poll_device_code,
+        request_device_code,
+    )
+
+    console.print("Sign in with your ChatGPT Plus/Pro account using a one-time code.\n")
+    device_code = request_device_code()
+
+    _print_device_code_prompt(
+        device_code.verification_url, device_code.user_code, DEVICE_AUTH_EXPIRES_IN
+    )
+    console.print(
+        "  [dim]Continue only if you started this login in gptme.\n"
+        "  If a website or another person gave you this code, cancel.[/dim]\n"
+    )
+    _maybe_open_browser(device_code.verification_url, no_browser)
+
+    def poll() -> "DeviceCodeGrant | None":
+        try:
+            return poll_device_code(device_code)
+        except ValueError as e:
+            raise _DeviceAuthError(str(e)) from e
+
+    grant = _poll_device_authorization(
+        poll,
+        interval=device_code.interval,
+        expires_in=DEVICE_AUTH_EXPIRES_IN,
+    )
+    console.print("  Exchanging authorization code for tokens...")
+    return complete_device_code_login(grant)
 
 
 @main.command("grok-subscription")
