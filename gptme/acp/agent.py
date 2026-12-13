@@ -1449,6 +1449,12 @@ class GptmeAgent:
         # Handles the case where the deferred task from new_session() hasn't run yet
         # (e.g., early first prompt arriving before asyncio.sleep(0) yields).
         await self._send_available_commands(session_id)
+        # Advertisement yields before the turn is registered. A load can have
+        # started meanwhile; do not append input or emit live chunks into replay.
+        load_lock = self._session_load_locks.get(session_id)
+        if load_lock is not None and load_lock.locked():
+            _PromptResponse = _check_acp_import(PromptResponse, "PromptResponse")
+            return _PromptResponse(stop_reason="cancelled")
 
         session = self._registry.get(session_id)
         if not session:
@@ -2169,6 +2175,8 @@ class GptmeAgent:
                 session.cwd = str(Path(cwd).resolve())
             if session.log is not None:
                 await self._replay_history(session_id, session.log)
+            if session_id in self._closing_sessions:
+                return None
             return self._build_load_session_response(session_id)
 
         # Try to load from persistent storage
@@ -2233,6 +2241,8 @@ class GptmeAgent:
             f"load_session: restored {session_id[:16]} ({len(log.log)} messages)"
         )
         await self._replay_history(session_id, log)
+        if session_id in self._closing_sessions:
+            return None
         return self._build_load_session_response(session_id)
 
     async def _replay_history(self, session_id: str, log: LogManager) -> None:

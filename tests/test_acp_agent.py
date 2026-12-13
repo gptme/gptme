@@ -4626,3 +4626,30 @@ def test_load_refuses_replay_during_active_prompt(tmp_path):
     with patch.object(agent, "_replay_history", AsyncMock()) as replay:
         assert _run(agent.load_session("busy")) is None
         replay.assert_not_awaited()
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_prompt_rechecks_load_after_commands_advertisement():
+    """A load may acquire its lock while command advertisement yields."""
+    agent = GptmeAgent()
+    log = MagicMock()
+    agent._registry.create("race", log=log)
+
+    async def run():
+        lock = asyncio.Lock()
+        agent._session_load_locks["race"] = lock
+
+        async def advertise(session_id):
+            await lock.acquire()
+
+        with patch.object(agent, "_send_available_commands", side_effect=advertise):
+            try:
+                result = await agent.prompt(
+                    session_id="race", prompt=[{"type": "text", "text": "hi"}]
+                )
+                assert result.stop_reason == "cancelled"
+                log.append.assert_not_called()
+            finally:
+                lock.release()
+
+    _run(run())
