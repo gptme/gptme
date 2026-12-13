@@ -1610,3 +1610,20 @@ def test_oauth_authenticate_accepts_pasted_callback_url(monkeypatch):
     )
     assert auth.account_id == "u"
     save.assert_called_once()
+
+
+def test_pasted_callback_reader_stops_when_login_ends_elsewhere():
+    """The paste thread must exit once the flow ends (callback, timeout, error)."""
+    _reset_callback_state("s")
+    stop = threading.Event()
+    calls = {"n": 0}
+
+    def idle() -> str:
+        calls["n"] += 1
+        if calls["n"] == 3:
+            stop.set()
+        return ""
+
+    llm_openai_subscription._read_pasted_callback(idle, "s", stop)
+    assert calls["n"] == 3
+    assert llm_openai_subscription._OAuthCallbackHandler.authorization_code is None
