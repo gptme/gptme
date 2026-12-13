@@ -765,7 +765,7 @@ python<span class="w"> </span>-m<span class="w"> </span>gptme.acp
 <section id="protocol-methods">
 <h2>Protocol Methods<a class="headerlink" href="#protocol-methods" title="Link to this heading">#</a></h2>
 <p>The agent implements the following ACP methods:</p>
-<dl class="simple">
+<dl>
 <dt><strong>initialize</strong></dt><dd><p>Negotiates protocol version and initializes gptme. Called once when a client connects.</p>
 </dd>
 <dt><strong>new_session</strong></dt><dd><p>Creates a new gptme session with:</p>
@@ -774,6 +774,12 @@ python<span class="w"> </span>-m<span class="w"> </span>gptme.acp
 <li><p>Working directory context</p></li>
 <li><p>Initial system prompts and tool configuration</p></li>
 </ul>
+<p>Every call starts a fresh conversation, even in a workspace that already
+has sessions, so several chats can share one workspace. Editor restarts
+no longer automatically resume the previous conversation. The agent has
+<code class="docutils literal notranslate"><span class="pre">load_session</span></code> and <code class="docutils literal notranslate"><span class="pre">list_sessions</span></code> handlers, but does not yet advertise
+the <code class="docutils literal notranslate"><span class="pre">loadSession</span></code> capability or replay history to the client. Resume is
+therefore not yet available through ACP clients such as Zed.</p>
 </dd>
 <dt><strong>prompt</strong></dt><dd><p>Handles user prompts by:</p>
 <ol class="arabic simple">
