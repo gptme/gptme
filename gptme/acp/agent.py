@@ -2313,10 +2313,10 @@ class GptmeAgent:
                     timeout=_REPLAY_SEND_TIMEOUT_S,
                 )
             except Exception as e:
-                # A broken transport fails every later send too; the response
-                # still tells the client the session is usable.
                 logger.warning("load_session: replay of %s stopped: %s", session_id, e)
-                return
+                # Do not acknowledge restoration of a truncated visible history.
+                # The registered log remains available for a full replay on retry.
+                raise
 
     def _build_load_session_response(self, session_id: str) -> Any:
         """Build a LoadSessionResponse for a loaded session with modes and models.

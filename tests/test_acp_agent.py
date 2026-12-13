@@ -4595,7 +4595,8 @@ def test_cancel_during_stalled_replay_is_bounded(tmp_path, monkeypatch):
             loading = asyncio.create_task(agent.load_session("stalled"))
             await sending.wait()
             await asyncio.wait_for(agent.cancel("stalled"), 0.5)
-            await asyncio.wait_for(loading, 0.5)
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(loading, 0.5)
         assert cancelled_send.is_set()
         assert agent._registry.get("stalled") is None
         client.close.assert_called_once()
@@ -4785,3 +4786,53 @@ def test_load_refuses_replay_during_slash_command():
                 await prompting
 
     _run(run())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+@pytest.mark.parametrize("in_memory", [False, True])
+@pytest.mark.parametrize("failure", ["transport", "timeout"])
+def test_load_session_propagates_incomplete_replay(
+    tmp_path, monkeypatch, in_memory, failure
+):
+    """Neither load path may acknowledge a truncated history as restored."""
+    from gptme.message import Message
+
+    agent = GptmeAgent()
+    session_id = "failed-replay"
+    messages = [("user", "question", False), ("assistant", "answer", False)]
+    if in_memory:
+        log = MagicMock()
+        log.log = [Message("user", "question"), Message("assistant", "answer")]
+        agent._registry.create(session_id, log=log)
+    else:
+        _write_conversation(tmp_path / session_id, messages)
+    monkeypatch.setattr("gptme.acp.agent._REPLAY_SEND_TIMEOUT_S", 0.01)
+
+    calls = 0
+
+    async def send(**kwargs):
+        nonlocal calls
+        calls += 1
+        # Deliver one message before failing: this is a partial replay.
+        if calls == 1:
+            return
+        if failure == "timeout":
+            await asyncio.Event().wait()
+        raise OSError("transport unavailable")
+
+    agent._conn = MagicMock(session_update=AsyncMock(side_effect=send))
+    with (
+        patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+        patch.object(agent, "_build_load_session_response") as response,
+    ):
+        with pytest.raises(TimeoutError if failure == "timeout" else OSError):
+            _run(agent.load_session(session_id))
+        response.assert_not_called()
+        assert agent._conn.session_update.await_count == 2
+        assert not agent._session_load_locks[session_id].locked()
+
+        # A transport recovery can retry the full history on the registered log.
+        agent._conn.session_update = AsyncMock()
+        _run(agent.load_session(session_id))
+        assert agent._conn.session_update.await_count == 2
+        response.assert_called_once_with(session_id)
