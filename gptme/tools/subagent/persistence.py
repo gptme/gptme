@@ -50,6 +50,8 @@ _RUNTIME_FIELDS = frozenset(
         "thread",
         "process",
         "cancel_event",
+        "_cancel_lock",
+        "_reap_started",
         "prompt_queue_closed",
         "latest_progress",
         "frozen_duration_s",

@@ -589,10 +589,16 @@ class Subagent:
     shadowed_outcome: ReturnType | None = field(
         default=None, init=False, compare=False, repr=False
     )
-    # In-memory cancellation signal used when writing the control file fails.
+    # In-memory request used by exact pipeline cancellation and by the fallback
+    # when the public cancel API cannot write the thread's control file.
     cancel_event: threading.Event = field(
         default_factory=threading.Event, init=False, repr=False
     )
+    # Serialize process publication and the right to reap a cancelled attempt.
+    _cancel_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, compare=False, repr=False
+    )
+    _reap_started: bool = field(default=False, init=False, compare=False, repr=False)
     # Set when chat() has returned and the prompt queue will no longer be drained.
     # Provides an earlier, more reliable signal than _subagent_results caching
     # (which requires a disk read via _read_log() before the result is stored).

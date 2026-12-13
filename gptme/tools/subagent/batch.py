@@ -1160,7 +1160,23 @@ class _PipelineStage:
         try:
             subagent_cancel(self.agent_id, _attempt=self.attempt)
         except Exception:
-            pass
+            logger.debug(
+                "Could not cancel pipeline attempt '%s'", self.agent_id, exc_info=True
+            )
+
+    def cancel_in_background(self) -> threading.Thread:
+        # Cancellation can wait on cooperative shutdown or process reaping.
+        # Never make that wait part of the pipeline's overall response time.
+        self.attempt.cancel_event.set()
+        worker = threading.Thread(
+            target=self.cancel,
+            # A direct caller can exit immediately after receiving a timeout.
+            # Do not abandon the cleanup of an already-published child then.
+            daemon=self.attempt.process is None,
+            name=f"pipeline-cancel-{self.agent_id}",
+        )
+        worker.start()
+        return worker
 
 
 @_without_inprocess_cwd_pin
@@ -1199,6 +1215,8 @@ def subagent_pipeline(
             first stage). Each callable returns the prompt to use for the next
             subagent in the chain.
         timeout: Maximum seconds to wait for the entire pipeline to finish.
+            On timeout, unfinished attempts are asked to stop; subprocess
+            escalation/reaping can continue after the snapshot is returned.
         use_subprocess: If True, run each subagent in a subprocess.
         use_acp: If True, run each subagent via the ACP protocol.
         acp_command: ACP agent command (default: "gptme-acp"). Only used when
@@ -1400,19 +1418,19 @@ def subagent_pipeline(
         t.join(timeout=remaining)
 
     # Stop workers and take over accounting for every registered attempt they
-    # haven't charged. Cancel first, then collect best-effort usage available
-    # before return, not unreported usage from a still-unwinding request.
+    # haven't charged. Collect best-effort usage available at the boundary,
+    # before asynchronous cancellation and without waiting for cleanup.
     with pending_lock:
         stop_event.set()
         unfinished = [(stage, stage.result) for stage in pending.values()]
-    for stage, result in unfinished:
-        if result is None:
-            stage.cancel()
     if budget is not None:
         for stage, result in unfinished:
             out_tok = stage.output_tokens(result)
             if out_tok is not None:
                 budget.record(out_tok)
+    for stage, result in unfinished:
+        if result is None:
+            stage.cancel_in_background()
 
     with results_lock:
         # Fill any missing results (thread timed out before join). Threads may

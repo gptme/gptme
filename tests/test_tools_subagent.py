@@ -3672,11 +3672,38 @@ def test_subagent_pipeline_stage_callable_exception_reported_as_failure():
     cancel.assert_not_called()
 
 
+@pytest.fixture
+def join_pipeline_cleanup(monkeypatch):
+    """Wait for mocked cancellation before inspecting it or undoing patches."""
+    import threading
+
+    from gptme.tools.subagent.batch import _PipelineStage
+
+    workers: list[threading.Thread] = []
+    schedule = _PipelineStage.cancel_in_background
+
+    def track(stage: _PipelineStage) -> threading.Thread:
+        worker = schedule(stage)
+        workers.append(worker)
+        return worker
+
+    def join() -> None:
+        for worker in workers:
+            threading.Thread.join(worker, timeout=5)
+            assert not worker.is_alive()
+        workers.clear()
+
+    monkeypatch.setattr(_PipelineStage, "cancel_in_background", track)
+    yield join
+    join()
+
+
 @pytest.mark.parametrize(
     "spawn_fails", [False, True], ids=["wait-error", "spawn-error"]
 )
 def test_subagent_pipeline_raised_error_only_cancels_spawned_stage(
     spawn_fails: bool,
+    join_pipeline_cleanup,
 ) -> None:
     """Cancelling a stage whose spawn failed could instead cancel a previous run."""
     from gptme.tools.subagent import batch, subagent_pipeline
@@ -3706,6 +3733,7 @@ def test_subagent_pipeline_raised_error_only_cancels_spawned_stage(
         },
         {"status": "skipped", "result": "Skipped: stage 0 failed"},
     ]
+    join_pipeline_cleanup()
     spawn.assert_called_once()
     if spawn_fails:
         wait.assert_not_called()
@@ -3840,7 +3868,9 @@ def test_subagent_pipeline_timeout_result_is_stable_snapshot():
     assert "timed out" in results[0][1]["result"]
 
 
-def test_subagent_pipeline_does_not_spawn_next_stage_after_timeout() -> None:
+def test_subagent_pipeline_does_not_spawn_next_stage_after_timeout(
+    join_pipeline_cleanup,
+) -> None:
     """A late result must not start the next stage (gptme/gptme#6155)."""
     import threading
     from types import SimpleNamespace
@@ -3897,6 +3927,7 @@ def test_subagent_pipeline_does_not_spawn_next_stage_after_timeout() -> None:
                 threading.Thread.join(worker, timeout=5)
                 assert not worker.is_alive()
 
+    join_pipeline_cleanup()
     assert [call.kwargs["agent_id"] for call in spawn.call_args_list] == [
         "item-s0",
         "item-s1",
@@ -3947,7 +3978,7 @@ def test_subagent_pipeline_repolls_running_stage_within_deadline():
     cancel.assert_not_called()
 
 
-def test_subagent_pipeline_cancels_running_stage_at_deadline():
+def test_subagent_pipeline_cancels_running_stage_at_deadline(join_pipeline_cleanup):
     """A running stage stays tracked when the worker notices the deadline first."""
     from types import SimpleNamespace
 
@@ -3974,6 +4005,7 @@ def test_subagent_pipeline_cancels_running_stage_at_deadline():
         )
 
     assert [r["status"] for r in results[0]] == ["timeout", "timeout"]
+    join_pipeline_cleanup()
     spawn.assert_called_once()
     wait.assert_called_once()
     cancel.assert_called_once_with("item-s0", _attempt=spawn.return_value)
@@ -3985,6 +4017,7 @@ def test_subagent_pipeline_cancels_running_stage_at_deadline():
 def test_subagent_pipeline_accounts_for_running_stage_at_deadline(
     tmp_path: Path,
     state: str,
+    join_pipeline_cleanup,
 ) -> None:
     """Use the original attempt's persisted usage, never the ID's new holder."""
     import threading
@@ -4061,6 +4094,7 @@ def test_subagent_pipeline_accounts_for_running_stage_at_deadline(
             )
             assert result[0][0]["status"] == "timeout"
             assert budget.spent() == (2 if continued else 10)
+            join_pipeline_cleanup()
             lookup.assert_not_called()
             assert not (replacement.logdir / "control.jsonl").exists()
             assert (original.logdir / "control.jsonl").exists() is not replace_id
@@ -4267,12 +4301,16 @@ def test_subagent_pipeline_cancels_late_spawn_once():
         wait.assert_not_called()
 
 
-def test_subagent_pipeline_late_wait_error_does_not_cancel_reused_id() -> None:
+def test_subagent_pipeline_late_wait_error_does_not_cancel_reused_id(
+    tmp_path: Path,
+    join_pipeline_cleanup,
+) -> None:
     """A timed-out worker must not cancel a newer run after the caller's sweep."""
     import threading
     from types import SimpleNamespace
 
     from gptme.tools.subagent import batch, subagent_pipeline
+    from gptme.tools.subagent.types import Subagent
 
     wait_started = threading.Event()
     release_wait = threading.Event()
@@ -4285,10 +4323,11 @@ def test_subagent_pipeline_late_wait_error_does_not_cancel_reused_id() -> None:
             # Let the caller's join expire deterministically during the wait.
             assert wait_started.wait(timeout=5)
 
-    def spawn(agent_id: str, prompt: str, **kwargs: object) -> None:
+    def spawn(agent_id: str, prompt: str, **kwargs: object) -> Subagent:
         nonlocal current_run
         assert agent_id == "item-s0"
         current_run = prompt
+        return Subagent(agent_id, prompt, None, tmp_path / prompt, None)
 
     def wait(agent_id: str, **kwargs: object) -> dict[str, str]:
         if current_run == "original":
@@ -4322,6 +4361,7 @@ def test_subagent_pipeline_late_wait_error_does_not_cancel_reused_id() -> None:
                     [("item", "original")], lambda item, prev: item, timeout=10
                 )
             assert original[0][0]["status"] == "timeout"
+            join_pipeline_cleanup()
             assert cancelled_runs == ["original"]
 
             replacement = subagent_pipeline(

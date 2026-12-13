@@ -1149,7 +1149,10 @@ def _spawn_subagent(
             _sem.acquire()
             try:
                 own_run = _own_acp_run[0]
-                if own_run._cached_result() is not None:
+                if (
+                    own_run.cancel_event.is_set()
+                    or own_run._cached_result() is not None
+                ):
                     logger.info(f"Skipping cancelled queued ACP subagent {agent_id}")
                     _exec._cleanup_isolation(own_run)
                     return
@@ -1335,7 +1338,7 @@ def _spawn_subagent(
             _sem = get_slot_sem()
             _sem.acquire()
             try:
-                if sa._cached_result() is not None:
+                if sa.cancel_event.is_set() or sa._cached_result() is not None:
                     logger.info(
                         f"Skipping cancelled queued subprocess subagent {agent_id}"
                     )
@@ -1359,7 +1362,13 @@ def _spawn_subagent(
                 # Subagent is a frozen dataclass; install the live process on the
                 # pre-registered object so queued agents become inspectable once
                 # they leave the semaphore.
-                object.__setattr__(sa, "process", process)
+                with sa._cancel_lock:
+                    object.__setattr__(sa, "process", process)
+                    cancelled_before_publish = sa.cancel_event.is_set()
+                    if cancelled_before_publish:
+                        object.__setattr__(sa, "_reap_started", True)
+                if cancelled_before_publish:
+                    _exec._terminate_pipeline_subprocess(sa, process)
                 # Monitor blocks until the process finishes (slot stays acquired)
                 _exec._monitor_subprocess(sa)
             except Exception as e:
@@ -1472,7 +1481,10 @@ def _spawn_subagent(
             _sem.acquire()
             try:
                 own_run = _own_run[0]
-                if own_run._cached_result() is not None:
+                if (
+                    own_run.cancel_event.is_set()
+                    or own_run._cached_result() is not None
+                ):
                     logger.info(f"Skipping cancelled queued thread subagent {agent_id}")
                     sa = _own_run[0] if _own_run else None
                     if sa:
@@ -1738,10 +1750,52 @@ def subagent_cancel(agent_id: str) -> str:
     return _cancel_subagent(agent_id)
 
 
-def _cancel_subagent(agent_id: str, *, _attempt: Subagent | None = None) -> str:
-    sa = _attempt if _attempt is not None else _find_subagent(agent_id, control=True)
+def _cancel_pipeline_attempt(sa: Subagent) -> str:
+    """Stop the owned run even if its ID now names a different attempt."""
+    if not sa.cancel_event.is_set() and not sa.is_running():
+        return f"Subagent '{sa.agent_id}' is not running (already finished)."
 
-    if sa is None or sa.agent_id != agent_id:
+    # The launcher may already own the reap if it published after the request.
+    # Claim the handle under the same (attempt-local) lock as publication.
+    with sa._cancel_lock:
+        sa.cancel_event.set()
+        process = None if sa._reap_started else sa.process
+        if process is not None:
+            object.__setattr__(sa, "_reap_started", True)
+
+    # The shared slot is best effort: a replacement owns it after handoff.
+    # A persistence failure must not prevent shutdown of the captured child.
+    try:
+        cancelled = set_subagent_result_if_absent(
+            sa.agent_id,
+            ReturnType("cancelled", "Cancelled by orchestrator"),
+            attempt=sa,
+        )
+    finally:
+        if sa.execution_mode == "subprocess" and process is not None:
+            _exec._terminate_pipeline_subprocess(sa, process)
+    if sa.execution_mode == "thread" and cancelled:
+        with _subagents_lock:
+            current = next(
+                (s for s in reversed(_subagents) if s.agent_id == sa.agent_id), None
+            )
+            if current is sa:
+                try:
+                    append_control_op(sa.logdir, "cancel", agent_id=sa.agent_id)
+                except OSError:
+                    # The attempt's checkpoint already observes cancel_event.
+                    logger.debug("Could not queue cancel for '%s'", sa.agent_id)
+    return f"Subagent '{sa.agent_id}' marked cancelled."
+
+
+def _cancel_subagent(agent_id: str, *, _attempt: Subagent | None = None) -> str:
+    if _attempt is not None:
+        if _attempt.agent_id != agent_id:
+            raise ValueError(f"Subagent with ID {agent_id} not found.")
+        return _cancel_pipeline_attempt(_attempt)
+    sa = _find_subagent(agent_id, control=True)
+
+    if sa is None:
         raise ValueError(f"Subagent with ID {agent_id} not found.")
 
     if not sa.is_running():
