@@ -49,8 +49,11 @@ There are three distinct ways for work to continue in the background:
   lines of that call. It protects jobs from previous calls. If Bash does not
   respond, recovery tries again. When no child from the timed-out call is
   visible (for example, Bash may be blocked in a ``wait`` for an earlier job),
-  the retry may stop earlier jobs to keep the session alive. If Bash still
-  does not respond, recovery restarts the shell.
+  the retry may stop earlier jobs to keep the session alive. If no child is
+  visible at all, Bash itself is stuck, so recovery skips the retry. If Bash
+  still does not respond, recovery restarts the shell. Under a ``bwrap`` or
+  ``firejail`` sandbox, recovery applies to the Bash inside the sandbox, not
+  the wrapper process.
 
 Make explicit background calls self-contained. Use an absolute directory and
 ``&&`` so a failed ``cd`` cannot run tests in the wrong checkout. Set required
