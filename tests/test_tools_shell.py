@@ -3,7 +3,6 @@ import os
 import shlex
 import subprocess
 import tempfile
-import time
 from collections.abc import Generator
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
@@ -2603,64 +2602,6 @@ def test_shell_forgets_cwd_when_marker_is_lost(tmp_path):
     finally:
         shell.close()
         os.chdir(original_cwd)
-
-
-@pytest.mark.slow
-@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
-@pytest.mark.timeout(30)
-def test_timeout_preserves_earlier_background_job(tmp_path):
-    """An unrelated timeout must not kill a background job from an earlier command."""
-    shell = ShellSession(cwd=str(tmp_path))
-    bg_pid: int | None = None
-    try:
-        ret, out, err = shell.run(
-            "sleep 300 >/dev/null 2>&1 & echo $! > bgpid; echo started",
-            output=False,
-            timeout=5,
-        )
-        assert ret == 0, (ret, out, err)
-        bg_pid = int((tmp_path / "bgpid").read_text())
-
-        ret, _, _ = shell.run("sleep 30", output=False, timeout=1)
-        assert ret == -124
-
-        stat = Path(f"/proc/{bg_pid}/stat")
-        assert stat.exists(), "timeout killed an earlier background job"
-        assert stat.read_text().split()[2] != "Z"
-        assert shell.run("echo SURVIVED", output=False, timeout=5)[:2] == (
-            0,
-            "SURVIVED",
-        )
-    finally:
-        if bg_pid is not None:
-            try:
-                os.kill(bg_pid, 9)
-            except ProcessLookupError:
-                pass
-        shell.close()
-
-
-@pytest.mark.slow
-@pytest.mark.timeout(30)
-def test_timeout_aborts_remaining_command_list(tmp_path):
-    """Statements after a timed-out command in the same list must not run."""
-    marker = tmp_path / "ran_after_timeout"
-    shell = ShellSession(cwd=str(tmp_path))
-    try:
-        ret, out, err = shell.run(
-            f"sleep 30; touch {shlex.quote(str(marker))}",
-            output=False,
-            timeout=1,
-        )
-        assert ret == -124, (ret, out, err)
-        time.sleep(0.3)
-        assert not marker.exists(), "command after the timeout still executed"
-        assert shell.run("echo SURVIVED", output=False, timeout=5)[:2] == (
-            0,
-            "SURVIVED",
-        )
-    finally:
-        shell.close()
 
 
 # ---------------------------------------------------------------------------

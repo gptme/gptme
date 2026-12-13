@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+import gptme.tools.shell as shell_module
 from gptme.tools.shell import ShellSession, execute_shell_impl, get_shell
 
 pytestmark = pytest.mark.skipif(
@@ -317,6 +318,70 @@ def test_timeout_kills_grandchildren_and_term_ignoring_children(shell, tmp_path)
     assert shell.process.pid == pid
     rc, out, _ = shell.run("pgrep -f 'sleep 7979$' | wc -l", output=False)
     assert out.strip() == "0"
+
+
+def test_timeout_signals_only_unprotected_descendants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    children = {100: [200, 300], 200: [201], 201: [202], 300: [301]}
+    signals: list[tuple[int, int]] = []
+
+    def advance_process_tree(_seconds: float) -> None:
+        # Both jobs spawn a child between SIGTERM and SIGKILL.
+        children[202] = [203]
+        children[300].append(302)
+
+    monkeypatch.setattr(shell_module, "_child_pids", lambda pid: children.get(pid, []))
+    monkeypatch.setattr(
+        shell_module.os, "kill", lambda pid, sig: signals.append((pid, sig))
+    )
+    monkeypatch.setattr(shell_module.time, "sleep", advance_process_tree)
+
+    shell_module._kill_descendants(100, keep={200, 201, 400})
+
+    assert signals == [
+        (300, signal.SIGTERM),
+        (301, signal.SIGTERM),
+        (300, signal.SIGKILL),
+        (301, signal.SIGKILL),
+        (302, signal.SIGKILL),
+    ]
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+@pytest.mark.timeout(30)
+def test_timeout_preserves_earlier_background_job(
+    shell: ShellSession, tmp_path: Path
+) -> None:
+    def process_is_running(pid: int) -> bool:
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except FileNotFoundError:
+            return False
+        return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+    bash_pid = shell.process.pid
+    rc, out, err = shell.run(
+        "sleep 60 >/dev/null 2>&1 & printf '%s\n' \"$!\"",
+        output=False,
+        timeout=5,
+    )
+    assert rc == 0, (rc, out, err)
+    background_pid = int(out)
+    assert process_is_running(background_pid)
+
+    rc, out, err = shell.run(
+        """sh -c 'echo "$$" > foreground.pid; exec sleep 30'""",
+        output=False,
+        timeout=1,
+    )
+    assert rc == -124, (rc, out, err)
+    foreground_pid = int((tmp_path / "foreground.pid").read_text())
+    assert not process_is_running(foreground_pid), "timed-out foreground job survived"
+    assert process_is_running(background_pid), "timeout killed earlier background job"
+    assert _state(shell) == (str(tmp_path), "alive", bash_pid)
+    assert shell.consume_restart_notice() is None
 
 
 @pytest.mark.slow
