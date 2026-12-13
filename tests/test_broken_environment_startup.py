@@ -198,3 +198,26 @@ def test_doctor_checks_missing_logs_without_creating_them(
         assert parent.read_text() == "keep"
     else:
         assert not parent.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX directory permissions")
+def test_existing_config_symlink_cannot_fall_back_to_defaults(tmp_path: Path) -> None:
+    from gptme.config.user import _load_config_doc
+
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    target = locked / "config.toml"
+    original = "[mcp]\nenabled = false\n"
+    target.write_text(original)
+    config = tmp_path / "config.toml"
+    config.symlink_to(target)
+    locked.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            _load_config_doc(str(config))
+    finally:
+        locked.chmod(0o700)
+    assert config.is_symlink()
+    assert target.read_text() == original

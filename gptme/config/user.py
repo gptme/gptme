@@ -1445,8 +1445,13 @@ def _initial_config_data(path: str) -> dict[str, Any]:
 def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
     if path is None:
         path = config_path
-    # Check if the config file exists
-    if not os.path.exists(path):
+    # Do not mistake an inaccessible existing config for a missing one.
+    try:
+        os.stat(path)
+        missing = False
+    except (FileNotFoundError, NotADirectoryError):
+        missing = not os.path.lexists(path)
+    if missing:
         # If not, create it and write some default settings
         # A pre-existing runtime layer makes the built-in defaults its business,
         # not this file's: writing them here would turn runtime defaults into
