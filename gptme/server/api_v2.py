@@ -1145,11 +1145,21 @@ def _etag_conversations(conversations: "list[ConversationMeta]") -> str:
     return h.hexdigest()[:16]
 
 
-def _etag_conversation(logdir: "Path") -> str:
-    """Compute ETag from the conversation log file's mtime and size.
+def _etag_conversation(
+    logdir: "Path",
+    *,
+    generating: bool = False,
+    last_error: str | None = None,
+) -> str:
+    """Compute ETag from the conversation log file and session state.
 
     Including size prevents stale 304s on filesystems with 1-second mtime
     granularity where two writes within the same tick leave mtime unchanged.
+
+    The response body also carries the active session's ``generating`` and
+    ``last_error`` fields, which can change without touching the log file (a
+    step start, or a failure before the log is written). Fold them into the
+    validator so a conditional GET does not return a stale 304.
     """
     logfile = logdir / "conversation.jsonl"
     try:
@@ -1158,7 +1168,8 @@ def _etag_conversation(logdir: "Path") -> str:
         size = stat.st_size
     except OSError:
         return ""
-    return hashlib.md5(f"{mtime}:{size}".encode()).hexdigest()[:16]
+    session_state = json.dumps([generating, last_error])
+    return hashlib.md5(f"{mtime}:{size}:{session_state}".encode()).hexdigest()[:16]
 
 
 v2_api = flask.Blueprint("v2_api", __name__)
@@ -2298,7 +2309,15 @@ def api_conversation(conversation_id: str):
         return flask.jsonify({"error": "before requires limit to be set"}), 400
 
     logdir = get_logs_dir() / conversation_id
-    etag = _etag_conversation(logdir)
+    sessions = SessionManager.get_sessions_for_conversation(conversation_id)
+    latest = max(sessions, key=lambda s: s.last_activity) if sessions else None
+    generating = latest.generating if latest is not None else False
+    last_error = latest.last_error if latest is not None else None
+    etag = _etag_conversation(
+        logdir,
+        generating=generating,
+        last_error=last_error,
+    )
     # Pagination params change the response body, so incorporate them into the ETag.
     etag_paged = f"{etag}-{limit}-{before}" if (etag and limit is not None) else etag
     if etag_paged and request.if_none_match.contains_weak(etag_paged):
@@ -2374,15 +2393,13 @@ def api_conversation(conversation_id: str):
     # Errors during /step propagate via SSE error events, but clients that
     # only poll the conversation would otherwise see {"status": "ok"} from
     # /step and never learn the LLM call failed.
-    sessions = SessionManager.get_sessions_for_conversation(conversation_id)
-    if sessions:
-        # Pick the most recently active session — it's the one a polling
-        # client would care about.
-        latest = max(sessions, key=lambda s: s.last_activity)
+    if latest is not None:
+        # Use the same snapshot as the ETag so the validator always matches
+        # the response body.
         log_dict["session"] = {
             "id": latest.id,
-            "generating": latest.generating,
-            "last_error": latest.last_error,
+            "generating": generating,
+            "last_error": last_error,
         }
 
     resp = flask.make_response(flask.jsonify(log_dict))
