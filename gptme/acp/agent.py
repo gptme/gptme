@@ -18,6 +18,7 @@ from functools import partial
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from weakref import WeakValueDictionary
 
 from ..config import ChatConfig, MCPServerConfig, get_config, get_project_config
 from ..constants import INTERRUPT_CONTENT
@@ -384,9 +385,14 @@ class GptmeAgent:
         # ACP host-supplied tools and their owned MCP clients. Host definitions
         # never enter persistent config or the process-global MCP registries.
         self._session_tools: dict[str, list[Any]] = {}
+        self._session_tool_prompts: dict[str, list[Message]] = {}
+        self._active_commands: set[str] = set()
         self._session_mcp_clients: dict[str, dict[str, Any]] = {}
         # Serialize disk restore and replay for overlapping loads of the same id.
-        self._session_load_locks: dict[str, asyncio.Lock] = {}
+        # Holders and waiters retain their lock; idle session IDs need no entry.
+        self._session_load_locks: WeakValueDictionary[str, asyncio.Lock] = (
+            WeakValueDictionary()
+        )
         # Per-session mode (default: "default", can be "auto" for no-confirm)
         self._session_modes: dict[str, str] = {}
         # Phase 2: Track active tool calls per session
@@ -987,16 +993,31 @@ class GptmeAgent:
             return [], session_clients
         loop = asyncio.get_running_loop()
         config = get_config()
+        connecting = loop.run_in_executor(
+            None,
+            lambda: create_mcp_tools(
+                config,
+                servers=server_configs,
+                clients=session_clients,
+                strict=True,
+            ),
+        )
         try:
-            injected_tools = await loop.run_in_executor(
-                None,
-                lambda: create_mcp_tools(
-                    config,
-                    servers=server_configs,
-                    clients=session_clients,
-                    strict=True,
-                ),
-            )
+            injected_tools = await asyncio.shield(connecting)
+        except asyncio.CancelledError:
+            # Cancelling an RPC cannot stop its executor thread. Keep an owner
+            # alive until startup finishes, then close even partially made clients.
+            async def close_late_clients() -> None:
+                try:
+                    await connecting
+                except Exception:
+                    logger.debug("Cancelled MCP startup failed", exc_info=True)
+                finally:
+                    await self._close_mcp_clients(list(session_clients.values()))
+                    session_clients.clear()
+
+            self._create_background_task(close_late_clients())
+            raise
         except Exception:
             # Defense in depth: create_mcp_tools(strict=True) already closes
             # clients it owned, but if anything is still in the registry
@@ -1510,9 +1531,14 @@ class GptmeAgent:
         from ..util.content import is_message_command  # fmt: skip
 
         if is_message_command(msg.content):
-            return await self._handle_slash_command(
-                msg, log, session_id, text_block, update_agent_message
-            )
+            # Slash commands emit live chunks without registering a model turn.
+            self._active_commands.add(session_id)
+            try:
+                return await self._handle_slash_command(
+                    msg, log, session_id, text_block, update_agent_message
+                )
+            finally:
+                self._active_commands.discard(session_id)
 
         # Keep buffering state outside the try-block so it's always in scope in
         # the exception handler (including early import/setup failures).
@@ -1720,6 +1746,8 @@ class GptmeAgent:
                 _acp_turn.set(turn)
                 response_msgs: list[Message] = []
                 step_log = list(log.log)
+                # Host tools belong to this live session, never its saved history.
+                step_log[1:1] = self._session_tool_prompts.get(session_id, [])
                 max_steps: int | None = None
                 max_steps_str = os.environ.get("GPTME_MAX_STEPS")
                 if max_steps_str:
@@ -2136,11 +2164,15 @@ class GptmeAgent:
 
         # Do not wait behind cancellation cleanup: callers must get the same
         # immediate refusal as loads racing a still-finishing prompt worker.
-        if self._session_is_finishing(session_id) or session_id in self._active_turns:
+        if (
+            self._session_is_finishing(session_id)
+            or session_id in self._active_turns
+            or session_id in self._active_commands
+        ):
             return None
         lock = self._session_load_locks.setdefault(session_id, asyncio.Lock())
         async with lock:
-            if session_id in self._active_turns:
+            if session_id in self._active_turns or session_id in self._active_commands:
                 return None
             try:
                 return await self._load_session(session_id, cwd, mcp_servers)
@@ -2222,17 +2254,17 @@ class GptmeAgent:
             ]
             self._session_mcp_clients[session_id] = session_clients
         if injected_tools:
-            # The saved system prompt predates these tools, so describe them
-            # (hidden from the client, still sent to the model). Skip it when
-            # an earlier load of the same servers already added it.
-            for msg in prompt_tools(
-                tools=injected_tools,
-                tool_format="markdown",
-                model=self._session_models.get(session_id, self._model),
-            ):
-                msg = msg.replace(hide=True)
-                if all(m.content != msg.content for m in log.log):
-                    log.append(msg)
+            # The saved prompt predates these tools. Add their descriptions to
+            # model input only: persisting them would advertise unavailable tools
+            # when a later process resumes with a different host configuration.
+            self._session_tool_prompts[session_id] = [
+                msg.replace(hide=True)
+                for msg in prompt_tools(
+                    tools=injected_tools,
+                    tool_format="markdown",
+                    model=self._session_models.get(session_id, self._model),
+                )
+            ]
 
         self._registry.create(
             session_id, log=log, cwd=str(Path(cwd).resolve()) if cwd else None
@@ -2328,6 +2360,7 @@ class GptmeAgent:
         """
         self._session_models.pop(session_id, None)
         self._session_tools.pop(session_id, None)
+        self._session_tool_prompts.pop(session_id, None)
         clients = list(self._session_mcp_clients.pop(session_id, {}).values())
         self._session_modes.pop(session_id, None)
         self._tool_calls.pop(session_id, None)

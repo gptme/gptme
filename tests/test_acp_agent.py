@@ -4323,8 +4323,9 @@ class TestLoadSessionResume:
         """mcp_servers on session/load become this session's tools, as in new.
 
         The saved system prompt predates them, so a hidden system message
-        describes them to the model, once per conversation.
+        describes them to the model for this live session only.
         """
+        from gptme.message import Message
         from gptme.tools.base import ToolSpec
 
         _write_conversation(tmp_path / "with-mcp", [("user", "hi", False)])
@@ -4362,7 +4363,7 @@ class TestLoadSessionResume:
         assert agent._session_mcp_clients["with-mcp"] == {"srv": client}
         described = [
             m
-            for m in _session_log(agent, "with-mcp").log
+            for m in agent._session_tool_prompts["with-mcp"]
             if "notebook_search" in m.content
         ]
         assert len(described) == 1
@@ -4370,11 +4371,33 @@ class TestLoadSessionResume:
         # Replay shows the client only the user message, not the description.
         assert conn.session_update.await_count == 1
 
-        # Resuming again (new process) does not describe the same tools twice.
+        seen = []
+
+        def step(log, **kwargs):
+            seen.extend(log)
+            return iter([Message("assistant", "ok")])
+
+        agent._session_models["with-mcp"] = "openai/gpt-4o-mini"
+        agent._session_commands_advertised.add("with-mcp")
+        with patch("gptme.chat.step", side_effect=step):
+            _run(
+                agent.prompt(
+                    session_id="with-mcp", prompt=[{"type": "text", "text": "hello"}]
+                )
+            )
+        assert any("notebook_search" in m.content for m in seen)
+
+        # Host tool documentation must never outlive the host configuration.
+        log = _session_log(agent, "with-mcp")
+        assert all("notebook_search" not in m.content for m in log.log)
+        log.append(Message("assistant", "saved"))
         again = GptmeAgent()
-        load(again)
-        log = _session_log(again, "with-mcp").log
-        assert sum("notebook_search" in m.content for m in log) == 1
+        with patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path):
+            _run(again.load_session("with-mcp"))
+        assert all(
+            "notebook_search" not in m.content
+            for m in _session_log(again, "with-mcp").log
+        )
 
     @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
     def test_load_from_disk_falls_back_to_saved_workspace(self, tmp_path):
@@ -4651,5 +4674,114 @@ def test_prompt_rechecks_load_after_commands_advertisement():
                 log.append.assert_not_called()
             finally:
                 lock.release()
+
+    _run(run())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_load_locks_do_not_accumulate(tmp_path):
+    """Unknown and cancelled session IDs must not leave permanent lock entries."""
+    agent = GptmeAgent()
+
+    async def run():
+        with patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path):
+            for i in range(20):
+                assert await agent.load_session(f"missing-{i}") is None
+                await agent.cancel(f"missing-{i}")
+        assert len(agent._session_load_locks) == 0
+
+    _run(run())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_cancelled_load_task_closes_executor_clients(tmp_path):
+    """RPC task cancellation cannot abandon clients created later in a thread."""
+    import threading
+
+    from acp.schema import McpServerStdio
+
+    _write_conversation(tmp_path / "rpc-cancel", [("user", "hi", False)])
+    agent = GptmeAgent()
+    client = MagicMock()
+    release = threading.Event()
+
+    async def run():
+        started = asyncio.Event()
+        closed = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        client.close.side_effect = lambda: loop.call_soon_threadsafe(closed.set)
+
+        def connect(config, *, servers, clients, strict):
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+            clients["srv"] = client
+            return []
+
+        with (
+            patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+            patch("gptme.acp.agent.create_mcp_tools", side_effect=connect),
+        ):
+            loading = asyncio.create_task(
+                agent.load_session(
+                    "rpc-cancel",
+                    mcp_servers=[
+                        McpServerStdio(
+                            name="srv", command="/bin/false", args=[], env=[]
+                        )
+                    ],
+                )
+            )
+            try:
+                await asyncio.wait_for(started.wait(), 1)
+                loading.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await loading
+                release.set()
+                await asyncio.wait_for(closed.wait(), 1)
+                await asyncio.gather(*agent._background_tasks)
+            finally:
+                release.set()
+        client.close.assert_called_once()
+        assert agent._registry.get("rpc-cancel") is None
+        assert not agent._session_mcp_clients
+
+    _run(run())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_load_refuses_replay_during_slash_command():
+    """Slash-command output is live output too; replay must not interleave it."""
+    from gptme.message import Message
+
+    agent = GptmeAgent()
+    log = MagicMock()
+    log.log = [Message("user", "old")]
+    agent._registry.create("command", log=log)
+    agent._session_commands_advertised.add("command")
+
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def command(*args):
+            started.set()
+            await release.wait()
+
+        with (
+            patch.object(agent, "_handle_slash_command", side_effect=command),
+            patch.object(agent, "_replay_history", AsyncMock()) as replay,
+        ):
+            prompting = asyncio.create_task(
+                agent.prompt(
+                    session_id="command", prompt=[{"type": "text", "text": "/help"}]
+                )
+            )
+            try:
+                await asyncio.wait_for(started.wait(), 1)
+                assert await agent.load_session("command") is None
+                replay.assert_not_awaited()
+            finally:
+                release.set()
+                await prompting
 
     _run(run())
