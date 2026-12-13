@@ -300,23 +300,31 @@ class _OAuthCallbackHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(html.encode())
 
 
-def _read_pasted_callback(read_line: Callable[[], str], expected_state: str) -> None:
+def _read_pasted_callback(
+    read_line: Callable[[], str],
+    expected_state: str,
+    stop: threading.Event | None = None,
+) -> None:
     """Accept the browser's failed ``localhost:1455/auth/callback?...`` URL from the terminal.
 
     When the browser runs on another machine (phone, laptop over SSH), the
     OAuth redirect to localhost cannot reach this host's callback server. The
     URL in the browser's address bar still carries the code, so let the user
     paste it. Runs in a daemon thread alongside the callback server.
+
+    ``read_line`` should return ``""`` periodically when nothing was typed, so
+    the thread notices ``stop`` and exits once the login ends another way.
     """
     while (
-        _OAuthCallbackHandler.authorization_code is None
+        (stop is None or not stop.is_set())
+        and _OAuthCallbackHandler.authorization_code is None
         and _OAuthCallbackHandler.error is None
     ):
         try:
             line = read_line().strip()
         except (EOFError, OSError, ValueError):
             return
-        if not line:
+        if not line or (stop is not None and stop.is_set()):
             continue
         params = parse_qs(urlparse(line).query)
         if params.get("state", [None])[0] != expected_state:
@@ -353,8 +361,10 @@ def oauth_authenticate(
         on_url_ready: Optional callback invoked with the auth URL before the
             browser is opened.  Return ``False`` to skip opening a browser
             while leaving the PKCE flow running.  Raise to abort the flow.
-        read_callback_url: Optional blocking line reader (e.g. ``input``).
-            When given, the user can paste the redirected
+        read_callback_url: Optional line reader returning ``""`` when nothing
+            was typed within a short poll interval (avoid a bare ``input``: a
+            thread stuck in it can hang interpreter exit). When given, the
+            user can paste the redirected
             ``http://localhost:1455/auth/callback?...`` URL into the terminal
             if their browser cannot reach this host's callback server.
     """
@@ -418,6 +428,7 @@ def oauth_authenticate(
         f"   Waiting for authentication callback on port {OAUTH_CALLBACK_PORT}...",
         flush=True,
     )
+    paste_stop = threading.Event()
     if read_callback_url is not None:
         print(
             f"   If the browser ends on an unreachable {OAUTH_REDIRECT_URI}?... page,\n"
@@ -426,7 +437,7 @@ def oauth_authenticate(
         )
         threading.Thread(
             target=_read_pasted_callback,
-            args=(read_callback_url, state),
+            args=(read_callback_url, state, paste_stop),
             daemon=True,
         ).start()
     # Monotonic deadline: wall-clock jumps must not extend or shrink the wait.
@@ -449,6 +460,7 @@ def oauth_authenticate(
             _OAuthCallbackHandler.timeout = poll
             server.handle_request()
     finally:
+        paste_stop.set()
         _OAuthCallbackHandler.timeout = None
         server.server_close()
 

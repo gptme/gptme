@@ -14,6 +14,7 @@ Usage:
 import json
 import logging
 import os
+import select
 import sys
 import time
 import webbrowser
@@ -454,6 +455,32 @@ def auth_openai_subscription(device_auth: bool, no_browser: bool):
     )
 
 
+def _fd_line_reader(fd: int, poll_interval: float = 0.5) -> Callable[[], str]:
+    """Line reader for the paste fallback that never blocks for long.
+
+    Returns ``""`` when nothing arrives within ``poll_interval`` and raises
+    ``EOFError`` at end of input. Unlike ``input()`` (C-level readline / the
+    stdin buffer lock), a daemon thread waiting in ``select`` cannot hang or
+    abort interpreter shutdown once the login finishes another way.
+    """
+    buf = b""
+
+    def read_line() -> str:
+        nonlocal buf
+        while b"\n" not in buf:
+            ready, _, _ = select.select([fd], [], [], poll_interval)
+            if not ready:
+                return ""
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                raise EOFError
+            buf += chunk
+        line, buf = buf.split(b"\n", 1)
+        return line.decode(errors="replace")
+
+    return read_line
+
+
 def _openai_subscription_browser_login(no_browser: bool) -> "SubscriptionAuth":
     from ..llm.llm_openai_subscription import OAUTH_CALLBACK_PORT, oauth_authenticate
 
@@ -465,8 +492,8 @@ def _openai_subscription_browser_login(no_browser: bool) -> "SubscriptionAuth":
     console.print("Your ChatGPT Plus/Pro subscription will be used for API access.\n")
 
     read_callback_url = None
-    if not open_browser and sys.stdin.isatty():
-        read_callback_url = input
+    if not open_browser and os.name == "posix" and sys.stdin.isatty():
+        read_callback_url = _fd_line_reader(sys.stdin.fileno())
 
     return oauth_authenticate(
         on_url_ready=lambda _url: open_browser,

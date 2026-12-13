@@ -504,3 +504,28 @@ def test_openai_subscription_browser_flow(args, headless, should_open):
     assert seen["open"] is should_open
     # CliRunner stdin is not a TTY, so the paste fallback stays off here
     assert seen["paste"] is None
+
+
+@pytest.mark.skipif(__import__("os").name != "posix", reason="select() on pipes")
+def test_fd_line_reader_returns_lines_times_out_and_hits_eof():
+    import os
+
+    from gptme.cli.auth import _fd_line_reader
+
+    r, w = os.pipe()
+    try:
+        read_line = _fd_line_reader(r, poll_interval=0.01)
+        assert read_line() == ""  # nothing typed yet: return instead of blocking
+        os.write(w, b"first\nhttp://localhost:1455/auth/callback?code=c")
+        assert read_line() == "first"
+        assert read_line() == ""  # partial line is kept until newline
+        os.write(w, b"&state=s\n")
+        assert read_line() == "http://localhost:1455/auth/callback?code=c&state=s"
+        os.close(w)
+        w = -1
+        with pytest.raises(EOFError):
+            read_line()
+    finally:
+        os.close(r)
+        if w != -1:
+            os.close(w)
