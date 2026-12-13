@@ -537,7 +537,9 @@ def _descendant_pids(pid: int) -> list[int]:
     return sorted(seen)
 
 
-def _kill_descendants(pid: int, *, keep: set[int] | None = None) -> None:
+def _kill_descendants(
+    pid: int, *, keep: set[int] | None = None, stop_kept_if_idle: bool = False
+) -> None:
     """SIGTERM then SIGKILL descendants without touching ``pid``.
 
     Used on command timeout so the persistent bash survives: killing the whole
@@ -545,16 +547,24 @@ def _kill_descendants(pid: int, *, keep: set[int] | None = None) -> None:
     command, losing cwd/env and triggering a restart on the next command.
 
     Preserve processes in ``keep`` and their descendants, such as background jobs
-    started by earlier commands.
+    started by earlier calls. On a retry, ``stop_kept_if_idle`` lets Bash recover
+    from waiting on an older job, but only while no unprotected child is visible.
     """
     for sig in (signal.SIGTERM, signal.SIGKILL):
         targets = set(_descendant_pids(pid))
-        # Recompute the protected descendants for each signal: a background
-        # job can start a child during the grace period between signals.
-        for root in keep or ():
-            if root in targets:
-                targets.remove(root)
-                targets.difference_update(_descendant_pids(root))
+        if keep:
+            unprotected = targets.copy()
+            # A background job can start a child between the two signals.
+            for root in keep:
+                if root in unprotected:
+                    unprotected.remove(root)
+                    unprotected.difference_update(_descendant_pids(root))
+            # A command list may advance to another child after cleanup.
+            # Once we see one, keep protecting earlier jobs for this pass.
+            if unprotected:
+                stop_kept_if_idle = False
+            if not stop_kept_if_idle:
+                targets = unprotected
         for child in sorted(targets):
             try:
                 os.kill(child, sig)
@@ -986,10 +996,22 @@ class ShellSession:
     def _run_commands(
         self, commands: list[str], output: bool, timeout: float | None
     ) -> tuple[int | None, str, str]:
+        # Protect only jobs that predate this call, regardless of how the
+        # script splits into commands. Windows does not use this recovery path.
+        process = self.process
+        protected_pids = (
+            set(_descendant_pids(process.pid)) if timeout and not _is_windows else None
+        )
         res_code: int | None = None
         res_stdout, res_stderr = "", ""
         for cmd in commands:
-            res_cur = self._run(cmd, output=output, timeout=timeout)
+            res_cur = self._run(
+                cmd,
+                output=output,
+                timeout=timeout,
+                # A replacement shell cannot have any of the original jobs.
+                protected_pids=protected_pids if self.process is process else None,
+            )
             res_code = res_cur[0]
             res_stdout += res_cur[1]
             res_stderr += res_cur[2]
@@ -1293,17 +1315,35 @@ class ShellSession:
         atexit.unregister(self.close)
 
     def _run(
-        self, command: str, output=True, tries=0, timeout: float | None = None
+        self,
+        command: str,
+        output=True,
+        tries=0,
+        timeout: float | None = None,
+        *,
+        protected_pids: set[int] | None = None,
     ) -> tuple[int | None, str, str]:
         # Use TTY-based execution for interactive sudo commands
         if self._command_needs_tty(command):
             return self._run_with_tty(
                 command, output=output, timeout=timeout, trim_output=False
             )
-        return self._run_pipe(command, output=output, tries=tries, timeout=timeout)
+        return self._run_pipe(
+            command,
+            output=output,
+            tries=tries,
+            timeout=timeout,
+            protected_pids=protected_pids,
+        )
 
     def _run_pipe(
-        self, command: str, output=True, tries=0, timeout: float | None = None
+        self,
+        command: str,
+        output=True,
+        tries=0,
+        timeout: float | None = None,
+        *,
+        protected_pids: set[int] | None = None,
     ) -> tuple[int | None, str, str]:
         assert self.process.stdin
 
@@ -1318,6 +1358,7 @@ class ShellSession:
             raise RuntimeError("Shell session is closed")
         if self.process.poll() is not None or self.process.stdin.closed:
             self._restart_after_death(self.process.returncode, "before this command")
+            protected_pids = None
             assert self.process.stdin
 
         # No per-command stdin rewrite: _encode_command_payload runs the whole
@@ -1410,13 +1451,6 @@ class ShellSession:
         payload = self._encode_command_payload(full_command, encoding, errors)
         sent = 0
         fd = self.process.stdin.fileno()
-        # Snapshot earlier jobs before sending anything to Bash. Only Unix
-        # timeout recovery uses descendant selection.
-        protected_pids = (
-            set(_descendant_pids(self.process.pid))
-            if timeout and not _is_windows
-            else None
-        )
         try:
             while sent < len(payload):
                 try:
@@ -1959,7 +1993,7 @@ class ShellSession:
         assert select is not None
         captured_bytes = 0
         timed_out = False  # waiting for Bash to emit the delimiter after cleanup
-        tried_unprotected_cleanup = False
+        retried_cleanup = False
         grace_deadline = 0.0
         try:
             while True:
@@ -1976,11 +2010,15 @@ class ShellSession:
                         timed_out = True
                         grace_deadline = time.monotonic() + 2.0
                     elif timed_out and time.monotonic() >= grace_deadline:
-                        if not tried_unprotected_cleanup:
-                            # Bash may be waiting on an earlier job. Give up
-                            # preserving those jobs before giving up on Bash.
-                            _kill_descendants(self.process.pid)
-                            tried_unprotected_cleanup = True
+                        if not retried_cleanup:
+                            # Retry new children first. If only earlier jobs
+                            # are visible, Bash may be waiting on one of them.
+                            _kill_descendants(
+                                self.process.pid,
+                                keep=protected_pids,
+                                stop_kept_if_idle=True,
+                            )
+                            retried_cleanup = True
                             grace_deadline = time.monotonic() + 2.0
                             continue
                         # Bash is still stuck: kill the group and restart.

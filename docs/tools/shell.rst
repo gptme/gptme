@@ -44,11 +44,13 @@ There are three distinct ways for work to continue in the background:
   When a server tool worker ends with Bash jobs still running, their shell is
   transferred to a managed job until they finish, rather than killed with the
   worker. This shell cannot publish later background cwd changes.
-  In a persistent Bash session, the first stage of hard-timeout recovery tries
-  to preserve earlier Bash jobs while stopping the timed-out command. If Bash
-  stays blocked (for example, in a ``wait`` for an earlier job), recovery may
-  stop those jobs too to keep the session alive. The shell restarts only if it
-  still does not respond.
+  In a persistent Bash session, hard-timeout recovery first stops child
+  processes started by the timed-out tool call, including jobs on earlier
+  lines of that call. It protects jobs from previous calls. If Bash does not
+  respond, recovery tries again. When no child from the timed-out call is
+  visible (for example, Bash may be blocked in a ``wait`` for an earlier job),
+  the retry may stop earlier jobs to keep the session alive. If Bash still
+  does not respond, recovery restarts the shell.
 
 Make explicit background calls self-contained. Use an absolute directory and
 ``&&`` so a failed ``cd`` cannot run tests in the wrong checkout. Set required
