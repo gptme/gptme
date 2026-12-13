@@ -3927,6 +3927,52 @@ def test_v2_chat_config_system_prompt_roundtrip_and_clear(client: FlaskClient):
     assert system_prompt not in cleared_system_messages
 
 
+def test_v2_chat_config_patch_clears_fields_back_to_defaults(client: FlaskClient):
+    """Config PATCH must clear/reset fields the webui settings form sends.
+
+    The webui sends ``temperature: null`` / ``max_tokens: null`` / ``top_p: null``
+    for an empty field ("Empty = model default"), ``env: {}`` after removing the
+    last variable, and ``stream: true`` / ``interactive: true`` to re-enable them.
+    The CLI-override merge dropped values equal to a fresh ``ChatConfig()``
+    default, so clearing a saved override silently kept the old value.
+    """
+    conversation_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conversation_id}/config"
+
+    def patch(config: dict) -> dict:
+        response = client.patch(url, json=config)
+        assert response.status_code == 200, response.get_json()
+        return client.get(url).get_json()
+
+    # Sampled overrides: setting them works, clearing them must persist too.
+    assert patch({"chat": {"temperature": 0.7}})["chat"]["temperature"] == 0.7
+    cleared = patch({"chat": {"temperature": None}})
+    assert "temperature" not in cleared["chat"]
+
+    assert patch({"chat": {"top_p": 0.5}})["chat"]["top_p"] == 0.5
+    cleared = patch({"chat": {"top_p": None}})
+    assert "top_p" not in cleared["chat"]
+
+    assert patch({"chat": {"max_tokens": 123}})["chat"]["max_tokens"] == 123
+    cleared = patch({"chat": {"max_tokens": None}})
+    assert "max_tokens" not in cleared["chat"]
+
+    assert patch({"chat": {"tool_format": "tool"}})["chat"]["tool_format"] == "tool"
+    cleared = patch({"chat": {"tool_format": None}})
+    assert "tool_format" not in cleared["chat"]
+
+    # Booleans whose default is True: an explicit true must override a false.
+    assert patch({"chat": {"stream": False}})["chat"]["stream"] is False
+    assert patch({"chat": {"stream": True}})["chat"]["stream"] is True
+
+    assert patch({"chat": {"interactive": False}})["chat"]["interactive"] is False
+    assert patch({"chat": {"interactive": True}})["chat"]["interactive"] is True
+
+    # Removing the last env variable sends an empty object, not an omission.
+    assert patch({"env": {"EXAMPLE_KEY": "value"}})["env"] == {"EXAMPLE_KEY": "value"}
+    assert patch({"env": {}})["env"] == {}
+
+
 def test_v2_chat_config_patch_preserves_webui_html_hint(
     client: FlaskClient, monkeypatch: pytest.MonkeyPatch
 ):
