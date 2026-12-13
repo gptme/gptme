@@ -49,6 +49,45 @@ def test_info_flags_exit_without_starting_agent(
         assert "GPTME_ACP_LOG_PROTOCOL" in stdout
 
 
+@pytest.mark.parametrize("flag", ["--help", "-h", "--version"])
+def test_main_info_flags_skip_transport_capture(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], flag: str
+) -> None:
+    from gptme.acp import __main__ as cli
+
+    def unexpected_capture() -> None:
+        pytest.fail("Informational flags must not capture the JSON-RPC transport")
+
+    monkeypatch.setattr(sys, "argv", ["gptme-acp", flag])
+    monkeypatch.setattr(cli, "capture_stdio_transport", unexpected_capture)
+    assert cli.main() == 0
+    captured = capsys.readouterr()
+    assert captured.out.startswith(
+        "gptme-acp (gptme " if flag == "--version" else "usage: gptme-acp"
+    )
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_version_handler_with_optional_package_metadata(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], installed: bool
+) -> None:
+    from gptme.acp.__main__ import _handle_info_flags
+
+    def version(distribution: str) -> str:
+        assert distribution == "gptme"
+        if not installed:
+            raise importlib.metadata.PackageNotFoundError(distribution)
+        return "1.2.3"
+
+    monkeypatch.setattr(importlib.metadata, "version", version)
+    assert _handle_info_flags(["--version"]) == 0
+    captured = capsys.readouterr()
+    expected = "1.2.3" if installed else "unknown"
+    assert captured.out == f"gptme-acp (gptme {expected})\n"
+    assert captured.err == ""
+
+
 def test_info_flag_handler_preserves_unknown_arguments() -> None:
     from gptme.acp.__main__ import _handle_info_flags
 
