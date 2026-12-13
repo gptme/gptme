@@ -715,6 +715,7 @@ export const ConversationSettings: FC<ConversationSettingsProps> = ({
             {/* Delete Dialog */}
             <DeleteConversationConfirmationDialog
               conversationName={conversationId}
+              serverId={serverId}
               open={deleteDialogOpen}
               onOpenChange={setDeleteDialogOpen}
               onDelete={() => setDeleteDialogOpen(false)}
