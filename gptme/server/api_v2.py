@@ -734,14 +734,8 @@ def _keep_user_config_if_loadable(config_file: Path, original: bytes | None) -> 
         if original is None:
             config_file.unlink(missing_ok=True)
         else:
-            try:
-                text = original.decode("utf-8")
-            except UnicodeDecodeError:
-                # set_config_value already backed up non-UTF-8 original bytes
-                # before re-encoding; leave that backup as the recovery path.
-                text = None
-            if text is not None:
-                _write_config_text(config_file, text)
+            # Verbatim bytes: the original may not be valid UTF-8.
+            config_file.write_bytes(original)
         raise ValueError(f"Invalid config: {exc}") from exc
 
 
@@ -5011,7 +5005,12 @@ def api_user_config_file_put():
     except Exception as exc:
         return flask.jsonify({"error": f"Invalid TOML: {exc}"}), 400
 
-    with _config_write_lock:
+    from ..config import user as user_config
+
+    with (
+        _config_write_lock,
+        user_config._config_write_lock(user_config.config_path),
+    ):
         config_file, _local_path = get_user_config_paths()
         config_file.parent.mkdir(parents=True, exist_ok=True)
 
@@ -5073,8 +5072,13 @@ def api_user_config_file_patch():
     except ValueError as exc:
         return flask.jsonify({"error": str(exc)}), 400
 
+    from ..config import user as user_config
+
     try:
-        with _config_write_lock:
+        with (
+            _config_write_lock,
+            user_config._config_write_lock(user_config.config_path),
+        ):
             config_file, _local_path = get_user_config_paths()
             original_bytes = config_file.read_bytes() if config_file.exists() else None
             set_config_value(key, value, reload=False)

@@ -41,3 +41,13 @@ def test_valid_patch_and_put_still_persist(client, isolate_user_config):
     r = client.put("/api/v2/user/config-file", json={"content": '[env]\nBAZ = "1"\n'})
     assert r.status_code == 200, r.get_data(as_text=True)[:200]
     assert 'BAZ = "1"' in isolate_user_config.read_text()
+
+
+def test_patch_rejected_value_restores_non_utf8_original_bytes(
+    client, isolate_user_config
+):
+    original = b"# caf\xe9\n"
+    isolate_user_config.write_bytes(original)
+    r = client.patch("/api/v2/user/config-file", json={"key": "env", "value": "x"})
+    assert r.status_code == 400, r.get_data(as_text=True)[:200]
+    assert isolate_user_config.read_bytes() == original
