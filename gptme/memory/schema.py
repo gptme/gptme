@@ -15,7 +15,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from pathlib import Path
 
-import yaml
+# yaml is imported inside the two functions that use it: it costs ~11 ms and
+# ``gptme-util memory <x> --help`` / ``gptme.memory`` consumers rarely parse YAML.
 
 DEFAULT_TYPE = "general"
 DEFAULT_STATUS = "living"
@@ -139,6 +140,8 @@ def _quote(value: str) -> str:
 
 
 def _dump_block(data: dict[str, Any], indent: int) -> str:
+    import yaml  # fmt: skip
+
     dumped = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=10_000)
     pad = " " * indent
     return "\n".join(pad + line for line in dumped.rstrip("\n").splitlines())
@@ -179,6 +182,8 @@ def _lenient_load(raw: str) -> dict[str, Any]:
 
 
 def parse_frontmatter(raw: str, *, strict: bool = False) -> dict[str, Any]:
+    import yaml  # fmt: skip
+
     try:
         loaded = yaml.safe_load(raw)
     except yaml.YAMLError as exc:
