@@ -4466,3 +4466,70 @@ def test_overlapping_loads_connect_mcp_once(tmp_path):
             assert agent._session_mcp_clients["overlap"] == {"srv": client}
 
     _run(run())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_resumed_prompt_uses_selected_workspace(tmp_path, monkeypatch):
+    """The chat step must use the client's cwd, not the saved log workspace."""
+    import importlib
+
+    from gptme.message import Message
+
+    _write_conversation(tmp_path / "workspace-resume", [("user", "hi", False)])
+    selected = tmp_path / "selected"
+    selected.mkdir()
+    agent = GptmeAgent()
+    with patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path):
+        _run(agent.load_session("workspace-resume", cwd=str(selected)))
+    agent._conn = MagicMock(session_update=AsyncMock())
+    agent._session_commands_advertised.add("workspace-resume")
+    agent._session_models["workspace-resume"] = "openai/gpt-4o-mini"
+    seen = []
+
+    def step(log, **kwargs):
+        seen.append(kwargs["workspace"])
+        return iter([Message("assistant", "ok")])
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "step", step)
+    result = _run(
+        agent.prompt(
+            session_id="workspace-resume", prompt=[{"type": "text", "text": "hello"}]
+        )
+    )
+    assert result.stop_reason == "end_turn"
+    assert seen == [selected]
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_cancel_during_load_closes_late_mcp_clients(tmp_path):
+    """Cancellation cannot finish before a pending load relinquishes its clients."""
+    _write_conversation(tmp_path / "cancel-load", [("user", "hi", False)])
+    agent = GptmeAgent()
+    client = MagicMock()
+
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def connect(servers):
+            started.set()
+            await release.wait()
+            return [], {"srv": client}
+
+        with (
+            patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+            patch.object(agent, "_create_session_mcp_tools", side_effect=connect),
+        ):
+            loading = asyncio.create_task(
+                agent.load_session("cancel-load", mcp_servers=["srv"])
+            )
+            await started.wait()
+            cancelling = asyncio.create_task(agent.cancel("cancel-load"))
+            await asyncio.sleep(0)
+            release.set()
+            await asyncio.gather(loading, cancelling)
+        assert agent._registry.get("cancel-load") is None
+        assert "cancel-load" not in agent._session_mcp_clients
+        client.close.assert_called_once()
+
+    _run(run())

@@ -1782,7 +1782,7 @@ class GptmeAgent:
                             log=step_log,
                             stream=True,
                             tool_format="markdown",
-                            workspace=log.workspace,
+                            workspace=workspace,
                             model=effective_model,
                             on_token=on_token,
                             on_tool_execution=on_tool_execution,
@@ -2122,6 +2122,10 @@ class GptmeAgent:
         if not _import_acp():
             return None
 
+        # Do not wait behind cancellation cleanup: callers must get the same
+        # immediate refusal as loads racing a still-finishing prompt worker.
+        if self._session_is_finishing(session_id):
+            return None
         lock = self._session_load_locks.setdefault(session_id, asyncio.Lock())
         async with lock:
             return await self._load_session(session_id, cwd, mcp_servers)
@@ -2177,6 +2181,9 @@ class GptmeAgent:
         injected_tools, session_clients = await self._create_session_mcp_tools(
             mcp_servers
         )
+        if session_id in self._closing_sessions:
+            await self._close_mcp_clients(list(session_clients.values()))
+            return None
         if injected_tools or session_clients:
             self._session_tools[session_id] = [
                 *(self._tools or get_tools()),
@@ -2342,9 +2349,11 @@ class GptmeAgent:
         # Close owned clients before dropping session state. close() interrupts
         # in-flight call_tool() and is itself time-bounded; if this await is
         # interrupted, shutdown can still find the clients in the session registry.
-        clients = list(self._session_mcp_clients.get(session_id, {}).values())
+        lock = self._session_load_locks.setdefault(session_id, asyncio.Lock())
         try:
-            await self._close_mcp_clients(clients)
+            async with lock:
+                clients = list(self._session_mcp_clients.get(session_id, {}).values())
+                await self._close_mcp_clients(clients)
         finally:
             self._cleanup_session(session_id)
             self._closing_sessions.discard(session_id)
