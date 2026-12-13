@@ -180,6 +180,109 @@ def test_pipeline_cancel_racing_subprocess_publication(
     termination.assert_called_once_with(process, final_wait_timeout=1)
 
 
+@pytest.mark.parametrize("use_acp", [False, True], ids=["thread", "acp"])
+def test_queued_attempt_with_cached_timeout_skips_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_acp: bool
+) -> None:
+    sem = threading.BoundedSemaphore(1)
+    assert sem.acquire(blocking=False)
+    waiting_for_slot = threading.Event()
+
+    def get_slot_sem() -> threading.BoundedSemaphore:
+        waiting_for_slot.set()
+        return sem
+
+    run_thread = MagicMock(side_effect=AssertionError("queued thread executed"))
+    acp_client = MagicMock(side_effect=AssertionError("queued ACP executed"))
+    monkeypatch.setattr(api, "get_slot_sem", get_slot_sem)
+    monkeypatch.setattr(api, "current_workspace", lambda: tmp_path)
+    monkeypatch.setattr(execution, "_create_subagent_thread", run_thread)
+    monkeypatch.setattr("gptme.acp.client.GptmeAcpClient", acp_client)
+    monkeypatch.setattr(
+        import_module("gptme.cli.main"), "get_logdir", lambda name: tmp_path / name
+    )
+
+    attempt = api._spawn_subagent(
+        "cached-queued",
+        "Do not execute",
+        model=None if use_acp else "test/test",
+        use_acp=use_acp,
+        acp_command="fake-acp",
+        isolated=True,
+    )
+    assert attempt is not None and attempt.thread is not None
+    terminal = ReturnType("timeout", "Timed out while waiting for a slot")
+    try:
+        assert waiting_for_slot.wait(5)
+        assert attempt.worktree_path is not None and attempt.worktree_path.is_dir()
+        assert not attempt.cancel_event.is_set()
+        # Publish the terminal outcome independently of the cancellation signal.
+        assert types.set_subagent_result_if_absent(
+            attempt.agent_id, terminal, attempt=attempt
+        )
+        assert not attempt.cancel_event.is_set()
+    finally:
+        sem.release()
+        attempt.thread.join(5)
+
+    assert not attempt.thread.is_alive()
+    assert not attempt.cancel_event.is_set()
+    assert attempt.status() == terminal
+    run_thread.assert_not_called()
+    acp_client.assert_not_called()
+    assert not attempt.worktree_path.exists()
+    assert sem.acquire(blocking=False)
+
+
+@pytest.mark.skipif(execution._import_fcntl() is None, reason="needs writer lease")
+def test_pipeline_cancel_reaps_and_sweeps_when_control_enqueue_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = _subprocess_attempt(tmp_path, "original", 1)
+    persistence.persist_subagent_meta(attempt)
+    process = cast(MagicMock, attempt.process)
+    append = MagicMock(side_effect=OSError("control file not writable"))
+    sweep = MagicMock()
+    monkeypatch.setattr("gptme.tools.subagent.control.append_control_op", append)
+    monkeypatch.setattr(execution, "_kill_recorded_shell_groups", sweep)
+    monkeypatch.setattr(execution, "_proc_start_ticks", lambda pid: 42)
+
+    api._cancel_subagent(attempt.agent_id, _attempt=attempt)
+
+    append.assert_called_once_with(attempt.logdir, "cancel", agent_id=attempt.agent_id)
+    process.terminate.assert_called_once_with()
+    process.wait.assert_called_once_with(timeout=5)
+    sweep.assert_called_once_with(
+        attempt.logdir / execution._SHELL_PGIDS_FILENAME, after_ticks=42
+    )
+
+
+@pytest.mark.parametrize("lease_error", [False, True], ids=["busy", "os-error"])
+def test_pipeline_cancel_leaves_sidecar_without_writer_lease(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lease_error: bool
+) -> None:
+    attempt = _subprocess_attempt(tmp_path, "original", 1)
+    persistence.persist_subagent_meta(attempt)
+    process = cast(MagicMock, attempt.process)
+    sidecar = attempt.logdir / execution._SHELL_PGIDS_FILENAME
+    sidecar.write_text("owned by another writer")
+    acquire_lease = MagicMock(
+        return_value=None,
+        side_effect=OSError("lease not writable") if lease_error else None,
+    )
+    sweep = MagicMock()
+    monkeypatch.setattr(execution, "acquire_writer_lease", acquire_lease)
+    monkeypatch.setattr(execution, "_kill_recorded_shell_groups", sweep)
+
+    api._cancel_subagent(attempt.agent_id, _attempt=attempt)
+
+    process.terminate.assert_called_once_with()
+    process.wait.assert_called_once_with(timeout=5)
+    acquire_lease.assert_called_once_with(attempt.logdir)
+    sweep.assert_not_called()
+    assert sidecar.read_text() == "owned by another writer"
+
+
 def test_pipeline_returns_while_all_subprocess_cleanups_are_blocked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
