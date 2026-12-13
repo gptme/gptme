@@ -724,6 +724,27 @@ def _get_user_config_file_response(content: str) -> dict[str, str | bool]:
     }
 
 
+def _keep_user_config_if_loadable(config_file: Path, original: bytes | None) -> None:
+    """Restore ``original`` and raise ValueError if the strict loader rejects
+    the config just written; a rejected write must not stay on disk, where it
+    would fail every later config load (gptme/gptme#6190)."""
+    try:
+        load_user_config()
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        if original is None:
+            config_file.unlink(missing_ok=True)
+        else:
+            try:
+                text = original.decode("utf-8")
+            except UnicodeDecodeError:
+                # set_config_value already backed up non-UTF-8 original bytes
+                # before re-encoding; leave that backup as the recovery path.
+                text = None
+            if text is not None:
+                _write_config_text(config_file, text)
+        raise ValueError(f"Invalid config: {exc}") from exc
+
+
 def _read_user_config_file_text() -> str:
     """Read config.toml, creating the default file first if it is missing."""
     config_file, _local_path = get_user_config_paths()
@@ -4999,7 +5020,12 @@ def api_user_config_file_put():
         original = config_file.read_text() if config_file.exists() else ""
         write_content = _restore_redacted_secrets(content, original)
 
+        original_bytes = config_file.read_bytes() if config_file.exists() else None
         _write_config_text(config_file, write_content)
+        try:
+            _keep_user_config_if_loadable(config_file, original_bytes)
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
         from gptme.config.core import reload_config
 
         reload_config()
@@ -5049,7 +5075,14 @@ def api_user_config_file_patch():
 
     try:
         with _config_write_lock:
-            set_config_value(key, value, reload=reload_config)
+            config_file, _local_path = get_user_config_paths()
+            original_bytes = config_file.read_bytes() if config_file.exists() else None
+            set_config_value(key, value, reload=False)
+            _keep_user_config_if_loadable(config_file, original_bytes)
+            if reload_config:
+                from gptme.config.core import reload_config as _reload
+
+                _reload()
     except ValueError as exc:
         return flask.jsonify({"error": str(exc)}), 400
     content = _read_user_config_file_text()
