@@ -14,6 +14,7 @@ Tests cover:
 import base64
 import json
 import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -738,6 +739,25 @@ class TestPdfToImages:
         pdf_to_images(str(pdf_file), output_dir=tmp_path)
 
         assert mock_convert.called
+
+    @patch("gptme.tools.browser._has_imagemagick", return_value=True)
+    @patch("gptme.tools.browser._has_pdftoppm", return_value=False)
+    def test_imagemagick_pages_sorted_numerically(self, _, __, tmp_path):
+        from gptme.tools.browser import pdf_to_images
+
+        pdf_file = tmp_path / "test.pdf"
+        pdf_file.write_bytes(b"%PDF-fake")
+
+        def fake_run(cmd, **kwargs):
+            output_pattern = cmd[-1]
+            for page in range(12):
+                Path(output_pattern.replace("%d", str(page))).write_bytes(b"png")
+            return MagicMock(returncode=0)
+
+        with patch("gptme.tools.browser.subprocess.run", side_effect=fake_run):
+            result = pdf_to_images(str(pdf_file), output_dir=tmp_path)
+
+        assert [p.name for p in result] == [f"page-{i}.png" for i in range(12)]
 
     @patch("gptme.tools.browser._convert_with_vips")
     @patch("gptme.tools.browser._has_vips", return_value=True)

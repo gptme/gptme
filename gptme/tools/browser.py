@@ -213,6 +213,16 @@ def _has_vips() -> bool:
     return shutil.which("vips") is not None
 
 
+def _sort_page_images(paths: list[Path]) -> list[Path]:
+    """Sort generated page images by numeric page number, not lexically."""
+
+    def page_number(path: Path) -> int:
+        match = re.search(r"-(\d+)\.png$", path.name)
+        return int(match.group(1)) if match else 0
+
+    return sorted(paths, key=page_number)
+
+
 def _get_pdf_to_image_hints() -> str:
     """Get hints for converting PDF to images using available CLI tools.
 
@@ -353,7 +363,9 @@ def _convert_with_pdftoppm(
         ) from None
 
     # pdftoppm creates files like: page-1.png, page-2.png, etc.
-    return sorted(output_prefix.parent.glob(f"{output_prefix.name}-*.png"))
+    return _sort_page_images(
+        list(output_prefix.parent.glob(f"{output_prefix.name}-*.png"))
+    )
 
 
 def _convert_with_imagemagick(
@@ -383,7 +395,9 @@ def _convert_with_imagemagick(
         ) from None
 
     # ImageMagick creates files like: page-0.png, page-1.png, etc.
-    return sorted(output_prefix.parent.glob(f"{output_prefix.name}-*.png"))
+    return _sort_page_images(
+        list(output_prefix.parent.glob(f"{output_prefix.name}-*.png"))
+    )
 
 
 def _convert_with_vips(
