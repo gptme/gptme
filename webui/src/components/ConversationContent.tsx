@@ -46,6 +46,11 @@ interface Props {
   isReadOnly?: boolean;
 }
 
+// Which ConversationContent instance owns keyboard shortcuts. Kept outside the DOM so a
+// pane that swaps to a loading/error view (its <main> detaches) stays the active pane
+// instead of handing shortcuts and tool approvals to the remaining split pane.
+let activePaneOwner: symbol | null = null;
+
 export const ConversationContent: FC<Props> = ({ conversationId, serverId, isReadOnly }) => {
   const {
     conversation$,
@@ -81,6 +86,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // Store the previous conversation ID to detect changes
   const prevConversationIdRef = useRef<string | null>(null);
   const paneRef = useRef<HTMLElement | null>(null);
+  const paneOwnerRef = useRef<symbol>(Symbol('conversation-pane'));
 
   const { api, connectionConfig, connect, getClient } = useApi();
   // When a conversation's server is removed from the registry, getClient(serverId) silently
@@ -106,6 +112,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     const pane = paneRef.current;
     if (!pane) return;
 
+    activePaneOwner = paneOwnerRef.current;
     document
       .querySelectorAll<HTMLElement>('[data-conversation-pane-active="true"]')
       .forEach((activePane) => {
@@ -117,17 +124,18 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   }, []);
 
   const isActivePane = useCallback(() => {
-    const pane = paneRef.current;
-    if (!pane) return false;
-
-    const activePane = document.querySelector<HTMLElement>(
-      '[data-conversation-pane-active="true"]'
-    );
-    if (activePane) {
-      return activePane === pane;
-    }
+    if (!paneRef.current) return false;
+    if (activePaneOwner) return activePaneOwner === paneOwnerRef.current;
 
     return document.querySelectorAll('[data-conversation-pane]').length <= 1;
+  }, []);
+
+  // Release ownership on unmount so a lone remaining pane becomes active again.
+  useEffect(() => {
+    const owner = paneOwnerRef.current;
+    return () => {
+      if (activePaneOwner === owner) activePaneOwner = null;
+    };
   }, []);
 
   // Fetch user identity for the conversation's server (cached on the client).
@@ -205,7 +213,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     (pane: HTMLElement | null) => {
       paneRef.current?.removeAttribute('data-conversation-pane-active');
       paneRef.current = pane;
-      if (pane && !document.querySelector('[data-conversation-pane-active="true"]')) {
+      // A pane that was active before its <main> detached reclaims the marker on re-attach.
+      if (pane && (!activePaneOwner || activePaneOwner === paneOwnerRef.current)) {
         activatePane();
       }
     },

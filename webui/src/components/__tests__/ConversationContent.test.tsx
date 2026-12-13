@@ -145,6 +145,8 @@ function makeConversationState() {
 }
 
 const mockConversation$ = makeConversationState();
+// Per-conversationId overrides, so a test can put one split pane in an error view.
+const mockConversationOverrides: Record<string, ReturnType<typeof makeConversationState>> = {};
 
 // Allow tests to control which server IDs are "registered" in the server registry.
 const mockGetClientForServer = jest.fn((serverId?: string) => {
@@ -252,8 +254,8 @@ jest.mock('@/hooks/useModels', () => ({
 }));
 
 jest.mock('@/hooks/useConversation', () => ({
-  useConversation: () => ({
-    conversation$: mockConversation$,
+  useConversation: (conversationId: string) => ({
+    conversation$: mockConversationOverrides[conversationId] ?? mockConversation$,
     retryLoad: jest.fn(),
     sendMessage: jest.fn(),
     retryMessage: jest.fn(),
@@ -369,6 +371,39 @@ describe('pane activation after load recovery', () => {
       expect(panes[1].querySelector('[data-search-input]')).toBeNull();
     }
   );
+
+  it('keeps the active pane active while it shows a load error', () => {
+    const leftState$ = makeConversationState();
+    leftState$.set(makeConversationState().peek());
+    mockConversationOverrides['demo/left'] = leftState$;
+    try {
+      render(
+        <>
+          <ConversationContent conversationId="demo/left" />
+          <ConversationContent conversationId="demo/right" />
+        </>
+      );
+      const [left, right] = Array.from(document.querySelectorAll('[data-conversation-pane]'));
+      expect(left).toHaveAttribute('data-conversation-pane-active', 'true');
+
+      // Left (active) pane swaps to its error view; only the right <main> stays attached.
+      act(() => leftState$.loadError.set('Load failed'));
+      expect(document.querySelectorAll('[data-conversation-pane]')).toHaveLength(1);
+
+      // The right pane must not inherit shortcuts/approvals as the "lone" pane.
+      fireEvent.keyDown(document.body, { key: 'f', ctrlKey: true });
+      expect(right.querySelector('[data-search-input]')).toBeNull();
+
+      // Once the left pane recovers it is still the active one.
+      act(() => leftState$.loadError.set(null));
+      const panes = document.querySelectorAll('[data-conversation-pane]');
+      expect(panes).toHaveLength(2);
+      expect(panes[0]).toHaveAttribute('data-conversation-pane-active', 'true');
+      expect(panes[1]).not.toHaveAttribute('data-conversation-pane-active');
+    } finally {
+      delete mockConversationOverrides['demo/left'];
+    }
+  });
 
   it('does not steal activation from an existing pane when another pane mounts', () => {
     const left = render(<ConversationContent conversationId="demo/left" />);
