@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, get_args
 
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
@@ -273,6 +273,17 @@ class ChatConfig:
             raise ValueError(
                 "chat.reasoning_effort must be a supported effort level or empty to inherit"
             )
+        tool_format = chat_data.get("tool_format")
+        if tool_format is not None:
+            # Runtime import avoids a circular import through gptme.config.
+            from ..tools.base import ToolFormat
+
+            if not isinstance(tool_format, str) or tool_format not in get_args(
+                ToolFormat
+            ):
+                raise ValueError(
+                    "chat.tool_format must be one of 'markdown', 'xml', 'tool', or null"
+                )
         context_budget = chat_data.get("context_budget")
         if context_budget is not None:
             chat_data["context_budget"] = parse_context_budget(
@@ -378,6 +389,13 @@ class ChatConfig:
                 if chat.get("approval_policy") not in (None, "ask", "session"):
                     logger.warning("Unknown saved approval policy in %s; asking", path)
                     chat["approval_policy"] = "ask"
+                from ..tools.base import ToolFormat
+
+                if chat.get("tool_format") not in (None, *get_args(ToolFormat)):
+                    logger.warning(
+                        "Unknown saved tool format in %s; inheriting default", path
+                    )
+                    chat.pop("tool_format", None)
             return cls.from_dict(
                 config_data,
                 create_workspace=create_workspace,
