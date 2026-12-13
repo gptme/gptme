@@ -1,13 +1,24 @@
 """Steering a running turn through the V2 API (gptme/gptme#5743)."""
 
+import errno
 import time
 import unittest.mock
+import uuid
+from pathlib import Path
 
 import pytest
 import requests
 
-from gptme.prompt_queue import drain_steer_prompts
+from gptme.dirs import get_logs_dir
+from gptme.logmanager import LogManager
+from gptme.prompt_queue import (
+    drain_steer_prompts,
+    get_prompt_queue_path,
+    queue_prompt,
+)
 from gptme.tools import ToolUse
+
+STEER = "STEER: stop and use the staging DB instead"
 
 
 def _url(port: int, conversation_id: str, suffix: str = "") -> str:
@@ -289,3 +300,67 @@ def test_early_stop_before_the_drain_keeps_steer(setup_conversation, auth_header
             time.sleep(0.05)
 
     assert ("user", "keep me") in _log(setup_conversation, auth_headers)
+
+
+def _create_conversation(client, prefix: str) -> tuple[str, Path]:
+    conversation_id = f"{prefix}-{uuid.uuid4().hex}"
+    response = client.put(f"/api/v2/conversations/{conversation_id}", json={})
+    assert response.status_code == 200, response.get_json()
+    return conversation_id, get_logs_dir() / conversation_id
+
+
+def _fail_transcript_writes(monkeypatch):
+    real_write = LogManager.write
+    state = {"fail": True}
+
+    def write(self, *args, **kwargs):
+        if state["fail"]:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_write(self, *args, **kwargs)
+
+    monkeypatch.setattr(LogManager, "write", write)
+    return state
+
+
+def _steer_survives(conversation_id: str) -> bool:
+    logdir = get_logs_dir() / conversation_id
+    queue = get_prompt_queue_path(logdir)
+    in_queue = queue.exists() and STEER in queue.read_text(encoding="utf-8")
+    in_log = any(
+        STEER in message.content
+        for message in LogManager.load(conversation_id, lock=False).log.messages
+    )
+    return in_queue or in_log
+
+
+def test_keep_steer_prompts_requeues_after_failed_append(client, monkeypatch):
+    """Turn-end steer delivery must not drop the queue when the log write fails."""
+    from gptme.server.session_models import SessionManager
+    from gptme.server.session_step import _keep_steer_prompts
+
+    conversation_id, logdir = _create_conversation(client, "steer-keep")
+    session = SessionManager.get_sessions_for_conversation(conversation_id)[0]
+    queue_prompt(logdir, STEER, steer=True)  # what POST /steer does
+
+    state = _fail_transcript_writes(monkeypatch)
+    delivered = _keep_steer_prompts(conversation_id, session, "main")
+    state["fail"] = False  # disk recovers
+
+    assert delivered is False  # failure swallowed, only logged
+    assert _steer_survives(conversation_id), "steer neither queued nor in log"
+
+
+def test_post_conversation_requeues_steer_after_failed_append(client, monkeypatch):
+    """A POST that fails to append an undelivered steer leaves it queued."""
+    conversation_id, logdir = _create_conversation(client, "steer-post")
+    queue_prompt(logdir, STEER, steer=True)
+
+    state = _fail_transcript_writes(monkeypatch)
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}",
+        json={"role": "user", "content": "next message"},
+    )
+    state["fail"] = False
+
+    assert response.status_code == 500
+    assert _steer_survives(conversation_id), "steer neither queued nor in log"

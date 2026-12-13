@@ -214,3 +214,27 @@ def test_requeue_failure_preserves_existing_queue(
     assert [message.content for message in drain_prompt_queue(tmp_path)] == [
         "already durable"
     ]
+
+
+def test_drain_write_failure_preserves_existing_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed drain rewrite cannot truncate intent that was already durable."""
+    queue_prompt(tmp_path, "drain me")
+    queue_prompt(tmp_path, "leave me queued", steer=True)
+    queue_path = get_prompt_queue_path(tmp_path)
+    original = queue_path.read_bytes()
+    write_text = Path.write_text
+
+    def fail_write(path: Path, text: str, *args, **kwargs) -> int:
+        # Model ENOSPC after truncation and a partial write, not before open.
+        write_text(path, text[:7], *args, **kwargs)
+        raise OSError("synthetic disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", fail_write)
+        with pytest.raises(OSError, match="synthetic disk full"):
+            drain_prompt_queue(tmp_path)
+
+    assert queue_path.read_bytes() == original
+    assert [message.content for message in drain_prompt_queue(tmp_path)] == ["drain me"]

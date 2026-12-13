@@ -119,6 +119,24 @@ def _message_from_record(record: dict) -> Message | None:
     )
 
 
+def _publish_queue(queue_path: Path, logdir: Path, lines: list[str]) -> None:
+    """Atomically replace the queue file with ``lines``.
+
+    Publish only a complete replacement: ENOSPC during a drain or while
+    parking must not truncate prompts that were already durable. Keep the
+    stable lock held across staging and rename so concurrent appenders stay
+    ordered.
+    """
+    fd, name = tempfile.mkstemp(prefix=".prompt-queue-", dir=logdir)
+    staged = Path(name)
+    try:
+        os.close(fd)
+        staged.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        staged.replace(queue_path)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
 def requeue_prompts(
     logdir: Path, messages: list[Message], *, prepend: bool = True
 ) -> int:
@@ -148,17 +166,7 @@ def requeue_prompts(
                 if line.strip()
             ]
         lines = new_lines + existing if prepend else existing + new_lines
-        # Publish only a complete replacement: ENOSPC during parking must not
-        # truncate prompts that were already durable. Keep the stable lock
-        # held across staging and rename so concurrent appenders stay ordered.
-        fd, name = tempfile.mkstemp(prefix=".prompt-queue-", dir=logdir)
-        staged = Path(name)
-        try:
-            os.close(fd)
-            staged.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            staged.replace(queue_path)
-        finally:
-            staged.unlink(missing_ok=True)
+        _publish_queue(queue_path, logdir, lines)
     return len(records)
 
 
@@ -299,8 +307,10 @@ def _drain_prompts(
                 continue
             drained.append(message)
 
+        if not drained:
+            return []
         if remaining:
-            queue_path.write_text("\n".join(remaining) + "\n", encoding="utf-8")
+            _publish_queue(queue_path, logdir, remaining)
         else:
             queue_path.unlink(missing_ok=True)
         return drained
