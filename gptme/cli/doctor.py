@@ -1049,9 +1049,19 @@ def _check_permissions(verbose: bool = False) -> list[CheckResult]:
     results = []
     from ..dirs import get_logs_dir
 
-    # Check logs directory
-    logs_dir = get_logs_dir()
-    if logs_dir.exists():
+    # Check logs directory (create=False: a diagnostic must not crash, or create
+    # directories, while looking at a broken environment)
+    logs_dir = get_logs_dir(create=False)
+    if logs_dir.exists() and not logs_dir.is_dir():
+        results.append(
+            CheckResult(
+                name="Permissions: Logs",
+                status=CheckStatus.ERROR,
+                message="Logs path exists but is not a directory",
+                fix_hint=f"Remove or move {logs_dir}",
+            )
+        )
+    elif logs_dir.exists():
         if os.access(logs_dir, os.W_OK):
             results.append(
                 CheckResult(
@@ -1071,14 +1081,30 @@ def _check_permissions(verbose: bool = False) -> list[CheckResult]:
                 )
             )
     else:
-        # Will be created on first use
-        results.append(
-            CheckResult(
-                name="Permissions: Logs",
-                status=CheckStatus.OK,
-                message="Logs directory will be created on first use",
+        # Will be created on first use, if the nearest existing parent allows it
+        parent = next((p for p in logs_dir.parents if p.exists()), None)
+        if (
+            parent is None
+            or not parent.is_dir()
+            or not os.access(parent, os.W_OK | os.X_OK)
+        ):
+            results.append(
+                CheckResult(
+                    name="Permissions: Logs",
+                    status=CheckStatus.ERROR,
+                    message="Logs directory cannot be created",
+                    fix_hint=f"{parent or logs_dir} is not a writable directory; "
+                    "fix its permissions or set GPTME_LOGS_HOME / XDG_DATA_HOME",
+                )
             )
-        )
+        else:
+            results.append(
+                CheckResult(
+                    name="Permissions: Logs",
+                    status=CheckStatus.OK,
+                    message="Logs directory will be created on first use",
+                )
+            )
 
     # Check config directory
     config_dir = Path(config_path).parent
