@@ -89,7 +89,7 @@
     "identity-obj-proxy": "^3.0.0",
     "jest": "^30.5.2",
     "jest-environment-jsdom": "^30.5.2",
-    "jsdom": "^31.0.1",
+    "jsdom": "^31.1.0",
     "knip": "^6.46.1",
     "postcss": "^8.5.29",
     "prettier": "^3.10.1",
