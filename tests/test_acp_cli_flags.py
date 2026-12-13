@@ -49,6 +49,42 @@ def test_info_flags_exit_without_starting_agent(
         assert "GPTME_ACP_LOG_PROTOCOL" in stdout
 
 
+@pytest.mark.slow
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX closed file descriptors")
+@pytest.mark.parametrize("flag", ["--help", "-h", "--version"])
+@pytest.mark.parametrize("close_stderr", [False, True])
+def test_info_flags_with_closed_stdout(
+    tmp_path: Path, flag: str, close_stderr: bool
+) -> None:
+    # Close descriptors before exec: Python then initializes sys.stdout as None.
+    launcher = (
+        "import os, sys; os.close(1); "
+        + ("os.close(2); " if close_stderr else "")
+        + "os.execv(sys.executable, [sys.executable, '-m', 'gptme.acp', sys.argv[1]])"
+    )
+    process = subprocess.run(
+        [sys.executable, "-c", launcher, flag],
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=10,
+    )
+    assert process.returncode == 0, process.stderr
+    assert process.stdout == ""
+    if close_stderr:
+        assert process.stderr == ""
+    else:
+        expected = (
+            f"gptme-acp (gptme {importlib.metadata.version('gptme')})\n"
+            if flag == "--version"
+            else "usage: gptme-acp"
+        )
+        assert process.stderr.startswith(expected)
+        assert "Traceback" not in process.stderr
+
+
 @pytest.mark.parametrize("flag", ["--help", "-h", "--version"])
 def test_main_info_flags_skip_transport_capture(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], flag: str
