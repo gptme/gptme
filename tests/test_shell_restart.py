@@ -26,6 +26,7 @@ from unittest.mock import Mock, call
 import pytest
 
 import gptme.tools.shell as shell_module
+import gptme.tools.shell_process as shell_process
 from gptme.tools.shell import ShellSession, execute_shell_impl, get_shell, set_shell
 
 pytestmark = pytest.mark.skipif(
@@ -333,7 +334,7 @@ def test_timeout_signals_only_unprotected_descendants(
         children[202] = [203]
         children[300].append(302)
 
-    monkeypatch.setattr(shell_module, "_child_pids", lambda pid: children.get(pid, []))
+    monkeypatch.setattr(shell_process, "_child_pids", lambda pid: children.get(pid, []))
     monkeypatch.setattr(
         shell_module.os, "kill", lambda pid, sig: signals.append((pid, sig))
     )
@@ -378,12 +379,12 @@ def test_unix_timeout_retries_cleanup_before_returning(
         now += 1
         return [shell.stdout_fd] if now == 13.0 else []
 
-    monkeypatch.setattr(
-        shell_module,
-        "time",
-        SimpleNamespace(time=lambda: now, monotonic=lambda: now, sleep=lambda _: None),
+    fake_time = SimpleNamespace(
+        time=lambda: now, monotonic=lambda: now, sleep=lambda _: None
     )
-    monkeypatch.setattr(shell_module, "_child_pids", child_pids)
+    monkeypatch.setattr(shell_module, "time", fake_time)
+    monkeypatch.setattr(shell_process, "time", fake_time)
+    monkeypatch.setattr(shell_process, "_child_pids", child_pids)
     monkeypatch.setattr(
         shell_module.os, "kill", lambda pid, sig: signals.append((now, pid, sig))
     )
@@ -458,8 +459,8 @@ def test_timeout_does_not_protect_a_reused_pid(
     children = {100: [200, 300]}
     ticks = {200: 5, 300: 9}
     signals: list[tuple[int, int]] = []
-    monkeypatch.setattr(shell_module, "_child_pids", lambda pid: children.get(pid, []))
-    monkeypatch.setattr(shell_module, "_proc_start_ticks", ticks.get)
+    monkeypatch.setattr(shell_process, "_child_pids", lambda pid: children.get(pid, []))
+    monkeypatch.setattr(shell_process, "_proc_start_ticks", ticks.get)
     monkeypatch.setattr(
         shell_module.os, "kill", lambda pid, sig: signals.append((pid, sig))
     )
@@ -500,8 +501,8 @@ def test_snapshot_drops_a_child_that_exited_before_its_start_time_was_read(
     expected: dict[int, int | None],
 ) -> None:
     _fake_procfs(monkeypatch, has_procfs)
-    monkeypatch.setattr(shell_module, "_descendant_pids", lambda pid: [200, 300])
-    monkeypatch.setattr(shell_module, "_proc_start_ticks", {200: 5}.get)
+    monkeypatch.setattr(shell_process, "_descendant_pids", lambda pid: [200, 300])
+    monkeypatch.setattr(shell_process, "_proc_start_ticks", {200: 5}.get)
 
     assert shell_module._snapshot_descendants(100) == expected
 
@@ -524,12 +525,12 @@ def test_unix_timeout_restarts_without_retry_when_no_child_is_visible(
         now += 1
         return []
 
-    monkeypatch.setattr(
-        shell_module,
-        "time",
-        SimpleNamespace(time=lambda: now, monotonic=lambda: now, sleep=lambda _: None),
+    fake_time = SimpleNamespace(
+        time=lambda: now, monotonic=lambda: now, sleep=lambda _: None
     )
-    monkeypatch.setattr(shell_module, "_child_pids", lambda _pid: [])
+    monkeypatch.setattr(shell_module, "time", fake_time)
+    monkeypatch.setattr(shell_process, "time", fake_time)
+    monkeypatch.setattr(shell_process, "_child_pids", lambda _pid: [])
     monkeypatch.setattr(shell_module, "_wait_readable", wait_readable)
     monkeypatch.setattr(shell_module.os, "getpgid", lambda pid: pid)
     monkeypatch.setattr(shell_module.os, "killpg", Mock())
@@ -549,8 +550,8 @@ def test_command_parent_pid_follows_sandbox_wrapper_chain(
 ) -> None:
     comms = {100: "bwrap", 101: "bwrap", 102: "bash", 103: "sleep"}
     children = {100: [101], 101: [102], 102: [103]}
-    monkeypatch.setattr(shell_module, "_proc_comm", comms.get)
-    monkeypatch.setattr(shell_module, "_child_pids", lambda pid: children.get(pid, []))
+    monkeypatch.setattr(shell_process, "_proc_comm", comms.get)
+    monkeypatch.setattr(shell_process, "_child_pids", lambda pid: children.get(pid, []))
 
     assert shell_module._command_parent_pid(100) == 102
     assert shell_module._command_parent_pid(102) == 102
@@ -576,8 +577,8 @@ def test_proc_comm_and_wrapper_chain_depth(
         assert shell_module._proc_comm(os.getpid())
     assert shell_module._proc_comm(2**30) is None
     # A wrapper chain deeper than the walk limit falls back to the Popen pid.
-    monkeypatch.setattr(shell_module, "_proc_comm", lambda pid: "bwrap")
-    monkeypatch.setattr(shell_module, "_child_pids", lambda pid: [pid + 1])
+    monkeypatch.setattr(shell_process, "_proc_comm", lambda pid: "bwrap")
+    monkeypatch.setattr(shell_process, "_child_pids", lambda pid: [pid + 1])
     assert shell_module._command_parent_pid(100) == 100
 
 

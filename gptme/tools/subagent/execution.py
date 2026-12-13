@@ -51,6 +51,7 @@ from ..base import (
     ToolFormat,
     ToolSpec,
 )
+from ..shell_process import _proc_start_ticks, _process_start_marker
 from .concurrency import get_slot_sem
 from .hooks import _remember_progress, notify_completion, notify_progress
 from .persistence import load_subagent_meta, persist_subagent_meta
@@ -1556,50 +1557,6 @@ def _stderr_failure_tail(stderr_path: Path | None) -> str:
         return ""
     tail = chunk.decode(errors="replace").splitlines()[-_SUBPROCESS_STDERR_TAIL_LINES:]
     return "\nChild stderr tail:\n" + "\n".join(tail)
-
-
-def _proc_start_ticks(pid: int) -> int | None:
-    """Return a process's start time (clock ticks since boot), or None.
-
-    Field 22 of ``/proc/<pid>/stat``. ``None`` when procfs is unavailable
-    (macOS) or the process is already gone.
-    """
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return None
-    try:
-        # comm (field 2) may contain spaces/parens, so split after the last ')'.
-        return int(stat.rsplit(")", 1)[1].split()[19])
-    except (IndexError, ValueError):
-        return None
-
-
-def _process_start_marker(pid: int) -> str | None:
-    """A stable identity string for a live process, or None.
-
-    Prefers the procfs start time (clock ticks); falls back to ``ps`` so the
-    same identity can be checked on platforms without procfs (macOS). Two
-    reads of the same live process compare equal, while a recycled pid yields
-    a different value. ``None`` when the process is gone or cannot be read.
-    """
-    ticks = _proc_start_ticks(pid)
-    if ticks is not None:
-        return str(ticks)
-    try:
-        result = subprocess.run(
-            ["ps", "-o", "lstart=", "-p", str(pid)],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        return None
-    marker = result.stdout.strip()
-    return marker or None
 
 
 def _killable_group(pgid: int) -> bool:
