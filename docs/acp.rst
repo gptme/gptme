@@ -123,6 +123,11 @@ The agent implements the following ACP methods:
     - Working directory context
     - Initial system prompts and tool configuration
 
+    Every call starts a fresh conversation, even in a workspace that already
+    has sessions, so several chats can share one workspace. To continue an
+    earlier conversation, the client calls ``load_session`` with its ID
+    (``list_sessions`` filters by ``cwd``).
+
 **prompt**
     Handles user prompts by:
 
