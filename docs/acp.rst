@@ -124,9 +124,11 @@ The agent implements the following ACP methods:
     - Initial system prompts and tool configuration
 
     Every call starts a fresh conversation, even in a workspace that already
-    has sessions, so several chats can share one workspace. To continue an
-    earlier conversation, the client calls ``load_session`` with its ID
-    (``list_sessions`` filters by ``cwd``).
+    has sessions, so several chats can share one workspace. Editor restarts
+    no longer automatically resume the previous conversation. The agent has
+    ``load_session`` and ``list_sessions`` handlers, but does not yet advertise
+    the ``loadSession`` capability or replay history to the client. Resume is
+    therefore not yet available through ACP clients such as Zed.
 
 **prompt**
     Handles user prompts by:

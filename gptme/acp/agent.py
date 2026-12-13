@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -2249,12 +2250,16 @@ class GptmeAgent:
         # filter hides older workspaces. Listing doesn't need token/cost scans.
         conversations = get_conversations(detail=False, include_test=False)
         workspace_filter = Path(cwd).resolve() if cwd else None
+        # Preserve the unfiltered listing's existing disk-conversation bound.
+        listed_conversations = (
+            conversations if workspace_filter else islice(conversations, 50)
+        )
 
         # Build session list, merging disk metadata with in-memory state
         active_ids = set(self._registry.list_sessions())
         sessions: list[Any] = []
 
-        for conv in conversations:
+        for conv in listed_conversations:
             # Prefer in-memory cwd (set at session creation) over disk workspace
             in_memory = self._registry.get(conv.id)
             session_cwd = (

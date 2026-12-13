@@ -3462,7 +3462,10 @@ class TestSessionListingDiscovery:
 
         with patch("gptme.logmanager.conversations.get_logs_dir", return_value=logs):
             listed = _run(GptmeAgent().list_sessions(cwd=str(workspace)))
+            unfiltered = _run(GptmeAgent().list_sessions())
         assert [s.session_id for s in listed.sessions] == ["chat-000"]
+        assert len(unfiltered.sessions) == 50
+        assert "chat-000" not in {s.session_id for s in unfiltered.sessions}
 
 
 class TestSessionOpenNotifications:
