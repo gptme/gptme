@@ -384,6 +384,8 @@ class GptmeAgent:
         # never enter persistent config or the process-global MCP registries.
         self._session_tools: dict[str, list[Any]] = {}
         self._session_mcp_clients: dict[str, dict[str, Any]] = {}
+        # Serialize disk restore and replay for overlapping loads of the same id.
+        self._session_load_locks: dict[str, asyncio.Lock] = {}
         # Per-session mode (default: "default", can be "auto" for no-confirm)
         self._session_modes: dict[str, str] = {}
         # Phase 2: Track active tool calls per session
@@ -2120,6 +2122,17 @@ class GptmeAgent:
         if not _import_acp():
             return None
 
+        lock = self._session_load_locks.setdefault(session_id, asyncio.Lock())
+        async with lock:
+            return await self._load_session(session_id, cwd, mcp_servers)
+
+    async def _load_session(
+        self,
+        session_id: str,
+        cwd: str | None,
+        mcp_servers: list[Any] | None,
+    ) -> Any:
+        """Restore and replay a session while holding its load lock."""
         if self._session_is_finishing(session_id):
             logger.info("load_session: %s still finishing its turn", session_id[:16])
             return None
@@ -2203,18 +2216,21 @@ class GptmeAgent:
             return
         from acp.schema import UserMessageChunk
 
+        previous_role: str | None = None
         for msg in log.log:
-            if msg.hide or not msg.content:
+            if msg.hide or not msg.content or msg.role not in ("user", "assistant"):
                 continue
+            # ACP concatenates adjacent same-role chunks. Preserve a paragraph
+            # boundary even when skipped tool output separated the log entries.
+            content = ("\n\n" if msg.role == previous_role else "") + msg.content
+            previous_role = msg.role
             if msg.role == "user":
                 update: Any = UserMessageChunk(
                     session_update="user_message_chunk",
-                    content=text_block(msg.content),
+                    content=text_block(content),
                 )
-            elif msg.role == "assistant":
-                update = update_agent_message(text_block(msg.content))
             else:
-                continue
+                update = update_agent_message(text_block(content))
             try:
                 await self._conn.session_update(
                     session_id=session_id, update=update, source="gptme"

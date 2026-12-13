@@ -4392,3 +4392,77 @@ class TestLoadSessionResume:
             _run(agent.load_session(session_id="saved-ws"))
 
         assert _session_cwd(agent, "saved-ws") == str(workspace.resolve())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_replay_preserves_same_role_message_boundaries():
+    """ACP concatenates chunks: skipped tool output must not join Markdown fences."""
+    from gptme.message import Message
+
+    agent = GptmeAgent()
+    log = MagicMock()
+    log.log = [
+        Message("user", "first"),
+        Message("user", "second"),
+        Message("assistant", "```shell\nls\n```"),
+        Message("system", "tool output"),
+        Message("assistant", "hidden", hide=True),
+        Message("assistant", "Done"),
+    ]
+    agent._conn = MagicMock(session_update=AsyncMock())
+    _run(agent._replay_history("resume", log))
+    chunks = [c.kwargs["update"] for c in agent._conn.session_update.await_args_list]
+    assert (
+        "".join(
+            c.content.text for c in chunks if c.session_update == "user_message_chunk"
+        )
+        == "first\n\nsecond"
+    )
+    assert (
+        "".join(
+            c.content.text for c in chunks if c.session_update == "agent_message_chunk"
+        )
+        == "```shell\nls\n```\n\nDone"
+    )
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_overlapping_loads_connect_mcp_once(tmp_path):
+    """Two loads racing an MCP connection must share one registered session."""
+    from gptme.logmanager import LogManager
+
+    _write_conversation(tmp_path / "overlap", [("user", "hi", False)])
+    agent = GptmeAgent()
+    client = MagicMock()
+
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def connect(servers):
+            started.set()
+            await release.wait()
+            return [], {"srv": client}
+
+        create = AsyncMock(side_effect=connect)
+        with (
+            patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+            patch.object(agent, "_create_session_mcp_tools", create),
+            patch("gptme.acp.agent.LogManager.load", wraps=LogManager.load) as load,
+        ):
+            first = asyncio.create_task(
+                agent.load_session("overlap", cwd=str(tmp_path), mcp_servers=["srv"])
+            )
+            await started.wait()
+            second = asyncio.create_task(
+                agent.load_session("overlap", cwd=str(tmp_path), mcp_servers=["srv"])
+            )
+            await asyncio.sleep(0)
+            release.set()
+            results = await asyncio.gather(first, second)
+            assert all(result is not None for result in results)
+            assert create.await_count == 1
+            assert load.call_count == 1
+            assert agent._session_mcp_clients["overlap"] == {"srv": client}
+
+    _run(run())
