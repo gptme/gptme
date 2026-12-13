@@ -8295,6 +8295,67 @@ def test_v2_conversation_config_patch_allows_conversation_credential_source(
     assert search.env["SEARCH_API_KEY"] == "conv-key"
 
 
+@pytest.mark.parametrize("secret_value", ["conv-key", "***"])
+@pytest.mark.parametrize(
+    ("field", "key"), [("env", "SEARCH_API_KEY"), ("headers", "Authorization")]
+)
+@pytest.mark.parametrize("credential_source", [None, "global"])
+def test_v2_conversation_config_patch_rejects_losing_owned_credential(
+    client: FlaskClient,
+    mcp_conv_config_file,
+    secret_value: str,
+    field: str,
+    key: str,
+    credential_source: str | None,
+) -> None:
+    """Dropping credential ownership must not silently discard an echoed secret."""
+    from gptme.config import Config
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    logdir = get_logs_dir() / conversation_id
+    server: dict = {
+        "name": "search",
+        "command": "uvx",
+        "args": ["mcp-search"],
+        "env": {"REGION": "eu"},
+        "credential_source": "conversation",
+    }
+    server.setdefault(field, {})[key] = "conv-key"
+    response = client.patch(url, json={"mcp": {"enabled": True, "servers": [server]}})
+    assert response.status_code == 200, response.get_json()
+
+    # An unchanged redacted settings save keeps ownership and the real secret.
+    payload = client.get(url).get_json()
+    response = client.patch(url, json=payload)
+    assert response.status_code == 200, response.get_json()
+    before = (logdir / "config.toml").read_bytes()
+
+    server[field][key] = secret_value
+    if credential_source is None:
+        del server["credential_source"]
+    else:
+        server["credential_source"] = credential_source
+    response = client.patch(url, json={"mcp": {"enabled": True, "servers": [server]}})
+    assert response.status_code == 400, response.get_json()
+    assert "credential_source" in response.get_json()["error"]
+    assert (logdir / "config.toml").read_bytes() == before
+    assert client.get(f"/api/v2/conversations/{conversation_id}").status_code == 200
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is not None
+    assert stored.mcp.servers[0].owns_credentials
+    assert getattr(stored.mcp.servers[0], field)[key] == "conv-key"
+    merged = Config.from_logdir(logdir)
+    assert getattr(merged.mcp.servers[0], field)[key] == "conv-key"
+
+    # Explicitly removing the local secret allows a switch back to inheritance.
+    del server[field][key]
+    response = client.patch(url, json={"mcp": {"enabled": True, "servers": [server]}})
+    assert response.status_code == 200, response.get_json()
+    assert not Config.from_logdir(logdir).mcp.servers[0].owns_credentials
+
+
 def test_v2_conversation_config_patch_allows_duplicate_name_echo(
     client: FlaskClient, mcp_conv_config_file
 ):

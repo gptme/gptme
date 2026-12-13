@@ -1398,6 +1398,7 @@ def test_malformed_local_mcp_override_keeps_valid_server(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, override: str
 ) -> None:
     """A malformed same-name local override must not crash or drop the valid server."""
+    caplog.set_level(logging.WARNING, logger="gptme.config.user")
     main = tmp_path / "config.toml"
     main.write_text(
         "[mcp]\nenabled = true\n\n"

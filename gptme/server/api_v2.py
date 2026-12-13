@@ -798,8 +798,9 @@ def _mcp_secret_override_error(
     told apart from an inherited leftover. That used to happen silently, so a
     changed secret value is refused with guidance instead.
 
-    Echoing the stored value (a ``***`` restore, or an unchanged save) is not
-    an override, so only a *changed* value is refused.
+    Echoing a stored globally-managed value (a ``***`` restore, or an unchanged
+    save) is not an override. A conversation-owned secret is not such an echo:
+    dropping its ownership flag would silently discard it on save.
     """
     if request_mcp is None:
         return None
@@ -820,7 +821,8 @@ def _mcp_secret_override_error(
         candidates = [
             stored_srv
             for stored_srv in stored_by_name.get(srv.name, [])
-            if mcp_server_destination(stored_srv) == mcp_server_destination(srv)
+            if not stored_srv.owns_credentials
+            and mcp_server_destination(stored_srv) == mcp_server_destination(srv)
         ]
         for field_name in ("env", "headers"):
             values = getattr(srv, field_name) or {}
