@@ -1,3 +1,4 @@
+import errno
 import io
 import json
 import random
@@ -6016,6 +6017,43 @@ def test_v2_fork_conversation_from_message(client: FlaskClient):
     assert [msg["role"] for msg in forked["log"]] == [
         msg["role"] for msg in source["log"][: fork_index + 1]
     ]
+
+
+def test_v2_fork_failure_removes_partial_conversation(
+    client: FlaskClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """A fork whose config save fails must not remain listed without config."""
+    from gptme.dirs import get_logs_dir
+
+    project = tmp_path / "project"
+    project.mkdir()
+    conversation_id = f"test-server-v2-fork-failure-{uuid.uuid4().hex}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}",
+        json={
+            "config": {"chat": {"workspace": str(project)}},
+            "messages": [{"role": "user", "content": "hello"}],
+        },
+    )
+    assert response.status_code == 200, response.get_json()
+    before = {p.name for p in get_logs_dir().iterdir()}
+
+    real_save = ChatConfig.save
+
+    def fail_fork_save(self):
+        if self.name and self.name.startswith("Fork of"):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_save(self)
+
+    monkeypatch.setattr(ChatConfig, "save", fail_fork_save)
+    log = client.get(f"/api/v2/conversations/{conversation_id}").get_json()["log"]
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}/fork?after_message={len(log) - 1}"
+    )
+    assert response.status_code == 500
+
+    new = {p.name for p in get_logs_dir().iterdir()} - before
+    assert not new, f"failed fork left conversation(s) behind: {new}"
 
 
 def test_v2_fork_conversation_rejects_out_of_range_index(client: FlaskClient):
