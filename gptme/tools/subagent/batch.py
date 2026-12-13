@@ -1336,6 +1336,16 @@ def subagent_pipeline(
     pending: dict[int, _PipelineStage] = {}
     pending_lock = threading.Lock()
 
+    def publish_result(item_idx: int, stage_idx: int, result: dict) -> None:
+        """Record a stage's terminal result; the caller holds results_lock."""
+        all_results[item_idx][stage_idx] = result
+        if result.get("status") != "success":
+            for remaining in range(stage_idx + 1, len(stages)):
+                all_results[item_idx][remaining] = {
+                    "status": "skipped",
+                    "result": f"Skipped: stage {stage_idx} failed",
+                }
+
     def process_item(item_idx: int, item_id_prefix: str, item_prompt: str) -> None:
         prev_result_text = ""
         for stage_idx, stage_fn in enumerate(stages):
@@ -1454,6 +1464,12 @@ def subagent_pipeline(
                 # A wait error is not terminal. Leave the attempt pending
                 # for the caller to cancel and account for if it spawned.
                 result = {"status": "failure", "result": str(exc)}
+                # The pipeline already handed a timeout snapshot to the
+                # caller; don't publish late results.
+                with results_lock:
+                    if not stop_event.is_set():
+                        publish_result(item_idx, stage_idx, result)
+                return
             else:
                 if stop_event.is_set():
                     return
@@ -1464,20 +1480,12 @@ def subagent_pipeline(
                     if budget is not None and out_tok is not None:
                         budget.record(out_tok)
                     del pending[item_idx]
-
-            # The pipeline already handed a timeout snapshot to the caller;
-            # don't publish late results or advance to the next stage.
-            with results_lock:
-                if stop_event.is_set():
-                    return
-                all_results[item_idx][stage_idx] = result
-                if result.get("status") != "success":
-                    for remaining in range(stage_idx + 1, len(stages)):
-                        all_results[item_idx][remaining] = {
-                            "status": "skipped",
-                            "result": f"Skipped: stage {stage_idx} failed",
-                        }
-                    return
+                    # Publish before releasing pending_lock: once the stage
+                    # leaves pending, the timeout sweep cannot report it.
+                    with results_lock:
+                        publish_result(item_idx, stage_idx, result)
+            if result.get("status") != "success":
+                return
             prev_result_text = result.get("result") or ""
             if "\n\nFull log: " in prev_result_text:
                 prev_result_text = prev_result_text.split("\n\nFull log: ", 1)[0]
@@ -1521,13 +1529,7 @@ def subagent_pipeline(
             idx = stage.stage_idx
             if result is None or idx is None or all_results[item_idx][idx] is not None:
                 continue
-            all_results[item_idx][idx] = result
-            if result.get("status") != "success":
-                for later in range(idx + 1, len(stages)):
-                    all_results[item_idx][later] = {
-                        "status": "skipped",
-                        "result": f"Skipped: stage {idx} failed",
-                    }
+            publish_result(item_idx, idx, result)
         # Fill any missing results (thread timed out before join). Threads may
         # continue running after this point, so return a deep-copied snapshot
         # rather than the mutable worker-owned result matrix.

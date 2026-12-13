@@ -4234,6 +4234,91 @@ def test_subagent_pipeline_accounts_for_terminal_stage_racing_stop(
     spawn.assert_called_once()
 
 
+def test_subagent_pipeline_publishes_result_committed_as_stop_races(
+    tmp_path: Path,
+) -> None:
+    """A stage committed just before the stop sweep keeps its result.
+
+    Force the worker's next lock acquisition after its budget commit to wait
+    until the caller's sweep has taken its second lock. If the stage could
+    leave ``pending`` before being published, the sweep would report it as
+    "timeout" even though its tokens were charged.
+    """
+    import threading
+    from types import SimpleNamespace
+
+    from gptme.tools.subagent import SubagentBudget, batch, subagent_pipeline
+    from gptme.tools.subagent.types import Subagent
+
+    main = threading.current_thread()
+    committed = threading.Event()
+    swept = threading.Event()
+    main_acquires: list[object] = []
+    worker_waited: list[bool] = []
+    workers: list[threading.Thread] = []
+    attempt = Subagent("item-s0", "task", None, tmp_path, None)
+
+    class RacingLock:
+        def __init__(self) -> None:
+            self._lock = threading.Lock()
+
+        def __enter__(self) -> "RacingLock":
+            if committed.is_set():
+                if threading.current_thread() is main:
+                    main_acquires.append(self)
+                    if len(main_acquires) == 2:
+                        swept.set()
+                elif not worker_waited:
+                    # Bounded: if the worker holds a lock the sweep needs,
+                    # the sweep cannot advance and this wait times out.
+                    worker_waited.append(swept.wait(timeout=0.5))
+            self._lock.acquire()
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            self._lock.release()
+
+    class CommitBudget(SubagentBudget):
+        def record(self, tokens: int) -> None:
+            super().record(tokens)
+            if threading.current_thread() is not main:
+                workers.append(threading.current_thread())
+                committed.set()
+
+    class DeadlineThread(threading.Thread):
+        def join(self, timeout: float | None = None) -> None:
+            assert committed.wait(timeout=5)
+
+    budget = CommitBudget(total=10)
+    with (
+        patch.object(
+            batch,
+            "threading",
+            SimpleNamespace(
+                Thread=DeadlineThread, Lock=RacingLock, Event=threading.Event
+            ),
+        ),
+        patch.object(batch, "subagent", return_value=attempt),
+        patch.object(
+            batch,
+            "subagent_wait",
+            return_value={"status": "success", "result": "done", "output_tokens": 7},
+        ),
+        patch.object(batch, "subagent_cancel") as cancel,
+    ):
+        result = subagent_pipeline(
+            [("item", "task")], lambda item, prev: item, timeout=10, budget=budget
+        )
+        for worker in workers:
+            threading.Thread.join(worker, timeout=5)
+            assert not worker.is_alive()
+
+    assert worker_waited, "worker never reached the post-commit publish"
+    assert result[0][0]["status"] == "success"
+    assert budget.spent() == 7
+    cancel.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("use_subprocess", "use_acp", "registered"),
     [(False, False, False), (True, False, True), (True, True, False)],
@@ -4245,18 +4330,20 @@ def test_subagent_pipeline_sets_registration_hook_only_for_subprocess(
     from gptme.tools.subagent import api, batch, subagent_pipeline
 
     seen: list[object] = []
+    after_spawn: list[object] = []
 
     def spawn(**kwargs: object) -> MagicMock:
         seen.append(api._pipeline_subprocess_registration.get())
         return MagicMock()
 
+    def wait(*args: object, **kwargs: object) -> dict[str, str]:
+        # Same worker context as the spawn: the hook must be reset by now.
+        after_spawn.append(api._pipeline_subprocess_registration.get())
+        return {"status": "success", "result": "ok"}
+
     with (
         patch.object(batch, "subagent", side_effect=spawn),
-        patch.object(
-            batch,
-            "subagent_wait",
-            return_value={"status": "success", "result": "ok"},
-        ),
+        patch.object(batch, "subagent_wait", side_effect=wait),
     ):
         results = subagent_pipeline(
             [("item", "task")],
@@ -4269,7 +4356,7 @@ def test_subagent_pipeline_sets_registration_hook_only_for_subprocess(
     assert results[0][0]["status"] == "success"
     assert len(seen) == 1
     assert (seen[0] is not None) is registered
-    assert api._pipeline_subprocess_registration.get() is None
+    assert after_spawn == [None]
 
 
 def test_subagent_pipeline_does_not_spawn_after_prompt_crosses_deadline():
