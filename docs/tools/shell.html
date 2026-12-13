@@ -1103,7 +1103,14 @@ command using the explicit-background inheritance rules.</p></li>
 its state at launch. It is not the structured <code class="docutils literal notranslate"><span class="pre">background</span></code> parameter.
 When a server tool worker ends with Bash jobs still running, their shell is
 transferred to a managed job until they finish, rather than killed with the
-worker. This shell cannot publish later background cwd changes.</p></li>
+worker. This shell cannot publish later background cwd changes.
+In a persistent Bash session, hard-timeout recovery first stops child
+processes started by the timed-out tool call, including jobs on earlier
+lines of that call. It protects jobs from previous calls. If Bash does not
+respond, recovery tries again. When no child from the timed-out call is
+visible (for example, Bash may be blocked in a <code class="docutils literal notranslate"><span class="pre">wait</span></code> for an earlier job),
+the retry may stop earlier jobs to keep the session alive. If Bash still
+does not respond, recovery restarts the shell.</p></li>
 </ul>
 <p>Make explicit background calls self-contained. Use an absolute directory and
 <code class="docutils literal notranslate"><span class="pre">&amp;&amp;</span></code> so a failed <code class="docutils literal notranslate"><span class="pre">cd</span></code> cannot run tests in the wrong checkout. Set required
