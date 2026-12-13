@@ -15,11 +15,12 @@ import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar
 
 from ...llm.retry_abort import bind_thread_generation, release_thread
 
 _F = TypeVar("_F", bound=Callable[..., Any])
+_P = ParamSpec("_P")
 
 
 def _without_inprocess_cwd_pin(fn: _F) -> _F:
@@ -531,7 +532,7 @@ def _wait_for_cached_subagent_result(
     """
     deadline = time.monotonic() + timeout
     while True:
-        cached_result = sa._cached_result(exact=exact)
+        cached_result = sa._cached_result(exact=True) if exact else sa._cached_result()
         if cached_result is not None:
             return cached_result
 
@@ -1646,10 +1647,20 @@ def _spawn_subagent(
     return sa
 
 
-@functools.wraps(_spawn_subagent, assigned=("__module__", "__doc__"))
-def subagent(*args: Any, **kwargs: Any) -> None:
-    # The public fire-and-forget API does not expose the attempt handle.
-    _spawn_subagent(*args, **kwargs)
+def _public_subagent(fn: Callable[_P, Subagent | None]) -> Callable[_P, None]:
+    """Preserve the typed parameters without exposing the attempt handle."""
+
+    # Both inspect.signature and __annotations__ are used by tool registration
+    # and prompt formatting. Keep the public name rather than "_spawn_subagent".
+    @functools.wraps(fn, assigned=("__module__", "__doc__", "__annotations__"))
+    def subagent(*args: _P.args, **kwargs: _P.kwargs) -> None:
+        fn(*args, **kwargs)
+
+    subagent.__qualname__ = subagent.__name__
+    return subagent
+
+
+subagent = _public_subagent(_spawn_subagent)
 
 
 def _timeout_subagent(
@@ -2782,8 +2793,8 @@ def _wait_for_subprocess_outcome(
     deadline = time.monotonic() + timeout
     while True:
         if not launcher.is_alive():
-            return sa.status(_exact=exact)
-        cached = sa._cached_result(exact=exact)
+            return sa.status(_exact=True) if exact else sa.status()
+        cached = sa._cached_result(exact=True) if exact else sa._cached_result()
         if cached is not None:
             return cached
         remaining = deadline - time.monotonic()
@@ -2830,7 +2841,11 @@ def _wait_subagent(
 
     status = None
     if sa.execution_mode == "subprocess" and sa.thread:
-        status = _wait_for_subprocess_outcome(sa, sa.thread, timeout, exact=exact)
+        status = (
+            _wait_for_subprocess_outcome(sa, sa.thread, timeout, exact=True)
+            if exact
+            else _wait_for_subprocess_outcome(sa, sa.thread, timeout)
+        )
     elif sa.execution_mode == "subprocess" and sa.process:
         try:
             sa.process.wait(timeout=timeout)
@@ -2856,9 +2871,13 @@ def _wait_subagent(
         # Shadowed runs report their own outcome via sa.status() instead of
         # polling the agent_id-keyed cache.
         if sa.is_running() and not sa.shadowed:
-            status = _wait_for_cached_subagent_result(sa, exact=exact)
+            status = (
+                _wait_for_cached_subagent_result(sa, exact=True)
+                if exact
+                else _wait_for_cached_subagent_result(sa)
+            )
         if status is None:
-            status = sa.status(_exact=exact)
+            status = sa.status(_exact=True) if exact else sa.status()
     result_dict = asdict(status)
 
     # Apply output_schema parsing before truncation — the parsed object may be

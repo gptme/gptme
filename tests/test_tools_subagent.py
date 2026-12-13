@@ -4084,6 +4084,7 @@ def test_pipeline_spawns_and_waits_using_its_internal_handle() -> None:
     """Exercise actual spawn/wait and the public API using only a fake worker."""
     from inspect import signature
 
+    from gptme.tools.base import callable_signature
     from gptme.tools.subagent import (
         SubagentBudget,
         api,
@@ -4111,6 +4112,12 @@ def test_pipeline_spawns_and_waits_using_its_internal_handle() -> None:
 
     assert rows[0][0]["status"] == "success"
     assert budget.spent() == 7
+    # IPython renders the public signature from runtime annotations rather
+    # than inspect.signature(), which the native tool registry uses.
+    assert callable_signature(subagent).startswith(
+        "subagent(agent_id: str, prompt: str,"
+    )
+    assert subagent.__doc__ == api._spawn_subagent.__doc__
     assert tool.functions is not None
     for public in (subagent, subagent_cancel, subagent_wait):
         function = next(f for f in tool.functions if f.name == public.__name__)

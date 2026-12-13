@@ -900,17 +900,21 @@ class Subagent:
         return current is not None and current.started_at != self.started_at
 
     def status(self, *, _exact: bool = False) -> ReturnType:
-        cached_result = self._cached_result(exact=_exact)
+        cached_result = (
+            self._cached_result(exact=True) if _exact else self._cached_result()
+        )
         if cached_result is not None:
             return cached_result
         if self.is_running():
             return ReturnType("running")
-        if _exact and self._logdir_reused():
+        if not _exact:
+            return self._read_log()
+        if self._logdir_reused():
             return ReturnType(
                 "failure", "The subagent log is shared with a continuation"
             )
-        result = self._read_log(exact=_exact)
-        if _exact and self._logdir_reused():
+        result = self._read_log(exact=True)
+        if self._logdir_reused():
             # Continuation publishes its new generation before writing. Don't
             # use a result read from the transcript during that handoff.
             return ReturnType(
@@ -977,7 +981,9 @@ class Subagent:
         where status() would incorrectly return "running" because the thread is alive.
         """
         # Return cached result if available (set by cancel or subprocess completion)
-        cached_result = self._cached_result(exact=exact)
+        cached_result = (
+            self._cached_result(exact=True) if exact else self._cached_result()
+        )
         if cached_result is not None:
             return cached_result
 
