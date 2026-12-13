@@ -1251,3 +1251,36 @@ def test_static_and_dynamic_clients_do_not_share_token_storage(
     finally:
         close_oauth_provider(static)
         close_oauth_provider(dynamic)
+
+
+def test_static_authorization_retries_a_previously_occupied_port(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from gptme.mcp.oauth import StaticOAuthClient
+
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", lambda url: True)
+    blocker = LoopbackReceiver()
+    port = urlsplit(blocker.redirect_uri).port
+    assert port is not None
+    handler = build_oauth_provider(
+        "demo",
+        URL,
+        config_dir=tmp_path,
+        can_prompt=True,
+        static_client=StaticOAuthClient("abc", port),
+    )
+    assert handler is not None
+    blocker.close()
+    redirect = handler.provider.context.redirect_handler
+    assert redirect is not None
+
+    async def authorize() -> None:
+        await redirect("https://example.com/authorize")
+
+    try:
+        asyncio.run(authorize())
+        assert handler.receiver.redirect_uri == f"http://127.0.0.1:{port}/callback"
+    finally:
+        close_oauth_provider(handler)

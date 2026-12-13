@@ -642,6 +642,12 @@ def build_oauth_provider(
     errors: list[Exception] = []
 
     async def redirect_handler(authorization_url: str) -> None:
+        nonlocal receiver
+        if static_client and receiver.redirect_uri != static_client.redirect_uri():
+            # The other session may have exited since we loaded cached tokens.
+            receiver.close()
+            receiver = LoopbackReceiver(port=static_client.redirect_port)
+            handler.receiver = receiver
         if static_client and receiver.redirect_uri != static_client.redirect_uri():
             receiver.close()
             error = OAuthLoginUnavailable(
@@ -690,7 +696,8 @@ def build_oauth_provider(
         errors=errors,
         can_reauthorize=interactive,
     )
-    return OAuthHandler(provider=provider, receiver=receiver, errors=errors)
+    handler = OAuthHandler(provider=provider, receiver=receiver, errors=errors)
+    return handler
 
 
 def static_oauth_client(server: MCPServerConfig) -> StaticOAuthClient | None:
