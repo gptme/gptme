@@ -145,6 +145,9 @@ class HooksConfig:
     scripts: list[ScriptHookConfig] = field(default_factory=list)
 
 
+MCP_CREDENTIAL_SOURCES = ("global", "conversation")
+
+
 @dataclass
 class MCPServerConfig:
     """Configuration for a MCP server."""
@@ -164,6 +167,24 @@ class MCPServerConfig:
     oauth_client_id: str = ""
     oauth_client_secret_env: str = ""
     oauth_redirect_port: int = 0
+    # Who owns secret env/headers when a conversation server matches a
+    # user/project server by name and destination. ``"global"`` (the default,
+    # also for every snapshot written before this field existed) means the
+    # global server's values replace stored ones; ``"conversation"`` keeps the
+    # conversation's own credential (#5498).
+    credential_source: str = "global"
+
+    def __post_init__(self) -> None:
+        if self.credential_source not in MCP_CREDENTIAL_SOURCES:
+            raise ValueError(
+                "credential_source must be one of "
+                f"{', '.join(MCP_CREDENTIAL_SOURCES)}, got {self.credential_source!r}"
+            )
+
+    @property
+    def owns_credentials(self) -> bool:
+        """Whether this server keeps its own secrets over a matching global one."""
+        return self.credential_source == "conversation"
 
     @property
     def is_http(self) -> bool:
@@ -225,7 +246,14 @@ class MCPConfig:
         they must not reach a written config file (where they would come back
         as unknown keys).
         """
-        result: dict = {"servers": [asdict(server) for server in self.servers]}
+        servers = []
+        for server in self.servers:
+            server_dict = asdict(server)
+            # Omit the default so existing snapshots are not rewritten with it.
+            if server_dict.get("credential_source") == "global":
+                del server_dict["credential_source"]
+            servers.append(server_dict)
+        result: dict = {"servers": servers}
         if self.enabled_declared:
             result["enabled"] = self.enabled
         if self.auto_start_declared:
@@ -355,11 +383,14 @@ def overlay_mcp_secrets(
     that later pointed at a different URL would inherit the global
     ``Authorization`` header. Matching destinations also drop secret keys
     the global server no longer has, so rotation/removal takes effect.
-    Conversation-only servers (no matching global name or destination)
-    keep the values they stored.
+    Conversation-only servers (no matching global name or destination), and
+    servers with ``credential_source = "conversation"``, keep the values they
+    stored.
     """
-    if source is None or mcp_server_destination(server) != mcp_server_destination(
-        source
+    if (
+        source is None
+        or server.owns_credentials
+        or mcp_server_destination(server) != mcp_server_destination(source)
     ):
         return server
     env = _replace_inherited_secret_values(dict(server.env), source.env)
@@ -409,11 +440,11 @@ def strip_inherited_mcp_secrets_dict(
     earlier save is cleaned up too. A row sharing its name with another one is
     kept: removing it would expose the next.
 
-    Because a stored secret cannot be
-    told apart from an inherited copy, a conversation that wants its own
-    credential for a global server uses a different server name; a PATCH that
-    tries to set one on the matching server is refused (see
-    ``_mcp_secret_override_error`` in ``gptme/server/api_v2.py``).
+    A stored secret cannot be told apart from an inherited copy, so a
+    conversation that wants its own credential for a global server sets
+    ``credential_source = "conversation"`` on it; such rows are left alone.
+    Without it, a PATCH that sets a secret on the matching server is refused
+    (see ``_mcp_secret_override_error`` in ``gptme/server/api_v2.py``).
     """
     servers = mcp_dict.get("servers")
     if not isinstance(servers, list):
@@ -427,8 +458,10 @@ def strip_inherited_mcp_secrets_dict(
             continue
         name = srv.get("name")
         source = global_by_name.get(name) if isinstance(name, str) else None
-        if source is None or mcp_server_destination(srv) != mcp_server_destination(
-            source
+        if (
+            source is None
+            or srv.get("credential_source") == "conversation"
+            or mcp_server_destination(srv) != mcp_server_destination(source)
         ):
             new_servers.append(srv)
             continue

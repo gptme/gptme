@@ -8257,6 +8257,44 @@ def test_v2_conversation_config_patch_rejects_inherited_secret_override(
     assert stored.mcp.servers[0].env["SEARCH_API_KEY"] == "conv-key"
 
 
+def test_v2_conversation_config_patch_allows_conversation_credential_source(
+    client: FlaskClient, mcp_conv_config_file
+):
+    """``credential_source = "conversation"`` lets a matching server keep its key.
+
+    The same body that is refused without the flag (#5498) is accepted with it,
+    and the secret survives the save that every later GET performs.
+    """
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    mcp: dict = {
+        "enabled": True,
+        "auto_start": False,
+        "servers": [
+            {
+                "name": "search",
+                "enabled": True,
+                "command": "uvx",
+                "args": ["mcp-search"],
+                "env": {"SEARCH_API_KEY": "conv-key", "REGION": "eu"},
+                "credential_source": "conversation",
+            }
+        ],
+    }
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config", json={"mcp": mcp}
+    )
+    assert response.status_code == 200, response.get_json()
+    assert client.get(f"/api/v2/conversations/{conversation_id}").status_code == 200
+    stored = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
+    assert stored.mcp is not None
+    (search,) = stored.mcp.servers
+    assert search.name == "search"
+    assert search.credential_source == "conversation"
+    assert search.env["SEARCH_API_KEY"] == "conv-key"
+
+
 def test_v2_conversation_config_patch_allows_duplicate_name_echo(
     client: FlaskClient, mcp_conv_config_file
 ):

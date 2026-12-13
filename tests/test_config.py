@@ -663,6 +663,77 @@ env = { SEARCH_API_KEY = "user-key", REGION = "eu" }
     assert merged_search.env["SEARCH_API_KEY"] == "user-key"
 
 
+def test_chat_mcp_conversation_credential_source_keeps_own_secret(
+    tmp_path: Path, monkeypatch
+):
+    """``credential_source = "conversation"`` keeps a per-conversation key (#5498).
+
+    Without the flag the stored secret is stripped on save and replaced by the
+    global one at runtime; with it, both the save and the merge leave it alone,
+    and the flag itself survives the round trip.
+    """
+    import gptme.config.user as user_mod
+
+    user_config = tmp_path / "config.toml"
+    user_config.write_text(
+        default_user_config
+        + """
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "search"
+command = "uvx"
+env = { SEARCH_API_KEY = "user-key", REGION = "eu" }
+"""
+    )
+    monkeypatch.setattr(user_mod, "config_path", str(user_config))
+
+    logdir = tmp_path / "chat"
+    logdir.mkdir()
+    chat = ChatConfig(
+        _logdir=logdir,
+        workspace=logdir / "workspace",
+        mcp=MCPConfig(
+            enabled=True,
+            servers=[
+                MCPServerConfig(
+                    name="search",
+                    command="uvx",
+                    env={"SEARCH_API_KEY": "billing-key", "REGION": "eu"},
+                    credential_source="conversation",
+                ),
+            ],
+        ),
+    )
+    chat.save()
+    # A second save (every conversation GET runs one) must not strip it either.
+    ChatConfig.from_logdir(logdir).save()
+    saved = (logdir / "config.toml").read_text()
+    assert "billing-key" in saved
+    assert "user-key" not in saved
+    stored = ChatConfig.from_logdir(logdir)
+    assert stored.mcp is not None
+    (search,) = stored.mcp.servers
+    assert search.credential_source == "conversation"
+
+    merged = Config(user=load_user_config(str(user_config)), chat=stored)
+    merged_search = next(s for s in merged.mcp.servers if s.name == "search")
+    assert merged_search.env["SEARCH_API_KEY"] == "billing-key"
+
+
+def test_mcp_credential_source_default_is_not_written_and_rejects_unknown():
+    """The default stays off disk; an unknown value is a config error."""
+    mcp = MCPConfig(servers=[MCPServerConfig(name="search", command="uvx")])
+    assert "credential_source" not in mcp.to_dict()["servers"][0]
+    with pytest.raises(ValueError, match="credential_source"):
+        MCPServerConfig(name="search", credential_source="mine")
+    with pytest.raises(ValueError, match="credential_source"):
+        MCPConfig.from_dict(
+            {"servers": [{"name": "search", "credential_source": "mine"}]}
+        )
+
+
 def test_chat_mcp_save_drops_a_keyless_leftover_row(tmp_path: Path, monkeypatch):
     """A row an earlier save already stripped must still be dropped.
 

@@ -643,7 +643,7 @@ def _parse_mcp_config(mcp_data: Any, *, strict: bool) -> MCPConfig:
             continue
         try:
             servers.append(MCPServerConfig(**server))
-        except TypeError as e:
+        except (TypeError, ValueError) as e:
             name = server.get("name", "<unnamed>")
             if strict:
                 raise ValueError(f"mcp.servers entry invalid: {e}") from e

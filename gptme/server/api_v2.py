@@ -811,8 +811,10 @@ def _mcp_secret_override_error(
         stored_by_name.setdefault(stored_srv.name, []).append(stored_srv)
     for srv in request_mcp.servers:
         source = global_by_name.get(srv.name)
-        if source is None or mcp_server_destination(srv) != mcp_server_destination(
-            source
+        if (
+            source is None
+            or srv.owns_credentials
+            or mcp_server_destination(srv) != mcp_server_destination(source)
         ):
             continue
         candidates = [
@@ -834,8 +836,9 @@ def _mcp_secret_override_error(
                     f"mcp server '{srv.name}': {field_name}.{key} would be "
                     "discarded, because secret env/headers of a server that "
                     "matches the user/project config are managed there. "
-                    "Change it in the global config, or rename the server "
-                    "to keep a conversation-only credential."
+                    "Change it in the global config, or set "
+                    'credential_source = "conversation" on the server to '
+                    "keep a conversation-only credential."
                 )
     return None
 
@@ -1123,6 +1126,8 @@ def _mcp_config_to_toml(mcp: MCPConfig) -> "tomlkit.items.Table":
             value = getattr(srv, key)
             if value:
                 entry[key] = value
+        if srv.owns_credentials:
+            entry["credential_source"] = srv.credential_source
         servers.append(entry)
     table["servers"] = servers
     return table
