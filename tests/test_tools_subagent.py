@@ -3792,6 +3792,110 @@ def test_subagent_pipeline_timeout_result_is_stable_snapshot():
     assert "timed out" in results[0][1]["result"]
 
 
+def test_subagent_pipeline_does_not_spawn_next_stage_after_timeout(tmp_path):
+    """A worker that finishes after the deadline must not start the next stage.
+
+    Regression for gptme/gptme#6155: with stage 1 still in flight when the
+    overall timeout expired, its worker advanced to stage 2 after the caller
+    had already received a "timeout" snapshot.
+    """
+    import threading
+
+    from gptme.tools.subagent import batch as batch_mod
+    from gptme.tools.subagent import subagent_pipeline
+    from gptme.tools.subagent.types import (
+        ReturnType,
+        Subagent,
+        _subagents,
+        _subagents_lock,
+        set_subagent_result_if_absent,
+    )
+
+    initial_agents = len(_subagents)
+    spawn_log: list[str] = []
+    cancelled_agents: list[str] = []
+    stage_1_release = threading.Event()
+    stage_2_spawned = threading.Event()
+    spawned_threads: list[threading.Thread] = []
+    spawn_lock = threading.Lock()
+    real_cancel = batch_mod.subagent_cancel
+
+    def recording_cancel(agent_id):
+        cancelled_agents.append(agent_id)
+        return real_cancel(agent_id)
+
+    def fake_subagent(agent_id, prompt, **kwargs):
+        with spawn_lock:
+            spawn_log.append(agent_id)
+        if agent_id.endswith("-s2"):
+            stage_2_spawned.set()
+        logdir = tmp_path / agent_id
+        logdir.mkdir()
+        holder: dict[str, Subagent] = {}
+
+        def work():
+            if agent_id.endswith("-s1"):
+                stage_1_release.wait(timeout=5)
+            set_subagent_result_if_absent(
+                agent_id,
+                ReturnType("success", f"ok {agent_id}"),
+                attempt=holder["sa"],
+            )
+
+        thread = threading.Thread(target=work, daemon=True)
+        sa = Subagent(
+            agent_id=agent_id,
+            prompt=prompt,
+            thread=thread,
+            logdir=logdir,
+            model=None,
+        )
+        holder["sa"] = sa
+        with _subagents_lock:
+            _subagents.append(sa)
+        spawned_threads.append(thread)
+        thread.start()
+
+    try:
+        with (
+            patch.object(batch_mod, "subagent", side_effect=fake_subagent),
+            patch.object(batch_mod, "subagent_cancel", side_effect=recording_cancel),
+        ):
+            results = subagent_pipeline(
+                [("item", "do work")],
+                lambda item, prev: "stage 0",
+                lambda item, prev: "stage 1",
+                lambda item, prev: "stage 2",
+                timeout=0.2,
+            )
+
+            # Stage 0 completed in time; stage 1 was still in flight at the
+            # overall deadline, so the caller received a timeout for it.
+            assert "item-s0" in spawn_log
+            assert "item-s1" in spawn_log
+            assert results[0][0]["status"] == "success"
+            assert results[0][1]["status"] == "timeout"
+            assert results[0][2]["status"] == "timeout"
+
+            # Let the abandoned stage-1 worker finish. On buggy code it advances
+            # to stage 2; on fixed code the stop signal prevents that.
+            stage_1_release.set()
+            for thread in spawned_threads:
+                thread.join(timeout=5)
+            # Give a buggy stage-1 worker time to attempt starting stage 2.
+            stage_2_spawned.wait(timeout=0.3)
+    finally:
+        stage_1_release.set()
+        for thread in spawned_threads:
+            thread.join(timeout=5)
+        with _subagents_lock:
+            del _subagents[initial_agents:]
+
+    assert "item-s2" not in spawn_log, f"spawned after timeout: {spawn_log}"
+    # The stage that was in flight at the deadline must have been cancelled.
+    assert "item-s1" in cancelled_agents
+
+
 def test_subagent_pipeline_uses_full_agent_id_format():
     """Agent IDs follow the {prefix}-s{stage_idx} convention."""
     from gptme.tools.subagent import subagent_pipeline
