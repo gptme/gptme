@@ -1,11 +1,12 @@
 """Tests for the save and append tools."""
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from gptme.hooks import ConfirmationResult
+from gptme.hooks import ConfirmationResult, HookType
 from gptme.message import Message
 from gptme.tools import save as save_tool
 from gptme.tools.base import ToolUse
@@ -572,26 +573,37 @@ def test_append_to_non_utf8_file_separates_and_preserves_line_endings(
     assert path.read_bytes() == expected
 
 
-def test_append_survives_unreadable_existing_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("original", [b"old", b"first\r\nold"])
+def test_append_refuses_unreadable_existing_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, original: bytes
 ) -> None:
-    """If the existing bytes can't be read, append still writes the new content."""
+    """An inspection failure must not change existing bytes or run the post hook."""
     path = tmp_path / "unreadable.txt"
-    path.write_bytes(b"old")
+    path.write_bytes(original)
     real_read_bytes = Path.read_bytes
+    events: list[HookType] = []
 
     def fake_read_bytes(self: Path) -> bytes:
         if self == path:
             raise PermissionError("denied")
         return real_read_bytes(self)
 
+    def record_hook(hook_type: HookType, **kwargs: object) -> Iterator[Message]:
+        events.append(hook_type)
+        yield from ()
+
     monkeypatch.setattr(Path, "read_bytes", fake_read_bytes)
+    monkeypatch.setattr("gptme.hooks.trigger_hook", record_hook)
 
     messages = list(execute_append("more", [str(path)], None))
 
+    assert real_read_bytes(path) == original
+    assert events == [HookType.FILE_SAVE_PRE]
     assert len(messages) == 1
-    assert "Appended to" in messages[0].content
-    assert real_read_bytes(path) == b"oldmore\n"
+    assert "cannot inspect" in messages[0].content
+    metadata = messages[0].metadata
+    assert metadata is not None
+    assert metadata.get("tool_status") == "failed"
 
 
 def test_get_preview_lang_binary_file(tmp_path: Path):

@@ -18,6 +18,7 @@ from .base import (
     Parameter,
     ToolSpec,
     ToolUse,
+    detect_newline,
     file_newline,
     get_path,
 )
@@ -392,9 +393,14 @@ def execute_append_impl(
     # not empty, and a CRLF file must not get LF lines appended.
     try:
         before_bytes = path.read_bytes() if path.exists() else b""
-    except OSError:
-        before_bytes = b""
-    newline = file_newline(path) if before_bytes else ""
+    except OSError as err:
+        yield Message(
+            "system",
+            f"Append aborted: cannot inspect {path_display}: {err}",
+            metadata={"tool_status": "failed"},
+        )
+        return
+    newline = detect_newline(before_bytes) if before_bytes else ""
     if before_bytes:
         content = content.replace("\r\n", "\n")
     if before_bytes and not before_bytes.endswith(b"\n"):
