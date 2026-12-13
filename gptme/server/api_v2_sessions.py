@@ -721,8 +721,12 @@ def api_conversation_step(conversation_id: str):
             # too. Imported lazily: api_v2 imports this module.
             from .api_v2 import _validate_conversation_model
 
+            # ACP sessions may inherit a server-default model the ACP subprocess
+            # never uses, so only validate strictly when the step or conversation
+            # pins a model, or the step is non-ACP (same gating as the effort reset).
             try:
-                _validate_conversation_model(effective_model)
+                if not (use_acp or session.use_acp) or model or chat_config.model:
+                    _validate_conversation_model(effective_model)
                 resolved_model = get_model(effective_model)
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
