@@ -215,8 +215,15 @@ def iter_text_from_acp_update(update: Any) -> Iterable[str]:
                         yield block["text"]
                 return
 
-        # Alternate shape: {content: [{text: ...}]}
+        # Alternate shapes: {content: [{text: ...}]} and, for
+        # agent_message_chunk, a single block {content: {text: ...}}
         content = update.get("content")
+        if isinstance(content, dict):
+            if update.get("sessionUpdate", "agent_message_chunk") != (
+                "agent_message_chunk"
+            ):
+                return  # thought/user/tool chunks are not reply text
+            content = [content]
         if isinstance(content, list):
             for block in content:
                 if isinstance(block, dict) and isinstance(block.get("text"), str):
@@ -227,6 +234,17 @@ def iter_text_from_acp_update(update: Any) -> Iterable[str]:
     text = getattr(update, "text", None)
     if isinstance(text, str):
         yield text
+        return
+
+    # acp.schema.AgentMessageChunk (what gptme's own agent streams): one
+    # content block object, text at ``update.content.text``
+    block_text = getattr(getattr(update, "content", None), "text", None)
+    if isinstance(block_text, str):
+        if getattr(update, "session_update", "agent_message_chunk") != (
+            "agent_message_chunk"
+        ):
+            return  # thought/user chunks share this shape but are not reply text
+        yield block_text
         return
 
     message = getattr(update, "message", None)
