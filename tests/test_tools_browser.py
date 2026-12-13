@@ -14,6 +14,7 @@ Tests cover:
 import base64
 import json
 import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -897,6 +898,133 @@ class TestPdfToImages:
         pdf_to_images(str(pdf_file), output_dir=out_dir)
 
         assert out_dir.exists()
+
+    @patch("gptme.tools.browser._has_pdftoppm", return_value=True)
+    @patch("gptme.tools.browser.subprocess.run")
+    def test_pdftoppm_reused_output_dir_excludes_stale_pages(
+        self, mock_run, _, tmp_path
+    ):
+        from gptme.tools.browser import pdf_to_images
+
+        pages_for = {"a.pdf": 12, "b.pdf": 3}
+        for name in pages_for:
+            (tmp_path / name).write_bytes(b"%PDF-fake")
+
+        def fake_pdftoppm(cmd, **kwargs):
+            pdf, prefix = Path(cmd[-2]), cmd[-1]
+            n = pages_for[pdf.name]
+            width = len(str(n))
+            for i in range(1, n + 1):
+                Path(f"{prefix}-{i:0{width}d}.png").write_bytes(b"")
+            return MagicMock(returncode=0)
+
+        mock_run.side_effect = fake_pdftoppm
+
+        first = pdf_to_images(str(tmp_path / "a.pdf"), output_dir=tmp_path)
+        assert len(first) == 12
+
+        second = pdf_to_images(str(tmp_path / "b.pdf"), output_dir=tmp_path)
+
+        assert [p.name for p in second] == [
+            "page-1.png",
+            "page-2.png",
+            "page-3.png",
+        ]
+
+    @patch("gptme.tools.browser._has_pdftoppm", return_value=True)
+    @patch("gptme.tools.browser.subprocess.run")
+    def test_pdftoppm_reused_output_dir_pages_range_excludes_stale_pages(
+        self, mock_run, _, tmp_path
+    ):
+        from gptme.tools.browser import pdf_to_images
+
+        pdf_file = tmp_path / "doc.pdf"
+        pdf_file.write_bytes(b"%PDF-fake")
+
+        def fake_pdftoppm(cmd, **kwargs):
+            prefix = cmd[-1]
+            first = 1
+            last = 12
+            if "-f" in cmd:
+                first = int(cmd[cmd.index("-f") + 1])
+                last = int(cmd[cmd.index("-l") + 1])
+            width = len("12")
+            for i in range(first, last + 1):
+                Path(f"{prefix}-{i:0{width}d}.png").write_bytes(b"")
+            return MagicMock(returncode=0)
+
+        mock_run.side_effect = fake_pdftoppm
+
+        assert len(pdf_to_images(str(pdf_file), output_dir=tmp_path)) == 12
+
+        subset = pdf_to_images(str(pdf_file), pages=(5, 6), output_dir=tmp_path)
+
+        assert [p.name for p in subset] == ["page-05.png", "page-06.png"]
+
+    @patch("gptme.tools.browser._has_pdftoppm", return_value=True)
+    @patch("gptme.tools.browser.subprocess.run")
+    def test_pdftoppm_rerun_same_pdf_returns_overwritten_pages(
+        self, mock_run, _, tmp_path
+    ):
+        from gptme.tools.browser import pdf_to_images
+
+        pdf_file = tmp_path / "doc.pdf"
+        pdf_file.write_bytes(b"%PDF-fake")
+        run = 0
+
+        def fake_pdftoppm(cmd, **kwargs):
+            nonlocal run
+            run += 1
+            prefix = cmd[-1]
+            for i in range(1, 4):
+                Path(f"{prefix}-{i}.png").write_bytes(f"run-{run}".encode())
+            return MagicMock(returncode=0)
+
+        mock_run.side_effect = fake_pdftoppm
+
+        first = pdf_to_images(str(pdf_file), output_dir=tmp_path)
+        second = pdf_to_images(str(pdf_file), output_dir=tmp_path)
+
+        assert [p.name for p in first] == [
+            "page-1.png",
+            "page-2.png",
+            "page-3.png",
+        ]
+        assert [p.name for p in second] == [
+            "page-1.png",
+            "page-2.png",
+            "page-3.png",
+        ]
+
+    @patch("gptme.tools.browser._has_imagemagick", return_value=True)
+    @patch("gptme.tools.browser._has_pdftoppm", return_value=False)
+    @patch("gptme.tools.browser.subprocess.run")
+    def test_imagemagick_reused_output_dir_excludes_stale_pages(
+        self, mock_run, _, __, tmp_path
+    ):
+        from gptme.tools.browser import pdf_to_images
+
+        pages_for = {"a.pdf": 12, "b.pdf": 3}
+        for name in pages_for:
+            (tmp_path / name).write_bytes(b"%PDF-fake")
+
+        def fake_convert(cmd, **kwargs):
+            pdf, pattern = Path(cmd[-2]), cmd[-1]
+            for i in range(pages_for[pdf.name]):
+                Path(pattern % i).write_bytes(b"")
+            return MagicMock(returncode=0)
+
+        mock_run.side_effect = fake_convert
+
+        assert len(pdf_to_images(str(tmp_path / "a.pdf"), output_dir=tmp_path)) == 12
+
+        second = pdf_to_images(str(tmp_path / "b.pdf"), output_dir=tmp_path)
+
+        assert [p.name for p in second] == [
+            "page-0.png",
+            "page-1.png",
+            "page-2.png",
+        ]
 
 
 # ── GitHub reading ────────────────────────────────────────────────────

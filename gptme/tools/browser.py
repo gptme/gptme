@@ -331,6 +331,38 @@ def pdf_to_images(
     )
 
 
+def _snapshot_images(output_prefix: Path) -> dict[Path, tuple[int, int, int]]:
+    """Record stat metadata for images already present before a conversion.
+
+    A reused ``output_dir`` can hold images from earlier conversions (e.g.
+    pdftoppm and ImageMagick pad page numbers differently), so a plain glob
+    would return files this run never produced.
+    """
+    snapshot: dict[Path, tuple[int, int, int]] = {}
+    for path in output_prefix.parent.glob(f"{output_prefix.name}-*.png"):
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        snapshot[path] = (st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    return snapshot
+
+
+def _images_produced_this_run(
+    output_prefix: Path, before: dict[Path, tuple[int, int, int]]
+) -> list[Path]:
+    """Return images created or overwritten since *before* was captured."""
+    produced: list[Path] = []
+    for path in output_prefix.parent.glob(f"{output_prefix.name}-*.png"):
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        if before.get(path) != (st.st_mtime_ns, st.st_ctime_ns, st.st_size):
+            produced.append(path)
+    return sorted(produced)
+
+
 def _convert_with_pdftoppm(
     pdf_path: Path, output_prefix: Path, pages: tuple[int, int] | None, dpi: int
 ) -> list[Path]:
@@ -340,6 +372,7 @@ def _convert_with_pdftoppm(
         cmd.extend(["-f", str(pages[0]), "-l", str(pages[1])])
     cmd.extend([str(pdf_path), str(output_prefix)])
 
+    before = _snapshot_images(output_prefix)
     logger.info(f"Converting PDF with pdftoppm: {' '.join(cmd)}")
     try:
         subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=60)
@@ -353,7 +386,7 @@ def _convert_with_pdftoppm(
         ) from None
 
     # pdftoppm creates files like: page-1.png, page-2.png, etc.
-    return sorted(output_prefix.parent.glob(f"{output_prefix.name}-*.png"))
+    return _images_produced_this_run(output_prefix, before)
 
 
 def _convert_with_imagemagick(
@@ -370,6 +403,7 @@ def _convert_with_imagemagick(
     output_pattern = f"{output_prefix}-%d.png"
     cmd = ["convert", "-density", str(dpi), input_spec, output_pattern]
 
+    before = _snapshot_images(output_prefix)
     logger.info(f"Converting PDF with ImageMagick: {' '.join(cmd)}")
     try:
         subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=60)
@@ -383,7 +417,7 @@ def _convert_with_imagemagick(
         ) from None
 
     # ImageMagick creates files like: page-0.png, page-1.png, etc.
-    return sorted(output_prefix.parent.glob(f"{output_prefix.name}-*.png"))
+    return _images_produced_this_run(output_prefix, before)
 
 
 def _convert_with_vips(
