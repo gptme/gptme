@@ -178,6 +178,37 @@ describe('InlineToolConfirmation — Accept All UX (gptme#3440)', () => {
     });
   });
 
+  it('keeps the user edit when reconnect restores the same pending tool', async () => {
+    // Regression guard for gptme#6167: a reconnect re-delivers the same pending
+    // tool (same id, fresh object) while the user is editing. Before submit,
+    // confirmedToolId is null, so the reset effect treated the re-delivery as a
+    // new tool, discarded the edit and turned "Save & Execute" into "Execute".
+    const original = 'rm -rf /tmp/project/*';
+    const edited = 'rm -rf /tmp/project/cache/*';
+    const onEdit = jest.fn().mockResolvedValue(undefined);
+    const { pendingTool$ } = renderConfirmation({
+      pendingTool: makePendingTool({ content: original }),
+      onEdit,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: edited } });
+
+    // Stream reconnect / tool_state snapshot clears then restores the same tool
+    // by id, exactly as onReconnectState/onToolState do.
+    act(() => {
+      pendingTool$.set(null);
+    });
+    act(() => {
+      pendingTool$.set(makePendingTool({ content: original }));
+    });
+
+    expect(screen.getByRole('textbox')).toHaveValue(edited);
+    fireEvent.click(screen.getByRole('button', { name: /save & execute/i }));
+    await waitFor(() => expect(onEdit).toHaveBeenCalledWith(edited));
+    expect(onEdit).not.toHaveBeenCalledWith(original);
+  });
+
   it('shows the hint that Enter key executes the tool', () => {
     renderConfirmation();
     expect(screen.getByText(/press enter to execute/i)).toBeInTheDocument();
