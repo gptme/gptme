@@ -1109,8 +1109,11 @@ processes started by the timed-out tool call, including jobs on earlier
 lines of that call. It protects jobs from previous calls. If Bash does not
 respond, recovery tries again. When no child from the timed-out call is
 visible (for example, Bash may be blocked in a <code class="docutils literal notranslate"><span class="pre">wait</span></code> for an earlier job),
-the retry may stop earlier jobs to keep the session alive. If Bash still
-does not respond, recovery restarts the shell.</p></li>
+the retry may stop earlier jobs to keep the session alive. If no child is
+visible at all, Bash itself is stuck, so recovery skips the retry. If Bash
+still does not respond, recovery restarts the shell. Under a <code class="docutils literal notranslate"><span class="pre">bwrap</span></code> or
+<code class="docutils literal notranslate"><span class="pre">firejail</span></code> sandbox, recovery applies to the Bash inside the sandbox, not
+the wrapper process.</p></li>
 </ul>
 <p>Make explicit background calls self-contained. Use an absolute directory and
 <code class="docutils literal notranslate"><span class="pre">&amp;&amp;</span></code> so a failed <code class="docutils literal notranslate"><span class="pre">cd</span></code> cannot run tests in the wrong checkout. Set required
