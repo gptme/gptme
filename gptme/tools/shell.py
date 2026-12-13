@@ -537,15 +537,26 @@ def _descendant_pids(pid: int) -> list[int]:
     return sorted(seen)
 
 
-def _kill_descendants(pid: int) -> None:
-    """SIGTERM then SIGKILL every descendant of ``pid`` without touching ``pid``.
+def _kill_descendants(pid: int, *, keep: set[int] | None = None) -> None:
+    """SIGTERM then SIGKILL descendants of ``pid`` without touching ``pid``.
 
     Used on command timeout so the persistent bash survives: killing the whole
     process group (bash is its leader) would take the shell down with the
     command, losing cwd/env and triggering a restart on the next command.
+
+    ``keep`` lists processes that predate the command (background jobs from
+    earlier commands). They and their descendants are left alive so an
+    unrelated timeout cannot kill a dev server or watcher.
     """
+    protected = set(keep or ())
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        for child in _descendant_pids(pid):
+        # Recompute the protected closure for every signal: a pre-existing job
+        # may fork children while the timeout is being handled.
+        targets = set(_descendant_pids(pid))
+        for root in protected:
+            targets.discard(root)
+            targets.difference_update(_descendant_pids(root))
+        for child in targets:
             try:
                 os.kill(child, sig)
             except (ProcessLookupError, PermissionError):
@@ -734,6 +745,25 @@ class ShellSession:
     def _invalidate_cwd(self) -> None:
         """Forget cwd state when a command ends without a trusted marker."""
         self._cwd = None
+
+    def _abort_flag_path(self, cmd_id: str) -> str | None:
+        """Path the in-flight DEBUG trap polls to abort a timed-out command list.
+
+        The host state file lives in ``/tmp``, which a filesystem sandbox may
+        hide. Sandboxed sessions use the bound workspace instead so the shell
+        can see the flag.
+        """
+        if _is_windows:
+            return None
+        if self._state_path and not SandboxConfig.from_env().enabled:
+            return f"{self._state_path}.abort.{cmd_id}"
+        try:
+            root = get_sandbox_root()
+            if os.access(root, os.W_OK):
+                return str(root / f".gptme-shell-abort-{os.getpid()}-{cmd_id}")
+        except OSError:
+            pass
+        return f"{self._state_path}.abort.{cmd_id}" if self._state_path else None
 
     def _init(self):
         # Choose shell and process group settings based on platform
@@ -1359,6 +1389,10 @@ class ShellSession:
         cmd_id = f"{time.time_ns()}"
         start_marker_pattern = f"{self.start_marker}_{cmd_id}"
         delimiter_pattern = f"{self.delimiter}_{cmd_id}"
+        # Timed commands get a per-command flag file: the timeout handler
+        # creates it so the in-flight DEBUG trap aborts the rest of the command
+        # list instead of letting statements after the killed command run.
+        abort_path = self._abort_flag_path(cmd_id) if timeout else None
 
         # Reset errexit after each block so that `set -e` set by the user does
         # not persist to later blocks. 41% of shell timeouts involve errexit
@@ -1374,16 +1408,20 @@ class ShellSession:
         snapshot = ""
         snapshot_trap = ""
         restore_trap = ""
+        abort_cleanup = ""
         if self._state_path:
             snapshot = _shell_state_snapshot_cmd(self._state_path) + "; "
-            snapshot_trap = _inflight_state_trap(self._state_path)
+            snapshot_trap = _inflight_state_trap(self._state_path, abort_path)
             restore_trap = (
                 'eval "${__gptme_old_debug:-trap - DEBUG}"; unset __gptme_old_debug; '
             )
+            if abort_path is not None:
+                abort_cleanup = "__gptme_abort_cleanup; "
         full_command += snapshot_trap
         full_command += f"{command}\n"
         full_command += (
             "__gptme_rc=$?; "
+            f"{abort_cleanup}"
             f"{restore_trap}"
             f"{snapshot}"
             "__gptme_pwd=$(pwd -P | od -An -v -tx1 | "
@@ -1397,6 +1435,12 @@ class ShellSession:
         # which would look like "never received" after a partial delivery.
         encoding = getattr(self.process.stdin, "encoding", None) or "utf-8"
         errors = getattr(self.process.stdin, "errors", None) or "strict"
+        # Background jobs started by earlier commands are descendants of the
+        # persistent bash. Record them before this command runs so a timeout
+        # only kills the processes this command started.
+        protected_pids = (
+            None if _is_windows else set(_descendant_pids(self.process.pid))
+        )
         payload = self._encode_command_payload(full_command, encoding, errors)
         sent = 0
         fd = self.process.stdin.fileno()
@@ -1453,19 +1497,28 @@ class ShellSession:
             stderr_fd: stderr_decoder,
         }
         reader = self._read_output_windows if _is_windows else self._read_output_unix
-        result = reader(
-            command,
-            output,
-            stdout,
-            stderr,
-            return_code,
-            seen_start_marker,
-            start_marker_pattern,
-            delimiter_pattern,
-            start_time,
-            timeout,
-            max_output_bytes,
-        )
+        try:
+            result = reader(
+                command,
+                output,
+                stdout,
+                stderr,
+                return_code,
+                seen_start_marker,
+                start_marker_pattern,
+                delimiter_pattern,
+                start_time,
+                timeout,
+                max_output_bytes,
+                protected_pids=protected_pids,
+                abort_path=abort_path,
+            )
+        finally:
+            if abort_path is not None:
+                try:
+                    os.unlink(abort_path)
+                except OSError:
+                    pass
         # The Windows reader has joined its producer threads before returning.
         # Flush a genuinely incomplete final sequence using the same replacement
         # policy as invalid bytes, even when a dead shell changed its pipe fds.
@@ -1500,6 +1553,9 @@ class ShellSession:
         start_time: float | None,
         timeout: float | None,
         max_output_bytes: int = _DEFAULT_MAX_OUTPUT_BYTES,
+        *,
+        protected_pids: set[int] | None = None,
+        abort_path: str | None = None,
     ) -> tuple[int | None, str, str]:
         """Read command output on Windows using threads with non-blocking I/O."""
         from queue import Empty, Queue
@@ -1932,6 +1988,9 @@ class ShellSession:
         start_time: float | None,
         timeout: float | None,
         max_output_bytes: int = _DEFAULT_MAX_OUTPUT_BYTES,
+        *,
+        protected_pids: set[int] | None = None,
+        abort_path: str | None = None,
     ) -> tuple[int | None, str, str]:
         """Read command output on Unix using select()."""
         assert select is not None
@@ -1947,10 +2006,18 @@ class ShellSession:
                     if elapsed >= timeout and not timed_out:
                         # Timeout exceeded: kill the command's processes but
                         # keep bash alive (it is the process-group leader, so
-                        # killpg would take it down and lose cwd/env). Bash
-                        # then reports the kill via the delimiter line.
+                        # killpg would take it down and lose cwd/env). The
+                        # abort flag makes the in-flight DEBUG trap skip the
+                        # rest of the command list, and background jobs from
+                        # earlier commands are not descendants we started.
                         logger.info(f"Command timed out after {timeout} seconds")
-                        _kill_descendants(self.process.pid)
+                        if abort_path is not None:
+                            try:
+                                with open(abort_path, "w"):
+                                    pass
+                            except OSError:
+                                pass
+                        _kill_descendants(self.process.pid, keep=protected_pids)
                         timed_out = True
                         grace_deadline = time.time() + 2.0
                     elif timed_out and time.time() >= grace_deadline:
@@ -2683,23 +2750,62 @@ def _shell_state_snapshot_cmd(state_path: str) -> str:
     )
 
 
-def _inflight_state_trap(state_path: str) -> str:
+def _inflight_state_trap(state_path: str, abort_path: str | None = None) -> str:
     """Install a DEBUG trap that snapshots before a command that may block.
 
     DEBUG runs *before* each simple command. Snapshotting then captures prefix
     side effects of a still-running compound list (``export X=1; sleep 180``)
     without waiting for the post-command snapshot that only runs at completion.
+
+    When ``abort_path`` is set (commands run with a timeout), the trap also
+    skips the rest of the command list once that file exists. A timeout creates
+    the file just before killing the command's processes, so bash continues
+    past the killed command only to reach the completion protocol instead of
+    running later ``;`` statements. Skipping uses ``extdebug``; the previous
+    DEBUG trap and shell options are restored after the command.
     """
     skip = "|".join(_FAST_BASH_BUILTINS)
-    body = (
+    snapshot = (
         f"case ${{BASH_COMMAND%% *}} in {skip}) ;; "
         f"*) {_shell_state_snapshot_cmd(state_path)} ;; "
         "esac"
     )
-    return (
-        "__gptme_old_debug=$(trap -p DEBUG 2>/dev/null || true)\n"
-        f"trap {shlex.quote(body)} DEBUG\n"
+    setup = "__gptme_old_debug=$(trap -p DEBUG 2>/dev/null || true)\n"
+    if abort_path is None:
+        return setup + f"trap {shlex.quote(snapshot)} DEBUG\n"
+
+    flag = shlex.quote(abort_path)
+    setup += (
+        f"__gptme_abort_flag={flag}\n"
+        "__gptme_abort_extdebug=$(shopt -q extdebug && echo 1 || true)\n"
+        "__gptme_abort_errtrace=$(shopt -q -o errtrace && echo 1 || true)\n"
+        "__gptme_abort_functrace=$(shopt -q -o functrace && echo 1 || true)\n"
+        "__gptme_abort_cleanup() {\n"
+        f"  rm -f {flag}\n"
+        '  if [ -z "$__gptme_abort_extdebug" ]; then shopt -u extdebug; fi\n'
+        '  if [ -n "$__gptme_abort_errtrace" ]; then set -o errtrace; '
+        "else set +o errtrace; fi\n"
+        '  if [ -n "$__gptme_abort_functrace" ]; then set -o functrace; '
+        "else set +o functrace; fi\n"
+        "  trap - DEBUG\n"
+        '  eval "${__gptme_old_debug:-trap - DEBUG}"\n'
+        "  unset -f __gptme_abort_cleanup\n"
+        "}\n"
+        "shopt -s extdebug\n"
+        'if [ -z "$__gptme_abort_errtrace" ]; then set +o errtrace; fi\n'
+        # Do not let the abort DEBUG trap propagate into user functions: its
+        # skip rule must only apply to top-level commands of the timed list.
+        "set +o functrace\n"
     )
+    body = (
+        f"if [ -e {flag} ]; then "
+        "case $BASH_COMMAND in "
+        "__gptme_rc=*|__gptme_abort_cleanup*) ;; "
+        "*) false ;; "
+        "esac; "
+        f"else {snapshot}; fi"
+    )
+    return setup + f"trap {shlex.quote(body)} DEBUG\n"
 
 
 def _snapshot_promoted_state(shell: ShellSession) -> str | None:
