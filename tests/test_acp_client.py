@@ -148,8 +148,27 @@ class TestMinimalClient:
         resp = _run(client.read_text_file(str(target), session_id="s"))
         assert resp.content == "hello world"
 
-    def test_write_and_read_text_file_non_ascii(self, tmp_path):
-        # Files are UTF-8 whatever the machine locale (cp1252 on Windows).
+    def test_write_and_read_text_file_non_ascii(self, tmp_path, monkeypatch):
+        # Simulate a non-UTF-8 locale (cp1252 on Windows): writing or reading
+        # without an explicit encoding is the bug, so make it fail loudly.
+        real_write_text = Path.write_text
+        real_read_text = Path.read_text
+
+        def locale_write_text(self, data, *args, **kwargs):
+            if "encoding" not in kwargs:
+                raise UnicodeEncodeError("cp1252", "→", 0, 1, "simulated locale")
+            return real_write_text(self, data, *args, **kwargs)
+
+        def locale_read_text(self, *args, **kwargs):
+            if "encoding" not in kwargs:
+                raise UnicodeDecodeError(
+                    "cp1252", b"\xc3\xa9", 0, 1, "simulated locale"
+                )
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "write_text", locale_write_text)
+        monkeypatch.setattr(Path, "read_text", locale_read_text)
+
         client = self.MinimalClient()
         target = tmp_path / "notes.md"
         text = "café → 日本語 ✅"
@@ -159,6 +178,17 @@ class TestMinimalClient:
 
         resp = _run(client.read_text_file(str(target), session_id="s"))
         assert resp.content == text
+
+    def test_read_text_file_falls_back_to_locale(self, tmp_path, monkeypatch):
+        import locale
+
+        monkeypatch.setattr(locale, "getpreferredencoding", lambda *a, **k: "cp1252")
+        client = self.MinimalClient()
+        target = tmp_path / "notes.txt"
+        target.write_bytes(b"caf\xe9 au lait\n")  # 0xe9 is 'é' in cp1252, invalid UTF-8
+
+        resp = _run(client.read_text_file(str(target), session_id="s"))
+        assert resp.content == "café au lait\n"
 
     def test_read_text_file_missing(self, tmp_path):
         client = self.MinimalClient()
