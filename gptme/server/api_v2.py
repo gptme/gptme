@@ -2908,7 +2908,7 @@ def api_conversation_post(conversation_id: str):
 @require_auth
 @api_doc(
     summary="Edit message in conversation (V2)",
-    description="Edit a user message in a conversation. With ?truncate=1, removes all messages after the edited one.",
+    description="Edit a user message in a conversation. With ?truncate=1, removes all messages after the edited one. ?branch=<name> selects a non-main branch.",
     responses={
         200: ConversationResponse,
         400: ErrorResponse,
@@ -2931,6 +2931,13 @@ def api_conversation_post(conversation_id: str):
             "schema": {"type": "string", "enum": ["0", "1"]},
             "description": "If '1', remove all messages after the edited one",
         },
+        {
+            "name": "branch",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": "Branch to edit (defaults to main)",
+        },
     ],
     tags=["conversations-v2"],
 )
@@ -2939,6 +2946,7 @@ def api_conversation_edit_message(conversation_id: str, index: int):
 
     Only user messages can be edited. Creates a backup branch before editing.
     With ?truncate=1, removes all messages after the edited one.
+    With ?branch=<name>, edits that branch instead of main.
     """
     # Validate conversation_id to prevent path traversal
     if error := _validate_conversation_id(conversation_id):
@@ -2955,6 +2963,9 @@ def api_conversation_edit_message(conversation_id: str, index: int):
     content = req_json.get("content")
     files = req_json.get("files")  # Optional list of file paths
     truncate = request.args.get("truncate") == "1"
+    branch = request.args.get("branch", "main")
+    if error := _validate_branch(branch):
+        return error
 
     if content is not None and not isinstance(content, str):
         return flask.jsonify({"error": "content must be a string"}), 400
@@ -2970,12 +2981,14 @@ def api_conversation_edit_message(conversation_id: str, index: int):
 
     # Reject missing conversations before allocating a persistent lock entry.
     try:
-        manager = LogManager.load(conversation_id, lock=False)
+        manager = LogManager.load(conversation_id, branch=branch, lock=False)
     except FileNotFoundError:
-        return (
-            flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
-            404,
-        )
+        if branch == "main":
+            return (
+                flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
+                404,
+            )
+        return flask.jsonify({"error": f"Branch not found: {branch}"}), 404
 
     # Keep the complete read-modify-write atomic with respect to /step.
     # /step takes the same lock before reserving generation. Reload inside the
@@ -2992,12 +3005,16 @@ def api_conversation_edit_message(conversation_id: str, index: int):
             )
 
         try:
-            manager = LogManager.load(conversation_id, lock=False)
+            manager = LogManager.load(conversation_id, branch=branch, lock=False)
         except FileNotFoundError:
-            return (
-                flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
-                404,
-            )
+            if branch == "main":
+                return (
+                    flask.jsonify(
+                        {"error": f"Conversation not found: {conversation_id}"}
+                    ),
+                    404,
+                )
+            return flask.jsonify({"error": f"Branch not found: {branch}"}), 404
 
         msgs = list(manager.log.messages)
         if index < 0 or index >= len(msgs):
@@ -3073,7 +3090,7 @@ def api_conversation_edit_message(conversation_id: str, index: int):
 @require_auth
 @api_doc(
     summary="Delete message from conversation (V2)",
-    description="Delete a message from a conversation. Creates a backup branch before deleting.",
+    description="Delete a message from a conversation. Creates a backup branch before deleting. ?branch=<name> selects a non-main branch.",
     responses={
         200: ConversationResponse,
         400: ErrorResponse,
@@ -3089,6 +3106,13 @@ def api_conversation_edit_message(conversation_id: str, index: int):
             "schema": {"type": "integer"},
             "description": "Message index",
         },
+        {
+            "name": "branch",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": "Branch to delete from (defaults to main)",
+        },
     ],
     tags=["conversations-v2"],
 )
@@ -3097,19 +3121,26 @@ def api_conversation_delete_message(conversation_id: str, index: int):
 
     Removes the message at the given index and keeps all other messages intact.
     Creates a backup branch before deleting.
+    With ?branch=<name>, deletes from that branch instead of main.
     """
     # Validate conversation_id to prevent path traversal
     if error := _validate_conversation_id(conversation_id):
         return error
 
+    branch = request.args.get("branch", "main")
+    if error := _validate_branch(branch):
+        return error
+
     # Reject missing conversations before allocating a persistent lock entry.
     try:
-        manager = LogManager.load(conversation_id, lock=False)
+        manager = LogManager.load(conversation_id, branch=branch, lock=False)
     except FileNotFoundError:
-        return (
-            flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
-            404,
-        )
+        if branch == "main":
+            return (
+                flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
+                404,
+            )
+        return flask.jsonify({"error": f"Branch not found: {branch}"}), 404
 
     # Keep the complete read-modify-write atomic with respect to /step.
     # /step takes the same lock before reserving generation. Reload inside the
@@ -3128,12 +3159,16 @@ def api_conversation_delete_message(conversation_id: str, index: int):
             )
 
         try:
-            manager = LogManager.load(conversation_id, lock=False)
+            manager = LogManager.load(conversation_id, branch=branch, lock=False)
         except FileNotFoundError:
-            return (
-                flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
-                404,
-            )
+            if branch == "main":
+                return (
+                    flask.jsonify(
+                        {"error": f"Conversation not found: {conversation_id}"}
+                    ),
+                    404,
+                )
+            return flask.jsonify({"error": f"Branch not found: {branch}"}), 404
 
         msgs = list(manager.log.messages)
         if index < 0 or index >= len(msgs):

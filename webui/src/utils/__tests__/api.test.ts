@@ -866,6 +866,51 @@ describe('ApiClient forkConversation', () => {
   });
 });
 
+describe('ApiClient branch-targeted message mutations', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  it('sends the selected branch when deleting a message', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ log: [], branches: {} }),
+    } as Response);
+
+    const client = new ApiClient('http://127.0.0.1:5700');
+    client.setConnected(true);
+
+    await client.deleteMessage('conv-1', 3, 'backup');
+
+    expect(global.fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:5700/api/v2/conversations/conv-1/messages/3?branch=backup',
+      expect.objectContaining({ method: 'DELETE' })
+    );
+  });
+
+  it('sends the selected branch when editing a message', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ log: [], branches: {} }),
+    } as Response);
+
+    const client = new ApiClient('http://127.0.0.1:5700');
+    client.setConnected(true);
+
+    await client.editMessage('conv-1', 3, 'revised', false, undefined, 'backup');
+
+    expect(global.fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:5700/api/v2/conversations/conv-1/messages/3?branch=backup',
+      expect.objectContaining({ method: 'PATCH' })
+    );
+  });
+});
+
 describe('ApiClient rerunTools', () => {
   const originalFetch = global.fetch;
   const originalCrypto = global.crypto;
@@ -908,6 +953,28 @@ describe('ApiClient rerunTools', () => {
       expect.objectContaining({
         method: 'POST',
         body: JSON.stringify({ session_id: 'session-1' }),
+      })
+    );
+  });
+
+  it('sends the selected branch in the rerun request body', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'ok', tool_ids: ['tool-1'] }),
+    } as Response);
+
+    const client = new ApiClient('http://127.0.0.1:5700');
+    client.setConnected(true);
+    client.sessions$.set('conv-1', 'session-1');
+
+    await client.rerunTools('conv-1', 'backup');
+
+    expect(global.fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:5700/api/v2/conversations/conv-1/rerun',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ session_id: 'session-1', branch: 'backup' }),
       })
     );
   });

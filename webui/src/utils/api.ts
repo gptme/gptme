@@ -2673,7 +2673,8 @@ export class ApiClient {
     index: number,
     content?: string,
     truncate: boolean = false,
-    files?: string[]
+    files?: string[],
+    branch: string = 'main'
   ): Promise<ConversationResponse> {
     if (!this.isConnected) {
       throw new ApiClientError('Not connected to API');
@@ -2687,7 +2688,11 @@ export class ApiClient {
     if (truncate && (!this.sessions$.get(logfile).get() || !this.eventCallbacks.has(logfile))) {
       throw new ApiClientError('Conversation is still connecting — retry when connected', 503);
     }
-    const url = `${this.baseUrl}/api/v2/conversations/${logfile}/messages/${index}${truncate ? '?truncate=1' : ''}`;
+    const params = new URLSearchParams();
+    if (truncate) params.set('truncate', '1');
+    if (branch && branch !== 'main') params.set('branch', branch);
+    const query = params.toString();
+    const url = `${this.baseUrl}/api/v2/conversations/${logfile}/messages/${index}${query ? `?${query}` : ''}`;
     const body: Record<string, unknown> = {};
     if (content !== undefined) body.content = content;
     if (files !== undefined) body.files = files;
@@ -2697,24 +2702,37 @@ export class ApiClient {
     });
   }
 
-  async deleteMessage(logfile: string, index: number): Promise<ConversationResponse> {
+  async deleteMessage(
+    logfile: string,
+    index: number,
+    branch: string = 'main'
+  ): Promise<ConversationResponse> {
     if (!this.isConnected) {
       throw new ApiClientError('Not connected to API');
     }
-    const url = `${this.baseUrl}/api/v2/conversations/${logfile}/messages/${index}`;
+    const params = new URLSearchParams();
+    if (branch && branch !== 'main') params.set('branch', branch);
+    const query = params.toString();
+    const url = `${this.baseUrl}/api/v2/conversations/${logfile}/messages/${index}${query ? `?${query}` : ''}`;
     return this.fetchJson<ConversationResponse>(url, {
       method: 'DELETE',
     });
   }
 
-  async rerunTools(logfile: string): Promise<{ status: string; tool_ids: string[] }> {
+  async rerunTools(
+    logfile: string,
+    branch: string = 'main'
+  ): Promise<{ status: string; tool_ids: string[] }> {
     if (!this.isConnected) {
       throw new ApiClientError('Not connected to API');
     }
     return this.withSession(logfile, (sessionId) =>
       this.fetchJson(`${this.baseUrl}/api/v2/conversations/${logfile}/rerun`, {
         method: 'POST',
-        body: JSON.stringify({ session_id: sessionId }),
+        body: JSON.stringify({
+          session_id: sessionId,
+          ...(branch !== 'main' ? { branch } : {}),
+        }),
       })
     );
   }

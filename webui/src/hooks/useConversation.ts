@@ -1088,8 +1088,10 @@ export function useConversation(conversationId: string, serverId?: string) {
             },
             onConversationEdited: (data) => {
               updateBranches(conversationId, data.branches);
-              // Reset to main branch (setCurrentBranch also replaces data.log)
-              setCurrentBranch(conversationId, 'main');
+              // Keep the viewed branch (setCurrentBranch also replaces data.log).
+              // An edit on a backup branch must not jump the view to main.
+              const viewed = conversation$?.currentBranch.peek() ?? 'main';
+              setCurrentBranch(conversationId, data.branches?.[viewed] ? viewed : 'main');
             },
           })
           .catch((err) => {
@@ -1726,7 +1728,7 @@ export function useConversation(conversationId: string, serverId?: string) {
       prepareHistoryGeneration(),
       undefined,
       true,
-      'main',
+      conversation$?.currentBranch.peek() ?? 'main',
       maxTokens,
       temperature,
       topP
@@ -1740,6 +1742,7 @@ export function useConversation(conversationId: string, serverId?: string) {
     pendingFiles?: File[]
   ) => {
     if (positionalMutationBlocked()) return false;
+    const branch = conversation$?.currentBranch.peek() ?? 'main';
     let saved = false;
     const applyEdit = async (epoch?: number) => {
       try {
@@ -1751,7 +1754,14 @@ export function useConversation(conversationId: string, serverId?: string) {
           allFiles = [...(files || []), ...newPaths];
         }
         if (positionalMutationBlocked()) return;
-        const result = await api.editMessage(conversationId, index, content, truncate, allFiles);
+        const result = await api.editMessage(
+          conversationId,
+          index,
+          content,
+          truncate,
+          allFiles,
+          branch
+        );
         saved = true;
         // Use API response directly (SSE event may also arrive, but this is immediate)
         replaceLog(conversationId, result.log);
@@ -1783,8 +1793,9 @@ export function useConversation(conversationId: string, serverId?: string) {
 
   const deleteMessage = async (index: number) => {
     if (positionalMutationBlocked()) return;
+    const branch = conversation$?.currentBranch.peek() ?? 'main';
     try {
-      const result = await api.deleteMessage(conversationId, index);
+      const result = await api.deleteMessage(conversationId, index, branch);
       replaceLog(conversationId, result.log);
       if (result.branches) {
         updateBranches(conversationId, result.branches);
@@ -1799,6 +1810,7 @@ export function useConversation(conversationId: string, serverId?: string) {
   const rerunFromMessage = async (index: number) => {
     if (!conversation$ || positionalMutationBlocked()) return;
     const conv$ = conversation$;
+    const branch = conv$.currentBranch.peek() ?? 'main';
 
     await runGeneration(async (epoch) => {
       if (positionalMutationBlocked()) return;
@@ -1809,7 +1821,14 @@ export function useConversation(conversationId: string, serverId?: string) {
       try {
         if (!isLastMessage) {
           // Truncate after this message (creates backup branch)
-          const result = await api.editMessage(conversationId, index, undefined, true);
+          const result = await api.editMessage(
+            conversationId,
+            index,
+            undefined,
+            true,
+            undefined,
+            branch
+          );
           replaceLog(conversationId, result.log);
           if (result.branches) {
             updateBranches(conversationId, result.branches);
@@ -1832,7 +1851,7 @@ export function useConversation(conversationId: string, serverId?: string) {
           // Reruns announce a new batch without a generation_started event.
           setPendingTool(conversationId, null, null);
           setAnnouncedTools(conversationId, []);
-          await api.rerunTools(conversationId);
+          await api.rerunTools(conversationId, branch);
           if (generationIsStale(epoch)) {
             setGenerating(conversationId, false);
             try {
@@ -1875,11 +1894,19 @@ export function useConversation(conversationId: string, serverId?: string) {
     // Truncate at the message BEFORE this one (the user message)
     const prevIndex = index - 1;
     if (prevIndex < 0) return;
+    const branch = conversation$?.currentBranch.peek() ?? 'main';
 
     await runGeneration(async (epoch) => {
       try {
         if (positionalMutationBlocked()) return;
-        const result = await api.editMessage(conversationId, prevIndex, undefined, true);
+        const result = await api.editMessage(
+          conversationId,
+          prevIndex,
+          undefined,
+          true,
+          undefined,
+          branch
+        );
         replaceLog(conversationId, result.log);
         if (result.branches) {
           updateBranches(conversationId, result.branches);
