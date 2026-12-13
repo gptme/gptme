@@ -1232,7 +1232,7 @@ def api_conversation_tool_confirm(conversation_id: str):
                 # (/step, A2A, /rerun). Without this, step() returns at its
                 # entry guard before the release finally and the session stays
                 # generating until the stuck sweep.
-                session.interrupted = False
+                SessionManager.clear_interrupted(conversation_id)
                 SessionManager.release_shell_wake_hold(conversation_id)
                 session.generating = True
                 session.generating_branch = current_tool.branch

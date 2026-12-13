@@ -296,6 +296,54 @@ def test_step_resume_clears_stale_sibling_interrupt_for_peer_wake(
         SessionManager.remove_session(resumed.id)
 
 
+def test_watch_wake_clears_stale_sibling_interrupt_for_peer_wake(
+    armed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A watch wake resumes the conversation, so it clears every sibling's interrupt (#6179).
+
+    Tab A is stopped; a watch wake lands on newer tab B and releases the
+    conversation-wide hold.  A later peer wake that picks stale A must not be
+    refused by A's leftover per-session interrupt.
+    """
+    manager, started = armed
+    cid = "peer-wake-watch-stale-sibling-interrupt"
+    logdir = get_logs_dir() / cid
+    logdir.mkdir(parents=True, exist_ok=True)
+    (logdir / "prompt-queue.jsonl").touch()
+    peer_msg = Message(
+        "user",
+        "hi from peer",
+        metadata={"peer_sender": "other-conv", "peer_message_id": "abc"},
+    )
+    monkeypatch.setattr(
+        "gptme.prompt_queue.drain_peer_prompts",
+        unittest.mock.MagicMock(return_value=[peer_msg]),
+    )
+
+    stopped = SessionManager.create_session(cid)
+    newer = SessionManager.create_session(cid)
+    stopped.interrupted = True
+    stopped.shell_wake_stopped = True
+    newer.shell_wake_stopped = True
+    newer.last_activity = stopped.last_activity + timedelta(seconds=5)
+
+    try:
+        assert (
+            SessionManager.request_watch_wake(cid, Message("user", "watch fired"))
+            is True
+        )
+        assert stopped.interrupted is False
+
+        # The watch turn finishes; the peer wake then picks stale A.
+        newer.generating = False
+        newer.generating_since = None
+        stopped.last_activity = newer.last_activity + timedelta(seconds=5)
+        assert SessionManager.request_peer_wake(cid) is True
+    finally:
+        SessionManager.remove_session(stopped.id)
+        SessionManager.remove_session(newer.id)
+
+
 def test_autowake_opt_out_defers(
     logs_dir: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -922,7 +922,12 @@ class SessionManager:
                 session.generating = True
                 session.generating_branch = branch
                 session.generating_since = datetime.now(tz=timezone.utc)
-                session.interrupted = False
+                if shell_session_id is None:
+                    cls.clear_interrupted(conversation_id)
+                else:
+                    # Shell wakes are origin-scoped: a sibling's stop still
+                    # suppresses that sibling's own job completions.
+                    session.interrupted = False
                 # A watch wake restarts the conversation, so jobs launched by
                 # the resumed turn must be able to wake it again.
                 cls.release_shell_wake_hold(conversation_id)
