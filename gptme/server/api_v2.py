@@ -4374,6 +4374,8 @@ def api_agent_avatar():
     agent_path = request.args.get("path")
     if not agent_path:
         return flask.jsonify({"error": "path parameter required"}), 400
+    if "\x00" in agent_path:
+        return flask.jsonify({"error": "Invalid path parameter"}), 400
     return _serve_agent_avatar(agent_path)
 
 
