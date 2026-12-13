@@ -26,7 +26,7 @@ from unittest.mock import Mock, call
 import pytest
 
 import gptme.tools.shell as shell_module
-from gptme.tools.shell import ShellSession, execute_shell_impl, get_shell
+from gptme.tools.shell import ShellSession, execute_shell_impl, get_shell, set_shell
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="POSIX process semantics"
@@ -531,6 +531,45 @@ def test_command_parent_pid_follows_sandbox_wrapper_chain(
     assert shell._command_parent_pid() == 102
     children[101] = []  # cached for this process
     assert shell._command_parent_pid() == 102
+
+
+def test_proc_comm_and_wrapper_chain_depth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if Path("/proc/self/comm").exists():
+        assert shell_module._proc_comm(os.getpid())
+    assert shell_module._proc_comm(2**30) is None
+    # A wrapper chain deeper than the walk limit falls back to the Popen pid.
+    monkeypatch.setattr(shell_module, "_proc_comm", lambda pid: "bwrap")
+    monkeypatch.setattr(shell_module, "_child_pids", lambda pid: [pid + 1])
+    assert shell_module._command_parent_pid(100) == 100
+
+
+def test_kill_promoted_targets_inner_bash_under_sandbox(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from gptme.tools.shell_background import list_background_jobs
+
+    shell = ShellSession(cwd=str(tmp_path))
+    set_shell(shell)
+    killed: list[int] = []
+    inner_bash = 424242
+    monkeypatch.setattr(ShellSession, "_command_parent_pid", lambda self: inner_bash)
+    monkeypatch.setattr(shell_module, "_kill_descendants", killed.append)
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0.05")
+    monkeypatch.setattr(
+        "gptme.tools.shell_background._current_log_dir", lambda: tmp_path / "log"
+    )
+    try:
+        messages = list(
+            shell_module.execute_shell_impl("sleep 5", logdir=None, timeout=10)
+        )
+        assert "Promoted" in messages[-1].content
+        list_background_jobs()[0].kill()
+        assert killed == [inner_bash]
+    finally:
+        monkeypatch.undo()
+        shell.close()
 
 
 def _bwrap_works() -> bool:

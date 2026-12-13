@@ -3518,7 +3518,7 @@ def execute_shell_impl(
             # exit, but bash survives a child SIGINT, so that wait burns the
             # 10s fast-CI budget and leaves a busy shell for the next call.
             stdout, stderr = _partial_output_from_interrupt(e, shell)
-            _kill_descendants(shell.process.pid)
+            _kill_descendants(shell._command_parent_pid())
             worker.join(1.0)
             if worker.is_alive():
                 _terminate_interrupted_shell(shell)
@@ -3549,7 +3549,7 @@ def execute_shell_impl(
                 process = PromotedJobProcess()
 
                 def kill_promoted() -> None:
-                    _kill_descendants(shell.process.pid)
+                    _kill_descendants(shell._command_parent_pid())
                     process.finish(-signal.SIGTERM)
 
                 job = register_background_job(
