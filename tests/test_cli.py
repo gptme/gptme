@@ -900,6 +900,64 @@ def test_get_logdir_resume_named_conversation_skips_conversation_scan(
     assert cli.get_logdir_resume(conv_id) == conv_dir
 
 
+@pytest.mark.parametrize("workspace_scoped", [False, True])
+def test_get_logdir_resume_skips_startup_stubs(
+    tmp_path: Path, runid: int, workspace_scoped: bool
+) -> None:
+    workspace = tmp_path / "workspace"
+    real = _write_conversation(f"resume-real-{runid}", workspace=workspace)
+    stub = _write_conversation(f"resume-stub-{runid}", workspace=workspace)
+    stub_file = stub / "conversation.jsonl"
+    stub_file.write_text(
+        json.dumps({"role": "system", "content": "You are an assistant."})
+        + "\n"
+        + json.dumps({"role": "system", "content": "error: missing API key"})
+        + "\n"
+    )
+    os.utime(real / "conversation.jsonl", (1, 1))
+    os.utime(stub_file, (2, 2))
+    before = stub_file.read_bytes()
+
+    assert (
+        cli.get_logdir_resume(workspace=workspace if workspace_scoped else None) == real
+    )
+    # Keep diagnostic evidence and explicit recovery of failed startups.
+    assert cli.get_logdir_resume(stub.name) == stub
+    assert stub_file.read_bytes() == before
+
+
+@pytest.mark.parametrize("role", ["user", "assistant"])
+def test_get_logdir_resume_keeps_turn_before_large_system_message(
+    runid: int, role: str
+) -> None:
+    real = _write_conversation(f"resume-large-{runid}")
+    log_file = real / "conversation.jsonl"
+    log_file.write_text(
+        json.dumps({"role": role, "content": ""})
+        + "\n"
+        + json.dumps({"role": "system", "content": "context " * 2000})
+        + "\n"
+    )
+
+    assert cli.get_logdir_resume() == real
+
+
+@pytest.mark.parametrize("workspace_scoped", [False, True])
+def test_get_logdir_resume_only_startup_stubs_errors(
+    tmp_path: Path, runid: int, workspace_scoped: bool
+) -> None:
+    workspace = tmp_path / "workspace"
+    stub = _write_conversation(f"resume-only-stub-{runid}", workspace=workspace)
+    (stub / "conversation.jsonl").write_text(
+        json.dumps({"role": "system", "content": 'Quoted roles: "user", "assistant"'})
+        + "\n"
+    )
+
+    with pytest.raises(ValueError, match="No previous conversations to resume"):
+        cli.get_logdir_resume(workspace=workspace if workspace_scoped else None)
+    assert cli.get_logdir_resume(stub.name) == stub
+
+
 def test_get_logdir_resume_random_filters_by_workspace(tmp_path: Path, runid: int):
     workspace_a = tmp_path / "workspace-a"
     workspace_b = tmp_path / "workspace-b"

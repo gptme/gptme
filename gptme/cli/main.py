@@ -1872,14 +1872,34 @@ def get_logdir_resume(name: str = "random", workspace: Path | None = None) -> Pa
             if Path(conv.workspace).resolve() == workspace
         )
 
-    if conv := next(conversations, None):
-        return Path(conv.path).parent
+    for conv in conversations:
+        if _has_conversation_turn(Path(conv.path)):
+            return Path(conv.path).parent
 
     if workspace is not None:
         raise ValueError(
             f"No previous conversations to resume for workspace '{workspace}'"
         )
     raise ValueError("No previous conversations to resume")
+
+
+def _has_conversation_turn(log_file: Path) -> bool:
+    """Keep startup-only logs out of automatic resume without deleting them."""
+    import json
+
+    try:
+        with log_file.open("rb") as f:
+            for line in f:
+                try:
+                    row = json.loads(line)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if isinstance(row, dict) and row.get("role") in ("user", "assistant"):
+                    return True
+    except OSError:
+        # A conversation may disappear or become unreadable during the scan.
+        pass
+    return False
 
 
 def _should_print_resume_hint(logdir: Path, output_format: str) -> bool:
