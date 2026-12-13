@@ -2174,8 +2174,16 @@ class GptmeAgent:
         async with lock:
             if session_id in self._active_turns or session_id in self._active_commands:
                 return None
+            already_loaded = self._registry.get(session_id) is not None
             try:
                 return await self._load_session(session_id, cwd, mcp_servers)
+            except (Exception, asyncio.CancelledError):
+                # A failed disk restore never opened a usable session. Roll
+                # back its state and clients, but preserve an existing session
+                # when only its replay failed so the client can retry it.
+                if not already_loaded:
+                    self._closing_sessions.add(session_id)
+                raise
             finally:
                 # cancel() must not wait for an executor still connecting a
                 # server. This load keeps ownership and closes late clients.

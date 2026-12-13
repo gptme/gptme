@@ -4790,7 +4790,7 @@ def test_load_refuses_replay_during_slash_command():
 
 @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
 @pytest.mark.parametrize("in_memory", [False, True])
-@pytest.mark.parametrize("failure", ["transport", "timeout"])
+@pytest.mark.parametrize("failure", ["transport", "timeout", "cancelled"])
 def test_load_session_propagates_incomplete_replay(
     tmp_path, monkeypatch, in_memory, failure
 ):
@@ -4807,6 +4807,10 @@ def test_load_session_propagates_incomplete_replay(
     else:
         _write_conversation(tmp_path / session_id, messages)
     monkeypatch.setattr("gptme.acp.agent._REPLAY_SEND_TIMEOUT_S", 0.01)
+    client = MagicMock()
+    create_clients = AsyncMock(return_value=([], {"srv": client}))
+    if in_memory:
+        agent._session_mcp_clients[session_id] = {"srv": client}
 
     calls = 0
 
@@ -4818,21 +4822,40 @@ def test_load_session_propagates_incomplete_replay(
             return
         if failure == "timeout":
             await asyncio.Event().wait()
+        if failure == "cancelled":
+            raise asyncio.CancelledError
         raise OSError("transport unavailable")
 
     agent._conn = MagicMock(session_update=AsyncMock(side_effect=send))
     with (
         patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
         patch.object(agent, "_build_load_session_response") as response,
+        patch.object(agent, "_create_session_mcp_tools", create_clients),
     ):
-        with pytest.raises(TimeoutError if failure == "timeout" else OSError):
-            _run(agent.load_session(session_id))
+        error = {
+            "timeout": TimeoutError,
+            "transport": OSError,
+            "cancelled": asyncio.CancelledError,
+        }[failure]
+        with pytest.raises(error):
+            _run(agent.load_session(session_id, mcp_servers=["srv"]))
         response.assert_not_called()
         assert agent._conn.session_update.await_count == 2
-        assert not agent._session_load_locks[session_id].locked()
+        # Idle locks may already have been reclaimed by the weak dictionary.
+        lock = agent._session_load_locks.get(session_id)
+        assert lock is None or not lock.locked()
+        if in_memory:
+            assert agent._registry.get(session_id) is not None
+            client.close.assert_not_called()
+            assert session_id in agent._session_mcp_clients
+        else:
+            assert agent._registry.get(session_id) is None
+            client.close.assert_called_once()
+            assert session_id not in agent._session_mcp_clients
+            assert session_id not in agent._session_tools
 
-        # A transport recovery can retry the full history on the registered log.
+        # Recovery retries the full history, reconnecting failed disk loads.
         agent._conn.session_update = AsyncMock()
-        _run(agent.load_session(session_id))
+        _run(agent.load_session(session_id, mcp_servers=["srv"]))
         assert agent._conn.session_update.await_count == 2
         response.assert_called_once_with(session_id)
