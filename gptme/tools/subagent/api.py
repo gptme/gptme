@@ -518,7 +518,11 @@ def _write_cancel_op(logdir: Path, agent_id: str) -> None:
 
 
 def _wait_for_cached_subagent_result(
-    sa: Subagent, timeout: float = 0.5, poll_interval: float = 0.005
+    sa: Subagent,
+    timeout: float = 0.5,
+    poll_interval: float = 0.005,
+    *,
+    exact: bool = False,
 ) -> ReturnType | None:
     """Briefly wait for a concurrent watchdog/cancel result to hit the cache.
 
@@ -527,7 +531,7 @@ def _wait_for_cached_subagent_result(
     """
     deadline = time.monotonic() + timeout
     while True:
-        cached_result = sa._cached_result()
+        cached_result = sa._cached_result(exact=exact)
         if cached_result is not None:
             return cached_result
 
@@ -537,7 +541,7 @@ def _wait_for_cached_subagent_result(
         time.sleep(min(poll_interval, remaining))
 
 
-def subagent(
+def _spawn_subagent(
     agent_id: str,
     prompt: str,
     mode: Literal["executor", "planner"] = "executor",
@@ -975,7 +979,7 @@ def subagent(
             _timer.start()
 
         try:
-            return _exec._run_planner(
+            _exec._run_planner(
                 agent_id,
                 prompt,
                 subtasks,
@@ -991,6 +995,7 @@ def subagent(
                 parent_branch=parent_branch,
                 reasoning_effort=reasoning_effort,
             )
+            return None
         finally:
             if _timer is not None:
                 _timer.cancel()
@@ -1638,6 +1643,14 @@ def subagent(
         _timer.daemon = True
         _timer.start()
 
+    return sa
+
+
+@functools.wraps(_spawn_subagent, assigned=("__module__", "__doc__"))
+def subagent(*args: Any, **kwargs: Any) -> None:
+    # The public fire-and-forget API does not expose the attempt handle.
+    _spawn_subagent(*args, **kwargs)
+
 
 def _timeout_subagent(
     agent_id: str, max_time: float, expected_run: Subagent | None = None
@@ -1711,9 +1724,13 @@ def subagent_cancel(agent_id: str) -> str:
     Returns:
         A human-readable status message
     """
-    sa = _find_subagent(agent_id, control=True)
+    return _cancel_subagent(agent_id)
 
-    if sa is None:
+
+def _cancel_subagent(agent_id: str, *, _attempt: Subagent | None = None) -> str:
+    sa = _attempt if _attempt is not None else _find_subagent(agent_id, control=True)
+
+    if sa is None or sa.agent_id != agent_id:
         raise ValueError(f"Subagent with ID {agent_id} not found.")
 
     if not sa.is_running():
@@ -2759,14 +2776,14 @@ def subagent_status(agent_id: str) -> dict:
 
 
 def _wait_for_subprocess_outcome(
-    sa: Subagent, launcher: threading.Thread, timeout: float
+    sa: Subagent, launcher: threading.Thread, timeout: float, *, exact: bool = False
 ) -> ReturnType:
     """Wait for publication of the outcome, independently of launcher cleanup."""
     deadline = time.monotonic() + timeout
     while True:
         if not launcher.is_alive():
-            return sa.status()
-        cached = sa._cached_result()
+            return sa.status(_exact=exact)
+        cached = sa._cached_result(exact=exact)
         if cached is not None:
             return cached
         remaining = deadline - time.monotonic()
@@ -2775,7 +2792,6 @@ def _wait_for_subprocess_outcome(
         launcher.join(timeout=min(remaining, 0.05))
 
 
-@_without_inprocess_cwd_pin
 def subagent_wait(
     agent_id: str, timeout: int = 60, max_result_chars: int = 2000
 ) -> dict:
@@ -2791,18 +2807,30 @@ def subagent_wait(
     Returns:
         Status dict with 'status' and 'result' keys
     """
-    # Use the most recently spawned entry — _subagents is append-only, so
-    # reversed() finds the newest match when the same agent_id is reused.
-    sa = _find_subagent(agent_id, newest=True)
+    return _wait_subagent(agent_id, timeout, max_result_chars)
 
-    if sa is None:
+
+@_without_inprocess_cwd_pin
+def _wait_subagent(
+    agent_id: str,
+    timeout: int = 60,
+    max_result_chars: int = 2000,
+    *,
+    _attempt: Subagent | None = None,
+) -> dict:
+    # Public waits resolve the newest attempt. The pipeline can supply its
+    # original handle instead, including when an ID is reused mid-wait.
+    sa = _attempt if _attempt is not None else _find_subagent(agent_id, newest=True)
+    exact = _attempt is not None
+
+    if sa is None or sa.agent_id != agent_id:
         raise ValueError(f"Subagent with ID {agent_id} not found.")
 
     logger.info(f"Waiting for subagent {agent_id} to finish...")
 
     status = None
     if sa.execution_mode == "subprocess" and sa.thread:
-        status = _wait_for_subprocess_outcome(sa, sa.thread, timeout)
+        status = _wait_for_subprocess_outcome(sa, sa.thread, timeout, exact=exact)
     elif sa.execution_mode == "subprocess" and sa.process:
         try:
             sa.process.wait(timeout=timeout)
@@ -2825,12 +2853,12 @@ def subagent_wait(
         sa.thread.join(timeout=timeout)
 
     if status is None:
-        # A shadowed run must not read the agent_id-keyed cache; sa.status()
-        # reports its own outcome.
+        # Shadowed runs report their own outcome via sa.status() instead of
+        # polling the agent_id-keyed cache.
         if sa.is_running() and not sa.shadowed:
-            status = _wait_for_cached_subagent_result(sa)
+            status = _wait_for_cached_subagent_result(sa, exact=exact)
         if status is None:
-            status = sa.status()
+            status = sa.status(_exact=exact)
     result_dict = asdict(status)
 
     # Apply output_schema parsing before truncation — the parsed object may be

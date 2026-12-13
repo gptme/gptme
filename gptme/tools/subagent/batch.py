@@ -23,8 +23,11 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal, cast
 
-from .api import _without_inprocess_cwd_pin, subagent, subagent_cancel, subagent_wait
-from .types import ReturnType, SubagentBudget
+from .api import _cancel_subagent as subagent_cancel
+from .api import _spawn_subagent as subagent
+from .api import _wait_subagent as subagent_wait
+from .api import _without_inprocess_cwd_pin
+from .types import ReturnType, Subagent, SubagentBudget
 
 logger = logging.getLogger(__name__)
 
@@ -1122,6 +1125,44 @@ def _subagent_parallel_capped(
     return raw_results
 
 
+@dataclass
+class _PipelineStage:
+    """An exact spawned attempt and its terminal result, once observed."""
+
+    agent_id: str
+    attempt: Subagent
+    result: dict | None = None
+
+    def output_tokens(self, result: dict | None) -> int | None:
+        count = result.get("output_tokens") if result is not None else None
+        if type(count) is int and count >= 0:
+            return count
+        # A terminal outcome can be published before wait() hands it to the
+        # worker. Cancelled or running stages may only have usage in the log.
+        try:
+            cached = self.attempt._cached_result(exact=True)
+            if cached is not None:
+                count = cached.output_tokens
+                if type(count) is int and count >= 0:
+                    return count
+            # A continuation shares this file but not this stage's budget.
+            if self.attempt._logdir_reused():
+                return None
+            _, count = self.attempt._read_token_stats()
+            if self.attempt._logdir_reused():
+                return None
+            return count if type(count) is int and count >= 0 else None
+        except Exception:
+            # Missing or malformed statistics never fail the pipeline.
+            return None
+
+    def cancel(self) -> None:
+        try:
+            subagent_cancel(self.agent_id, _attempt=self.attempt)
+        except Exception:
+            pass
+
+
 @_without_inprocess_cwd_pin
 def subagent_pipeline(
     items: list[tuple[str, str]],
@@ -1175,6 +1216,9 @@ def subagent_pipeline(
             and tools, no workspace files). Pass ``None`` (default) for the full
             inherited workspace context. Only applies to thread-mode subagents.
         redact_secrets: If True (default), redact secrets from workspace context.
+        budget: Shared output-token budget. On timeout, counts usage already
+            available from registered stages before returning; later/unreported
+            usage is not included.
 
     Returns:
         List of lists of result dicts. ``results[i][j]`` is the result dict for
@@ -1222,13 +1266,10 @@ def subagent_pipeline(
     # Set once the caller's deadline passes. Worker threads check it before
     # spawning a stage so no new subagent starts after the pipeline returned.
     stop_event = threading.Event()
-    # Successfully spawned stages without a terminal result, so the caller
-    # can cancel them before returning.
-    inflight_ids: set[str] = set()
-    inflight_lock = threading.Lock()
-    # Serializes the stop_event check with budget.record(), preventing a late
-    # worker from mutating the shared budget after the pipeline returned.
-    budget_lock = threading.Lock()
+    # Keep an attempt pending until its terminal result has been accounted
+    # for. The stop sweep takes ownership of any attempts still pending.
+    pending: dict[int, _PipelineStage] = {}
+    pending_lock = threading.Lock()
 
     def process_item(item_idx: int, item_id_prefix: str, item_prompt: str) -> None:
         prev_result_text = ""
@@ -1263,7 +1304,7 @@ def subagent_pipeline(
                 # a stage when its prompt alone used up the time left.
                 if stop_event.is_set() or time.monotonic() >= deadline:
                     return
-                subagent(
+                attempt = subagent(
                     agent_id=agent_id,
                     prompt=stage_prompt,
                     use_subprocess=use_subprocess,
@@ -1278,18 +1319,15 @@ def subagent_pipeline(
                     context_window=context_window,
                     redact_secrets=redact_secrets,
                 )
-                # Register only after spawn succeeds. If the caller has
-                # already stopped, its sweep cannot see this stage; cancel it
-                # here instead.
-                with inflight_lock:
+                stage = _PipelineStage(agent_id, attempt)
+                with pending_lock:
                     stopped = stop_event.is_set()
                     if not stopped:
-                        inflight_ids.add(agent_id)
+                        pending[item_idx] = stage
                 if stopped:
-                    try:
-                        subagent_cancel(agent_id)
-                    except Exception:
-                        pass
+                    # A late spawn missed the caller's snapshot. Stop the
+                    # exact attempt but never mutate the returned budget.
+                    stage.cancel()
                     return
 
                 while True:
@@ -1305,65 +1343,43 @@ def subagent_pipeline(
                         agent_id,
                         timeout=math.ceil(remaining_wait),
                         max_result_chars=0,  # full result for schema parsing
+                        _attempt=attempt,
                     )
                     if result.get("status") != "running":
+                        with pending_lock:
+                            if stop_event.is_set():
+                                return
+                            # Publish the terminal snapshot before resolving usage.
+                            stage.result = result
                         break
             except Exception as exc:
-                # A wait error is not a terminal agent result. Leave the ID
-                # registered for the caller's sweep; a worker that raises
-                # after the deadline must not cancel the same ID again.
+                # A wait error is not terminal. Leave the attempt pending
+                # for the caller to cancel and account for if it spawned.
                 result = {"status": "failure", "result": str(exc)}
             else:
-                with inflight_lock:
-                    inflight_ids.discard(agent_id)
-
-            # Record output tokens in the shared budget. Skip when the pipeline
-            # has already returned: abandoned threads must not affect the
-            # caller's next-batch spawn decisions.
-            if budget is not None:
-                out_tok = result.get("output_tokens")
-                if out_tok is None:
-                    try:
-                        from .types import _subagents, _subagents_lock
-
-                        with _subagents_lock:
-                            # Use the last match — _subagents is append-only so the
-                            # most recently spawned entry for this agent_id is last.
-                            # next() with a forward iterator would return the oldest
-                            # (stale) entry when the same id is reused across runs.
-                            sa = next(
-                                (
-                                    s
-                                    for s in reversed(_subagents)
-                                    if s.agent_id == agent_id
-                                ),
-                                None,
-                            )
-                        if sa:
-                            _, out_tok = sa._read_token_stats()
-                    except Exception:
-                        pass
-                if out_tok is not None:
-                    with budget_lock:
-                        if not stop_event.is_set():
-                            budget.record(out_tok)
+                if stop_event.is_set():
+                    return
+                out_tok = stage.output_tokens(result) if budget is not None else None
+                with pending_lock:
+                    if stop_event.is_set():
+                        return
+                    if budget is not None and out_tok is not None:
+                        budget.record(out_tok)
+                    del pending[item_idx]
 
             # The pipeline already handed a timeout snapshot to the caller;
             # don't publish late results or advance to the next stage.
-            if stop_event.is_set():
-                return
-
             with results_lock:
+                if stop_event.is_set():
+                    return
                 all_results[item_idx][stage_idx] = result
-            if result.get("status") != "success":
-                # On failure/budget_exceeded, mark remaining stages as skipped
-                with results_lock:
+                if result.get("status") != "success":
                     for remaining in range(stage_idx + 1, len(stages)):
                         all_results[item_idx][remaining] = {
                             "status": "skipped",
                             "result": f"Skipped: stage {stage_idx} failed",
                         }
-                return
+                    return
             prev_result_text = result.get("result") or ""
             if "\n\nFull log: " in prev_result_text:
                 prev_result_text = prev_result_text.split("\n\nFull log: ", 1)[0]
@@ -1383,18 +1399,20 @@ def subagent_pipeline(
         remaining = max(0.0, deadline - time.monotonic())
         t.join(timeout=remaining)
 
-    # Stop workers from starting later stages, then cancel any stage still in
-    # flight, including one whose wait raised before the deadline.
-    # Setting it under budget_lock orders the stop against budget.record().
-    with budget_lock:
+    # Stop workers and take over accounting for every registered attempt they
+    # haven't charged. Cancel first, then collect best-effort usage available
+    # before return, not unreported usage from a still-unwinding request.
+    with pending_lock:
         stop_event.set()
-    with inflight_lock:
-        inflight_snapshot = list(inflight_ids)
-    for aid in inflight_snapshot:
-        try:
-            subagent_cancel(aid)
-        except Exception:
-            pass
+        unfinished = [(stage, stage.result) for stage in pending.values()]
+    for stage, result in unfinished:
+        if result is None:
+            stage.cancel()
+    if budget is not None:
+        for stage, result in unfinished:
+            out_tok = stage.output_tokens(result)
+            if out_tok is not None:
+                budget.record(out_tok)
 
     with results_lock:
         # Fill any missing results (thread timed out before join). Threads may

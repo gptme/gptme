@@ -841,7 +841,7 @@ class Subagent:
             return self.thread.is_alive()
         return False
 
-    def _cached_result(self) -> ReturnType | None:
+    def _cached_result(self, *, exact: bool = False) -> ReturnType | None:
         """Return this run's cached terminal result, never another run's.
 
         Takes ``_subagents_lock`` (a plain Lock): never call it, or anything
@@ -858,16 +858,16 @@ class Subagent:
                 if not (
                     holder is not None
                     and holder is not self
-                    and holder.parent_logdir != self.parent_logdir
+                    and (exact or holder.parent_logdir != self.parent_logdir)
                 ):
                     with _subagent_results_lock:
                         return _subagent_results.get(self.agent_id)
         if not shadowed:
-            # Another conversation's concurrent run holds the agent_id slot
-            # (gptme/gptme#4990), and its launch cleared whatever this run had
-            # published there. Only this run's own persisted outcome (keyed by
-            # its generation) is its result: an earlier timeout or cancel must
-            # stay visible even while a stuck thread delays the demotion.
+            # A different attempt holds the agent_id slot, and its launch
+            # cleared whatever this run had published there. Only this run's
+            # own persisted outcome (keyed by generation) is its result.
+            # An earlier timeout or cancel must stay visible even while a
+            # stuck thread delays the demotion.
             from .persistence import load_subagent_outcome
 
             return load_subagent_outcome(self)
@@ -884,13 +884,39 @@ class Subagent:
                     object.__setattr__(self, "shadowed_outcome", loaded)
         return self.shadowed_outcome
 
-    def status(self) -> ReturnType:
-        cached_result = self._cached_result()
+    def _logdir_reused(self) -> bool:
+        """Whether another generation can write this attempt's transcript."""
+        with _subagents_lock:
+            if any(
+                other.logdir == self.logdir and other.started_at != self.started_at
+                for registry in (_subagents, _shadowed_subagents)
+                for other in registry
+            ):
+                return True
+        # Another ID handoff may have removed the continuation from memory.
+        from .persistence import load_subagent_meta
+
+        current = load_subagent_meta(self.logdir)
+        return current is not None and current.started_at != self.started_at
+
+    def status(self, *, _exact: bool = False) -> ReturnType:
+        cached_result = self._cached_result(exact=_exact)
         if cached_result is not None:
             return cached_result
         if self.is_running():
             return ReturnType("running")
-        return self._read_log()
+        if _exact and self._logdir_reused():
+            return ReturnType(
+                "failure", "The subagent log is shared with a continuation"
+            )
+        result = self._read_log(exact=_exact)
+        if _exact and self._logdir_reused():
+            # Continuation publishes its new generation before writing. Don't
+            # use a result read from the transcript during that handoff.
+            return ReturnType(
+                "failure", "The subagent log is shared with a continuation"
+            )
+        return result
 
     def _yield_result(
         self, terminal_msg: "Message", trailing: "list[Message]"
@@ -944,14 +970,14 @@ class Subagent:
             + f"Checkpoint: {self.logdir / CHECKPOINT_FILENAME}",
         )
 
-    def _read_log(self) -> ReturnType:
+    def _read_log(self, *, exact: bool = False) -> ReturnType:
         """Read result from cache or conversation log, bypassing thread-liveness check.
 
         Safe to call from within a completion handler (e.g. the run_subagent thread),
         where status() would incorrectly return "running" because the thread is alive.
         """
         # Return cached result if available (set by cancel or subprocess completion)
-        cached_result = self._cached_result()
+        cached_result = self._cached_result(exact=exact)
         if cached_result is not None:
             return cached_result
 
