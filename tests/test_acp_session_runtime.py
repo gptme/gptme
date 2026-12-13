@@ -590,6 +590,68 @@ def test_use_acp_step_forwards_model_to_runtime(
     assert sess.acp_runtime.model == "openai/gpt-4o-mini"
 
 
+@pytest.mark.timeout(20)
+def test_acp_step_model_switch_reaches_live_session(
+    monkeypatch, client: FlaskClient, tmp_path
+):
+    """A model change after the first ACP turn must reach the live ACP session."""
+    import gptme.server.acp_session_runtime as rt_mod
+    import gptme.server.session_step as sessions_mod
+
+    created: list[_DummyClient] = []
+
+    def _factory(*args, **kwargs):
+        c = _DummyClient(*args, **kwargs)
+        created.append(c)
+        return c
+
+    monkeypatch.setattr(rt_mod, "GptmeAcpClient", _factory)
+    monkeypatch.setattr(sessions_mod, "trigger_hook", lambda *args, **kwargs: [])
+
+    conv = _make_v2_conversation(client)
+    conversation_id = conv["conversation_id"]
+    session_id = conv["session_id"]
+
+    from gptme.server.api_v2_sessions import SessionManager
+
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+
+    def _run_step(content: str, model: str) -> None:
+        before = len([e for e in session.events if e["type"] == "step_complete"])
+        resp = client.post(
+            f"/api/v2/conversations/{conversation_id}",
+            json={"role": "user", "content": content},
+        )
+        assert resp.status_code == 200
+        resp = client.post(
+            f"/api/v2/conversations/{conversation_id}/step",
+            json={"session_id": session_id, "use_acp": True, "model": model},
+        )
+        assert resp.status_code == 200, resp.get_json()
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            done = len([e for e in session.events if e["type"] == "step_complete"])
+            if done > before and not session.generating:
+                return
+            time.sleep(0.05)
+        raise AssertionError("ACP step did not complete")
+
+    try:
+        _run_step("first turn", "openai/gpt-4o-mini")
+        _run_step("second turn", "openai/gpt-4o")
+    finally:
+        if session.acp_runtime is not None:
+            session.acp_runtime.terminate_subprocess_sync(timeout=1.0)
+            session.acp_runtime._stop_loop()
+
+    assert len(created) == 1
+    assert created[0].set_model_calls == [
+        ("sess-test", "openai/gpt-4o-mini"),
+        ("sess-test", "openai/gpt-4o"),
+    ]
+
+
 def test_use_acp_step_forwards_max_tokens_to_runtime(
     monkeypatch, client: FlaskClient, tmp_path
 ):
