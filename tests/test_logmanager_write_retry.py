@@ -1,6 +1,7 @@
 """Regression coverage for retrying failed transcript writes."""
 
 from datetime import datetime, timezone
+from os import stat_result
 from pathlib import Path
 from typing import Literal
 
@@ -240,3 +241,164 @@ def test_write_jsonl_retry_does_not_adopt_divergent_rewrite(
     recovered = stale.write_jsonl(jsonl_file, append=True)
     assert [m.content for m in recovered.messages] == ["p", "x", "y"]
     assert [m.content for m in Log.read_jsonl(jsonl_file)] == ["p", "x", "y"]
+
+
+def _failed_undo_rebase(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Log]:
+    """Publish [p, y] but leave the stale cursor at [p, x]."""
+    output = tmp_path / "conversation.jsonl"
+    prompt = Message("user", "p")
+    stale = Log([prompt, Message("assistant", "x")]).write_jsonl(output, append=True)
+    Log([prompt]).write_jsonl(output)
+    stale = stale.append(Message("assistant", "y"))
+    real_sync = manager_module.sync_directory
+
+    def fail_sync(path: Path) -> None:
+        monkeypatch.setattr(manager_module, "sync_directory", real_sync)
+        raise OSError("injected directory I/O failure")
+
+    monkeypatch.setattr(manager_module, "sync_directory", fail_sync)
+    with pytest.raises(OSError, match="injected directory I/O failure"):
+        stale.write_jsonl(output, append=True)
+    assert [m.content for m in Log.read_jsonl(output)] == ["p", "y"]
+    return output, stale
+
+
+@pytest.mark.parametrize("partial", [False, True], ids=["all-retained", "some-missing"])
+def test_write_jsonl_retry_after_undo_does_not_repeat_published_append(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    """A replacement can preserve our guarded append before we acknowledge it."""
+    output, stale = _failed_undo_rebase(tmp_path, monkeypatch)
+    extra = Message("assistant", "z")
+    stale = stale.append(extra)
+    missing = Message(
+        "assistant", "w", timestamp=datetime(2026, 1, 1, tzinfo=timezone.utc)
+    )
+    if partial:
+        stale = stale.append(missing)
+    foreign = missing.replace(timestamp=datetime(2026, 1, 2, tzinfo=timezone.utc))
+    real_append = manager_module._append_payload_if_size
+    replaced: list[Message] = []
+
+    def replace_after_append(
+        path: Path,
+        payload: str,
+        expected_size: int,
+        expected_file_id: tuple[int, int] | None = None,
+    ) -> tuple[Literal["ok", "mismatch", "raced"], int, tuple[int, int] | None]:
+        monkeypatch.setattr(manager_module, "_append_payload_if_size", real_append)
+        result = real_append(path, payload, expected_size, expected_file_id)
+        assert result[0] == "ok"
+        disk = Log.read_jsonl(path)
+        assert [m.content for m in disk] == (
+            ["p", "y", "z", "w"] if partial else ["p", "y", "z"]
+        )
+        if partial:
+            disk = disk.pop()
+        disk = disk.append(foreign)
+        disk.write_jsonl(path)
+        replaced.extend(disk.messages)
+        return result
+
+    monkeypatch.setattr(manager_module, "_append_payload_if_size", replace_after_append)
+    with pytest.raises(BlockingIOError, match="transcript changed during undo retry"):
+        stale.write_jsonl(output, append=True)
+    assert [m.content for m in replaced] == ["p", "y", "z", "w"]
+    prefix = output.read_bytes()
+
+    recovered = stale.write_jsonl(output, append=True)
+    expected = [*replaced, missing] if partial else replaced
+    assert [m.to_dict() for m in recovered] == [m.to_dict() for m in expected]
+    assert [m.to_dict() for m in Log.read_jsonl(output)] == [
+        m.to_dict() for m in expected
+    ]
+    assert output.read_bytes().startswith(prefix)
+
+
+def test_write_jsonl_retry_does_not_ack_append_that_missed_its_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An identical foreign row is not ours if the helper wrote nothing."""
+    output, stale = _failed_undo_rebase(tmp_path, monkeypatch)
+    extra = Message("assistant", "z")
+    stale = stale.append(extra)
+    real_append = manager_module._append_payload_if_size
+
+    def foreign_at_guard(
+        path: Path,
+        payload: str,
+        expected_size: int,
+        expected_file_id: tuple[int, int] | None = None,
+    ) -> tuple[Literal["ok", "mismatch", "raced"], int, tuple[int, int] | None]:
+        monkeypatch.setattr(manager_module, "_append_payload_if_size", real_append)
+        Log.read_jsonl(path).append(extra).write_jsonl(path, append=True)
+        result = real_append(path, payload, expected_size, expected_file_id)
+        assert result[0] == "mismatch"
+        return result
+
+    monkeypatch.setattr(manager_module, "_append_payload_if_size", foreign_at_guard)
+    with pytest.raises(BlockingIOError, match="transcript changed during undo retry"):
+        stale.write_jsonl(output, append=True)
+    assert [m.content for m in Log.read_jsonl(output)] == ["p", "y", "z"]
+
+    recovered = stale.write_jsonl(output, append=True)
+    assert [m.content for m in recovered] == ["p", "y", "z", "z"]
+    assert [m.to_dict() for m in recovered] == [
+        m.to_dict() for m in Log.read_jsonl(output)
+    ]
+
+
+def test_write_jsonl_retry_keeps_append_between_size_check_and_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use the on-disk order when the guard observes another append after writing."""
+    output, stale = _failed_undo_rebase(tmp_path, monkeypatch)
+    extra = Message("assistant", "z")
+    stale = stale.append(extra)
+    foreign = Message("user", "w")
+    real_append = manager_module._append_payload_if_size
+    real_fstat = manager_module.os.fstat
+    published = False
+
+    def raced_append(
+        path: Path,
+        payload: str,
+        expected_size: int,
+        expected_file_id: tuple[int, int] | None = None,
+    ) -> tuple[Literal["ok", "mismatch", "raced"], int, tuple[int, int] | None]:
+        def stat_then_publish(fd: int) -> stat_result:
+            nonlocal published
+            before = real_fstat(fd)
+            if not published:
+                published = True
+                Log.read_jsonl(path).append(foreign).write_jsonl(path, append=True)
+            return before
+
+        with monkeypatch.context() as patch:
+            patch.setattr(manager_module.os, "fstat", stat_then_publish)
+            result = real_append(path, payload, expected_size, expected_file_id)
+        assert result[0] == "raced"
+        return result
+
+    monkeypatch.setattr(manager_module, "_append_payload_if_size", raced_append)
+    recovered = stale.write_jsonl(output, append=True)
+    assert published
+    assert [m.content for m in recovered] == ["p", "y", "w", "z"]
+    assert [m.to_dict() for m in recovered] == [
+        m.to_dict() for m in Log.read_jsonl(output)
+    ]
+
+
+def test_write_jsonl_retry_does_not_overwrite_unfinished_foreign_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output, stale = _failed_undo_rebase(tmp_path, monkeypatch)
+    with output.open("ab") as file:
+        file.write(b'{"role":"user","content":"still writing')
+    saved = output.read_bytes()
+
+    with pytest.raises(BlockingIOError, match="incomplete undo retry transcript"):
+        stale.write_jsonl(output, append=True)
+    assert output.read_bytes() == saved

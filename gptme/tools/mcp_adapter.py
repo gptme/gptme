@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 from gptme.config import Config, MCPConfig, MCPServerConfig, get_config, set_config
 
 from ..message import Message
+from ..util import serialized
 from ..util.ask_execute import execute_with_confirmation
 from .base import (
     MAX_MCP_SERVER_DESCRIPTION_LENGTH,
@@ -857,6 +858,9 @@ def _mcp_layer_for_server(
     return config.user.mcp, None
 
 
+# Check-to-publish is one step: overlapping loads of a name would each connect
+# and the overwritten client would never close (gptme/gptme#5985).
+@serialized
 def load_mcp_server(
     name: str,
     config_override: dict | None = None,

@@ -233,6 +233,12 @@ def _append_covers_foreign_bytes(
     return written_size - _text_append_bytes(payload) != expected
 
 
+def _jsonl_row_fingerprint(row: str) -> bytes:
+    """Compare complete serialized rows independent of JSON object key order."""
+    normalized = json.dumps(json.loads(row), sort_keys=True)
+    return hashlib.sha256(normalized.encode("utf-8")).digest()
+
+
 @dataclass(frozen=True)
 class _UndoRebase:
     """Fingerprint of the exact JSONL prefix replaced before a failed sync."""
@@ -240,6 +246,8 @@ class _UndoRebase:
     rows: int
     saved_pending: int
     digest: bytes
+    # Pending offsets whose guarded writes completed before acknowledgment.
+    emitted: dict[int, bytes] = field(default_factory=dict)
 
 
 @dataclass
@@ -552,12 +560,36 @@ class Log:
         # before acknowledging its contents or appending any additional rows.
         sync_directory(target.parent)
         file_id = (info.st_dev, info.st_ino)
-        extra = pending[rebase.saved_pending :]
+        retained: Counter[bytes] = Counter()
+        if rebase.emitted:
+            fingerprints = set(rebase.emitted.values())
+            for msg in messages[rebase.rows :]:
+                fingerprint = _jsonl_row_fingerprint(json.dumps(msg.to_dict()))
+                if fingerprint in fingerprints:
+                    retained[fingerprint] += 1
+        extra: list[tuple[int, Message, str, bytes]] = []
+        for offset, msg in enumerate(
+            pending[rebase.saved_pending :], start=rebase.saved_pending
+        ):
+            row = json.dumps(msg.to_dict())
+            fingerprint = _jsonl_row_fingerprint(row)
+            if rebase.emitted.get(offset) == fingerprint and retained[fingerprint]:
+                # Like the regular append retry, consume each exact row once.
+                retained[fingerprint] -= 1
+            else:
+                extra.append((offset, msg, row, fingerprint))
         if extra:
-            payload = "".join(json.dumps(msg.to_dict()) + "\n" for msg in extra)
+            payload = "".join(row + "\n" for _, _, row, _ in extra)
             status, read_size, actual_id = _append_payload_if_size(
                 target, payload, read_size, file_id
             )
+            if status != "mismatch":
+                # Even a raced write reported by the helper emitted all rows.
+                # On an inode change, only rows retained in the next verified
+                # snapshot will be skipped; those lost with the old inode retry.
+                rebase.emitted.update(
+                    (offset, fingerprint) for offset, _, _, fingerprint in extra
+                )
             current = target.stat()
             if status == "mismatch" or actual_id != (current.st_dev, current.st_ino):
                 # Another writer changed the snapshot; let the caller retry
@@ -572,7 +604,7 @@ class Log:
                         errno.EAGAIN, "transcript changed during undo retry", target
                     )
                 return latest
-            messages.extend(extra)
+            messages.extend(msg for _, msg, _, _ in extra)
         return self.replace(
             loaded=None,
             messages=messages,
