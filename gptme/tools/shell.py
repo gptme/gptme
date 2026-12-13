@@ -457,6 +457,21 @@ def _get_max_output_bytes() -> int:
     return limit
 
 
+def _is_shell_return_marker(line: str, delimiter: str) -> bool:
+    """Return True when ``line`` is the expanded shell completion marker.
+
+    Under ``set -x``/``set -v`` bash echoes the injected
+    ``printf 'ReturnCode:%s ... <delimiter>'`` source line to stderr. That
+    trace contains both the delimiter and ``ReturnCode:`` but leaves ``%s``
+    unexpanded, so only the real marker on stdout matches the numeric form.
+    """
+    rc_pos = line.rfind("ReturnCode:")
+    if rc_pos < 0:
+        return False
+    marker = line[rc_pos:]
+    return delimiter in marker and re.match(r"ReturnCode:\d+ ", marker) is not None
+
+
 def _strip_shell_return_marker(raw: bytes, delimiter: str) -> bytes:
     """Strip the shell-injected return marker from a raw output chunk.
 
@@ -1660,7 +1675,7 @@ class ShellSession:
                                     )
                             continue
 
-                        if "ReturnCode:" in line and delimiter_pattern in line:
+                        if _is_shell_return_marker(line, delimiter_pattern):
                             # Extract any command output that precedes the
                             # delimiter on the same line.  This happens when
                             # command output lacks a trailing newline (e.g.
@@ -2135,7 +2150,9 @@ class ShellSession:
                                     )
                             continue
 
-                        if "ReturnCode:" in line and delimiter_pattern in line:
+                        if fd == self.stdout_fd and _is_shell_return_marker(
+                            line, delimiter_pattern
+                        ):
                             # Extract any command output that precedes the
                             # delimiter on the same line.  This happens when
                             # command output lacks a trailing newline (e.g.
