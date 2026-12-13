@@ -984,6 +984,28 @@ flow, so existing static-token setups keep working unchanged. Set
 <p>A session that cannot open a browser (server mode, CI) fails with an actionable
 error instead of waiting for a redirect: authorize once interactively to fill the
 cache, or keep using static headers.</p>
+<p>Some servers do not support dynamic client registration and expect an OAuth app
+you create in their developer settings. Register it with the redirect URI
+<code class="docutils literal notranslate"><span class="pre">http://127.0.0.1:&lt;port&gt;/callback</span></code>, then configure it on the server:</p>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[[mcp.servers]]</span>
+<span class="n">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"example"</span>
+<span class="n">url</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"https://mcp.example.com/mcp"</span>
+<span class="n">oauth_client_id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"your-client-id"</span>
+<span class="n">oauth_redirect_port</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">33418</span>
+<span class="c1"># Optional, for confidential clients (user config only):</span>
+<span class="n">oauth_client_secret_env</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"EXAMPLE_OAUTH_CLIENT_SECRET"</span>
+</pre></div>
+</div>
+<p>gptme then uses that client instead of registering one. Cached access and refresh
+tokens work even when another session holds the redirect port; opening the browser
+for a new authorization requires that port to be free.</p>
+<p>For confidential clients, put the server definition in your <strong>user config</strong>. The
+URL, command, arguments, non-secret environment/header values, client id, redirect
+port and secret variable name must match that user entry before gptme reads the
+variable. A project or conversation definition cannot independently choose a
+process environment variable to transmit. The client secret is never cached on
+disk. Static-client tokens use a separate cache from dynamically registered
+clients, so removing <code class="docutils literal notranslate"><span class="pre">oauth_client_id</span></code> returns to dynamic registration.</p>
 </section>
 <section id="large-tool-results">
 <h3>Large tool results<a class="headerlink" href="#large-tool-results" title="Link to this heading">#</a></h3>
