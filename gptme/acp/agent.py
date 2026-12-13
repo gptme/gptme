@@ -18,6 +18,7 @@ from functools import partial
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from weakref import WeakValueDictionary
 
 from ..config import ChatConfig, MCPServerConfig, get_config, get_project_config
 from ..constants import INTERRUPT_CONTENT
@@ -30,7 +31,7 @@ from ..init import init
 from ..llm.models import get_default_model, set_default_model
 from ..logmanager import LogManager, get_conversations
 from ..model_attestation import record_runtime_selection
-from ..prompts import get_prompt
+from ..prompts import get_prompt, prompt_tools
 from ..session import SessionRegistry
 from ..tools import ToolUse, get_tools, set_tools
 from ..tools.mcp_adapter import create_mcp_tools
@@ -113,6 +114,7 @@ class _TurnCancelled(BaseException):
 # How long prompt() waits, after session/cancel, for the worker to stop at a
 # checkpoint and hand back its partial output before answering "cancelled".
 _CANCEL_GRACE_S = 1.0
+_REPLAY_SEND_TIMEOUT_S = 5.0
 
 # How long an update still being written when Stop arrives keeps its session
 # from being reopened. A client that stopped reading may never finish the write.
@@ -232,6 +234,26 @@ def _agent_info() -> Any:
     except Exception:
         gptme_version = "unknown"
     return _Impl(name="gptme", title="gptme ACP Agent", version=gptme_version)
+
+
+def _agent_capabilities() -> Any:
+    """Build the agentCapabilities for InitializeResponse.
+
+    ``load_session`` tells clients they may resume a conversation with
+    ``session/load``, and ``session_capabilities.list`` that ``session/list``
+    finds the conversations to resume; clients call neither unless advertised.
+    """
+    from acp.schema import AgentCapabilities
+
+    try:
+        from acp.schema import SessionCapabilities, SessionListCapabilities
+    except ImportError:
+        # Older SDKs predate session capabilities; loadSession still works.
+        return AgentCapabilities(load_session=True)
+    return AgentCapabilities(
+        load_session=True,
+        session_capabilities=SessionCapabilities(list=SessionListCapabilities()),
+    )
 
 
 def _auth_methods() -> list:
@@ -363,7 +385,14 @@ class GptmeAgent:
         # ACP host-supplied tools and their owned MCP clients. Host definitions
         # never enter persistent config or the process-global MCP registries.
         self._session_tools: dict[str, list[Any]] = {}
+        self._session_tool_prompts: dict[str, list[Message]] = {}
+        self._active_commands: set[str] = set()
         self._session_mcp_clients: dict[str, dict[str, Any]] = {}
+        # Serialize disk restore and replay for overlapping loads of the same id.
+        # Holders and waiters retain their lock; idle session IDs need no entry.
+        self._session_load_locks: WeakValueDictionary[str, asyncio.Lock] = (
+            WeakValueDictionary()
+        )
         # Per-session mode (default: "default", can be "auto" for no-confirm)
         self._session_modes: dict[str, str] = {}
         # Phase 2: Track active tool calls per session
@@ -915,6 +944,7 @@ class GptmeAgent:
                 logger.error(self._init_error)
                 return _check_acp_import(InitializeResponse, "InitializeResponse")(
                     protocol_version=protocol_version,
+                    agent_capabilities=_agent_capabilities(),
                     agent_info=_agent_info(),
                     auth_methods=_auth_methods(),
                 )
@@ -945,9 +975,57 @@ class GptmeAgent:
         )
         return _InitializeResponse(
             protocol_version=protocol_version,
+            agent_capabilities=_agent_capabilities(),
             agent_info=_agent_info(),
             auth_methods=_auth_methods(),
         )
+
+    async def _create_session_mcp_tools(
+        self, mcp_servers: list[Any] | None
+    ) -> tuple[list[Any], dict[str, Any]]:
+        """Connect the host-supplied MCP servers for one session.
+
+        Returns the injected tools and the clients the session owns.
+        """
+        server_configs = _mcp_server_configs(mcp_servers or [])
+        session_clients: dict[str, Any] = {}
+        if not server_configs:
+            return [], session_clients
+        loop = asyncio.get_running_loop()
+        config = get_config()
+        connecting = loop.run_in_executor(
+            None,
+            lambda: create_mcp_tools(
+                config,
+                servers=server_configs,
+                clients=session_clients,
+                strict=True,
+            ),
+        )
+        try:
+            injected_tools = await asyncio.shield(connecting)
+        except asyncio.CancelledError:
+            # Cancelling an RPC cannot stop its executor thread. Keep an owner
+            # alive until startup finishes, then close even partially made clients.
+            async def close_late_clients() -> None:
+                try:
+                    await connecting
+                except Exception:
+                    logger.debug("Cancelled MCP startup failed", exc_info=True)
+                finally:
+                    await self._close_mcp_clients(list(session_clients.values()))
+                    session_clients.clear()
+
+            self._create_background_task(close_late_clients())
+            raise
+        except Exception:
+            # Defense in depth: create_mcp_tools(strict=True) already closes
+            # clients it owned, but if anything is still in the registry
+            # (or a future caller stores before raising), do not leak them.
+            await self._close_mcp_clients(list(session_clients.values()))
+            session_clients.clear()
+            raise
+        return injected_tools, session_clients
 
     async def new_session(
         self,
@@ -984,30 +1062,9 @@ class GptmeAgent:
             set_tools(self._tools)
 
         base_tools = list(self._tools or get_tools())
-        server_configs = _mcp_server_configs(mcp_servers)
-        session_clients: dict[str, Any] = {}
-        if server_configs:
-            loop = asyncio.get_running_loop()
-            config = get_config()
-            try:
-                injected_tools = await loop.run_in_executor(
-                    None,
-                    lambda: create_mcp_tools(
-                        config,
-                        servers=server_configs,
-                        clients=session_clients,
-                        strict=True,
-                    ),
-                )
-            except Exception:
-                # Defense in depth: create_mcp_tools(strict=True) already closes
-                # clients it owned, but if anything is still in the registry
-                # (or a future caller stores before raising), do not leak them.
-                await self._close_mcp_clients(list(session_clients.values()))
-                session_clients.clear()
-                raise
-        else:
-            injected_tools = []
+        injected_tools, session_clients = await self._create_session_mcp_tools(
+            mcp_servers
+        )
         requested_session_tools = [*base_tools, *injected_tools]
 
         # Resolve per-project model from gptme.toml in the session's cwd.
@@ -1377,6 +1434,11 @@ class GptmeAgent:
                 "Install with: pip install 'gptme[acp]'"
             )
 
+        load_lock = self._session_load_locks.get(session_id)
+        if load_lock is not None and load_lock.locked():
+            _PromptResponse = _check_acp_import(PromptResponse, "PromptResponse")
+            return _PromptResponse(stop_reason="cancelled")
+
         # Surface initialization errors as visible agent messages
         if self._init_error:
             error_chunk = update_agent_message(text_block(f"⚠️ {self._init_error}"))
@@ -1408,6 +1470,12 @@ class GptmeAgent:
         # Handles the case where the deferred task from new_session() hasn't run yet
         # (e.g., early first prompt arriving before asyncio.sleep(0) yields).
         await self._send_available_commands(session_id)
+        # Advertisement yields before the turn is registered. A load can have
+        # started meanwhile; do not append input or emit live chunks into replay.
+        load_lock = self._session_load_locks.get(session_id)
+        if load_lock is not None and load_lock.locked():
+            _PromptResponse = _check_acp_import(PromptResponse, "PromptResponse")
+            return _PromptResponse(stop_reason="cancelled")
 
         session = self._registry.get(session_id)
         if not session:
@@ -1463,9 +1531,14 @@ class GptmeAgent:
         from ..util.content import is_message_command  # fmt: skip
 
         if is_message_command(msg.content):
-            return await self._handle_slash_command(
-                msg, log, session_id, text_block, update_agent_message
-            )
+            # Slash commands emit live chunks without registering a model turn.
+            self._active_commands.add(session_id)
+            try:
+                return await self._handle_slash_command(
+                    msg, log, session_id, text_block, update_agent_message
+                )
+            finally:
+                self._active_commands.discard(session_id)
 
         # Keep buffering state outside the try-block so it's always in scope in
         # the exception handler (including early import/setup failures).
@@ -1673,6 +1746,8 @@ class GptmeAgent:
                 _acp_turn.set(turn)
                 response_msgs: list[Message] = []
                 step_log = list(log.log)
+                # Host tools belong to this live session, never its saved history.
+                step_log[1:1] = self._session_tool_prompts.get(session_id, [])
                 max_steps: int | None = None
                 max_steps_str = os.environ.get("GPTME_MAX_STEPS")
                 if max_steps_str:
@@ -1747,7 +1822,7 @@ class GptmeAgent:
                             log=step_log,
                             stream=True,
                             tool_format="markdown",
-                            workspace=log.workspace,
+                            workspace=workspace,
                             model=effective_model,
                             on_token=on_token,
                             on_tool_execution=on_tool_execution,
@@ -2062,31 +2137,78 @@ class GptmeAgent:
     async def load_session(
         self,
         session_id: str,
+        cwd: str | None = None,
+        mcp_servers: list[Any] | None = None,
         **kwargs: Any,
     ) -> Any:
-        """Load an existing session from persistent log storage.
+        """Resume an existing conversation (ACP ``session/load``).
 
-        Looks up the session by conversation ID in the gptme logs directory.
-        If found, restores the LogManager and registers the session.
+        Looks up the session by conversation ID, in memory first and then in
+        the gptme logs directory. Per the ACP spec, the conversation is replayed
+        to the client as ``session/update`` notifications before responding.
         Returns None if the session doesn't exist on disk, letting the client
         gracefully fall back to creating a new session via new_session().
 
         Args:
             session_id: Conversation ID (e.g. "2025-08-30-jumping-orange-walrus")
+            cwd: Working directory the client opened the session in
+            mcp_servers: MCP servers to connect to, as in new_session(). Only
+                used when the conversation is loaded from disk; a session
+                already in memory keeps the tools it was created with.
 
         Returns:
-            NewSessionResponse if session found, None otherwise
+            LoadSessionResponse if session found, None otherwise
         """
         if not _import_acp():
             return None
 
+        # Do not wait behind cancellation cleanup: callers must get the same
+        # immediate refusal as loads racing a still-finishing prompt worker.
+        if (
+            self._session_is_finishing(session_id)
+            or session_id in self._active_turns
+            or session_id in self._active_commands
+        ):
+            return None
+        lock = self._session_load_locks.setdefault(session_id, asyncio.Lock())
+        async with lock:
+            if session_id in self._active_turns or session_id in self._active_commands:
+                return None
+            try:
+                return await self._load_session(session_id, cwd, mcp_servers)
+            finally:
+                # cancel() must not wait for an executor still connecting a
+                # server. This load keeps ownership and closes late clients.
+                if session_id in self._closing_sessions:
+                    clients = list(
+                        self._session_mcp_clients.get(session_id, {}).values()
+                    )
+                    try:
+                        await self._close_mcp_clients(clients)
+                    finally:
+                        self._cleanup_session(session_id)
+                        self._closing_sessions.discard(session_id)
+
+    async def _load_session(
+        self,
+        session_id: str,
+        cwd: str | None,
+        mcp_servers: list[Any] | None,
+    ) -> Any:
+        """Restore and replay a session while holding its load lock."""
         if self._session_is_finishing(session_id):
             logger.info("load_session: %s still finishing its turn", session_id[:16])
             return None
 
         # Check if already loaded in-memory
-        if self._registry.get(session_id):
+        if session := self._registry.get(session_id):
             logger.info("load_session: %s already in registry", session_id[:16])
+            if cwd:
+                session.cwd = str(Path(cwd).resolve())
+            if session.log is not None:
+                await self._replay_history(session_id, session.log)
+            if session_id in self._closing_sessions:
+                return None
             return self._build_load_session_response(session_id)
 
         # Try to load from persistent storage
@@ -2104,25 +2226,105 @@ class GptmeAgent:
                 create=False,
                 lock=False,
             )
-            self._registry.create(session_id, log=log)
-            logger.info(
-                f"load_session: restored {session_id[:16]} ({len(log.log)} messages)"
-            )
-
-            return self._build_load_session_response(session_id)
         except Exception as e:
             logger.warning("load_session: failed to load %s: %s", session_id[:16], e)
             return None
 
+        if not cwd:
+            try:
+                workspace = ChatConfig.from_logdir(
+                    logdir, create_workspace=False
+                ).workspace
+                cwd = str(workspace) if workspace else None
+            except Exception as e:
+                logger.debug("load_session: no ChatConfig for %s: %s", session_id, e)
+
+        # Raises like new_session() does: a host MCP server that cannot start
+        # is a client configuration error, not a missing conversation.
+        injected_tools, session_clients = await self._create_session_mcp_tools(
+            mcp_servers
+        )
+        if session_id in self._closing_sessions:
+            await self._close_mcp_clients(list(session_clients.values()))
+            return None
+        if injected_tools or session_clients:
+            self._session_tools[session_id] = [
+                *(self._tools or get_tools()),
+                *injected_tools,
+            ]
+            self._session_mcp_clients[session_id] = session_clients
+        if injected_tools:
+            # The saved prompt predates these tools. Add their descriptions to
+            # model input only: persisting them would advertise unavailable tools
+            # when a later process resumes with a different host configuration.
+            self._session_tool_prompts[session_id] = [
+                msg.replace(hide=True)
+                for msg in prompt_tools(
+                    tools=injected_tools,
+                    tool_format="markdown",
+                    model=self._session_models.get(session_id, self._model),
+                )
+            ]
+
+        self._registry.create(
+            session_id, log=log, cwd=str(Path(cwd).resolve()) if cwd else None
+        )
+        logger.info(
+            f"load_session: restored {session_id[:16]} ({len(log.log)} messages)"
+        )
+        await self._replay_history(session_id, log)
+        if session_id in self._closing_sessions:
+            return None
+        return self._build_load_session_response(session_id)
+
+    async def _replay_history(self, session_id: str, log: LogManager) -> None:
+        """Stream the visible conversation to the client, oldest first.
+
+        User messages become ``user_message_chunk`` and assistant messages
+        ``agent_message_chunk``. System messages (the system prompt, tool
+        output) and hidden messages are not part of the visible thread.
+        """
+        if not self._conn:
+            return
+        from acp.schema import UserMessageChunk
+
+        previous_role: str | None = None
+        for msg in log.log:
+            if session_id in self._closing_sessions:
+                return
+            if msg.hide or not msg.content or msg.role not in ("user", "assistant"):
+                continue
+            # ACP concatenates adjacent same-role chunks. Preserve a paragraph
+            # boundary even when skipped tool output separated the log entries.
+            content = ("\n\n" if msg.role == previous_role else "") + msg.content
+            previous_role = msg.role
+            if msg.role == "user":
+                update: Any = UserMessageChunk(
+                    session_update="user_message_chunk",
+                    content=text_block(content),
+                )
+            else:
+                update = update_agent_message(text_block(content))
+            try:
+                await asyncio.wait_for(
+                    self._conn.session_update(
+                        session_id=session_id, update=update, source="gptme"
+                    ),
+                    timeout=_REPLAY_SEND_TIMEOUT_S,
+                )
+            except Exception as e:
+                # A broken transport fails every later send too; the response
+                # still tells the client the session is usable.
+                logger.warning("load_session: replay of %s stopped: %s", session_id, e)
+                return
+
     def _build_load_session_response(self, session_id: str) -> Any:
-        """Build a NewSessionResponse for a loaded session with modes and models.
+        """Build a LoadSessionResponse for a loaded session with modes and models.
 
         Ensures loaded sessions get the same modes/models state as new sessions,
         and schedules deferred notifications (available commands, model info).
         """
-        _NewSessionResponse = _check_acp_import(
-            NewSessionResponse, "NewSessionResponse"
-        )
+        from acp.schema import LoadSessionResponse
 
         # Initialize per-session model if not already set
         session_model = self._session_models.setdefault(session_id, self._model)
@@ -2142,15 +2344,12 @@ class GptmeAgent:
                 )
             )
 
-        # Build response dict, conditionally including models for older ACP versions
-        response_kwargs = {
-            "session_id": session_id,
-            "modes": modes,
-        }
+        # LoadSessionResponse carries no session_id: the client named it.
+        response_kwargs: dict[str, Any] = {"modes": modes}
         if models is not None:
             response_kwargs["models"] = models
 
-        return _NewSessionResponse(**response_kwargs)
+        return LoadSessionResponse(**response_kwargs)
 
     def _cleanup_session(self, session_id: str) -> list[Any]:
         """Remove per-session state and return MCP clients that need closing.
@@ -2161,6 +2360,7 @@ class GptmeAgent:
         """
         self._session_models.pop(session_id, None)
         self._session_tools.pop(session_id, None)
+        self._session_tool_prompts.pop(session_id, None)
         clients = list(self._session_mcp_clients.pop(session_id, {}).values())
         self._session_modes.pop(session_id, None)
         self._tool_calls.pop(session_id, None)
@@ -2220,9 +2420,15 @@ class GptmeAgent:
         # Close owned clients before dropping session state. close() interrupts
         # in-flight call_tool() and is itself time-bounded; if this await is
         # interrupted, shutdown can still find the clients in the session registry.
-        clients = list(self._session_mcp_clients.get(session_id, {}).values())
+        lock = self._session_load_locks.setdefault(session_id, asyncio.Lock())
+        if lock.locked():
+            # The load's finally block owns eventual cleanup. Keep the closing
+            # marker so neither another load nor prompt can reuse this session.
+            return
         try:
-            await self._close_mcp_clients(clients)
+            async with lock:
+                clients = list(self._session_mcp_clients.get(session_id, {}).values())
+                await self._close_mcp_clients(clients)
         finally:
             self._cleanup_session(session_id)
             self._closing_sessions.discard(session_id)
