@@ -205,6 +205,13 @@ environment:
 """
 
 
+def _write_info(text: str) -> None:
+    """Fall back to stderr when a launcher starts Python with stdout closed."""
+    stream = sys.stdout if sys.stdout is not None else sys.stderr
+    if stream is not None:
+        stream.write(text)
+
+
 def _handle_info_flags(argv: list[str]) -> int | None:
     """Handle informational flags before stdio capture redirects stdout.
 
@@ -212,7 +219,7 @@ def _handle_info_flags(argv: list[str]) -> int | None:
     Return None to start the agent, or an exit code for informational output.
     """
     if any(arg in ("-h", "--help") for arg in argv):
-        sys.stdout.write(_USAGE)
+        _write_info(_USAGE)
         return 0
     if "--version" in argv:
         import importlib.metadata
@@ -221,7 +228,7 @@ def _handle_info_flags(argv: list[str]) -> int | None:
             version = importlib.metadata.version("gptme")
         except importlib.metadata.PackageNotFoundError:
             version = "unknown"
-        sys.stdout.write(f"gptme-acp (gptme {version})\n")
+        _write_info(f"gptme-acp (gptme {version})\n")
         return 0
     return None
 
