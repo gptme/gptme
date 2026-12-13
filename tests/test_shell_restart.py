@@ -470,6 +470,16 @@ def test_timeout_does_not_protect_a_reused_pid(
     assert signals == [(300, signal.SIGTERM), (300, signal.SIGKILL)]
 
 
+def test_snapshot_drops_a_child_that_exited_before_its_start_time_was_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 300 exited between listing and the stat read; its pid must not stay trusted.
+    monkeypatch.setattr(shell_module, "_descendant_pids", lambda pid: [200, 300])
+    monkeypatch.setattr(shell_module, "_proc_start_ticks", {200: 5}.get)
+
+    assert shell_module._snapshot_descendants(100) == {200: 5}
+
+
 def test_unix_timeout_restarts_without_retry_when_no_child_is_visible(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

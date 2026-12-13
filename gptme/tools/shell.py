@@ -541,9 +541,18 @@ def _snapshot_descendants(pid: int) -> dict[int, int | None]:
     """Map each live descendant of ``pid`` to its start time (None without procfs).
 
     The start time lets cleanup tell an earlier job apart from a later process
-    that reused its pid.
+    that reused its pid. A child that exits between listing and the start-time
+    read is dropped when procfs exists: it needs no protection, and keeping it
+    as ``None`` would trust that pid unconditionally after it is recycled.
     """
-    return {child: _proc_start_ticks(child) for child in _descendant_pids(pid)}
+    has_procfs = Path("/proc/self/stat").exists()
+    snapshot: dict[int, int | None] = {}
+    for child in _descendant_pids(pid):
+        ticks = _proc_start_ticks(child)
+        if ticks is None and has_procfs:
+            continue
+        snapshot[child] = ticks
+    return snapshot
 
 
 def _proc_comm(pid: int) -> str | None:
