@@ -2211,12 +2211,12 @@ class GptmeAgent:
         # Check if already loaded in-memory
         if session := self._registry.get(session_id):
             logger.info("load_session: %s already in registry", session_id[:16])
-            if cwd:
-                session.cwd = str(Path(cwd).resolve())
             if session.log is not None:
                 await self._replay_history(session_id, session.log)
             if session_id in self._closing_sessions:
                 return None
+            if cwd:
+                session.cwd = str(Path(cwd).resolve())
             return self._build_load_session_response(session_id)
 
         # Try to load from persistent storage
@@ -2321,6 +2321,9 @@ class GptmeAgent:
                     timeout=_REPLAY_SEND_TIMEOUT_S,
                 )
             except Exception as e:
+                if session_id in self._closing_sessions:
+                    # Match cancellation between sends; load_session owns cleanup.
+                    return
                 logger.warning("load_session: replay of %s stopped: %s", session_id, e)
                 # Do not acknowledge restoration of a truncated visible history.
                 # The registered log remains available for a full replay on retry.
