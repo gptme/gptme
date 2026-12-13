@@ -336,6 +336,49 @@ describe('unavailable conversation recovery', () => {
   });
 });
 
+describe('pane activation after load recovery', () => {
+  beforeEach(() => {
+    mockConversation$.set(makeConversationState().peek());
+  });
+
+  it.each([false, true])(
+    'activates exactly one recovered split pane (initially mounted: %s)',
+    (initiallyMounted) => {
+      if (!initiallyMounted) mockConversation$.loadError.set('Load failed');
+      render(
+        <>
+          <ConversationContent conversationId="demo/left" />
+          <ConversationContent conversationId="demo/right" />
+        </>
+      );
+      if (initiallyMounted) {
+        act(() => mockConversation$.loadError.set('Load failed'));
+      }
+      expect(document.querySelectorAll('[data-conversation-pane]')).toHaveLength(0);
+
+      act(() => mockConversation$.loadError.set(null));
+      const panes = document.querySelectorAll('[data-conversation-pane]');
+      expect(panes).toHaveLength(2);
+      expect(document.querySelectorAll('[data-conversation-pane-active="true"]')).toHaveLength(1);
+      expect(panes[0]).toHaveAttribute('data-conversation-pane-active', 'true');
+
+      // The real isActivePane callback must now route keyboard shortcuts to one pane.
+      fireEvent.keyDown(document.body, { key: 'f', ctrlKey: true });
+      expect(screen.getAllByRole('textbox')).toHaveLength(1);
+      expect(panes[0].querySelector('[data-search-input]')).not.toBeNull();
+      expect(panes[1].querySelector('[data-search-input]')).toBeNull();
+    }
+  );
+
+  it('does not steal activation from an existing pane when another pane mounts', () => {
+    const left = render(<ConversationContent conversationId="demo/left" />);
+    const activePane = left.container.querySelector('[data-conversation-pane]');
+    render(<ConversationContent conversationId="demo/right" />);
+    expect(document.querySelectorAll('[data-conversation-pane-active="true"]')).toHaveLength(1);
+    expect(document.querySelector('[data-conversation-pane-active="true"]')).toBe(activePane);
+  });
+});
+
 function renderComponent() {
   return render(<ConversationContent conversationId="demo/test" />);
 }

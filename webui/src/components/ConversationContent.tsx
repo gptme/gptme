@@ -80,7 +80,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const shouldFocus$ = useObservable(false);
   // Store the previous conversation ID to detect changes
   const prevConversationIdRef = useRef<string | null>(null);
-  const paneRef = useRef<HTMLElement>(null);
+  const paneRef = useRef<HTMLElement | null>(null);
 
   const { api, connectionConfig, connect, getClient } = useApi();
   // When a conversation's server is removed from the registry, getClient(serverId) silently
@@ -200,20 +200,17 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     return () => window.removeEventListener('keydown', handleSearchKeyDown);
   }, [isActivePane, searchVisible$]);
 
-  useEffect(() => {
-    const pane = paneRef.current;
-    if (!pane) return;
-
-    if (!document.querySelector('[data-conversation-pane-active="true"]')) {
-      activatePane();
-    }
-
-    return () => {
-      if (pane.dataset.conversationPaneActive === 'true') {
-        pane.removeAttribute('data-conversation-pane-active');
+  // The pane can mount after a loading/error view, without this component remounting.
+  const attachPane = useCallback(
+    (pane: HTMLElement | null) => {
+      paneRef.current?.removeAttribute('data-conversation-pane-active');
+      paneRef.current = pane;
+      if (pane && !document.querySelector('[data-conversation-pane-active="true"]')) {
+        activatePane();
       }
-    };
-  }, [activatePane]);
+    },
+    [activatePane]
+  );
 
   const firstNonSystemIndex$ = useObservable(() => {
     return conversation$?.get()?.data?.log?.findIndex((msg) => msg.role !== 'system') ?? 0;
@@ -996,7 +993,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
 
   return (
     <main
-      ref={paneRef}
+      ref={attachPane}
       data-conversation-pane
       className="relative flex h-full flex-col"
       onFocus={activatePane}
