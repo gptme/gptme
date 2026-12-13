@@ -385,6 +385,32 @@ def test_timeout_preserves_earlier_background_job(
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("command", ["wait", 'wait "$WAIT_JOB_PID"'])
+@pytest.mark.timeout(30)
+def test_timeout_waiting_for_earlier_job_keeps_shell(
+    shell: ShellSession, tmp_path: Path, command: str
+) -> None:
+    bash_pid = shell.process.pid
+    rc, out, err = shell.run(
+        "WAIT_LOCAL_STATE=kept\n"
+        'wait_state() { printf "%s\\n" "$WAIT_LOCAL_STATE"; }\n'
+        "sleep 60 >/dev/null 2>&1 &\n"
+        "WAIT_JOB_PID=$!\n"
+        "jobs -pr",
+        output=False,
+        timeout=5,
+    )
+    assert rc == 0 and out.strip().isdigit(), (rc, out, err)
+
+    rc, out, err = shell.run(command, output=False, timeout=1)
+    assert rc == -124, (rc, out, err)
+    assert shell.process.pid == bash_pid
+    assert shell.consume_restart_notice() is None
+    assert _state(shell) == (str(tmp_path), "alive", bash_pid)
+    assert shell.run("wait_state; jobs -pr", output=False)[:2] == (0, "kept")
+
+
+@pytest.mark.slow
 def test_timeout_fallback_when_bash_itself_stalls(shell, tmp_path):
     """A pure-bash busy loop (no child to kill) still ends in a restart."""
     pid = shell.process.pid

@@ -1958,7 +1958,8 @@ class ShellSession:
         """Read command output on Unix using select()."""
         assert select is not None
         captured_bytes = 0
-        timed_out = False  # children killed; waiting for bash to emit delimiter
+        timed_out = False  # waiting for Bash to emit the delimiter after cleanup
+        tried_unprotected_cleanup = False
         grace_deadline = 0.0
         try:
             while True:
@@ -1973,10 +1974,16 @@ class ShellSession:
                         logger.info(f"Command timed out after {timeout} seconds")
                         _kill_descendants(self.process.pid, keep=protected_pids)
                         timed_out = True
-                        grace_deadline = time.time() + 2.0
-                    elif timed_out and time.time() >= grace_deadline:
-                        # Bash itself is stuck (or the command was a builtin):
-                        # fall back to killing the whole group and restarting.
+                        grace_deadline = time.monotonic() + 2.0
+                    elif timed_out and time.monotonic() >= grace_deadline:
+                        if not tried_unprotected_cleanup:
+                            # Bash may be waiting on an earlier job. Give up
+                            # preserving those jobs before giving up on Bash.
+                            _kill_descendants(self.process.pid)
+                            tried_unprotected_cleanup = True
+                            grace_deadline = time.monotonic() + 2.0
+                            continue
+                        # Bash is still stuck: kill the group and restart.
                         try:
                             pgid = os.getpgid(self.process.pid)
                             os.killpg(pgid, signal.SIGTERM)
