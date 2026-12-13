@@ -548,8 +548,22 @@ def test_proc_comm_and_wrapper_chain_depth(
 def test_kill_promoted_targets_inner_bash_under_sandbox(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from gptme.tools.shell_background import list_background_jobs
+    from gptme.tools.shell_background import (
+        list_background_jobs,
+        reset_background_jobs,
+    )
+    from gptme.util.workspace import (
+        _promoted_next_cwd,
+        _promoted_next_state,
+        _shell_var,
+    )
 
+    # Promotion writes the next-shell cwd/state contextvars; reset them on exit
+    # so later tests in this worker don't resolve paths into this tmp_path.
+    shell_token = _shell_var.set(None)
+    cwd_token = _promoted_next_cwd.set(None)
+    state_token = _promoted_next_state.set(None)
+    reset_background_jobs()
     shell = ShellSession(cwd=str(tmp_path))
     set_shell(shell)
     killed: list[int] = []
@@ -570,6 +584,10 @@ def test_kill_promoted_targets_inner_bash_under_sandbox(
     finally:
         monkeypatch.undo()
         shell.close()
+        reset_background_jobs()
+        _promoted_next_state.reset(state_token)
+        _promoted_next_cwd.reset(cwd_token)
+        _shell_var.reset(shell_token)
 
 
 def _bwrap_works() -> bool:
