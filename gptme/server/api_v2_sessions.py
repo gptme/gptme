@@ -725,9 +725,11 @@ def api_conversation_step(conversation_id: str):
             # never uses, so only validate strictly when the step or conversation
             # pins a model, or the step is non-ACP (same gating as the effort reset).
             try:
+                # get_model first: its error (e.g. a custom provider without a
+                # default_model) is more specific than the validator's.
+                resolved_model = get_model(effective_model)
                 if not (use_acp or session.use_acp) or model or chat_config.model:
                     _validate_conversation_model(effective_model)
-                resolved_model = get_model(effective_model)
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
             try:
