@@ -6,6 +6,7 @@ tool configuration, workspace paths, and agent settings.
 
 import importlib
 import logging
+import math
 import os
 import sys
 import tempfile
@@ -235,6 +236,24 @@ class ChatConfig:
         if system_prompt is not None and not isinstance(system_prompt, str):
             raise ValueError("chat.system_prompt must be a string")
 
+        name = chat_data.get("name")
+        if name is not None and not isinstance(name, str):
+            raise ValueError(f"chat.name must be a string, got {type(name).__name__}")
+
+        for bool_field in ("stream", "interactive"):
+            if bool_field in chat_data and not isinstance(chat_data[bool_field], bool):
+                raise ValueError(f"chat.{bool_field} must be a boolean")
+        no_confirm = chat_data.get("no_confirm")
+        if no_confirm is not None and not isinstance(no_confirm, bool):
+            raise ValueError("chat.no_confirm must be a boolean")
+
+        allow_hosts = chat_data.get("allow_hosts")
+        if allow_hosts is not None and (
+            not isinstance(allow_hosts, list)
+            or not all(isinstance(host, str) for host in allow_hosts)
+        ):
+            raise ValueError("chat.allow_hosts must be a list of strings")
+
         agent_profile = chat_data.get("agent_profile")
         if agent_profile is not None and not isinstance(agent_profile, str):
             raise ValueError("chat.agent_profile must be a string")
@@ -260,10 +279,14 @@ class ChatConfig:
         # (at the API boundary) instead of silently storing bad types that crash later.
         for field_name in ("temperature", "top_p"):
             val = chat_data.get(field_name)
-            if val is not None and not isinstance(val, int | float):
+            if val is None:
+                continue
+            if isinstance(val, bool) or not isinstance(val, int | float):
                 raise ValueError(
                     f"chat.{field_name} must be a number, got {type(val).__name__}"
                 )
+            if isinstance(val, float) and not math.isfinite(val):
+                raise ValueError(f"chat.{field_name} must be a finite number")
         effort = chat_data.get("reasoning_effort")
         if effort is not None and (
             not isinstance(effort, str)
@@ -293,12 +316,15 @@ class ChatConfig:
             raise ValueError("chat.approval_policy must be 'ask' or 'session'")
 
         max_tokens_val = chat_data.get("max_tokens")
-        if max_tokens_val is not None and (
-            not isinstance(max_tokens_val, int) or isinstance(max_tokens_val, bool)
-        ):
-            raise ValueError(
-                f"chat.max_tokens must be an integer, got {type(max_tokens_val).__name__}"
-            )
+        if max_tokens_val is not None:
+            if not isinstance(max_tokens_val, int) or isinstance(max_tokens_val, bool):
+                raise ValueError(
+                    f"chat.max_tokens must be an integer, got {type(max_tokens_val).__name__}"
+                )
+            if max_tokens_val <= 0:
+                raise ValueError(
+                    f"chat.max_tokens must be a positive integer, got {max_tokens_val}"
+                )
 
         # Check for unknown keys
         if config_data:

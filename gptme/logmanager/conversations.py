@@ -442,7 +442,7 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
         # every other conversation from listings.
         logger.warning(f"Using default chat config for {conv_id}: {e}")
         chat_config = ChatConfig(workspace=conv_fn.parent.resolve())
-    display_name = chat_config.name or conv_id
+    display_name = str(chat_config.name or conv_id)
 
     agent_path = chat_config.agent
     agent_project_config = (
