@@ -1222,8 +1222,8 @@ def subagent_pipeline(
     # Set once the caller's deadline passes. Worker threads check it before
     # spawning a stage so no new subagent starts after the pipeline returned.
     stop_event = threading.Event()
-    # Successfully spawned stages without a terminal result, so the main
-    # thread can cancel them at the deadline.
+    # Successfully spawned stages without a terminal result, so the caller
+    # can cancel them before returning.
     inflight_ids: set[str] = set()
     inflight_lock = threading.Lock()
     # Serializes the stop_event check with budget.record(), preventing a late
@@ -1309,9 +1309,13 @@ def subagent_pipeline(
                     if result.get("status") != "running":
                         break
             except Exception as exc:
+                # A wait error is not a terminal agent result. Leave the ID
+                # registered for the caller's sweep; a worker that raises
+                # after the deadline must not cancel the same ID again.
                 result = {"status": "failure", "result": str(exc)}
-            with inflight_lock:
-                inflight_ids.discard(agent_id)
+            else:
+                with inflight_lock:
+                    inflight_ids.discard(agent_id)
 
             # Record output tokens in the shared budget. Skip when the pipeline
             # has already returned: abandoned threads must not affect the
@@ -1380,7 +1384,7 @@ def subagent_pipeline(
         t.join(timeout=remaining)
 
     # Stop workers from starting later stages, then cancel any stage still in
-    # flight so its model work does not accrue after the timeout return.
+    # flight, including one whose wait raised before the deadline.
     # Setting it under budget_lock orders the stop against budget.record().
     with budget_lock:
         stop_event.set()

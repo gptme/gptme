@@ -3628,6 +3628,7 @@ def test_subagent_pipeline_stage_failure_skips_remaining():
     with (
         patch("gptme.tools.subagent.batch.subagent"),
         patch("gptme.tools.subagent.batch.subagent_wait") as mock_wait,
+        patch("gptme.tools.subagent.batch.subagent_cancel") as cancel,
     ):
         mock_wait.return_value = {"status": "failure", "result": "error msg"}
 
@@ -3642,6 +3643,7 @@ def test_subagent_pipeline_stage_failure_skips_remaining():
     assert results[0][0]["status"] == "failure"
     assert results[0][1]["status"] == "skipped"
     assert results[0][2]["status"] == "skipped"
+    cancel.assert_not_called()
 
 
 def test_subagent_pipeline_stage_callable_exception_reported_as_failure():
@@ -3652,8 +3654,9 @@ def test_subagent_pipeline_stage_callable_exception_reported_as_failure():
         raise RuntimeError("bad lambda")
 
     with (
-        patch("gptme.tools.subagent.batch.subagent"),
+        patch("gptme.tools.subagent.batch.subagent") as spawn,
         patch("gptme.tools.subagent.batch.subagent_wait"),
+        patch("gptme.tools.subagent.batch.subagent_cancel") as cancel,
     ):
         results = subagent_pipeline(
             [("item", "prompt")],
@@ -3665,6 +3668,51 @@ def test_subagent_pipeline_stage_callable_exception_reported_as_failure():
     assert results[0][0]["status"] == "failure"
     assert "bad lambda" in results[0][0]["result"]
     assert results[0][1]["status"] == "skipped"
+    spawn.assert_not_called()
+    cancel.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "spawn_fails", [False, True], ids=["wait-error", "spawn-error"]
+)
+def test_subagent_pipeline_raised_error_only_cancels_spawned_stage(
+    spawn_fails: bool,
+) -> None:
+    """Cancelling a stage whose spawn failed could instead cancel a previous run."""
+    from gptme.tools.subagent import batch, subagent_pipeline
+
+    with (
+        patch.object(
+            batch,
+            "subagent",
+            side_effect=OSError("spawn failed") if spawn_fails else None,
+        ) as spawn,
+        patch.object(
+            batch, "subagent_wait", side_effect=OSError("wait failed")
+        ) as wait,
+        patch.object(batch, "subagent_cancel") as cancel,
+    ):
+        results = subagent_pipeline(
+            [("item", "task")],
+            lambda item, prev: item,
+            lambda item, prev: prev,
+            timeout=10,
+        )
+
+    assert results[0] == [
+        {
+            "status": "failure",
+            "result": "spawn failed" if spawn_fails else "wait failed",
+        },
+        {"status": "skipped", "result": "Skipped: stage 0 failed"},
+    ]
+    spawn.assert_called_once()
+    if spawn_fails:
+        wait.assert_not_called()
+        cancel.assert_not_called()
+    else:
+        wait.assert_called_once()
+        cancel.assert_called_once_with("item-s0")
 
 
 def test_subagent_pipeline_multiple_items_independent():
@@ -4044,6 +4092,76 @@ def test_subagent_pipeline_cancels_late_spawn_once():
 
         cancel.assert_called_once_with("item-s0")
         wait.assert_not_called()
+
+
+def test_subagent_pipeline_late_wait_error_does_not_cancel_reused_id() -> None:
+    """A timed-out worker must not cancel a newer run after the caller's sweep."""
+    import threading
+    from types import SimpleNamespace
+
+    from gptme.tools.subagent import batch, subagent_pipeline
+
+    wait_started = threading.Event()
+    release_wait = threading.Event()
+    old_workers: list[threading.Thread] = []
+    cancelled_runs: list[str] = []
+    current_run = ""
+
+    class DeadlineThread(threading.Thread):
+        def join(self, timeout: float | None = None) -> None:
+            # Let the caller's join expire deterministically during the wait.
+            assert wait_started.wait(timeout=5)
+
+    def spawn(agent_id: str, prompt: str, **kwargs: object) -> None:
+        nonlocal current_run
+        assert agent_id == "item-s0"
+        current_run = prompt
+
+    def wait(agent_id: str, **kwargs: object) -> dict[str, str]:
+        if current_run == "original":
+            old_workers.append(threading.current_thread())
+            wait_started.set()
+            assert release_wait.wait(timeout=5)
+            raise OSError("late wait error")
+        release_wait.set()
+        threading.Thread.join(old_workers[0], timeout=5)
+        assert not old_workers[0].is_alive()
+        return {"status": "success", "result": "new run finished"}
+
+    def cancel(agent_id: str) -> None:
+        assert agent_id == "item-s0"
+        cancelled_runs.append(current_run)
+
+    with (
+        patch.object(batch, "subagent", spawn),
+        patch.object(batch, "subagent_wait", wait),
+        patch.object(batch, "subagent_cancel", cancel),
+    ):
+        try:
+            with patch.object(
+                batch,
+                "threading",
+                SimpleNamespace(
+                    Thread=DeadlineThread, Lock=threading.Lock, Event=threading.Event
+                ),
+            ):
+                original = subagent_pipeline(
+                    [("item", "original")], lambda item, prev: item, timeout=10
+                )
+            assert original[0][0]["status"] == "timeout"
+            assert cancelled_runs == ["original"]
+
+            replacement = subagent_pipeline(
+                [("item", "replacement")], lambda item, prev: item, timeout=10
+            )
+            assert replacement == [
+                [{"status": "success", "result": "new run finished"}]
+            ]
+            assert cancelled_runs == ["original"]
+        finally:
+            release_wait.set()
+            for worker in old_workers:
+                threading.Thread.join(worker, timeout=5)
 
 
 def test_subagent_pipeline_uses_full_agent_id_format():
