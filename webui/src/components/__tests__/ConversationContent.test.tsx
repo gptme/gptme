@@ -6,6 +6,7 @@
  * connection state and demo mode.
  */
 import '@testing-library/jest-dom';
+import { StrictMode } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import type { Message } from '@/types/conversation';
@@ -145,6 +146,8 @@ function makeConversationState() {
 }
 
 const mockConversation$ = makeConversationState();
+// Per-conversationId overrides, so a test can put one split pane in an error view.
+const mockConversationOverrides: Record<string, ReturnType<typeof makeConversationState>> = {};
 
 // Allow tests to control which server IDs are "registered" in the server registry.
 const mockGetClientForServer = jest.fn((serverId?: string) => {
@@ -252,8 +255,8 @@ jest.mock('@/hooks/useModels', () => ({
 }));
 
 jest.mock('@/hooks/useConversation', () => ({
-  useConversation: () => ({
-    conversation$: mockConversation$,
+  useConversation: (conversationId: string) => ({
+    conversation$: mockConversationOverrides[conversationId] ?? mockConversation$,
     retryLoad: jest.fn(),
     sendMessage: jest.fn(),
     retryMessage: jest.fn(),
@@ -333,6 +336,107 @@ describe('unavailable conversation recovery', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/chat');
     act(() => mockConversation$.loadError.set(null));
     expect(screen.queryByText('Conversation not found')).not.toBeInTheDocument();
+  });
+});
+
+describe('pane activation after load recovery', () => {
+  beforeEach(() => {
+    mockConversation$.set(makeConversationState().peek());
+  });
+
+  it.each([false, true])(
+    'activates exactly one recovered split pane (initially mounted: %s)',
+    (initiallyMounted) => {
+      if (!initiallyMounted) mockConversation$.loadError.set('Load failed');
+      render(
+        <>
+          <ConversationContent conversationId="demo/left" />
+          <ConversationContent conversationId="demo/right" />
+        </>
+      );
+      if (initiallyMounted) {
+        act(() => mockConversation$.loadError.set('Load failed'));
+      }
+      expect(document.querySelectorAll('[data-conversation-pane]')).toHaveLength(0);
+
+      act(() => mockConversation$.loadError.set(null));
+      const panes = document.querySelectorAll('[data-conversation-pane]');
+      expect(panes).toHaveLength(2);
+      expect(document.querySelectorAll('[data-conversation-pane-active="true"]')).toHaveLength(1);
+      expect(panes[0]).toHaveAttribute('data-conversation-pane-active', 'true');
+
+      // The real isActivePane callback must now route keyboard shortcuts to one pane.
+      fireEvent.keyDown(document.body, { key: 'f', ctrlKey: true });
+      expect(screen.getAllByRole('textbox')).toHaveLength(1);
+      expect(panes[0].querySelector('[data-search-input]')).not.toBeNull();
+      expect(panes[1].querySelector('[data-search-input]')).toBeNull();
+    }
+  );
+
+  it('keeps the active pane active while it shows a load error', () => {
+    const leftState$ = makeConversationState();
+    leftState$.set(makeConversationState().peek());
+    mockConversationOverrides['demo/left'] = leftState$;
+    try {
+      render(
+        <>
+          <ConversationContent conversationId="demo/left" />
+          <ConversationContent conversationId="demo/right" />
+        </>
+      );
+      const [left, right] = Array.from(document.querySelectorAll('[data-conversation-pane]'));
+      expect(left).toHaveAttribute('data-conversation-pane-active', 'true');
+
+      // Left (active) pane swaps to its error view; only the right <main> stays attached.
+      act(() => leftState$.loadError.set('Load failed'));
+      expect(document.querySelectorAll('[data-conversation-pane]')).toHaveLength(1);
+
+      // The right pane must not inherit shortcuts/approvals as the "lone" pane.
+      fireEvent.keyDown(document.body, { key: 'f', ctrlKey: true });
+      expect(right.querySelector('[data-search-input]')).toBeNull();
+
+      // Once the left pane recovers it is still the active one.
+      act(() => leftState$.loadError.set(null));
+      const panes = document.querySelectorAll('[data-conversation-pane]');
+      expect(panes).toHaveLength(2);
+      expect(panes[0]).toHaveAttribute('data-conversation-pane-active', 'true');
+      expect(panes[1]).not.toHaveAttribute('data-conversation-pane-active');
+    } finally {
+      delete mockConversationOverrides['demo/left'];
+    }
+  });
+
+  it('routes shortcuts to exactly one pane after StrictMode effect replay', () => {
+    render(
+      <StrictMode>
+        <ConversationContent conversationId="demo/left" />
+        <ConversationContent conversationId="demo/right" />
+      </StrictMode>
+    );
+    fireEvent.keyDown(document.body, { key: 'f', ctrlKey: true });
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-conversation-pane-active="true"]')).toHaveLength(1);
+  });
+
+  it('hands ownership to the surviving pane before a split is reopened', () => {
+    const left = render(<ConversationContent conversationId="demo/left" />);
+    const right = render(<ConversationContent conversationId="demo/right" />);
+    const survivingPane = right.container.querySelector('[data-conversation-pane]');
+    left.unmount();
+    render(<ConversationContent conversationId="demo/new" />);
+
+    expect(document.querySelector('[data-conversation-pane-active="true"]')).toBe(survivingPane);
+    fireEvent.keyDown(document.body, { key: 'f', ctrlKey: true });
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    expect(survivingPane?.querySelector('[data-search-input]')).not.toBeNull();
+  });
+
+  it('does not steal activation from an existing pane when another pane mounts', () => {
+    const left = render(<ConversationContent conversationId="demo/left" />);
+    const activePane = left.container.querySelector('[data-conversation-pane]');
+    render(<ConversationContent conversationId="demo/right" />);
+    expect(document.querySelectorAll('[data-conversation-pane-active="true"]')).toHaveLength(1);
+    expect(document.querySelector('[data-conversation-pane-active="true"]')).toBe(activePane);
   });
 });
 
