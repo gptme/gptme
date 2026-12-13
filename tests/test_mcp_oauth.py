@@ -1041,7 +1041,7 @@ def test_static_client_reads_secret_from_the_named_env(
 def test_static_client_is_used_instead_of_registration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    from gptme.mcp.oauth import StaticOAuthClient
+    from gptme.mcp.oauth import StaticClientTokenStorage, StaticOAuthClient
 
     monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
     port = _free_port()
@@ -1051,15 +1051,20 @@ def test_static_client_is_used_instead_of_registration(
     )
     assert handler is not None
     try:
-        redirect = str(handler.provider.context.client_metadata.redirect_uris[0])
-        assert redirect == f"http://127.0.0.1:{port}/callback"
+        redirect_uris = handler.provider.context.client_metadata.redirect_uris
+        assert redirect_uris is not None
+        assert str(redirect_uris[0]) == f"http://127.0.0.1:{port}/callback"
         storage = handler.provider.context.storage
+        assert isinstance(storage, StaticClientTokenStorage)
         info = asyncio.run(storage.get_client_info())
+        assert info is not None
         assert info.client_id == "abc"
         assert info.client_secret == "s3cret"
         # A registration result never replaces the configured client.
         asyncio.run(storage.set_client_info(_client_info()))
-        assert asyncio.run(storage.get_client_info()).client_id == "abc"
+        info = asyncio.run(storage.get_client_info())
+        assert info is not None
+        assert info.client_id == "abc"
         # The secret is not written to disk, and tokens for this client persist.
         assert "s3cret" not in storage.path.read_text()
         asyncio.run(storage.set_tokens(_token()))
