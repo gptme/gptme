@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+import gptme.tools.shell_process as shell_process
 from gptme.tools.subagent.execution import (
     _kill_recorded_shell_groups,
     _process_start_marker,
@@ -215,6 +216,7 @@ def test_process_start_marker_falls_back_to_ps(monkeypatch):
     proc = subprocess.Popen(["bash", "-c", "sleep 30"], start_new_session=True)
     try:
         monkeypatch.setattr(execution, "_proc_start_ticks", lambda pid: None)
+        monkeypatch.setattr(shell_process, "_proc_start_ticks", lambda pid: None)
         marker = execution._process_start_marker(proc.pid)
         assert marker is not None
         assert marker == execution._process_start_marker(proc.pid)
@@ -233,6 +235,7 @@ def test_kill_recorded_groups_uses_portable_marker_without_procfs(
     shell = subprocess.Popen(["bash", "-c", "sleep 60"], start_new_session=True)
     try:
         monkeypatch.setattr(execution, "_proc_start_ticks", lambda pid: None)
+        monkeypatch.setattr(shell_process, "_proc_start_ticks", lambda pid: None)
         marker = execution._process_start_marker(shell.pid)
         assert marker is not None
         pgid_file.write_text(f"{shell.pid} {marker}\n")

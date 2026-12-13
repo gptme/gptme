@@ -158,6 +158,16 @@ from .shell_background import (
 from .shell_memory import Target as MemoryTarget
 from .shell_memory import kill_group
 from .shell_memory import watch as watch_memory
+from .shell_process import (  # noqa: F401 (re-exported for callers and tests)
+    _child_pids,
+    _command_parent_pid,
+    _descendant_pids,
+    _kill_descendants,
+    _proc_comm,
+    _proc_start_ticks,
+    _process_start_marker,
+    _snapshot_descendants,
+)
 from .shell_validation import (
     check_with_shellcheck,
     format_denial,
@@ -501,132 +511,6 @@ def _wait_readable(fds: list[int], timeout: float | None) -> list[int]:
     return [fd for fd, _event in poller.poll(timeout_ms)]
 
 
-def _child_pids(pid: int) -> list[int]:
-    """Return the direct children of ``pid`` (Linux ``/proc``, else ``pgrep``)."""
-    task_dir = f"/proc/{pid}/task"
-    try:
-        children: list[int] = []
-        for tid in os.listdir(task_dir):
-            with open(f"{task_dir}/{tid}/children") as f:
-                children.extend(int(p) for p in f.read().split())
-        return children
-    except (OSError, ValueError):
-        pass
-    try:
-        out = subprocess.run(
-            ["pgrep", "-P", str(pid)],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        ).stdout
-        return [int(p) for p in out.split()]
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return []
-
-
-def _descendant_pids(pid: int) -> list[int]:
-    """Return every live descendant of ``pid`` (breadth-first), excluding ``pid``."""
-    seen: set[int] = set()
-    queue = [pid]
-    while queue:
-        for child in _child_pids(queue.pop()):
-            if child not in seen:
-                seen.add(child)
-                queue.append(child)
-    return sorted(seen)
-
-
-def _snapshot_descendants(pid: int) -> dict[int, int | None]:
-    """Map each live descendant of ``pid`` to its start time (None without procfs).
-
-    The start time lets cleanup tell an earlier job apart from a later process
-    that reused its pid. A child that exits between listing and the start-time
-    read is dropped when procfs exists: it needs no protection, and keeping it
-    as ``None`` would trust that pid unconditionally after it is recycled.
-    """
-    has_procfs = Path("/proc/self/stat").exists()
-    snapshot: dict[int, int | None] = {}
-    for child in _descendant_pids(pid):
-        ticks = _proc_start_ticks(child)
-        if ticks is None and has_procfs:
-            continue
-        snapshot[child] = ticks
-    return snapshot
-
-
-def _proc_comm(pid: int) -> str | None:
-    try:
-        return Path(f"/proc/{pid}/comm").read_text().strip()
-    except OSError:
-        return None
-
-
-def _command_parent_pid(pid: int) -> int:
-    """Return the Bash process under a sandbox wrapper chain, or ``pid``.
-
-    bwrap and firejail fork the shell, so the Popen pid is the wrapper and Bash
-    is one of its descendants. Each wrapper has exactly one child. Falls back
-    to ``pid`` when the chain cannot be followed.
-    """
-    current = pid
-    for _ in range(4):
-        comm = _proc_comm(current)
-        if comm is None:
-            return pid
-        if comm == "bash":
-            return current
-        children = _child_pids(current)
-        if len(children) != 1:
-            return pid
-        current = children[0]
-    return pid
-
-
-def _kill_descendants(
-    pid: int,
-    *,
-    keep: dict[int, int | None] | None = None,
-    stop_kept_if_idle: bool = False,
-) -> None:
-    """SIGTERM then SIGKILL descendants without touching ``pid``.
-
-    Used on command timeout so the persistent bash survives: killing the whole
-    process group (bash is its leader) would take the shell down with the
-    command, losing cwd/env and triggering a restart on the next command.
-
-    Preserve processes in ``keep`` and their descendants, such as background jobs
-    started by earlier calls. ``keep`` maps each pid to its start time; a pid
-    whose start time changed was reused and is not protected. On a retry,
-    ``stop_kept_if_idle`` lets Bash recover from waiting on an older job, but
-    only while no unprotected child is visible.
-    """
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        targets = set(_descendant_pids(pid))
-        if keep:
-            unprotected = targets.copy()
-            # A background job can start a child between the two signals.
-            for root, ticks in keep.items():
-                if root in unprotected and (
-                    ticks is None or _proc_start_ticks(root) == ticks
-                ):
-                    unprotected.remove(root)
-                    unprotected.difference_update(_descendant_pids(root))
-            # A command list may advance to another child after cleanup.
-            # Once we see one, keep protecting earlier jobs for this pass.
-            if unprotected:
-                stop_kept_if_idle = False
-            if not stop_kept_if_idle:
-                targets = unprotected
-        for child in sorted(targets):
-            try:
-                os.kill(child, sig)
-            except (ProcessLookupError, PermissionError):
-                pass
-        if sig == signal.SIGTERM:
-            time.sleep(0.1)
-
-
 def _describe_exit_status(status: int | None) -> str:
     if status is None:
         return "closed its stdout/stderr while still running"
@@ -665,41 +549,6 @@ class PromotedJobProcess:
                 return
             self.returncode = returncode
             self._done.set()
-
-
-def _proc_start_ticks(pid: int) -> int | None:
-    """Field 22 of ``/proc/<pid>/stat``, or None without procfs."""
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-        return int(stat.rsplit(")", 1)[1].split()[19])
-    except (OSError, IndexError, ValueError):
-        return None
-
-
-def _process_start_marker(pid: int) -> str | None:
-    """A stable identity string for this live shell, or None.
-
-    Prefers the procfs start time; falls back to ``ps`` so the parent can
-    still verify the shell on platforms without procfs (macOS). Two reads of
-    the same live process compare equal, while a recycled pid does not.
-    """
-    ticks = _proc_start_ticks(pid)
-    if ticks is not None:
-        return str(ticks)
-    try:
-        result = subprocess.run(
-            ["ps", "-o", "lstart=", "-p", str(pid)],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        return None
-    marker = result.stdout.strip()
-    return marker or None
 
 
 def _record_shell_pgid(pid: int) -> None:
