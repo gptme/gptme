@@ -29,7 +29,7 @@ if os.name == "nt":
         pass
 from collections import Counter
 from collections.abc import Callable, Generator, Iterable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
@@ -157,64 +157,44 @@ def _jsonl_ends_with_newline(output: Path) -> bool:
 
 def _append_payload_if_size(
     output: Path,
-    payload: str,
+    payload: str | bytes,
     expected_size: int,
     expected_file_id: tuple[int, int] | None = None,
     *,
-    on_write_error: Callable[[int], None] | None = None,
+    on_write: Callable[[int, int, tuple[int, int]], None] | None = None,
 ) -> tuple[Literal["ok", "mismatch", "raced"], int, tuple[int, int] | None]:
-    """Append ``payload`` only while ``output`` is still ``expected_size`` bytes.
+    """Append only to the expected inode and size, without writing on mismatch.
 
-    When ``expected_file_id`` is given, the opened fd must also be that inode:
-    a same-size ``os.replace`` between the tail read and this open is a
-    mismatch, not our file.
-
-    Returns ``(status, size, file_id)``. ``mismatch`` means the file changed
-    before this write, so nothing was written. ``raced`` means the payload was
-    written, but the fd is not ``expected_size`` plus those bytes. ``size`` is
-    the fd size observed with that status. ``file_id`` is ``(st_dev, st_ino)``
-    of that fd, so the caller can tell a same-size ``os.replace`` from growth
-    of the inode that was written.
-
-    If writing raises, report the prefix of complete rows visible on the
-    guarded inode. Never report rows on a guard mismatch (no write attempted).
+    The undo retry supplies bytes to make a single unbuffered append. Its
+    observer receives the actual byte count and end offset from this file
+    description before fstat or close can raise. A short write leaves only
+    the prefix acknowledged by that syscall; there is no implicit flush.
     """
-    mode = "a+" if on_write_error is not None else "a"
-    with ExitStack() as stack:
-        reader = None
-        try:
-            with open(output, mode, encoding="utf-8") as file:
-                info = os.fstat(file.fileno())
-                size_now = info.st_size
-                file_id = (info.st_dev, info.st_ino)
-                if size_now != expected_size or (
-                    expected_file_id is not None and file_id != expected_file_id
-                ):
-                    return "mismatch", size_now, file_id
-                if on_write_error is not None:
-                    # Keep this inode readable across close: close can flush
-                    # pending bytes, and the path may already be replaced.
-                    reader = stack.enter_context(os.fdopen(os.dup(file.fileno()), "rb"))
-                file.write(payload)
-                file.flush()
-                info = os.fstat(file.fileno())
-                size_after = info.st_size
-                file_id = (info.st_dev, info.st_ino)
-        except OSError:
-            if reader is not None and on_write_error is not None:
-                matched = 0
-                try:
-                    reader.seek(expected_size)
-                    for row in payload.split("\n")[:-1]:
-                        expected = _encoded_append(row + "\n")
-                        if reader.readline(len(expected)) != expected:
-                            break
-                        matched += 1
-                except OSError:
-                    pass  # Retain the original write error.
-                on_write_error(matched)
-            raise
-    if size_after != expected_size + _text_append_bytes(payload):
+    with (
+        open(output, "ab", buffering=0)
+        if isinstance(payload, bytes)
+        else open(output, "a", encoding="utf-8")
+    ) as file:
+        info = os.fstat(file.fileno())
+        size_now = info.st_size
+        file_id = (info.st_dev, info.st_ino)
+        if size_now != expected_size or (
+            expected_file_id is not None and file_id != expected_file_id
+        ):
+            return "mismatch", size_now, file_id
+        if isinstance(payload, bytes):
+            count = os.write(file.fileno(), payload)
+            if count and on_write is not None:
+                on_write(count, os.lseek(file.fileno(), 0, os.SEEK_CUR), file_id)
+            if count != len(payload):
+                raise OSError(errno.EIO, "short transcript append", output)
+            payload_size = len(payload)
+        else:
+            file.write(payload)  # type: ignore[arg-type]
+            file.flush()
+            payload_size = _text_append_bytes(payload)
+        size_after = os.fstat(file.fileno()).st_size
+    if size_after != expected_size + payload_size:
         return "raced", size_after, file_id
     return "ok", size_after, file_id
 
@@ -271,6 +251,15 @@ def _jsonl_row_fingerprint(row: str) -> bytes:
 
 
 @dataclass(frozen=True)
+class _RetryFragment:
+    file_id: tuple[int, int]
+    start: int
+    pending_offset: int
+    row: bytes
+    size: int
+
+
+@dataclass
 class _UndoRebase:
     """Fingerprint of the exact JSONL prefix replaced before a failed sync."""
 
@@ -279,6 +268,7 @@ class _UndoRebase:
     digest: bytes
     # Pending offsets whose guarded writes published complete rows.
     emitted: dict[int, bytes] = field(default_factory=dict)
+    fragment: _RetryFragment | None = None
 
 
 @dataclass
@@ -557,20 +547,36 @@ class Log:
                 digest = hashlib.sha256()
                 messages: list[Message] = []
                 damaged = False
+                file_id = (info.st_dev, info.st_ino)
+                repair = None
+                read_size = 0
                 for index, raw in enumerate(file):
+                    start = read_size
+                    read_size += len(raw)
                     if index < rebase.rows:
                         digest.update(raw)
                     elif index == rebase.rows and digest.digest() != rebase.digest:
                         return None  # A divergent rewrite is not a retry.
-                    if raw.strip():
+                    if not raw.endswith(b"\n"):
+                        fragment = rebase.fragment
+                        if (
+                            index >= rebase.rows
+                            and fragment is not None
+                            and file_id == fragment.file_id
+                            and start == fragment.start
+                            and raw == fragment.row[: fragment.size]
+                        ):
+                            repair = fragment
+                        else:
+                            damaged = True
+                    elif raw.strip():
                         msg = _parse_jsonl_message(
                             raw.decode("utf-8", errors="replace"), target, mtime
                         )
-                        if msg is None or not raw.endswith(b"\n"):
+                        if msg is None:
                             damaged = True
                         else:
                             messages.append(msg)
-                read_size = file.tell()
         except FileNotFoundError:
             return None
         if digest.digest() != rebase.digest:
@@ -590,7 +596,6 @@ class Log:
         # The tempfile was already fsynced. Retry the failed namespace barrier
         # before acknowledging its contents or appending any additional rows.
         sync_directory(target.parent)
-        file_id = (info.st_dev, info.st_ino)
         retained: Counter[bytes] = Counter()
         if rebase.emitted:
             fingerprints = set(rebase.emitted.values())
@@ -609,20 +614,41 @@ class Log:
                 retained[fingerprint] -= 1
             else:
                 extra.append((offset, msg, row, fingerprint))
-        if extra:
-            payload = "".join(row + "\n" for _, _, row, _ in extra)
-
-            def record_emitted(count: int) -> None:
-                rebase.emitted.update(
-                    (offset, fingerprint) for offset, _, _, fingerprint in extra[:count]
+        rows = [_encoded_append(row + "\n") for _, _, row, _ in extra]
+        skip = 0
+        if repair is not None:
+            if not extra or (extra[0][0], rows[0]) != (
+                repair.pending_offset,
+                repair.row,
+            ):
+                raise BlockingIOError(
+                    errno.EAGAIN, "pending row changed during undo retry", target
                 )
+            skip = repair.size
+        if extra:
+            payload = rows[0][skip:] + b"".join(rows[1:])
+
+            def record_write(count: int, end: int, written_id: tuple[int, int]) -> None:
+                # O_APPEND places the bytes after any independent append. The
+                # descriptor offset belongs to this write, not the global EOF.
+                pos = end - count
+                for (offset, _, _, fingerprint), row in zip(extra, rows):
+                    needed = len(row) - skip if offset == extra[0][0] else len(row)
+                    if count < needed:
+                        if count:
+                            prefix = len(row) - needed
+                            rebase.fragment = _RetryFragment(
+                                written_id, pos - prefix, offset, row, prefix + count
+                            )
+                        break
+                    rebase.emitted[offset] = fingerprint
+                    rebase.fragment = None
+                    pos += needed
+                    count -= needed
 
             status, read_size, actual_id = _append_payload_if_size(
-                target, payload, read_size, file_id, on_write_error=record_emitted
+                target, payload, read_size, file_id, on_write=record_write
             )
-            if status != "mismatch":
-                # Successful and raced returns both emitted the whole payload.
-                record_emitted(len(extra))
             current = target.stat()
             if status == "mismatch" or actual_id != (current.st_dev, current.st_ino):
                 # Another writer changed the snapshot; let the caller retry
