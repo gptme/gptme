@@ -3353,6 +3353,54 @@ class TestRerunEndpoint:
         finally:
             session.pending_tools.clear()
 
+    def test_rerun_native_call_with_model_default_tool_format(
+        self, conv, client: FlaskClient
+    ):
+        """/rerun parses native calls when the format comes from the model default.
+
+        A conversation without an explicit tool_format runs its steps in the
+        model's default format (session_step.py: ``chat_config.tool_format or
+        model_meta.default_tool_format``), which is "tool" for local/test. The
+        step persists the assistant reply with ``metadata.tool_format ==
+        "tool"``. /rerun must use that metadata instead of the process default
+        ("markdown"), or it finds no tool calls.
+        """
+        from gptme.config import ChatConfig
+        from gptme.llm.models import get_model
+        from gptme.logmanager import LogManager
+        from gptme.message import Message
+        from gptme.server.api_v2 import _resolve_prompt_tool_format
+
+        conversation_id = conv["conversation_id"]
+        manager = LogManager.load(conversation_id, lock=False)
+        chat_config = ChatConfig.from_logdir(manager.logdir)
+        # Precondition: no explicit format, and step/prompt resolve to "tool".
+        assert chat_config.tool_format is None
+        assert get_model("local/test").default_tool_format == "tool"
+        assert _resolve_prompt_tool_format(chat_config) == "tool"
+
+        manager.append(Message("user", "run it"))
+        # What session_step persists for a native reply in this conversation.
+        manager.append(
+            Message(
+                "assistant",
+                '@shell(call_abc): {"command": "echo hi"}',
+                metadata={"tool_format": "tool"},
+            )
+        )
+
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        try:
+            response = client.post(
+                f"/api/v2/conversations/{conversation_id}/rerun",
+                json={"session_id": conv["session_id"]},
+            )
+            assert response.status_code == 200, response.get_json()
+            assert len(response.get_json()["tool_ids"]) == 1
+        finally:
+            session.pending_tools.clear()
+
     def test_rerun_initializes_tools_before_taking_locks(
         self, conv: dict[str, str], client: FlaskClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -3419,7 +3467,12 @@ class TestRerunEndpoint:
         manager.write()
         workspace = logdir / "workspace"
         workspace.mkdir(exist_ok=True)
-        ChatConfig(_logdir=logdir, workspace=workspace, name="First name").save()
+        ChatConfig(
+            _logdir=logdir,
+            workspace=workspace,
+            name="First name",
+            model="local/test",
+        ).save()
 
         session = SessionManager.create_session(conversation_id)
         parser = MagicMock(return_value=iter(()))
@@ -3459,7 +3512,7 @@ class TestRerunEndpoint:
             assert response.get_json() == {
                 "error": "No tool uses found in the last assistant message"
             }
-            parser.assert_called_once_with(assistant_text, tool_format_override=None)
+            parser.assert_called_once_with(assistant_text, tool_format_override="tool")
 
     def test_rerun_previews_project_mcp_server(
         self, conv, client: FlaskClient, tmp_path: Path
