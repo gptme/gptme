@@ -2218,7 +2218,9 @@ where <code class="docutils literal notranslate"><span class="pre">item_prompt</
 is the raw result text from the previous stage (empty string for the
 first stage). Each callable returns the prompt to use for the next
 subagent in the chain.</p></li>
-<li><p><strong>timeout</strong> – Maximum seconds to wait for the entire pipeline to finish.</p></li>
+<li><p><strong>timeout</strong> – Maximum seconds to wait for the entire pipeline to finish.
+On timeout, unfinished attempts are asked to stop; subprocess
+escalation/reaping can continue after the snapshot is returned.</p></li>
 <li><p><strong>use_subprocess</strong> – If True, run each subagent in a subprocess.</p></li>
 <li><p><strong>use_acp</strong> – If True, run each subagent via the ACP protocol.</p></li>
 <li><p><strong>acp_command</strong> – ACP agent command (default: “gptme-acp”). Only used when
@@ -2236,6 +2238,9 @@ Pass <code class="docutils literal notranslate"><span class="pre">0</span></code
 and tools, no workspace files). Pass <code class="docutils literal notranslate"><span class="pre">None</span></code> (default) for the full
 inherited workspace context. Only applies to thread-mode subagents.</p></li>
 <li><p><strong>redact_secrets</strong> – If True (default), redact secrets from workspace context.</p></li>
+<li><p><strong>budget</strong> – Shared output-token budget. On timeout, counts usage already
+available from registered stages before returning; later/unreported
+usage is not included.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
