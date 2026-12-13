@@ -2174,8 +2174,16 @@ class GptmeAgent:
         async with lock:
             if session_id in self._active_turns or session_id in self._active_commands:
                 return None
+            already_loaded = self._registry.get(session_id) is not None
             try:
                 return await self._load_session(session_id, cwd, mcp_servers)
+            except (Exception, asyncio.CancelledError):
+                # A failed disk restore never opened a usable session. Roll
+                # back its state and clients, but preserve an existing session
+                # when only its replay failed so the client can retry it.
+                if not already_loaded:
+                    self._closing_sessions.add(session_id)
+                raise
             finally:
                 # cancel() must not wait for an executor still connecting a
                 # server. This load keeps ownership and closes late clients.
@@ -2203,12 +2211,12 @@ class GptmeAgent:
         # Check if already loaded in-memory
         if session := self._registry.get(session_id):
             logger.info("load_session: %s already in registry", session_id[:16])
-            if cwd:
-                session.cwd = str(Path(cwd).resolve())
             if session.log is not None:
                 await self._replay_history(session_id, session.log)
             if session_id in self._closing_sessions:
                 return None
+            if cwd:
+                session.cwd = str(Path(cwd).resolve())
             return self._build_load_session_response(session_id)
 
         # Try to load from persistent storage
@@ -2313,10 +2321,13 @@ class GptmeAgent:
                     timeout=_REPLAY_SEND_TIMEOUT_S,
                 )
             except Exception as e:
-                # A broken transport fails every later send too; the response
-                # still tells the client the session is usable.
+                if session_id in self._closing_sessions:
+                    # Match cancellation between sends; load_session owns cleanup.
+                    return
                 logger.warning("load_session: replay of %s stopped: %s", session_id, e)
-                return
+                # Do not acknowledge restoration of a truncated visible history.
+                # The registered log remains available for a full replay on retry.
+                raise
 
     def _build_load_session_response(self, session_id: str) -> Any:
         """Build a LoadSessionResponse for a loaded session with modes and models.

@@ -4562,21 +4562,34 @@ def test_cancel_during_load_closes_late_mcp_clients(tmp_path):
 
 
 @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
-def test_cancel_during_stalled_replay_is_bounded(tmp_path, monkeypatch):
+@pytest.mark.parametrize("in_memory", [False, True])
+@pytest.mark.parametrize("failure", ["timeout", "transport"])
+def test_cancel_during_stalled_replay_is_bounded(
+    tmp_path, monkeypatch, in_memory, failure
+):
     """A blocked transport cannot hold cancellation and MCP ownership forever."""
+    from gptme.logmanager import LogManager
+
     _write_conversation(tmp_path / "stalled", [("user", "hi", False)])
     agent = GptmeAgent()
+    if in_memory:
+        log = LogManager.load(logdir=tmp_path / "stalled", create=False, lock=False)
+        agent._registry.create("stalled", log=log)
     client = MagicMock()
+    if in_memory:
+        agent._session_mcp_clients["stalled"] = {"srv": client}
     monkeypatch.setattr("gptme.acp.agent._REPLAY_SEND_TIMEOUT_S", 0.01, raising=False)
 
     async def run():
         sending = asyncio.Event()
+        release = asyncio.Event()
         cancelled_send = asyncio.Event()
 
         async def send(**kwargs):
             sending.set()
             try:
-                await asyncio.Event().wait()
+                await release.wait()
+                raise OSError("transport unavailable")
             finally:
                 cancelled_send.set()
 
@@ -4595,7 +4608,9 @@ def test_cancel_during_stalled_replay_is_bounded(tmp_path, monkeypatch):
             loading = asyncio.create_task(agent.load_session("stalled"))
             await sending.wait()
             await asyncio.wait_for(agent.cancel("stalled"), 0.5)
-            await asyncio.wait_for(loading, 0.5)
+            if failure == "transport":
+                release.set()
+            assert await asyncio.wait_for(loading, 0.5) is None
         assert cancelled_send.is_set()
         assert agent._registry.get("stalled") is None
         client.close.assert_called_once()
@@ -4785,3 +4800,83 @@ def test_load_refuses_replay_during_slash_command():
                 await prompting
 
     _run(run())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+@pytest.mark.parametrize("in_memory", [False, True])
+@pytest.mark.parametrize("failure", ["transport", "timeout", "cancelled"])
+def test_load_session_propagates_incomplete_replay(
+    tmp_path, monkeypatch, in_memory, failure
+):
+    """Neither load path may acknowledge a truncated history as restored."""
+    from gptme.message import Message
+
+    agent = GptmeAgent()
+    session_id = "failed-replay"
+    messages = [("user", "question", False), ("assistant", "answer", False)]
+    if in_memory:
+        log = MagicMock()
+        log.log = [Message("user", "question"), Message("assistant", "answer")]
+        agent._registry.create(session_id, log=log, cwd=str(tmp_path))
+    else:
+        _write_conversation(tmp_path / session_id, messages)
+    selected = tmp_path / "selected"
+    selected.mkdir()
+    monkeypatch.setattr("gptme.acp.agent._REPLAY_SEND_TIMEOUT_S", 0.01)
+    client = MagicMock()
+    create_clients = AsyncMock(return_value=([], {"srv": client}))
+    if in_memory:
+        agent._session_mcp_clients[session_id] = {"srv": client}
+
+    calls = 0
+
+    async def send(**kwargs):
+        nonlocal calls
+        calls += 1
+        # Deliver one message before failing: this is a partial replay.
+        if calls == 1:
+            return
+        if failure == "timeout":
+            await asyncio.Event().wait()
+        if failure == "cancelled":
+            raise asyncio.CancelledError
+        raise OSError("transport unavailable")
+
+    agent._conn = MagicMock(session_update=AsyncMock(side_effect=send))
+    with (
+        patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+        patch.object(agent, "_build_load_session_response") as response,
+        patch.object(agent, "_create_session_mcp_tools", create_clients),
+    ):
+        error = {
+            "timeout": TimeoutError,
+            "transport": OSError,
+            "cancelled": asyncio.CancelledError,
+        }[failure]
+        with pytest.raises(error):
+            _run(agent.load_session(session_id, cwd=str(selected), mcp_servers=["srv"]))
+        response.assert_not_called()
+        assert agent._conn.session_update.await_count == 2
+        # Idle locks may already have been reclaimed by the weak dictionary.
+        lock = agent._session_load_locks.get(session_id)
+        assert lock is None or not lock.locked()
+        if in_memory:
+            session = agent._registry.get(session_id)
+            assert session is not None
+            assert session.cwd == str(tmp_path)
+            client.close.assert_not_called()
+            assert session_id in agent._session_mcp_clients
+        else:
+            assert agent._registry.get(session_id) is None
+            client.close.assert_called_once()
+            assert session_id not in agent._session_mcp_clients
+            assert session_id not in agent._session_tools
+
+        # Recovery retries the full history, reconnecting failed disk loads.
+        agent._conn.session_update = AsyncMock()
+        _run(agent.load_session(session_id, cwd=str(selected), mcp_servers=["srv"]))
+        assert agent._conn.session_update.await_count == 2
+        response.assert_called_once_with(session_id)
+        session = agent._registry.get(session_id)
+        assert session is not None
+        assert session.cwd == str(selected)
