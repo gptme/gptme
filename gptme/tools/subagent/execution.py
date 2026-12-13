@@ -53,7 +53,7 @@ from ..base import (
 )
 from .concurrency import get_slot_sem
 from .hooks import _remember_progress, notify_completion, notify_progress
-from .persistence import persist_subagent_meta
+from .persistence import load_subagent_meta, persist_subagent_meta
 from .types import (
     ReturnType,
     _subagents,
@@ -1705,7 +1705,10 @@ def _kill_recorded_shell_groups(
 
 
 def _terminate_subprocess(
-    process: subprocess.Popen, shell_pgid_file: Path | None = None
+    process: subprocess.Popen,
+    shell_pgid_file: Path | None = None,
+    *,
+    final_wait_timeout: float | None = None,
 ) -> None:
     """Give CLI cleanup a grace period before forcing termination, then reap.
 
@@ -1720,9 +1723,64 @@ def _terminate_subprocess(
         process.wait(timeout=5)
     except subprocess.TimeoutExpired:
         process.kill()
-        process.wait()
+        if final_wait_timeout is None:
+            process.wait()
+        else:
+            process.wait(timeout=final_wait_timeout)
     if shell_pgid_file is not None:
         _kill_recorded_shell_groups(shell_pgid_file, after_ticks=cli_start)
+
+
+def _reap_pipeline_subprocess(sa: "Subagent", process: subprocess.Popen) -> None:
+    try:
+        _terminate_pipeline_subprocess(sa, process)
+    finally:
+        sa._pipeline_reap_done.set()
+
+
+def _terminate_pipeline_subprocess(sa: "Subagent", process: subprocess.Popen) -> None:
+    """Reap the captured CLI without passing a reusable log directory to it."""
+    from .control import append_control_op
+
+    def owns_logdir() -> bool:
+        current = load_subagent_meta(sa.logdir)
+        return current is not None and current.started_at == sa.started_at
+
+    # A live CLI already holds the writer lease. The gate prevents a new
+    # writer from acquiring the lease between the liveness check and enqueue.
+    # Where no cross-process gate exists, the registry fences local continuations.
+    try:
+        registry_guard = (
+            _subagents_lock if _import_fcntl() is None else contextlib.nullcontext()
+        )
+        with registry_guard, _writer_gate(sa.logdir):
+            if process.poll() is None and owns_logdir():
+                append_control_op(sa.logdir, "cancel", agent_id=sa.agent_id)
+    except OSError:
+        logger.debug("Could not queue cancel for '%s'", sa.agent_id)
+
+    # Wait for the exact handle without holding either shared lock. The
+    # persistent shells need separate cleanup because they have their own sid.
+    cli_start = _proc_start_ticks(process.pid)
+    try:
+        _terminate_subprocess(process, final_wait_timeout=1)
+    except subprocess.TimeoutExpired:
+        logger.warning(
+            "Could not reap pipeline subprocess '%s' after SIGKILL", sa.agent_id
+        )
+
+    # Reclaim the sidecar only while holding the writer lease and only if its
+    # generation still matches. A continuation can replace the file after reap.
+    try:
+        lease = acquire_writer_lease(sa.logdir)
+    except OSError:
+        return
+    if lease is not None:
+        with lease:
+            if owns_logdir():
+                _kill_recorded_shell_groups(
+                    sa.logdir / _SHELL_PGIDS_FILENAME, after_ticks=cli_start
+                )
 
 
 def _checkpoint_notice(logdir: Path, started_at: float) -> str:
