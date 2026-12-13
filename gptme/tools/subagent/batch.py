@@ -1222,8 +1222,8 @@ def subagent_pipeline(
     # Set once the caller's deadline passes. Worker threads check it before
     # spawning a stage so no new subagent starts after the pipeline returned.
     stop_event = threading.Event()
-    # Agent IDs currently being spawned or waited on, so the main thread can
-    # cancel in-flight stages when it times out (mirrors _subagent_parallel_capped).
+    # Successfully spawned stages without a terminal result, so the main
+    # thread can cancel them at the deadline.
     inflight_ids: set[str] = set()
     inflight_lock = threading.Lock()
     # Serializes the stop_event check with budget.record(), preventing a late
@@ -1233,6 +1233,8 @@ def subagent_pipeline(
     def process_item(item_idx: int, item_id_prefix: str, item_prompt: str) -> None:
         prev_result_text = ""
         for stage_idx, stage_fn in enumerate(stages):
+            if stop_event.is_set() or time.monotonic() >= deadline:
+                return
             agent_id = f"{item_id_prefix}-s{stage_idx}"
             # Only pass output_schema to the final stage
             is_final = stage_idx == len(stages) - 1
@@ -1255,36 +1257,11 @@ def subagent_pipeline(
                         }
                 return
 
-            # Reserve the spawn slot before calling subagent(). If the deadline
-            # has passed, mark this and all later stages as timed out instead of
-            # starting more model work.
-            with inflight_lock:
-                if stop_event.is_set():
-                    stopped = True
-                else:
-                    stopped = False
-                    inflight_ids.add(agent_id)
-            if stopped:
-                with results_lock:
-                    for remaining in range(stage_idx, len(stages)):
-                        all_results[item_idx][remaining] = {
-                            "status": "timeout",
-                            "result": f"Pipeline timed out after {timeout}s",
-                        }
-                return
-
             try:
                 stage_prompt = stage_fn(item_prompt, prev_result_text)
-                # Race guard: the deadline may have passed while the stage
-                # prompt was being built. Don't leave a freshly started agent
-                # running after the pipeline has already returned.
-                if stop_event.is_set():
-                    with results_lock:
-                        for remaining in range(stage_idx, len(stages)):
-                            all_results[item_idx][remaining] = {
-                                "status": "timeout",
-                                "result": f"Pipeline timed out after {timeout}s",
-                            }
+                # Prompt construction can run past the deadline. Never start
+                # a stage when its prompt alone used up the time left.
+                if stop_event.is_set() or time.monotonic() >= deadline:
                     return
                 subagent(
                     agent_id=agent_id,
@@ -1301,28 +1278,40 @@ def subagent_pipeline(
                     context_window=context_window,
                     redact_secrets=redact_secrets,
                 )
-                # Race guard: the deadline can pass between the pre-spawn check
-                # and subagent() registering the agent. Cancel it now rather
-                # than letting it keep running after the pipeline returned.
-                if stop_event.is_set():
+                # Register only after spawn succeeds. If the caller has
+                # already stopped, its sweep cannot see this stage; cancel it
+                # here instead.
+                with inflight_lock:
+                    stopped = stop_event.is_set()
+                    if not stopped:
+                        inflight_ids.add(agent_id)
+                if stopped:
                     try:
                         subagent_cancel(agent_id)
                     except Exception:
                         pass
                     return
-                # Each stage gets only the time left in the pipeline budget,
-                # not a fresh copy of the full timeout.
-                remaining_wait = max(1, int(deadline - time.monotonic()))
-                result = subagent_wait(
-                    agent_id,
-                    timeout=remaining_wait,
-                    max_result_chars=0,  # full result for schema parsing
-                )
+
+                while True:
+                    remaining_wait = deadline - time.monotonic()
+                    if stop_event.is_set() or remaining_wait <= 0:
+                        # No terminal result: leave the stage registered for
+                        # the caller's timeout sweep.
+                        return
+                    # subagent_wait accepts whole seconds. Round up rather
+                    # than taking time away, and keep a running stage tracked
+                    # until we have an actual result.
+                    result = subagent_wait(
+                        agent_id,
+                        timeout=math.ceil(remaining_wait),
+                        max_result_chars=0,  # full result for schema parsing
+                    )
+                    if result.get("status") != "running":
+                        break
             except Exception as exc:
                 result = {"status": "failure", "result": str(exc)}
-            finally:
-                with inflight_lock:
-                    inflight_ids.discard(agent_id)
+            with inflight_lock:
+                inflight_ids.discard(agent_id)
 
             # Record output tokens in the shared budget. Skip when the pipeline
             # has already returned: abandoned threads must not affect the
