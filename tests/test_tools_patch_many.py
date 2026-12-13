@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import cast
 
@@ -247,7 +248,7 @@ def test_kwargs_parse_simple():
         }
     )
     assert len(entries) == 2
-    assert entries[0][0] == Path("/tmp/x.txt")
+    assert entries[0][0] == Path("/tmp/x.txt").resolve()
     assert isinstance(entries[1][1], str)
 
 
@@ -266,7 +267,7 @@ def test_kwargs_json_string():
         }
     )
     assert len(entries) == 1
-    assert entries[0][0] == Path("/tmp/z.txt")
+    assert entries[0][0] == Path("/tmp/z.txt").resolve()
 
 
 def test_kwargs_missing_field():
@@ -970,9 +971,24 @@ def test_staging_preserves_target_group(tmp_path, monkeypatch, fail_publication)
     assert target.stat().st_mode == before.st_mode
 
 
-@pytest.mark.skipif(not hasattr(os, "setxattr"), reason="xattrs unavailable")
+def test_staging_rejects_partial_xattr_support(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "target"
+    target.write_bytes(b"alpha")
+    monkeypatch.setattr(os, "listxattr", lambda path: [], raising=False)
+    monkeypatch.delattr(os, "setxattr", raising=False)
+    with pytest.raises(OSError, match="Cannot preserve extended attributes"):
+        patch_many_tool._stage_patch_content(target, b"beta", 0o600)
+    assert target.read_bytes() == b"alpha"
+    assert not list(tmp_path.glob(".patch-many-*"))
+
+
 def test_staging_preserves_posix_access_acl(tmp_path, monkeypatch):
     import struct
+
+    if sys.platform != "linux" or not hasattr(os, "setxattr"):
+        pytest.skip("Linux POSIX ACLs unavailable")
 
     target = tmp_path / "target"
     target.write_bytes(b"alpha\n")
