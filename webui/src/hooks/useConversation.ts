@@ -92,9 +92,8 @@ export function useConversation(conversationId: string, serverId?: string) {
   // snapshots in that window can restore canceled approvals.
   const stopUnsettledRef = useRef(false);
   const generationEpochRef = useRef(0);
-  // Incremented only by actions that replace queued work (edit/rerun/regenerate/
-  // retry). Plain sends still bump the generation epoch so they supersede an
-  // in-flight step, but must not drop earlier sends waiting behind it.
+  // Stop and replacing actions invalidate queued sends. A plain send advances
+  // only the generation epoch so earlier sends still persist.
   const actionEpochRef = useRef(0);
   const generationChainRef = useRef<Promise<void> | null>(null);
   // Deferred step: set when post-persistence 409 retries exhaust; fired by onStepComplete.
@@ -1172,9 +1171,7 @@ export function useConversation(conversationId: string, serverId?: string) {
       if (previous) {
         await previous.catch(() => undefined);
       }
-      // A newer plain send makes this generation's step stale, but it must not
-      // discard a message that is still waiting to be persisted. Only Stop or a
-      // newer replacing action may drop queued work before it starts.
+      // Queued sends can persist even if a newer plain send owns the step.
       const superseded = queuedSend
         ? stopRequestedRef.current || actionEpochRef.current !== actionEpoch
         : generationIsStale(epoch);
@@ -1625,6 +1622,7 @@ export function useConversation(conversationId: string, serverId?: string) {
     // onConnected already consumed needsInitialStep and step() is in flight
     // without a session id yet. The API interrupt is best-effort and no-ops
     // until a session exists.
+    actionEpochRef.current += 1;
     stopRequestedRef.current = true;
     stopUnsettledRef.current = true;
     conversation$?.disconnectedGenerationPrompt.set(undefined);

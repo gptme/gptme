@@ -1779,6 +1779,29 @@ describe('useConversation', () => {
     expect(sendMessageApi).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps queued sends canceled if the Stop request fails', async () => {
+    conversations$.get('chat-placeholder')!.needsInitialStep.set(false);
+    let releaseFirst!: () => void;
+    sendMessageApi.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (releaseFirst = resolve))
+    );
+    interruptGenerationApi.mockRejectedValueOnce(new Error('Offline'));
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+
+    await act(async () => {
+      const sendA = result.current.sendMessage({ message: 'A' });
+      const sendB = result.current.sendMessage({ message: 'B' });
+      await result.current.interruptGeneration();
+      expect(primaryClient.refreshEventState).toHaveBeenCalledTimes(1);
+      releaseFirst();
+      await Promise.all([sendA, sendB]);
+    });
+
+    expect(sendMessageApi.mock.calls.map(([, message]) => message.content)).toEqual(['A']);
+    expect(step).not.toHaveBeenCalled();
+  });
+
   it('keeps retry state across hook instances and preserves ordinary successful send', async () => {
     conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
     step.mockRejectedValueOnce(new Error('Unavailable'));
