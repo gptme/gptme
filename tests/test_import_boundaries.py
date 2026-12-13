@@ -42,6 +42,11 @@ _REPO_ROOT = str(Path(__file__).parent.parent)
         ("gptme.cli.cmd_stats", "rich"),
         ("gptme.cli.cmd_stats", "tomlkit"),
         ("gptme.cli.cmd_stats", "gptme.config"),
+        # gptme-convert --help must not load the tool registry (gptme.tools package init).
+        ("gptme.cli.cmd_convert", "gptme.tools"),
+        ("gptme.cli.cmd_convert", "gptme.message"),
+        ("gptme.cli.cmd_convert", "rich"),
+        ("gptme.cli.cmd_convert", "tomlkit"),
         # gptme-attest --help must not resolve a default model (gptme.llm).
         ("gptme.attestation", "gptme.llm"),
         ("gptme.cli.cmd_attest", "gptme.llm"),

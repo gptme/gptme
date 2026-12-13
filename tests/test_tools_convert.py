@@ -53,7 +53,7 @@ def test_console_script_is_registered():
         (Path(__file__).parents[1] / "pyproject.toml").read_text()
     )
     assert pyproject["project"]["scripts"]["gptme-convert"] == (
-        "gptme.tools.convert:main"
+        "gptme.cli.cmd_convert:main"
     )
 
 

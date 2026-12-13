@@ -100,7 +100,6 @@ BUDGET: dict[str, tuple[str, ...]] = {
         "pygments",
     ),
     "gptme-cloud": ("requests",),
-    "gptme-convert": ("gptme.tools", "tomlkit", "rich", "pygments"),
     "gptme-doctor": (
         "gptme.llm",
         "gptme.tools",
