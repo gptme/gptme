@@ -221,3 +221,15 @@ def test_existing_config_symlink_cannot_fall_back_to_defaults(tmp_path: Path) ->
         locked.chmod(0o700)
     assert config.is_symlink()
     assert target.read_text() == original
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires unprivileged symlink creation")
+def test_dangling_config_ancestor_cannot_fall_back_to_defaults(tmp_path: Path) -> None:
+    from gptme.config.user import _load_config_doc
+
+    link = tmp_path / "config"
+    link.symlink_to(tmp_path / "missing-volume", target_is_directory=True)
+    with pytest.raises(FileNotFoundError):
+        _load_config_doc(str(link / "nested" / "config.toml"))
+    assert link.is_symlink()
+    assert not (tmp_path / "missing-volume").exists()
