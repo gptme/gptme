@@ -4578,3 +4578,51 @@ def test_cancel_during_stalled_replay_is_bounded(tmp_path, monkeypatch):
         client.close.assert_called_once()
 
     _run(run())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_cancel_returns_while_load_startup_stalled(tmp_path):
+    """Stop returns promptly; the load retains cleanup ownership until startup ends."""
+    _write_conversation(tmp_path / "slow-start", [("user", "hi", False)])
+    agent = GptmeAgent()
+    client = MagicMock()
+
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def connect(servers):
+            started.set()
+            await release.wait()
+            return [], {"srv": client}
+
+        with (
+            patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+            patch.object(agent, "_create_session_mcp_tools", side_effect=connect),
+        ):
+            loading = asyncio.create_task(agent.load_session("slow-start"))
+            try:
+                await started.wait()
+                await asyncio.wait_for(agent.cancel("slow-start"), 0.1)
+                assert await agent.load_session("slow-start") is None
+            finally:
+                release.set()
+                await loading
+        assert agent._registry.get("slow-start") is None
+        assert "slow-start" not in agent._closing_sessions
+        client.close.assert_called_once()
+
+    _run(run())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_load_refuses_replay_during_active_prompt(tmp_path):
+    """Do not mix historical chunks into a live answer on the same connection."""
+    agent = GptmeAgent()
+    agent._registry.create("busy", log=MagicMock())
+    turn = MagicMock()
+    turn.cancelled.is_set.return_value = False
+    agent._active_turns["busy"] = turn
+    with patch.object(agent, "_replay_history", AsyncMock()) as replay:
+        assert _run(agent.load_session("busy")) is None
+        replay.assert_not_awaited()

@@ -1413,6 +1413,11 @@ class GptmeAgent:
                 "Install with: pip install 'gptme[acp]'"
             )
 
+        load_lock = self._session_load_locks.get(session_id)
+        if load_lock is not None and load_lock.locked():
+            _PromptResponse = _check_acp_import(PromptResponse, "PromptResponse")
+            return _PromptResponse(stop_reason="cancelled")
+
         # Surface initialization errors as visible agent messages
         if self._init_error:
             error_chunk = update_agent_message(text_block(f"⚠️ {self._init_error}"))
@@ -2125,11 +2130,26 @@ class GptmeAgent:
 
         # Do not wait behind cancellation cleanup: callers must get the same
         # immediate refusal as loads racing a still-finishing prompt worker.
-        if self._session_is_finishing(session_id):
+        if self._session_is_finishing(session_id) or session_id in self._active_turns:
             return None
         lock = self._session_load_locks.setdefault(session_id, asyncio.Lock())
         async with lock:
-            return await self._load_session(session_id, cwd, mcp_servers)
+            if session_id in self._active_turns:
+                return None
+            try:
+                return await self._load_session(session_id, cwd, mcp_servers)
+            finally:
+                # cancel() must not wait for an executor still connecting a
+                # server. This load keeps ownership and closes late clients.
+                if session_id in self._closing_sessions:
+                    clients = list(
+                        self._session_mcp_clients.get(session_id, {}).values()
+                    )
+                    try:
+                        await self._close_mcp_clients(clients)
+                    finally:
+                        self._cleanup_session(session_id)
+                        self._closing_sessions.discard(session_id)
 
     async def _load_session(
         self,
@@ -2358,6 +2378,10 @@ class GptmeAgent:
         # in-flight call_tool() and is itself time-bounded; if this await is
         # interrupted, shutdown can still find the clients in the session registry.
         lock = self._session_load_locks.setdefault(session_id, asyncio.Lock())
+        if lock.locked():
+            # The load's finally block owns eventual cleanup. Keep the closing
+            # marker so neither another load nor prompt can reuse this session.
+            return
         try:
             async with lock:
                 clients = list(self._session_mcp_clients.get(session_id, {}).values())
