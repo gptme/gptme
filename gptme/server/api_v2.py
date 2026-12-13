@@ -121,7 +121,13 @@ from .api_v2_common import (
     _validate_conversation_id,
     msg2dict,
 )
-from .api_v2_sessions import SessionManager, sessions_api
+from .api_v2_sessions import (
+    SessionManager,
+    _discard_pending_approvals,
+    _has_queued_execution,
+    _publish_tool_state,
+    sessions_api,
+)
 from .approval_policy import clear_approval_policy
 from .auth import require_auth
 from .external_sessions import (
@@ -3045,7 +3051,20 @@ def api_conversation_edit_message(conversation_id: str, index: int):
         else:
             return flask.jsonify({"error": "No changes requested"}), 400
 
+        if _has_queued_execution(conversation_id):
+            return (
+                flask.jsonify({"error": "Cannot edit while tools are waiting to run"}),
+                409,
+            )
+
         manager.edit(Log(new_msgs))
+
+        # The edited history supersedes any approval tied to the old messages.
+        # Drop it under the lock and publish the empty batch so every viewer
+        # clears its approval card, just as /step and /rerun do.
+        superseded = _discard_pending_approvals(
+            conversation_id, clear_reply_timestamps=True
+        )
 
         # Build response with updated conversation
         log_dict = manager.to_dict(branches=True)
@@ -3061,6 +3080,9 @@ def api_conversation_edit_message(conversation_id: str, index: int):
                 "branches": log_dict.get("branches", {}),
             },
         )
+
+        if superseded:
+            _publish_tool_state(conversation_id)
 
         _invalidate_conversations_cache()
         return flask.jsonify(log_dict)
@@ -3171,7 +3193,22 @@ def api_conversation_delete_message(conversation_id: str, index: int):
                 400,
             )
 
+        if _has_queued_execution(conversation_id):
+            return (
+                flask.jsonify(
+                    {"error": "Cannot delete while tools are waiting to run"}
+                ),
+                409,
+            )
+
         manager.edit(Log(new_msgs))
+
+        # The deleted history supersedes any approval tied to the old messages.
+        # Drop it under the lock and publish the empty batch so every viewer
+        # clears its approval card, just as /step and /rerun do.
+        superseded = _discard_pending_approvals(
+            conversation_id, clear_reply_timestamps=True
+        )
 
         # Build response with updated conversation
         log_dict = manager.to_dict(branches=True)
@@ -3187,6 +3224,9 @@ def api_conversation_delete_message(conversation_id: str, index: int):
                 "branches": log_dict.get("branches", {}),
             },
         )
+
+        if superseded:
+            _publish_tool_state(conversation_id)
 
         _invalidate_conversations_cache()
         return flask.jsonify(log_dict)
