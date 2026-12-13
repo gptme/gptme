@@ -27,7 +27,7 @@ from ..hooks.registry import HookRegistry, get_registry, set_registry
 from ..hooks.types import emit_turn_blocked
 from ..init import init
 from ..llm.models import get_default_model, set_default_model
-from ..logmanager import LogManager, list_conversations
+from ..logmanager import LogManager, get_conversations
 from ..model_attestation import record_runtime_selection
 from ..prompts import get_prompt
 from ..session import SessionRegistry
@@ -1059,7 +1059,9 @@ class GptmeAgent:
             except Exception as e:
                 logger.debug("Failed to save ChatConfig for %s: %s", session_id, e)
 
-        self._registry.create(session_id, log=log, cwd=str(cwd) if cwd else None)
+        self._registry.create(
+            session_id, log=log, cwd=str(Path(cwd).resolve()) if cwd else None
+        )
 
         logger.info(f"ACP NewSession: session_id={session_id}, cwd={cwd}")
 
@@ -2243,8 +2245,10 @@ class GptmeAgent:
         )
         from acp.schema import SessionInfo
 
-        # Get persistent conversations from disk
-        conversations = list_conversations(limit=50)
+        # Filter the complete metadata stream: a global limit before the cwd
+        # filter hides older workspaces. Listing doesn't need token/cost scans.
+        conversations = get_conversations(detail=False, include_test=False)
+        workspace_filter = Path(cwd).resolve() if cwd else None
 
         # Build session list, merging disk metadata with in-memory state
         active_ids = set(self._registry.list_sessions())
@@ -2259,8 +2263,10 @@ class GptmeAgent:
                 else (conv.workspace if conv.workspace != "." else "")
             )
 
-            # Apply cwd filter if specified
-            if cwd and session_cwd != cwd:
+            # Compare canonical paths, including legacy in-memory cwd values.
+            if workspace_filter and (
+                not session_cwd or Path(session_cwd).resolve() != workspace_filter
+            ):
                 active_ids.discard(conv.id)
                 continue
 
@@ -2280,7 +2286,9 @@ class GptmeAgent:
         for sid in active_ids:
             in_memory = self._registry.get(sid)
             session_cwd = (in_memory.cwd or "") if in_memory else ""
-            if cwd and session_cwd != cwd:
+            if workspace_filter and (
+                not session_cwd or Path(session_cwd).resolve() != workspace_filter
+            ):
                 continue
             sessions.append(
                 SessionInfo(

@@ -1392,8 +1392,8 @@ class TestSessionPersistence:
         agent = GptmeAgent()
         agent._registry.create("in-memory-session")
 
-        # Patch list_conversations to return empty (no on-disk sessions)
-        with patch("gptme.acp.agent.list_conversations", return_value=[]):
+        # Patch get_conversations to return empty (no on-disk sessions)
+        with patch("gptme.acp.agent.get_conversations", return_value=[]):
             result = _run(agent.list_sessions())
 
         session_ids = [s.session_id for s in result.sessions]
@@ -1421,7 +1421,7 @@ class TestSessionPersistence:
         agent = GptmeAgent()
 
         with patch(
-            "gptme.acp.agent.list_conversations",
+            "gptme.acp.agent.get_conversations",
             return_value=[FakeConv()],
         ):
             result = _run(agent.list_sessions())
@@ -1457,7 +1457,7 @@ class TestSessionPersistence:
         agent._registry.create("shared-session")
 
         with patch(
-            "gptme.acp.agent.list_conversations",
+            "gptme.acp.agent.get_conversations",
             return_value=[FakeConv()],
         ):
             result = _run(agent.list_sessions())
@@ -3393,6 +3393,76 @@ class TestNewSessionIsolation:
             assert all("earlier conversation" not in m.content for m in new_log.log)
             # The earlier conversation is still reachable explicitly.
             assert _run(new_agent.load_session(session_id=old.session_id)) is not None
+
+
+class TestSessionListingDiscovery:
+    """The resume discovery path must survive restarts and unrelated chats."""
+
+    @pytest.mark.parametrize("path_form", ["trailing_slash", "symlink"])
+    def test_workspace_filter_survives_restart(self, tmp_path, path_form):
+        if not _import_acp():
+            pytest.skip("acp not installed")
+
+        from gptme.message import Message
+
+        workspace = tmp_path / "project"
+        workspace.mkdir()
+        cwd = str(workspace) + "/"
+        if path_form == "symlink":
+            alias = tmp_path / "alias"
+            alias.symlink_to(workspace, target_is_directory=True)
+            cwd = str(alias)
+        logs = tmp_path / "logs"
+        logs.mkdir()
+        with (
+            patch("gptme.acp.agent.get_logs_dir", return_value=logs),
+            patch("gptme.logmanager.conversations.get_logs_dir", return_value=logs),
+            patch(
+                "gptme.acp.agent.get_prompt", return_value=[Message("system", "test")]
+            ),
+            patch("gptme.acp.agent.get_tools", return_value=[]),
+        ):
+            agent = GptmeAgent()
+            created = _run(agent.new_session(cwd=cwd, mcp_servers=[]))
+            for current in (agent, GptmeAgent()):
+                for query in (cwd, str(workspace)):
+                    listed = _run(current.list_sessions(cwd=query))
+                    assert [s.session_id for s in listed.sessions] == [
+                        created.session_id
+                    ]
+
+    def test_workspace_sessions_older_than_global_limit_are_discoverable(
+        self, tmp_path
+    ):
+        if not _import_acp():
+            pytest.skip("acp not installed")
+
+        import os
+
+        from gptme.config import ChatConfig
+        from gptme.logmanager import LogManager
+        from gptme.message import Message
+
+        workspace = tmp_path / "project"
+        other = tmp_path / "other"
+        workspace.mkdir()
+        other.mkdir()
+        logs = tmp_path / "logs"
+        logs.mkdir()
+        for i in range(51):
+            logdir = logs / f"chat-{i:03d}"
+            LogManager.load(
+                logdir,
+                initial_msgs=[Message("system", "test")],
+                create=True,
+                lock=False,
+            )
+            ChatConfig(_logdir=logdir, workspace=workspace if i == 0 else other).save()
+            os.utime(logdir / "conversation.jsonl", (1000 + i, 1000 + i))
+
+        with patch("gptme.logmanager.conversations.get_logs_dir", return_value=logs):
+            listed = _run(GptmeAgent().list_sessions(cwd=str(workspace)))
+        assert [s.session_id for s in listed.sessions] == ["chat-000"]
 
 
 class TestSessionOpenNotifications:
