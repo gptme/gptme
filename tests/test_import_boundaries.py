@@ -38,6 +38,10 @@ _REPO_ROOT = str(Path(__file__).parent.parent)
         ("gptme.logmanager.conversations", "gptme.tools"),
         ("gptme.cli.cmd_stats", "gptme.logmanager.manager"),
         ("gptme.cli.cmd_stats", "gptme.tools"),
+        # gptme-stats --help / --json must not load rich or the config stack.
+        ("gptme.cli.cmd_stats", "rich"),
+        ("gptme.cli.cmd_stats", "tomlkit"),
+        ("gptme.cli.cmd_stats", "gptme.config"),
         # gptme-attest --help must not resolve a default model (gptme.llm).
         ("gptme.attestation", "gptme.llm"),
         ("gptme.cli.cmd_attest", "gptme.llm"),

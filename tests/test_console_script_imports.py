@@ -134,7 +134,6 @@ BUDGET: dict[str, tuple[str, ...]] = {
         "rich",
         "pygments",
     ),
-    "gptme-stats": ("gptme.config", "tomlkit", "rich"),
     "gptme-tui": (
         "gptme.llm",
         "gptme.tools",
