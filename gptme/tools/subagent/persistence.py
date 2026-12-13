@@ -52,6 +52,8 @@ _RUNTIME_FIELDS = frozenset(
         "cancel_event",
         "_cancel_lock",
         "_reap_started",
+        "_launch_ready",
+        "_pipeline_reap_done",
         "prompt_queue_closed",
         "latest_progress",
         "frozen_duration_s",

@@ -1731,6 +1731,13 @@ def _terminate_subprocess(
         _kill_recorded_shell_groups(shell_pgid_file, after_ticks=cli_start)
 
 
+def _reap_pipeline_subprocess(sa: "Subagent", process: subprocess.Popen) -> None:
+    try:
+        _terminate_pipeline_subprocess(sa, process)
+    finally:
+        sa._pipeline_reap_done.set()
+
+
 def _terminate_pipeline_subprocess(sa: "Subagent", process: subprocess.Popen) -> None:
     """Reap the captured CLI without passing a reusable log directory to it."""
     from .control import append_control_op

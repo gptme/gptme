@@ -24,9 +24,9 @@ from pathlib import Path
 from typing import Literal, cast
 
 from .api import _cancel_subagent as subagent_cancel
+from .api import _pipeline_subprocess_registration, _without_inprocess_cwd_pin
 from .api import _spawn_subagent as subagent
 from .api import _wait_subagent as subagent_wait
-from .api import _without_inprocess_cwd_pin
 from .types import ReturnType, Subagent, SubagentBudget
 
 logger = logging.getLogger(__name__)
@@ -1125,6 +1125,13 @@ def _subagent_parallel_capped(
     return raw_results
 
 
+# Bound normal shutdown separately from the caller's pipeline timeout. Process
+# creation can stall in the OS; after publication, the reaper gets its usual
+# five-second SIGTERM grace and one-second post-SIGKILL wait.
+_PIPELINE_PUBLISH_EXIT_GRACE = 2.0
+_PIPELINE_REAP_EXIT_GRACE = 7.0
+
+
 @dataclass
 class _PipelineStage:
     """An exact spawned attempt and its terminal result, once observed."""
@@ -1164,18 +1171,43 @@ class _PipelineStage:
                 "Could not cancel pipeline attempt '%s'", self.agent_id, exc_info=True
             )
 
+    def _keep_alive_until_reaped(self, launch_ready: threading.Event | None) -> None:
+        if launch_ready is not None and not launch_ready.wait(
+            _PIPELINE_PUBLISH_EXIT_GRACE
+        ):
+            logger.warning(
+                "Pipeline subprocess '%s' did not publish before exit grace",
+                self.agent_id,
+            )
+        elif not self.attempt._pipeline_reap_done.wait(_PIPELINE_REAP_EXIT_GRACE):
+            logger.warning(
+                "Pipeline subprocess '%s' did not finish cleanup before exit grace",
+                self.agent_id,
+            )
+
     def cancel_in_background(self) -> threading.Thread:
-        # Cancellation can wait on cooperative shutdown or process reaping.
-        # Never make that wait part of the pipeline's overall response time.
-        self.attempt.cancel_event.set()
+        # Serialize with the final launch decision: either a queued attempt
+        # cannot create a child, or normal interpreter shutdown must give the
+        # exact reaper time to finish, whether it is the launcher or this worker.
+        with self.attempt._cancel_lock:
+            self.attempt.cancel_event.set()
+            launch_ready = self.attempt._launch_ready
+            may_have_child = self.attempt.execution_mode == "subprocess" and (
+                launch_ready is not None or self.attempt.process is not None
+            )
         worker = threading.Thread(
-            target=self.cancel,
-            # A direct caller can exit immediately after receiving a timeout.
-            # Do not abandon the cleanup of an already-published child then.
-            daemon=self.attempt.process is None,
-            name=f"pipeline-cancel-{self.agent_id}",
+            target=self.cancel, daemon=True, name=f"pipeline-cancel-{self.agent_id}"
         )
         worker.start()
+        if may_have_child and not self.attempt._pipeline_reap_done.is_set():
+            # The reaper may be blocked in spawn, I/O, or OS cleanup. Keep
+            # shutdown bounded without involving the caller or claiming the child twice.
+            threading.Thread(
+                target=self._keep_alive_until_reaped,
+                args=(launch_ready,),
+                daemon=False,
+                name=f"pipeline-reap-{self.agent_id}",
+            ).start()
         return worker
 
 
@@ -1322,31 +1354,51 @@ def subagent_pipeline(
                 # a stage when its prompt alone used up the time left.
                 if stop_event.is_set() or time.monotonic() >= deadline:
                     return
-                attempt = subagent(
-                    agent_id=agent_id,
-                    prompt=stage_prompt,
-                    use_subprocess=use_subprocess,
-                    use_acp=use_acp,
-                    acp_command=acp_command,
-                    model=model,
-                    profile=profile,
-                    isolated=isolated,
-                    output_schema=output_schema if is_final else None,
-                    workdir=workdir,
-                    context_turns=context_turns,
-                    context_window=context_window,
-                    redact_secrets=redact_secrets,
+                registered_stage: _PipelineStage | None = None
+
+                def register_subprocess(attempt: Subagent) -> None:
+                    nonlocal registered_stage
+                    with pending_lock:
+                        if stop_event.is_set():
+                            # The launcher has not started: fence this queued
+                            # child before it can escape the timeout snapshot.
+                            attempt.cancel_event.set()
+                        else:
+                            registered_stage = _PipelineStage(attempt.agent_id, attempt)
+                            pending[item_idx] = registered_stage
+
+                registration = _pipeline_subprocess_registration.set(
+                    register_subprocess
                 )
-                stage = _PipelineStage(agent_id, attempt)
-                with pending_lock:
-                    stopped = stop_event.is_set()
-                    if not stopped:
-                        pending[item_idx] = stage
-                if stopped:
-                    # A late spawn missed the caller's snapshot. Stop the
-                    # exact attempt but never mutate the returned budget.
-                    stage.cancel()
-                    return
+                try:
+                    attempt = subagent(
+                        agent_id=agent_id,
+                        prompt=stage_prompt,
+                        use_subprocess=use_subprocess,
+                        use_acp=use_acp,
+                        acp_command=acp_command,
+                        model=model,
+                        profile=profile,
+                        isolated=isolated,
+                        output_schema=output_schema if is_final else None,
+                        workdir=workdir,
+                        context_turns=context_turns,
+                        context_window=context_window,
+                        redact_secrets=redact_secrets,
+                    )
+                finally:
+                    _pipeline_subprocess_registration.reset(registration)
+                stage = registered_stage or _PipelineStage(agent_id, attempt)
+                if registered_stage is None:
+                    with pending_lock:
+                        stopped = stop_event.is_set()
+                        if not stopped:
+                            pending[item_idx] = stage
+                    if stopped:
+                        # Thread/ACP attempts may finish spawning after the
+                        # snapshot. Cancel the exact attempt on this worker.
+                        stage.cancel()
+                        return
 
                 while True:
                     remaining_wait = deadline - time.monotonic()

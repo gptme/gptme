@@ -599,6 +599,14 @@ class Subagent:
         default_factory=threading.Lock, init=False, compare=False, repr=False
     )
     _reap_started: bool = field(default=False, init=False, compare=False, repr=False)
+    # Only launched subprocesses install a publication event. Queued attempts
+    # have no child to keep the interpreter alive for.
+    _launch_ready: threading.Event | None = field(
+        default=None, init=False, compare=False, repr=False
+    )
+    _pipeline_reap_done: threading.Event = field(
+        default_factory=threading.Event, init=False, compare=False, repr=False
+    )
     # Set when chat() has returned and the prompt queue will no longer be drained.
     # Provides an earlier, more reliable signal than _subagent_results caching
     # (which requires a disk read via _read_log() before the result is stored).

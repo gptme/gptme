@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar
@@ -81,6 +82,12 @@ _ACP_SUBAGENT_ENV = {"GPTME_MCP_IMPORT": "0"}
 
 
 _CALLER = object()
+
+# A pipeline must own the exact subprocess attempt before the launcher can
+# create a child, even if this spawn call has not yet returned to its worker.
+_pipeline_subprocess_registration: ContextVar[Callable[[Subagent], None] | None] = (
+    ContextVar("pipeline_subprocess_registration", default=None)
+)
 
 
 def _caller_owner() -> Path | None:
@@ -1338,27 +1345,42 @@ def _spawn_subagent(
             _sem = get_slot_sem()
             _sem.acquire()
             try:
-                if sa.cancel_event.is_set() or sa._cached_result() is not None:
+                skip_launch = (
+                    sa.cancel_event.is_set() or sa._cached_result() is not None
+                )
+                launch_ready = threading.Event()
+                with sa._cancel_lock:
+                    skip_launch = skip_launch or sa.cancel_event.is_set()
+                    if not skip_launch:
+                        object.__setattr__(sa, "_launch_ready", launch_ready)
+                if skip_launch:
                     logger.info(
                         f"Skipping cancelled queued subprocess subagent {agent_id}"
                     )
                     _exec._cleanup_isolation(sa)
                     return
-                process = _exec._run_subagent_subprocess(
-                    tools_arg=tools_arg,
-                    parent_tool_allowlist=parent_tool_allowlist,
-                    prompt=prompt,
-                    logdir=logdir,
-                    model=model_name,
-                    workspace=workspace,
-                    context_mode=context_mode,
-                    context_include=context_include,
-                    output_schema=output_schema_str,
-                    output_schema_dict=output_schema_dict,
-                    profile=profile,
-                    reasoning_effort=reasoning_effort,
-                    context_window=context_window,
-                )
+                try:
+                    process = _exec._run_subagent_subprocess(
+                        tools_arg=tools_arg,
+                        parent_tool_allowlist=parent_tool_allowlist,
+                        prompt=prompt,
+                        logdir=logdir,
+                        model=model_name,
+                        workspace=workspace,
+                        context_mode=context_mode,
+                        context_include=context_include,
+                        output_schema=output_schema_str,
+                        output_schema_dict=output_schema_dict,
+                        profile=profile,
+                        reasoning_effort=reasoning_effort,
+                        context_window=context_window,
+                    )
+                except BaseException:
+                    # No handle will be published. Do not keep shutdown waiting
+                    # on result persistence or isolation cleanup.
+                    sa._pipeline_reap_done.set()
+                    launch_ready.set()
+                    raise
                 # Subagent is a frozen dataclass; install the live process on the
                 # pre-registered object so queued agents become inspectable once
                 # they leave the semaphore.
@@ -1367,8 +1389,9 @@ def _spawn_subagent(
                     cancelled_before_publish = sa.cancel_event.is_set()
                     if cancelled_before_publish:
                         object.__setattr__(sa, "_reap_started", True)
+                    launch_ready.set()
                 if cancelled_before_publish:
-                    _exec._terminate_pipeline_subprocess(sa, process)
+                    _exec._reap_pipeline_subprocess(sa, process)
                 # Monitor blocks until the process finishes (slot stays acquired)
                 _exec._monitor_subprocess(sa)
             except Exception as e:
@@ -1454,6 +1477,8 @@ def _spawn_subagent(
             with _subagent_results_lock:
                 _subagent_results.pop(agent_id, None)
         persist_subagent_meta(sa)
+        if register := _pipeline_subprocess_registration.get():
+            register(sa)
         launcher.start()
     else:
         # Thread mode: original behavior, gated by the concurrency semaphore.
@@ -1773,7 +1798,7 @@ def _cancel_pipeline_attempt(sa: Subagent) -> str:
         )
     finally:
         if sa.execution_mode == "subprocess" and process is not None:
-            _exec._terminate_pipeline_subprocess(sa, process)
+            _exec._reap_pipeline_subprocess(sa, process)
     if sa.execution_mode == "thread" and cancelled:
         with _subagents_lock:
             current = next(

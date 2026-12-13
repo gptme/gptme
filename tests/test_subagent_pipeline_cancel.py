@@ -1,7 +1,11 @@
 """Model-free regressions for exact-attempt cancellation and deadline cleanup."""
 
+import os
+import signal
 import subprocess
+import sys
 import threading
+import time
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
@@ -320,7 +324,10 @@ def test_pipeline_returns_while_all_subprocess_cleanups_are_blocked(
         assert _attempt is attempts[agent_id]
         cleanup_threads.append(threading.current_thread())
         cancelling[agent_id].set()
-        assert release_cancel.wait(10)
+        try:
+            assert release_cancel.wait(10)
+        finally:
+            _attempt._pipeline_reap_done.set()
 
     def run() -> None:
         rows.extend(
@@ -347,6 +354,7 @@ def test_pipeline_returns_while_all_subprocess_cleanups_are_blocked(
     monkeypatch.setattr(batch, "subagent_cancel", cancel)
     caller = threading.Thread(target=run, daemon=True)
     caller.start()
+    keepers: list[threading.Thread] = []
     try:
         assert done.wait(5), "timeout snapshot waited for the cleanup grace period"
         assert [[stage["status"] for stage in row] for row in rows] == [
@@ -354,10 +362,221 @@ def test_pipeline_returns_while_all_subprocess_cleanups_are_blocked(
         ]
         assert all(attempt.cancel_event.is_set() for attempt in attempts.values())
         assert all(started.wait(5) for started in cancelling.values())
-        assert all(not worker.daemon for worker in cleanup_threads)
+        assert all(worker.daemon for worker in cleanup_threads)
+        keepers = [
+            worker
+            for worker in threading.enumerate()
+            if worker.name in {f"pipeline-reap-{agent_id}" for agent_id in attempts}
+        ]
+        assert len(keepers) == len(attempts)
+        assert all(not worker.daemon for worker in keepers)
     finally:
         release_wait.set()
         release_cancel.set()
         caller.join(5)
-        for worker in (*stage_threads, *cleanup_threads):
+        for worker in (*stage_threads, *cleanup_threads, *keepers):
             threading.Thread.join(worker, timeout=5)
+
+
+@pytest.mark.parametrize("mode", ["thread", "acp", "subprocess"])
+def test_unstarted_pipeline_step_does_not_hold_shutdown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    def cancel() -> None:
+        started.set()
+        release.wait(5)
+
+    attempt = Subagent("item-s0", "stage", None, tmp_path, None)
+    object.__setattr__(attempt, "execution_mode", mode)
+    stage = batch._PipelineStage(attempt.agent_id, attempt)
+    monkeypatch.setattr(stage, "cancel", cancel)
+
+    worker = stage.cancel_in_background()
+    try:
+        assert started.wait(5)
+        assert worker.daemon
+        assert attempt.cancel_event.is_set()
+        assert not any(t.name == "pipeline-reap-item-s0" for t in threading.enumerate())
+    finally:
+        release.set()
+        worker.join(5)
+
+
+@pytest.mark.parametrize("published", [False, True], ids=["launch", "cleanup"])
+def test_shutdown_guard_does_not_wait_forever(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, published: bool
+) -> None:
+    attempt = Subagent(
+        "hung-launch", "stage", None, tmp_path, None, execution_mode="subprocess"
+    )
+    launch_ready = threading.Event()
+    if published:
+        launch_ready.set()
+    object.__setattr__(attempt, "_launch_ready", launch_ready)
+    monkeypatch.setattr(batch, "_PIPELINE_PUBLISH_EXIT_GRACE", 0)
+    monkeypatch.setattr(batch, "_PIPELINE_REAP_EXIT_GRACE", 0)
+    threads: list[threading.Thread] = []
+
+    class TrackThread(threading.Thread):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+            threads.append(self)
+
+    monkeypatch.setattr(
+        batch,
+        "threading",
+        SimpleNamespace(Thread=TrackThread, Event=threading.Event),
+    )
+    stage = batch._PipelineStage(attempt.agent_id, attempt)
+    monkeypatch.setattr(stage, "cancel", lambda: None)
+
+    stage.cancel_in_background()
+    assert len(threads) == 2 and threads[0].daemon and not threads[1].daemon
+    for worker in threads:
+        worker.join(2)
+        assert not worker.is_alive()
+
+
+def test_pipeline_cancel_before_launch_commit_prevents_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checking_cache = threading.Event()
+    release_cache = threading.Event()
+    original_lookup = Subagent._cached_result
+    launch = MagicMock(side_effect=AssertionError("cancelled subprocess launched"))
+
+    def check_cache(attempt: Subagent, *, exact: bool = False) -> ReturnType | None:
+        if threading.current_thread() is attempt.thread:
+            checking_cache.set()
+            assert release_cache.wait(5)
+            return None
+        return original_lookup(attempt, exact=exact)
+
+    monkeypatch.setattr(Subagent, "_cached_result", check_cache)
+    monkeypatch.setattr(execution, "_run_subagent_subprocess", launch)
+    monkeypatch.setattr(
+        import_module("gptme.cli.main"), "get_logdir", lambda name: tmp_path / name
+    )
+    attempt = api._spawn_subagent(
+        "pipeline-uncommitted", "test stage", use_subprocess=True, model="test/test"
+    )
+    assert attempt is not None and attempt.thread is not None
+    try:
+        assert checking_cache.wait(5)
+        worker = batch._PipelineStage(attempt.agent_id, attempt).cancel_in_background()
+        worker.join(5)
+    finally:
+        release_cache.set()
+        attempt.thread.join(5)
+    assert not attempt.thread.is_alive()
+    launch.assert_not_called()
+
+
+def test_pipeline_deadline_before_registration_prevents_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    persisting = threading.Event()
+    release = threading.Event()
+    staged: list[tuple[threading.Thread, Subagent]] = []
+    launched = MagicMock(side_effect=AssertionError("late subprocess launched"))
+    original_persist = api.persist_subagent_meta
+
+    def persist(subagent: Subagent) -> None:
+        staged.append((threading.current_thread(), subagent))
+        persisting.set()
+        assert release.wait(5)
+        original_persist(subagent)
+
+    class DeadlineThread(threading.Thread):
+        def join(self, timeout: float | None = None) -> None:
+            # Expire the caller's join while registration is still pending.
+            assert persisting.wait(5)
+
+    monkeypatch.setattr(api, "persist_subagent_meta", persist)
+    monkeypatch.setattr(execution, "_run_subagent_subprocess", launched)
+    monkeypatch.setattr(
+        import_module("gptme.cli.main"), "get_logdir", lambda name: tmp_path / name
+    )
+    monkeypatch.setattr(
+        batch,
+        "threading",
+        SimpleNamespace(
+            Thread=DeadlineThread, Lock=threading.Lock, Event=threading.Event
+        ),
+    )
+
+    try:
+        rows = batch.subagent_pipeline(
+            [("late-register", "test")],
+            lambda item, _: item,
+            timeout=10,
+            use_subprocess=True,
+            model="test/test",
+        )
+        assert rows[0][0]["status"] == "timeout"
+    finally:
+        release.set()
+        for stage_worker, attempt in staged:
+            threading.Thread.join(stage_worker, 5)
+            assert not stage_worker.is_alive()
+            assert attempt.thread is not None
+            attempt.thread.join(5)
+            assert not attempt.thread.is_alive()
+    launched.assert_not_called()
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(os.name != "posix", reason="requires SIGTERM and SIGKILL")
+@pytest.mark.parametrize(
+    "phase", ["unpublished", "published", "late-return", "healthy"]
+)
+def test_pipeline_process_is_reaped_before_normal_interpreter_exit(
+    tmp_path: Path, phase: str
+) -> None:
+    # Use an actual interpreter exit and actual child, but replace the LLM CLI's
+    # command with a local sleeping process. The parent calls the public API.
+    helper = Path(__file__).parent / "fixtures" / "subagent_pipeline_shutdown.py"
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+    with (
+        (tmp_path / "parent.stderr").open("w+") as errors,
+        subprocess.Popen(
+            [sys.executable, str(helper), str(tmp_path), phase],
+            cwd=tmp_path,
+            env=env,
+            stderr=errors,
+        ) as parent,
+    ):
+        try:
+            snapshot = tmp_path / "snapshot"
+            until = time.monotonic() + 10
+            while not snapshot.exists() and parent.poll() is None:
+                assert time.monotonic() < until, "pipeline did not return in time"
+                time.sleep(0.01)
+            errors.seek(0)
+            assert snapshot.exists(), errors.read()
+            assert (tmp_path / "ready").exists()
+            if phase == "unpublished":
+                # The launcher can publish only after the snapshot returns.
+                # In late-return mode the API stays blocked until shutdown.
+                (tmp_path / "release").touch()
+            assert parent.wait(timeout=10 if phase != "healthy" else 2) == 0
+            if phase == "healthy":
+                assert not (tmp_path / "cancel").exists()
+            else:
+                cancel = tmp_path / "cancel"
+                reaped = tmp_path / "reaped"
+                assert cancel.exists(), "parent exited before cancellation began"
+                assert cancel.read_text().splitlines() == ["reaper"]
+                assert reaped.exists(), "parent exited before the child was reaped"
+                assert reaped.read_text() == str(-signal.SIGKILL)
+        finally:
+            (tmp_path / "release").touch()
+            if parent.poll() is None:
+                parent.kill()
+            parent.wait(timeout=5)
+            # A broken implementation would leave the harmless test
+            # process alive. It also self-exits if the test is interrupted.
+            (tmp_path / "force-exit").touch()
