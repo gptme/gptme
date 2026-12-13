@@ -789,8 +789,7 @@ def api_conversation_step(conversation_id: str):
         session.generating_since = datetime.now(tz=timezone.utc)
         # Claim a new generation epoch before dispatch. If later setup fails,
         # finally rolls it back so an existing worker retains its ownership.
-        previous_interrupted = session.interrupted
-        session.interrupted = False
+        previous_interrupts = SessionManager.clear_interrupted(conversation_id)
         previous_shell_wake_holds = SessionManager.release_shell_wake_hold(
             conversation_id
         )
@@ -891,7 +890,8 @@ def api_conversation_step(conversation_id: str):
             with SessionManager.conversation_lock(conversation_id), session.step_lock:
                 if session.step_seq == step_seq:
                     session.step_seq -= 1
-                    session.interrupted = previous_interrupted
+                    for held, was_interrupted in previous_interrupts:
+                        held.interrupted = was_interrupted
                     for held, was_held in previous_shell_wake_holds:
                         held.shell_wake_stopped = was_held
                     session.generating = False
@@ -1246,7 +1246,7 @@ def api_conversation_tool_confirm(conversation_id: str):
                 # (/step, A2A, /rerun). Without this, step() returns at its
                 # entry guard before the release finally and the session stays
                 # generating until the stuck sweep.
-                session.interrupted = False
+                SessionManager.clear_interrupted(conversation_id)
                 SessionManager.release_shell_wake_hold(conversation_id)
                 session.generating = True
                 session.generating_branch = current_tool.branch
@@ -1468,11 +1468,12 @@ def api_conversation_rerun(conversation_id: str):
         )
 
         # A manual rerun authorizes a new turn too. Clear the stale interrupt
-        # and revoke old workers before tagging any new approvals, even when
-        # no tool is auto-confirmed. Otherwise the last manual worker refuses
-        # to continue after an earlier interrupt.
+        # on every session and revoke old workers before tagging any new
+        # approvals, even when no tool is auto-confirmed. Otherwise the last
+        # manual worker refuses to continue after an earlier interrupt, and a
+        # sibling's stale marker can refuse a later peer wake.
         superseded = _discard_pending_approvals(conversation_id)
-        session.interrupted = False
+        SessionManager.clear_interrupted(conversation_id)
         SessionManager.release_shell_wake_hold(conversation_id)
         session.step_seq += 1
         policy_auto = session_policy_allows(conversation_id)

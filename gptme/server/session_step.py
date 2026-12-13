@@ -3601,7 +3601,7 @@ def _start_step_thread(
             # released it (e.g. step()'s release-then-re-raise paths) mistake
             # this reservation for its own and clear it.
             if new_user_turn:
-                session.interrupted = False
+                SessionManager.clear_interrupted(conversation_id)
                 SessionManager.release_shell_wake_hold(conversation_id)
             # Capture the epoch under the lock so step() doesn't need to sample
             # session.step_seq inside the thread (where a delay could give it

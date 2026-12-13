@@ -452,6 +452,25 @@ class SessionManager:
         return previous
 
     @classmethod
+    def clear_interrupted(
+        cls, conversation_id: str
+    ) -> list[tuple["ConversationSession", bool]]:
+        """Clear the stale interrupt marker on every session (#6179).
+
+        ``/interrupt`` sets ``interrupted`` on the generating session, but a
+        resume from any tab is a conversation-wide decision.  Leaving the
+        sibling marker set makes a later peer wake refuse to dispatch when it
+        happens to pick that session as the most recently active one.  Caller
+        holds ``conversation_lock``.  Returns the previous values so a failed
+        dispatch can restore them.
+        """
+        previous = []
+        for sess in cls.get_sessions_for_conversation(conversation_id):
+            previous.append((sess, sess.interrupted))
+            sess.interrupted = False
+        return previous
+
+    @classmethod
     def conversation_lock(cls, conversation_id: str) -> threading.RLock:
         """Return the lock serializing generation-sensitive conversation work."""
         with cls._lock:
@@ -903,7 +922,12 @@ class SessionManager:
                 session.generating = True
                 session.generating_branch = branch
                 session.generating_since = datetime.now(tz=timezone.utc)
-                session.interrupted = False
+                if shell_session_id is None:
+                    cls.clear_interrupted(conversation_id)
+                else:
+                    # Shell wakes are origin-scoped: a sibling's stop still
+                    # suppresses that sibling's own job completions.
+                    session.interrupted = False
                 # A watch wake restarts the conversation, so jobs launched by
                 # the resumed turn must be able to wake it again.
                 cls.release_shell_wake_hold(conversation_id)
