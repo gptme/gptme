@@ -150,7 +150,7 @@ def _detect_credentials_problems(config_root: Path | None) -> list[ConfigProblem
         ]
     try:
         data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+    except (tomllib.TOMLDecodeError, RecursionError):
         return [
             ConfigProblem(
                 name="credentials-invalid",

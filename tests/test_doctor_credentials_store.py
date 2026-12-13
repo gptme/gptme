@@ -31,6 +31,13 @@ def test_invalid_toml_reported_without_leaking_content(tmp_path: Path) -> None:
     assert SECRET not in problems[0].description + problems[0].repair_cmd
 
 
+def test_deeply_nested_toml_is_reported(tmp_path: Path) -> None:
+    (tmp_path / "credentials.toml").write_text(
+        "[providers]\nopenai = " + "[" * 1100 + "0" + "]" * 1100
+    )
+    assert _names(tmp_path) == ["credentials-invalid"]
+
+
 def test_non_string_provider_value_reported(tmp_path: Path) -> None:
     (tmp_path / "credentials.toml").write_text("[providers]\nopenai = 5\n")
     assert _names(tmp_path) == ["credentials-shape"]
@@ -45,7 +52,7 @@ def test_directory_reported(tmp_path: Path) -> None:
     (tmp_path / "credentials.toml").mkdir()
     problems = detect_config_problems(config_root=tmp_path)
     assert [p.name for p in problems] == ["credentials-unreadable"]
-    assert "not a regular file" in problems[0].description
+    assert "stored credentials file" in problems[0].description
 
 
 @pytest.mark.skipif(
