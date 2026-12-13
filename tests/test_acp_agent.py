@@ -4469,7 +4469,8 @@ def test_overlapping_loads_connect_mcp_once(tmp_path):
 
 
 @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
-def test_resumed_prompt_uses_selected_workspace(tmp_path, monkeypatch):
+@pytest.mark.parametrize("in_memory", [False, True])
+def test_resumed_prompt_uses_selected_workspace(tmp_path, monkeypatch, in_memory):
     """The chat step must use the client's cwd, not the saved log workspace."""
     import importlib
 
@@ -4480,6 +4481,8 @@ def test_resumed_prompt_uses_selected_workspace(tmp_path, monkeypatch):
     selected.mkdir()
     agent = GptmeAgent()
     with patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path):
+        if in_memory:
+            _run(agent.load_session("workspace-resume", cwd=str(tmp_path)))
         _run(agent.load_session("workspace-resume", cwd=str(selected)))
     agent._conn = MagicMock(session_update=AsyncMock())
     agent._session_commands_advertised.add("workspace-resume")
@@ -4530,6 +4533,48 @@ def test_cancel_during_load_closes_late_mcp_clients(tmp_path):
             await asyncio.gather(loading, cancelling)
         assert agent._registry.get("cancel-load") is None
         assert "cancel-load" not in agent._session_mcp_clients
+        client.close.assert_called_once()
+
+    _run(run())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_cancel_during_stalled_replay_is_bounded(tmp_path, monkeypatch):
+    """A blocked transport cannot hold cancellation and MCP ownership forever."""
+    _write_conversation(tmp_path / "stalled", [("user", "hi", False)])
+    agent = GptmeAgent()
+    client = MagicMock()
+    monkeypatch.setattr("gptme.acp.agent._REPLAY_SEND_TIMEOUT_S", 0.01, raising=False)
+
+    async def run():
+        sending = asyncio.Event()
+        cancelled_send = asyncio.Event()
+
+        async def send(**kwargs):
+            sending.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled_send.set()
+
+        agent._conn = MagicMock(session_update=AsyncMock(side_effect=send))
+        with (
+            patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+            patch.object(
+                agent,
+                "_create_session_mcp_tools",
+                AsyncMock(return_value=([], {"srv": client})),
+            ),
+            patch.object(
+                agent, "_build_load_session_response", return_value=MagicMock()
+            ),
+        ):
+            loading = asyncio.create_task(agent.load_session("stalled"))
+            await sending.wait()
+            await asyncio.wait_for(agent.cancel("stalled"), 0.5)
+            await asyncio.wait_for(loading, 0.5)
+        assert cancelled_send.is_set()
+        assert agent._registry.get("stalled") is None
         client.close.assert_called_once()
 
     _run(run())

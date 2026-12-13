@@ -113,6 +113,7 @@ class _TurnCancelled(BaseException):
 # How long prompt() waits, after session/cancel, for the worker to stop at a
 # checkpoint and hand back its partial output before answering "cancelled".
 _CANCEL_GRACE_S = 1.0
+_REPLAY_SEND_TIMEOUT_S = 5.0
 
 # How long an update still being written when Stop arrives keeps its session
 # from being reopened. A client that stopped reading may never finish the write.
@@ -2144,6 +2145,8 @@ class GptmeAgent:
         # Check if already loaded in-memory
         if session := self._registry.get(session_id):
             logger.info("load_session: %s already in registry", session_id[:16])
+            if cwd:
+                session.cwd = str(Path(cwd).resolve())
             if session.log is not None:
                 await self._replay_history(session_id, session.log)
             return self._build_load_session_response(session_id)
@@ -2225,6 +2228,8 @@ class GptmeAgent:
 
         previous_role: str | None = None
         for msg in log.log:
+            if session_id in self._closing_sessions:
+                return
             if msg.hide or not msg.content or msg.role not in ("user", "assistant"):
                 continue
             # ACP concatenates adjacent same-role chunks. Preserve a paragraph
@@ -2239,8 +2244,11 @@ class GptmeAgent:
             else:
                 update = update_agent_message(text_block(content))
             try:
-                await self._conn.session_update(
-                    session_id=session_id, update=update, source="gptme"
+                await asyncio.wait_for(
+                    self._conn.session_update(
+                        session_id=session_id, update=update, source="gptme"
+                    ),
+                    timeout=_REPLAY_SEND_TIMEOUT_S,
                 )
             except Exception as e:
                 # A broken transport fails every later send too; the response
