@@ -49,7 +49,8 @@ def test_directory_reported(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(
-    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads anything"
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="requires POSIX permissions and a non-root user",
 )
 def test_unreadable_file_reported(tmp_path: Path) -> None:
     f = tmp_path / "credentials.toml"
