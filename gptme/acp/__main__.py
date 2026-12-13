@@ -7,7 +7,7 @@ It can be invoked as:
 
 Or via the CLI:
 
-    gptme --acp
+    gptme-acp
 
 After ``capture_stdio_transport()``, fd 1 is redirected to stderr via
 ``os.dup2(2, 1)``.  The only way to write to the real stdout is through
@@ -190,9 +190,49 @@ async def _run_acp(real_stdin: IO[bytes], real_stdout: IO[bytes]) -> None:
         await agent.shutdown()
 
 
+_USAGE = """usage: gptme-acp [-h] [--version]
+
+Run gptme as an Agent Client Protocol (ACP) agent. JSON-RPC is spoken over
+stdin/stdout, so this is normally launched by an editor, not typed by hand.
+
+options:
+  -h, --help  show this help message and exit
+  --version   print the gptme version and exit
+
+environment:
+  GPTME_LOG_LEVEL          log level on stderr (default INFO)
+  GPTME_ACP_LOG_PROTOCOL   1/true/yes to log raw protocol messages
+"""
+
+
+def _handle_info_flags(argv: list[str]) -> int | None:
+    """Handle informational flags before stdio capture redirects stdout.
+
+    Other arguments remain ignored for compatibility with existing launchers.
+    Return None to start the agent, or an exit code for informational output.
+    """
+    if any(arg in ("-h", "--help") for arg in argv):
+        sys.stdout.write(_USAGE)
+        return 0
+    if "--version" in argv:
+        import importlib.metadata
+
+        try:
+            version = importlib.metadata.version("gptme")
+        except importlib.metadata.PackageNotFoundError:
+            version = "unknown"
+        sys.stdout.write(f"gptme-acp (gptme {version})\n")
+        return 0
+    return None
+
+
 def main() -> int:
     """Run the gptme ACP agent."""
-    # === FIRST: capture fds before ANY gptme imports ===
+    exit_code = _handle_info_flags(sys.argv[1:])
+    if exit_code is not None:
+        return exit_code
+
+    # === FIRST on the server path: capture fds before further gptme imports ===
     real_stdin, real_stdout = capture_stdio_transport()
 
     # Logging goes to stderr (fd 2, untouched).
