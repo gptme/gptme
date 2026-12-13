@@ -198,7 +198,7 @@ export const ConversationSettings: FC<ConversationSettingsProps> = ({
     chatConfig,
     configError,
     isLoadingConfig,
-  } = useConversationSettings(conversationId);
+  } = useConversationSettings(conversationId, serverId);
 
   const {
     handleSubmit,
