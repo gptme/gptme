@@ -219,9 +219,11 @@ def iter_text_from_acp_update(update: Any) -> Iterable[str]:
         # agent_message_chunk, a single block {content: {text: ...}}
         content = update.get("content")
         if isinstance(content, dict):
-            if update.get("sessionUpdate", "agent_message_chunk") != (
-                "agent_message_chunk"
-            ):
+            # The discriminator is ``sessionUpdate`` on the wire but
+            # ``session_update`` after a pydantic ``model_dump()`` without
+            # ``by_alias=True``; honor both spellings.
+            kind = update.get("sessionUpdate", update.get("session_update"))
+            if kind is not None and kind != "agent_message_chunk":
                 return  # thought/user/tool chunks are not reply text
             content = [content]
         if isinstance(content, list):

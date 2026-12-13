@@ -237,8 +237,12 @@ def test_iter_text_reads_single_content_block(update):
             "sessionUpdate": "user_message_chunk",
             "content": {"type": "text", "text": "hi"},
         },
+        {
+            "session_update": "agent_thought_chunk",  # model_dump() without by_alias
+            "content": {"type": "text", "text": "private thought"},
+        },
     ],
-    ids=["thought-object", "user-dict"],
+    ids=["thought-object", "user-dict", "thought-dict-snake-case"],
 )
 def test_iter_text_skips_non_reply_chunks(update):
     from gptme.server.acp_session_runtime import iter_text_from_acp_update
