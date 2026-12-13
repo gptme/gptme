@@ -811,12 +811,12 @@ successful recovery keeps the smaller view and preserves the lossless master log
 </section>
 <section id="using-compaction">
 <h2>Using Compaction<a class="headerlink" href="#using-compaction" title="Link to this heading">#</a></h2>
-<p>Compaction is <strong>enabled by default</strong> — the post-turn hook runs after every turn without needing <code class="docutils literal notranslate"><span class="pre">--tool</span> <span class="pre">autocompact</span></code>. You can also trigger it manually:</p>
+<p>Compaction is <strong>enabled by default</strong> — the post-turn hook runs after every turn without needing <code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">+autocompact</span></code>. You can also trigger it manually:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Compaction fires automatically; no extra flag needed</span>
 gptme
 
-<span class="c1"># Still works as an explicit opt-in (no change in behavior)</span>
-gptme<span class="w"> </span>--tool<span class="w"> </span>autocompact
+<span class="c1"># Explicit opt-in (redundant: '+' adds to the default tools)</span>
+gptme<span class="w"> </span>--tools<span class="w"> </span>+autocompact
 </pre></div>
 </div>
 <p>You can also manually compact a conversation:</p>

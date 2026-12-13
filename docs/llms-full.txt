@@ -17765,15 +17765,15 @@ successful recovery keeps the smaller view and preserves the lossless master log
 Using Compaction
 ================
 
-Compaction is **enabled by default** — the post-turn hook runs after every turn without needing ``--tool autocompact``. You can also trigger it manually:
+Compaction is **enabled by default** — the post-turn hook runs after every turn without needing ``--tools +autocompact``. You can also trigger it manually:
 
 .. code-block:: bash
 
     # Compaction fires automatically; no extra flag needed
     gptme
 
-    # Still works as an explicit opt-in (no change in behavior)
-    gptme --tool autocompact
+    # Explicit opt-in (redundant: '+' adds to the default tools)
+    gptme --tools +autocompact
 
 You can also manually compact a conversation:
 
@@ -22367,7 +22367,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 338,339 source lines · 498,398 test lines · generated 2026-12-13T16:27:35+00:00
+Profile: **monorepo** · 338,339 source lines · 498,398 test lines · generated 2026-12-13T16:33:49+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22444,7 +22444,7 @@ Counts exclude prose and configuration files.
 | 2026-W47 | 5daa3dd44b | 291,831 | 385,254 | `gptme/tui/app.py` (5,862) |
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
-| 2026-W50 | 19d6411feb | 338,339 | 498,398 | `gptme/tui/app.py` (5,925) |
+| 2026-W50 | a384db53e7 | 338,339 | 498,398 | `gptme/tui/app.py` (5,925) |
 
 
    :parser: myst_parser.parsers.docutils_
