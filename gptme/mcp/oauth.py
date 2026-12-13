@@ -337,6 +337,25 @@ class StaticClientTokenStorage(FileTokenStorage):
         super().__init__(path)
         self._static = client
 
+    async def get_tokens(self) -> OAuthToken | None:
+        # The SDK reads tokens before client info. Check both from one snapshot
+        # so a changed configured client cannot receive the old client's tokens.
+        data = self._read()
+        info = data.get("client_info")
+        if (
+            not isinstance(info, dict)
+            or info.get("client_id") != self._static.client_id
+        ):
+            return None
+        raw = data.get("tokens")
+        if not isinstance(raw, dict):
+            return None
+        try:
+            return OAuthToken.model_validate(raw)
+        except ValidationError:
+            logger.warning(f"MCP OAuth: ignoring malformed tokens in {self.path}")
+            return None
+
     async def get_client_info(self) -> OAuthClientInformationFull | None:
         info = self._static.client_info()
         dumped = info.model_dump(

@@ -1087,6 +1087,8 @@ def test_changing_the_static_client_discards_old_tokens(tmp_path: Path):
     asyncio.run(first.get_client_info())
     asyncio.run(first.set_tokens(_token()))
     second = StaticClientTokenStorage(path, StaticOAuthClient("xyz", 4321))
+    # The SDK loads tokens BEFORE loading client info.
+    assert asyncio.run(second.get_tokens()) is None
     asyncio.run(second.get_client_info())
     assert asyncio.run(second.get_tokens()) is None
 
@@ -1133,8 +1135,10 @@ def test_static_client_disabled_ignores_invalid_config(monkeypatch: pytest.Monke
 
 
 def test_static_secret_requires_matching_user_config(monkeypatch: pytest.MonkeyPatch):
+    from gptme.config.models import UserConfig
     from gptme.mcp.oauth import MCPOAuthError, static_oauth_client
 
+    monkeypatch.setattr("gptme.config.user.load_user_config", lambda: UserConfig())
     monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
     monkeypatch.setenv("DEMO_SECRET", "synthetic-secret")
     server = _static_server(
