@@ -21,6 +21,7 @@ from base64 import b64encode
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
+from contextlib import ExitStack
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from itertools import islice
@@ -2407,6 +2408,18 @@ def api_conversation(conversation_id: str):
     return resp
 
 
+_RoleType = Literal["system", "user", "assistant"]
+
+
+def _discard_incomplete_conversation(logdir: Path) -> None:
+    try:
+        shutil.rmtree(logdir)
+    except OSError:
+        logger.exception("Could not remove incomplete conversation %s", logdir)
+    # A concurrent list request may have seen the partially written transcript.
+    _invalidate_conversations_cache()
+
+
 @v2_api.route("/api/v2/conversations/<string:conversation_id>", methods=["PUT"])
 @require_auth
 @api_doc(
@@ -2462,7 +2475,6 @@ def api_conversation_put(conversation_id: str):
     messages_raw = req_json.get("messages", [])
     if not isinstance(messages_raw, list):
         return flask.jsonify({"error": "'messages' must be a list"}), 400
-    _RoleType = Literal["system", "user", "assistant"]
     valid_roles = ("system", "user", "assistant")
     validated_msgs: list[tuple[_RoleType, str, datetime, list[str]]] = []
     for msg in messages_raw:
@@ -2558,32 +2570,75 @@ def api_conversation_put(conversation_id: str):
         if mcp_override_error:
             return flask.jsonify({"error": mcp_override_error}), 400
 
-    # Create the log directory atomically to avoid TOCTOU race
-    try:
-        logdir.mkdir(parents=True)
-    except FileExistsError:
-        return (
-            flask.jsonify({"error": f"Conversation already exists: {conversation_id}"}),
-            409,
-        )
-    # A reused id (e.g. a logdir removed outside the server) starts at Ask.
-    clear_approval_policy(conversation_id)
+    # Serialize with DELETE so rollback cannot remove a replacement conversation.
+    with SessionManager.conversation_lock(conversation_id), ExitStack() as rollback:
+        try:
+            logdir.mkdir(parents=True)
+        except FileExistsError:
+            return (
+                flask.jsonify(
+                    {"error": f"Conversation already exists: {conversation_id}"}
+                ),
+                409,
+            )
+        # Only this request's new directory is ours to undo, on either an
+        # early error response or an exception during initialization.
+        rollback.callback(_discard_incomplete_conversation, logdir)
+        clear_approval_policy(conversation_id)
 
-    normalized_tools, forbidden = _resolve_requested_tools(request_config.tools)
-    if forbidden:
-        shutil.rmtree(logdir, ignore_errors=True)
-        return (
-            flask.jsonify(
-                {
-                    "error": "Tools not permitted by the server --tools allowlist: "
-                    + ", ".join(forbidden)
-                }
-            ),
-            403,
-        )
-    request_config.tools = normalized_tools
+        normalized_tools, forbidden = _resolve_requested_tools(request_config.tools)
+        if forbidden:
+            return (
+                flask.jsonify(
+                    {
+                        "error": "Tools not permitted by the server --tools allowlist: "
+                        + ", ".join(forbidden)
+                    }
+                ),
+                403,
+            )
+        request_config.tools = normalized_tools
 
-    chat_config = ChatConfig.load_or_create(logdir, request_config)
+        chat_config = ChatConfig.load_or_create(logdir, request_config)
+        msgs = _build_initial_messages(chat_config, prompt, validated_msgs)
+        if isinstance(msgs, tuple):
+            return msgs
+
+        # Release the writer before registering a session or rolling back.
+        with (
+            LogManager.preserve_current(),
+            LogManager.load(logdir=logdir, initial_msgs=msgs, create=True) as log,
+        ):
+            log.write()
+            # Persist only the requested MCP settings. User/project settings are
+            # merged at runtime and may contain secrets (#5467).
+            chat_config.save()
+
+        session = SessionManager.create_session(conversation_id)
+        rollback.callback(SessionManager.remove_session, session.id)
+        if type(auto_confirm) is bool:
+            if auto_confirm:
+                session.auto_confirm_count = 999
+        elif auto_confirm > 0:
+            session.auto_confirm_count = auto_confirm
+
+        _invalidate_conversations_cache()
+        response = flask.jsonify(
+            {
+                "status": "ok",
+                "conversation_id": conversation_id,
+                "session_id": session.id,
+            }
+        )
+        rollback.pop_all()
+        return response
+
+
+def _build_initial_messages(
+    chat_config: ChatConfig,
+    prompt: str,
+    validated_msgs: list[tuple[_RoleType, str, datetime, list[str]]],
+) -> list[Message] | tuple[flask.Response, int]:
 
     # Honor the TOOL_FORMAT env/config setting like the CLI does when the
     # request leaves it unset; persisted below so steps use the same format.
@@ -2643,36 +2698,11 @@ def api_conversation_put(conversation_id: str):
                 files_raw, chat_config.workspace
             )
             if isinstance(validated_files, tuple):
-                shutil.rmtree(logdir, ignore_errors=True)
                 return validated_files
             file_paths = validated_files
         msgs.append(Message(role, content, timestamp=timestamp, files=file_paths))
 
-    log = LogManager.load(logdir=logdir, initial_msgs=msgs, create=True)
-    log.write()
-
-    # Do not snapshot user/project MCP into the conversation config.toml:
-    # that copied global env/headers secrets onto disk (#5467). Config.mcp
-    # already merges those layers at runtime, so omitted chat.mcp follows
-    # rotations. Explicit request mcp is still persisted above.
-
-    # Save the chat config
-    chat_config.save()
-
-    # Create a session for this conversation
-    session = SessionManager.create_session(conversation_id)
-
-    # Set auto_confirm_count from the already-validated auto_confirm value
-    if type(auto_confirm) is bool:
-        if auto_confirm:
-            session.auto_confirm_count = 999
-    elif auto_confirm > 0:
-        session.auto_confirm_count = auto_confirm
-
-    _invalidate_conversations_cache()
-    return flask.jsonify(
-        {"status": "ok", "conversation_id": conversation_id, "session_id": session.id}
-    )
+    return msgs
 
 
 @v2_api.route("/api/v2/conversations/<string:conversation_id>", methods=["POST"])
