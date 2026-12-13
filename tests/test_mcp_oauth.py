@@ -1011,9 +1011,10 @@ def test_static_client_is_none_without_client_id():
     assert static_oauth_client(_static_server()) is None
 
 
-def test_static_client_requires_a_redirect_port():
+def test_static_client_requires_a_redirect_port(monkeypatch: pytest.MonkeyPatch):
     from gptme.mcp.oauth import MCPOAuthError, static_oauth_client
 
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
     with pytest.raises(MCPOAuthError, match="oauth_redirect_port"):
         static_oauth_client(_static_server(oauth_client_id="abc"))
 
@@ -1023,6 +1024,7 @@ def test_static_client_reads_secret_from_the_named_env(
 ):
     from gptme.mcp.oauth import MCPOAuthError, static_oauth_client
 
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
     server = _static_server(
         oauth_client_id="abc",
         oauth_redirect_port=_free_port(),
