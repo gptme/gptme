@@ -1,5 +1,6 @@
 """File-specific implementation of context selector."""
 
+import locale
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,14 @@ class FileItem(ContextItem):
         try:
             if self.path.exists() and self.path.is_file():
                 # For large files, return excerpt + metadata
-                content = self.path.read_text(encoding="utf-8")
+                # UTF-8 first, whatever the machine locale; fall back to the
+                # locale for a file that really is in that encoding (as #5679).
+                try:
+                    content = self.path.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    content = self.path.read_text(
+                        encoding=locale.getpreferredencoding(False)
+                    )
                 if len(content) > 2000:
                     # Large file: return first 1000 chars + metadata
                     return f"{content[:1000]}...\n\n[File size: {len(content)} chars]"

@@ -1,5 +1,6 @@
 """Tests for active_context hook."""
 
+import builtins
 from pathlib import Path
 from unittest.mock import patch
 
@@ -211,12 +212,28 @@ class TestContextHookFileSelection:
             # Missing file skipped, no content
             assert len(msgs) == 0
 
-    def test_reads_utf8_files(self, workspace: Path, messages: list[Message]):
+    def test_reads_utf8_files(
+        self, workspace: Path, messages: list[Message], monkeypatch
+    ):
         """UTF-8 files are read as UTF-8, not the machine locale (cp1252 on Windows).
 
         Under cp1252, "Á" (bytes C3 81) is undecodable, so the file was reported
         as "<binary file>"; other non-ASCII text was injected as mojibake.
+        Simulate that locale: a text-mode open() without an encoding fails.
         """
+        real_open = builtins.open
+
+        def locale_open(file, mode="r", *args, **kwargs):
+            if "b" not in mode and "encoding" not in kwargs:
+                raise UnicodeDecodeError(
+                    "cp1252", b"\xc3\x81", 1, 2, "simulated locale"
+                )
+            return real_open(file, mode, *args, **kwargs)
+
+        monkeypatch.setattr(
+            "gptme.hooks.active_context.open", locale_open, raising=False
+        )
+
         notes = workspace / "notes.md"
         text = "Ángel: café → 中文"
         notes.write_bytes(text.encode("utf-8"))
@@ -234,8 +251,37 @@ class TestContextHookFileSelection:
             assert text in msgs[0].content
             assert "<binary file>" not in msgs[0].content
 
-    def test_handles_binary_files(self, workspace: Path, messages: list[Message]):
+    def test_locale_encoded_file_still_reads_as_text(
+        self, workspace: Path, messages: list[Message], monkeypatch
+    ):
+        """A file that really is in the locale encoding is not "<binary file>"."""
+        import locale
+
+        monkeypatch.setattr(locale, "getpreferredencoding", lambda *a, **k: "cp1252")
+        notes = workspace / "notes.txt"
+        notes.write_bytes(b"caf\xe9 au lait\n")  # 0xe9 is cp1252, invalid UTF-8
+
+        with (
+            patch("gptme.util.context.use_fresh_context", return_value=True),
+            patch(
+                "gptme.hooks.active_context.select_relevant_files",
+                return_value=[notes],
+            ),
+            patch("gptme.hooks.active_context.git_status", return_value=None),
+        ):
+            msgs = _get_messages(list(context_hook(messages, workspace=workspace)))
+            assert len(msgs) == 1
+            assert "café au lait" in msgs[0].content
+            assert "<binary file>" not in msgs[0].content
+
+    def test_handles_binary_files(
+        self, workspace: Path, messages: list[Message], monkeypatch
+    ):
         """Binary files should be handled gracefully."""
+        # Pin the fallback locale: under cp1252 these bytes decode as text.
+        import locale
+
+        monkeypatch.setattr(locale, "getpreferredencoding", lambda *a, **k: "utf-8")
         binary_file = workspace / "image.bin"
         binary_file.write_bytes(b"\x00\x01\x02\xff\xfe")
 

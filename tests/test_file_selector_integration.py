@@ -59,14 +59,34 @@ class TestFileItem:
         item = FileItem(f, mention_count=1)
         assert "print('hello')" in item.content
 
-    def test_file_item_content_utf8(self, tmp_path: Path):
+    def test_file_item_content_utf8(self, tmp_path: Path, monkeypatch):
         """FileItem reads UTF-8 whatever the machine locale (cp1252 on Windows)."""
+        real_read_text = Path.read_text
+
+        def locale_read_text(self, *args, **kwargs):
+            if "encoding" not in kwargs:
+                raise UnicodeDecodeError(
+                    "cp1252", b"\xc3\x81", 1, 2, "simulated locale"
+                )
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", locale_read_text)
+
         f = tmp_path / "notes.md"
         text = "Ángel: café → 中文"
         f.write_bytes(text.encode("utf-8"))
 
-        item = FileItem(f, mention_count=1)
-        assert item.content == text
+        assert FileItem(f, mention_count=1).content == text
+
+    def test_file_item_content_falls_back_to_locale(self, tmp_path: Path, monkeypatch):
+        """A file that really is in the locale encoding still reads as text."""
+        import locale
+
+        monkeypatch.setattr(locale, "getpreferredencoding", lambda *a, **k: "cp1252")
+        f = tmp_path / "notes.txt"
+        f.write_bytes(b"caf\xe9 au lait")  # 0xe9 is cp1252, invalid UTF-8
+
+        assert FileItem(f, mention_count=1).content == "café au lait"
 
     def test_file_item_content_large_file(self, tmp_path: Path):
         """Test FileItem content truncation for large files."""

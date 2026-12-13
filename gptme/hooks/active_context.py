@@ -1,3 +1,4 @@
+import locale
 import logging
 from collections.abc import Generator
 
@@ -117,8 +118,14 @@ def context_hook(
 
         try:
             display_path = file_to_display_path(f, workspace)
-            with open(f, encoding="utf-8") as file:
-                content = file.read()
+            # UTF-8 first, whatever the machine locale; fall back to the locale
+            # for a file that really is in that encoding (as #5679).
+            try:
+                with open(f, encoding="utf-8") as file:
+                    content = file.read()
+            except UnicodeDecodeError:
+                with open(f, encoding=locale.getpreferredencoding(False)) as file:
+                    content = file.read()
             if len(content) > 100_000:
                 logger.info(f"Skipping large file: {display_path}")
                 continue
