@@ -50,6 +50,7 @@ interface Props {
 // pane that swaps to a loading/error view (its <main> detaches) stays the active pane
 // instead of handing shortcuts and tool approvals to the remaining split pane.
 let activePaneOwner: symbol | null = null;
+const mountedPanes = new Map<symbol, () => void>();
 
 export const ConversationContent: FC<Props> = ({ conversationId, serverId, isReadOnly }) => {
   const {
@@ -130,13 +131,20 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     return document.querySelectorAll('[data-conversation-pane]').length <= 1;
   }, []);
 
-  // Release ownership on unmount so a lone remaining pane becomes active again.
+  // Transfer ownership on unmount, not when <main> temporarily detaches for an error.
   useEffect(() => {
     const owner = paneOwnerRef.current;
+    mountedPanes.set(owner, activatePane);
+    if (!activePaneOwner) activatePane();
     return () => {
-      if (activePaneOwner === owner) activePaneOwner = null;
+      mountedPanes.delete(owner);
+      if (activePaneOwner === owner) {
+        const nextPane = mountedPanes.entries().next().value;
+        activePaneOwner = nextPane?.[0] ?? null;
+        nextPane?.[1]();
+      }
     };
-  }, []);
+  }, [activatePane]);
 
   // Fetch user identity for the conversation's server (cached on the client).
   // ChatMessage reads userInfo$ from getClient(serverId), so a secondary

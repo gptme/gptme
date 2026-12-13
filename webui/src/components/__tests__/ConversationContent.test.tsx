@@ -6,6 +6,7 @@
  * connection state and demo mode.
  */
 import '@testing-library/jest-dom';
+import { StrictMode } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import type { Message } from '@/types/conversation';
@@ -403,6 +404,31 @@ describe('pane activation after load recovery', () => {
     } finally {
       delete mockConversationOverrides['demo/left'];
     }
+  });
+
+  it('routes shortcuts to exactly one pane after StrictMode effect replay', () => {
+    render(
+      <StrictMode>
+        <ConversationContent conversationId="demo/left" />
+        <ConversationContent conversationId="demo/right" />
+      </StrictMode>
+    );
+    fireEvent.keyDown(document.body, { key: 'f', ctrlKey: true });
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-conversation-pane-active="true"]')).toHaveLength(1);
+  });
+
+  it('hands ownership to the surviving pane before a split is reopened', () => {
+    const left = render(<ConversationContent conversationId="demo/left" />);
+    const right = render(<ConversationContent conversationId="demo/right" />);
+    const survivingPane = right.container.querySelector('[data-conversation-pane]');
+    left.unmount();
+    render(<ConversationContent conversationId="demo/new" />);
+
+    expect(document.querySelector('[data-conversation-pane-active="true"]')).toBe(survivingPane);
+    fireEvent.keyDown(document.body, { key: 'f', ctrlKey: true });
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    expect(survivingPane?.querySelector('[data-search-input]')).not.toBeNull();
   });
 
   it('does not steal activation from an existing pane when another pane mounts', () => {
