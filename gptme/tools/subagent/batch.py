@@ -937,6 +937,17 @@ def _subagent_parallel_capped(
         ReturnType("budget_exceeded", "Budget exhausted before this agent could start")
     )
 
+    def cancel_inflight() -> None:
+        cancel_event.set()
+        with inflight_lock:
+            # Transfer cancellation ownership out of the set under the same
+            # lock workers use to retire their own entries.
+            while inflight_ids:
+                try:
+                    subagent_cancel(inflight_ids.pop())
+                except Exception:
+                    pass
+
     def run_one(agent_id: str, prompt: str) -> tuple[str, dict]:
         # Fast-exit if a sibling failure triggered cancellation.
         if cancel_event.is_set():
@@ -975,31 +986,21 @@ def _subagent_parallel_capped(
         except Exception as exc:
             # cancel_on_failure: sweep siblings even on spawn failure
             if cancel_on_failure:
-                cancel_event.set()
-                with inflight_lock:
-                    for sibling_id in list(inflight_ids):
-                        try:
-                            subagent_cancel(sibling_id)
-                        except Exception:
-                            pass
+                cancel_inflight()
             return agent_id, asdict(ReturnType("failure", str(exc)))
 
         with inflight_lock:
+            # A sweep may have started while this agent was being spawned.
+            # In that case it was never registered here, so cancel it ourselves.
+            if cancel_event.is_set():
+                try:
+                    subagent_cancel(agent_id)
+                except Exception:
+                    pass
+                return agent_id, asdict(
+                    ReturnType("cancelled", "Cancelled due to sibling failure")
+                )
             inflight_ids.add(agent_id)
-
-        # Race guard: cancel_on_failure can fire between the initial cancel_event
-        # check (above) and this registration. If so, the canceller already walked
-        # inflight_ids without seeing us. Cancel ourselves before entering the wait.
-        if cancel_event.is_set():
-            with inflight_lock:
-                inflight_ids.discard(agent_id)
-            try:
-                subagent_cancel(agent_id)
-            except Exception:
-                pass
-            return agent_id, asdict(
-                ReturnType("cancelled", "Cancelled due to sibling failure")
-            )
 
         timed_out = False
         try:
@@ -1023,36 +1024,23 @@ def _subagent_parallel_capped(
                         agent_id, timeout=remaining_secs, max_result_chars=0
                     )
                 except Exception as exc:
-                    # cancel_on_failure: sweep siblings even when subagent_wait() raises.
-                    # Self is removed from inflight_ids by the finally block below.
+                    # cancel_on_failure: sweep even when subagent_wait() raises.
                     if cancel_on_failure:
-                        cancel_event.set()
-                        with inflight_lock:
-                            for sibling_id in list(inflight_ids):
-                                try:
-                                    subagent_cancel(sibling_id)
-                                except Exception:
-                                    pass
+                        cancel_inflight()
                     return agent_id, asdict(ReturnType("failure", str(exc)))
                 if result.get("status", "failure") != "running":
                     break
         finally:
             with inflight_lock:
+                # Retire a timed-out agent only after attempting cancellation.
+                # If a sweep already removed this ID, a late worker must not
+                # issue another cancel against a new run using the same ID.
+                if timed_out and agent_id in inflight_ids:
+                    try:
+                        subagent_cancel(agent_id)
+                    except Exception:
+                        pass
                 inflight_ids.discard(agent_id)
-
-        if timed_out:
-            # Always cancel agents that hit the overall deadline so subprocess/
-            # ACP agents stop and thread-mode agents don't keep spending tokens.
-            # If the outer as_completed() handler already timed out, it has
-            # already cancelled this agent; skip the duplicate cancel so a late
-            # worker cannot cancel a fresh run that reused the same agent_id.
-            with budget_lock:
-                already_cancelled = _timed_out
-            if not already_cancelled:
-                try:
-                    subagent_cancel(agent_id)
-                except Exception:
-                    pass
 
         # Record output tokens in the shared budget.
         # Skip on the overall-timeout path (_timed_out=True): pool.shutdown(wait=False)
@@ -1074,13 +1062,7 @@ def _subagent_parallel_capped(
         # Cancel siblings currently blocked in subagent_wait() so they stop
         # promptly rather than running until their natural timeout.
         if cancel_on_failure and result.get("status") in ("failure", "timeout"):
-            cancel_event.set()
-            with inflight_lock:
-                for sibling_id in list(inflight_ids):
-                    try:
-                        subagent_cancel(sibling_id)
-                    except Exception:
-                        pass
+            cancel_inflight()
 
         return agent_id, result
 
@@ -1102,13 +1084,7 @@ def _subagent_parallel_capped(
             with budget_lock:
                 _timed_out = True
             # Stop queued workers from starting new agents and cancel in-flight ones.
-            cancel_event.set()
-            with inflight_lock:
-                for sibling_id in list(inflight_ids):
-                    try:
-                        subagent_cancel(sibling_id)
-                    except Exception:
-                        pass
+            cancel_inflight()
             for f in futures:
                 f.cancel()
             for f, aid in futures.items():

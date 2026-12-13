@@ -7,6 +7,7 @@ All tests are pure-unit (no LLM calls, no subprocess spawning).
 import threading
 import time
 from dataclasses import asdict
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -960,6 +961,77 @@ class TestSubagentParallelMaxConcurrent:
             for sa, _ in spawned.values():
                 if sa.thread is not None:
                     sa.thread.join(timeout=5)
+
+    @pytest.mark.parametrize("worker_first", [True, False])
+    def test_timeout_race_cancels_agent_once(self, worker_first):
+        """Worker cleanup and the outer sweep must neither miss nor double-cancel."""
+        caller = threading.current_thread()
+        waiting = threading.Event()
+        release_wait = threading.Event()
+        worker_cleanup = threading.Event()
+        caller_returned = threading.Event()
+        worker_futures = []
+
+        class PausingInflightLock:
+            def __init__(self):
+                self.lock = threading.Lock()
+
+            def __enter__(self):
+                self.lock.acquire()
+
+            def __exit__(self, *_):
+                self.lock.release()
+                if worker_first and threading.current_thread() is not caller:
+                    if release_wait.is_set():
+                        # Force the outer sweep between deregistering the
+                        # timed-out worker's ID and any later cancellation.
+                        worker_cleanup.set()
+                        assert caller_returned.wait(timeout=5)
+
+        # The capped batch creates the results, in-flight, then budget lock.
+        locks = iter((threading.Lock(), PausingInflightLock(), threading.Lock()))
+
+        def wait_running(*args, **kwargs):
+            waiting.set()
+            assert release_wait.wait(timeout=5)
+            return {"status": "running", "result": None}
+
+        def expire_outer_wait(futures, *, timeout):
+            worker_futures.extend(futures)
+            assert waiting.wait(timeout=5)
+            if worker_first:
+                release_wait.set()
+                assert worker_cleanup.wait(timeout=5)
+            raise batch.FuturesTimeoutError
+
+        def monotonic():
+            return 20 if release_wait.is_set() else 0
+
+        with (
+            patch.object(
+                batch,
+                "threading",
+                SimpleNamespace(Lock=locks.__next__, Event=threading.Event),
+            ),
+            patch.object(batch, "time", SimpleNamespace(monotonic=monotonic)),
+            patch.object(batch, "as_completed", side_effect=expire_outer_wait),
+            patch.object(batch, "subagent"),
+            patch.object(batch, "subagent_wait", side_effect=wait_running),
+            patch.object(batch, "subagent_cancel") as cancel,
+        ):
+            try:
+                results = subagent_parallel(
+                    [("race", "task")], timeout=10, max_concurrent=1
+                )
+                assert results[0]["status"] == "timeout"
+                cancel.assert_called_once_with("race")
+            finally:
+                caller_returned.set()
+                release_wait.set()
+                for future in worker_futures:
+                    future.result(timeout=5)
+
+        cancel.assert_called_once_with("race")
 
     def test_cancel_on_failure_race_between_check_and_inflight_registration(self):
         """cancel_on_failure race: an agent spawns after the initial cancel_event check
