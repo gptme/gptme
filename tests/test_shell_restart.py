@@ -470,14 +470,40 @@ def test_timeout_does_not_protect_a_reused_pid(
     assert signals == [(300, signal.SIGTERM), (300, signal.SIGKILL)]
 
 
+def _fake_procfs(monkeypatch: pytest.MonkeyPatch, present: bool) -> None:
+    """Pin the procfs probe in ``_snapshot_descendants`` regardless of the host."""
+    real_exists = Path.exists
+
+    def exists(self: Path, *args, **kwargs) -> bool:
+        if str(self) == "/proc/self/stat":
+            return present
+        return real_exists(self, *args, **kwargs)
+
+    monkeypatch.setattr(shell_module.Path, "exists", exists)
+
+
+@pytest.mark.parametrize(
+    ("has_procfs", "expected"),
+    [
+        # 300 exited between listing and the stat read; with procfs its pid
+        # must not stay trusted.
+        (True, {200: 5}),
+        # Without procfs no start time is ever readable, so every child is
+        # kept unverified rather than dropped (the non-procfs fallback).
+        (False, {200: 5, 300: None}),
+    ],
+    ids=["procfs", "no-procfs"],
+)
 def test_snapshot_drops_a_child_that_exited_before_its_start_time_was_read(
     monkeypatch: pytest.MonkeyPatch,
+    has_procfs: bool,
+    expected: dict[int, int | None],
 ) -> None:
-    # 300 exited between listing and the stat read; its pid must not stay trusted.
+    _fake_procfs(monkeypatch, has_procfs)
     monkeypatch.setattr(shell_module, "_descendant_pids", lambda pid: [200, 300])
     monkeypatch.setattr(shell_module, "_proc_start_ticks", {200: 5}.get)
 
-    assert shell_module._snapshot_descendants(100) == {200: 5}
+    assert shell_module._snapshot_descendants(100) == expected
 
 
 def test_unix_timeout_restarts_without_retry_when_no_child_is_visible(
