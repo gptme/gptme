@@ -596,6 +596,10 @@ def build_oauth_provider(
         return None
 
     path = token_storage_path(server_name, url, config_dir=config_dir)
+    if static_client:
+        # Never mistake a configured client (whose secret is intentionally not
+        # persisted) for a reusable DCR registration after removing the config.
+        path = path.with_name(f"{path.stem}-static{path.suffix}")
     storage = (
         StaticClientTokenStorage(path, static_client)
         if static_client
@@ -603,16 +607,13 @@ def build_oauth_provider(
     )
     # Servers may match the redirect URI exactly, port included.
     receiver = LoopbackReceiver(port=storage.registered_port())
-    if static_client and receiver.redirect_uri != static_client.redirect_uri():
-        # A registered client accepts only its registered redirect URI.
-        receiver.close()
-        raise MCPOAuthError(
-            f"MCP server '{server_name}': port {static_client.redirect_port} "
-            "(oauth_redirect_port) is in use; the OAuth client is registered "
-            "for that port only"
-        )
+    # Cached access/refresh tokens need no listener at the registered port.
+    # Keep the configured URI in metadata, even if another session holds it.
+    redirect_uri = (
+        static_client.redirect_uri() if static_client else receiver.redirect_uri
+    )
     metadata = OAuthClientMetadata(
-        redirect_uris=[AnyUrl(receiver.redirect_uri)],
+        redirect_uris=[AnyUrl(redirect_uri)],
         client_name="gptme",
         grant_types=["authorization_code", "refresh_token"],
         response_types=["code"],
@@ -622,6 +623,15 @@ def build_oauth_provider(
     errors: list[Exception] = []
 
     async def redirect_handler(authorization_url: str) -> None:
+        if static_client and receiver.redirect_uri != static_client.redirect_uri():
+            receiver.close()
+            error = OAuthLoginUnavailable(
+                f"MCP server '{server_name}': port {static_client.redirect_port} "
+                "(oauth_redirect_port) is in use; close the other authorizing "
+                "session before signing in again"
+            )
+            errors.append(error)
+            raise error
         if not interactive:
             receiver.close()
             error = OAuthLoginUnavailable(
@@ -665,8 +675,8 @@ def build_oauth_provider(
 
 
 def static_oauth_client(server: MCPServerConfig) -> StaticOAuthClient | None:
-    """The pre-registered OAuth client configured for ``server``, if any."""
-    if not server.oauth_client_id:
+    """The pre-registered client; secret references require a matching user entry."""
+    if not oauth_enabled() or not server.oauth_client_id:
         return None
     port = server.oauth_redirect_port
     if not isinstance(port, int) or not 1024 <= port <= 65535:
@@ -676,6 +686,28 @@ def static_oauth_client(server: MCPServerConfig) -> StaticOAuthClient | None:
         )
     secret = None
     if server.oauth_client_secret_env:
+        from ..config.models import mcp_server_destination
+        from ..config.user import load_user_config
+
+        # Read the durable user layer, not the merged/in-memory user config:
+        # project and imported definitions must not select arbitrary process secrets.
+        user_mcp = load_user_config().mcp
+        approved = (
+            next((s for s in user_mcp.servers if s.name == server.name), None)
+            if user_mcp
+            else None
+        )
+        if (
+            approved is None
+            or mcp_server_destination(approved) != mcp_server_destination(server)
+            or approved.oauth_client_id != server.oauth_client_id
+            or approved.oauth_redirect_port != server.oauth_redirect_port
+            or approved.oauth_client_secret_env != server.oauth_client_secret_env
+        ):
+            raise MCPOAuthError(
+                f"MCP server '{server.name}': oauth_client_secret_env requires a "
+                "matching server and OAuth client in your user config"
+            )
         secret = os.environ.get(server.oauth_client_secret_env)
         if not secret:
             raise MCPOAuthError(

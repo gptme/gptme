@@ -1028,6 +1028,12 @@ def test_static_client_reads_secret_from_the_named_env(
         oauth_redirect_port=_free_port(),
         oauth_client_secret_env="DEMO_SECRET",
     )
+    from gptme.config.models import MCPConfig, UserConfig
+
+    monkeypatch.setattr(
+        "gptme.config.user.load_user_config",
+        lambda: UserConfig(mcp=MCPConfig(servers=[server])),
+    )
     monkeypatch.delenv("DEMO_SECRET", raising=False)
     with pytest.raises(MCPOAuthError, match="DEMO_SECRET"):
         static_oauth_client(server)
@@ -1097,11 +1103,145 @@ def test_static_client_refuses_a_taken_port(
         busy.bind(("127.0.0.1", 0))
         busy.listen()
         port = busy.getsockname()[1]
-        with pytest.raises(MCPOAuthError, match="in use"):
-            build_oauth_provider(
-                "demo",
-                URL,
-                config_dir=tmp_path,
-                can_prompt=False,
-                static_client=StaticOAuthClient("abc", port),
-            )
+        handler = build_oauth_provider(
+            "demo",
+            URL,
+            config_dir=tmp_path,
+            can_prompt=True,
+            static_client=StaticOAuthClient("abc", port),
+        )
+        assert handler is not None
+        try:
+            redirect = handler.provider.context.redirect_handler
+            assert redirect is not None
+
+            async def authorize() -> None:
+                await redirect("https://example.com")
+
+            with pytest.raises(MCPOAuthError, match="in use"):
+                asyncio.run(authorize())
+            assert isinstance(handler.last_error, OAuthLoginUnavailable)
+        finally:
+            close_oauth_provider(handler)
+
+
+def test_static_client_disabled_ignores_invalid_config(monkeypatch: pytest.MonkeyPatch):
+    from gptme.mcp.oauth import static_oauth_client
+
+    monkeypatch.setenv("GPTME_MCP_OAUTH", "0")
+    assert static_oauth_client(_static_server(oauth_client_id="abc")) is None
+
+
+def test_static_secret_requires_matching_user_config(monkeypatch: pytest.MonkeyPatch):
+    from gptme.mcp.oauth import MCPOAuthError, static_oauth_client
+
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    monkeypatch.setenv("DEMO_SECRET", "synthetic-secret")
+    server = _static_server(
+        oauth_client_id="abc",
+        oauth_redirect_port=4321,
+        oauth_client_secret_env="DEMO_SECRET",
+    )
+    with pytest.raises(MCPOAuthError, match="user config"):
+        static_oauth_client(server)
+
+
+def test_static_cached_token_works_while_redirect_port_is_busy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import httpx
+
+    from gptme.mcp.oauth import StaticOAuthClient
+
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    blocker = LoopbackReceiver()
+    port = urlsplit(blocker.redirect_uri).port
+    assert port is not None
+    handler = None
+    try:
+        handler = build_oauth_provider(
+            "demo",
+            URL,
+            config_dir=tmp_path,
+            can_prompt=True,
+            static_client=StaticOAuthClient("abc", port),
+        )
+        assert handler is not None
+        storage = handler.provider.context.storage
+        asyncio.run(storage.get_client_info())
+        asyncio.run(storage.set_tokens(_token("cached")))
+
+        def server(request: httpx.Request) -> httpx.Response:
+            assert request.headers["Authorization"] == "Bearer cached"
+            return httpx.Response(200)
+
+        async def call() -> None:
+            assert handler is not None
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(server),
+                auth=handler.provider,
+            ) as client:
+                assert (await client.get(URL)).status_code == 200
+
+        asyncio.run(call())
+    finally:
+        close_oauth_provider(handler)
+        blocker.close()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"url": "https://other.example/mcp"},
+        {"oauth_client_id": "other-client"},
+        {"oauth_redirect_port": 4322},
+        {"oauth_client_secret_env": "OTHER_SECRET"},
+    ],
+)
+def test_static_secret_rejects_changed_user_definition(
+    monkeypatch: pytest.MonkeyPatch,
+    change: dict,
+):
+    from dataclasses import replace
+
+    from gptme.config.models import MCPConfig, UserConfig
+    from gptme.mcp.oauth import MCPOAuthError, static_oauth_client
+
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    approved = _static_server(
+        oauth_client_id="abc",
+        oauth_redirect_port=4321,
+        oauth_client_secret_env="DEMO_SECRET",
+    )
+    monkeypatch.setattr(
+        "gptme.config.user.load_user_config",
+        lambda: UserConfig(mcp=MCPConfig(servers=[approved])),
+    )
+    with pytest.raises(MCPOAuthError, match="user config"):
+        static_oauth_client(replace(approved, **change))
+
+
+def test_static_and_dynamic_clients_do_not_share_token_storage(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from gptme.mcp.oauth import StaticOAuthClient
+
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    static = build_oauth_provider(
+        "demo",
+        URL,
+        config_dir=tmp_path,
+        static_client=StaticOAuthClient("abc", _free_port()),
+    )
+    dynamic = build_oauth_provider("demo", URL, config_dir=tmp_path)
+    assert static is not None and dynamic is not None
+    try:
+        asyncio.run(static.provider.context.storage.get_client_info())
+        asyncio.run(static.provider.context.storage.set_tokens(_token()))
+        assert asyncio.run(dynamic.provider.context.storage.get_client_info()) is None
+        assert asyncio.run(dynamic.provider.context.storage.get_tokens()) is None
+    finally:
+        close_oauth_provider(static)
+        close_oauth_provider(dynamic)

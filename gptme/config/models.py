@@ -310,6 +310,11 @@ def mcp_server_destination(server: MCPServerConfig | dict) -> tuple:
         transport = server.get("transport") or ""
         env = server.get("env")
         headers = server.get("headers")
+        oauth = (
+            server.get("oauth_client_id") or "",
+            server.get("oauth_client_secret_env") or "",
+            server.get("oauth_redirect_port") or 0,
+        )
     else:
         command = server.command or ""
         args = server.args or []
@@ -317,6 +322,11 @@ def mcp_server_destination(server: MCPServerConfig | dict) -> tuple:
         transport = server.transport or ""
         env = server.env
         headers = server.headers
+        oauth = (
+            server.oauth_client_id,
+            server.oauth_client_secret_env,
+            server.oauth_redirect_port,
+        )
     return (
         command,
         tuple(args) if isinstance(args, list) else (),
@@ -324,6 +334,7 @@ def mcp_server_destination(server: MCPServerConfig | dict) -> tuple:
         transport,
         _mcp_public_env(env),
         _mcp_public_env(headers),
+        oauth,
     )
 
 
