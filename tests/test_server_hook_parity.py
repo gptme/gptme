@@ -393,7 +393,10 @@ def test_step_post_preserves_concurrent_messages(conversation, provided: bool) -
     ]
 
 
-def test_queued_step_post_precedes_dispatch(conversation, monkeypatch) -> None:
+@pytest.mark.parametrize("stop", [False, True])
+def test_queued_step_post_precedes_dispatch(
+    conversation, monkeypatch, stop: bool
+) -> None:
     from gptme.server.session_models import PendingToolContinuation
     from gptme.server.session_step import _drain_pending_tool_continuations
 
@@ -402,6 +405,8 @@ def test_queued_step_post_precedes_dispatch(conversation, monkeypatch) -> None:
 
     def observe(manager):
         events.append("post")
+        if stop:
+            raise SessionCompleteException("done")
         yield Message("system", "queued hook output")
 
     def dispatch(*args, **kwargs) -> bool:
@@ -417,8 +422,16 @@ def test_queued_step_post_precedes_dispatch(conversation, monkeypatch) -> None:
     )
     register_hook("queued_step", HookType.STEP_POST, observe)
     try:
-        assert _drain_pending_tool_continuations(name)
+        cursor = session.events_count
+        assert _drain_pending_tool_continuations(name) is not stop
     finally:
         unregister_hook("queued_step", HookType.STEP_POST)
         SessionManager.clear_pending_continuations(name)
-    assert events == ["post", "queued hook output"]
+    if stop:
+        assert events == ["post"]
+        assert not session.generating and session.last_error is None
+        assert [e["type"] for e in session.get_events_since(cursor)].count(
+            "step_complete"
+        ) == 1
+    else:
+        assert events == ["post", "queued hook output"]

@@ -404,10 +404,8 @@ def _released(lock: threading.RLock):
         lock.acquire()
 
 
-def _run_turn_post_on_step_pre_complete(
-    manager: LogManager, session: ConversationSession
-) -> None:
-    """Run TURN_POST when STEP_PRE ends the session.
+def _run_turn_post_on_stop(branch: str, session: ConversationSession) -> None:
+    """Run TURN_POST when a hook ends the session.
 
     Server TURN_POST fires after generation and before tools, so the tool
     batch that produced the exhausting policy blocks has not been observed
@@ -418,9 +416,7 @@ def _run_turn_post_on_step_pre_complete(
         # Caller holds conversation_lock and has verified the generation epoch.
         # Reload under that lock instead of writing the pre-hook log snapshot.
         assert session.conversation_id is not None
-        manager = LogManager.load(
-            session.conversation_id, branch=manager.current_branch, lock=False
-        )
+        manager = LogManager.load(session.conversation_id, branch=branch, lock=False)
         if post_msgs := trigger_hook(
             HookType.TURN_POST,
             manager=manager,
@@ -430,7 +426,7 @@ def _run_turn_post_on_step_pre_complete(
                 _append_and_notify(manager, session, hook_msg)
             manager.write()
     except Exception:
-        logger.exception("TURN_POST during session-complete from STEP_PRE failed")
+        logger.exception("TURN_POST during session completion failed")
 
 
 def _compact_after_tool_results(
@@ -1549,7 +1545,7 @@ async def _acp_step(
                         owns_step = session.step_seq == my_step_seq
                     if owns_step:
                         try:
-                            _run_turn_post_on_step_pre_complete(manager, session)
+                            _run_turn_post_on_stop(manager.current_branch, session)
                         finally:
                             with session.step_lock:
                                 session.generating = False
@@ -2100,7 +2096,7 @@ def step(
                     owns_step = session.step_seq == my_step_seq
                 if owns_step:
                     try:
-                        _run_turn_post_on_step_pre_complete(manager, session)
+                        _run_turn_post_on_stop(manager.current_branch, session)
                     finally:
                         _keep_steer_prompts(conversation_id, session, branch)
                         with session.step_lock:
@@ -2667,7 +2663,7 @@ def step(
                     if owns_step:
                         session.checkpoint_needs_continuation = False
                 if owns_step:
-                    _run_turn_post_on_step_pre_complete(manager, session)
+                    _run_turn_post_on_stop(manager.current_branch, session)
         else:
             skill_outcome = "failed"
             skill_error_type = type(e).__name__
@@ -2791,7 +2787,49 @@ def step(
                 SessionManager.retry_deferred_watch_wakes(conversation_id)
 
 
+def _continue_after_tools(
+    conversation_id: str,
+    session: ConversationSession,
+    seq: int,
+    branch: str,
+    *,
+    queued: bool = False,
+) -> bool:
+    """An elected reply has no step() frame to handle a deliberate stop."""
+    from ..tools.complete import SessionCompleteException
+
+    try:
+        _fire_step_post(conversation_id, session, seq, branch)
+    except SessionCompleteException:
+        with SessionManager.conversation_lock(conversation_id):
+            with session.step_lock:
+                if session.step_seq != seq or session.interrupted:
+                    return False
+            _run_turn_post_on_stop(branch, session)
+            _keep_steer_prompts(conversation_id, session, branch)
+            with session.step_lock:
+                if session.step_seq != seq or session.interrupted:
+                    return False
+                session.finish_skill_turn("completed")
+                session.checkpoint_needs_continuation = False
+                session.generating = False
+                session.generating_since = None
+                SessionManager.add_event(conversation_id, {"type": "step_complete"})
+        # The queue consumer already loops over stopped branches.
+        if not queued and not _drain_pending_tool_continuations(conversation_id):
+            SessionManager.retry_deferred_watch_wakes(conversation_id)
+        return False
+    return True
+
+
 def _drain_pending_tool_continuations(conversation_id: str) -> bool:
+    """Keep looking if a queued branch completed in STEP_POST."""
+    while (started := _dispatch_pending_tool_continuation(conversation_id)) is None:
+        pass
+    return started
+
+
+def _dispatch_pending_tool_continuation(conversation_id: str) -> bool | None:
     """Start the next queued per-branch tool continuation if the conversation is idle."""
     selected: PendingToolContinuation | None = None
     continuation_seq: int | None = None
@@ -2833,9 +2871,14 @@ def _drain_pending_tool_continuations(conversation_id: str) -> bool:
 
     assert selected is not None and continuation_seq is not None
     try:
-        _fire_step_post(
-            conversation_id, selected.session, continuation_seq, selected.branch
-        )
+        if not _continue_after_tools(
+            conversation_id,
+            selected.session,
+            continuation_seq,
+            selected.branch,
+            queued=True,
+        ):
+            return None
         started = _start_step_thread(
             conversation_id,
             selected.session,
@@ -3443,7 +3486,10 @@ def start_tool_execution(
             if start_continuation:
                 try:
                     assert continuation_seq is not None
-                    _fire_step_post(conversation_id, session, continuation_seq, branch)
+                    if not _continue_after_tools(
+                        conversation_id, session, continuation_seq, branch
+                    ):
+                        return
                     _start_step_thread(
                         conversation_id,
                         session,
