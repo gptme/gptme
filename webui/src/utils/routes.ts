@@ -26,9 +26,9 @@ export function chatRoute(conversationId: string, queryString?: string): string 
 }
 
 // Only forward params that are safe to carry across navigation.
-// ?step=true is ephemeral (cleaned up by MainLayout's replace); forwarding it
-// would trigger auto-generation on the wrong conversation if the user navigates
-// before the cleanup fires.
+// Legacy ?step=true links (once an auto-generation trigger, now ignored) and
+// other per-view params such as ?server= must not leak into the next
+// conversation.
 const FORWARDED_PARAMS = new Set(['demo']);
 
 function currentSearchParams(): string {
