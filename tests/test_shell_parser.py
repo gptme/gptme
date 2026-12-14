@@ -146,6 +146,117 @@ def test_heredoc_closed_by_command_substitution_is_accepted() -> None:
     assert shell_module._bash_syntax_error(script, fallback=None) is None
 
 
+@pytest.mark.parametrize(
+    ("script", "swallows"),
+    [
+        ("cat > out.txt <<EOF\nline1\n", True),  # missing terminator
+        ("cat > out.txt <<EOF\nline1\n  EOF\n", True),  # indented terminator
+        ('msg=$(cat <<EOF\nhello\nEOF)\necho "[$msg]"\n', False),
+    ],
+)
+def test_heredoc_trailer_probe_with_real_bash(script: str, swallows: bool) -> None:
+    """The trailer probe itself, against the installed Bash.
+
+    Unlike the end-to-end tests above, this does not depend on whether the host
+    Bash emits the "delimited by end-of-file" warning: it checks only that an
+    appended top-level syntax error is swallowed by a really-open here-document
+    and rejected after one a ``$(...)`` already closed.
+    """
+    from gptme.tools import shell as shell_module
+
+    bash = shutil.which("bash")
+    assert bash is not None
+    env = {"LC_ALL": "C", "LANG": "C", "LANGUAGE": "C", "PATH": "/usr/bin:/bin"}
+    assert shell_module._heredoc_swallows_trailer(bash, script, env) is swallows
+
+
+_EOF_WARNING = (
+    "/usr/bin/bash: line 3: warning: here-document at line 1 "
+    "delimited by end-of-file (wanted `EOF')\n"
+)
+
+
+def _fake_bash_n(monkeypatch, *, warning: str, probe):
+    """Replace ``bash -n`` with a scripted fake, independent of the host Bash.
+
+    The first call is the syntax check (exit 0 with ``warning`` on stderr); a
+    second call is the trailer probe and is answered by ``probe``: an int return
+    code, or an exception instance to raise. Returns the list of probe inputs.
+    """
+    from gptme.tools import shell as shell_module
+
+    monkeypatch.setattr(shell_module.shutil, "which", lambda _name: "/fake/bash")
+    calls: list[str] = []
+
+    def fake_run(args, **kwargs):
+        assert args == ["/fake/bash", "-n"]
+        assert kwargs["env"]["LC_ALL"] == "C"
+        calls.append(kwargs["input"])
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(args, 0, "", warning)
+        assert len(calls) == 2, "the trailer probe must run at most once"
+        if isinstance(probe, BaseException):
+            raise probe
+        stderr = "" if probe == 0 else "bash: line 4: syntax error near `}'\n"
+        return subprocess.CompletedProcess(args, probe, "", stderr)
+
+    monkeypatch.setattr(shell_module.subprocess, "run", fake_run)
+    return calls
+
+
+_SCRIPT = "cat > out.txt <<EOF\nline1\n"
+
+
+def test_heredoc_warning_and_swallowed_trailer_is_rejected(monkeypatch) -> None:
+    """Warning + probe still accepted: the here-document really runs to EOF."""
+    from gptme.tools import shell as shell_module
+
+    calls = _fake_bash_n(monkeypatch, warning=_EOF_WARNING, probe=0)
+    error = shell_module._bash_syntax_error(_SCRIPT, fallback=None)
+    assert error is not None
+    assert "here-document" in error
+    assert not error.startswith("/usr/bin/bash")
+    assert calls == [_SCRIPT, _SCRIPT + "\n}\n"]
+
+
+def test_heredoc_warning_and_rejected_trailer_is_accepted(monkeypatch) -> None:
+    """Warning + probe syntax error: ``$(...)`` closed the document, accept it."""
+    from gptme.tools import shell as shell_module
+
+    calls = _fake_bash_n(monkeypatch, warning=_EOF_WARNING, probe=2)
+    assert shell_module._bash_syntax_error(_SCRIPT, fallback=None) is None
+    assert calls == [_SCRIPT, _SCRIPT + "\n}\n"]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [OSError("bash vanished"), subprocess.TimeoutExpired(cmd="bash", timeout=10)],
+)
+def test_heredoc_trailer_probe_failure_fails_closed(
+    monkeypatch, failure: BaseException
+) -> None:
+    """A probe that cannot run must not turn the warning into acceptance."""
+    from gptme.tools import shell as shell_module
+
+    calls = _fake_bash_n(monkeypatch, warning=_EOF_WARNING, probe=failure)
+    error = shell_module._bash_syntax_error(_SCRIPT, fallback=None)
+    assert error is not None
+    assert "here-document" in error
+    assert len(calls) == 2
+    calls.clear()
+    with pytest.raises(ValueError, match="here-document"):
+        shell_module._require_valid_bash(_SCRIPT)
+
+
+def test_no_heredoc_warning_skips_trailer_probe(monkeypatch) -> None:
+    """Without the warning there is nothing to disambiguate: no probe runs."""
+    from gptme.tools import shell as shell_module
+
+    calls = _fake_bash_n(monkeypatch, warning="", probe=0)
+    assert shell_module._bash_syntax_error(_SCRIPT, fallback=None) is None
+    assert calls == [_SCRIPT]
+
+
 def test_bash_n_check_pins_locale(monkeypatch) -> None:
     """The `bash -n` subprocess must run under a C locale.
 
