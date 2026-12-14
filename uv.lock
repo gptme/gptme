@@ -2221,6 +2221,9 @@ kernel = [
     { name = "ipykernel" },
     { name = "jupyter-client" },
 ]
+prices = [
+    { name = "llm-prices" },
+]
 pyinstaller = [
     { name = "pyinstaller", marker = "python_full_version < '3.15'" },
 ]
@@ -2323,6 +2326,7 @@ requires-dist = [
     { name = "ipython", specifier = ">=8.39.0,<10" },
     { name = "json-repair", specifier = ">=0.61.7,<0.65" },
     { name = "jupyter-client", marker = "extra == 'kernel'", specifier = ">=8.0,<9" },
+    { name = "llm-prices", marker = "extra == 'prices'", specifier = ">=1.11" },
     { name = "lxml", marker = "extra == 'all'" },
     { name = "lxml", marker = "extra == 'docs'" },
     { name = "matplotlib", marker = "extra == 'all'" },
@@ -2391,7 +2395,7 @@ requires-dist = [
     { name = "typing-extensions" },
     { name = "wasmtime", marker = "extra == 'sandbox'", specifier = ">=47.0.1" },
 ]
-provides-extras = ["server", "browser", "docs", "minimal", "datascience", "sandbox", "kernel", "sounds", "computer", "pyinstaller", "acp", "tui", "telemetry", "dspy", "swebench", "eval", "all"]
+provides-extras = ["server", "browser", "docs", "minimal", "datascience", "sandbox", "kernel", "sounds", "computer", "pyinstaller", "acp", "tui", "prices", "telemetry", "dspy", "swebench", "eval", "all"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -3610,6 +3614,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/9d/93/80f9b16aea7a10ccc1bac561fd65130271a928b5a8f23a6a1e8b32ec349b/litellm-1.109.1-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:c84737897b6b459acd660fd7adb33e2d552c5d0b93c4a47b8cd4f5e299c93bac", size = 40482185, upload-time = "2026-11-12T02:00:08.516Z" },
     { url = "https://files.pythonhosted.org/packages/2f/49/120f60c831983fccfddfaa8683e0bb75c2ba70ed62263acae44ddd360534/litellm-1.109.1-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:b94080b0436c471e686735d10fd1069c151cf8b9816d823a1450419573f30e46", size = 41180765, upload-time = "2026-11-12T02:00:11.814Z" },
     { url = "https://files.pythonhosted.org/packages/44/82/dfd6aa8ac212f5c2c7576079c92b97fcb666f3da521f47c813d1ee02e195/litellm-1.109.1-cp310-abi3-win_amd64.whl", hash = "sha256:738fd2465e24460f03a8c5ff33dc57c3fdfad88ff489811d718ee6ba3c5ad900", size = 41985493, upload-time = "2026-11-12T02:00:15.416Z" },
+]
+
+[[package]]
+name = "llm-prices"
+version = "1.11.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/ce/6c/c873366ac6a858809b1c1297043b8c97bb8cc2de3b5e1bc074ba007ac13c/llm_prices-1.11.1.tar.gz", hash = "sha256:14a6a0506e2ea83c9ae0e89972bd3fbcf7c167914d70899367555fadcf4f1092", size = 114647, upload-time = "2026-12-14T15:47:37.937Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ac/df/937ac0761f9c32845b28a280139344ab19f255392cc433ad559e75ed688a/llm_prices-1.11.1-py3-none-any.whl", hash = "sha256:9d8b3c4c48dbac0610ed2c8f3d7f30292686fae485d39f5bdffc2043dc48f1be", size = 98490, upload-time = "2026-12-14T15:47:36.688Z" },
 ]
 
 [[package]]
