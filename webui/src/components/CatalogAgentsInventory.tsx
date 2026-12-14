@@ -3,22 +3,39 @@ import { use$ } from '@legendapp/state/react';
 import { Link } from 'react-router-dom';
 import { useApi } from '@/contexts/ApiContext';
 import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
+import { conversationsCredentialsScope } from '@/hooks/useConversationsInfiniteQuery';
 import { Button } from '@/components/ui/button';
 
 /** Full-inventory counts, independent of the native chat pages loaded below. */
 export function CatalogAgentsInventory() {
-  const { api } = useApi();
+  const { api, connectionConfig } = useApi();
   const connected = use$(api.isConnected$);
   const { scope } = useWorkspaceSelection();
+  // Same key as the sidebar, so both share one server-info request.
+  const serverInfo = useQuery({
+    queryKey: [
+      'server-info',
+      connectionConfig.baseUrl,
+      conversationsCredentialsScope(connectionConfig),
+    ],
+    queryFn: () => api.getServerInfo(),
+    enabled: connected,
+    staleTime: 60 * 1000,
+  });
+  // Servers without the external-session catalog (e.g. hosted instances) 404
+  // on it; that is not a failure to report.
+  const hasCatalog = serverInfo.data?.capabilities?.external_session_catalog === true;
   const query = useQuery({
     queryKey: ['catalog-agents', scope],
     queryFn: () => api.getSessionCatalog({ limit: 1, days: 30 }),
-    enabled: connected,
+    enabled: connected && hasCatalog,
     retry: false,
     staleTime: 30_000,
   });
   if (!connected)
     return <p role="status">Connect to a server to load the cross-harness agent inventory.</p>;
+  if (serverInfo.isPending) return <p role="status">Loading cross-harness agents…</p>;
+  if (!hasCatalog) return null;
   if (query.isPending) return <p role="status">Loading cross-harness agents…</p>;
   if (query.error)
     return (

@@ -3,14 +3,28 @@ import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { CatalogAgentsInventory } from '../CatalogAgentsInventory';
 const mockQuery = jest.fn();
-jest.mock('@tanstack/react-query', () => ({ useQuery: (options: unknown) => mockQuery(options) }));
+let mockCapabilities: Record<string, boolean> = { external_session_catalog: true };
+jest.mock('@tanstack/react-query', () => ({
+  useQuery: (options: { queryKey: unknown[] }) =>
+    options.queryKey[0] === 'server-info'
+      ? { data: { capabilities: mockCapabilities }, isPending: false }
+      : mockQuery(options),
+}));
 jest.mock('@legendapp/state/react', () => ({ use$: () => true }));
 jest.mock('@/contexts/ApiContext', () => ({
-  useApi: () => ({ api: { isConnected$: {}, getSessionCatalog: jest.fn() } }),
+  useApi: () => ({
+    api: { isConnected$: {}, getSessionCatalog: jest.fn(), getServerInfo: jest.fn() },
+    connectionConfig: { baseUrl: 'http://server', authToken: null, useAuthToken: false },
+  }),
 }));
 jest.mock('@/hooks/useWorkspaceSelection', () => ({
   useWorkspaceSelection: () => ({ scope: 'server-account' }),
 }));
+
+beforeEach(() => {
+  mockCapabilities = { external_session_catalog: true };
+  mockQuery.mockReset();
+});
 
 it('shows inventory agent counts independently of loaded native conversations', () => {
   mockQuery.mockReturnValue({
@@ -37,4 +51,17 @@ it('distinguishes a failed inventory request from no agents', () => {
     </MemoryRouter>
   );
   expect(screen.getByRole('alert')).toHaveTextContent('provider failed');
+});
+
+it('stays silent on servers without the session catalog instead of reporting a failure', () => {
+  mockCapabilities = { external_session_catalog: false };
+  mockQuery.mockReturnValue({ error: new Error('Not Found'), refetch: jest.fn() });
+  const { container } = render(
+    <MemoryRouter>
+      <CatalogAgentsInventory />
+    </MemoryRouter>
+  );
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(container).toBeEmptyDOMElement();
+  expect(mockQuery.mock.calls.at(-1)[0].enabled).toBe(false);
 });
