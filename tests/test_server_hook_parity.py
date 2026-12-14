@@ -272,6 +272,46 @@ def test_cli_hook_fire_sites_have_server_counterpart():
     assert not stale, f"Stale _CLI_ONLY entries: {sorted(stale)}"
 
 
+def test_step_post_stop_acknowledges_committed_reply(conversation, monkeypatch) -> None:
+    from gptme.server import session_step
+
+    name, session, _ = conversation
+    session.checkpoint_needs_continuation = True
+    order = []
+    write = LogManager.write
+
+    def record_write(self, *args, **kwargs):
+        write(self, *args, **kwargs)
+        if kwargs.get("sync"):
+            order.append("sync")
+
+    def trigger(kind, *args, **kwargs):
+        if kind == HookType.STEP_POST:
+            raise SessionCompleteException("done")
+        if kind == HookType.TURN_POST:
+            order.append("turn")
+            yield Message("system", "turn finished")
+
+    monkeypatch.setattr(LogManager, "write", record_write)
+    monkeypatch.setattr(session_step, "get_hooks", lambda kind: [trigger])
+    monkeypatch.setattr(session_step, "trigger_hook", trigger)
+    monkeypatch.setattr(
+        session_step, "_chat_complete", lambda *a, **kw: ("answer", None)
+    )
+    cursor = session.events_count
+    run_step(conversation)
+    events = [e["type"] for e in session.get_events_since(cursor)]
+    assert order[-2:] == ["turn", "sync"]
+    assert events.count("generation_complete") == events.count("step_complete") == 1
+    assert events.index("generation_complete") < events.index("step_complete")
+    assert "error" not in events and session.last_error is None
+    assert not session.generating and not session.checkpoint_needs_continuation
+    assert [m.content for m in LogManager.load(name, lock=False).log][-2:] == [
+        "answer",
+        "turn finished",
+    ]
+
+
 def test_server_step_post_observes_reply(conversation, monkeypatch) -> None:
     name, _, _ = conversation
     seen = []

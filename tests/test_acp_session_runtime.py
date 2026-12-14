@@ -477,7 +477,10 @@ def _make_v2_conversation(client: FlaskClient, name: str | None = None) -> dict:
     return {"conversation_id": convname, "session_id": data["session_id"]}
 
 
-def test_acp_step_emits_events(monkeypatch, client: FlaskClient, tmp_path):
+@pytest.mark.parametrize("stop", [False, True])
+def test_acp_step_emits_events(
+    monkeypatch, client: FlaskClient, tmp_path, stop: bool
+) -> None:
     """_acp_step() should emit generation_started + generation_complete events."""
     import gptme.server.acp_session_runtime as rt_mod
     import gptme.server.session_step as sessions_mod
@@ -514,12 +517,34 @@ def test_acp_step_emits_events(monkeypatch, client: FlaskClient, tmp_path):
         SessionManager._sessions["sid-evt"] = session
         SessionManager._conversation_sessions[conversation_id].add("sid-evt")
 
+    turns = []
+    if stop:
+        from gptme.hooks import HookType
+        from gptme.tools.complete import SessionCompleteException
+
+        def trigger(kind, *args, **kwargs):
+            if kind == HookType.STEP_POST:
+                raise SessionCompleteException("done")
+            if kind == HookType.TURN_POST:
+                turns.append(kind)
+            return []
+
+        monkeypatch.setattr(sessions_mod, "get_hooks", lambda kind: [trigger])
+        monkeypatch.setattr(sessions_mod, "trigger_hook", trigger)
+
     try:
         _run(sessions_mod._acp_step(conversation_id, session, tmp_path))
 
         event_types = [e["type"] for e in session.events]
         assert "generation_started" in event_types
-        assert "generation_complete" in event_types
+        assert event_types.count("generation_complete") == 1
+        assert event_types.count("step_complete") == 1
+        assert event_types.index("generation_complete") < event_types.index(
+            "step_complete"
+        )
+        assert "error" not in event_types and session.last_error is None
+        if stop:
+            assert turns == [HookType.TURN_POST]
 
         # The ACP runtime should have been called with the user message
         assert len(created) == 1

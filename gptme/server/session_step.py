@@ -525,6 +525,23 @@ def _fire_step_post(
             manager.write()
 
 
+def _reply_step_stopped(
+    conversation_id: str,
+    session: ConversationSession,
+    seq: int,
+    branch: str,
+    manager: LogManager,
+) -> bool:
+    """A stop after a reply must still reach TURN_POST and the sync barrier."""
+    from ..tools.complete import SessionCompleteException
+
+    try:
+        _fire_step_post(conversation_id, session, seq, branch, manager)
+    except SessionCompleteException:
+        return True
+    return False
+
+
 def _append_steer_prompts(manager: LogManager, session: ConversationSession) -> None:
     """Move queued steering messages into the log, in the order they were sent."""
     for msg in drain_steer_prompts(manager.logdir, branch=manager.current_branch):
@@ -1734,7 +1751,9 @@ async def _acp_step(
                     session.acp_send_history = False
                     final_msg = msg
 
-            _fire_step_post(conversation_id, session, my_step_seq, "main", manager)
+            stopped = _reply_step_stopped(
+                conversation_id, session, my_step_seq, "main", manager
+            )
             # Hooks can run long enough for an interrupt to replace this step.
             # Run them outside the locks, but still check ownership at each write.
             for hook_msg in trigger_hook(HookType.TURN_POST, manager=manager):
@@ -1772,6 +1791,10 @@ async def _acp_step(
                             ),
                         },
                     )
+
+                if stopped:
+                    session.checkpoint_needs_continuation = False
+                    return
 
             # Auto-generate display name AFTER signaling generation_complete,
             # so the event isn't blocked by a potentially slow LLM call.
@@ -2439,8 +2462,9 @@ def step(
             for generation_post_msg in generation_post_msgs:
                 logger.debug(f"Generation post hook yielded: {generation_post_msg}")
 
-        if not tooluses:
-            _fire_step_post(conversation_id, session, my_step_seq, branch, manager)
+        stopped = not tooluses and _reply_step_stopped(
+            conversation_id, session, my_step_seq, branch, manager
+        )
 
         # Trigger TURN_POST hook (turn.post - after message processing completes).
         # trigger_hook is a generator: advance it outside conversation_lock so a
@@ -2485,6 +2509,11 @@ def step(
                     "message": msg2dict(msg, manager.workspace, manager.logdir),
                 },
             )
+
+            if stopped:
+                session.checkpoint_needs_continuation = False
+                skill_outcome = "completed"
+                return
 
         # Auto-generate display name AFTER signaling generation_complete,
         # so the event isn't blocked by a potentially slow LLM call.
