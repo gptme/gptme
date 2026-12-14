@@ -587,10 +587,11 @@ def memory_recall(
     prompt_text, payload_session, raw_stdin = _read_recall_payload(source)
     session_key = session_id or payload_session
     if dedup_session and not session_key:
-        # Never fail a hook: a JSON hook payload without session_id stays
-        # fail-open in any format (same rule as `memory match`); only plain
-        # stdin text outside hook-json output is a hand-typed mistake.
-        if source != "-" or (raw_stdin and format_ != "hook-json"):
+        # Never fail a hook: --format hook-json is always fail-open (exit 2
+        # from UserPromptSubmit blocks the user's prompt), as is a JSON hook
+        # payload without session_id in any format. Only a hand-typed call
+        # outside hook-json is a usage error.
+        if format_ != "hook-json" and (source != "-" or raw_stdin):
             raise click.UsageError(
                 "--dedup-session requires --session-id "
                 "(or a hook payload with session_id via --prompt -)"

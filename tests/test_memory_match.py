@@ -1037,3 +1037,21 @@ def test_recall_dedup_json_payload_without_session_fails_open(
         input="verify release tag",
     )
     assert plain.exit_code == 2
+
+
+def test_recall_dedup_hook_json_without_prompt_flag_fails_open(tmp_path, monkeypatch):
+    """A mis-wired hook (no --prompt -, piped payload) must not exit 2.
+
+    Exit 2 from a UserPromptSubmit hook blocks and erases the user's prompt.
+    """
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "mem"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    write_entry(tmp_path / "mem", "alpha", body="release tag verify checklist")
+    result = CliRunner().invoke(
+        util_main,
+        ["memory", "recall", "--backend", "overlap", "--format", "hook-json"]
+        + ["--dedup-session"],
+        input=_hook("verify the release tag", "s1"),
+    )
+    assert result.exit_code == 0, result.output
+    assert "no effect" in result.stderr
