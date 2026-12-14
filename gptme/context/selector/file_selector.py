@@ -69,26 +69,29 @@ def get_git_status_files(workspace: Path) -> dict[Path, str]:
     """
     try:
         result = subprocess.run(
-            [GIT_CMD, "status", "--short"],
+            [GIT_CMD, "status", "--porcelain=v1", "-z"],
             cwd=workspace,
             capture_output=True,
-            text=True,
             check=True,
             timeout=30,
         )
 
         status_map = {}
-        for line in result.stdout.splitlines():
-            if not line.strip():
+        entries = iter(os.fsdecode(result.stdout).split("\0"))
+        for entry in entries:
+            if not entry:
                 continue
 
-            # Format: "XY filename" where X=staged, Y=unstaged
-            status_code = line[:2]
-            filepath = line[3:].strip()
+            # NUL-delimited porcelain leaves paths unquoted, including whitespace.
+            # Rename/copy entries put the destination first, then a separate source.
+            status_code = entry[:2]
+            filepath = entry[3:]
+            if "R" in status_code or "C" in status_code:
+                next(entries, None)
             path = (workspace / filepath).resolve()
 
             # Determine status priority
-            if status_code[0] in ("M", "A", "D", "R"):
+            if status_code[0] in ("M", "A", "D", "R", "C"):
                 status_map[path] = "staged"
             elif status_code[1] == "M":
                 status_map[path] = "modified"

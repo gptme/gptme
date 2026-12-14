@@ -1,5 +1,6 @@
 """Tests for file context selector integration."""
 
+import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -287,14 +288,43 @@ class TestSelectRelevantFiles:
         assert hybrid == rule
 
     @pytest.mark.slow
-    @pytest.mark.parametrize("signal", ["mentioned", "staged", "modified", "none"])
+    @pytest.mark.parametrize(
+        "signal", ["mentioned", "staged", "modified", "renamed", "none"]
+    )
+    @pytest.mark.parametrize(
+        "filename",
+        [
+            "important_module.py",
+            "café.py",
+            "with space.py",
+            " leading.py",
+            pytest.param(
+                'with"quote.py',
+                marks=pytest.mark.skipif(
+                    os.name == "nt", reason="Invalid Windows filename"
+                ),
+            ),
+            pytest.param(
+                "with\\backslash.py",
+                marks=pytest.mark.skipif(
+                    os.name == "nt", reason="Backslash is a Windows separator"
+                ),
+            ),
+            pytest.param(
+                "with\nnewline.py",
+                marks=pytest.mark.skipif(
+                    os.name == "nt", reason="Invalid Windows filename"
+                ),
+            ),
+        ],
+    )
     def test_hybrid_fallback_excludes_unrelated_clean_files(
-        self, tmp_path: Path, signal: str
+        self, tmp_path: Path, signal: str, filename: str
     ) -> None:
         """An empty pre-filter retains active files, not arbitrary workspace files."""
         ws = tmp_path
         subprocess.run(["git", "init", "-q", str(ws)], check=True)
-        module = ws / "important_module.py"
+        module = ws / ("original.py" if signal == "renamed" else filename)
         module.write_text("x = 1\n")
         unrelated = ws / "unrelated.py"
         unrelated.write_text("y = 2\n")
@@ -321,6 +351,11 @@ class TestSelectRelevantFiles:
         msgs = []
         if signal == "mentioned":
             msgs = [Message("user", "look at important_module.py", files=[module])]
+        elif signal == "renamed":
+            subprocess.run(
+                ["git", "-C", str(ws), "mv", module.name, filename], check=True
+            )
+            module = ws / filename
         elif signal in {"staged", "modified"}:
             module.write_text("x = 3\n")
             if signal == "staged":
@@ -339,6 +374,40 @@ class TestSelectRelevantFiles:
                 config=FileSelectorConfig(strategy="hybrid"),
             )
 
+        reply.assert_not_called()
+        assert selected == ([] if signal == "none" else [module])
+
+    @pytest.mark.parametrize("signal", ["mentioned", "staged", "modified", "none"])
+    def test_hybrid_fallback_without_git_processes(
+        self, temp_files: dict[str, Path], signal: str
+    ) -> None:
+        """Keep the fallback covered in PR CI, which excludes process-spawning tests."""
+        module = temp_files["recent_py"]
+        msgs = (
+            [Message("user", "look at recent.py", files=[module])]
+            if signal == "mentioned"
+            else []
+        )
+        msgs += [Message("assistant", "done")] * 4 + [Message("user", "ok")]
+        status = {module: signal} if signal in {"staged", "modified"} else {}
+        with (
+            patch(
+                "gptme.context.selector.file_selector.get_workspace_files",
+                return_value=list(temp_files.values()),
+            ),
+            patch(
+                "gptme.context.selector.file_selector.get_git_status_files",
+                return_value=status,
+            ),
+            patch("gptme.llm.reply") as reply,
+        ):
+            selected = select_relevant_files(
+                msgs,
+                workspace=module.parent,
+                max_files=2,
+                use_selector=True,
+                config=FileSelectorConfig(strategy="hybrid"),
+            )
         reply.assert_not_called()
         assert selected == ([] if signal == "none" else [module])
 
@@ -439,3 +508,45 @@ def test_project_max_selected_caps_selection(tmp_path: Path):
     selected = select_relevant_files(msgs, workspace=tmp_path, use_selector=True)
 
     assert len(selected) == 2
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        (b"", {}),
+        (
+            b"R  new.py\0old.py\0 M next.py\0",
+            {"new.py": "staged", "next.py": "modified"},
+        ),
+        (
+            b"C  copy.py\0old.py\0?? fresh.py\0",
+            {"copy.py": "staged", "fresh.py": "untracked"},
+        ),
+        (
+            ' M café.py\0A  with space.py\0A  with"quote.py\0'.encode(),
+            {
+                "café.py": "modified",
+                "with space.py": "staged",
+                'with"quote.py': "staged",
+            },
+        ),
+        (
+            b" M  leading.py\0 M with\nnewline.py\0",
+            {" leading.py": "modified", "with\nnewline.py": "modified"},
+        ),
+    ],
+)
+def test_git_status_nul_records(
+    tmp_path: Path, output: bytes, expected: dict[str, str]
+) -> None:
+    """Porcelain -z puts rename destinations first and never quotes paths."""
+    from gptme.context.selector.file_selector import get_git_status_files
+
+    with patch(
+        "gptme.context.selector.file_selector.subprocess.run",
+        return_value=subprocess.CompletedProcess([], 0, stdout=output, stderr=b""),
+    ) as run:
+        assert get_git_status_files(tmp_path) == {
+            tmp_path / name: status for name, status in expected.items()
+        }
+    assert run.call_args.args[0][1:] == ["status", "--porcelain=v1", "-z"]
