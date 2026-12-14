@@ -15,6 +15,23 @@ def _contents(path: Path) -> list[str]:
     return [json.loads(line)["content"] for line in path.read_text().splitlines()]
 
 
+@pytest.mark.parametrize("as_log", [False, True])
+@pytest.mark.parametrize("content", ["after!", "a longer edit"])
+def test_stale_manager_preserves_fresh_edit(
+    tmp_path: Path, as_log: bool, content: str
+) -> None:
+    logdir = tmp_path / "conv"
+    LogManager([Message("user", "before")], logdir=logdir, lock=False).write()
+    editor = LogManager.load(logdir, lock=False)
+    stale = LogManager.load(logdir, lock=False)
+    rows = [editor.log[0].replace(content=content)]
+    editor.edit(Log(rows) if as_log else rows)
+    stale.append(Message("assistant", "reply"))
+    assert [m.content for m in stale.log] == [content, "reply"]
+    editor.append(Message("user", "next"))
+    assert _contents(logdir / "conversation.jsonl") == [content, "reply", "next"]
+
+
 def test_stale_manager_append_does_not_resurrect_undone_message(tmp_path: Path):
     """#6050: another manager's undo must survive a stale manager's append."""
     logdir = tmp_path / "conv"

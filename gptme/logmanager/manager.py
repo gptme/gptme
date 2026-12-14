@@ -1853,10 +1853,11 @@ class LogManager:
     def edit(self, new_log: Log | list[Message]) -> None:
         """Edits the log."""
         self._require_writable_transcript()
-        if isinstance(new_log, list):
-            new_log = Log(new_log)
         self._save_backup_branch(type="edit")
         previous = self.log
+        # The edited rows may come from a list or a different Log. Their
+        # parent is the current branch snapshot, not the caller's cursor.
+        new_log = previous.replace(messages=list(new_log), _retry=_TranscriptRetry())
         self._reconcile_branch_history(previous, new_log)
         self.log = self._mark_deleted_acp_prompts(previous, new_log)
         self.write()
