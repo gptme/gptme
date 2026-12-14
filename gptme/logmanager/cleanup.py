@@ -74,9 +74,11 @@ def cleanup_conversation(
             if delete:
                 from ..util.cost_tracker import CostTracker, session_id_for_logdir
 
+                # the id must be computed before removal: once a symlink is unlinked the path resolves differently
+                cost_session_id = session_id_for_logdir(logdir)
                 deleting = True
                 remove_conversation_dir(logdir)
-                CostTracker.end_session(session_id_for_logdir(logdir))
+                CostTracker.end_session(cost_session_id)
             return True
     except (OSError, ValueError, RecursionError) as exc:
         if deleting:

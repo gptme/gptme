@@ -3511,7 +3511,7 @@ def api_conversation_delete(conversation_id: str):
         cost_session_id = session_id_for_logdir(logdir)
         _leave_dir_before_delete(logdir)
         try:
-            shutil.rmtree(logdir)
+            conversations_module.remove_conversation_dir(logdir)
         except OSError as e:
             logger.error(f"Error deleting conversation {conversation_id}: {e}")
             return flask.jsonify({"error": f"Could not delete conversation: {e}"}), 500

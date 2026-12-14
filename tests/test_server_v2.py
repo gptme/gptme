@@ -4193,6 +4193,30 @@ def test_v2_conversation_delete_rejected_during_generation(client: FlaskClient):
     assert "generation is in progress" in response.get_json()["error"]
 
 
+def test_v2_conversation_delete_symlinked_conversation_keeps_target(
+    client: FlaskClient, tmp_path
+):
+    """DELETE on a symlinked conversation dir removed the link only; rmtree raised
+    OSError and answered 500 (same bug as `chats clean --delete`)."""
+    from gptme.dirs import get_logs_dir
+
+    conv = create_conversation(client)
+    conversation_id = conv["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    target = tmp_path / "elsewhere"
+    logdir.rename(target)
+    try:
+        logdir.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+
+    response = client.delete(f"/api/v2/conversations/{conversation_id}")
+
+    assert response.status_code == 200
+    assert not logdir.is_symlink()
+    assert target.exists()
+
+
 def test_v2_conversation_post_rejected_during_generation(client: FlaskClient):
     """Appending a message while generation is active should not race the worker."""
     conv = create_conversation(client)
