@@ -146,6 +146,7 @@ def test_bash_n_check_pins_locale(monkeypatch) -> None:
 
     monkeypatch.setenv("LANG", "de_DE.UTF-8")
     monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    monkeypatch.setenv("LANGUAGE", "de_DE:de")
     monkeypatch.setenv("SystemRoot", "/test/windows")
     real_run = subprocess.run
     seen_env: dict = {}
@@ -158,6 +159,7 @@ def test_bash_n_check_pins_locale(monkeypatch) -> None:
     assert shell_module._bash_syntax_error("echo hi\n", fallback=None) is None
     assert seen_env.get("LC_ALL") == "C"
     assert seen_env.get("LANG") == "C"
+    assert seen_env.get("LANGUAGE") == "C"
     assert seen_env.get("SystemRoot") == "/test/windows"
     assert seen_env.get("PATH") == os.environ.get("PATH")
     assert os.environ["LC_ALL"] == "de_DE.UTF-8"  # caller's env untouched

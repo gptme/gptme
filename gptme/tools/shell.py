@@ -4251,7 +4251,9 @@ def _bash_syntax_error(
     try:
         # Pin the locale: the here-document diagnostic below is matched by its
         # English message text, which bash localizes through gettext under a
-        # non-English LANG/LC_MESSAGES and would then never match.
+        # non-English LANG/LC_MESSAGES and would then never match. LANGUAGE is
+        # pinned too: gettext ignores it under a C locale (verified on glibc),
+        # but setting it makes the pin independent of that precedence rule.
         result = subprocess.run(
             [bash, "-n"],
             input=script,
@@ -4259,7 +4261,7 @@ def _bash_syntax_error(
             text=True,
             timeout=10,
             check=False,
-            env={**os.environ, "LC_ALL": "C", "LANG": "C"},
+            env={**os.environ, "LC_ALL": "C", "LANG": "C", "LANGUAGE": "C"},
         )
     except (OSError, subprocess.SubprocessError) as e:
         if strict:
