@@ -46,6 +46,7 @@ from .oauth import (
     build_oauth_provider,
     close_oauth_provider,
     has_authorization_header,
+    static_oauth_client,
 )
 
 # Type alias for elicitation callback
@@ -1183,7 +1184,11 @@ class MCPClient:
             auth = None
             if not has_authorization_header(server.headers):
                 try:
-                    handler = build_oauth_provider(server_name, server.url)
+                    handler = build_oauth_provider(
+                        server_name,
+                        server.url,
+                        static_client=static_oauth_client(server),
+                    )
                 except OSError as e:
                     raise RuntimeError(
                         f"{server_name}: cannot start the MCP OAuth flow: {e}"

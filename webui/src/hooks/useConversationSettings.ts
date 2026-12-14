@@ -5,7 +5,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { formSchema, type FormSchema } from '@/schemas/conversationSettings';
 import { toast } from 'sonner';
 import type { ChatConfig } from '@/types/api';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { use$ } from '@legendapp/state/react';
 import { demoConversations } from '@/democonversations';
 
@@ -156,6 +156,7 @@ export const useConversationSettings = (conversationId: string) => {
   const chatConfig = use$(conversation$?.chatConfig);
   const [configError, setConfigError] = useState<string | null>(null);
   const [isLoadingConfig, setIsLoadingConfig] = useState(false);
+  const loadRequestIdRef = useRef(0);
 
   const form = useForm<FormSchema>({
     resolver: zodResolver(formSchema),
@@ -183,9 +184,13 @@ export const useConversationSettings = (conversationId: string) => {
     form.reset(chatConfigToFormValues(chatConfig));
   }, [chatConfig, conversationId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Reset error state when conversation changes
+  // Reset error and loading state when conversation changes. The hook instance
+  // survives switches, so an in-flight load for the previous conversation must
+  // not keep the next one from loading its own config.
   useEffect(() => {
+    loadRequestIdRef.current += 1;
     setConfigError(null);
+    setIsLoadingConfig(false);
   }, [conversationId]);
 
   // Load the chat config if it's not already loaded
@@ -194,22 +199,26 @@ export const useConversationSettings = (conversationId: string) => {
     const isDemo = demoConversations.some((conv) => conv.id === conversationId);
 
     if (!chatConfig && !isLoadingConfig && !isDemo && !configError) {
+      const requestId = ++loadRequestIdRef.current;
       setIsLoadingConfig(true);
       setConfigError(null);
 
       api
         .getChatConfig(conversationId)
         .then((config) => {
+          if (requestId !== loadRequestIdRef.current) return;
           updateConversation(conversationId, { chatConfig: config });
           setConfigError(null);
         })
         .catch((error) => {
+          if (requestId !== loadRequestIdRef.current) return;
           console.error('Failed to load chat config:', error);
           const errorMessage =
             error instanceof Error ? error.message : 'Failed to load configuration';
           setConfigError(errorMessage);
         })
         .finally(() => {
+          if (requestId !== loadRequestIdRef.current) return;
           setIsLoadingConfig(false);
         });
     }

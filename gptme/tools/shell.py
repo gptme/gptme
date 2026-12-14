@@ -158,6 +158,16 @@ from .shell_background import (
 from .shell_memory import Target as MemoryTarget
 from .shell_memory import kill_group
 from .shell_memory import watch as watch_memory
+from .shell_process import (  # noqa: F401 (re-exported for callers and tests)
+    _child_pids,
+    _command_parent_pid,
+    _descendant_pids,
+    _kill_descendants,
+    _proc_comm,
+    _proc_start_ticks,
+    _process_start_marker,
+    _snapshot_descendants,
+)
 from .shell_validation import (
     check_with_shellcheck,
     format_denial,
@@ -501,59 +511,6 @@ def _wait_readable(fds: list[int], timeout: float | None) -> list[int]:
     return [fd for fd, _event in poller.poll(timeout_ms)]
 
 
-def _child_pids(pid: int) -> list[int]:
-    """Return the direct children of ``pid`` (Linux ``/proc``, else ``pgrep``)."""
-    task_dir = f"/proc/{pid}/task"
-    try:
-        children: list[int] = []
-        for tid in os.listdir(task_dir):
-            with open(f"{task_dir}/{tid}/children") as f:
-                children.extend(int(p) for p in f.read().split())
-        return children
-    except (OSError, ValueError):
-        pass
-    try:
-        out = subprocess.run(
-            ["pgrep", "-P", str(pid)],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        ).stdout
-        return [int(p) for p in out.split()]
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return []
-
-
-def _descendant_pids(pid: int) -> list[int]:
-    """Return every live descendant of ``pid`` (breadth-first), excluding ``pid``."""
-    seen: set[int] = set()
-    queue = [pid]
-    while queue:
-        for child in _child_pids(queue.pop()):
-            if child not in seen:
-                seen.add(child)
-                queue.append(child)
-    return sorted(seen)
-
-
-def _kill_descendants(pid: int) -> None:
-    """SIGTERM then SIGKILL every descendant of ``pid`` without touching ``pid``.
-
-    Used on command timeout so the persistent bash survives: killing the whole
-    process group (bash is its leader) would take the shell down with the
-    command, losing cwd/env and triggering a restart on the next command.
-    """
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        for child in _descendant_pids(pid):
-            try:
-                os.kill(child, sig)
-            except (ProcessLookupError, PermissionError):
-                pass
-        if sig == signal.SIGTERM:
-            time.sleep(0.1)
-
-
 def _describe_exit_status(status: int | None) -> str:
     if status is None:
         return "closed its stdout/stderr while still running"
@@ -592,41 +549,6 @@ class PromotedJobProcess:
                 return
             self.returncode = returncode
             self._done.set()
-
-
-def _proc_start_ticks(pid: int) -> int | None:
-    """Field 22 of ``/proc/<pid>/stat``, or None without procfs."""
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-        return int(stat.rsplit(")", 1)[1].split()[19])
-    except (OSError, IndexError, ValueError):
-        return None
-
-
-def _process_start_marker(pid: int) -> str | None:
-    """A stable identity string for this live shell, or None.
-
-    Prefers the procfs start time; falls back to ``ps`` so the parent can
-    still verify the shell on platforms without procfs (macOS). Two reads of
-    the same live process compare equal, while a recycled pid does not.
-    """
-    ticks = _proc_start_ticks(pid)
-    if ticks is not None:
-        return str(ticks)
-    try:
-        result = subprocess.run(
-            ["ps", "-o", "lstart=", "-p", str(pid)],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        return None
-    marker = result.stdout.strip()
-    return marker or None
 
 
 def _record_shell_pgid(pid: int) -> None:
@@ -751,6 +673,8 @@ class ShellSession:
         # Apply sandbox wrapper if GPTME_SANDBOX is set (env None → inherit).
         # The bind root is the pinned session workspace, never the live cwd.
         shell_cmd, sandbox_env = sandbox_shell_cmd(shell_cmd)
+        self._shell_wrapped = shell_cmd[0] in ("bwrap", "firejail")
+        self._command_parent: tuple[subprocess.Popen, int] | None = None
 
         with self._lifecycle_lock:
             if self._closed:
@@ -973,13 +897,40 @@ class ShellSession:
                         )
             self._capture_segments = None
 
+    def _command_parent_pid(self) -> int:
+        """Pid of the Bash that parents commands; differs from Popen under a sandbox."""
+        process = self.process
+        if not getattr(self, "_shell_wrapped", False):
+            return process.pid
+        cached = self._command_parent
+        if cached is not None and cached[0] is process:
+            return cached[1]
+        pid = _command_parent_pid(process.pid)
+        if pid != process.pid:
+            self._command_parent = (process, pid)
+        return pid
+
     def _run_commands(
         self, commands: list[str], output: bool, timeout: float | None
     ) -> tuple[int | None, str, str]:
+        # Protect only jobs that predate this call, regardless of how the
+        # script splits into commands. Windows does not use this recovery path.
+        process = self.process
+        protected_pids = (
+            _snapshot_descendants(self._command_parent_pid())
+            if timeout and not _is_windows
+            else None
+        )
         res_code: int | None = None
         res_stdout, res_stderr = "", ""
         for cmd in commands:
-            res_cur = self._run(cmd, output=output, timeout=timeout)
+            res_cur = self._run(
+                cmd,
+                output=output,
+                timeout=timeout,
+                # A replacement shell cannot have any of the original jobs.
+                protected_pids=protected_pids if self.process is process else None,
+            )
             res_code = res_cur[0]
             res_stdout += res_cur[1]
             res_stderr += res_cur[2]
@@ -1283,17 +1234,35 @@ class ShellSession:
         atexit.unregister(self.close)
 
     def _run(
-        self, command: str, output=True, tries=0, timeout: float | None = None
+        self,
+        command: str,
+        output=True,
+        tries=0,
+        timeout: float | None = None,
+        *,
+        protected_pids: dict[int, int | None] | None = None,
     ) -> tuple[int | None, str, str]:
         # Use TTY-based execution for interactive sudo commands
         if self._command_needs_tty(command):
             return self._run_with_tty(
                 command, output=output, timeout=timeout, trim_output=False
             )
-        return self._run_pipe(command, output=output, tries=tries, timeout=timeout)
+        return self._run_pipe(
+            command,
+            output=output,
+            tries=tries,
+            timeout=timeout,
+            protected_pids=protected_pids,
+        )
 
     def _run_pipe(
-        self, command: str, output=True, tries=0, timeout: float | None = None
+        self,
+        command: str,
+        output=True,
+        tries=0,
+        timeout: float | None = None,
+        *,
+        protected_pids: dict[int, int | None] | None = None,
     ) -> tuple[int | None, str, str]:
         assert self.process.stdin
 
@@ -1308,6 +1277,7 @@ class ShellSession:
             raise RuntimeError("Shell session is closed")
         if self.process.poll() is not None or self.process.stdin.closed:
             self._restart_after_death(self.process.returncode, "before this command")
+            protected_pids = None
             assert self.process.stdin
 
         # No per-command stdin rewrite: _encode_command_payload runs the whole
@@ -1465,6 +1435,7 @@ class ShellSession:
             start_time,
             timeout,
             max_output_bytes,
+            protected_pids=protected_pids,
         )
         # The Windows reader has joined its producer threads before returning.
         # Flush a genuinely incomplete final sequence using the same replacement
@@ -1500,6 +1471,8 @@ class ShellSession:
         start_time: float | None,
         timeout: float | None,
         max_output_bytes: int = _DEFAULT_MAX_OUTPUT_BYTES,
+        *,
+        protected_pids: dict[int, int | None] | None = None,
     ) -> tuple[int | None, str, str]:
         """Read command output on Windows using threads with non-blocking I/O."""
         from queue import Empty, Queue
@@ -1932,11 +1905,14 @@ class ShellSession:
         start_time: float | None,
         timeout: float | None,
         max_output_bytes: int = _DEFAULT_MAX_OUTPUT_BYTES,
+        *,
+        protected_pids: dict[int, int | None] | None = None,
     ) -> tuple[int | None, str, str]:
         """Read command output on Unix using select()."""
         assert select is not None
         captured_bytes = 0
-        timed_out = False  # children killed; waiting for bash to emit delimiter
+        timed_out = False  # waiting for Bash to emit the delimiter after cleanup
+        retried_cleanup = False
         grace_deadline = 0.0
         try:
             while True:
@@ -1945,17 +1921,31 @@ class ShellSession:
                 if timeout and start_time:
                     elapsed = time.time() - start_time
                     if elapsed >= timeout and not timed_out:
-                        # Timeout exceeded: kill the command's processes but
-                        # keep bash alive (it is the process-group leader, so
-                        # killpg would take it down and lose cwd/env). Bash
-                        # then reports the kill via the delimiter line.
+                        # Stop the timed-out command's descendants, leaving
+                        # Bash and jobs from earlier commands alone. Bash
+                        # then reports completion via the delimiter line.
                         logger.info(f"Command timed out after {timeout} seconds")
-                        _kill_descendants(self.process.pid)
+                        _kill_descendants(
+                            self._command_parent_pid(), keep=protected_pids
+                        )
                         timed_out = True
-                        grace_deadline = time.time() + 2.0
-                    elif timed_out and time.time() >= grace_deadline:
-                        # Bash itself is stuck (or the command was a builtin):
-                        # fall back to killing the whole group and restarting.
+                        grace_deadline = time.monotonic() + 2.0
+                    elif timed_out and time.monotonic() >= grace_deadline:
+                        root = self._command_parent_pid()
+                        # Retry only if there is a child to stop. A pure-Bash
+                        # stall has none, so restart without a second grace.
+                        if not retried_cleanup and _descendant_pids(root):
+                            # Retry new children first. If only earlier jobs
+                            # are visible, Bash may be waiting on one of them.
+                            _kill_descendants(
+                                root,
+                                keep=protected_pids,
+                                stop_kept_if_idle=True,
+                            )
+                            retried_cleanup = True
+                            grace_deadline = time.monotonic() + 2.0
+                            continue
+                        # Bash is still stuck: kill the group and restart.
                         try:
                             pgid = os.getpgid(self.process.pid)
                             os.killpg(pgid, signal.SIGTERM)
@@ -3386,7 +3376,7 @@ def execute_shell_impl(
             # exit, but bash survives a child SIGINT, so that wait burns the
             # 10s fast-CI budget and leaves a busy shell for the next call.
             stdout, stderr = _partial_output_from_interrupt(e, shell)
-            _kill_descendants(shell.process.pid)
+            _kill_descendants(shell._command_parent_pid())
             worker.join(1.0)
             if worker.is_alive():
                 _terminate_interrupted_shell(shell)
@@ -3417,7 +3407,7 @@ def execute_shell_impl(
                 process = PromotedJobProcess()
 
                 def kill_promoted() -> None:
-                    _kill_descendants(shell.process.pid)
+                    _kill_descendants(shell._command_parent_pid())
                     process.finish(-signal.SIGTERM)
 
                 job = register_background_job(

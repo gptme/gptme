@@ -43,6 +43,7 @@ describe('positional mutations while viewing a non-main branch', () => {
     reconcileLateUploadOrder: jest.fn().mockResolvedValue(undefined),
     deleteMessage: server.deleteMessage,
     editMessage: server.editMessage,
+    step: jest.fn().mockResolvedValue(undefined),
   });
 
   const renderBackupView = async (client: ReturnType<typeof makeClient>) => {
@@ -125,18 +126,70 @@ describe('positional mutations while viewing a non-main branch', () => {
     const result = await renderBackupView(client);
 
     await act(async () => {
-      await result.current.editMessage(1, 'X: revised backup reply');
+      await result.current.editMessage(0, 'A: revised backup prompt');
     });
 
-    expect(server.main.map((m) => m.content)).toContain(B.content);
-    expect(server.backup.map((m) => m.content)).toEqual([A.content, 'X: revised backup reply']);
+    expect(server.main.map((m) => m.content)).toEqual([A.content, B.content, C.content]);
+    expect(server.backup.map((m) => m.content)).toEqual(['A: revised backup prompt', X.content]);
     expect(server.editMessage).toHaveBeenCalledWith(
       'c1',
-      1,
-      'X: revised backup reply',
+      0,
+      'A: revised backup prompt',
       false,
       undefined,
       'backup'
     );
+  });
+
+  it('truncates and regenerates on the same backup branch', async () => {
+    const server: ServerState = {
+      main: [A, B, C],
+      backup: [A, X],
+      deleteMessage: jest.fn(),
+      editMessage: jest.fn().mockResolvedValue({
+        log: [A],
+        branches: { main: [A, B, C], backup: [A] },
+      }),
+    };
+    const client = makeClient(server);
+    const result = await renderBackupView(client);
+
+    await act(async () => {
+      await result.current.regenerateMessage(1);
+    });
+
+    expect(server.editMessage).toHaveBeenCalledWith('c1', 0, undefined, true, undefined, 'backup');
+    expect(client.step.mock.calls[0]?.slice(0, 4)).toEqual(['c1', undefined, true, 'backup']);
+  });
+
+  it('does not overwrite or regenerate main if the user switches during backup truncation', async () => {
+    const response = { log: [A], branches: { main: [A, B, C], backup: [A] } };
+    let resolveEdit!: (value: typeof response) => void;
+    const editResponse = new Promise<typeof response>((resolve) => {
+      resolveEdit = resolve;
+    });
+    const server: ServerState = {
+      main: [A, B, C],
+      backup: [A, X],
+      deleteMessage: jest.fn(),
+      editMessage: jest.fn().mockReturnValue(editResponse),
+    };
+    const client = makeClient(server);
+    const result = await renderBackupView(client);
+    let regenerate!: Promise<void>;
+
+    act(() => {
+      regenerate = result.current.regenerateMessage(1);
+      result.current.switchBranch('main');
+    });
+    await act(async () => {
+      resolveEdit(response);
+      await regenerate;
+    });
+
+    expect(server.editMessage).toHaveBeenCalledWith('c1', 0, undefined, true, undefined, 'backup');
+    expect(conversations$.get('c1')?.data.log.peek()).toEqual([A, B, C]);
+    expect(conversations$.get('c1')?.data.branches.peek().backup).toEqual([A]);
+    expect(client.step).not.toHaveBeenCalled();
   });
 });

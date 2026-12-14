@@ -472,18 +472,30 @@ def _migrate_readline_history():
     """Migrate readline history from config dir to data dir."""
     old_path = get_config_dir() / "history"
     new_path = get_data_dir() / "history"
-    if old_path.exists() and not new_path.exists():
-        try:
-            logger.info(f"Migrating readline history: {old_path} -> {new_path}")
-            shutil.move(str(old_path), str(new_path))
-        except OSError as e:
-            logger.warning(f"Failed to migrate readline history: {e}")
+    try:
+        if not (old_path.exists() and not new_path.exists()):
+            return
+        logger.info(f"Migrating readline history: {old_path} -> {new_path}")
+        shutil.move(str(old_path), str(new_path))
+    except OSError as e:
+        logger.warning(f"Failed to migrate readline history: {e}")
 
 
 def _init_paths():
-    # create all paths
-    for path in [get_config_dir(), get_data_dir(), get_logs_dir()]:
-        path.mkdir(parents=True, exist_ok=True)
+    # Best effort: this runs at import time, so a read-only HOME (container with
+    # a read-only rootfs, locked-down CI) or an XDG_* variable pointing at a file
+    # must not make every command, even --version/--help, die with a traceback.
+    # Commands that really need a directory report the failure where they use it,
+    # and gptme-doctor reports it as a check result.
+    for getter in (get_config_dir, get_data_dir):
+        try:
+            getter().mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            logger.debug(f"Could not create {getter.__name__}(): {e}")
+    try:
+        get_logs_dir(create=False).mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        logger.debug(f"Could not create logs dir: {e}")
 
     _migrate_readline_history()
 

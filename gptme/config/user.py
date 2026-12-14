@@ -427,7 +427,8 @@ def _load_runtime_config_doc(path: str | None = None) -> TOMLDocument | None:
     runtime_path = get_user_config_runtime_path(path)
     try:
         text = runtime_path.read_text(encoding="utf-8")
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
+        # NotADirectoryError: a parent component is a file, so no runtime file exists.
         return None
     except (OSError, UnicodeError) as exc:
         raise ValueError(
@@ -1444,15 +1445,33 @@ def _initial_config_data(path: str) -> dict[str, Any]:
 def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
     if path is None:
         path = config_path
-    # Check if the config file exists
-    if not os.path.exists(path):
+    # Do not mistake an inaccessible existing config for a missing one.
+    try:
+        os.stat(path)
+        missing = False
+    except (FileNotFoundError, NotADirectoryError):
+        missing = not os.path.lexists(path)
+        # A dangling ancestor can hide a configured volume, not a first run.
+        for parent in Path(path).parents:
+            if parent.is_symlink():
+                parent.stat()
+    if missing:
         # If not, create it and write some default settings
-        os.makedirs(os.path.dirname(path), exist_ok=True)
         # A pre-existing runtime layer makes the built-in defaults its business,
         # not this file's: writing them here would turn runtime defaults into
         # explicit user overrides (notably empty lists).
         toml = tomlkit.dumps(_initial_config_data(path))
-        if _write_config_text(path, toml, exclusive=True):
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            created = _write_config_text(path, toml, exclusive=True)
+        except OSError as e:
+            # Read-only HOME / XDG_CONFIG_HOME that is a file: run with the
+            # built-in defaults instead of failing every command (even --help).
+            logger.warning(
+                f"Could not create default config at {path}: {e}; using built-in defaults"
+            )
+            return tomlkit.loads(toml)
+        if created:
             logger.info(f"Created config file at {path}")
             return tomlkit.loads(toml)
         # Another process created it after our check; read theirs instead.

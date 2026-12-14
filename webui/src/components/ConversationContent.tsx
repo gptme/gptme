@@ -46,6 +46,12 @@ interface Props {
   isReadOnly?: boolean;
 }
 
+// Which ConversationContent instance owns keyboard shortcuts. Kept outside the DOM so a
+// pane that swaps to a loading/error view (its <main> detaches) stays the active pane
+// instead of handing shortcuts and tool approvals to the remaining split pane.
+let activePaneOwner: symbol | null = null;
+const mountedPanes = new Map<symbol, () => void>();
+
 export const ConversationContent: FC<Props> = ({ conversationId, serverId, isReadOnly }) => {
   const {
     conversation$,
@@ -80,7 +86,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const shouldFocus$ = useObservable(false);
   // Store the previous conversation ID to detect changes
   const prevConversationIdRef = useRef<string | null>(null);
-  const paneRef = useRef<HTMLElement>(null);
+  const paneRef = useRef<HTMLElement | null>(null);
+  const paneOwnerRef = useRef<symbol>(Symbol('conversation-pane'));
 
   const { api, connectionConfig, connect, getClient } = useApi();
   // When a conversation's server is removed from the registry, getClient(serverId) silently
@@ -106,6 +113,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     const pane = paneRef.current;
     if (!pane) return;
 
+    activePaneOwner = paneOwnerRef.current;
     document
       .querySelectorAll<HTMLElement>('[data-conversation-pane-active="true"]')
       .forEach((activePane) => {
@@ -117,18 +125,26 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   }, []);
 
   const isActivePane = useCallback(() => {
-    const pane = paneRef.current;
-    if (!pane) return false;
-
-    const activePane = document.querySelector<HTMLElement>(
-      '[data-conversation-pane-active="true"]'
-    );
-    if (activePane) {
-      return activePane === pane;
-    }
+    if (!paneRef.current) return false;
+    if (activePaneOwner) return activePaneOwner === paneOwnerRef.current;
 
     return document.querySelectorAll('[data-conversation-pane]').length <= 1;
   }, []);
+
+  // Transfer ownership on unmount, not when <main> temporarily detaches for an error.
+  useEffect(() => {
+    const owner = paneOwnerRef.current;
+    mountedPanes.set(owner, activatePane);
+    if (!activePaneOwner) activatePane();
+    return () => {
+      mountedPanes.delete(owner);
+      if (activePaneOwner === owner) {
+        const nextPane = mountedPanes.entries().next().value;
+        activePaneOwner = nextPane?.[0] ?? null;
+        nextPane?.[1]();
+      }
+    };
+  }, [activatePane]);
 
   // Fetch user identity for the conversation's server (cached on the client).
   // ChatMessage reads userInfo$ from getClient(serverId), so a secondary
@@ -200,20 +216,18 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     return () => window.removeEventListener('keydown', handleSearchKeyDown);
   }, [isActivePane, searchVisible$]);
 
-  useEffect(() => {
-    const pane = paneRef.current;
-    if (!pane) return;
-
-    if (!document.querySelector('[data-conversation-pane-active="true"]')) {
-      activatePane();
-    }
-
-    return () => {
-      if (pane.dataset.conversationPaneActive === 'true') {
-        pane.removeAttribute('data-conversation-pane-active');
+  // The pane can mount after a loading/error view, without this component remounting.
+  const attachPane = useCallback(
+    (pane: HTMLElement | null) => {
+      paneRef.current?.removeAttribute('data-conversation-pane-active');
+      paneRef.current = pane;
+      // A pane that was active before its <main> detached reclaims the marker on re-attach.
+      if (pane && (!activePaneOwner || activePaneOwner === paneOwnerRef.current)) {
+        activatePane();
       }
-    };
-  }, [activatePane]);
+    },
+    [activatePane]
+  );
 
   const firstNonSystemIndex$ = useObservable(() => {
     return conversation$?.get()?.data?.log?.findIndex((msg) => msg.role !== 'system') ?? 0;
@@ -996,7 +1010,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
 
   return (
     <main
-      ref={paneRef}
+      ref={attachPane}
       data-conversation-pane
       className="relative flex h-full flex-col"
       onFocus={activatePane}
@@ -1234,7 +1248,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
 
             const baseUrl = connectionConfig.baseUrl.replace(/\/+$/, '');
             const agentAvatarUrl = conversation$.data.agent?.avatar?.peek()
-              ? `${baseUrl}/api/v2/conversations/${conversationId}/agent/avatar`
+              ? `${baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/agent/avatar`
               : undefined;
             const agentName = conversation$.data.agent?.name?.peek();
             const agentColor = conversation$.data.agent?.color?.peek();
@@ -1341,6 +1355,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           onSkip={handleSkipTool}
           onAuto={handleAutoConfirmTool}
           onAcceptSession={isReadOnly ? undefined : handleAcceptSession}
+          isActivePane={isActivePane}
         />
 
         {/* Agent question (elicit tool): text, choice, form, ... */}

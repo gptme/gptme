@@ -29,7 +29,6 @@ import {
   setMessageStatus,
   removeMessage,
   replaceLog,
-  updateBranches,
   setCurrentBranch,
   initConversation,
   selectedConversation$,
@@ -51,6 +50,7 @@ import {
   getClientGeneration,
   sameLogMessage,
 } from '@/utils/api';
+import { branchMessageMutations, retainViewedBranch } from '@/utils/conversationBranchMutations';
 import { toastStepStartError } from '@/utils/stepErrorHandling';
 import * as hostAnalytics from '@/lib/hostAnalytics';
 import { reconcileExecutingTool, toAnnouncedTool } from '@/lib/toolSnapshots';
@@ -92,6 +92,9 @@ export function useConversation(conversationId: string, serverId?: string) {
   // snapshots in that window can restore canceled approvals.
   const stopUnsettledRef = useRef(false);
   const generationEpochRef = useRef(0);
+  // Stop and replacing actions invalidate queued sends. A plain send advances
+  // only the generation epoch so earlier sends still persist.
+  const actionEpochRef = useRef(0);
   const generationChainRef = useRef<Promise<void> | null>(null);
   // Deferred step: set when post-persistence 409 retries exhaust; fired by onStepComplete.
   const pendingStepRef = useRef<(() => Promise<void>) | null>(null);
@@ -1087,11 +1090,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onConversationEdited: (data) => {
-              updateBranches(conversationId, data.branches);
-              // Keep the viewed branch (setCurrentBranch also replaces data.log).
-              // An edit on a backup branch must not jump the view to main.
-              const viewed = conversation$?.currentBranch.peek() ?? 'main';
-              setCurrentBranch(conversationId, data.branches?.[viewed] ? viewed : 'main');
+              retainViewedBranch(conversationId, data.branches);
             },
           })
           .catch((err) => {
@@ -1138,8 +1137,11 @@ export function useConversation(conversationId: string, serverId?: string) {
   // must still re-interrupt leftover auto-confirm tools before the newer path
   // starts its first API call. The chain serializes those paths so the
   // re-interrupt cannot kill the new generation.
-  const beginGeneration = () => {
+  const beginGeneration = (queuedSend = false) => {
     generationEpochRef.current += 1;
+    if (!queuedSend) {
+      actionEpochRef.current += 1;
+    }
     stopRequestedRef.current = false;
     stopUnsettledRef.current = false;
     return generationEpochRef.current;
@@ -1148,8 +1150,12 @@ export function useConversation(conversationId: string, serverId?: string) {
   const generationIsStale = (epoch: number) =>
     stopRequestedRef.current || generationEpochRef.current !== epoch;
 
-  const runGeneration = async (work: (epoch: number) => Promise<void>) => {
-    const epoch = beginGeneration();
+  const runGeneration = async (
+    work: (epoch: number) => Promise<void>,
+    { queuedSend = false }: { queuedSend?: boolean } = {}
+  ) => {
+    const epoch = beginGeneration(queuedSend);
+    const actionEpoch = actionEpochRef.current;
     const previous = generationChainRef.current;
     let release: () => void = () => {};
     const current = new Promise<void>((resolve) => {
@@ -1163,7 +1169,11 @@ export function useConversation(conversationId: string, serverId?: string) {
       if (previous) {
         await previous.catch(() => undefined);
       }
-      if (generationIsStale(epoch)) return;
+      // Queued sends can persist even if a newer plain send owns the step.
+      const superseded = queuedSend
+        ? stopRequestedRef.current || actionEpochRef.current !== actionEpoch
+        : generationIsStale(epoch);
+      if (superseded) return;
       await work(epoch);
     } finally {
       release();
@@ -1173,12 +1183,15 @@ export function useConversation(conversationId: string, serverId?: string) {
     }
   };
 
+  const runQueuedSend = (work: (epoch: number) => Promise<void>) =>
+    runGeneration(work, { queuedSend: true });
+
   const sendMessage = async ({ message, options }: { message: string; options?: ChatOptions }) => {
     if (!conversation$) {
       throw new Error('Conversation not initialized');
     }
 
-    await runGeneration(async (epoch) => {
+    await runQueuedSend(async (epoch) => {
       // Clear any pending or executing tool when sending a new message
       const pendingTool = conversation$?.pendingTool.get();
       const executingTool = conversation$?.executingTool.get();
@@ -1607,6 +1620,7 @@ export function useConversation(conversationId: string, serverId?: string) {
     // onConnected already consumed needsInitialStep and step() is in flight
     // without a session id yet. The API interrupt is best-effort and no-ops
     // until a session exists.
+    actionEpochRef.current += 1;
     stopRequestedRef.current = true;
     stopUnsettledRef.current = true;
     conversation$?.disconnectedGenerationPrompt.set(undefined);
@@ -1734,6 +1748,9 @@ export function useConversation(conversationId: string, serverId?: string) {
       topP
     );
 
+  const mutationsForCurrentBranch = () =>
+    branchMessageMutations(api, conversationId, conversation$?.currentBranch.peek() ?? 'main');
+
   const editMessage = async (
     index: number,
     content: string,
@@ -1742,7 +1759,7 @@ export function useConversation(conversationId: string, serverId?: string) {
     pendingFiles?: File[]
   ) => {
     if (positionalMutationBlocked()) return false;
-    const branch = conversation$?.currentBranch.peek() ?? 'main';
+    const mutations = mutationsForCurrentBranch();
     let saved = false;
     const applyEdit = async (epoch?: number) => {
       try {
@@ -1754,25 +1771,15 @@ export function useConversation(conversationId: string, serverId?: string) {
           allFiles = [...(files || []), ...newPaths];
         }
         if (positionalMutationBlocked()) return;
-        const result = await api.editMessage(
-          conversationId,
-          index,
-          content,
-          truncate,
-          allFiles,
-          branch
-        );
+        const result = await mutations.edit(index, content, truncate, allFiles);
         saved = true;
         // Use API response directly (SSE event may also arrive, but this is immediate)
-        replaceLog(conversationId, result.log);
-        if (result.branches) {
-          updateBranches(conversationId, result.branches);
-        }
+        mutations.applyResult(result);
 
         // After truncation, trigger re-generation unless Stop landed while
         // the edit request was in flight, or a newer action superseded it.
         if (truncate) {
-          if (epoch === undefined || generationIsStale(epoch)) return;
+          if (epoch === undefined || generationIsStale(epoch) || !mutations.isViewed()) return;
           await stepFromHistory();
         }
       } catch (error) {
@@ -1793,13 +1800,10 @@ export function useConversation(conversationId: string, serverId?: string) {
 
   const deleteMessage = async (index: number) => {
     if (positionalMutationBlocked()) return;
-    const branch = conversation$?.currentBranch.peek() ?? 'main';
+    const mutations = mutationsForCurrentBranch();
     try {
-      const result = await api.deleteMessage(conversationId, index, branch);
-      replaceLog(conversationId, result.log);
-      if (result.branches) {
-        updateBranches(conversationId, result.branches);
-      }
+      const result = await mutations.delete(index);
+      mutations.applyResult(result);
     } catch (error) {
       console.error('Error deleting message:', error);
       const errorMsg = error instanceof Error ? error.message : 'Failed to delete message';
@@ -1810,10 +1814,10 @@ export function useConversation(conversationId: string, serverId?: string) {
   const rerunFromMessage = async (index: number) => {
     if (!conversation$ || positionalMutationBlocked()) return;
     const conv$ = conversation$;
-    const branch = conv$.currentBranch.peek() ?? 'main';
+    const mutations = mutationsForCurrentBranch();
 
     await runGeneration(async (epoch) => {
-      if (positionalMutationBlocked()) return;
+      if (!mutations.isViewed() || positionalMutationBlocked()) return;
       const log = conv$.data.log.get();
       const localIndex = index - conv$.logOffset.get();
       const isLastMessage = localIndex === log.length - 1;
@@ -1821,20 +1825,10 @@ export function useConversation(conversationId: string, serverId?: string) {
       try {
         if (!isLastMessage) {
           // Truncate after this message (creates backup branch)
-          const result = await api.editMessage(
-            conversationId,
-            index,
-            undefined,
-            true,
-            undefined,
-            branch
-          );
-          replaceLog(conversationId, result.log);
-          if (result.branches) {
-            updateBranches(conversationId, result.branches);
-          }
+          const result = await mutations.truncate(index);
+          mutations.applyResult(result);
         }
-        if (generationIsStale(epoch)) return;
+        if (generationIsStale(epoch) || !mutations.isViewed()) return;
         // Re-run tools from the (now last) assistant message
         // This parses tool uses and sets them as pending, without calling the LLM.
         // Auto-confirm tools can start executing on the server before this
@@ -1851,7 +1845,7 @@ export function useConversation(conversationId: string, serverId?: string) {
           // Reruns announce a new batch without a generation_started event.
           setPendingTool(conversationId, null, null);
           setAnnouncedTools(conversationId, []);
-          await api.rerunTools(conversationId, branch);
+          await mutations.rerun();
           if (generationIsStale(epoch)) {
             setGenerating(conversationId, false);
             try {
@@ -1871,7 +1865,7 @@ export function useConversation(conversationId: string, serverId?: string) {
             conv$.generationPrompt.set(previousOwner);
           }
           // No tools found — fall back to step() (regenerate)
-          if (generationIsStale(epoch)) return;
+          if (generationIsStale(epoch) || !mutations.isViewed()) return;
           await stepFromHistory();
         }
       } catch (error) {
@@ -1894,24 +1888,14 @@ export function useConversation(conversationId: string, serverId?: string) {
     // Truncate at the message BEFORE this one (the user message)
     const prevIndex = index - 1;
     if (prevIndex < 0) return;
-    const branch = conversation$?.currentBranch.peek() ?? 'main';
+    const mutations = mutationsForCurrentBranch();
 
     await runGeneration(async (epoch) => {
       try {
-        if (positionalMutationBlocked()) return;
-        const result = await api.editMessage(
-          conversationId,
-          prevIndex,
-          undefined,
-          true,
-          undefined,
-          branch
-        );
-        replaceLog(conversationId, result.log);
-        if (result.branches) {
-          updateBranches(conversationId, result.branches);
-        }
-        if (generationIsStale(epoch)) return;
+        if (!mutations.isViewed() || positionalMutationBlocked()) return;
+        const result = await mutations.truncate(prevIndex);
+        mutations.applyResult(result);
+        if (generationIsStale(epoch) || !mutations.isViewed()) return;
         await stepFromHistory();
       } catch (error) {
         console.error('Error regenerating message:', error);

@@ -20,10 +20,14 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import pytest
 
-from gptme.tools.shell import ShellSession, execute_shell_impl, get_shell
+import gptme.tools.shell as shell_module
+import gptme.tools.shell_process as shell_process
+from gptme.tools.shell import ShellSession, execute_shell_impl, get_shell, set_shell
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="POSIX process semantics"
@@ -317,6 +321,478 @@ def test_timeout_kills_grandchildren_and_term_ignoring_children(shell, tmp_path)
     assert shell.process.pid == pid
     rc, out, _ = shell.run("pgrep -f 'sleep 7979$' | wc -l", output=False)
     assert out.strip() == "0"
+
+
+def test_timeout_signals_only_unprotected_descendants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    children = {100: [200, 300], 200: [201], 201: [202], 300: [301]}
+    signals: list[tuple[int, int]] = []
+
+    def advance_process_tree(_seconds: float) -> None:
+        # Both jobs spawn a child between SIGTERM and SIGKILL.
+        children[202] = [203]
+        children[300].append(302)
+
+    monkeypatch.setattr(shell_process, "_child_pids", lambda pid: children.get(pid, []))
+    monkeypatch.setattr(
+        shell_module.os, "kill", lambda pid, sig: signals.append((pid, sig))
+    )
+    monkeypatch.setattr(shell_module.time, "sleep", advance_process_tree)
+
+    shell_module._kill_descendants(100, keep={200: None, 201: None, 400: None})
+
+    assert signals == [
+        (300, signal.SIGTERM),
+        (301, signal.SIGTERM),
+        (300, signal.SIGKILL),
+        (301, signal.SIGKILL),
+        (302, signal.SIGKILL),
+    ]
+
+
+@pytest.mark.parametrize("advancing", [False, True], ids=["waiting", "advancing"])
+def test_unix_timeout_retries_cleanup_before_returning(
+    monkeypatch: pytest.MonkeyPatch, advancing: bool
+) -> None:
+    shell = ShellSession.__new__(ShellSession)
+    shell.process = Mock(pid=100)
+    shell.stdout_fd, shell.stderr_fd = 101, 102
+    shell.delimiter = "END"
+    restart = Mock()
+    monkeypatch.setattr(shell, "_restart_after_death", restart)
+
+    now = 10.0
+    signals: list[tuple[float, int, int]] = []
+
+    def child_pids(pid: int) -> list[int]:
+        if pid != 100:
+            return []
+        if advancing:
+            return [200, 300 if now < 12.0 else 301]
+        return [200]
+
+    def wait_readable(fds: list[int], _timeout: float | None) -> list[int]:
+        nonlocal now
+        if fds == [shell.stderr_fd]:
+            return []  # Nothing left to drain after the delimiter.
+        now += 1
+        return [shell.stdout_fd] if now == 13.0 else []
+
+    fake_time = SimpleNamespace(
+        time=lambda: now, monotonic=lambda: now, sleep=lambda _: None
+    )
+    monkeypatch.setattr(shell_module, "time", fake_time)
+    monkeypatch.setattr(shell_process, "time", fake_time)
+    monkeypatch.setattr(shell_process, "_child_pids", child_pids)
+    monkeypatch.setattr(
+        shell_module.os, "kill", lambda pid, sig: signals.append((now, pid, sig))
+    )
+    monkeypatch.setattr(shell_module, "_wait_readable", wait_readable)
+    monkeypatch.setattr(shell_module.os, "read", lambda *_: b"ReturnCode:137 END_1\n")
+
+    result = shell._read_output_unix(
+        "unused",
+        False,
+        [],
+        [],
+        None,
+        True,
+        "START_1",
+        "END_1",
+        8.0,
+        1.0,
+        protected_pids={200: None},
+    )
+
+    assert result == (-124, "", "")
+    restart.assert_not_called()
+    retry_targets = [
+        (12.0, 301 if advancing else 200, signal.SIGTERM),
+        (12.0, 301 if advancing else 200, signal.SIGKILL),
+    ]
+    assert (
+        signals
+        == (
+            [(10.0, 300, signal.SIGTERM), (10.0, 300, signal.SIGKILL)]
+            if advancing
+            else []
+        )
+        + retry_targets
+    )
+
+
+@pytest.mark.parametrize("replaced", [False, True], ids=["same-shell", "new-shell"])
+def test_shell_run_shares_prior_job_snapshot_across_lines(
+    monkeypatch: pytest.MonkeyPatch, replaced: bool
+) -> None:
+    shell = ShellSession.__new__(ShellSession)
+    shell.process = Mock(pid=100)
+    snapshot = Mock(return_value={200: None})
+
+    def run_segment(*args: object, **kwargs: object) -> tuple[int, str, str]:
+        if replaced:
+            shell.process = Mock(pid=101)
+        return 0, "", ""
+
+    run = Mock(side_effect=run_segment)
+    monkeypatch.setattr(shell_module, "_snapshot_descendants", snapshot)
+    monkeypatch.setattr(shell, "_run", run)
+
+    assert shell.run("first\nsecond", output=False, timeout=1) == (0, "", "")
+    snapshot.assert_called_once_with(100)
+    assert run.call_args_list == [
+        call("first", output=False, timeout=1, protected_pids={200: None}),
+        call(
+            "second",
+            output=False,
+            timeout=1,
+            protected_pids=None if replaced else {200: None},
+        ),
+    ]
+
+
+def test_timeout_does_not_protect_a_reused_pid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 200 is still the earlier job; 300 exited and its pid was reused.
+    children = {100: [200, 300]}
+    ticks = {200: 5, 300: 9}
+    signals: list[tuple[int, int]] = []
+    monkeypatch.setattr(shell_process, "_child_pids", lambda pid: children.get(pid, []))
+    monkeypatch.setattr(shell_process, "_proc_start_ticks", ticks.get)
+    monkeypatch.setattr(
+        shell_module.os, "kill", lambda pid, sig: signals.append((pid, sig))
+    )
+    monkeypatch.setattr(shell_module.time, "sleep", lambda _: None)
+
+    shell_module._kill_descendants(100, keep={200: 5, 300: 7})
+
+    assert signals == [(300, signal.SIGTERM), (300, signal.SIGKILL)]
+
+
+def _fake_procfs(monkeypatch: pytest.MonkeyPatch, present: bool) -> None:
+    """Pin the procfs probe in ``_snapshot_descendants`` regardless of the host."""
+    real_exists = Path.exists
+
+    def exists(self: Path, *args, **kwargs) -> bool:
+        if str(self) == "/proc/self/stat":
+            return present
+        return real_exists(self, *args, **kwargs)
+
+    monkeypatch.setattr(shell_module.Path, "exists", exists)
+
+
+@pytest.mark.parametrize(
+    ("has_procfs", "expected"),
+    [
+        # 300 exited between listing and the stat read; with procfs its pid
+        # must not stay trusted.
+        (True, {200: 5}),
+        # Without procfs no start time is ever readable, so every child is
+        # kept unverified rather than dropped (the non-procfs fallback).
+        (False, {200: 5, 300: None}),
+    ],
+    ids=["procfs", "no-procfs"],
+)
+def test_snapshot_drops_a_child_that_exited_before_its_start_time_was_read(
+    monkeypatch: pytest.MonkeyPatch,
+    has_procfs: bool,
+    expected: dict[int, int | None],
+) -> None:
+    _fake_procfs(monkeypatch, has_procfs)
+    monkeypatch.setattr(shell_process, "_descendant_pids", lambda pid: [200, 300])
+    monkeypatch.setattr(shell_process, "_proc_start_ticks", {200: 5}.get)
+
+    assert shell_module._snapshot_descendants(100) == expected
+
+
+def test_unix_timeout_restarts_without_retry_when_no_child_is_visible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Bash itself is stuck (e.g. a builtin loop): a retry has nothing to stop.
+    shell = ShellSession.__new__(ShellSession)
+    shell.process = Mock(pid=100)
+    shell.process.poll.return_value = -9
+    shell.stdout_fd, shell.stderr_fd = 101, 102
+    restart = Mock()
+    monkeypatch.setattr(shell, "_restart_after_death", restart)
+
+    now = 10.0
+
+    def wait_readable(_fds: list[int], _timeout: float | None) -> list[int]:
+        nonlocal now
+        now += 1
+        return []
+
+    fake_time = SimpleNamespace(
+        time=lambda: now, monotonic=lambda: now, sleep=lambda _: None
+    )
+    monkeypatch.setattr(shell_module, "time", fake_time)
+    monkeypatch.setattr(shell_process, "time", fake_time)
+    monkeypatch.setattr(shell_process, "_child_pids", lambda _pid: [])
+    monkeypatch.setattr(shell_module, "_wait_readable", wait_readable)
+    monkeypatch.setattr(shell_module.os, "getpgid", lambda pid: pid)
+    monkeypatch.setattr(shell_module.os, "killpg", Mock())
+
+    result = shell._read_output_unix(
+        "unused", False, [], [], None, True, "START_1", "END_1", 8.0, 1.0
+    )
+
+    assert result == (-124, "", "")
+    restart.assert_called_once()
+    # Timed out at 10.0; restarted at the first grace deadline, not 2s later.
+    assert now == 12.0
+
+
+def test_command_parent_pid_follows_sandbox_wrapper_chain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    comms = {100: "bwrap", 101: "bwrap", 102: "bash", 103: "sleep"}
+    children = {100: [101], 101: [102], 102: [103]}
+    monkeypatch.setattr(shell_process, "_proc_comm", comms.get)
+    monkeypatch.setattr(shell_process, "_child_pids", lambda pid: children.get(pid, []))
+
+    assert shell_module._command_parent_pid(100) == 102
+    assert shell_module._command_parent_pid(102) == 102
+    # Ambiguous or unreadable chains fall back to the Popen pid.
+    children[101] = [102, 104]
+    assert shell_module._command_parent_pid(100) == 100
+    assert shell_module._command_parent_pid(999) == 999
+
+    shell = ShellSession.__new__(ShellSession)
+    shell.process = Mock(pid=100)
+    assert shell._command_parent_pid() == 100  # unwrapped: never walks
+    children[101] = [102]
+    shell._shell_wrapped, shell._command_parent = True, None
+    assert shell._command_parent_pid() == 102
+    children[101] = []  # cached for this process
+    assert shell._command_parent_pid() == 102
+
+
+def test_proc_comm_and_wrapper_chain_depth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if Path("/proc/self/comm").exists():
+        assert shell_module._proc_comm(os.getpid())
+    assert shell_module._proc_comm(2**30) is None
+    # A wrapper chain deeper than the walk limit falls back to the Popen pid.
+    monkeypatch.setattr(shell_process, "_proc_comm", lambda pid: "bwrap")
+    monkeypatch.setattr(shell_process, "_child_pids", lambda pid: [pid + 1])
+    assert shell_module._command_parent_pid(100) == 100
+
+
+def test_kill_promoted_targets_inner_bash_under_sandbox(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, isolate_user_config: Path
+) -> None:
+    import gptme.config as config_module
+    from gptme.tools.shell_background import (
+        list_background_jobs,
+        reset_background_jobs,
+    )
+
+    reset_background_jobs()
+    shell = ShellSession(cwd=str(tmp_path))
+    set_shell(shell)
+    killed: list[int] = []
+    inner_bash = 424242
+    # The env var stays on the shared fixture monkeypatch: undoing it early is
+    # harmless, and pytest restores it after every fixture has torn down.
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0.05")
+    # Attribute patches go on a private MonkeyPatch. Undoing the shared one
+    # before cleanup would also undo the autouse isolation fixtures (config
+    # path, memory dirs, ...) while the promotion's publish thread still runs
+    # (gptme/gptme#6238).
+    with pytest.MonkeyPatch.context() as local:
+        local.setattr(ShellSession, "_command_parent_pid", lambda self: inner_bash)
+        local.setattr(shell_module, "_kill_descendants", killed.append)
+        local.setattr(
+            "gptme.tools.shell_background._current_log_dir",
+            lambda: tmp_path / "log",
+        )
+        job = None
+        try:
+            messages = list(
+                shell_module.execute_shell_impl("sleep 5", logdir=None, timeout=10)
+            )
+            assert "Promoted" in messages[-1].content
+            job = list_background_jobs()[0]
+            assert job.log_dir == tmp_path / "log"
+            job.kill()
+            assert killed == [inner_bash]
+        finally:
+            shell.close()
+            reset_background_jobs()
+            # Publishing ends by clearing the close callback. Wait for it while
+            # the local patches still apply; it must not outlive this test.
+            deadline = time.monotonic() + 10
+            while job is not None and job._close_callback is not None:
+                assert time.monotonic() < deadline, "promoted job never published"
+                time.sleep(0.01)
+    assert job is not None
+    assert job.is_output_complete()
+    # Cleanup ran with the fixture isolation intact, and left it intact.
+    assert config_module.config_path == str(isolate_user_config)
+
+
+def _bwrap_works() -> bool:
+    import shutil
+    import subprocess
+
+    if not shutil.which("bwrap"):
+        return False
+    probe = subprocess.run(
+        ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "true"],
+        capture_output=True,
+        check=False,
+    )
+    return probe.returncode == 0
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+def test_bwrap_timeout_keeps_shell_and_earlier_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if not _bwrap_works():
+        pytest.skip("bwrap unavailable")
+    monkeypatch.setenv("GPTME_SANDBOX", "bwrap")
+    shell = ShellSession()
+    try:
+        shell.run("sleep 7171 &", output=False)
+        wrapper = shell.process.pid
+        bash = shell._command_parent_pid()
+        assert bash != wrapper
+        job = [
+            pid
+            for pid in shell_module._descendant_pids(bash)
+            if shell_module._proc_comm(pid) == "sleep"
+        ]
+        assert len(job) == 1
+
+        rc, _, _ = shell.run("sleep 60", output=False, timeout=1)
+
+        assert rc == -124
+        assert shell.process.pid == wrapper
+        assert _process_is_running(job[0])
+    finally:
+        shell.close()
+
+
+def _process_is_running(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+@pytest.mark.timeout(30)
+def test_timeout_preserves_earlier_background_job(
+    shell: ShellSession, tmp_path: Path
+) -> None:
+    bash_pid = shell.process.pid
+    rc, out, err = shell.run(
+        "sleep 60 >/dev/null 2>&1 & printf '%s\n' \"$!\"",
+        output=False,
+        timeout=5,
+    )
+    assert rc == 0, (rc, out, err)
+    background_pid = int(out)
+    assert _process_is_running(background_pid)
+
+    rc, out, err = shell.run(
+        """sh -c 'echo "$$" > foreground.pid; exec sleep 30'""",
+        output=False,
+        timeout=1,
+    )
+    assert rc == -124, (rc, out, err)
+    foreground_pid = int((tmp_path / "foreground.pid").read_text())
+    assert not _process_is_running(foreground_pid), "timed-out foreground job survived"
+    assert _process_is_running(background_pid), "timeout killed earlier background job"
+    assert _state(shell) == (str(tmp_path), "alive", bash_pid)
+    assert shell.consume_restart_notice() is None
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+@pytest.mark.timeout(30)
+def test_timeout_retries_advancing_command_without_killing_earlier_job(
+    shell: ShellSession, tmp_path: Path
+) -> None:
+    bash_pid = shell.process.pid
+    rc, out, err = shell.run(
+        "sleep 60 >/dev/null 2>&1 & printf '%s\\n' \"$!\"",
+        output=False,
+    )
+    assert rc == 0, (rc, out, err)
+    earlier_pid = int(out)
+
+    # Each child ignores TERM, so the second iteration is not spawned until
+    # the first cleanup sends SIGKILL. It is still running at the grace deadline.
+    rc, out, err = shell.run(
+        """for iteration in first second; do
+            printf '%s\\n' "$iteration"
+            bash -c 'trap "" TERM; exec sleep 30'
+        done""",
+        output=False,
+        timeout=1,
+    )
+
+    assert (rc, out) == (-124, "first\nsecond"), err
+    assert _process_is_running(earlier_pid)
+    assert _state(shell) == (str(tmp_path), "alive", bash_pid)
+    assert shell.consume_restart_notice() is None
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("separator", [" ", "\n"], ids=["same-line", "split-lines"])
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+@pytest.mark.timeout(30)
+def test_timeout_cleans_up_background_jobs_from_any_line_of_the_same_call(
+    shell: ShellSession, tmp_path: Path, separator: str
+) -> None:
+    bash_pid = shell.process.pid
+    rc, out, err = shell.run(
+        "sleep 60 >/dev/null 2>&1 &"
+        f"{separator}printf '%s\\n' \"$!\" > background.pid;"
+        f"{separator}sleep 30",
+        output=False,
+        timeout=1,
+    )
+
+    assert rc == -124, (rc, out, err)
+    assert not _process_is_running(int((tmp_path / "background.pid").read_text()))
+    assert _state(shell) == (str(tmp_path), "alive", bash_pid)
+    assert shell.consume_restart_notice() is None
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("command", ["wait", 'wait "$WAIT_JOB_PID"'])
+@pytest.mark.timeout(30)
+def test_timeout_waiting_for_earlier_job_keeps_shell(
+    shell: ShellSession, tmp_path: Path, command: str
+) -> None:
+    bash_pid = shell.process.pid
+    rc, out, err = shell.run(
+        "WAIT_LOCAL_STATE=kept\n"
+        'wait_state() { printf "%s\\n" "$WAIT_LOCAL_STATE"; }\n'
+        "sleep 60 >/dev/null 2>&1 &\n"
+        "WAIT_JOB_PID=$!\n"
+        "jobs -pr",
+        output=False,
+        timeout=5,
+    )
+    assert rc == 0 and out.strip().isdigit(), (rc, out, err)
+
+    rc, out, err = shell.run(command, output=False, timeout=1)
+    assert rc == -124, (rc, out, err)
+    assert shell.process.pid == bash_pid
+    assert shell.consume_restart_notice() is None
+    assert _state(shell) == (str(tmp_path), "alive", bash_pid)
+    assert shell.run("wait_state; jobs -pr", output=False)[:2] == (0, "kept")
 
 
 @pytest.mark.slow
