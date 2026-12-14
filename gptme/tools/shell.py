@@ -4259,7 +4259,7 @@ def _bash_syntax_error(
             text=True,
             timeout=10,
             check=False,
-            env={"LC_ALL": "C", "LANG": "C"},
+            env={**os.environ, "LC_ALL": "C", "LANG": "C"},
         )
     except (OSError, subprocess.SubprocessError) as e:
         if strict:
