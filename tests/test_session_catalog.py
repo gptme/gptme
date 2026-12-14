@@ -423,6 +423,62 @@ def test_background_read_does_not_wait_for_inflight_scan() -> None:
     assert cache.get(owner, 7, lambda: ["duplicate"])[0] == ["complete"]
 
 
+def test_background_spawn_failure_releases_window_and_capacity() -> None:
+    pending: list[Callable[[], None]] = []
+    attempts = 0
+
+    def spawn(fn: Callable[[], None]) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("no worker available")
+        pending.append(fn)
+
+    cache: ExternalScanCache[str] = ExternalScanCache(spawn=spawn)
+    owner = object()
+    scan = _Scanner(["week"], ["month"])
+    with pytest.raises(RuntimeError, match="no worker"):
+        cache.get(owner, 7, scan, background=True)
+    for days in (7, 30):
+        assert cache.get(owner, days, scan, background=True)[1]["loading"]
+    assert len(pending) == 2
+    for run in pending:
+        run()
+    assert cache.get(owner, 7, scan)[0] == ["week"]
+    assert cache.get(owner, 30, scan)[0] == ["month"]
+
+
+def test_background_rechecks_after_another_request_populates_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache: ExternalScanCache[str] = ExternalScanCache()
+    owner = object()
+    scan = _Scanner(["fresh"])
+    original = cache._current
+
+    def race(provider: object, days: int) -> None:
+        # Simulate a miss observed just before the other request published.
+        monkeypatch.setattr(cache, "_current", original)
+
+    cache.get(owner, 7, scan)
+    monkeypatch.setattr(cache, "_current", race)
+    items, meta = cache.get(owner, 7, scan, background=True)
+    assert items == ["fresh"] and meta["cached"]
+    assert not cache._scan_locks[7].locked()
+    assert scan.calls == 1
+
+
+def test_clear_allows_retry_after_failed_background_scan() -> None:
+    cache: ExternalScanCache[str] = ExternalScanCache(spawn=lambda fn: fn())
+    owner = object()
+    scan = _Scanner(RuntimeError("failed"), ["recovered"])
+    cache.get(owner, 7, scan, background=True)
+    assert cache.get(owner, 7, scan, background=True)[1]["refresh_error"]
+    cache.clear()
+    cache.get(owner, 7, scan, background=True)
+    assert cache.get(owner, 7, scan, background=True)[0] == ["recovered"]
+
+
 def test_background_windows_share_scans_and_bound_workers() -> None:
     pending: list[Callable[[], None]] = []
     cache: ExternalScanCache[str] = ExternalScanCache(spawn=pending.append)

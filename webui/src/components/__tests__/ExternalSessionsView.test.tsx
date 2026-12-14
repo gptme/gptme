@@ -559,6 +559,25 @@ describe('ExternalSessionsView', () => {
     );
   });
 
+  it('polls slowly after a scan failure and stops after recovery', () => {
+    const failed = catalogResponse({
+      providers: [
+        {
+          ...catalogResponse().providers[0],
+          status: 'error',
+          scan: { loading: false, refresh_error: 'OSError' },
+        },
+      ],
+    });
+    useCatalog(failed);
+    renderInRouter();
+    const { refetchInterval } = lastCatalogOptions();
+    const data = { pages: [failed] };
+    expect(refetchInterval({ state: { data } })).toBe(30000);
+    expect(refetchInterval({ state: { data, status: 'error' } })).toBe(false);
+    expect(refetchInterval({ state: { data: { pages: [catalogResponse()] } } })).toBe(false);
+  });
+
   it('shows a broken provider as a notice while still listing native rows', () => {
     useCatalog(
       catalogResponse({

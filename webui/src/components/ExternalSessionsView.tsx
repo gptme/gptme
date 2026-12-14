@@ -286,8 +286,14 @@ export const ExternalSessionsView: FC = () => {
       if (refresh) recheckProviderRef.current = false;
       return result;
     },
-    refetchInterval: ({ state }) =>
-      state.status !== 'error' && isDiscovering(state.data?.pages[0]?.providers) ? 3000 : false,
+    refetchInterval: ({ state }) => {
+      if (state.status === 'error') return false;
+      const providers = state.data?.pages[0]?.providers;
+      if (isDiscovering(providers)) return 3000;
+      // A failed scan backs off on the server. Keep checking at a lower
+      // frequency so an open view can recover without a manual reload.
+      return providers?.some((p) => p.scan?.refresh_error) ? 30000 : false;
+    },
     initialPageParam: 0,
     getNextPageParam: (last) => {
       if (isDiscovering(last.providers)) return undefined;
