@@ -538,6 +538,27 @@ describe('ExternalSessionsView', () => {
     });
   });
 
+  it('shows native rows and polls only until external discovery completes', async () => {
+    const partial = catalogResponse({
+      sessions: [nativeRow],
+      providers: [{ ...catalogResponse().providers[0], scan: { loading: true } }],
+    });
+    useCatalog(partial);
+    renderInRouter();
+    expect(screen.getByRole('status')).toHaveTextContent(/Loading external sessions/);
+    expect(screen.getByRole('button', { name: /Native chat/i })).toBeInTheDocument();
+    const options = lastCatalogOptions();
+    expect(options.refetchInterval({ state: { data: { pages: [partial] } } })).toBe(3000);
+    expect(options.getNextPageParam(partial)).toBeUndefined();
+    const complete = catalogResponse();
+    expect(options.refetchInterval({ state: { data: { pages: [complete] } } })).toBe(false);
+    mockGetSessionCatalog.mockResolvedValue(complete);
+    await options.queryFn({ pageParam: 0 });
+    expect(mockGetSessionCatalog).toHaveBeenCalledWith(
+      expect.objectContaining({ background: true })
+    );
+  });
+
   it('shows a broken provider as a notice while still listing native rows', () => {
     useCatalog(
       catalogResponse({

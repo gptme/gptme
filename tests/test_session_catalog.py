@@ -401,6 +401,88 @@ class _Scanner:
         return result
 
 
+def test_background_read_does_not_wait_for_inflight_scan() -> None:
+    from threading import Event
+
+    started, release = Event(), Event()
+    cache: ExternalScanCache[str] = ExternalScanCache()
+    owner = object()
+
+    def scan() -> list[str]:
+        started.set()
+        assert release.wait(5)
+        return ["complete"]
+
+    try:
+        assert cache.get(owner, 7, scan, background=True)[1]["loading"]
+        assert started.wait(5)
+        assert cache.get(owner, 7, scan, background=True)[1]["loading"]
+    finally:
+        release.set()
+    # A legacy caller joins the same scan and sees the full inventory.
+    assert cache.get(owner, 7, lambda: ["duplicate"])[0] == ["complete"]
+
+
+def test_background_windows_share_scans_and_bound_workers() -> None:
+    pending: list[Callable[[], None]] = []
+    cache: ExternalScanCache[str] = ExternalScanCache(spawn=pending.append)
+    owner = object()
+    scan = _Scanner(["week"], ["month"], ["quarter"])
+    for days in (7, 7, 30, 90):
+        rows, meta = cache.get(owner, days, scan, background=True)
+        assert not rows and meta["loading"]
+    assert len(pending) == 2 and scan.calls == 0
+    pending.pop(0)()
+    assert cache.get(owner, 7, scan)[0] == ["week"]
+    assert cache.get(owner, 90, scan, background=True)[1]["loading"]
+    assert len(pending) == 2
+    for run in pending:
+        run()
+    assert cache.get(owner, 30, scan, background=True)[0] == ["month"]
+    assert cache.get(owner, 90, scan, background=True)[0] == ["quarter"]
+    assert scan.calls == 3
+
+
+def test_background_catalog_keeps_native_rows_and_recovers(
+    client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import datetime, timezone
+
+    pending: list[Callable[[], None]] = []
+    clock = _Clock()
+    cache: ExternalScanCache[ExternalSessionInput] = ExternalScanCache(
+        clock=clock, ttl=60, spawn=pending.append
+    )
+    monkeypatch.setattr("gptme.server.api_v2._session_catalog_scan_cache", cache)
+    now = datetime.now(timezone.utc)
+    provider = _FakeProvider(
+        [_FakeItem("e", "cc", "claude-code", None, now.isoformat())]
+    )
+    _use_provider(monkeypatch, provider)
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_user_conversations",
+        lambda **kw: [_native("active", None, modified=now.timestamp())],
+    )
+    url = "/api/v2/session-catalog?background=true"
+    data = client.get(url).get_json()
+    assert [s["source"]["key"] for s in data["sessions"]] == ["gptme:active"]
+    assert data["providers"][0]["scan"]["loading"]
+    provider.fail = True
+    pending.pop()()
+    for _ in range(2):
+        info = client.get(url).get_json()["providers"][0]
+        assert info["status"] == "error" and info["reason"] == "RuntimeError"
+        assert not info["scan"]["loading"]
+    assert not pending
+    provider.fail = False
+    clock.now += 61
+    assert client.get(url).get_json()["providers"][0]["scan"]["loading"]
+    pending.pop()()
+    data = client.get(url).get_json()
+    assert data["total"] == 2
+    assert data["providers"][0]["scan"]["cached"]
+
+
 def test_scan_cache_serves_fresh_scan_without_rescanning():
     clock = _Clock()
     cache: ExternalScanCache[str] = ExternalScanCache(ttl=60, clock=clock)

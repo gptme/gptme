@@ -1702,6 +1702,13 @@ def _get_session_catalog_scan_cache() -> "ExternalScanCache[ExternalSessionInput
         {"name": "offset", "in": "query", "schema": {"type": "integer", "default": 0}},
         {"name": "days", "in": "query", "schema": {"type": "integer", "default": 30}},
         {
+            "name": "background",
+            "in": "query",
+            "schema": {"type": "boolean", "default": False},
+            "description": "Return partial results while discovering external sessions. "
+            "Refetch from offset zero while providers[].scan.loading is true.",
+        },
+        {
             "name": "refresh",
             "in": "query",
             "schema": {"type": "boolean", "default": False},
@@ -1824,7 +1831,11 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
             # The scan is the slow part (minutes on busy hosts): serve it from
             # a single-flight stale-while-revalidate cache, and say how fresh.
             scanned, freshness = _get_session_catalog_scan_cache().get(
-                provider, days, scan
+                provider,
+                days,
+                scan,
+                background=request.args.get("background", "").lower()
+                in ("1", "true", "yes"),
             )
             external.extend(scanned)
             provider_info["scan"] = freshness

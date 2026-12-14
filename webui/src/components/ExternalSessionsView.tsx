@@ -150,11 +150,21 @@ const FilterSelect: FC<FilterSelectProps> = ({
   );
 };
 
+const isDiscovering = (providers?: SessionCatalogProvider[]) =>
+  providers?.some((p) => p.scan?.loading === true) ?? false;
+
 const ProviderNotice: FC<{
   provider: SessionCatalogProvider;
   onRecheck: () => void;
   rechecking: boolean;
 }> = ({ provider, onRecheck, rechecking }) => {
+  if (provider.scan?.loading) {
+    return (
+      <p role="status" className="px-4 py-2 text-sm">
+        Loading external sessions…
+      </p>
+    );
+  }
   if (provider.status === 'available' && !provider.truncated) return null;
   const text =
     provider.status === 'unavailable'
@@ -267,6 +277,7 @@ export const ExternalSessionsView: FC = () => {
         agent: filters.agent || undefined,
         harness: filters.harness || undefined,
         kind: filters.kind === 'external' ? 'external' : undefined,
+        background: true,
         days: CATALOG_DAYS,
         limit: PAGE_SIZE,
         offset: pageParam,
@@ -275,8 +286,11 @@ export const ExternalSessionsView: FC = () => {
       if (refresh) recheckProviderRef.current = false;
       return result;
     },
+    refetchInterval: ({ state }) =>
+      state.status !== 'error' && isDiscovering(state.data?.pages[0]?.providers) ? 3000 : false,
     initialPageParam: 0,
     getNextPageParam: (last) => {
+      if (isDiscovering(last.providers)) return undefined;
       const next = last.offset + last.sessions.length;
       return last.sessions.length > 0 && next < last.total ? next : undefined;
     },
@@ -450,7 +464,7 @@ export const ExternalSessionsView: FC = () => {
               <Bot className="h-8 w-8" />
               {!isConnected ? (
                 <p>Connect to a gptme server to view external sessions.</p>
-              ) : search ? (
+              ) : isDiscovering(providers) ? null : search ? (
                 <p>No sessions match &ldquo;{search}&rdquo;</p>
               ) : hasActiveFilter ? (
                 <p>No sessions match the selected filters</p>
