@@ -382,6 +382,7 @@ class GptmeAgent:
         self._tools: list[Any] | None = None
         # Per-session model overrides (populated from per-project gptme.toml)
         self._session_models: dict[str, str | None] = {}
+        self._last_replayed_role: dict[str, str | None] = {}
         # ACP host-supplied tools and their owned MCP clients. Host definitions
         # never enter persistent config or the process-global MCP registries.
         self._session_tools: dict[str, list[Any]] = {}
@@ -1255,7 +1256,8 @@ class GptmeAgent:
         info_text = (
             f"ℹ️ {status}\nUsing model: {model_info}\nUsing workspace: {workspace_info}"
         )
-        if resumed:
+        last_replayed_role = self._last_replayed_role.pop(session_id, None)
+        if resumed and last_replayed_role == "assistant":
             # Clients concatenate chunks: keep the banner off the replayed answer.
             info_text = f"\n\n{info_text}"
         info_chunk = update_agent_message(text_block(info_text))
@@ -2295,6 +2297,7 @@ class GptmeAgent:
         ``agent_message_chunk``. System messages (the system prompt, tool
         output) and hidden messages are not part of the visible thread.
         """
+        self._last_replayed_role.pop(session_id, None)
         if not self._conn:
             return
         from acp.schema import UserMessageChunk
@@ -2331,6 +2334,7 @@ class GptmeAgent:
                 # Do not acknowledge restoration of a truncated visible history.
                 # The registered log remains available for a full replay on retry.
                 raise
+        self._last_replayed_role[session_id] = previous_role
 
     def _build_load_session_response(self, session_id: str) -> Any:
         """Build a LoadSessionResponse for a loaded session with modes and models.
@@ -2373,6 +2377,7 @@ class GptmeAgent:
         accumulated sessions.
         """
         self._session_models.pop(session_id, None)
+        self._last_replayed_role.pop(session_id, None)
         self._session_tools.pop(session_id, None)
         self._session_tool_prompts.pop(session_id, None)
         clients = list(self._session_mcp_clients.pop(session_id, {}).values())

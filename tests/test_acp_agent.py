@@ -3529,6 +3529,41 @@ class TestSessionOpenNotifications:
         )
         assert text.startswith("last answer\n\nℹ️ Resumed session")
 
+    @pytest.mark.parametrize(
+        "messages",
+        [
+            [("user", "interrupted turn")],
+            [("system", "system prompt")],
+        ],
+        ids=["trailing-user", "no-visible-messages"],
+    )
+    def test_resumed_banner_no_leading_newlines_without_replayed_answer(self, messages):
+        """Do not prepend blank lines when the last visible chunk was not an agent chunk."""
+        if not _import_acp():
+            pytest.skip("acp not installed")
+        from gptme.message import Message
+
+        agent = _make_agent_with_conn()
+        log = MagicMock()
+        log.log = [Message(role, content) for role, content in messages]
+
+        async def load():
+            await agent._replay_history("session_1", log)
+            await agent._send_session_open_notifications(
+                "session_1", "anthropic/claude-haiku-4-5", "/tmp", resumed=True
+            )
+
+        _run(load())
+        updates = [
+            c.kwargs["update"] for c in agent._conn.session_update.await_args_list
+        ]
+        text = "".join(
+            u.content.text
+            for u in updates
+            if getattr(u, "session_update", None) == "agent_message_chunk"
+        )
+        assert text.startswith("ℹ️ Resumed session")
+
 
 class TestPromptToolCallOutcomes:
     """Each ACP tool call is reported, and settled from its own result.
