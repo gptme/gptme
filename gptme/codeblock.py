@@ -743,10 +743,52 @@ def _case_terminators(
     if not (has_case and has_sub):
         return set()
 
+    positions, incomplete = _parse_case_patterns(lines[start:end], start)
+    if not incomplete or end == len(lines):
+        return positions
+
+    # A literal fence can interrupt the first parse inside a heredoc or
+    # multiline string. Look ahead for the end of the case, then verify each
+    # crossed fence with the real shell scanner before trusting that parse.
+    # Only mask the leading ticks for the grammar, preserving byte offsets.
+    candidate = lines[start:end]
+    fence = "`" * width
+    saw_esac = False
+    for row in range(end, len(lines)):
+        line = lines[row]
+        if line.startswith(fence):
+            ticks = len(line) - len(line.lstrip("`"))
+            line = " " * ticks + line[ticks:]
+        candidate.append(line)
+        saw_esac |= "esac" in line
+        if not saw_esac or (
+            row + 1 < len(lines) and not lines[row + 1].startswith(fence)
+        ):
+            continue
+        saw_esac = False
+        recovered, _ = _parse_case_patterns(candidate, start)
+        if not recovered:
+            return positions
+        shell = _ShellFenceState(case_ends=recovered)
+        for index in range(start, row + 1):
+            original = lines[index]
+            if shell.consume_heredoc_line(original):
+                continue
+            if original.startswith(fence) and not shell.quote:
+                return positions
+            shell.scan(original, row=index, allow_heredoc=True)
+        if not shell.heredocs and not shell.quote:
+            return recovered
+    return positions
+
+
+def _parse_case_patterns(
+    source_lines: list[str], start: int
+) -> tuple[set[tuple[int, int]], bool]:
     import tree_sitter_bash
     from tree_sitter import Language, Parser
 
-    source = "\n".join(lines[start:end]).encode("utf-8", "surrogatepass")
+    source = "\n".join(source_lines).encode("utf-8", "surrogatepass")
     root = Parser(Language(tree_sitter_bash.language())).parse(source).root_node
     positions: set[tuple[int, int]] = set()
     nodes = [root]
@@ -760,7 +802,7 @@ def _case_terminators(
                 break
             if token.type == ")" and not token.is_missing:
                 row, column = token.start_point
-                line = lines[start + row]
+                line = source_lines[row]
                 # Tree-sitter columns count bytes. The scanner indexes text.
                 if not line.isascii():
                     column = len(
@@ -770,7 +812,7 @@ def _case_terminators(
                     )
                 positions.add((start + row, column))
                 break
-    return positions
+    return positions, root.has_error
 
 
 def _shell_quoting(lang: str) -> str:

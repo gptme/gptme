@@ -4460,3 +4460,25 @@ def test_case_as_data_inside_substitution(body: str) -> None:
         command,
         "pass",
     ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "cat <<'EOF'\n```\n27\" monitor\nEOF\n",
+        "cat <<'EOF'\n```python\n27\" monitor\n```\nEOF\n",
+        "echo 'one\n```\ntwo' ",
+        'echo "one\n```\ntwo" ',
+    ],
+)
+def test_case_pattern_with_literal_fences(body: str) -> None:
+    from gptme.codeblock import _line_fence_states
+
+    command = f'echo "$(case x in x) {body};; esac)"'
+    markdown = f"```shell\n{command}\n```\n```python\npass\n```"
+    assert [b.content for b in Codeblock.iter_from_markdown(markdown)] == [
+        command,
+        "pass",
+    ]
+    assert not find_unterminated_heredocs(markdown)
+    assert _line_fence_states(markdown)[2] == (1, False, "shell")
