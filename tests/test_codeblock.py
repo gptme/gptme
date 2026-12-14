@@ -2321,6 +2321,33 @@ def test_wide_markdown_after_blank_line_preserves_literal_thinking(
     ]
 
 
+def test_save_blocks_round_trip_across_fence_widths() -> None:
+    """Changing the fence widths or intervening prose must not change file contents."""
+    from itertools import product
+
+    gaps = ["\n", "\n\n", "\nA note.\n", "\nSee `</think>`.\n", "\n" + "Text.\n" * 30]
+    tails = ["", "\nA note.", "\n<think>\nPlanning.\n</think>", "\nSee `</think>`."]
+    for first, second, gap, tail in product(range(3, 7), range(3, 7), gaps, tails):
+        a = Codeblock("save a.md", "a", fence="`" * first)
+        b = Codeblock("append b.md", "b", fence="`" * second)
+        markdown = a.to_markdown() + gap + b.to_markdown() + tail
+        actual = Codeblock.iter_from_markdown(markdown)
+        assert [x.to_markdown() for x in actual] == [
+            a.to_markdown(),
+            b.to_markdown(),
+        ], markdown
+
+
+@pytest.mark.parametrize("gap", ["\n", "\nA note.\n"])
+def test_wide_save_after_triple_preserves_nested_example(gap: str) -> None:
+    a = Codeblock("save a.md", "a")
+    b = Codeblock(
+        "save b.md", "```text\nexample\n```\n<think>\nliteral\n</think>", fence="``````"
+    )
+    markdown = a.to_markdown() + gap + b.to_markdown()
+    assert Codeblock.iter_from_markdown(markdown) == [a, b]
+
+
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("duplicate_closer", [False, True])
 def test_adjacent_fences_preserve_triple_width(

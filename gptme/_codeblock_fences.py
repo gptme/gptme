@@ -1,0 +1,87 @@
+"""Markdown fence recognition shared by block extraction and thinking-tag scans."""
+
+import re
+
+
+def _is_valid_lang_tag(potential_lang: str) -> bool:
+    # A backtick in the info string means inline code, not an opener (#6022).
+    return (
+        bool(potential_lang)
+        and "`" not in potential_lang
+        and (potential_lang[0].isalnum() or potential_lang[0] in "_/.~")
+    )
+
+
+def _recover_repeated_closer(line: str, after_triple_closer: bool) -> str:
+    """Strip a duplicated triple closer unless the caller confirmed a wide pair."""
+    if after_triple_closer and re.match(r"^`{6}[^`\s]", line):
+        return line[3:]
+    return line
+
+
+# Languages where a bare fence at depth 1 is never a nested opener.
+# Shell/ipython have no triple-backtick syntax; the look-ahead heuristic
+# only produces false positives (swallowing prose + output blocks into
+# the command). See gptme/gptme#3697.
+_EXEC_LANGS = frozenset(
+    {
+        "shell",
+        "sh",
+        "bash",
+        "zsh",
+        "fish",
+        "ksh",
+        "nu",
+        "ps1",
+        "powershell",
+        "ipython",
+        "py",  # python tool block type, executed like ipython
+    }
+)
+
+
+# A bare run cannot be both a closer and a tagged opener.
+_JOINED_FENCE = re.compile(r"^`{3,}[^`\s]")
+
+
+def _match_fence_opener(line: str) -> re.Match[str] | None:
+    """Match a backtick fence opener at the start of ``line``.
+
+    CommonMark forbids backticks in a backtick fence's info string, so a line
+    starting with inline code such as ```ls``` is prose, not an opener (#6022).
+    """
+    match = re.match(r"^(`{3,})", line)
+    if match and "`" in line[match.end() :]:
+        return None
+    return match
+
+
+def _paired_six_tick_openers(lines: list[str]) -> set[int]:
+    """Distinguish a complete wide block from a repeated/joined triple closer.
+
+    A six-tick opener followed by a triple closer still needs recovery. Prefer
+    the original width only with a matching six-tick closer, counting tagged
+    examples inside the block. Index once, not once per ambiguous opener.
+    """
+    stack: list[int] = []
+    paired: set[int] = set()
+    for i, line in enumerate(lines):
+        if not line.startswith("```"):
+            continue
+        match = _match_fence_opener(line)
+        if not match:
+            continue
+        tag = line[match.end() :].strip()
+        if _is_valid_lang_tag(tag):
+            stack.append(i)
+        elif not tag and stack:
+            start = stack.pop()
+            # Executable languages already accept a wider closer on a
+            # triple opener. Keep their existing recovery precedence.
+            if (
+                match.end() == 6
+                and re.match(r"^`{6}[^`\s]", lines[start])
+                and lines[start][6:].strip() not in _EXEC_LANGS
+            ):
+                paired.add(start)
+    return paired
