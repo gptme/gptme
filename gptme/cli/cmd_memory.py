@@ -297,26 +297,31 @@ def _read_recall_prompt(prompt: str | None) -> str:
     return _read_recall_payload(prompt)[0]
 
 
-def _read_recall_payload(prompt: str | None) -> tuple[str, str | None]:
-    """Return ``(text, session_id)``; only a JSON hook payload carries a session."""
+def _read_recall_payload(prompt: str | None) -> tuple[str, str | None, bool]:
+    """Return ``(text, session_id, raw_stdin)``.
+
+    Only a JSON hook payload carries a session. ``raw_stdin`` is true when
+    ``--prompt -`` read stdin that is not a JSON hook payload.
+    """
     if prompt == "-":
         raw = sys.stdin.read()
         try:
             payload = json.loads(raw)
         except json.JSONDecodeError:
-            return raw, None
+            return raw, None, True
         if isinstance(payload, dict):
             value = payload.get("prompt")
             session = payload.get("session_id")
             return (
                 value if isinstance(value, str) else "",
                 session if isinstance(session, str) and session else None,
+                False,
             )
-        return "", None
+        return "", None, True
     if prompt is not None:
-        return prompt, None
+        return prompt, None, False
     if not sys.stdin.isatty():
-        return sys.stdin.read(), None
+        return sys.stdin.read(), None, False
     raise click.UsageError("provide QUERY or --prompt - to read stdin")
 
 
@@ -579,11 +584,13 @@ def memory_recall(
     if query is not None and prompt is not None:
         raise click.UsageError("use either QUERY or --prompt, not both")
     source = prompt if prompt is not None else query
-    prompt_text, payload_session = _read_recall_payload(source)
+    prompt_text, payload_session, raw_stdin = _read_recall_payload(source)
     session_key = session_id or payload_session
     if dedup_session and not session_key:
-        # Never fail a hook: hook-json output stays fail-open.
-        if source != "-" or format_ != "hook-json":
+        # Never fail a hook: a JSON hook payload without session_id stays
+        # fail-open in any format (same rule as `memory match`); only plain
+        # stdin text outside hook-json output is a hand-typed mistake.
+        if source != "-" or (raw_stdin and format_ != "hook-json"):
             raise click.UsageError(
                 "--dedup-session requires --session-id "
                 "(or a hook payload with session_id via --prompt -)"

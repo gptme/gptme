@@ -1010,3 +1010,30 @@ def test_recall_dedup_without_session(tmp_path, monkeypatch):
     )
     assert hook.exit_code == 0, hook.output
     assert "alpha" in json.loads(hook.stdout)["hookSpecificOutput"]["additionalContext"]
+
+
+@pytest.mark.parametrize("format_", ["text", "json", "hook-json"])
+def test_recall_dedup_json_payload_without_session_fails_open(
+    tmp_path, monkeypatch, format_
+):
+    """A JSON hook payload lacking session_id must not exit 2 in any format."""
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "mem"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    write_entry(tmp_path / "mem", "alpha", body="release tag verify checklist")
+    result = CliRunner().invoke(
+        util_main,
+        ["memory", "recall", "--prompt", "-", "--backend", "overlap"]
+        + ["--format", format_, "--dedup-session"],
+        input=json.dumps(
+            {"hook_event_name": "UserPromptSubmit", "prompt": "verify release tag"}
+        ),
+    )
+    assert result.exit_code == 0, result.output
+    assert "alpha" in result.stdout
+    # Plain (non-JSON) stdin outside hook-json is still a hand-typed error.
+    plain = CliRunner().invoke(
+        util_main,
+        ["memory", "recall", "--prompt", "-", "--dedup-session"],
+        input="verify release tag",
+    )
+    assert plain.exit_code == 2
