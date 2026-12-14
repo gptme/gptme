@@ -133,6 +133,32 @@ def test_unterminated_heredoc_is_rejected(script: str) -> None:
         split_commands(script)
 
 
+def test_bash_n_check_pins_locale(monkeypatch) -> None:
+    """The `bash -n` subprocess must run under a C locale.
+
+    The unterminated-heredoc diagnostic is matched by its English message text,
+    which bash localizes through gettext under a non-English LANG/LC_MESSAGES;
+    an inherited locale would silently restore the gptme/gptme#6152 failure.
+    """
+    import os
+
+    from gptme.tools import shell as shell_module
+
+    monkeypatch.setenv("LANG", "de_DE.UTF-8")
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    real_run = subprocess.run
+    seen_env: dict = {}
+
+    def spy_run(*args, **kwargs):
+        seen_env.update(kwargs.get("env") or {})
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(shell_module.subprocess, "run", spy_run)
+    assert shell_module._bash_syntax_error("echo hi\n", fallback=None) is None
+    assert seen_env.get("LC_ALL") == "C"
+    assert os.environ["LC_ALL"] == "de_DE.UTF-8"  # caller's env untouched
+
+
 def test_logical_line_continuation_and_comment_boundaries() -> None:
     continued = "echo a; " + "\\\n" + "echo b"
     assert split_commands(continued + "\necho c") == [continued, "echo c"]

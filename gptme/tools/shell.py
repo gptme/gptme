@@ -4249,6 +4249,9 @@ def _bash_syntax_error(
     if bash is None:
         return fallback
     try:
+        # Pin the locale: the here-document diagnostic below is matched by its
+        # English message text, which bash localizes through gettext under a
+        # non-English LANG/LC_MESSAGES and would then never match.
         result = subprocess.run(
             [bash, "-n"],
             input=script,
@@ -4256,6 +4259,7 @@ def _bash_syntax_error(
             text=True,
             timeout=10,
             check=False,
+            env={"LC_ALL": "C", "LANG": "C"},
         )
     except (OSError, subprocess.SubprocessError) as e:
         if strict:
