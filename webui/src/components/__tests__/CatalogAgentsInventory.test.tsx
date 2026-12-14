@@ -1,13 +1,17 @@
 import '@testing-library/jest-dom';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { CatalogAgentsInventory } from '../CatalogAgentsInventory';
 const mockQuery = jest.fn();
 let mockCapabilities: Record<string, boolean> = { external_session_catalog: true };
+let mockServerInfoError: Error | null = null;
+const mockServerInfoRefetch = jest.fn();
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (options: { queryKey: unknown[] }) =>
     options.queryKey[0] === 'server-info'
-      ? { data: { capabilities: mockCapabilities }, isPending: false }
+      ? mockServerInfoError
+        ? { error: mockServerInfoError, isPending: false, refetch: mockServerInfoRefetch }
+        : { data: { capabilities: mockCapabilities }, isPending: false }
       : mockQuery(options),
 }));
 jest.mock('@legendapp/state/react', () => ({ use$: () => true }));
@@ -23,6 +27,8 @@ jest.mock('@/hooks/useWorkspaceSelection', () => ({
 
 beforeEach(() => {
   mockCapabilities = { external_session_catalog: true };
+  mockServerInfoError = null;
+  mockServerInfoRefetch.mockReset();
   mockQuery.mockReset();
 });
 
@@ -63,5 +69,20 @@ it('stays silent on servers without the session catalog instead of reporting a f
   );
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(container).toBeEmptyDOMElement();
+  expect(mockQuery.mock.calls.at(-1)[0].enabled).toBe(false);
+});
+
+it('reports a failed capability probe with a retry instead of silently hiding the panel', () => {
+  mockServerInfoError = new Error('Service Unavailable');
+  mockQuery.mockReturnValue({ isPending: true });
+  const { container } = render(
+    <MemoryRouter>
+      <CatalogAgentsInventory />
+    </MemoryRouter>
+  );
+  expect(screen.getByRole('alert')).toHaveTextContent('Service Unavailable');
+  fireEvent.click(screen.getByRole('button', { name: 'Retry agent inventory' }));
+  expect(mockServerInfoRefetch).toHaveBeenCalledTimes(1);
+  expect(container).not.toBeEmptyDOMElement();
   expect(mockQuery.mock.calls.at(-1)[0].enabled).toBe(false);
 });
