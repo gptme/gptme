@@ -739,3 +739,43 @@ def test_corrupt_ledger_rejects_new_owner_task_before_dispatch(peers, monkeypatc
     assert "error" in response
     assert starts == []
     assert list(root.glob("*/a2a_origin.json")) == []
+
+
+@pytest.mark.slow
+def test_werkzeug_drops_underscore_peer_headers(monkeypatch):
+    """Pin Werkzeug's underscore-header filtering (gptme/gptme-cloud#1662).
+
+    The Flask test client bypasses the socket-to-WSGI environ mapping, so use
+    a real Werkzeug server. This tests that dependency's behaviour only, not
+    gptme's startup path or production middleware. Switching production to a
+    different WSGI server requires a separate check of its header handling.
+    """
+    import http.client
+    import threading
+
+    from flask import Flask
+    from werkzeug.serving import make_server
+
+    from gptme.server import a2a_peers
+
+    monkeypatch.setenv("GPTME_A2A_TRUST_PEER_HEADERS", "1")
+    app = Flask(__name__)
+    app.add_url_rule("/peer", "peer", lambda: repr(a2a_peers.request_peer()))
+    server = make_server("127.0.0.1", 0, app)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+
+        def peer(header: str) -> str:
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_port)
+            conn.request("GET", "/peer", headers={header: "spoofed-grant"})
+            body = conn.getresponse().read().decode()
+            conn.close()
+            return body
+
+        assert peer("X-A2A-Peer-Grant-Id") == "'spoofed-grant'"
+        assert peer("X_A2A_Peer_Grant_Id") == "None"
+        assert peer("x_a2a_peer_grant_id") == "None"
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
