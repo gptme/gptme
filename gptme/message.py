@@ -836,12 +836,15 @@ def format_msgs(
     highlight: bool = False,
     indent: int = 0,
     terminal_projection: bool = True,
+    echo_limits: bool = False,
 ) -> list[str]:
     """Formats messages for printing to the console.
 
     terminal_projection: use `terminal_display_content` in place of `content`
         when set (the default, matching terminal rendering). Callers that need
         complete content (e.g. summarization or a full log view) must pass False.
+    echo_limits: bound display text after signature stripping and native-call
+        projection, before Rich rendering.
     """
     # Import here to avoid circular import
     from .config import get_config
@@ -868,7 +871,9 @@ def format_msgs(
         stripped_content = _strip_think_sig(content)
         output = ""
         if oneline:
-            content = stripped_content.replace("\n", "\\n")
+            content = (
+                _clip_for_echo(stripped_content) if echo_limits else stripped_content
+            ).replace("\n", "\\n")
             if highlight:
                 content = escape_markup(content)
             output += textwrap.shorten(content, width=max_len, placeholder="...")
@@ -876,13 +881,50 @@ def format_msgs(
                 # shorten() collapsed to (almost) nothing, e.g. one very long word
                 output = content[:max_len] + "..."
         else:
-            multiline = len(stripped_content.split("\n")) > 1
+            multiline = "\n" in stripped_content
             output += "\n" + indent * " " if multiline else ""
             parts: list[str | Text | ToolCodeDisplay] = [stripped_content]
             if terminal_projection and msg.role == "assistant":
                 display = ToolCallDisplay()
                 parts = [*display.feed(stripped_content), Text(display.finish())]
+            budget = _ECHO_MAX_CHARS
             for part in parts:
+                if echo_limits:
+                    if budget <= 0:
+                        output += _ECHO_TRUNCATED
+                        break
+                    if isinstance(part, ToolCodeDisplay):
+                        # Parse complete native JSON before clipping its display body.
+                        # Large arguments use bounded plain text instead of
+                        # passing unbounded strings to Rich.
+                        arguments = json.dumps(
+                            part.fallback
+                            if part.fallback is not None
+                            else part.arguments,
+                            ensure_ascii=False,
+                        )
+                        if len(arguments) + len(part.header) > min(
+                            _ECHO_MAX_LINE, budget
+                        ):
+                            part = Text(
+                                part.header + "\n" + arguments + "\n" + part.code
+                            )
+                        else:
+                            part = dataclasses.replace(
+                                part,
+                                code=_clip_for_echo(
+                                    part.code,
+                                    max_chars=budget
+                                    - len(arguments)
+                                    - len(part.header),
+                                ),
+                            )
+                            budget -= len(part.code) + len(arguments) + len(part.header)
+                    if isinstance(part, (str, Text)):
+                        plain = part.plain if isinstance(part, Text) else part
+                        clipped = _clip_for_echo(plain, max_chars=budget)
+                        budget -= len(clipped)
+                        part = Text(clipped) if isinstance(part, Text) else clipped
                 if isinstance(part, ToolCodeDisplay):
                     rendered = rich_to_str(
                         part.render(highlight), force_terminal=highlight
@@ -947,11 +989,11 @@ _ECHO_MAX_CHARS = 200_000
 _ECHO_TRUNCATED = "\n... [output truncated for display]"
 
 
-def _clip_for_echo(text: str) -> str:
-    if len(text) <= _ECHO_MAX_LINE:
+def _clip_for_echo(text: str, *, max_chars: int = _ECHO_MAX_CHARS) -> str:
+    if len(text) <= min(_ECHO_MAX_LINE, max_chars):
         return text
     # Slice before splitting so even enormous messages need only bounded work.
-    prefix = text[:_ECHO_MAX_CHARS]
+    prefix = text[:max_chars]
     lines = []
     prefix_lines = prefix.split("\n")
     for index, line in enumerate(prefix_lines):
@@ -968,21 +1010,11 @@ def _clip_for_echo(text: str) -> str:
             )
         lines.append(line)
     clipped = "\n".join(lines)
-    if len(text) > len(prefix) or len(clipped) > _ECHO_MAX_CHARS:
-        clipped = clipped[: _ECHO_MAX_CHARS - len(_ECHO_TRUNCATED)] + _ECHO_TRUNCATED
+    if len(text) > len(prefix) or len(clipped) > max_chars:
+        if max_chars < len(_ECHO_TRUNCATED):
+            return _ECHO_TRUNCATED[:max_chars]
+        clipped = clipped[: max_chars - len(_ECHO_TRUNCATED)] + _ECHO_TRUNCATED
     return clipped
-
-
-def _clip_msg_for_echo(msg: Message) -> Message:
-    content = (
-        msg.terminal_display_content
-        if msg.terminal_display_content is not None
-        else msg.content
-    )
-    clipped = _clip_for_echo(content)
-    if clipped == content:
-        return msg
-    return dataclasses.replace(msg, content=clipped, terminal_display_content=clipped)
 
 
 def print_msg(
@@ -1034,9 +1066,7 @@ def print_msg(
         sys.stdout.flush()
         return shown
 
-    msgstrs = format_msgs(
-        [_clip_msg_for_echo(m) for m in msgs], highlight=highlight, oneline=oneline
-    )
+    msgstrs = format_msgs(msgs, highlight=highlight, oneline=oneline, echo_limits=True)
     skipped_hidden = 0
     shown = 0
     for m, s in zip(msgs, msgstrs):

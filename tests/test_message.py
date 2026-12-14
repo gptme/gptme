@@ -1284,3 +1284,65 @@ def test_echo_clipping_does_not_claim_exact_count_for_partial_line() -> None:
     clipped = _clip_for_echo("x" * 300_000)
     assert "[at least 195904 more chars]" in clipped
     assert "output truncated for display" in clipped
+
+
+@pytest.mark.parametrize("projection", [False, True])
+def test_print_msg_projects_long_native_call_before_clipping(monkeypatch, projection):
+    from rich.console import Console
+
+    from gptme.message import print_msg
+
+    code = "value = 123\n" * 500
+    raw = "@ipython(call_long): " + json.dumps({"code": code})
+    msg = Message(
+        "assistant",
+        "stored" if projection else raw,
+        terminal_display_content=raw if projection else None,
+    )
+    original = msg.to_dict()
+    captured = StringIO()
+    monkeypatch.setattr("gptme.message.console", Console(file=captured, width=120))
+    print_msg(msg, highlight=False)
+    output = captured.getvalue()
+    assert code.rstrip() in output
+    assert '"code":' not in output
+    assert msg.to_dict() == original
+
+
+@pytest.mark.parametrize("signature", ["s" * 5000, "s" * 210_000])
+def test_print_msg_strips_signature_before_clipping(monkeypatch, signature):
+    from rich.console import Console
+
+    from gptme.message import print_msg
+
+    captured = StringIO()
+    monkeypatch.setattr("gptme.message.console", Console(file=captured, width=120))
+    print_msg(Message("assistant", f"Before<!-- think-sig:{signature}-->After"))
+    output = captured.getvalue()
+    assert "BeforeAfter" in output
+    assert "think-sig" not in output
+    assert "sss" not in output
+
+
+@pytest.mark.timeout(3)
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("ipython", {"code": "x" * 300_000}),
+        ("unknown", {"value": "x" * 300_000}),
+        ("save", {"path": "x" * 300_000, "content": "small"}),
+    ],
+)
+def test_print_msg_bounds_projected_native_content(monkeypatch, tool, arguments):
+    from rich.console import Console
+
+    from gptme.message import print_msg
+
+    captured = StringIO()
+    monkeypatch.setattr("gptme.message.console", Console(file=captured, width=120))
+    raw = f"@{tool}(call_big): " + json.dumps(arguments)
+    msg = Message("assistant", raw)
+    print_msg(msg)
+    assert len(captured.getvalue()) < 15_000
+    assert "more chars]" in captured.getvalue()
+    assert msg.content == raw
