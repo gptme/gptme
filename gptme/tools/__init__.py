@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, overload
 
+from .._tool_manifest import BUILTIN_TOOLS, LEAF_TOOL_PACKAGES, NON_TOOL_MODULES
 from ..constants import INTERRUPT_CONTENT
 from ..message import Message
 from ..plugins import get_plugin_tool_modules
@@ -145,13 +146,21 @@ def _collect_tool_modules(
     module_name: str,
     module: ModuleType,
 ) -> list[ModuleType]:
-    """Recursively collect a package/module and its public descendants."""
+    """Recursively collect a package/module and its public descendants.
+
+    Skips known internal helper modules under ``gptme.tools`` and stops
+    recursing into built-in leaf tool packages whose ``__init__.py`` already
+    exports their ``ToolSpec`` (avoiding ~34 wasted eager module imports).
+    """
     modules = [module]
-    if not hasattr(module, "__path__"):
+    if not hasattr(module, "__path__") or module_name in LEAF_TOOL_PACKAGES:
         return modules
 
+    is_builtin_root = module_name == "gptme.tools"
     for _, submodule_name, _ in pkgutil.iter_modules(module.__path__):
         if submodule_name.startswith("_"):
+            continue
+        if is_builtin_root and submodule_name in NON_TOOL_MODULES:
             continue
         full_submodule_name = f"{module_name}.{submodule_name}"
         try:
@@ -682,7 +691,7 @@ def init_tools(
             loaded_tools[:] = restrict_tools_for_read_only(loaded_tools)
         loaded_tools[:] = with_direct_function_calls(loaded_tools)
 
-        available_tools = get_available_tools(include_mcp=include_mcp)
+        available_tools: list[ToolSpec] | None = None
         for tool_name in tool_names:
             if is_hint_pattern(tool_name):
                 continue  # hint patterns match 0+ tools by hint, no name validation
@@ -690,6 +699,8 @@ def init_tools(
                 continue  # MCP names are not discoverable when include_mcp=False
             if matching_allowlist_tools(tool_name, loaded_tools):
                 continue
+            if available_tools is None:
+                available_tools = get_available_tools(include_mcp=include_mcp)
             matched_available = matching_allowlist_tools(tool_name, available_tools)
             if matched_available:
                 if is_read_only_session() and all(
@@ -748,6 +759,63 @@ def get_toolchain(
     # Server contexts use strict=False since conversations may reference tools
     # that are no longer available.
     if allowlist is not None:
+        # Fast path when include_mcp=False and every allowlisted item is an
+        # explicit built-in tool name (no globs, no hints, no MCP names) and
+        # the full available-tools cache is cold: import only those built-in
+        # modules + their declared dependencies.
+        if (
+            not include_mcp
+            and _get_available_tools_cache() is None
+            and not any(
+                allowlist_contains_glob([name])
+                or is_hint_pattern(name)
+                or is_mcp_allowlist_entry(name)
+                or name not in BUILTIN_TOOLS
+                for name in allowlist
+            )
+        ):
+            from ..config import get_config
+
+            cfg = get_config()
+            env_tm = cfg.get_env("TOOL_MODULES", "gptme.tools")
+            if env_tm == "gptme.tools":
+                needed_modules: list[str] = []
+                queue = list(allowlist)
+                seen_names: set[str] = set()
+                while queue:
+                    tname = queue.pop()
+                    if tname in seen_names:
+                        continue
+                    seen_names.add(tname)
+                    entry = BUILTIN_TOOLS.get(tname)
+                    if entry is not None:
+                        if entry.module not in needed_modules:
+                            needed_modules.append(entry.module)
+                        queue.extend(entry.requires_tools)
+                discovered = _discover_tools(needed_modules)
+                by_name = {t.name: t for t in discovered}
+                if all(name in by_name for name in allowlist):
+                    selected: list[ToolSpec] = []
+                    for name in allowlist:
+                        t = by_name[name]
+                        if is_read_only_session() and _denied_for_read_only(t):
+                            continue
+                        if not t.is_available:
+                            msg = _unavailable_message(name, [t])
+                            if strict:
+                                raise ValueError(msg)
+                            logger.warning("%s Skipping.", msg)
+                            continue
+                        if t not in selected:
+                            selected.append(t)
+                    if strict:
+                        return _add_required_tools(
+                            selected, discovered, allowlist=allowlist
+                        )
+                    return _resolve_available_tool_requirements(
+                        selected, discovered, allowlist=allowlist
+                    )
+
         available_tools = get_available_tools(include_mcp=include_mcp)
         available_tool_names = [tool.name for tool in available_tools]
 
@@ -775,6 +843,73 @@ def get_toolchain(
                     raise ValueError(msg)
                 logger.warning("%s Skipping.", msg)
                 continue
+
+    if allowlist is None and not include_mcp and _get_available_tools_cache() is None:
+        # Fast path for non-MCP default lookups: skip importing disabled-by-default
+        # built-in tool modules (e.g. computer, subagent, clarify, watch) when
+        # using the standard gptme.tools module set.
+        from ..config import get_config
+        from ..plugins.registry import get_all_plugins
+
+        cfg = get_config()
+        if cfg.get_env("TOOL_MODULES", "gptme.tools") == "gptme.tools":
+            default_modules = list(
+                dict.fromkeys(
+                    entry.module
+                    for entry in BUILTIN_TOOLS.values()
+                    if not entry.disabled_by_default
+                )
+            )
+            plugin_paths, enabled_plugins = cfg.get_plugin_config()
+            if plugin_paths:
+                default_modules.extend(
+                    get_plugin_tool_modules(
+                        plugin_paths, enabled_plugins=enabled_plugins
+                    )
+                )
+            all_plugins = get_all_plugins()
+            for plugin in all_plugins:
+                for mod in plugin.tool_modules:
+                    if mod not in default_modules:
+                        default_modules.append(mod)
+            discovered_default = list(_discover_tools(default_modules))
+            for plugin in all_plugins:
+                discovered_default.extend(plugin.tools)
+            # Lazily load any disabled-by-default built-in tool explicitly
+            # required by a default-enabled or plugin tool (transitively).
+            seen_names = {t.name for t in discovered_default}
+            seen_mods = set(default_modules)
+            dep_queue = list(discovered_default)
+            while dep_queue:
+                extra_mods: list[str] = []
+                for spec in dep_queue:
+                    for req in spec.requires_tools:
+                        if req not in seen_names:
+                            req_entry = BUILTIN_TOOLS.get(req)
+                            if req_entry and req_entry.module not in seen_mods:
+                                seen_mods.add(req_entry.module)
+                                extra_mods.append(req_entry.module)
+                if not extra_mods:
+                    break
+                newly_loaded = list(_discover_tools(extra_mods))
+                discovered_default.extend(newly_loaded)
+                seen_names.update(t.name for t in newly_loaded)
+                dep_queue = newly_loaded
+            discovered_default.sort()
+            selected_default = [
+                tool
+                for tool in discovered_default
+                if not (is_read_only_session() and _denied_for_read_only(tool))
+                and tool.is_available
+                and not tool.disabled_by_default
+            ]
+            if strict:
+                return _add_required_tools(
+                    selected_default, discovered_default, allowlist=None
+                )
+            return _resolve_available_tool_requirements(
+                selected_default, discovered_default, allowlist=None
+            )
 
     tools = []
     warn_on_skipped_mcp = False
@@ -915,8 +1050,15 @@ def _enable_hint_for_disabled_tool(tool_name: str) -> str:
     pairing valid even when discovery would be slow or fail.
     """
     cached = _get_available_tools_cache() or []
-    tool = next((t for t in cached if t.name == tool_name), None)
+    tool = next((t for t in _get_loaded_tools() if t.name == tool_name), None)
     if tool is None:
+        tool = next((t for t in cached if t.name == tool_name), None)
+    if tool is None:
+        manifest_entry = BUILTIN_TOOLS.get(tool_name)
+        if manifest_entry is not None and manifest_entry.disabled_by_default:
+            allowlist = get_session_allowlist()
+            if allowlist is None or not tool_matches_allowlist(tool_name, allowlist):
+                return f" Add --tools +{tool_name} to enable it."
         return ""
     if tool.is_function_only:
         # With ipython loaded, function-only tools keep no call path of their

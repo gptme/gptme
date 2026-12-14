@@ -11,6 +11,7 @@ import json
 import os
 import re
 import stat
+import sys
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -261,7 +262,7 @@ def _stage_patch_content(path: Path, content: bytes, mode: int) -> Path:
                 os.chown(staged, info.st_uid, info.st_gid)
         # Preserve access ACLs (and other xattrs) rather than granting the new
         # inode's default audience access. Failure aborts staging before writes.
-        if hasattr(os, "listxattr"):
+        if sys.platform == "linux" and hasattr(os, "listxattr"):
             source_attrs = set(os.listxattr(path))
             for name in set(os.listxattr(staged)) - source_attrs:
                 os.removexattr(staged, name)
