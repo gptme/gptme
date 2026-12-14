@@ -953,10 +953,18 @@ def _clip_for_echo(text: str) -> str:
     # Slice before splitting so even enormous messages need only bounded work.
     prefix = text[:_ECHO_MAX_CHARS]
     lines = []
-    for line in prefix.split("\n"):
+    prefix_lines = prefix.split("\n")
+    for index, line in enumerate(prefix_lines):
         if len(line) > _ECHO_MAX_LINE:
+            # The last prefix line may continue past the total display limit.
+            qualifier = (
+                "at least "
+                if len(text) > len(prefix) and index == len(prefix_lines) - 1
+                else ""
+            )
             line = (
-                f"{line[:_ECHO_MAX_LINE]}... [{len(line) - _ECHO_MAX_LINE} more chars]"
+                f"{line[:_ECHO_MAX_LINE]}... "
+                f"[{qualifier}{len(line) - _ECHO_MAX_LINE} more chars]"
             )
         lines.append(line)
     clipped = "\n".join(lines)

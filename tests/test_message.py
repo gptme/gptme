@@ -1275,3 +1275,12 @@ def test_print_msg_large_json_is_not_clipped(capsys, monkeypatch) -> None:
     content = "x" * 300_000
     assert print_msg(Message("user", content, terminal_display_content="preview")) == 1
     assert json.loads(capsys.readouterr().out)["content"] == content
+
+
+def test_echo_clipping_does_not_claim_exact_count_for_partial_line() -> None:
+    from gptme.message import _clip_for_echo
+
+    assert "[904 more chars]" in _clip_for_echo("x" * 5000)
+    clipped = _clip_for_echo("x" * 300_000)
+    assert "[at least 195904 more chars]" in clipped
+    assert "output truncated for display" in clipped
