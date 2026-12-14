@@ -15893,11 +15893,15 @@ gptme ships with several built-in hooks that provide core functionality:
   result: polling a command whose output keeps changing (``sleep 60; gh pr
   checks N``, tailing a build log) is not stuck. Only the calls' own output
   counts: hook notices (token/time awareness) are ignored. Identifiable run timings
-  (``in 0.53s``, ``timing: 12ms``, shell ``time`` output, Go test result timings)
-  and explicitly labelled clocks (``timing: 19:20:10``) are blanked. Unlabelled
-  elapsed-time columns and timestamp data (including watermarks and bracketed log
-  timestamps) remain progress: ambiguous values are preserved rather than risking
-  a false forced exit. A poll that returns the same
+  (the duration in a pytest summary such as ``2 failed in 0.53s`` or ``no tests
+  ran in 0.01s``, ``timing: 12ms``, shell ``time`` output, Go test result
+  timings) and explicitly labelled clocks (``timing: 19:20:10``) are blanked.
+  Other ``in <duration>`` text is not normalized: generic prose such as
+  ``Deployment starts in 30s``, ``Done in 3.42s.`` or ``compiled in 1234 ms``
+  counts as changing output, so a countdown keeps reading as progress.
+  Unlabelled elapsed-time columns and timestamp data (including watermarks and
+  bracketed log timestamps) remain progress too: ambiguous values are preserved
+  rather than risking a false forced exit. A poll that returns the same
   output every time still trips the detector, and in a non-interactive session
   the second nudge is followed by a forced exit; raise the threshold or disable
   with ``GPTME_STUCK_DETECT=0`` if needed. The hook runs after the subagent
@@ -22393,7 +22397,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 339,368 source lines · 501,664 test lines · generated 2026-12-14T15:23:24+00:00
+Profile: **monorepo** · 339,368 source lines · 501,664 test lines · generated 2026-12-14T15:31:34+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22455,7 +22459,7 @@ Counts exclude prose and configuration files.
 | scripts | 9,875 | 0 | 0% | 2026-12-11 |
 | Desktop | 3,341 | 267 | 7% | 2026-12-08 |
 | site | 3,238 | 130 | 4% | 2026-12-01 |
-| docs | 478 | 0 | 0% | 2026-12-13 |
+| docs | 478 | 0 | 0% | 2026-12-14 |
 | .github | 88 | 0 | 0% | 2026-12-12 |
 | Tests | 0 | 433,925 | 100% | 2026-12-14 |
 
@@ -22470,7 +22474,7 @@ Counts exclude prose and configuration files.
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
-| 2026-W51 | 02407f5e99 | 339,368 | 501,664 | `gptme/tui/app.py` (5,925) |
+| 2026-W51 | 5dab217ed4 | 339,368 | 501,664 | `gptme/tui/app.py` (5,925) |
 
 
    :parser: myst_parser.parsers.docutils_
