@@ -470,6 +470,26 @@ def test_rechecks_after_another_request_populates_window(
     assert scan.calls == 1
 
 
+def test_failed_scan_retries_exactly_one_ttl_after_failure() -> None:
+    clock = _Clock()
+    pending: list[Callable[[], None]] = []
+    cache: ExternalScanCache[str] = ExternalScanCache(
+        clock=clock, ttl=60, spawn=pending.append
+    )
+    owner = object()
+    scan = _Scanner(OSError("offline"), ["recovered"])
+    cache.get(owner, 7, scan, background=True)
+    clock.now += 10  # Time spent scanning does not count toward the backoff.
+    pending.pop()()
+    clock.now += 59
+    assert cache.get(owner, 7, scan, background=True)[1]["refresh_error"] == "OSError"
+    assert not pending
+    clock.now += 1
+    assert cache.get(owner, 7, scan, background=True)[1]["loading"]
+    pending.pop()()
+    assert cache.get(owner, 7, scan, background=True)[0] == ["recovered"]
+
+
 def test_failed_scan_does_not_delay_a_new_provider() -> None:
     cache: ExternalScanCache[str] = ExternalScanCache(spawn=lambda fn: fn())
     scan = _Scanner(RuntimeError("failed"), ["fresh"])

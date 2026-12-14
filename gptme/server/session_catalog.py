@@ -495,12 +495,9 @@ class ExternalScanCache(Generic[T]):
                 self._populate(owner, days, scan)
             except Exception as exc:
                 logger.warning("Initial external scan failed", exc_info=True)
+                retry_at = self._clock() + self.ttl
                 with self._lock:
-                    self._failures[days] = (
-                        owner,
-                        self._clock() + self.ttl,
-                        type(exc).__name__,
-                    )
+                    self._failures[days] = (owner, retry_at, type(exc).__name__)
             finally:
                 self._cold_slots.release()
                 scan_lock.release()
