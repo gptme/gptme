@@ -1376,3 +1376,16 @@ def test_echo_clipping_notes_part_dropped_after_budget_nearly_spent() -> None:
     body = output.removeprefix("Assistant: \n")
     assert len(body) <= _ECHO_MAX_CHARS
     assert _ECHO_TRUNCATED.strip() in body
+
+
+def test_echo_clipping_never_shows_tool_call_with_empty_command() -> None:
+    """A tool part squeezed below a notice's width must say it was truncated."""
+    from gptme.message import _ECHO_MAX_CHARS, _ECHO_TRUNCATED, format_msgs
+
+    prose = "x\n" * 99_960  # 199,920 chars: ~80 chars of budget left
+    call = '@shell(call_1): {"command": "' + "y" * 200 + '"}'
+    content = prose + call + "\nshort trailing line"
+    output = format_msgs([Message("assistant", content)], echo_limits=True)[0]
+    body = output.removeprefix("Assistant: \n")
+    assert len(body) <= _ECHO_MAX_CHARS
+    assert _ECHO_TRUNCATED.strip() in body

@@ -920,17 +920,20 @@ def format_msgs(
                         else:
                             part = dataclasses.replace(
                                 part,
-                                code=_clip_for_echo(
+                                code=_clip_or_notice(
                                     part.code,
                                     max_chars=part_budget
                                     - len(arguments)
                                     - len(part.header),
+                                    room=budget - len(arguments) - len(part.header),
                                 ),
                             )
                             budget -= len(part.code) + len(arguments) + len(part.header)
                     if isinstance(part, (str, Text)):
                         plain = part.plain if isinstance(part, Text) else part
-                        clipped = _clip_for_echo(plain, max_chars=part_budget)
+                        clipped = _clip_or_notice(
+                            plain, max_chars=part_budget, room=budget
+                        )
                         budget -= len(clipped)
                         part = Text(clipped) if isinstance(part, Text) else clipped
                 if isinstance(part, ToolCodeDisplay):
@@ -1032,6 +1035,20 @@ def _clip_for_echo(text: str, *, max_chars: int = _ECHO_MAX_CHARS) -> str:
             # Skip this part rather than displaying a fragment of the notice.
             return ""
         clipped = clipped[: max_chars - len(_ECHO_TRUNCATED)] + _ECHO_TRUNCATED
+    return clipped
+
+
+def _clip_or_notice(text: str, *, max_chars: int, room: int) -> str:
+    """Clip `text`, but never let a non-empty part vanish without a notice.
+
+    `_clip_for_echo` returns "" when `max_chars` is too small for a notice.
+    When the real remaining `room` can hold one, show that instead of an empty
+    part (e.g. a tool call with a blank command).
+    """
+    clipped = _clip_for_echo(text, max_chars=max_chars)
+    notice = _ECHO_TRUNCATED.lstrip("\n")
+    if text and not clipped and len(notice) <= room:
+        return notice
     return clipped
 
 
