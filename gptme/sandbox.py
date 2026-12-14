@@ -116,7 +116,9 @@ class SandboxConfig:
     @classmethod
     def from_env(cls, workspace: Path | None = None) -> SandboxConfig:
         """Build a SandboxConfig from environment variables."""
-        backend = os.environ.get("GPTME_SANDBOX", "none").lower()
+        # Normalize like sandbox_enabled_from_env, so both agree on the value:
+        # " docker " means docker, and an empty value means no sandbox.
+        backend = os.environ.get("GPTME_SANDBOX", "none").strip().lower() or "none"
 
         allow_network = os.environ.get("GPTME_SANDBOX_NET", "0") == "1"
         ro_home = os.environ.get("GPTME_SANDBOX_RO_HOME", "0") == "1"

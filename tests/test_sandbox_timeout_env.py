@@ -72,3 +72,16 @@ def test_large_env_timeout_does_not_break_python_execution(
 
         monkeypatch.setattr("gptme.sandbox.subprocess.Popen", start_local_python)
         assert sandbox_exec_python(config, "print('ok')") == ("ok\n", "", 0)
+
+
+@pytest.mark.parametrize(
+    ("value", "backend"),
+    [("", "none"), ("  ", "none"), (" docker ", "docker"), ("BWRAP\n", "bwrap")],
+)
+def test_sandbox_backend_parses_like_the_enabled_check(monkeypatch, value, backend):
+    from gptme.sandbox import sandbox_enabled_from_env
+
+    monkeypatch.setenv("GPTME_SANDBOX", value)
+    config = SandboxConfig.from_env()  # raised ValueError for these values
+    assert config.backend == backend
+    assert sandbox_enabled_from_env() == (backend != "none")
