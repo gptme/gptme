@@ -94,3 +94,28 @@ def test_credentials_accept_bom(tmp_path):
 
     creds = _write(tmp_path / "credentials.toml", '[api_keys]\nopenai = "k"\n')
     assert _load_credentials_doc(creds)["api_keys"]["openai"] == "k"
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("credentials.toml", '[api_keys]\nopenai = "k"\n'),
+        ("config.toml", '[env]\nX = "1"\n'),
+    ],
+)
+def test_doctor_config_audit_accepts_bom(tmp_path, name, text):
+    """The doctor audit must judge the same files the loaders now accept."""
+    from gptme.config.validate import detect_config_problems
+
+    _write(tmp_path / name, text)
+    assert detect_config_problems(config_root=tmp_path) == []
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_conversation_metadata_sidecar_accepts_bom(tmp_path, strict):
+    from gptme.logmanager.metadata import METADATA_FILENAME, read_metadata
+
+    _write(tmp_path / METADATA_FILENAME, 'tags = ["a"]\nstarred = true\n')
+    md = read_metadata(tmp_path, strict=strict)  # was silent defaults / raise
+    assert md.tags == ["a"]
+    assert md.starred is True

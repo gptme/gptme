@@ -131,7 +131,8 @@ def _detect_credentials_problems(config_root: Path | None) -> list[ConfigProblem
     path = (config_root or get_credentials_dir()) / STORED_CREDENTIALS_SOURCE
     quoted = shlex.quote(str(path))
     try:
-        text = path.read_text(encoding="utf-8")
+        # utf-8-sig: _load_credentials_doc accepts a BOM, so the audit must too.
+        text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
         return []
     except (OSError, UnicodeError) as exc:
@@ -233,7 +234,8 @@ def detect_config_problems(config_root: Path | None = None) -> list[ConfigProble
     try:
         # Read directly: Path.exists() suppresses permission errors on newer
         # Python versions, making an unreadable config look absent.
-        text = config_path.read_text(encoding="utf-8")
+        # utf-8-sig: the user-config loader (_read_config_text) accepts a BOM.
+        text = config_path.read_text(encoding="utf-8-sig")
         try:
             tomllib.loads(text)
         except tomllib.TOMLDecodeError:
