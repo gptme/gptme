@@ -123,28 +123,78 @@ def _partial_native_hold_start(remaining: str) -> int | None:
     return None
 
 
-def _skip_state(content: str) -> tuple[list[tuple[int, int]], int | None]:
-    """Fenced skip ranges plus the start of an unclosed fence, if any."""
-    ranges: list[tuple[int, int]] = []
-    fence = ""
-    start: int | None = None
-    pos = 0
+def _scan_fences(content: str, state: _FenceScan | None = None) -> _FenceScan:
+    """Scan fence lines of content, resuming from state when given.
+
+    state must come from a prefix of content that was cut at the start of a line
+    (it is: scanning resumes at the start of the last, possibly unfinished line).
+    """
+    st = state if state is not None else _FenceScan()
+    pos = st.pos
     while pos <= len(content):
         newline = content.find("\n", pos)
         line_end = len(content) if newline == -1 else newline
-        match = _FENCE.fullmatch(content[pos:line_end])
-        if match:
-            mark, info = match.groups()
-            if start is None:
-                fence = mark
-                start = pos
-            elif mark[0] == fence[0] and len(mark) >= len(fence) and not info.strip():
-                ranges.append((start, line_end))
-                start = None
-                fence = ""
         if newline == -1:
+            # Last line may still grow: classify it, but resume from its start.
+            st.tail = _classify_fence_line(content[pos:line_end], pos, line_end, st)
             break
+        _apply_fence_line(content[pos:line_end], pos, line_end, st)
         pos = newline + 1
+        st.pos = pos
+    return st
+
+
+@dataclass
+class _FenceScan:
+    """Incremental state for _skip_state: closed ranges, open fence, scan position."""
+
+    ranges: list[tuple[int, int]] = field(default_factory=list)
+    fence: str = ""
+    start: int | None = None
+    pos: int = 0
+    # (closed_range_or_None, new_open_start_or_None, new_fence) from the unfinished last line
+    tail: tuple[tuple[int, int] | None, int | None, str] | None = None
+
+
+def _apply_fence_line(line: str, pos: int, line_end: int, st: _FenceScan) -> None:
+    match = _FENCE.fullmatch(line)
+    if not match:
+        return
+    mark, info = match.groups()
+    if st.start is None:
+        st.fence = mark
+        st.start = pos
+    elif mark[0] == st.fence[0] and len(mark) >= len(st.fence) and not info.strip():
+        st.ranges.append((st.start, line_end))
+        st.start = None
+        st.fence = ""
+
+
+def _classify_fence_line(
+    line: str, pos: int, line_end: int, st: _FenceScan
+) -> tuple[tuple[int, int] | None, int | None, str]:
+    """Effect of an unfinished last line on a copy of st (st itself is untouched)."""
+    probe = _FenceScan(ranges=[], fence=st.fence, start=st.start)
+    _apply_fence_line(line, pos, line_end, probe)
+    return (probe.ranges[0] if probe.ranges else None, probe.start, probe.fence)
+
+
+def _skip_state(
+    content: str, scan: _FenceScan | None = None
+) -> tuple[list[tuple[int, int]], int | None]:
+    """Fenced skip ranges plus the start of an unclosed fence, if any.
+
+    Pass a _FenceScan from an earlier call on a prefix of content to rescan only
+    the new tail (it is updated in place).
+    """
+    st = _scan_fences(content, scan)
+    ranges = list(st.ranges)
+    start = st.start
+    if st.tail is not None:
+        closed, start, _ = st.tail
+        if closed is not None:
+            ranges.append(closed)
+        st.tail = None
     if start is not None:
         ranges.append((start, len(content)))
     return ranges, start
@@ -241,6 +291,9 @@ class ToolCallDisplay:
 
     _buf: str = field(default="", init=False, repr=False)
     _emitted: int = field(default=0, init=False, repr=False)
+    # Fence scan of _buf, resumed on append so a long open fence is not rescanned
+    # from its start on every chunk (quadratic). Reset whenever _buf is trimmed.
+    _scan: _FenceScan = field(default_factory=_FenceScan, init=False, repr=False)
 
     def feed(self, text: str) -> Iterator[str | Text | ToolCodeDisplay]:
         self._buf += text
@@ -251,6 +304,7 @@ class ToolCallDisplay:
         leftover = self._buf[self._emitted :]
         self._buf = ""
         self._emitted = 0
+        self._scan = _FenceScan()
         return leftover
 
     def _compact(self) -> None:
@@ -258,16 +312,17 @@ class ToolCallDisplay:
         if self._emitted <= 0:
             return
         keep_from = self._emitted
-        _, open_start = _skip_state(self._buf)
+        _, open_start = _skip_state(self._buf, self._scan)
         if open_start is not None and open_start < keep_from:
             keep_from = open_start
         if keep_from <= 0:
             return
         self._buf = self._buf[keep_from:]
         self._emitted -= keep_from
+        self._scan = _FenceScan()
 
     def _drain(self) -> Iterator[str | Text | ToolCodeDisplay]:
-        skip, _ = _skip_state(self._buf)
+        skip, _ = _skip_state(self._buf, self._scan)
         while self._emitted < len(self._buf):
             match = None
             json_end: int | None = None
