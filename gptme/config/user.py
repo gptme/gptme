@@ -777,6 +777,23 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
                     return layer_path
         return section_origin.get(section, str(path_with_tilde(config_file)))
 
+    def _blame_model_key(model_id: str, key: str) -> str:
+        """Name the layer that supplies ``models.<id>.<key>``.
+
+        ``_blame('models')`` only finds the topmost layer with any
+        ``[models]`` table, which can blame a file that does not define the
+        failing override at all. The merged value must originate in exactly
+        one layer, so search for the layer that sets this key.
+        """
+        for layer_path, layer_doc in reversed(layers):
+            table = layer_doc.get("models")
+            if not isinstance(table, dict):
+                continue
+            model = table.get(model_id)
+            if isinstance(model, dict) and key in model:
+                return layer_path
+        return _blame("models", model_id)
+
     if runtime_doc is not None:
         config = _with_builtin_defaults(config)
 
@@ -945,7 +962,7 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
             )
         except ValueError as exc:
             raise InvalidConfigError(
-                f"Invalid config {_blame('models')}: {exc}"
+                f"Invalid config {_blame_model_key(model_id, 'context_budget')}: {exc}"
             ) from exc
         overrides[model_id] = ModelConfig(context_budget=context_budget)
 

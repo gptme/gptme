@@ -155,3 +155,27 @@ def test_project_config_merged_validation_names_full_local_path(tmp_path: Path):
     with pytest.raises(ValueError, match=r"gptme\.local\.toml") as exc_info:
         get_project_config(tmp_path, quiet=True)
     assert str(local) in str(exc_info.value)
+
+
+def test_runtime_context_budget_error_names_runtime_file(tmp_path: Path):
+    """A bad models.<id>.context_budget in the runtime defaults names the runtime
+    file, not a user file that merely has a [models] table."""
+    (tmp_path / "config.runtime.toml").write_text(
+        '[models."m".context_budget]\nvalue = 0\n'
+    )
+    p = tmp_path / "config.toml"
+    p.write_text('[models]\ndefault = "openai/gpt-4o"\n')
+    with pytest.raises(InvalidConfigError, match="runtime defaults") as exc_info:
+        load_user_config(str(p))
+    # The intact user file is not blamed for the runtime layer's bad budget.
+    assert "config.toml" not in str(exc_info.value)
+
+
+def test_local_models_table_does_not_steal_context_budget_blame(tmp_path: Path):
+    """A bad budget in config.toml is blamed on config.toml even when
+    config.local.toml also defines a [models] table."""
+    p = tmp_path / "config.toml"
+    p.write_text('[models."m".context_budget]\nvalue = 0\n')
+    (tmp_path / "config.local.toml").write_text('[models]\ndefault = "openai/gpt-4o"\n')
+    with pytest.raises(InvalidConfigError, match=r"Invalid config .*config\.toml: "):
+        load_user_config(str(p))
