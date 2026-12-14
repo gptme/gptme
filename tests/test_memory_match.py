@@ -959,3 +959,54 @@ def test_match_rejects_lesson_dir_that_is_not_a_directory(lesson_env, missing):
     assert hook.exit_code == 0, hook.output
     assert "--lesson-dir" in hook.stderr
     assert len(json.loads(hook.stdout)["hits"]) == 1
+
+
+def _recall_names(stdin: str, *extra: str) -> list[str]:
+    result = CliRunner().invoke(
+        util_main,
+        ["memory", "recall", "--prompt", "-", "--backend", "overlap"]
+        + ["--format", "json", *extra],
+        input=stdin,
+    )
+    assert result.exit_code == 0, result.output
+    return [h["name"] for h in json.loads(result.output)["hits"]]
+
+
+def test_recall_dedup_session_does_not_reinject(tmp_path, monkeypatch):
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "mem"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    write_entry(tmp_path / "mem", "alpha", body="release tag verify checklist")
+    write_entry(tmp_path / "mem", "beta", body="release tag signing notes")
+    hook = _hook("verify the release tag checklist", "s1")
+
+    # Without the flag a hook re-injects the same entries every turn.
+    assert _recall_names(hook, "-k", "1") == ["alpha"]
+    assert _recall_names(hook, "-k", "1") == ["alpha"]
+    # With it, a seen entry never crowds an unseen one out of the cap.
+    assert _recall_names(hook, "-k", "1", "--dedup-session") == ["alpha"]
+    assert _recall_names(hook, "-k", "1", "--dedup-session") == ["beta"]
+    assert _recall_names(hook, "-k", "1", "--dedup-session") == []
+    assert _recall_names(_hook("verify the release tag", "s2"), "--dedup-session") == [
+        "alpha",
+        "beta",
+    ]
+
+
+def test_recall_dedup_without_session(tmp_path, monkeypatch):
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "mem"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    write_entry(tmp_path / "mem", "alpha", body="release tag verify checklist")
+    by_hand = CliRunner().invoke(
+        util_main, ["memory", "recall", "release tag verify", "--dedup-session"]
+    )
+    assert by_hand.exit_code == 2
+    assert "--dedup-session requires" in by_hand.output
+    # A hook without session_id stays fail-open and still delivers.
+    hook = CliRunner().invoke(
+        util_main,
+        ["memory", "recall", "--prompt", "-", "--backend", "overlap"]
+        + ["--format", "hook-json", "--dedup-session"],
+        input=_hook("verify the release tag", None),
+    )
+    assert hook.exit_code == 0, hook.output
+    assert "alpha" in json.loads(hook.stdout)["hookSpecificOutput"]["additionalContext"]
