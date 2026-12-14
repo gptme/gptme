@@ -657,6 +657,35 @@ it('does not accept dropped files or removal while the submitted upload owns the
   });
 });
 
+it('revokes attachment preview URLs still pending when the composer unmounts', () => {
+  // jsdom does not implement object URLs — stub them for this test only.
+  const originalCreate = URL.createObjectURL;
+  const originalRevoke = URL.revokeObjectURL;
+  const create = jest.fn(() => 'blob:preview-a');
+  const revoke = jest.fn();
+  URL.createObjectURL = create;
+  URL.revokeObjectURL = revoke;
+  try {
+    const { container, unmount } = render(<ExistingComposer />);
+    const image = new File(['x'], 'a.png', { type: 'image/png' });
+    fireEvent.change(container.querySelector('input[type="file"]')!, {
+      target: { files: [image, new File(['y'], 'b.txt', { type: 'text/plain' })] },
+    });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith(image);
+    expect(screen.getByText('a.png')).toBeInTheDocument();
+    expect(revoke).not.toHaveBeenCalled();
+
+    unmount();
+
+    expect(revoke).toHaveBeenCalledTimes(1);
+    expect(revoke).toHaveBeenCalledWith('blob:preview-a');
+  } finally {
+    URL.createObjectURL = originalCreate;
+    URL.revokeObjectURL = originalRevoke;
+  }
+});
+
 it('hands a new-chat rejected POST to existing message Retry without uploading again', async () => {
   const { renderHook } = await import('@testing-library/react');
   const upload = jest
