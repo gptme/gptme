@@ -435,7 +435,10 @@ def test_append_during_edit_snapshot_keeps_both_writers(
 ) -> None:
     path = tmp_path / "conversation.jsonl"
     stale = Log([Message("user", "before")]).write_jsonl(path)
-    Log.read_jsonl(path).pop().append(Message("user", "edited")).write_jsonl(path)
+    # Different sizes bypass the fast append probe so the first binary
+    # open below really is the edit snapshot, not its trailing-newline check.
+    Log.read_jsonl(path).pop().append(Message("user", "longer edit")).write_jsonl(path)
+    assert path.stat().st_size != stale.persisted_size
     original = Path.open
     injected = False
 
@@ -452,7 +455,7 @@ def test_append_during_edit_snapshot_keeps_both_writers(
     monkeypatch.setattr(Path, "open", open_with_append)
     stale.append(Message("user", "pending")).write_jsonl(path, append=True)
     assert injected
-    assert _contents(path) == ["edited", "concurrent", "pending"]
+    assert _contents(path) == ["longer edit", "concurrent", "pending"]
 
 
 def test_append_after_edit_snapshot_preserves_live_inode(
