@@ -135,3 +135,23 @@ def test_runtime_validation_error_still_names_runtime_file(tmp_path: Path):
     p.write_text("[env]\nA = '1'\n")
     with pytest.raises(InvalidConfigError, match=r"config\.runtime\.toml"):
         load_user_config(str(p))
+
+
+def test_user_config_invalid_context_budget_names_user_file(tmp_path: Path):
+    (tmp_path / "config.runtime.toml").write_text("[env]\nRT = 'x'\n")
+    p = tmp_path / "config.toml"
+    p.write_text('[models."m".context_budget]\nvalue = 0\n')
+    with pytest.raises(
+        InvalidConfigError, match=r"Invalid config .*config\.toml: "
+    ) as exc_info:
+        load_user_config(str(p))
+    assert "runtime" not in str(exc_info.value)
+
+
+def test_project_config_merged_validation_names_full_local_path(tmp_path: Path):
+    (tmp_path / "gptme.toml").write_text("files = ['a.txt']\n")
+    local = tmp_path / "gptme.local.toml"
+    local.write_text("files = 'a.txt'\n")
+    with pytest.raises(ValueError, match=r"gptme\.local\.toml") as exc_info:
+        get_project_config(tmp_path, quiet=True)
+    assert str(local) in str(exc_info.value)

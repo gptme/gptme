@@ -941,11 +941,15 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
                     f"[models.{model_id!r}] has no recognized overrides (ignored)"
                 )
             continue
-        overrides[model_id] = ModelConfig(
-            context_budget=_parse_context_budget(
+        try:
+            context_budget = _parse_context_budget(
                 budget, f'models."{model_id}".context_budget'
             )
-        )
+        except ValueError as exc:
+            raise InvalidConfigError(
+                f"Invalid config {_blame('models')}: {exc}"
+            ) from exc
+        overrides[model_id] = ModelConfig(context_budget=context_budget)
 
     models_config = ModelsConfig(
         default=default_model,

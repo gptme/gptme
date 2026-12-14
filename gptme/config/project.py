@@ -92,7 +92,7 @@ def _blame_project_config(
             return str(path)
     if local_text is None:
         return str(config_path)
-    return f"{config_path} (merged with {local_path.name})"
+    return f"{config_path} (merged with {local_path})"
 
 
 def _read_optional_config(path: Path) -> str | None:
