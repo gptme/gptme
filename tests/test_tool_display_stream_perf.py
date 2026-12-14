@@ -78,3 +78,30 @@ def test_long_open_fence_streams_in_linear_time():
     elapsed = time.perf_counter() - start
     assert "".join(shown) == text
     assert elapsed < 3, f"streaming display took {elapsed:.1f}s"
+
+
+def test_growing_single_line_fence_body_is_not_reclassified_per_chunk(monkeypatch):
+    """A fenced minified-JSON/base64 payload with no newline keeps the last line
+    growing. Only a line that starts like a fence can matter, so the body line must
+    not be copied and fullmatch-ed on every chunk (the reviewer's P2 on this PR)."""
+    from gptme.util import tool_display
+
+    calls = 0
+    real = tool_display._classify_fence_line
+
+    def counting(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tool_display, "_classify_fence_line", counting)
+    text = '```json\n{"data": "' + "A" * 4000 + '"}\n```\n'
+    display = ToolCallDisplay()
+    shown: list[str] = []
+    for i in range(0, len(text), 8):
+        shown.extend(str(p) for p in display.feed(text[i : i + 8]))
+    shown.append(display.finish())
+    assert "".join(shown) == text
+    # Opening "```json" and closing "```" lines may be classified while unfinished;
+    # the 4000-char body line (500 chunks) must not be.
+    assert calls < 20, calls

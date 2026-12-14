@@ -48,6 +48,9 @@ _EXT_LANG = {
     "rs": "rust",
 }
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+# A line can only be a fence line if it starts like one; checking the head avoids
+# copying or classifying a long, still-growing body line on every chunk.
+_FENCE_HEAD = re.compile(r" {0,3}(?:`{3}|~{3})")
 _PARTIAL_NATIVE = re.compile(r"@[\w.]*(?:\([\w\-:.]*\)?(?::\s*\{?)?)?")
 _JSON_KEYWORDS = ("true", "false", "null")
 
@@ -132,11 +135,17 @@ def _scan_fences(content: str, state: _FenceScan | None = None) -> _FenceScan:
     st = state if state is not None else _FenceScan()
     pos = st.pos
     while pos <= len(content):
-        newline = content.find("\n", pos)
+        # No newline before no_nl_from (content only grows): don't rescan that stretch.
+        newline = content.find("\n", max(pos, st.no_nl_from))
         line_end = len(content) if newline == -1 else newline
         if newline == -1:
+            st.no_nl_from = len(content)
             # Last line may still grow: classify it, but resume from its start.
-            st.tail = _classify_fence_line(content[pos:line_end], pos, line_end, st)
+            # Only a line that starts like a fence can matter, and that check is O(1).
+            if _FENCE_HEAD.match(content, pos):
+                st.tail = _classify_fence_line(content[pos:line_end], pos, line_end, st)
+            else:
+                st.tail = None
             break
         _apply_fence_line(content[pos:line_end], pos, line_end, st)
         pos = newline + 1
@@ -152,6 +161,8 @@ class _FenceScan:
     fence: str = ""
     start: int | None = None
     pos: int = 0
+    # Offset up to which the unfinished last line is known to hold no newline.
+    no_nl_from: int = 0
     # (closed_range_or_None, new_open_start_or_None, new_fence) from the unfinished last line
     tail: tuple[tuple[int, int] | None, int | None, str] | None = None
 
