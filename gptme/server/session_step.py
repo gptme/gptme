@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any
 from ..config import ChatConfig, require_workspace_exists
 from ..dirs import get_logs_dir
 from ..executor import prepare_execution_environment
-from ..hooks import HookType, trigger_hook
+from ..hooks import HookType, get_hooks, trigger_hook
 from ..hooks.confirm import ConfirmationResult
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..logmanager import LogManager, prepare_messages
@@ -494,6 +494,34 @@ def _append_and_notify(manager: LogManager, session: ConversationSession, msg: M
             "message": msg2dict(msg, manager.workspace, manager.logdir),
         },
     )
+
+
+def _fire_step_post(
+    conversation_id: str,
+    session: ConversationSession,
+    seq: int,
+    branch: str,
+    manager: LogManager | None = None,
+) -> None:
+    """Run after a completed reply or the unique tool continuation election.
+
+    For tools, seq is the newly reserved continuation epoch. Reload the
+    originating branch to include every sibling's output, including skips.
+    Never run plugin code under the conversation or step lock.
+    """
+    if not get_hooks(HookType.STEP_POST):
+        return
+    with SessionManager.conversation_lock(conversation_id), session.step_lock:
+        if session.step_seq != seq or session.interrupted:
+            return
+        if manager is None:
+            manager = LogManager.load(conversation_id, branch=branch, lock=False)
+    for msg in trigger_hook(HookType.STEP_POST, manager=manager):
+        with SessionManager.conversation_lock(conversation_id), session.step_lock:
+            if session.step_seq != seq or session.interrupted:
+                return
+            _append_and_notify(manager, session, msg)
+            manager.write()
 
 
 def _append_steer_prompts(manager: LogManager, session: ConversationSession) -> None:
@@ -1705,6 +1733,7 @@ async def _acp_step(
                     session.acp_send_history = False
                     final_msg = msg
 
+            _fire_step_post(conversation_id, session, my_step_seq, "main", manager)
             # Hooks can run long enough for an interrupt to replace this step.
             # Run them outside the locks, but still check ownership at each write.
             for hook_msg in trigger_hook(HookType.TURN_POST, manager=manager):
@@ -2409,6 +2438,9 @@ def step(
             for generation_post_msg in generation_post_msgs:
                 logger.debug(f"Generation post hook yielded: {generation_post_msg}")
 
+        if not tooluses:
+            _fire_step_post(conversation_id, session, my_step_seq, branch, manager)
+
         # Trigger TURN_POST hook (turn.post - after message processing completes).
         # trigger_hook is a generator: advance it outside conversation_lock so a
         # slow hook (e.g. pre-commit) does not block interrupt/A2A requests, and
@@ -2796,6 +2828,9 @@ def _drain_pending_tool_continuations(conversation_id: str) -> bool:
 
     assert selected is not None and continuation_seq is not None
     try:
+        _fire_step_post(
+            conversation_id, selected.session, continuation_seq, selected.branch
+        )
         started = _start_step_thread(
             conversation_id,
             selected.session,
@@ -3402,6 +3437,8 @@ def start_tool_execution(
 
             if start_continuation:
                 try:
+                    assert continuation_seq is not None
+                    _fire_step_post(conversation_id, session, continuation_seq, branch)
                     _start_step_thread(
                         conversation_id,
                         session,

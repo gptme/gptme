@@ -205,16 +205,16 @@ def test_registering_unfired_hook_type_warns(caplog):
         yield from ()
 
     with caplog.at_level(logging.WARNING, logger="gptme.hooks.registry"):
-        register_hook("test_unfired_warn", HookType.STEP_POST, noop)
+        register_hook("test_unfired_warn", HookType.MESSAGE_TRANSFORM, noop)
     try:
         assert any(
             "test_unfired_warn" in r.getMessage()
-            and "step.post" in r.getMessage()
+            and "message.transform" in r.getMessage()
             and "will not run" in r.getMessage()
             for r in caplog.records
         )
     finally:
-        unregister_hook("test_unfired_warn", HookType.STEP_POST)
+        unregister_hook("test_unfired_warn", HookType.MESSAGE_TRANSFORM)
 
 
 def test_registering_fired_hook_type_does_not_warn(caplog):

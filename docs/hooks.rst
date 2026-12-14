@@ -18,7 +18,14 @@ Turn And Step Lifecycle Hooks
 
 - ``TURN_PRE``: Once per submitted user prompt, before the turn starts
 - ``STEP_PRE``: Before each generation/tool-execution step within a turn
-- ``STEP_POST``: *Not fired yet* (see :ref:`unfired-hook-types`)
+- ``STEP_POST``: After a completed step, with ``manager`` containing the reply
+  and any tool results. Yielded messages are appended before the next step.
+  A tool-free reply fires immediately. For automatic or manual tool batches
+  the server fires once when the continuation is reserved, including a final
+  skip, never while approvals are outstanding. A queued continuation fires
+  when dispatched. A tool error returned as a result counts as resolved.
+  Aborted generation, interruptions, CLI declines that stop the turn and
+  exceptions that prevent completion do not fire this hook.
 - ``TURN_POST``: After the whole turn completes
 - ``MESSAGE_TRANSFORM``: *Deprecated, never fired* (see :ref:`unfired-hook-types`)
 
@@ -113,8 +120,6 @@ Declared But Unfired Hook Types
 triggers, each with a reason. Registering a hook for one of them logs a warning,
 because the hook will not run:
 
-- ``STEP_POST``: not wired in any loop yet. Use ``TOOL_EXECUTE_POST`` (after
-  each tool) or ``TURN_POST`` (after the turn).
 - ``MESSAGE_TRANSFORM``, ``TOOL_TRANSFORM``, ``GENERATION_INTERRUPT``: deprecated.
   They were never implemented, have no defined signature, and will be removed.
   Use ``TOOL_EXECUTE_PRE`` to inspect or deny a tool call.

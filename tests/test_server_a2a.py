@@ -1340,9 +1340,21 @@ def test_skip_advances_epoch_when_it_elects_the_reply(v2_conv, client, monkeypat
         tool_id="skip-me", tooluse=ToolUse("shell", [], "echo skipped"), step_seq=5
     )
 
-    dispatches: list[dict] = []
-    response = _skip_tool(client, v2_conv, "skip-me", monkeypatch, dispatches)
+    from gptme.hooks import HookType, register_hook, unregister_hook
 
+    observed = []
+
+    def observe(manager):
+        observed.append(manager.log.messages[-1].content)
+        yield from ()
+
+    register_hook("observe_final_skip", HookType.STEP_POST, observe)
+    dispatches: list[dict] = []
+    try:
+        response = _skip_tool(client, v2_conv, "skip-me", monkeypatch, dispatches)
+    finally:
+        unregister_hook("observe_final_skip", HookType.STEP_POST)
+    assert len(observed) == 1 and "User chose not to execute" in observed[0]
     assert response.status_code == 200
     assert session.step_seq == 6, "electing the reply is a generation boundary"
     assert len(dispatches) == 1
@@ -1457,10 +1469,23 @@ def test_approving_a_sibling_after_a_skip_yields_one_reply(
     )
     session.pending_tools["keeper"] = keeper
 
+    import gptme.server.session_step as step_mod
+    from gptme.hooks import HookType
+
+    observed = []
+
+    def observe(hook_type, **kwargs):
+        if hook_type == HookType.STEP_POST:
+            observed.append([m.content for m in kwargs["manager"].log])
+        return []
+
+    monkeypatch.setattr(step_mod, "get_hooks", lambda kind: [observe])
+    monkeypatch.setattr(step_mod, "trigger_hook", observe)
     skip_dispatches: list[dict] = []
     response = _skip_tool(client, v2_conv, "skip-me", monkeypatch, skip_dispatches)
     assert response.status_code == 200
     assert skip_dispatches == []
+    assert not observed
 
     def execute(code, args, kwargs):
         return Message("system", "kept tool output")
@@ -1473,8 +1498,6 @@ def test_approving_a_sibling_after_a_skip_yields_one_reply(
     monkeypatch.setattr(
         "gptme.server.session_step.prepare_execution_environment", lambda **kw: None
     )
-    import gptme.server.session_step as step_mod
-
     continuation = unittest.mock.Mock(return_value=True)
     monkeypatch.setattr(step_mod, "_start_step_thread", continuation)
 
@@ -1489,6 +1512,9 @@ def test_approving_a_sibling_after_a_skip_yields_one_reply(
     thread.join(timeout=5)
     assert not thread.is_alive()
 
+    assert len(observed) == 1
+    assert any("User chose not to execute" in content for content in observed[0])
+    assert any("kept tool output" in content for content in observed[0])
     assert continuation.call_count == 1, "exactly one reply for the whole batch"
     assert continuation.call_args.kwargs["step_seq"] == 6
     assert session.pending_tools == {}

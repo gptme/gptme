@@ -1080,6 +1080,10 @@ def _process_message_conversation(
             _idle_autowake_blocked.set(True)
             break
 
+        # The reply and all tool results are now visible to step observers.
+        for post_msg in trigger_hook(HookType.STEP_POST, manager=manager):
+            manager.append(post_msg)
+
         pending_continuation = _has_pending_tooluse(manager.log)
         mid_turn_compacted = _run_post_tool_compaction(manager)
         checkpoint_requested = bool(

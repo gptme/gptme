@@ -41,12 +41,16 @@ def conversation(client, tmp_path, monkeypatch):
     manager.append(Message("user", "Hello"))
     manager.write()
 
-    # Only the GENERATION hooks under test run for real; other hook types are
+    # Only the generation and step-post hooks under test run for real; other hook types are
     # covered by tests/test_server_v2_hooks.py.
     from gptme.hooks import trigger_hook as real_trigger_hook
 
     def selective_trigger(hook_type, *args, **kwargs):
-        if hook_type in (HookType.GENERATION_PRE, HookType.GENERATION_POST):
+        if hook_type in (
+            HookType.GENERATION_PRE,
+            HookType.GENERATION_POST,
+            HookType.STEP_POST,
+        ):
             return real_trigger_hook(hook_type, *args, **kwargs)
         return []
 
@@ -266,3 +270,64 @@ def test_cli_hook_fire_sites_have_server_counterpart():
     # An allowlist entry that is no longer true must be removed.
     stale = {h for h in _CLI_ONLY if h in server or h not in cli}
     assert not stale, f"Stale _CLI_ONLY entries: {sorted(stale)}"
+
+
+def test_server_step_post_observes_reply(conversation, monkeypatch) -> None:
+    name, _, _ = conversation
+    seen = []
+
+    def observe(manager):
+        seen.append(manager.log.messages[-1].content)
+        yield Message("system", "step observer ran")
+
+    monkeypatch.setattr(
+        "gptme.server.session_step._chat_complete", lambda *a, **kw: ("answer", None)
+    )
+    register_hook("observe_step", HookType.STEP_POST, observe)
+    try:
+        run_step(conversation)
+    finally:
+        unregister_hook("observe_step", HookType.STEP_POST)
+    assert seen == ["answer"]
+    assert "step observer ran" in [
+        m.content for m in LogManager.load(name, lock=False).log
+    ]
+
+
+@pytest.mark.parametrize("outcome", ["reply", "interrupt", "error"])
+def test_cli_step_post_only_after_completed_steps(
+    tmp_path, monkeypatch, outcome: str
+) -> None:
+    import sys
+
+    from gptme.chat import _process_message_conversation
+
+    manager = LogManager([Message("user", "hello")], logdir=tmp_path, lock=False)
+    seen = []
+
+    def observe(manager):
+        seen.append(manager.log.messages[-1].content)
+        yield from ()
+
+    def fake_step(*args, **kwargs):
+        if outcome == "interrupt":
+            raise KeyboardInterrupt
+        if outcome == "error":
+            raise ValueError("provider failed")
+        yield Message("assistant", "answer")
+
+    chat = sys.modules["gptme.chat"]
+    monkeypatch.setattr(chat, "step", fake_step)
+    # Isolate the step boundary from end-of-turn hooks and disk sync.
+    monkeypatch.setattr(chat, "_trigger_turn_post", lambda manager: None)
+    monkeypatch.setattr(chat, "maybe_start_auto_naming", lambda *a: None)
+    register_hook("observe_cli_step", HookType.STEP_POST, observe)
+    try:
+        if outcome == "error":
+            with pytest.raises(ValueError, match="provider failed"):
+                _process_message_conversation(manager, False, "markdown", None)
+        else:
+            _process_message_conversation(manager, False, "markdown", None)
+    finally:
+        unregister_hook("observe_cli_step", HookType.STEP_POST)
+    assert seen == (["answer"] if outcome == "reply" else [])
