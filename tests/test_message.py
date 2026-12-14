@@ -1222,3 +1222,56 @@ def test_format_max_length_all_blank_keeps_sender(monkeypatch, content: str) -> 
     preview = Message("assistant", content).format(max_length=100)
     assert preview.startswith("Assistant:")
     assert preview.endswith("...")
+
+
+@pytest.mark.parametrize("projection", [False, True])
+@pytest.mark.timeout(3)
+def test_print_msg_bounds_large_console_echo(monkeypatch, projection: bool) -> None:
+    """Clip before formatting/highlighting, without changing stored content."""
+    from rich.console import Console
+
+    from gptme.message import print_msg
+
+    content = "x" * 300_000
+    msg = Message(
+        "user",
+        "stored content" if projection else content,
+        terminal_display_content=content if projection else None,
+    )
+    original = msg.to_dict()
+    captured = StringIO()
+    monkeypatch.setattr("gptme.message.console", Console(file=captured, width=120))
+    assert print_msg(msg) == 1
+    output = captured.getvalue()
+    assert len(output) < 10_000
+    assert "more chars]" in output
+    assert msg.to_dict() == original
+    assert msg.terminal_display_content == (content if projection else None)
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["hello world\n" * 100, "x" * 4096, "", "```python\nprint('hello')\n```"],
+)
+def test_echo_clipping_preserves_normal_content(content: str) -> None:
+    from gptme.message import _clip_for_echo
+
+    assert _clip_for_echo(content) == content
+
+
+@pytest.mark.parametrize("content", ["x" * 200_001, "x\n" * 150_000, "x" * 4097 + "\n"])
+def test_echo_clipping_respects_total_budget(content: str) -> None:
+    from gptme.message import _clip_for_echo
+
+    clipped = _clip_for_echo(content)
+    assert len(clipped) <= 200_000
+    assert "... [" in clipped
+
+
+def test_print_msg_large_json_is_not_clipped(capsys, monkeypatch) -> None:
+    from gptme.message import print_msg
+
+    monkeypatch.setattr("gptme.message.is_output_json", lambda: True)
+    content = "x" * 300_000
+    assert print_msg(Message("user", content, terminal_display_content="preview")) == 1
+    assert json.loads(capsys.readouterr().out)["content"] == content

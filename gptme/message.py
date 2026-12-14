@@ -940,6 +940,43 @@ def format_msgs(
     return outputs
 
 
+# Bound input before terminal formatting: Rich's repr highlighter is quadratic
+# on long whitespace-free lines. These limits affect the echo, not stored data.
+_ECHO_MAX_LINE = 4096
+_ECHO_MAX_CHARS = 200_000
+_ECHO_TRUNCATED = "\n... [output truncated for display]"
+
+
+def _clip_for_echo(text: str) -> str:
+    if len(text) <= _ECHO_MAX_LINE:
+        return text
+    # Slice before splitting so even enormous messages need only bounded work.
+    prefix = text[:_ECHO_MAX_CHARS]
+    lines = []
+    for line in prefix.split("\n"):
+        if len(line) > _ECHO_MAX_LINE:
+            line = (
+                f"{line[:_ECHO_MAX_LINE]}... [{len(line) - _ECHO_MAX_LINE} more chars]"
+            )
+        lines.append(line)
+    clipped = "\n".join(lines)
+    if len(text) > len(prefix) or len(clipped) > _ECHO_MAX_CHARS:
+        clipped = clipped[: _ECHO_MAX_CHARS - len(_ECHO_TRUNCATED)] + _ECHO_TRUNCATED
+    return clipped
+
+
+def _clip_msg_for_echo(msg: Message) -> Message:
+    content = (
+        msg.terminal_display_content
+        if msg.terminal_display_content is not None
+        else msg.content
+    )
+    clipped = _clip_for_echo(content)
+    if clipped == content:
+        return msg
+    return dataclasses.replace(msg, content=clipped, terminal_display_content=clipped)
+
+
 def print_msg(
     msg: Message | list[Message],
     oneline: bool = False,
@@ -989,7 +1026,9 @@ def print_msg(
         sys.stdout.flush()
         return shown
 
-    msgstrs = format_msgs(msgs, highlight=highlight, oneline=oneline)
+    msgstrs = format_msgs(
+        [_clip_msg_for_echo(m) for m in msgs], highlight=highlight, oneline=oneline
+    )
     skipped_hidden = 0
     shown = 0
     for m, s in zip(msgs, msgstrs):
