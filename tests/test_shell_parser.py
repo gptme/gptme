@@ -114,6 +114,25 @@ def test_error_recovery_never_executes_partial_tree(script: str) -> None:
         split_commands(script)
 
 
+@pytest.mark.parametrize(
+    "script",
+    [
+        "cat > out.txt <<EOF\nline1\n  EOF\n",  # indented terminator
+        "cat > out.txt <<EOF\nline1\n",  # missing terminator
+    ],
+)
+def test_unterminated_heredoc_is_rejected(script: str) -> None:
+    """An unterminated here-document must not reach the persistent shell.
+
+    ``bash -n`` exits 0 for it (only warning that the document is delimited by
+    end-of-file), so accepting it would let the open heredoc swallow the
+    completion trailer into the target file and hang until the timeout
+    (gptme/gptme#6152).
+    """
+    with pytest.raises(ValueError, match="here-document"):
+        split_commands(script)
+
+
 def test_logical_line_continuation_and_comment_boundaries() -> None:
     continued = "echo a; " + "\\\n" + "echo b"
     assert split_commands(continued + "\necho c") == [continued, "echo c"]

@@ -4265,6 +4265,19 @@ def _bash_syntax_error(
             ) from e
         return fallback
     if result.returncode == 0:
+        # `bash -n` exits 0 for a here-document whose delimiter never appears,
+        # warning only on stderr that the document is delimited by end-of-file.
+        # In the persistent shell that open here-document swallows the appended
+        # completion trailer into the user's target file and hangs until the
+        # command timeout, so treat the warning as a syntax error rather than
+        # sending the fragment to the shell (gptme/gptme#6152).
+        if re.search(
+            r"here-document at line \d+ delimited by end-of-file", result.stderr
+        ):
+            message = re.sub(
+                r"^\S*bash: ", "", result.stderr.strip(), flags=re.MULTILINE
+            )
+            return message or "bash -n accepted an unterminated here-document"
         return None
     # "/usr/bin/bash: line 2: syntax error ..." -> "line 2: syntax error ..."
     message = re.sub(r"^\S*bash: ", "", result.stderr.strip(), flags=re.MULTILINE)
