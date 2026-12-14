@@ -131,8 +131,9 @@ class SandboxConfig:
                     parsed = int(raw_timeout)
                 except ValueError:
                     parsed = 0
-                # 0 or negative would time out every execution immediately.
-                if parsed > 0:
+                # Non-positive values time out immediately; larger values overflow
+                # poll()'s signed 32-bit millisecond timeout in communicate().
+                if 0 < parsed <= 2_147_483:
                     timeout = parsed
                 else:
                     logger.warning(

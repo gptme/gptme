@@ -1,8 +1,14 @@
 """A malformed or empty GPTME_SANDBOX_TIMEOUT must not break SandboxConfig.from_env()."""
 
+import subprocess
+import sys
+from contextlib import ExitStack
+from pathlib import Path
+from typing import Any
+
 import pytest
 
-from gptme.sandbox import SandboxConfig
+from gptme.sandbox import SandboxConfig, sandbox_exec_python
 
 
 @pytest.mark.parametrize("backend", ["none", "docker", "wasmtime"])
@@ -17,3 +23,52 @@ def test_valid_sandbox_timeout_is_used(monkeypatch):
     monkeypatch.setenv("GPTME_SANDBOX", "docker")
     monkeypatch.setenv("GPTME_SANDBOX_TIMEOUT", "7")
     assert SandboxConfig.from_env().timeout == 7
+
+
+@pytest.mark.parametrize("backend", ["docker", "wasmtime"])
+@pytest.mark.parametrize("value", ["2147484", "999999999", "1" + "0" * 400])
+def test_oversized_sandbox_timeout_falls_back(
+    monkeypatch: pytest.MonkeyPatch, backend: str, value: str
+) -> None:
+    monkeypatch.setenv("GPTME_SANDBOX", backend)
+    monkeypatch.setenv("GPTME_SANDBOX_TIMEOUT", value)
+    assert SandboxConfig.from_env().timeout == 30
+
+
+@pytest.mark.parametrize("backend", ["docker", "wasmtime"])
+def test_largest_poll_safe_timeout_is_used(
+    monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    monkeypatch.setenv("GPTME_SANDBOX", backend)
+    monkeypatch.setenv("GPTME_SANDBOX_TIMEOUT", "2147483")
+    assert SandboxConfig.from_env().timeout == 2_147_483
+
+
+@pytest.mark.slow
+def test_large_env_timeout_does_not_break_python_execution(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("GPTME_SANDBOX", "docker")
+    monkeypatch.setenv("GPTME_SANDBOX_TIMEOUT", "999999999")
+    config = SandboxConfig.from_env(workspace=tmp_path)
+    real_popen = subprocess.Popen
+
+    # Replace only Docker startup: retain real pipes and communicate() so the
+    # environment value reaches CPython's polling timeout conversion.
+    with ExitStack() as processes:
+
+        def start_local_python(cmd: list[str], **kwargs: Any) -> subprocess.Popen[str]:
+            assert cmd[:2] == ["docker", "run"]
+            return processes.enter_context(
+                real_popen(
+                    [
+                        sys.executable,
+                        "-c",
+                        "import time; time.sleep(0.05); print('ok')",
+                    ],
+                    **kwargs,
+                )
+            )
+
+        monkeypatch.setattr("gptme.sandbox.subprocess.Popen", start_local_python)
+        assert sandbox_exec_python(config, "print('ok')") == ("ok\n", "", 0)
