@@ -1681,7 +1681,8 @@ class LogManager:
             if trace_path is not None:
                 paths.add(trace_path)
             for path in paths:
-                with path.open("rb") as f:
+                # Windows requires a writable handle for fsync.
+                with path.open("r+b" if os.name == "nt" else "rb") as f:
                     os.fsync(f.fileno())
             event_dirs = {self.logdir}
             if branches:
