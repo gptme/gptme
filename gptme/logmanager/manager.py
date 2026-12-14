@@ -392,6 +392,9 @@ class Log:
             ):
                 return False
             with output.open("rb") as file:
+                # An edit can replace the inode without changing byte length.
+                if self._replaced(os.fstat(file.fileno())):
+                    return False
                 file.seek(-1, os.SEEK_END)
                 if file.read(1) != b"\n":
                     return False
@@ -505,7 +508,7 @@ class Log:
         child = hashlib.sha256(b"".join(prefix)).hexdigest()
         return marker == f"{self._edit_parent()}:{child}".encode()
 
-    def _undone_prefix(self, output: Path) -> tuple[Message, ...] | None:
+    def _undone_prefix(self, output: Path) -> "Log | None":
         """History left by a verified same-length edit or a shorter undo.
 
         Another manager's undo replaces the file (new inode) with a strict
@@ -554,9 +557,16 @@ class Log:
                 on_disk.append(msg)
         except (OSError, ValueError):
             return None
+        snapshot = Log(
+            messages=on_disk,
+            persisted=tuple(on_disk),
+            persisted_path=output.resolve(),
+            persisted_size=len(raw_bytes),
+            persisted_file_id=(current.st_dev, current.st_ino),
+        )
         if len(on_disk) >= len(self.persisted):
             if self._matches_edit(output, raw_bytes):
-                return tuple(on_disk)
+                return snapshot
             return None
         from ..util.file_storage import get_stored_path
 
@@ -581,7 +591,7 @@ class Log:
             candidate = disk.replace(file_hashes=hashes)
             if candidate.to_dict() != json.loads(json.dumps(old.to_dict())):
                 return None
-        return tuple(on_disk)
+        return snapshot
 
     def _retry_undo_rebase(self, output: Path, rebase: _UndoRebase) -> "Log | None":
         """Sync a known published prefix, preserving any append to that prefix."""
@@ -765,9 +775,11 @@ class Log:
         resume_cursor: tuple[int, int | None, tuple[int, int] | None] | None = None
         undone = self._undone_prefix(output) if append and not append_safe else None
         if undone is not None:
-            # Another manager edited or undid messages. Keep their published
-            # history and add only our unsaved messages after it.
             messages = [*undone, *messages[len(self.persisted) :]]
+            if len(undone) >= len(self.persisted):
+                # Rebase on the verified edit cursor. Normal append handling
+                # picks up growth since the read without replacing a live inode.
+                return undone.replace(messages=messages).write_jsonl(path, append=True)
         elif append and not append_safe:
             # Keep appends that landed after our snapshot. Without this the
             # size/id mismatch below would rewrite the transcript from our

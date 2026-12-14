@@ -368,7 +368,7 @@ def test_compacted_replacement_keeps_foreign_messages(tmp_path: Path) -> None:
     jsonl_file = tmp_path / "conversation.jsonl"
     stale = _stale_with_tail(jsonl_file)
     original = jsonl_file.read_bytes()
-    jsonl_file.write_bytes(original.rstrip(b"\n") + b" " * 10000 + b"\n")
+    jsonl_file.write_bytes(original.rstrip(b"\r\n") + b" " * 10000 + b"\n")
     real_append = manager_module._append_payload_if_size
     replaced = False
 

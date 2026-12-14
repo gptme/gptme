@@ -453,3 +453,27 @@ def test_append_during_edit_snapshot_keeps_both_writers(
     stale.append(Message("user", "pending")).write_jsonl(path, append=True)
     assert injected
     assert _contents(path) == ["edited", "concurrent", "pending"]
+
+
+def test_append_after_edit_snapshot_preserves_live_inode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "before")]).write_jsonl(path)
+    editor = (
+        Log.read_jsonl(path).pop().append(Message("user", "edited")).write_jsonl(path)
+    )
+    original = Log._matches_edit
+
+    def append_after_read(self: Log, output: Path, raw: bytes) -> bool:
+        nonlocal editor
+        assert original(self, output, raw)
+        editor = editor.append(Message("user", "z")).write_jsonl(path, append=True)
+        return True
+
+    monkeypatch.setattr(Log, "_matches_edit", append_after_read)
+    saved = stale.append(Message("user", "pending")).write_jsonl(path, append=True)
+    assert saved.persisted_file_id == editor.persisted_file_id
+    assert [m.content for m in saved] == ["edited", "z", "pending"]
+    editor.append(Message("assistant", "next")).write_jsonl(path, append=True)
+    assert _contents(path) == ["edited", "z", "pending", "next"]
