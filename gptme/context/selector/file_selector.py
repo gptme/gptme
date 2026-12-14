@@ -319,11 +319,15 @@ def select_relevant_files(
         ):
             # The keyword pre-filter only sees terms from the last few messages,
             # so files ranked by older mentions or git status can all be dropped
-            # before the LLM ever sees them. They were ranked for this
-            # conversation, so use that ranking rather than selecting nothing
+            # before the LLM ever sees them. Keep those signals in scored order,
+            # but don't fill context with unrelated clean workspace files
             # (gptme/gptme#5138 item 9). An empty LLM refinement stays empty.
-            logger.debug("Hybrid pre-filter kept no files, using scored ranking")
-            return [item.path for item, _ in scored_items[:max_files]]
+            logger.debug("Hybrid pre-filter kept no files, using active scored files")
+            return [
+                item.path
+                for item, _ in scored_items
+                if item.mention_count > 0 or item.path in git_status_map
+            ][:max_files]
         return [cast(FileItem, item).path for item in selected]
     except Exception as e:
         logger.error(f"Context selector failed: {e}, falling back to scored ranking")

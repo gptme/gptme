@@ -244,24 +244,29 @@ class TestSelectRelevantFiles:
         # old.py should rank first despite being older (3 mentions vs 1)
         assert selected[0] == temp_files["old_py"]
 
+    @pytest.mark.slow
     def test_hybrid_keeps_ranked_files_when_recent_messages_lack_keywords(
-        self, tmp_path_factory: pytest.TempPathFactory
-    ):
+        self, tmp_path: Path
+    ) -> None:
         """Mentions older than the query window must not empty the hybrid result.
 
         The keyword pre-filter only sees the last five messages, so a file ranked
         by earlier mentions used to come back as ``[]`` (gptme/gptme#5138 item 9).
         """
-        # pytest's tmp_path names this test, so its words would match the query.
-        ws = tmp_path_factory.mktemp("ws")
+        ws = tmp_path
         subprocess.run(["git", "init", "-q", str(ws)], check=True)
         module = ws / "important_module.py"
         module.write_text("x = 1\n")
         (ws / "other.py").write_text("y = 2\n")
         subprocess.run(["git", "-C", str(ws), "add", module.name], check=True)
-        msgs = [Message("user", "look at important_module.py") for _ in range(5)]
-        msgs += [Message("assistant", "sure, running the suite now for you")] * 4
-        msgs.append(Message("user", "please run the failing tests again"))
+        msgs = [
+            Message("user", "look at important_module.py", files=[module])
+            for _ in range(5)
+        ]
+        # Short acknowledgments produce an empty query regardless of basetemp's
+        # path keywords, so this always exercises the empty pre-filter branch.
+        msgs += [Message("assistant", "done")] * 4
+        msgs.append(Message("user", "ok"))
 
         rule = select_relevant_files(
             msgs,
@@ -269,15 +274,73 @@ class TestSelectRelevantFiles:
             use_selector=True,
             config=FileSelectorConfig(strategy="rule"),
         )
-        hybrid = select_relevant_files(
-            msgs,
-            workspace=ws,
-            use_selector=True,
-            config=FileSelectorConfig(strategy="hybrid"),
-        )
+        with patch("gptme.llm.reply") as reply:
+            hybrid = select_relevant_files(
+                msgs,
+                workspace=ws,
+                use_selector=True,
+                config=FileSelectorConfig(strategy="hybrid"),
+            )
 
+        reply.assert_not_called()
         assert rule == [module]
         assert hybrid == rule
+
+    @pytest.mark.slow
+    @pytest.mark.parametrize("signal", ["mentioned", "staged", "modified", "none"])
+    def test_hybrid_fallback_excludes_unrelated_clean_files(
+        self, tmp_path: Path, signal: str
+    ) -> None:
+        """An empty pre-filter retains active files, not arbitrary workspace files."""
+        ws = tmp_path
+        subprocess.run(["git", "init", "-q", str(ws)], check=True)
+        module = ws / "important_module.py"
+        module.write_text("x = 1\n")
+        unrelated = ws / "unrelated.py"
+        unrelated.write_text("y = 2\n")
+        subprocess.run(["git", "-C", str(ws), "add", "."], check=True)
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(ws),
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "-qm",
+                "Initial files",
+            ],
+            check=True,
+        )
+        msgs = []
+        if signal == "mentioned":
+            msgs = [Message("user", "look at important_module.py", files=[module])]
+        elif signal in {"staged", "modified"}:
+            module.write_text("x = 3\n")
+            if signal == "staged":
+                subprocess.run(["git", "-C", str(ws), "add", module.name], check=True)
+
+        # These are actual keyword-less turns through query=None, not a mock of
+        # HybridSelector. Even a basetemp containing query words cannot match.
+        msgs += [Message("assistant", "done")] * 4 + [Message("user", "ok")]
+
+        with patch("gptme.llm.reply") as reply:
+            selected = select_relevant_files(
+                msgs,
+                workspace=ws,
+                max_files=2,
+                use_selector=True,
+                config=FileSelectorConfig(strategy="hybrid"),
+            )
+
+        reply.assert_not_called()
+        assert selected == ([] if signal == "none" else [module])
 
     @pytest.mark.parametrize(
         ("response_content", "falls_back"),
