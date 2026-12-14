@@ -12,6 +12,7 @@ import type { Message, MessageRole, StreamingMessage } from '@/types/conversatio
 import { observable } from '@legendapp/state';
 import { SettingsProvider } from '@/contexts/SettingsContext';
 import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
+import { TooltipProvider } from '@/components/ui/tooltip';
 
 jest.mock('../ChatInput', () => ({
   ChatInput: ({ value, onChange, onEditSave, onEditCancel }: any) => (
@@ -68,6 +69,35 @@ describe('ChatMessage', () => {
   const renderWithProviders = (component: React.ReactElement) => {
     return render(<SettingsProvider>{component}</SettingsProvider>);
   };
+
+  it.each([
+    ['attachments/notes#2.png', 'attachments/notes%232.png'],
+    ['attachments/report?.pdf', 'attachments/report%3F.pdf'],
+    ['attachments/a #?/résumé%20.txt', 'attachments/a%20%23%3F/r%C3%A9sum%C3%A9%2520.txt'],
+  ])('encodes attachment URL segments for %s', (filename, encodedPath) => {
+    const message$ = observable<Message>({ role: 'user', content: '', files: [filename] });
+    renderWithProviders(
+      <TooltipProvider>
+        <ChatMessage message$={message$} conversationId="notes #2?" />
+      </TooltipProvider>
+    );
+    const expectedUrl = `http://localhost:5700/api/v2/conversations/notes%20%232%3F/files/${encodedPath}`;
+    const displayName = filename.split('/').pop()!;
+
+    if (filename.endsWith('.png')) {
+      expect(screen.getByRole('img', { name: displayName })).toHaveAttribute('src', expectedUrl);
+    } else {
+      expect(screen.getByRole('link', { name: 'Download' })).toHaveAttribute('href', expectedUrl);
+      expect(screen.getByRole('link', { name: 'Download' })).toHaveAttribute(
+        'download',
+        displayName
+      );
+      expect(screen.getByRole('link', { name: 'Open in new tab' })).toHaveAttribute(
+        'href',
+        expectedUrl
+      );
+    }
+  });
 
   it('renders nothing once its row leaves the log (gptme#5743)', () => {
     const log$ = observable<Message[]>([{ role: 'user', content: 'queued', timestamp: 'a' }]);
