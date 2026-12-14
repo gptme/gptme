@@ -984,6 +984,41 @@ def test_staging_rejects_partial_xattr_support(
     assert not list(tmp_path.glob(".patch-many-*"))
 
 
+def test_staging_removes_inherited_xattrs(tmp_path, monkeypatch):
+    target = tmp_path / "target"
+    target.write_bytes(b"alpha\n")
+    attrs = {target: {"user.source": b"source value"}}
+    removed = []
+
+    def listxattr(path):
+        # Replacement and rollback files may inherit a different ACL or xattr.
+        return list(attrs.setdefault(path, {"user.inherited": b"inherited value"}))
+
+    def removexattr(path, name):
+        removed.append((path, name))
+        del attrs[path][name]
+
+    monkeypatch.setattr(os, "listxattr", listxattr, raising=False)
+    monkeypatch.setattr(os, "removexattr", removexattr, raising=False)
+    monkeypatch.setattr(
+        os, "getxattr", lambda path, name: attrs[path][name], raising=False
+    )
+    monkeypatch.setattr(
+        os,
+        "setxattr",
+        lambda path, name, value: attrs[path].__setitem__(name, value),
+        raising=False,
+    )
+    messages = list(execute_patch_many_impl([(target, Patch("alpha", "ALPHA"))]))
+    assert "Applied" in messages[0].content
+    assert target.read_bytes() == b"ALPHA\n"
+    assert len(removed) == 2  # Both replacement and rollback snapshot.
+    for path, name in removed:
+        assert name == "user.inherited"
+        assert attrs[path] == {"user.source": b"source value"}
+    assert list(tmp_path.iterdir()) == [target]
+
+
 def test_staging_preserves_posix_access_acl(tmp_path, monkeypatch):
     import struct
 
