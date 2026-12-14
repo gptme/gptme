@@ -2413,6 +2413,28 @@ def api_conversation(conversation_id: str):
     return resp
 
 
+def _validate_chat_config_types(chat: dict) -> str | None:
+    """Reject wrongly typed config.chat fields that would otherwise 500.
+
+    ChatConfig.from_dict does not type-check these, so a bad type surfaces
+    later as a TypeError/OSError inside model or tool resolution.
+    """
+    model = chat.get("model")
+    if model is not None and not isinstance(model, str):
+        return "'config.chat.model' must be a string"
+    tools = chat.get("tools")
+    if tools is not None and not (
+        isinstance(tools, list) and all(isinstance(t, str) for t in tools)
+    ):
+        return "'config.chat.tools' must be a list of strings"
+    workspace = chat.get("workspace")
+    if workspace is not None and (
+        not isinstance(workspace, str) or "\x00" in workspace or len(workspace) > 4096
+    ):
+        return "'config.chat.workspace' must be a path string (max 4096 chars)"
+    return None
+
+
 @v2_api.route("/api/v2/conversations/<string:conversation_id>", methods=["PUT"])
 @require_auth
 @api_doc(
@@ -2535,6 +2557,8 @@ def api_conversation_put(conversation_id: str):
     if not isinstance(config_dict["chat"], dict):
         return flask.jsonify({"error": "'config.chat' must be an object"}), 400
     config_dict["chat"].setdefault("workspace", "@log")
+    if type_error := _validate_chat_config_types(config_dict["chat"]):
+        return flask.jsonify({"error": type_error}), 400
     # A new conversation starts at Ask: session approval is granted per
     # conversation through the approval-policy endpoint, never copied in.
     config_dict["chat"].pop("approval_policy", None)
