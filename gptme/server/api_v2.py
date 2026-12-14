@@ -2540,11 +2540,16 @@ def api_conversation(conversation_id: str):
                 {"error": f"Conversation not found: {conversation_id}"}
             ), 404
         with chat_config_lock(logdir):
+            # A GET only materializes a missing config.toml. Re-saving an
+            # existing one would persist whatever the lenient read dropped
+            # (legacy/invalid values, a workspace this host cannot resolve,
+            # values from a newer gptme): a read must not delete saved data.
+            had_config = (logdir / "config.toml").exists()
             chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
             # An unreadable saved config comes back without a logdir so that
             # nothing overwrites it; there is nothing to persist, and the GET
             # must still succeed.
-            if chat_config._logdir is not None:
+            if chat_config._logdir is not None and not had_config:
                 try:
                     chat_config = chat_config.save()
                 except OSError as e:

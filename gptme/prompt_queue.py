@@ -274,10 +274,12 @@ def _drain_prompts(
                 remaining.append(line)
                 continue
             try:
-                # Undecodable bytes survive the read as lone surrogates; a line
-                # carrying them is corrupt, so keep it rather than drain it.
-                line.encode("utf-8")
                 record = json.loads(line)
+                # Lone surrogates make a line corrupt, so keep it rather than
+                # drain it. They come from undecodable bytes (surrogateescape
+                # read) or from JSON escapes such as "\udcff" in an ASCII line;
+                # encoding the decoded record catches both.
+                json.dumps(record, ensure_ascii=False).encode("utf-8")
             except (ValueError, RecursionError):
                 logger.warning("Skipping malformed queued prompt in %s", queue_path)
                 remaining.append(line)

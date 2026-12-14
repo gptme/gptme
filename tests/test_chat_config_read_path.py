@@ -119,3 +119,29 @@ def test_unreadable_config_is_not_overwritten_by_get(client, logs):
     d = _mkconv(logs, "c", raw)
     client.get("/api/v2/conversations/c")
     assert (d / "config.toml").read_bytes() == raw
+
+
+@pytest.mark.parametrize(
+    "toml",
+    [
+        b'[chat]\nmodel = "openai/gpt-4o"\ntemperature = "0.7"\n',
+        # host-dependent failure: the path may resolve on the machine that wrote it
+        b'[chat]\nmodel = "openai/gpt-4o"\nworkspace = "~nouser/x"\n',
+        # a value only a newer gptme accepts
+        b'[chat]\nmodel = "openai/gpt-4o"\nreasoning_effort = "ultra"\n',
+    ],
+    ids=["legacy-type", "unresolvable-workspace", "newer-enum"],
+)
+def test_get_does_not_persist_dropped_values(client, logs, toml):
+    d = _mkconv(logs, "c", toml)
+    assert client.get("/api/v2/conversations/c").status_code == 200
+    assert (d / "config.toml").read_bytes() == toml
+    assert not (d / "workspace").is_symlink()
+
+
+def test_get_still_materializes_a_missing_config(client, logs):
+    d = logs / "c"
+    d.mkdir()
+    (d / "conversation.jsonl").write_text(json.dumps(ROW) + "\n")
+    assert client.get("/api/v2/conversations/c").status_code == 200
+    assert (d / "config.toml").exists()

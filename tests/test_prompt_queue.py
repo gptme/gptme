@@ -243,3 +243,13 @@ def test_prompt_queue_keeps_json_line_with_raw_invalid_bytes(tmp_path):
     # Draining it would hand lone surrogates to the conversation and the model.
     assert drain_prompt_queue(tmp_path) == []
     assert (tmp_path / "prompt-queue.jsonl").read_bytes() == raw
+
+
+def test_prompt_queue_keeps_json_line_with_escaped_lone_surrogate(tmp_path):
+    from gptme.prompt_queue import drain_prompt_queue
+
+    # Pure ASCII, but json.loads yields a lone U+DCFF.
+    raw = b'{"role": "user", "content": "a\\udcffb", "branch": "main"}\n'
+    (tmp_path / "prompt-queue.jsonl").write_bytes(raw)
+    assert drain_prompt_queue(tmp_path) == []
+    assert (tmp_path / "prompt-queue.jsonl").read_bytes() == raw
