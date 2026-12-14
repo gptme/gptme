@@ -1,3 +1,4 @@
+import contextvars
 import hashlib
 import importlib
 import io
@@ -39,6 +40,7 @@ from .types import (
 
 if TYPE_CHECKING:
     from ..message import Message
+    from ..tools import ToolFormat
 
 logger = logging.getLogger(__name__)
 
@@ -57,22 +59,47 @@ def _configure_worker_logging(cli_logging: bool) -> None:
     configure_logging()
 
 
-def count_tool_calls(messages: list["Message"]) -> int:
+def count_tool_calls(
+    messages: list["Message"],
+    *,
+    tool_format: "ToolFormat | None" = None,
+    tools: list[str] | None = None,
+) -> int:
     """Count runnable tool calls in a conversation log.
 
     Mirrors ``execute_msg`` semantics: only assistant messages can run tools,
     and only runnable tool-uses are counted. This is the per-task tool-efficiency
     signal — for equal completion, fewer tool calls is a cheaper, faster session.
-    """
-    from ..tools import ToolUse
 
-    return sum(
-        1
-        for msg in messages
-        if msg.role == "assistant"
-        for tu in ToolUse.iter_from_content(msg.content)
-        if tu.is_runnable
-    )
+    Parsing depends on the loaded tools and the tool format. ``execute()`` runs
+    in a worker that never loads tools, so it passes the agent's ``tool_format``
+    and ``tools`` (``None`` = default set); they are loaded in an isolated
+    context that does not leak into the caller. MCP servers are not started,
+    so MCP tool calls are not counted. Without ``tool_format`` the caller's
+    context is used as-is.
+    """
+    from ..tools import ToolUse, clear_tools, init_tools
+    from ..tools.base import set_tool_format
+
+    def count() -> int:
+        return sum(
+            1
+            for msg in messages
+            if msg.role == "assistant"
+            for tu in ToolUse.iter_from_content(msg.content)
+            if tu.is_runnable
+        )
+
+    if tool_format is None:
+        return count()
+
+    def count_isolated() -> int:
+        clear_tools()
+        set_tool_format(tool_format)
+        init_tools(tools, include_mcp=False)
+        return count()
+
+    return contextvars.copy_context().run(count_isolated)
 
 
 class ProcessSuccess(TypedDict):
@@ -596,7 +623,9 @@ def execute(
             except Exception as e:
                 print(f"Error while loading conversation log: {e}")
                 messages = []
-            tool_calls = count_tool_calls(messages)
+            tool_calls = count_tool_calls(
+                messages, tool_format=agent.tool_format, tools=agent.tools
+            )
 
             check_log = test.get("check_log", {})
             if check_log and not download_failed:

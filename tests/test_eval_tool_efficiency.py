@@ -35,6 +35,48 @@ def test_count_tool_calls_counts_runnable_assistant_tooluses():
     assert count_tool_calls(messages) == 2
 
 
+def test_count_tool_calls_loads_agent_tools_in_unloaded_worker():
+    """execute() counts in a worker that never loads tools or sets a format.
+
+    Without the agent's format and tools, every local eval reported 0 calls,
+    native or markdown. Counting must not leak tool state into the caller.
+    """
+    import contextvars
+
+    from gptme.tools import clear_tools, get_tools
+
+    native = [
+        Message("user", "Write hello.py"),
+        Message(
+            "assistant",
+            '\n@save(call_1): {"path": "hello.py", "content": "print(1)"}',
+        ),
+        Message("assistant", '\n@shell(call_2): {"command": "python3 hello.py"}'),
+    ]
+    markdown = [
+        Message("assistant", "```save hello.py\nprint(1)\n```"),
+        Message("assistant", "```shell\npython3 hello.py\n```"),
+    ]
+
+    def in_unloaded_worker() -> tuple[int, int, int, int]:
+        clear_tools()
+        counts = (
+            count_tool_calls(native),
+            count_tool_calls(native, tool_format="tool", tools=["save", "shell"]),
+            count_tool_calls(markdown, tool_format="markdown", tools=["save", "shell"]),
+            len(get_tools()),
+        )
+        return counts
+
+    unloaded, native_n, markdown_n, leaked = contextvars.copy_context().run(
+        in_unloaded_worker
+    )
+    assert unloaded == 0
+    assert native_n == 2
+    assert markdown_n == 2
+    assert leaked == 0
+
+
 def test_count_tool_calls_empty():
     """No messages (e.g. a log that failed to load) yields zero."""
     assert count_tool_calls([]) == 0
