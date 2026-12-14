@@ -4223,6 +4223,37 @@ def _shorten_stdout(
     return result
 
 
+_HEREDOC_EOF_WARNING_RE = re.compile(
+    r"here-document at line \d+ delimited by end-of-file"
+)
+
+
+def _heredoc_swallows_trailer(bash: str, script: str, env: dict[str, str]) -> bool:
+    """Whether an end-of-file-delimited here-document eats text after the script.
+
+    ``bash -n`` warns about a here-document whose delimiter never appears, but it
+    emits the same warning for one a surrounding ``$(...)`` already closes, where
+    the delimiter line ends in ``)`` and the rest of the script parses normally.
+    Appending a token that is a top-level syntax error tells the two apart: if
+    bash still accepts the script, the token was swallowed as here-document
+    content, so the open document really does run to end-of-file.
+    """
+    try:
+        probe = subprocess.run(
+            [bash, "-n"],
+            input=script + "\n}\n",
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        # Cannot distinguish the two cases; keep the fail-closed behaviour.
+        return True
+    return probe.returncode == 0
+
+
 def _bash_syntax_error(
     script: str, fallback: str | None, strict: bool = False
 ) -> str | None:
@@ -4254,6 +4285,7 @@ def _bash_syntax_error(
         # non-English LANG/LC_MESSAGES and would then never match. LANGUAGE is
         # pinned too: gettext ignores it under a C locale (verified on glibc),
         # but setting it makes the pin independent of that precedence rule.
+        check_env = {**os.environ, "LC_ALL": "C", "LANG": "C", "LANGUAGE": "C"}
         result = subprocess.run(
             [bash, "-n"],
             input=script,
@@ -4261,7 +4293,7 @@ def _bash_syntax_error(
             text=True,
             timeout=10,
             check=False,
-            env={**os.environ, "LC_ALL": "C", "LANG": "C", "LANGUAGE": "C"},
+            env=check_env,
         )
     except (OSError, subprocess.SubprocessError) as e:
         if strict:
@@ -4277,8 +4309,8 @@ def _bash_syntax_error(
         # completion trailer into the user's target file and hangs until the
         # command timeout, so treat the warning as a syntax error rather than
         # sending the fragment to the shell (gptme/gptme#6152).
-        if re.search(
-            r"here-document at line \d+ delimited by end-of-file", result.stderr
+        if _HEREDOC_EOF_WARNING_RE.search(result.stderr) and _heredoc_swallows_trailer(
+            bash, script, check_env
         ):
             message = re.sub(
                 r"^\S*bash: ", "", result.stderr.strip(), flags=re.MULTILINE

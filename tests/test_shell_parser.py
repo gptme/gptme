@@ -133,6 +133,19 @@ def test_unterminated_heredoc_is_rejected(script: str) -> None:
         split_commands(script)
 
 
+def test_heredoc_closed_by_command_substitution_is_accepted() -> None:
+    """A here-document closed by a surrounding ``$(...)`` is not unterminated.
+
+    bash still warns that it was "delimited by end-of-file" because the
+    delimiter line ends in ``)``, but the rest of the script parses normally, so
+    rejecting it would break a common idiom.
+    """
+    from gptme.tools import shell as shell_module
+
+    script = 'msg=$(cat <<EOF\nhello\nEOF)\necho "[$msg]"\n'
+    assert shell_module._bash_syntax_error(script, fallback=None) is None
+
+
 def test_bash_n_check_pins_locale(monkeypatch) -> None:
     """The `bash -n` subprocess must run under a C locale.
 
