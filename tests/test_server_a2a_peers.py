@@ -741,12 +741,14 @@ def test_corrupt_ledger_rejects_new_owner_task_before_dispatch(peers, monkeypatc
     assert list(root.glob("*/a2a_origin.json")) == []
 
 
-def test_underscore_peer_header_never_reaches_request_peer(monkeypatch):
-    """Traefik deletes only the hyphenated peer headers; the server must drop
-    underscore spellings itself (gptme/gptme-cloud#1662 review).
+@pytest.mark.slow
+def test_werkzeug_drops_underscore_peer_headers(monkeypatch):
+    """Pin Werkzeug's underscore-header filtering (gptme/gptme-cloud#1662).
 
-    Uses the real Werkzeug server, which ``python -m gptme.server`` runs, since
-    the test client bypasses the WSGI environ mapping that drops them.
+    The Flask test client bypasses the socket-to-WSGI environ mapping, so use
+    a real Werkzeug server. This tests that dependency's behaviour only, not
+    gptme's startup path or production middleware. Switching production to a
+    different WSGI server requires a separate check of its header handling.
     """
     import http.client
     import threading
