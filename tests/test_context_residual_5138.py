@@ -169,6 +169,8 @@ def test_symlink_workspace_no_duplicates_and_preserves_git_boost(
 
 
 def test_workspace_discovery_excludes_external_symlink(tmp_path: Path) -> None:
+    import subprocess
+
     from gptme.context.selector.file_selector import get_workspace_files
 
     workspace = tmp_path / "workspace"
@@ -178,6 +180,9 @@ def test_workspace_discovery_excludes_external_symlink(tmp_path: Path) -> None:
     (workspace / "link.txt").symlink_to(outside)
     inside = workspace / "inside.txt"
     inside.write_text("workspace content")
+    # Exercise git discovery explicitly, independent of parent repos or TMPDIR.
+    subprocess.run(["git", "init", "-q"], cwd=workspace, check=True)
+    subprocess.run(["git", "add", "link.txt", "inside.txt"], cwd=workspace, check=True)
     assert get_workspace_files(workspace) == [inside]
 
 
@@ -258,3 +263,49 @@ def test_workspace_discovery_skips_symlink_loop(tmp_path: Path) -> None:
     inside.write_text("workspace content")
     subprocess.run(["git", "add", "loop", "inside.txt"], cwd=tmp_path, check=True)
     assert get_workspace_files(tmp_path) == [inside]
+
+
+@pytest.mark.parametrize("barrier", [False, True])
+def test_phase0_ignores_ui_notices_but_preserves_visible_barriers(
+    barrier: bool,
+) -> None:
+    from gptme.tools.autocompact import estimate_compaction_savings
+    from gptme.tools.autocompact.engine import (
+        prune_stale_tool_outputs,
+        shadow_prune_stale_tool_outputs,
+    )
+
+    model = get_default_model() or get_model("gpt-4")
+    messages = [
+        Message("user", "Inspect the log"),
+        Message("assistant", "```shell\ncat big.log\n```"),
+        Message("system", "hook notice\n" * 400, ui_only=True),
+        Message("system", "another notice", ui_only=True),
+    ]
+    if barrier:
+        messages.append(Message("system", "Follow these additional instructions."))
+    output_idx = len(messages)
+    messages.append(Message("system", "log entry\n" * 400))
+    messages.extend(
+        [
+            Message("user", "Continue"),
+            Message("assistant", "Okay"),
+            Message("user", "Next"),
+        ]
+    )
+    assert 200 < len_tokens(messages[output_idx].content, model.model) < 2000
+
+    pruned, saved = prune_stale_tool_outputs(messages, model.model)
+    shadow = shadow_prune_stale_tool_outputs(messages, model.model)
+    _, estimated, _ = estimate_compaction_savings(messages, limit=500)
+    assert pruned[2:4] == messages[2:4]
+    assert all(d.idx not in (2, 3) for d in shadow)
+    if barrier:
+        assert pruned == messages
+        assert all(d.decision == "keep" and d.idx != output_idx for d in shadow)
+        assert saved == estimated == 0
+    else:
+        assert "[Stale tool output pruned" in pruned[output_idx].content
+        assert [(d.idx, d.decision) for d in shadow] == [(output_idx, "drop")]
+        assert saved > 0
+        assert estimated == shadow[0].tokens_saved > 0

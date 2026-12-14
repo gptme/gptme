@@ -77,7 +77,7 @@ def _is_tool_output(msg: Message, prev: Message | None) -> bool:
     system message immediately after an assistant tool-call. Other ``system``
     messages (agent instructions, knowledge files) must not be pruned.
     """
-    if msg.role != "system":
+    if msg.role != "system" or msg.ui_only:
         return False
     if msg.call_id or "tool_call" in (msg.metadata or {}):
         return True
@@ -178,7 +178,7 @@ def prune_stale_tool_outputs(
             pruned.append(msg)
             continue
 
-        prev = log[idx - 1] if idx > 0 else None
+        prev = _previous_visible_message(log, idx)
         if not _is_tool_output(msg, prev):
             pruned.append(msg)
             continue
@@ -257,7 +257,7 @@ def shadow_prune_stale_tool_outputs(
         if msg.pinned or idx < keep_head:
             continue
 
-        prev = log[idx - 1] if idx > 0 else None
+        prev = _previous_visible_message(log, idx)
         if not _is_tool_output(msg, prev):
             continue
 
