@@ -369,3 +369,34 @@ def test_conversation_logdir_resolves_transcript_paths(
     output = logdir / rel
     output.parent.mkdir(parents=True, exist_ok=True)
     assert _conversation_logdir(output) == logdir
+
+
+@pytest.mark.parametrize("extra", [False, True])
+def test_stale_append_preserves_another_managers_edit(
+    tmp_path: Path, extra: bool
+) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "prompt"), Message("assistant", "x")]).write_jsonl(
+        path
+    )
+    edited = (
+        Log.read_jsonl(path)
+        .pop()
+        .append(Message("assistant", "x-edited"))
+        .write_jsonl(path)
+    )
+    expected = ["prompt", "x-edited"]
+    if extra:
+        edited.append(Message("user", "z")).write_jsonl(path, append=True)
+        expected.append("z")
+    stale.append(Message("user", "y")).write_jsonl(path, append=True)
+    assert _contents(path) == [*expected, "y"]
+
+
+def test_unrelated_replacement_does_not_inherit_edit_marker(tmp_path: Path) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "old")]).write_jsonl(path)
+    Log.read_jsonl(path).pop().append(Message("user", "edit")).write_jsonl(path)
+    Log([Message("user", "other")]).write_jsonl(path)
+    stale.append(Message("assistant", "reply")).write_jsonl(path, append=True)
+    assert _contents(path) == ["old", "reply"]

@@ -466,8 +466,43 @@ class Log:
             skipped += 1
         return skipped, tuple(tail[skipped:]), read_size, read_file_id
 
+    def _edit_parent(self) -> str:
+        """Identify the exact persisted snapshot, before attachment migration."""
+        digest = hashlib.sha256()
+        digest.update(str((self.persisted_file_id, self.persisted_size)).encode())
+        for msg in self.persisted:
+            digest.update(json.dumps(msg.to_dict(), sort_keys=True).encode())
+        return digest.hexdigest()
+
+    def _record_edit(self, target: Path, child: bytes) -> None:
+        # Publish before the transcript. A failed replace leaves a harmless
+        # marker: readers require both the original snapshot and the new bytes.
+        marker = target.with_name(target.name + ".lineage")
+        path: Path | None = None
+        try:
+            with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+                path = Path(tmp.name)
+                tmp.write(f"{self._edit_parent()}:{child.hex()}".encode())
+            os.replace(path, marker)
+        finally:
+            if path is not None:
+                path.unlink(missing_ok=True)
+
+    def _matches_edit(self, output: Path, raw: bytes, rows: int) -> bool:
+        if rows < len(self.persisted):
+            return False
+        target = output.resolve()
+        try:
+            marker = target.with_name(target.name + ".lineage").read_bytes()
+        except OSError:
+            return False
+        # An append after the edit does not invalidate the edited prefix.
+        prefix = raw.splitlines(keepends=True)[: len(self.persisted)]
+        child = hashlib.sha256(b"".join(prefix)).hexdigest()
+        return marker == f"{self._edit_parent()}:{child}".encode()
+
     def _undone_prefix(self, output: Path) -> tuple[Message, ...] | None:
-        """The shorter history another manager left behind by undoing messages.
+        """History left by a verified same-length edit or a shorter undo.
 
         Another manager's undo replaces the file (new inode) with a strict
         prefix of our loaded history. That manager also snapshots attachments
@@ -495,14 +530,30 @@ class Log:
             info = output.stat()
             if not self._replaced(info):
                 return None
-            on_disk = Log.read_jsonl(output).messages
+            snapshot = Log.read_jsonl(output)
+            on_disk = snapshot.messages
             # The tolerant reader skips rows it cannot parse. A shortfall from
             # skipped rows is damage, not an undo: refuse so the rewrite keeps
             # our full history instead of replacing it with the parsed rows.
-            rows = sum(1 for line in output.read_bytes().splitlines() if line.strip())
+            with output.open("rb") as stream:
+                current = os.fstat(stream.fileno())
+                raw_bytes = stream.read()
+            if (current.st_dev, current.st_ino) != snapshot.persisted_file_id or len(
+                raw_bytes
+            ) != snapshot.persisted_size:
+                raise BlockingIOError(
+                    errno.EAGAIN, "transcript changed during rebase", output
+                )
+            rows = sum(1 for line in raw_bytes.splitlines() if line.strip())
+        except BlockingIOError:
+            raise
         except (OSError, ValueError):
             return None
-        if rows != len(on_disk) or len(on_disk) >= len(self.persisted):
+        if rows != len(on_disk):
+            return None
+        if len(on_disk) >= len(self.persisted):
+            if self._matches_edit(output, raw_bytes, rows):
+                return tuple(on_disk)
             return None
         from ..util.file_storage import get_stored_path
 
@@ -711,7 +762,7 @@ class Log:
         resume_cursor: tuple[int, int | None, tuple[int, int] | None] | None = None
         undone = self._undone_prefix(output) if append and not append_safe else None
         if undone is not None:
-            # Another manager undid messages we still hold. Keep their shorter
+            # Another manager edited or undid messages. Keep their published
             # history and add only our unsaved messages after it.
             messages = [*undone, *messages[len(self.persisted) :]]
         elif append and not append_safe:
@@ -871,12 +922,24 @@ class Log:
             temp_path: Path | None = None
             digest = hashlib.sha256() if undone is not None else None
 
+            baseline = self.loaded if self.loaded is not None else self.persisted
+            edit = (
+                self.persisted_path == target
+                and self.persisted_file_id is not None
+                and len(messages) == len(self.persisted)
+                and any(a is not b for a, b in zip(baseline, messages))
+                and undone is None
+            )
+            edit_digest = hashlib.sha256() if edit else None
+
             def rewritten_rows() -> Iterator[str]:
                 for msg in messages[start:]:
                     row = json.dumps(msg.to_dict())
                     if digest is not None:
                         # Match default text-mode newline translation.
                         digest.update((row + os.linesep).encode("utf-8"))
+                    if edit_digest is not None:
+                        edit_digest.update((row + os.linesep).encode("utf-8"))
                     yield row + "\n"
 
             try:
@@ -896,6 +959,8 @@ class Log:
                         else:
                             os.chmod(temp_path, existing_mode)
                     os.fsync(temp.fileno())
+                if edit_digest is not None:
+                    self._record_edit(target, edit_digest.digest())
                 os.replace(temp_path, target)
                 # Direct rewrite callers (fork, undo, edit) acknowledge here
                 # without a later write(sync=True). No-op on Windows.
