@@ -106,10 +106,29 @@ def _read_optional_config(path: Path) -> str | None:
     """
     try:
         if not stat.S_ISREG(path.stat().st_mode):
+            _warn_ignored_config(str(path), "not a regular file")
             return None
         return _read_config_text(path)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
+        # An absent candidate is normal, but a broken symlink is an existing
+        # config entry whose settings cannot be loaded.
+        if path.is_symlink():
+            _warn_ignored_config(str(path), "symlink target is unavailable")
         return None
+    except OSError as e:
+        _warn_ignored_config(str(path), e.strerror or type(e).__name__)
+        return None
+
+
+@lru_cache(maxsize=64)
+def _warn_ignored_config(path: str, reason: str) -> None:
+    """Warn once per path and reason that an existing config was skipped.
+
+    Prompt assembly reads project config on every call, so an unreadable
+    ``gptme.toml`` would otherwise warn on every step — or, before this,
+    be ignored with no hint why the user's settings had no effect.
+    """
+    logger.warning("Ignoring project config %s: %s", path, reason)
 
 
 @lru_cache(maxsize=4)
