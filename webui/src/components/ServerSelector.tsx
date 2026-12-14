@@ -468,6 +468,8 @@ export const ServerSelector: FC = () => {
                 <Label htmlFor="server-auth-token">User Token</Label>
                 <Input
                   id="server-auth-token"
+                  type="password"
+                  autoComplete="off"
                   value={formState.authToken}
                   onChange={(e) => setFormState((prev) => ({ ...prev, authToken: e.target.value }))}
                   placeholder="Your authentication token"
