@@ -318,49 +318,24 @@ def pdf_to_images(
 
     # Try tools in order of preference
     if _has_pdftoppm():
-        return _convert_with_pdftoppm(pdf_path, output_prefix, pages, dpi)
-    if _has_imagemagick():
-        return _convert_with_imagemagick(pdf_path, output_prefix, pages, dpi)
-    if _has_vips():
+        converter = _convert_with_pdftoppm
+    elif _has_imagemagick():
+        converter = _convert_with_imagemagick
+    elif _has_vips():
         return _convert_with_vips(pdf_path, output_prefix, pages, dpi)
-    raise RuntimeError(
-        "No PDF-to-image tools available. Install one of:\n"
-        "- pdftoppm: sudo apt install poppler-utils (or brew install poppler)\n"
-        "- convert: sudo apt install imagemagick (or brew install imagemagick)\n"
-        "- vips: sudo apt install libvips-tools (or brew install vips)"
-    )
+    else:
+        raise RuntimeError(
+            "No PDF-to-image tools available. Install one of:\n"
+            "- pdftoppm: sudo apt install poppler-utils (or brew install poppler)\n"
+            "- convert: sudo apt install imagemagick (or brew install imagemagick)\n"
+            "- vips: sudo apt install libvips-tools (or brew install vips)"
+        )
 
-
-def _snapshot_images(output_prefix: Path) -> dict[Path, tuple[int, int, int]]:
-    """Record stat metadata for images already present before a conversion.
-
-    A reused ``output_dir`` can hold images from earlier conversions (e.g.
-    pdftoppm and ImageMagick pad page numbers differently), so a plain glob
-    would return files this run never produced.
-    """
-    snapshot: dict[Path, tuple[int, int, int]] = {}
-    for path in output_prefix.parent.glob(f"{output_prefix.name}-*.png"):
-        try:
-            st = path.stat()
-        except OSError:
-            continue
-        snapshot[path] = (st.st_mtime_ns, st.st_ctime_ns, st.st_size)
-    return snapshot
-
-
-def _images_produced_this_run(
-    output_prefix: Path, before: dict[Path, tuple[int, int, int]]
-) -> list[Path]:
-    """Return images created or overwritten since *before* was captured."""
-    produced: list[Path] = []
-    for path in output_prefix.parent.glob(f"{output_prefix.name}-*.png"):
-        try:
-            st = path.stat()
-        except OSError:
-            continue
-        if before.get(path) != (st.st_mtime_ns, st.st_ctime_ns, st.st_size):
-            produced.append(path)
-    return sorted(produced)
+    # Isolate the CLI glob from files left by earlier runs. Staging under
+    # output_dir keeps the final replacements on the same filesystem.
+    with tempfile.TemporaryDirectory(prefix=".pdf-pages-", dir=output_dir) as staging:
+        images = converter(pdf_path, Path(staging) / output_prefix.name, pages, dpi)
+        return [image.replace(output_dir / image.name) for image in images]
 
 
 def _convert_with_pdftoppm(
@@ -372,7 +347,6 @@ def _convert_with_pdftoppm(
         cmd.extend(["-f", str(pages[0]), "-l", str(pages[1])])
     cmd.extend([str(pdf_path), str(output_prefix)])
 
-    before = _snapshot_images(output_prefix)
     logger.info(f"Converting PDF with pdftoppm: {' '.join(cmd)}")
     try:
         subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=60)
@@ -386,7 +360,7 @@ def _convert_with_pdftoppm(
         ) from None
 
     # pdftoppm creates files like: page-1.png, page-2.png, etc.
-    return _images_produced_this_run(output_prefix, before)
+    return sorted(output_prefix.parent.glob(f"{output_prefix.name}-*.png"))
 
 
 def _convert_with_imagemagick(
@@ -403,7 +377,6 @@ def _convert_with_imagemagick(
     output_pattern = f"{output_prefix}-%d.png"
     cmd = ["convert", "-density", str(dpi), input_spec, output_pattern]
 
-    before = _snapshot_images(output_prefix)
     logger.info(f"Converting PDF with ImageMagick: {' '.join(cmd)}")
     try:
         subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=60)
@@ -417,7 +390,7 @@ def _convert_with_imagemagick(
         ) from None
 
     # ImageMagick creates files like: page-0.png, page-1.png, etc.
-    return _images_produced_this_run(output_prefix, before)
+    return sorted(output_prefix.parent.glob(f"{output_prefix.name}-*.png"))
 
 
 def _convert_with_vips(

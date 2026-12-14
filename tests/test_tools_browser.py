@@ -13,6 +13,7 @@ Tests cover:
 
 import base64
 import json
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -691,6 +692,14 @@ class TestPdfSourceIsRemote:
 class TestPdfToImages:
     """Tests for pdf_to_images — PDF conversion to image files."""
 
+    @staticmethod
+    def _write_mock_pdf_page(
+        _pdf_path: Path, output_prefix: Path, _pages: tuple[int, int] | None, _dpi: int
+    ) -> list[Path]:
+        image = output_prefix.with_name(f"{output_prefix.name}-1.png")
+        image.write_bytes(b"png")
+        return [image]
+
     def test_no_tools_raises(self, tmp_path):
         from gptme.tools.browser import pdf_to_images
 
@@ -719,7 +728,7 @@ class TestPdfToImages:
 
         pdf_file = tmp_path / "test.pdf"
         pdf_file.write_bytes(b"%PDF-fake")
-        mock_convert.return_value = [tmp_path / "page-1.png"]
+        mock_convert.side_effect = self._write_mock_pdf_page
 
         result = pdf_to_images(str(pdf_file), output_dir=tmp_path)
 
@@ -734,7 +743,7 @@ class TestPdfToImages:
 
         pdf_file = tmp_path / "test.pdf"
         pdf_file.write_bytes(b"%PDF-fake")
-        mock_convert.return_value = [tmp_path / "page-1.png"]
+        mock_convert.side_effect = self._write_mock_pdf_page
 
         pdf_to_images(str(pdf_file), output_dir=tmp_path)
 
@@ -970,31 +979,49 @@ class TestPdfToImages:
 
         pdf_file = tmp_path / "doc.pdf"
         pdf_file.write_bytes(b"%PDF-fake")
-        run = 0
+        staging_dirs: list[Path] = []
 
         def fake_pdftoppm(cmd, **kwargs):
-            nonlocal run
-            run += 1
-            prefix = cmd[-1]
+            prefix = Path(cmd[-1])
+            staging_dirs.append(prefix.parent)
             for i in range(1, 4):
-                Path(f"{prefix}-{i}.png").write_bytes(f"run-{run}".encode())
+                prefix.with_name(f"{prefix.name}-{i}.png").write_bytes(b"same bytes")
             return MagicMock(returncode=0)
 
         mock_run.side_effect = fake_pdftoppm
 
-        first = pdf_to_images(str(pdf_file), output_dir=tmp_path)
-        second = pdf_to_images(str(pdf_file), output_dir=tmp_path)
+        expected = [tmp_path / f"page-{i}.png" for i in range(1, 4)]
+        assert pdf_to_images(str(pdf_file), output_dir=tmp_path) == expected
+        assert pdf_to_images(str(pdf_file), output_dir=tmp_path) == expected
+        assert [image.read_bytes() for image in expected] == [b"same bytes"] * 3
+        assert len(set(staging_dirs)) == 2
+        assert all(directory.parent == tmp_path for directory in staging_dirs)
+        assert all(not directory.exists() for directory in staging_dirs)
 
-        assert [p.name for p in first] == [
-            "page-1.png",
-            "page-2.png",
-            "page-3.png",
-        ]
-        assert [p.name for p in second] == [
-            "page-1.png",
-            "page-2.png",
-            "page-3.png",
-        ]
+    @patch("gptme.tools.browser._has_pdftoppm", return_value=True)
+    @patch("gptme.tools.browser.subprocess.run")
+    def test_pdftoppm_failure_leaves_existing_images_unchanged(
+        self, mock_run, _, tmp_path
+    ):
+        from gptme.tools.browser import pdf_to_images
+
+        pdf_file = tmp_path / "doc.pdf"
+        pdf_file.write_bytes(b"%PDF-fake")
+        existing_page = tmp_path / "page-1.png"
+        existing_page.write_bytes(b"existing page")
+
+        def fake_pdftoppm(cmd, **kwargs):
+            prefix = Path(cmd[-1])
+            prefix.with_name(f"{prefix.name}-1.png").write_bytes(b"partial result")
+            raise subprocess.CalledProcessError(1, cmd, stderr="conversion failed")
+
+        mock_run.side_effect = fake_pdftoppm
+
+        with pytest.raises(RuntimeError, match="conversion failed"):
+            pdf_to_images(str(pdf_file), output_dir=tmp_path)
+
+        assert existing_page.read_bytes() == b"existing page"
+        assert set(tmp_path.iterdir()) == {pdf_file, existing_page}
 
     @patch("gptme.tools.browser._has_imagemagick", return_value=True)
     @patch("gptme.tools.browser._has_pdftoppm", return_value=False)
