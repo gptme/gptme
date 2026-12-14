@@ -963,7 +963,13 @@ class Log:
                             os.chmod(temp_path, existing_mode)
                     os.fsync(temp.fileno())
                 if edit_digest is not None:
-                    self._record_edit(target, edit_digest.digest())
+                    try:
+                        self._record_edit(target, edit_digest.digest())
+                    except OSError as exc:
+                        # Lineage only helps stale writers recognize an edit.
+                        logger.warning(
+                            "Could not record edit lineage for %s: %s", target, exc
+                        )
                 os.replace(temp_path, target)
                 # Direct rewrite callers (fork, undo, edit) acknowledge here
                 # without a later write(sync=True). No-op on Windows.

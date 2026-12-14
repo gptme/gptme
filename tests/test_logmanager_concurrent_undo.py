@@ -395,6 +395,20 @@ def test_stale_append_preserves_another_managers_edit(
     assert _contents(path) == [*expected, "y"]
 
 
+def test_unwritable_lineage_does_not_abort_edit(tmp_path: Path) -> None:
+    path = tmp_path / "conversation.jsonl"
+    log = Log([Message("user", "before")]).write_jsonl(path)
+    # Replacing a directory with the marker fails even when running as root.
+    marker = tmp_path / "conversation.jsonl.lineage"
+    marker.mkdir()
+    before = set(tmp_path.iterdir())
+    edited = log.pop().append(Message("user", "after")).write_jsonl(path)
+    assert _contents(path) == ["after"]
+    assert set(tmp_path.iterdir()) == before
+    edited.append(Message("user", "next")).write_jsonl(path, append=True)
+    assert _contents(path) == ["after", "next"]
+
+
 def test_unrelated_replacement_does_not_inherit_edit_marker(tmp_path: Path) -> None:
     path = tmp_path / "conversation.jsonl"
     stale = Log([Message("user", "old")]).write_jsonl(path)
