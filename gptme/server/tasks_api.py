@@ -147,8 +147,10 @@ class TaskListResponse(BaseModel):
     tasks: list[TaskResponse] = Field(..., description="List of tasks")
 
 
-# Task IDs must be alphanumeric with hyphens/underscores, no path separators
-_TASK_ID_PATTERN = re.compile(r"[a-zA-Z0-9_-]+")
+# Task IDs must be alphanumeric with hyphens/underscores, no path separators.
+# Length is capped: the id becomes "<id>.json" under the tasks dir, and an
+# over-long id made Path.exists() raise OSError(ENAMETOOLONG) -> HTTP 500.
+_TASK_ID_PATTERN = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 
 
 def _validate_task_id(task_id: str) -> bool:
