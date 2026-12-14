@@ -2540,7 +2540,19 @@ def api_conversation(conversation_id: str):
                 {"error": f"Conversation not found: {conversation_id}"}
             ), 404
         with chat_config_lock(logdir):
-            chat_config = ChatConfig.load_or_create(logdir, ChatConfig()).save()
+            chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+            # An unreadable saved config comes back without a logdir so that
+            # nothing overwrites it; there is nothing to persist, and the GET
+            # must still succeed.
+            if chat_config._logdir is not None:
+                try:
+                    chat_config = chat_config.save()
+                except OSError as e:
+                    # e.g. a saved workspace path the filesystem cannot link
+                    # (ENAMETOOLONG): serve the read, keep the file as it is.
+                    logger.warning(
+                        "Could not re-save chat config for %s: %s", conversation_id, e
+                    )
     log_dict = manager.to_dict(branches=True)
     log_dict["logdir"] = str(logdir)
 

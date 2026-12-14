@@ -214,3 +214,32 @@ def test_requeue_failure_preserves_existing_queue(
     assert [message.content for message in drain_prompt_queue(tmp_path)] == [
         "already durable"
     ]
+
+
+def test_prompt_queue_tolerates_invalid_utf8(tmp_path):
+    from gptme.prompt_queue import drain_prompt_queue, queue_prompt
+
+    good = json.dumps({"role": "user", "content": "q", "branch": "main"}).encode()
+    (tmp_path / "prompt-queue.jsonl").write_bytes(b"\xff\xfe\n" + good + b"\n")
+    msgs = drain_prompt_queue(tmp_path)  # was UnicodeDecodeError
+    assert [m.content for m in msgs] == ["q"]
+    # the undecodable line is kept byte-for-byte, not dropped or rewritten
+    assert (tmp_path / "prompt-queue.jsonl").read_bytes() == b"\xff\xfe\n"
+    queue_prompt(tmp_path, "later")  # append path also works
+
+
+def test_prompt_queue_deeply_nested_line_is_skipped(tmp_path):
+    from gptme.prompt_queue import drain_prompt_queue
+
+    (tmp_path / "prompt-queue.jsonl").write_text("[" * 100000 + "\n")
+    assert drain_prompt_queue(tmp_path) == []  # was RecursionError
+
+
+def test_prompt_queue_keeps_json_line_with_raw_invalid_bytes(tmp_path):
+    from gptme.prompt_queue import drain_prompt_queue
+
+    raw = b'{"role": "user", "content": "a\xffb", "branch": "main"}\n'
+    (tmp_path / "prompt-queue.jsonl").write_bytes(raw)
+    # Draining it would hand lone surrogates to the conversation and the model.
+    assert drain_prompt_queue(tmp_path) == []
+    assert (tmp_path / "prompt-queue.jsonl").read_bytes() == raw

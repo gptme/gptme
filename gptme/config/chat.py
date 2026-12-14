@@ -4,6 +4,7 @@ ChatConfig manages per-conversation settings including model selection,
 tool configuration, workspace paths, and agent settings.
 """
 
+import copy
 import importlib
 import logging
 import os
@@ -22,11 +23,25 @@ from typing_extensions import Self
 if sys.version_info >= (3, 11):
     import tomllib
 
-    _CHAT_CONFIG_LOAD_ERRORS = (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError)
+    _CHAT_CONFIG_LOAD_ERRORS = (
+        OSError,
+        UnicodeDecodeError,
+        tomllib.TOMLDecodeError,
+        RecursionError,
+    )
 else:
     tomllib = None
 
-    _CHAT_CONFIG_LOAD_ERRORS = (OSError, UnicodeDecodeError, TOMLKitError)
+    _CHAT_CONFIG_LOAD_ERRORS = (
+        OSError,
+        UnicodeDecodeError,
+        TOMLKitError,
+        RecursionError,
+    )
+
+# from_dict is strict (API boundary); on the read path these mean "this saved value
+# is unusable", not "the conversation is unusable".
+_CHAT_CONFIG_VALUE_ERRORS = (ValueError, TypeError, RuntimeError, OSError)
 
 from ..context.config import parse_context_budget
 from ..util import path_with_tilde
@@ -357,6 +372,45 @@ class ChatConfig:
         )
 
     @classmethod
+    def _drop_invalid_saved_values(cls, config_data: dict, path: Path) -> dict:
+        """Return ``config_data`` minus the saved values ``from_dict`` rejects.
+
+        Each ``[chat]`` key and the ``env``/``mcp`` sections are validated on
+        their own, so one bad value does not discard the valid ones.
+        """
+        source = path_with_tilde(path / "config.toml")
+
+        def usable(piece: dict) -> bool:
+            try:
+                cls.from_dict(
+                    copy.deepcopy({"_logdir": path, **piece}),
+                    create_workspace=False,
+                    tolerate_malformed_env=True,
+                )
+                return True
+            except _CHAT_CONFIG_VALUE_ERRORS:
+                return False
+
+        cleaned = dict(config_data)
+        chat = cleaned.get("chat")
+        if chat is not None and not isinstance(chat, dict):
+            logger.warning("Ignoring invalid saved [chat] in %s", source)
+            cleaned.pop("chat")
+        elif isinstance(chat, dict):
+            kept = {}
+            for key, value in chat.items():
+                if usable({"chat": {key: value}}):
+                    kept[key] = value
+                else:
+                    logger.warning("Ignoring invalid saved chat.%s in %s", key, source)
+            cleaned["chat"] = kept
+        for section in ("env", "mcp"):
+            if section in cleaned and not usable({section: cleaned[section]}):
+                logger.warning("Ignoring invalid saved [%s] in %s", section, source)
+                cleaned.pop(section)
+        return cleaned
+
+    @classmethod
     def from_logdir(cls, path: Path, *, create_workspace: bool = True) -> Self:
         """Load ChatConfig, optionally resolving workspaces without creating them.
 
@@ -418,14 +472,26 @@ class ChatConfig:
                     )
                     chat.pop("tool_format", None)
                     preserved[("chat", "tool_format")] = _DROPPED
-            config = cls.from_dict(
-                config_data,
-                create_workspace=create_workspace,
-                tolerate_malformed_env=True,
-            )
+            try:
+                config = cls.from_dict(
+                    copy.deepcopy(config_data),
+                    create_workspace=create_workspace,
+                    tolerate_malformed_env=True,
+                )
+            except _CHAT_CONFIG_VALUE_ERRORS as e:
+                # A legacy/hand-edited value that from_dict now rejects (wrong type,
+                # out of range, ...) must not make the conversation unreadable
+                # (GET /conversations/<id> 500, `chats read` traceback). Drop only
+                # the offending saved values, keep the rest, and warn.
+                logger.warning("Invalid saved chat config in %s: %s", path, e)
+                config = cls.from_dict(
+                    cls._drop_invalid_saved_values(config_data, path),
+                    create_workspace=create_workspace,
+                    tolerate_malformed_env=True,
+                )
             config._preserved = preserved
             return config
-        except _CHAT_CONFIG_LOAD_ERRORS as e:
+        except (*_CHAT_CONFIG_LOAD_ERRORS, *_CHAT_CONFIG_VALUE_ERRORS) as e:
             logger.warning(f"Failed to load chat config from {chat_config_path}: {e}")
             # Keep _logdir unset so save() cannot overwrite an unreadable config
             # with defaults. The workspace is still safe for read-only recovery.

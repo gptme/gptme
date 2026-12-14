@@ -144,7 +144,9 @@ def requeue_prompts(
         if queue_path.exists():
             existing = [
                 line
-                for line in queue_path.read_text(encoding="utf-8").splitlines()
+                for line in queue_path.read_text(
+                    encoding="utf-8", errors="surrogateescape"
+                ).splitlines()
                 if line.strip()
             ]
         lines = new_lines + existing if prepend else existing + new_lines
@@ -155,7 +157,9 @@ def requeue_prompts(
         staged = Path(name)
         try:
             os.close(fd)
-            staged.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            staged.write_text(
+                "\n".join(lines) + "\n", encoding="utf-8", errors="surrogateescape"
+            )
             staged.replace(queue_path)
         finally:
             staged.unlink(missing_ok=True)
@@ -258,7 +262,9 @@ def _drain_prompts(
         if not queue_path.exists():
             return []
 
-        lines = queue_path.read_text(encoding="utf-8").splitlines()
+        lines = queue_path.read_text(
+            encoding="utf-8", errors="surrogateescape"
+        ).splitlines()
         drained: list[Message] = []
         remaining: list[str] = []
         for line in lines:
@@ -268,8 +274,11 @@ def _drain_prompts(
                 remaining.append(line)
                 continue
             try:
+                # Undecodable bytes survive the read as lone surrogates; a line
+                # carrying them is corrupt, so keep it rather than drain it.
+                line.encode("utf-8")
                 record = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 logger.warning("Skipping malformed queued prompt in %s", queue_path)
                 remaining.append(line)
                 continue
@@ -300,7 +309,9 @@ def _drain_prompts(
             drained.append(message)
 
         if remaining:
-            queue_path.write_text("\n".join(remaining) + "\n", encoding="utf-8")
+            queue_path.write_text(
+                "\n".join(remaining) + "\n", encoding="utf-8", errors="surrogateescape"
+            )
         else:
             queue_path.unlink(missing_ok=True)
         return drained
