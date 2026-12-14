@@ -820,6 +820,10 @@ timestamp = "{self.timestamp.isoformat()}"
         return tok * price
 
 
+_THINK_SIG_OPEN = re.compile(r"<!--\s*think-sig:")
+_WHITESPACE_RUN = re.compile(r"\s*")
+
+
 def _strip_think_sig(content: str) -> str:
     """Strip think-sig comments from message content.
 
@@ -827,7 +831,18 @@ def _strip_think_sig(content: str) -> str:
     content as multiline comments. They are implementation noise the user
     shouldn't see, while the surrounding thinking text can still be useful.
     """
-    return re.sub(r"<!--\s*think-sig:.*?-->\s*", "", content, flags=re.DOTALL)
+    # Scan with str.find instead of one lazy regex: an opener with no closer
+    # makes ``.*?-->`` rescan to the end of the text for every opener (quadratic).
+    parts: list[str] = []
+    pos = 0
+    while opener := _THINK_SIG_OPEN.search(content, pos):
+        close = content.find("-->", opener.end())
+        if close < 0:
+            break
+        parts.append(content[pos : opener.start()])
+        pos = _WHITESPACE_RUN.match(content, close + 3).end()  # type: ignore[union-attr]
+    parts.append(content[pos:])
+    return "".join(parts)
 
 
 def format_msgs(

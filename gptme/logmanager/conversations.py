@@ -144,6 +144,26 @@ class ConversationMeta:
         return output
 
 
+_THINK_OPEN = re.compile(r"<think(?:ing)?>")
+_THINK_CLOSE = re.compile(r"</think(?:ing)?>")
+
+
+def _strip_think_blocks(content: str) -> str:
+    """Drop <think>/<thinking> blocks; an unclosed opener drops the rest."""
+    # Lazy regex per opener rescans to the end when no closer exists (quadratic
+    # on large messages), so find each closer once and stop at the first miss.
+    parts: list[str] = []
+    pos = 0
+    while opener := _THINK_OPEN.search(content, pos):
+        parts.append(content[pos : opener.start()])
+        closer = _THINK_CLOSE.search(content, opener.end())
+        if closer is None:
+            return "".join(parts)
+        pos = closer.end()
+    parts.append(content[pos:])
+    return "".join(parts)
+
+
 def _parse_preview(last_msg_line: bytes) -> tuple[str | None, str | None]:
     """Parse a JSONL line into (role, preview) for display."""
     try:
@@ -152,15 +172,7 @@ def _parse_preview(last_msg_line: bytes) -> tuple[str | None, str | None]:
         if role in ("user", "assistant"):
             content = msg.get("content", "")
             if content:
-                # Strip <think>/<thinking> tags and their content
-                content = re.sub(
-                    r"<think(?:ing)?>[\s\S]*?</think(?:ing)?>",
-                    "",
-                    content,
-                )
-                # Also strip unclosed opening tags and any trailing content
-                content = re.sub(r"<think(?:ing)?>[\s\S]*$", "", content)
-                content = content.strip()
+                content = _strip_think_blocks(content).strip()
             if content:
                 # Collapse whitespace first, then truncate to 100 chars
                 collapsed = " ".join(content.split())

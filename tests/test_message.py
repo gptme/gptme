@@ -1222,3 +1222,32 @@ def test_format_max_length_all_blank_keeps_sender(monkeypatch, content: str) -> 
     preview = Message("assistant", content).format(max_length=100)
     assert preview.startswith("Assistant:")
     assert preview.endswith("...")
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("a<!-- think-sig: S1 -->\n  b", "ab"),
+        ("<!--think-sig: x\ny-->z<!-- think-sig: w -->", "z"),
+        ("keep <!-- other --> comment", "keep <!-- other --> comment"),
+        # an opener with no closer is left untouched
+        ("a<!-- think-sig: S1 --> b <!-- think-sig: tail", "ab <!-- think-sig: tail"),
+    ],
+)
+def test_strip_think_sig_cases(content: str, expected: str) -> None:
+    from gptme.message import _strip_think_sig
+
+    assert _strip_think_sig(content) == expected
+
+
+def test_strip_think_sig_unterminated_openers_are_linear() -> None:
+    """Pasted text with many ``<!-- think-sig:`` openers and no closer
+    (240 KB took ~10 s with the lazy regex)."""
+    import time
+
+    from gptme.message import _strip_think_sig
+
+    content = "<!-- think-sig:" * 20000
+    start = time.perf_counter()
+    assert _strip_think_sig(content) == content
+    assert time.perf_counter() - start < 2.0

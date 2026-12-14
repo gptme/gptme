@@ -680,3 +680,36 @@ def test_count_messages_cache_survives_large_listing(logs_dir: Path) -> None:
         assert after_second.hits == count
     finally:
         conversations_mod._count_messages.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("<think>plan</think>Answer", "Answer"),
+        ("<thinking>a</thinking>x<think>b</think>y", "xy"),
+        ("Answer<think>never closed", "Answer"),
+        ("<think>a</think>kept<think>never closed", "kept"),
+        ("<think>mismatched</thinking>rest", "rest"),
+    ],
+)
+def test_parse_preview_strips_think_blocks(content: str, expected: str) -> None:
+    import json
+
+    from gptme.logmanager.conversations import _parse_preview
+
+    line = json.dumps({"role": "assistant", "content": content}).encode()
+    assert _parse_preview(line) == ("assistant", expected)
+
+
+def test_parse_preview_unterminated_think_openers_are_linear() -> None:
+    """A large last message with many ``<think>`` openers and no closer
+    (112 KB took ~6 s with the lazy regex) must not stall the listing."""
+    import json
+    import time
+
+    from gptme.logmanager.conversations import _parse_preview
+
+    line = json.dumps({"role": "user", "content": "<think>" * 20000}).encode()
+    start = time.perf_counter()
+    assert _parse_preview(line) == (None, None)
+    assert time.perf_counter() - start < 2.0
