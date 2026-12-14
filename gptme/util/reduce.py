@@ -103,22 +103,25 @@ def reduce_log(
         yield from log
         return
 
-    i, longest_msg = max(
+    # Try shorter candidates when the longest message cannot be reduced. Keep
+    # reasoning intact, matching compaction's protected inline reasoning tags.
+    for i, candidate in sorted(
         non_pinned,
         key=lambda t: len_tokens(t[1].content, model.model),
-    )
-
-    # attempt to truncate the longest message
-    truncated = truncate_msg(longest_msg)
-
-    # if unchanged after truncate, attempt summarize
-    if truncated:
-        summary_msg = truncated
-        _truncations += 1
-    else:
-        summary_msg = longest_msg
-
-    log = log[:i] + [summary_msg] + log[i + 1 :]
+        reverse=True,
+    ):
+        if candidate.role == "assistant" and any(
+            marker in candidate.content
+            for marker in ("<!-- think-sig:", "<think>", "<thinking>")
+        ):
+            continue
+        truncated = truncate_msg(candidate)
+        if truncated is not None:
+            candidate_log = log[:i] + [truncated] + log[i + 1 :]
+            if len_tokens(candidate_log, model.model) < tokens:
+                log = candidate_log
+                _truncations += 1
+                break
 
     tokens = len_tokens(log, model.model)
     if tokens <= limit:
