@@ -1865,7 +1865,7 @@ class TestOpenAIRetryLogic:
             _handle_openai_transient_error(
                 error, attempt=0, max_retries=3, base_delay=0.1
             )
-        mock_wait.assert_called_once_with(12, None)
+        mock_wait.assert_called_once_with(12, None, abort=llm_openai.request_aborted)
 
     @pytest.mark.slow
     def test_handle_openai_transient_error_server_error(self):
