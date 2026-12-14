@@ -86,6 +86,25 @@ it('retains only the newest 500 console messages', () => {
   expect(screen.getAllByText(/^entry-/)).toHaveLength(500);
 });
 
+it('preserves retained row identity when the console cap rolls over', () => {
+  const source = mount();
+  act(() => {
+    for (let i = 0; i < 500; i++) {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source,
+          data: { type: 'console', level: 'log', args: [`entry-${i}`] },
+        })
+      );
+    }
+  });
+  const retainedRow = screen.getByText('entry-1').parentElement;
+  post({ type: 'console', level: 'log', args: ['entry-500'] }, source);
+  expect(screen.getByText('entry-1').parentElement).toBe(retainedRow);
+  expect(screen.queryByText('entry-0')).not.toBeInTheDocument();
+  expect(screen.getAllByText(/^entry-/)).toHaveLength(500);
+});
+
 it('still clears messages and accepts new messages after refresh', () => {
   const source = mount();
   post({ type: 'console', level: 'log', args: ['before clear'] }, source);

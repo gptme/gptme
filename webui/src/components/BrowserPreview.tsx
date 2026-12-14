@@ -7,6 +7,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import type { FC } from 'react';
 
 interface ConsoleMessage {
+  id: number;
   level: 'log' | 'info' | 'warn' | 'error' | 'debug';
   args: string[];
   timestamp: number;
@@ -35,6 +36,7 @@ export const BrowserPreview: FC<Props> = ({ defaultUrl = 'http://localhost:8080'
   const [showConsole, setShowConsole] = useState(true);
   const [logs, setLogs] = useState<ConsoleMessage[]>([]);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const nextMessageId = useRef(0);
 
   // Clear logs when URL changes
   useEffect(() => {
@@ -74,6 +76,7 @@ export const BrowserPreview: FC<Props> = ({ defaultUrl = 'http://localhost:8080'
         return;
       }
       const message: ConsoleMessage = {
+        id: nextMessageId.current++,
         level: data.level,
         args: data.args.map(formatConsoleArgument),
         timestamp: Date.now(),
@@ -168,9 +171,9 @@ export const BrowserPreview: FC<Props> = ({ defaultUrl = 'http://localhost:8080'
           </div>
           <ScrollArea className="h-[calc(100%-2rem)]">
             <div className="space-y-1 p-2">
-              {logs.map((log, i) => (
+              {logs.map((log) => (
                 <div
-                  key={i}
+                  key={log.id}
                   className={`font-mono text-sm ${
                     log.level === 'error'
                       ? 'text-red-500'
