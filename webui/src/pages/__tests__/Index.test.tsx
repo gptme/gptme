@@ -33,6 +33,11 @@ describe('Index conversation id', () => {
     }
   );
 
+  it('decodes the id exactly once when the route casing differs', () => {
+    renderAt('/CHAT/report%252Fv2');
+    expect(screen.getByTestId('conversation-id').textContent).toBe('report%2Fv2');
+  });
+
   it('passes no conversation id on the bare chat route', () => {
     renderAt(appRoutes.chat);
     expect(screen.getByTestId('conversation-id').textContent).toBe('<none>');

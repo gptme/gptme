@@ -59,7 +59,9 @@ function currentSearchParams(): string {
  */
 export function chatConversationIdFromPathname(pathname: string): string | undefined {
   const prefix = `${appRoutes.chat}/`;
-  if (!pathname.startsWith(prefix)) {
+  // react-router matches routes case-insensitively, so `/CHAT/<id>` renders
+  // the same page and must decode the same way.
+  if (pathname.slice(0, prefix.length).toLowerCase() !== prefix) {
     return undefined;
   }
 

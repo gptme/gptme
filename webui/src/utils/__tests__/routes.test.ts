@@ -56,6 +56,7 @@ describe('chatConversationIdFromPathname', () => {
     expect(chatConversationIdFromPathname('/chat/a%2520b')).toBe('a%20b');
     expect(chatConversationIdFromPathname('/chat/report%252Fv2')).toBe('report%2Fv2');
     expect(chatConversationIdFromPathname('/chat/conv-123/')).toBe('conv-123');
+    expect(chatConversationIdFromPathname('/CHAT/report%252Fv2')).toBe('report%2Fv2');
   });
 
   it('tolerates invalid encodings and non-conversation paths', () => {
