@@ -331,3 +331,65 @@ def test_cli_step_post_only_after_completed_steps(
     finally:
         unregister_hook("observe_cli_step", HookType.STEP_POST)
     assert seen == (["answer"] if outcome == "reply" else [])
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+@pytest.mark.parametrize("reason", ["interrupt", "replace"])
+def test_step_post_rejects_revoked_output(conversation, when: str, reason: str) -> None:
+    from gptme.server.session_step import _fire_step_post
+
+    name, session, manager = conversation
+    seq = session.step_seq
+    calls = []
+
+    def revoke() -> None:
+        if reason == "interrupt":
+            session.interrupted = True
+        else:
+            session.step_seq += 1
+
+    def observe(manager):
+        calls.append(manager)
+        revoke()
+        yield Message("system", "stale observer output")
+
+    register_hook("revoked_step", HookType.STEP_POST, observe)
+    try:
+        if when == "before":
+            revoke()
+        _fire_step_post(name, session, seq, "main", manager)
+    finally:
+        unregister_hook("revoked_step", HookType.STEP_POST)
+    assert calls == ([] if when == "before" else [manager])
+    assert "stale observer output" not in [m.content for m in manager.log]
+
+
+def test_queued_step_post_precedes_dispatch(conversation, monkeypatch) -> None:
+    from gptme.server.session_models import PendingToolContinuation
+    from gptme.server.session_step import _drain_pending_tool_continuations
+
+    name, session, manager = conversation
+    events = []
+
+    def observe(manager):
+        events.append("post")
+        yield Message("system", "queued hook output")
+
+    def dispatch(*args, **kwargs) -> bool:
+        events.append(LogManager.load(name, lock=False).log.messages[-1].content)
+        return True
+
+    monkeypatch.setattr("gptme.server.session_step._start_step_thread", dispatch)
+    SessionManager.queue_tool_continuation(
+        name,
+        PendingToolContinuation(
+            session, MODEL, manager.workspace, "main", session.step_seq
+        ),
+    )
+    register_hook("queued_step", HookType.STEP_POST, observe)
+    try:
+        assert _drain_pending_tool_continuations(name)
+    finally:
+        unregister_hook("queued_step", HookType.STEP_POST)
+        SessionManager.clear_pending_continuations(name)
+    assert events == ["post", "queued hook output"]

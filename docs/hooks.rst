@@ -26,6 +26,8 @@ Turn And Step Lifecycle Hooks
   when dispatched. A tool error returned as a result counts as resolved.
   Aborted generation, interruptions, CLI declines that stop the turn and
   exceptions that prevent completion do not fire this hook.
+  Keep ``STEP_POST`` hooks fast. When a user skips the final tool, the server
+  runs these hooks on the request thread before returning the confirmation.
 - ``TURN_POST``: After the whole turn completes
 - ``MESSAGE_TRANSFORM``: *Deprecated, never fired* (see :ref:`unfired-hook-types`)
 
