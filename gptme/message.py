@@ -888,12 +888,19 @@ def format_msgs(
                 display = ToolCallDisplay()
                 parts = [*display.feed(stripped_content), Text(display.finish())]
             budget = _ECHO_MAX_CHARS
-            for part in parts:
+            for part_index, part in enumerate(parts):
                 if echo_limits:
                     if budget <= 0:
                         # The previous part already consumed the display budget;
                         # even a notice must not extend it (nor an empty tail).
                         break
+                    # Keep room for a truncation notice while later parts remain,
+                    # so a part dropped for lack of budget is never silent.
+                    part_budget = budget - (
+                        len(_ECHO_TRUNCATED)
+                        if any(_has_echo_content(p) for p in parts[part_index + 1 :])
+                        else 0
+                    )
                     if isinstance(part, ToolCodeDisplay):
                         # Parse complete native JSON before clipping its display body.
                         # Large arguments use bounded plain text instead of
@@ -905,7 +912,7 @@ def format_msgs(
                             ensure_ascii=False,
                         )
                         if len(arguments) + len(part.header) > min(
-                            _ECHO_MAX_LINE, budget
+                            _ECHO_MAX_LINE, part_budget
                         ):
                             part = Text(
                                 part.header + "\n" + arguments + "\n" + part.code
@@ -915,7 +922,7 @@ def format_msgs(
                                 part,
                                 code=_clip_for_echo(
                                     part.code,
-                                    max_chars=budget
+                                    max_chars=part_budget
                                     - len(arguments)
                                     - len(part.header),
                                 ),
@@ -923,7 +930,7 @@ def format_msgs(
                             budget -= len(part.code) + len(arguments) + len(part.header)
                     if isinstance(part, (str, Text)):
                         plain = part.plain if isinstance(part, Text) else part
-                        clipped = _clip_for_echo(plain, max_chars=budget)
+                        clipped = _clip_for_echo(plain, max_chars=part_budget)
                         budget -= len(clipped)
                         part = Text(clipped) if isinstance(part, Text) else clipped
                 if isinstance(part, ToolCodeDisplay):
@@ -988,6 +995,15 @@ def format_msgs(
 _ECHO_MAX_LINE = 4096
 _ECHO_MAX_CHARS = 200_000
 _ECHO_TRUNCATED = "\n... [output truncated for display]"
+
+
+def _has_echo_content(part: object) -> bool:
+    # Tool-call displays always render a header; only str/Text can be empty.
+    if isinstance(part, Text):
+        return bool(part.plain)
+    if isinstance(part, str):
+        return bool(part)
+    return True
 
 
 def _clip_for_echo(text: str, *, max_chars: int = _ECHO_MAX_CHARS) -> str:

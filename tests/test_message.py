@@ -1365,3 +1365,14 @@ def test_print_msg_bounds_projected_native_content(monkeypatch, tool, arguments)
     assert len(captured.getvalue()) < 15_000
     assert "more chars]" in captured.getvalue()
     assert msg.content == raw
+
+
+def test_echo_clipping_notes_part_dropped_after_budget_nearly_spent() -> None:
+    from gptme.message import _ECHO_MAX_CHARS, _ECHO_TRUNCATED, format_msgs
+
+    prose = "x\n" * 99_990  # 199,980 chars: leaves under a notice's worth of budget
+    call = '@shell(call_1): {"command": "echo hi"}'
+    output = format_msgs([Message("assistant", prose + call)], echo_limits=True)[0]
+    body = output.removeprefix("Assistant: \n")
+    assert len(body) <= _ECHO_MAX_CHARS
+    assert _ECHO_TRUNCATED.strip() in body
