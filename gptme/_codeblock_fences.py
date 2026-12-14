@@ -63,7 +63,7 @@ def _paired_six_tick_openers(lines: list[str]) -> set[int]:
     the original width only with a matching six-tick closer, counting tagged
     examples inside the block. Index once, not once per ambiguous opener.
     """
-    stack: list[int] = []
+    stack: list[tuple[int, bool]] = []
     paired: set[int] = set()
     for i, line in enumerate(lines):
         if not line.startswith("```"):
@@ -71,17 +71,22 @@ def _paired_six_tick_openers(lines: list[str]) -> set[int]:
         match = _match_fence_opener(line)
         if not match:
             continue
-        tag = line[match.end() :].strip()
+        width = match.end()
+        tag = line[width:].strip()
         if _is_valid_lang_tag(tag):
-            stack.append(i)
+            # Exec languages already accept a wider closer on a triple
+            # opener. Keep their existing recovery precedence.
+            candidate = (
+                width == 6 and not line[width].isspace() and tag not in _EXEC_LANGS
+            )
+            stack.append((i, candidate))
         elif not tag and stack:
-            start = stack.pop()
-            # Executable languages already accept a wider closer on a
-            # triple opener. Keep their existing recovery precedence.
-            if (
-                match.end() == 6
-                and re.match(r"^`{6}[^`\s]", lines[start])
-                and lines[start][6:].strip() not in _EXEC_LANGS
-            ):
+            start, candidate = stack[-1]
+            if candidate:
+                # A literal bare triple (or any other width) is file content.
+                # Only a tagged example nested inside this pair can consume it.
+                if width != 6:
+                    continue
                 paired.add(start)
+            stack.pop()
     return paired

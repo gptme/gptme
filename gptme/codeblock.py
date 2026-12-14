@@ -1246,7 +1246,12 @@ def _outer_closer_scan(
             # outer-width fence (or a joined closer) can continue the save.
             if len(fence.group(1)) == outer_fence_len or joined or thinking_close:
                 bare.add(i)
-            if openers:
+            # A bare triple inside a confirmed wide block must not end it
+            # early: a second literal triple would then look like an outer
+            # closer and pull intervening prose into the preceding save.
+            if openers and (
+                openers[-1] not in wide_openers or len(fence.group(1)) == 6
+            ):
                 matching[openers.pop()] = i
         if tag and (joined or _is_valid_lang_tag(tag)):
             openers.append(i)

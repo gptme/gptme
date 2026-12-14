@@ -2339,11 +2339,19 @@ def test_save_blocks_round_trip_across_fence_widths() -> None:
 
 
 @pytest.mark.parametrize("gap", ["\n", "\nA note.\n"])
-def test_wide_save_after_triple_preserves_nested_example(gap: str) -> None:
+@pytest.mark.parametrize(
+    "content",
+    [
+        "```text\nexample\n```\n<think>\nliteral\n</think>",
+        "x\n```\ny",
+        "x\n```\ny\n```\nz",
+        "x\n````\ny\n`````\nz",
+        "x\n```\n```text\nexample\n```\n```\nz",
+    ],
+)
+def test_wide_save_after_triple_preserves_inner_fences(gap: str, content: str) -> None:
     a = Codeblock("save a.md", "a")
-    b = Codeblock(
-        "save b.md", "```text\nexample\n```\n<think>\nliteral\n</think>", fence="``````"
-    )
+    b = Codeblock("save b.md", content, fence="``````")
     markdown = a.to_markdown() + gap + b.to_markdown()
     assert Codeblock.iter_from_markdown(markdown) == [a, b]
 
