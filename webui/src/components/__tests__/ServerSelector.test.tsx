@@ -357,6 +357,23 @@ describe('ServerSelector in non-embedded mode', () => {
     expect(urlInput).toHaveAttribute('aria-invalid', 'true');
     expect(urlInput).toHaveAccessibleDescription('Server URL is required');
   });
+
+  it('masks the auth token input in the add dialog', async () => {
+    const user = userEvent.setup();
+    render(
+      <TooltipProvider>
+        <ServerSelector />
+      </TooltipProvider>
+    );
+
+    await user.click(screen.getByText('Local'));
+    await user.click(await screen.findByRole('button', { name: 'Add server' }));
+    await user.click(screen.getByLabelText('Add Authorization header'));
+
+    const input = screen.getByLabelText('User Token');
+    expect(input).toHaveAttribute('type', 'password');
+    expect(input).toHaveAttribute('autocomplete', 'off');
+  });
 });
 
 describe('ServerSelector adding the hidden Local preset', () => {
