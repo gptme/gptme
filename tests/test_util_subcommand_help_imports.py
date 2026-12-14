@@ -36,9 +36,6 @@ HEAVY = (
 BUDGET: dict[str, tuple[str, ...]] = {
     # cmd_mcp imports gptme.config (Config, user config) at module top.
     "mcp": ("gptme.config", "tomlkit"),
-    # cmd_memory / cmd_explain parse YAML front matter at module top.
-    "memory": ("yaml",),
-    "explain": ("yaml",),
 }
 
 PROBE = """
