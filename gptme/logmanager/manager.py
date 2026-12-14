@@ -3092,14 +3092,15 @@ def _parse_jsonl_message(
     line: str, path: PathLike, file_mtime: datetime
 ) -> Message | None:
     """Parse a transcript line, skipping rows the log reader cannot use."""
-    line = line.strip()
+    # Windows editors may prefix the first row with a UTF-8 BOM.
+    line = line.removeprefix("\ufeff").strip()
     if not line:
         return None
     try:
         return _message_from_json_line(line, path, file_mtime)
     except json.JSONDecodeError:
         logger.warning(f"Skipping malformed JSON line in {path}")
-    except (ValueError, TypeError, AttributeError, KeyError) as e:
+    except (ValueError, TypeError, AttributeError, KeyError, RecursionError) as e:
         logger.warning(f"Skipping invalid message line in {path}: {e}")
     return None
 

@@ -4402,3 +4402,103 @@ def test_inline_span_after_nested_unclosed_think_save_still_extracts() -> None:
         assert list(_extract_codeblocks(markdown, streaming=streaming)) == [
             Codeblock("save a.md", content)
         ]
+
+
+@pytest.mark.parametrize(
+    "pattern", ["x", "(esac|x", "(esac", "(x|esac", "@(x|y)", "x|y", "$(echo x)"]
+)
+@pytest.mark.parametrize("subject", ["x", '"$value"', "$(echo x)", "日本語"])
+def test_case_pattern_heredoc_inside_substitution(pattern: str, subject: str) -> None:
+    command = f"""echo "$(case {subject} in {pattern}) cat <<'EOF'
+27" monitor
+EOF
+;; esac)" """
+    command = command.rstrip()
+    markdown = f'```shell\n{command}\n```\n```python\nprint("after")\n```'
+    assert [b.content for b in Codeblock.iter_from_markdown(markdown)] == [
+        command,
+        'print("after")',
+    ]
+    assert not find_unterminated_heredocs(markdown)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if true; then :; fi",
+        "for i in x; do :; done",
+        "while false; do :; done",
+        "{ :; }",
+        "[[ x == x ]]",
+        "case y in y) echo ok;; esac",
+        "f() { :; }; f",
+    ],
+)
+def test_case_final_compound_arm(body: str) -> None:
+    command = f'echo "$(case x in x) {body} esac)"'
+    markdown = f"```bash\n{command}\n```\n```python\npass\n```"
+    assert [b.content for b in Codeblock.iter_from_markdown(markdown)] == [
+        command,
+        "pass",
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "[[ x == x || case == in ]]",
+        "<case echo in y",
+        "a=(case x in y); echo ok",
+        "words=(case x in y); echo ${#words[@]}",
+        "echo 'case x in x)'",
+    ],
+)
+def test_case_as_data_inside_substitution(body: str) -> None:
+    command = f'echo "$({body})"'
+    markdown = f"```shell\n{command}\n```\n```python\npass\n```"
+    assert [b.content for b in Codeblock.iter_from_markdown(markdown)] == [
+        command,
+        "pass",
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "cat <<'EOF'\n```\n27\" monitor\nEOF\n",
+        "cat <<'EOF'\n```python\n27\" monitor\n```\nEOF\n",
+        "echo 'one\n```\ntwo' ",
+        'echo "one\n```\ntwo" ',
+    ],
+)
+def test_case_pattern_with_literal_fences(body: str) -> None:
+    from gptme.codeblock import _line_fence_states
+
+    command = f'echo "$(case x in x) {body};; esac)"'
+    markdown = f"```shell\n{command}\n```\n```python\npass\n```"
+    assert [b.content for b in Codeblock.iter_from_markdown(markdown)] == [
+        command,
+        "pass",
+    ]
+    assert not find_unterminated_heredocs(markdown)
+    assert _line_fence_states(markdown)[2] == (1, False, "shell")
+
+
+def test_literal_fence_before_case_in_substitution() -> None:
+    from gptme.codeblock import _line_fence_states
+
+    command = """echo "$(cat <<'A'
+```
+A
+case x in x) cat <<'EOF'
+27" monitor
+EOF
+;; esac)" """
+    command = command.rstrip()
+    markdown = f"```shell\n{command}\n```\n```python\npass\n```"
+    assert [b.content for b in Codeblock.iter_from_markdown(markdown)] == [
+        command,
+        "pass",
+    ]
+    assert not find_unterminated_heredocs(markdown)
+    assert _line_fence_states(markdown)[2] == (1, False, "shell")

@@ -1251,3 +1251,170 @@ def test_strip_think_sig_unterminated_openers_are_linear() -> None:
     start = time.perf_counter()
     assert _strip_think_sig(content) == content
     assert time.perf_counter() - start < 2.0
+
+
+@pytest.mark.parametrize("projection", [False, True])
+@pytest.mark.timeout(3)
+def test_print_msg_bounds_large_console_echo(monkeypatch, projection: bool) -> None:
+    """Clip before formatting/highlighting, without changing stored content."""
+    from rich.console import Console
+
+    from gptme.message import print_msg
+
+    content = "x" * 300_000
+    msg = Message(
+        "user",
+        "stored content" if projection else content,
+        terminal_display_content=content if projection else None,
+    )
+    original = msg.to_dict()
+    captured = StringIO()
+    monkeypatch.setattr("gptme.message.console", Console(file=captured, width=120))
+    assert print_msg(msg) == 1
+    output = captured.getvalue()
+    assert len(output) < 10_000
+    assert "more chars]" in output
+    assert msg.to_dict() == original
+    assert msg.terminal_display_content == (content if projection else None)
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["hello world\n" * 100, "x" * 4096, "", "```python\nprint('hello')\n```"],
+)
+def test_echo_clipping_preserves_normal_content(content: str) -> None:
+    from gptme.message import _clip_for_echo
+
+    assert _clip_for_echo(content) == content
+
+
+@pytest.mark.parametrize("content", ["x" * 200_001, "x\n" * 150_000, "x" * 4097 + "\n"])
+def test_echo_clipping_respects_total_budget(content: str) -> None:
+    from gptme.message import _clip_for_echo
+
+    clipped = _clip_for_echo(content)
+    assert len(clipped) <= 200_000
+    assert "... [" in clipped
+
+
+@pytest.mark.parametrize("repeats", [100_000, 150_000])
+def test_echo_clipping_ignores_empty_assistant_tail(repeats: int) -> None:
+    from gptme.message import _ECHO_MAX_CHARS, _ECHO_TRUNCATED, format_msgs
+
+    content = "x\n" * repeats
+    output = format_msgs([Message("assistant", content)], echo_limits=True)[0]
+    body = output.removeprefix("Assistant: \n")
+    assert len(body) <= _ECHO_MAX_CHARS
+    assert body.count(_ECHO_TRUNCATED) == (repeats > 100_000)
+
+
+@pytest.mark.parametrize("budget", range(35))
+def test_echo_clipping_skips_notice_that_cannot_fit(budget: int) -> None:
+    from gptme.message import _clip_for_echo
+
+    assert _clip_for_echo("x" * 50, max_chars=budget) == ""
+    assert _clip_for_echo("x" * budget, max_chars=budget) == "x" * budget
+
+
+def test_print_msg_large_json_is_not_clipped(capsys, monkeypatch) -> None:
+    from gptme.message import print_msg
+
+    monkeypatch.setattr("gptme.message.is_output_json", lambda: True)
+    content = "x" * 300_000
+    assert print_msg(Message("user", content, terminal_display_content="preview")) == 1
+    assert json.loads(capsys.readouterr().out)["content"] == content
+
+
+def test_echo_clipping_does_not_claim_exact_count_for_partial_line() -> None:
+    from gptme.message import _clip_for_echo
+
+    assert "[904 more chars]" in _clip_for_echo("x" * 5000)
+    clipped = _clip_for_echo("x" * 300_000)
+    assert "[at least 195904 more chars]" in clipped
+    assert "output truncated for display" in clipped
+
+
+@pytest.mark.parametrize("projection", [False, True])
+def test_print_msg_projects_long_native_call_before_clipping(monkeypatch, projection):
+    from rich.console import Console
+
+    from gptme.message import print_msg
+
+    code = "value = 123\n" * 500
+    raw = "@ipython(call_long): " + json.dumps({"code": code})
+    msg = Message(
+        "assistant",
+        "stored" if projection else raw,
+        terminal_display_content=raw if projection else None,
+    )
+    original = msg.to_dict()
+    captured = StringIO()
+    monkeypatch.setattr("gptme.message.console", Console(file=captured, width=120))
+    print_msg(msg, highlight=False)
+    output = captured.getvalue()
+    assert code.rstrip() in output
+    assert '"code":' not in output
+    assert msg.to_dict() == original
+
+
+@pytest.mark.parametrize("signature", ["s" * 5000, "s" * 210_000])
+def test_print_msg_strips_signature_before_clipping(monkeypatch, signature):
+    from rich.console import Console
+
+    from gptme.message import print_msg
+
+    captured = StringIO()
+    monkeypatch.setattr("gptme.message.console", Console(file=captured, width=120))
+    print_msg(Message("assistant", f"Before<!-- think-sig:{signature}-->After"))
+    output = captured.getvalue()
+    assert "BeforeAfter" in output
+    assert "think-sig" not in output
+    assert "sss" not in output
+
+
+@pytest.mark.timeout(3)
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("ipython", {"code": "x" * 300_000}),
+        ("unknown", {"value": "x" * 300_000}),
+        ("save", {"path": "x" * 300_000, "content": "small"}),
+    ],
+)
+def test_print_msg_bounds_projected_native_content(monkeypatch, tool, arguments):
+    from rich.console import Console
+
+    from gptme.message import print_msg
+
+    captured = StringIO()
+    monkeypatch.setattr("gptme.message.console", Console(file=captured, width=120))
+    raw = f"@{tool}(call_big): " + json.dumps(arguments)
+    msg = Message("assistant", raw)
+    print_msg(msg)
+    assert len(captured.getvalue()) < 15_000
+    assert "more chars]" in captured.getvalue()
+    assert msg.content == raw
+
+
+def test_echo_clipping_notes_part_dropped_after_budget_nearly_spent() -> None:
+    from gptme.message import _ECHO_MAX_CHARS, _ECHO_TRUNCATED, format_msgs
+
+    prose = "x\n" * 99_990  # 199,980 chars: leaves under a notice's worth of budget
+    call = '@shell(call_1): {"command": "echo hi"}'
+    output = format_msgs([Message("assistant", prose + call)], echo_limits=True)[0]
+    body = output.removeprefix("Assistant: \n")
+    assert len(body) <= _ECHO_MAX_CHARS
+    assert _ECHO_TRUNCATED.strip() in body
+
+
+def test_echo_clipping_never_shows_tool_call_with_empty_command() -> None:
+    """A tool part squeezed below a notice's width must say it was truncated."""
+    from gptme.message import _ECHO_MAX_CHARS, _ECHO_TRUNCATED, format_msgs
+
+    prose = "x\n" * 99_960  # 199,920 chars: ~80 chars of budget left
+    call = '@shell(call_1): {"command": "' + "y" * 200 + '"}'
+    content = prose + call + "\nshort trailing line"
+    output = format_msgs([Message("assistant", content)], echo_limits=True)[0]
+    body = output.removeprefix("Assistant: \n")
+    assert len(body) <= _ECHO_MAX_CHARS
+    assert _ECHO_TRUNCATED.strip() in body

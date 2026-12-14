@@ -28,7 +28,7 @@ export function useArtifactsApi() {
       conversationId: string,
       signal?: AbortSignal
     ): Promise<Artifact[]> {
-      const url = `${api.baseUrl}/api/v2/conversations/${conversationId}/artifacts`;
+      const url = `${api.baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/artifacts`;
 
       const response = await fetch(
         url,

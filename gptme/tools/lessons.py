@@ -302,7 +302,8 @@ def _invoked_skill_names(log: list[Message]) -> set[str]:
     for msg in log:
         parsed = parse_skill_prompt(msg)
         if parsed:
-            names.add(parsed[0].lower())
+            # Skill commands register case-sensitively, so compare exact names.
+            names.add(parsed[0])
     return names
 
 
@@ -670,7 +671,7 @@ def _auto_include_lessons(
         for match in eligible_matches
         if str(match.lesson.path) not in included_lessons
         and str(match.lesson.path) not in stats.unique_lessons
-        and (match.lesson.metadata.name or "").strip().lower() not in invoked_skills
+        and (match.lesson.metadata.name or "").strip() not in invoked_skills
     ]
     # Drop inactive manifest stubs before the budgets, so they take no slot.
     new_matches = active_matches(index, new_matches)

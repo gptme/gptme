@@ -318,17 +318,24 @@ def pdf_to_images(
 
     # Try tools in order of preference
     if _has_pdftoppm():
-        return _convert_with_pdftoppm(pdf_path, output_prefix, pages, dpi)
-    if _has_imagemagick():
-        return _convert_with_imagemagick(pdf_path, output_prefix, pages, dpi)
-    if _has_vips():
+        converter = _convert_with_pdftoppm
+    elif _has_imagemagick():
+        converter = _convert_with_imagemagick
+    elif _has_vips():
         return _convert_with_vips(pdf_path, output_prefix, pages, dpi)
-    raise RuntimeError(
-        "No PDF-to-image tools available. Install one of:\n"
-        "- pdftoppm: sudo apt install poppler-utils (or brew install poppler)\n"
-        "- convert: sudo apt install imagemagick (or brew install imagemagick)\n"
-        "- vips: sudo apt install libvips-tools (or brew install vips)"
-    )
+    else:
+        raise RuntimeError(
+            "No PDF-to-image tools available. Install one of:\n"
+            "- pdftoppm: sudo apt install poppler-utils (or brew install poppler)\n"
+            "- convert: sudo apt install imagemagick (or brew install imagemagick)\n"
+            "- vips: sudo apt install libvips-tools (or brew install vips)"
+        )
+
+    # Isolate the CLI glob from files left by earlier runs. Staging under
+    # output_dir keeps the final replacements on the same filesystem.
+    with tempfile.TemporaryDirectory(prefix=".pdf-pages-", dir=output_dir) as staging:
+        images = converter(pdf_path, Path(staging) / output_prefix.name, pages, dpi)
+        return [image.replace(output_dir / image.name) for image in images]
 
 
 def _convert_with_pdftoppm(

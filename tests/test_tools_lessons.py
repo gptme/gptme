@@ -1107,6 +1107,20 @@ class TestSlashInvokedSkillIsNotAmbientMatched:
         ]
         assert self._run_hook(messages, [skill]) == []
 
+    def test_invoked_skill_does_not_hide_a_case_distinct_skill(self):
+        """Skill commands are case-sensitive: /skill:deploy is not /skill:Deploy."""
+        invoked = _skill("deploy", "deploy other things.")
+        distinct = _skill("Deploy", "Deploy things with deploy-tool.")
+        messages = [
+            _skill_prompt(invoked),
+            _msg("assistant", "ok"),
+            _msg("user", "please run /skill:Deploy deploy-tool"),
+        ]
+        results = self._run_hook(messages, [distinct, invoked])
+        assert len(results) == 1
+        assert "/skills/Deploy/SKILL.md" in results[0].content
+        assert "/skills/deploy/SKILL.md" not in results[0].content
+
     def test_other_lessons_still_match_skill_body_and_args(self):
         skill = _skill("plan", "Write a plan. Consider the database migration.")
         by_body = _lesson("/lessons/db.md", "DB", keywords=["database migration"])

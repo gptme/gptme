@@ -59,6 +59,21 @@ def _tooluse_break_check_char(char: str) -> bool:
     return char == "\n"
 
 
+def _may_complete_tooluse(output: str, char: str) -> bool:
+    """Cheap pre-check before re-parsing the whole reply for a runnable tool use.
+
+    In markdown format a streamed tool call can only become complete when a
+    fence line or a blank line has just been finished, so re-parsing the whole
+    reply on every other newline (quadratic in line count) is wasted work.
+    Other formats are always checked.
+    """
+    if char != "\n" or get_tool_format() != "markdown":
+        return True
+    end = len(output) - 1  # index of the newline just appended
+    last = output[output.rfind("\n", 0, end) + 1 : end].lstrip()
+    return not last or last.startswith(("```", "~~~"))
+
+
 def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
     """Drain the generator after a break_on_tooluse to capture message_delta.
 
@@ -1055,7 +1070,7 @@ def _reply_stream(
 
             # Check for thinking tags before printing a newline
             if char == "\n" or not output:
-                last_line = output.rsplit("\n", 1)[-1]
+                last_line = output[output.rfind("\n") + 1 :]
                 if last_line.strip():
                     # print(f"(check line: {last_line})", end="")
                     pass
@@ -1191,7 +1206,11 @@ def _reply_stream(
             # Markdown tools need line completion; XML/tool formats can finish
             # before a trailing newline, so waiting only for "\n" can leak
             # extra assistant text past the breakpoint.
-            if break_on_tooluse and _tooluse_break_check_char(char):
+            if (
+                break_on_tooluse
+                and _tooluse_break_check_char(char)
+                and _may_complete_tooluse(output, char)
+            ):
                 # TODO: make this more robust/general, maybe with a callback that runs on each char/chunk
                 # pause inference on finished code-block, letting user run the command before continuing
                 # Use streaming=True to require blank line after code blocks during streaming

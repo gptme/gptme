@@ -3,7 +3,7 @@ import {
   agentConversationsRoute,
   appRoute,
   chatRoute,
-  decodeRouteParam,
+  chatConversationIdFromPathname,
 } from '../routes';
 
 describe('chatRoute', () => {
@@ -50,11 +50,20 @@ describe('appRoute', () => {
   });
 });
 
-describe('decodeRouteParam', () => {
-  it('decodes encoded route params and tolerates invalid values', () => {
-    expect(decodeRouteParam('demo%2Fconv-123')).toBe('demo/conv-123');
-    expect(decodeRouteParam('%')).toBe('%');
-    expect(decodeRouteParam(undefined)).toBeUndefined();
+describe('chatConversationIdFromPathname', () => {
+  it('decodes the raw /chat/<id> segment exactly once', () => {
+    expect(chatConversationIdFromPathname('/chat/demo%2Fconv-123')).toBe('demo/conv-123');
+    expect(chatConversationIdFromPathname('/chat/a%2520b')).toBe('a%20b');
+    expect(chatConversationIdFromPathname('/chat/report%252Fv2')).toBe('report%2Fv2');
+    expect(chatConversationIdFromPathname('/chat/conv-123/')).toBe('conv-123');
+    expect(chatConversationIdFromPathname('/CHAT/report%252Fv2')).toBe('report%2Fv2');
+  });
+
+  it('tolerates invalid encodings and non-conversation paths', () => {
+    expect(chatConversationIdFromPathname('/chat/50%')).toBe('50%');
+    expect(chatConversationIdFromPathname('/chat')).toBeUndefined();
+    expect(chatConversationIdFromPathname('/chat/')).toBeUndefined();
+    expect(chatConversationIdFromPathname('/tasks/abc')).toBeUndefined();
   });
 });
 

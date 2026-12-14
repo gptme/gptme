@@ -313,6 +313,7 @@ class _ShellFenceState:
     # powershell: backtick escapes except inside single quotes; backslash is literal.
     # fish: POSIX double/unquoted escapes, plus \\ and \\' inside single quotes.
     quoting: str = "posix"
+    case_ends: set[tuple[int, int]] = field(default_factory=set)
 
     def consume_heredoc_line(self, line: str) -> bool:
         """Consume one body line, including the terminator itself."""
@@ -336,7 +337,7 @@ class _ShellFenceState:
             self.heredocs.popleft()
         return True
 
-    def scan(self, line: str, *, allow_heredoc: bool) -> None:
+    def scan(self, line: str, *, allow_heredoc: bool, row: int) -> None:
         if not self.continued and not self.quote and not self.arithmetic_depth:
             self.in_word = False
         self.continued = False
@@ -428,6 +429,10 @@ class _ShellFenceState:
                 self.in_word = False
                 continue
             elif self.cmdsubs and char in "()":
+                if char == ")" and (row, i) in self.case_ends:
+                    self.in_word = False
+                    i += 1
+                    continue
                 frame = self.cmdsubs[-1]
                 if char == "(":
                     frame.depth += 1
@@ -718,6 +723,69 @@ _SHELL_LANGS = _EXEC_LANGS - {"ipython", "py"}
 _HEREDOC_LANGS = frozenset({"shell", "sh", "bash", "zsh", "ksh"})
 
 
+def _case_terminators(
+    lines: list[str], start: int, width: int, lang: str
+) -> set[tuple[int, int]]:
+    """Find unpaired case closers, skipping literal fences before the first pattern."""
+    if lang not in _HEREDOC_LANGS:
+        return set()
+    end = start
+    fence = "`" * width
+    shell = _ShellFenceState()
+    has_case = has_sub = False
+    while end < len(lines):
+        line = lines[end]
+        if not shell.consume_heredoc_line(line):
+            if line.startswith(fence) and (has_case and has_sub or not shell.quote):
+                break
+            has_case |= "case" in line
+            has_sub |= "$(" in line
+            if not (has_case and has_sub):
+                shell.scan(line, row=end, allow_heredoc=True)
+        end += 1
+    if not (has_case and has_sub):
+        return set()
+
+    from ._shell_patterns import parse_case_patterns
+
+    positions, incomplete = parse_case_patterns(lines[start:end], start)
+    if not incomplete or end == len(lines):
+        return positions
+
+    # A literal fence can interrupt the first parse inside a heredoc or
+    # multiline string. Look ahead for the end of the case, then verify each
+    # crossed fence with the real shell scanner before trusting that parse.
+    # Only mask the leading ticks for the grammar, preserving byte offsets.
+    candidate = lines[start:end]
+    saw_esac = False
+    for row in range(end, len(lines)):
+        line = lines[row]
+        if line.startswith(fence):
+            ticks = len(line) - len(line.lstrip("`"))
+            line = " " * ticks + line[ticks:]
+        candidate.append(line)
+        saw_esac |= "esac" in line
+        if not saw_esac or (
+            row + 1 < len(lines) and not lines[row + 1].startswith(fence)
+        ):
+            continue
+        saw_esac = False
+        recovered, _ = parse_case_patterns(candidate, start)
+        if not recovered:
+            return positions
+        shell = _ShellFenceState(case_ends=recovered)
+        for index in range(start, row + 1):
+            original = lines[index]
+            if shell.consume_heredoc_line(original):
+                continue
+            if original.startswith(fence) and not shell.quote:
+                return positions
+            shell.scan(original, row=index, allow_heredoc=True)
+        if not shell.heredocs and not shell.quote:
+            return recovered
+    return positions
+
+
 def _shell_quoting(lang: str) -> str:
     """Quote dialect for fence tracking in ``lang`` blocks."""
     if lang in ("ps1", "powershell"):
@@ -801,7 +869,10 @@ def _line_fence_states(
                 depth = 1
                 ambiguous_fence_kept = False
                 ipy_td = ipy_ts = ipy_s = ipy_d = False
-                shell = _ShellFenceState(quoting=_shell_quoting(outer_lang))
+                shell = _ShellFenceState(
+                    quoting=_shell_quoting(outer_lang),
+                    case_ends=_case_terminators(lines, i + 1, fence_len, outer_lang),
+                )
                 continue
             states.append((0, False, ""))
             continue
@@ -823,7 +894,10 @@ def _line_fence_states(
                 depth = 1
                 ambiguous_fence_kept = False
                 ipy_td = ipy_ts = ipy_s = ipy_d = False
-                shell = _ShellFenceState(quoting=_shell_quoting(outer_lang))
+                shell = _ShellFenceState(
+                    quoting=_shell_quoting(outer_lang),
+                    case_ends=_case_terminators(lines, i + 1, fence_len, outer_lang),
+                )
                 continue
             if rest.startswith(("<think>", "<thinking>")):
                 states.append((1, True, outer_lang))
@@ -833,7 +907,7 @@ def _line_fence_states(
                 continue
 
         if outer_lang in _SHELL_LANGS:
-            shell.scan(line, allow_heredoc=outer_lang in _HEREDOC_LANGS)
+            shell.scan(line, row=i, allow_heredoc=outer_lang in _HEREDOC_LANGS)
         elif outer_lang in ("ipython", "py"):
             ipy_td, ipy_ts, ipy_s, ipy_d = _scan_ipython_triple_quote(
                 line, ipy_td, ipy_ts, ipy_s, ipy_d
@@ -1471,7 +1545,10 @@ def _extract_codeblocks(
             # heuristic. After such a guess, a final fence before prose is no
             # longer a trustworthy closer (it may merge several blocks).
             ambiguous_fence_kept = False
-            shell = _ShellFenceState(quoting=_shell_quoting(lang))
+            shell = _ShellFenceState(
+                quoting=_shell_quoting(lang),
+                case_ends=_case_terminators(lines, i, fence_len, lang),
+            )
             # For IPython blocks: track whether we are inside a Python triple-quoted
             # string (``"""`` or ``'''``).  A bare fence inside such a string is
             # literal Python source, not a markdown block delimiter.
@@ -1522,7 +1599,7 @@ def _extract_codeblocks(
                         break
 
                 if lang in _SHELL_LANGS:
-                    shell.scan(line, allow_heredoc=lang in _HEREDOC_LANGS)
+                    shell.scan(line, row=i, allow_heredoc=lang in _HEREDOC_LANGS)
                 elif lang in ("ipython", "py"):
                     # Update triple-quoted-string state line-by-line so that
                     # bare fences inside ``"""..."""`` or ``'''...'''`` are
