@@ -29,6 +29,25 @@ atexit.register(_gptme_path_ctx.__exit__, None, None, None)
 # Largest request body the server reads. One upload request carries all its
 # files (50 MiB each), so this leaves room for several.
 MAX_REQUEST_BYTES = 256 * 1024 * 1024
+# Largest JSON body. JSON is parsed whole into memory, so it gets a tighter
+# bound than uploads; override with GPTME_SERVER_MAX_JSON_BYTES.
+DEFAULT_MAX_JSON_BYTES = 32 * 1024 * 1024
+
+
+def max_json_request_bytes() -> int:
+    """JSON body cap in bytes, from GPTME_SERVER_MAX_JSON_BYTES or the default."""
+    raw = os.environ.get("GPTME_SERVER_MAX_JSON_BYTES", "").strip()
+    if not raw:
+        return DEFAULT_MAX_JSON_BYTES
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning("Ignoring invalid GPTME_SERVER_MAX_JSON_BYTES=%r", raw)
+        return DEFAULT_MAX_JSON_BYTES
+    if value <= 0:
+        logger.warning("Ignoring non-positive GPTME_SERVER_MAX_JSON_BYTES=%r", raw)
+        return DEFAULT_MAX_JSON_BYTES
+    return min(value, MAX_REQUEST_BYTES)
 
 
 _WEBUI_MISSING_PAGE = """<!doctype html>
@@ -155,6 +174,16 @@ def create_app(
     static_folder = _resolve_static_folder(webui_dir)
     app = flask.Flask(__name__, static_folder=static_folder)
     app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
+    json_cap = max_json_request_bytes()
+
+    @app.before_request
+    def limit_json_body() -> None:
+        # Registered first so no hook reads the stream before the cap is set.
+        # Flask enforces it while reading, so a chunked body without
+        # Content-Length is cut off too (413 before any parsing).
+        if flask.request.is_json:
+            flask.request.max_content_length = json_cap
+
     webui_available = static_folder is not None
 
     # Enable gzip compression on API responses (reduces bandwidth ~5-10x for JSON).

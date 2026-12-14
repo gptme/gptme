@@ -412,6 +412,21 @@ still opt into Host-header validation with
 ``gptme-server serve --allowed-hosts gptme.local`` (comma-separated, or via
 ``GPTME_SERVER_ALLOWED_HOSTS``).
 
+Request size limits
+~~~~~~~~~~~~~~~~~~~
+
+JSON request bodies are capped at 32 MiB (``GPTME_SERVER_MAX_JSON_BYTES``),
+enforced while the body is read, so a chunked request without
+``Content-Length`` is cut off too, with a 413 before any parsing. File uploads
+(multipart) keep the 256 MiB request limit. A request may reference at most
+1,000 attachment ``files`` (``GPTME_SERVER_MAX_ATTACHMENTS``), counted across
+all messages in it, duplicates included; this covers creating a conversation
+with initial messages, posting a message, and editing one. Over the limit the
+request is rejected with 413 and nothing is written.
+
+These bound a single request body. They are not a limit on total server
+memory: existing conversation logs and concurrent requests are not covered.
+
 Threat Model
 ~~~~~~~~~~~~
 

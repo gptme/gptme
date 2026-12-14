@@ -228,6 +228,32 @@ def _encode_conversation_cursor(conv: ConversationMeta) -> str:
 _TRUTHY_ENV_VALUES = {"1", "true", "yes", "on"}
 _DEFAULT_OPENROUTER_STT_MODEL = "openai/whisper-1"
 _MAX_TRANSCRIPTION_AUDIO_BYTES = 25 * 1024 * 1024
+# Attachment references per request, counted across every message in it.
+_DEFAULT_MAX_ATTACHMENTS = 1000
+
+
+def _max_attachments() -> int:
+    raw = os.environ.get("GPTME_SERVER_MAX_ATTACHMENTS", "").strip()
+    try:
+        value = int(raw) if raw else _DEFAULT_MAX_ATTACHMENTS
+    except ValueError:
+        value = 0
+    if value <= 0:
+        logger.warning("Ignoring invalid GPTME_SERVER_MAX_ATTACHMENTS=%r", raw)
+        return _DEFAULT_MAX_ATTACHMENTS
+    return value
+
+
+def _too_many_attachments(count: int) -> tuple[flask.Response, int] | None:
+    """413 when a request references more files than allowed (duplicates count)."""
+    limit = _max_attachments()
+    if count <= limit:
+        return None
+    return flask.jsonify(
+        {"error": f"Too many file attachments: {count} (limit {limit} per request)"}
+    ), 413
+
+
 _SUPPORTED_TRANSCRIPTION_FORMATS = {"wav", "mp3", "flac", "m4a", "ogg", "webm", "aac"}
 
 
@@ -2541,6 +2567,8 @@ def api_conversation_put(conversation_id: str):
         validated_msgs.append(
             (cast(_RoleType, msg["role"]), msg["content"], ts, files_raw)
         )
+    if error := _too_many_attachments(sum(len(m[3]) for m in validated_msgs)):
+        return error
 
     config_raw = req_json.get("config", {})
     if not isinstance(config_raw, dict):
@@ -2816,6 +2844,10 @@ def api_conversation_post(conversation_id: str):
         files_result = _get_optional_string_list_field(req_json, "files")
         if isinstance(files_result, tuple):
             return files_result
+        if files_result is not None and (
+            error := _too_many_attachments(len(files_result))
+        ):
+            return error
         file_paths: list[FilePath] = []
         if files_result is not None:
             validated_files = _validate_message_file_references(
@@ -3018,6 +3050,8 @@ def api_conversation_edit_message(conversation_id: str, index: int):
         not isinstance(files, list) or not all(isinstance(f, str) for f in files)
     ):
         return flask.jsonify({"error": "files must be a list of strings"}), 400
+    if files is not None and (error := _too_many_attachments(len(files))):
+        return error
 
     # Content or files required for edits, but optional for pure truncation
     has_changes = content is not None or files is not None
