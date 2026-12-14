@@ -1268,6 +1268,25 @@ def test_echo_clipping_respects_total_budget(content: str) -> None:
     assert "... [" in clipped
 
 
+@pytest.mark.parametrize("repeats", [100_000, 150_000])
+def test_echo_clipping_ignores_empty_assistant_tail(repeats: int) -> None:
+    from gptme.message import _ECHO_MAX_CHARS, _ECHO_TRUNCATED, format_msgs
+
+    content = "x\n" * repeats
+    output = format_msgs([Message("assistant", content)], echo_limits=True)[0]
+    body = output.removeprefix("Assistant: \n")
+    assert len(body) <= _ECHO_MAX_CHARS
+    assert body.count(_ECHO_TRUNCATED) == (repeats > 100_000)
+
+
+@pytest.mark.parametrize("budget", range(35))
+def test_echo_clipping_skips_notice_that_cannot_fit(budget: int) -> None:
+    from gptme.message import _clip_for_echo
+
+    assert _clip_for_echo("x" * 50, max_chars=budget) == ""
+    assert _clip_for_echo("x" * budget, max_chars=budget) == "x" * budget
+
+
 def test_print_msg_large_json_is_not_clipped(capsys, monkeypatch) -> None:
     from gptme.message import print_msg
 

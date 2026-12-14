@@ -891,7 +891,8 @@ def format_msgs(
             for part in parts:
                 if echo_limits:
                     if budget <= 0:
-                        output += _ECHO_TRUNCATED
+                        # The previous part already consumed the display budget;
+                        # even a notice must not extend it (nor an empty tail).
                         break
                     if isinstance(part, ToolCodeDisplay):
                         # Parse complete native JSON before clipping its display body.
@@ -1012,7 +1013,8 @@ def _clip_for_echo(text: str, *, max_chars: int = _ECHO_MAX_CHARS) -> str:
     clipped = "\n".join(lines)
     if len(text) > len(prefix) or len(clipped) > max_chars:
         if max_chars < len(_ECHO_TRUNCATED):
-            return _ECHO_TRUNCATED[:max_chars]
+            # Skip this part rather than displaying a fragment of the notice.
+            return ""
         clipped = clipped[: max_chars - len(_ECHO_TRUNCATED)] + _ECHO_TRUNCATED
     return clipped
 
