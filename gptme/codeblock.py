@@ -726,19 +726,22 @@ _HEREDOC_LANGS = frozenset({"shell", "sh", "bash", "zsh", "ksh"})
 def _case_terminators(
     lines: list[str], start: int, width: int, lang: str
 ) -> set[tuple[int, int]]:
-    """Unpaired pattern closers inside a shell fence, in text coordinates.
-
-    Use the Bash grammar for command/argument boundaries. A case_item with
-    an explicit opening parenthesis already balances in the ordinary scanner.
-    Only consider actual delimiters, never a parser-inserted missing token.
-    """
+    """Find unpaired case closers, skipping literal fences before the first pattern."""
     if lang not in _HEREDOC_LANGS:
         return set()
     end = start
+    fence = "`" * width
+    shell = _ShellFenceState()
     has_case = has_sub = False
-    while end < len(lines) and not lines[end].startswith("`" * width):
-        has_case |= "case" in lines[end]
-        has_sub |= "$(" in lines[end]
+    while end < len(lines):
+        line = lines[end]
+        if not shell.consume_heredoc_line(line):
+            if line.startswith(fence) and (has_case and has_sub or not shell.quote):
+                break
+            has_case |= "case" in line
+            has_sub |= "$(" in line
+            if not (has_case and has_sub):
+                shell.scan(line, row=end, allow_heredoc=True)
         end += 1
     if not (has_case and has_sub):
         return set()
@@ -754,7 +757,6 @@ def _case_terminators(
     # crossed fence with the real shell scanner before trusting that parse.
     # Only mask the leading ticks for the grammar, preserving byte offsets.
     candidate = lines[start:end]
-    fence = "`" * width
     saw_esac = False
     for row in range(end, len(lines)):
         line = lines[row]

@@ -4482,3 +4482,23 @@ def test_case_pattern_with_literal_fences(body: str) -> None:
     ]
     assert not find_unterminated_heredocs(markdown)
     assert _line_fence_states(markdown)[2] == (1, False, "shell")
+
+
+def test_literal_fence_before_case_in_substitution() -> None:
+    from gptme.codeblock import _line_fence_states
+
+    command = """echo "$(cat <<'A'
+```
+A
+case x in x) cat <<'EOF'
+27" monitor
+EOF
+;; esac)" """
+    command = command.rstrip()
+    markdown = f"```shell\n{command}\n```\n```python\npass\n```"
+    assert [b.content for b in Codeblock.iter_from_markdown(markdown)] == [
+        command,
+        "pass",
+    ]
+    assert not find_unterminated_heredocs(markdown)
+    assert _line_fence_states(markdown)[2] == (1, False, "shell")
