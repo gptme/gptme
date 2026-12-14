@@ -313,6 +313,7 @@ class _ShellFenceState:
     # powershell: backtick escapes except inside single quotes; backslash is literal.
     # fish: POSIX double/unquoted escapes, plus \\ and \\' inside single quotes.
     quoting: str = "posix"
+    case_ends: set[tuple[int, int]] = field(default_factory=set)
 
     def consume_heredoc_line(self, line: str) -> bool:
         """Consume one body line, including the terminator itself."""
@@ -336,7 +337,7 @@ class _ShellFenceState:
             self.heredocs.popleft()
         return True
 
-    def scan(self, line: str, *, allow_heredoc: bool) -> None:
+    def scan(self, line: str, *, allow_heredoc: bool, row: int) -> None:
         if not self.continued and not self.quote and not self.arithmetic_depth:
             self.in_word = False
         self.continued = False
@@ -428,6 +429,10 @@ class _ShellFenceState:
                 self.in_word = False
                 continue
             elif self.cmdsubs and char in "()":
+                if char == ")" and (row, i) in self.case_ends:
+                    self.in_word = False
+                    i += 1
+                    continue
                 frame = self.cmdsubs[-1]
                 if char == "(":
                     frame.depth += 1
@@ -718,6 +723,56 @@ _SHELL_LANGS = _EXEC_LANGS - {"ipython", "py"}
 _HEREDOC_LANGS = frozenset({"shell", "sh", "bash", "zsh", "ksh"})
 
 
+def _case_terminators(
+    lines: list[str], start: int, width: int, lang: str
+) -> set[tuple[int, int]]:
+    """Unpaired pattern closers inside a shell fence, in text coordinates.
+
+    Use the Bash grammar for command/argument boundaries. A case_item with
+    an explicit opening parenthesis already balances in the ordinary scanner.
+    Only consider actual delimiters, never a parser-inserted missing token.
+    """
+    if lang not in _HEREDOC_LANGS:
+        return set()
+    end = start
+    has_case = has_sub = False
+    while end < len(lines) and not lines[end].startswith("`" * width):
+        has_case |= "case" in lines[end]
+        has_sub |= "$(" in lines[end]
+        end += 1
+    if not (has_case and has_sub):
+        return set()
+
+    import tree_sitter_bash
+    from tree_sitter import Language, Parser
+
+    source = "\n".join(lines[start:end]).encode("utf-8", "surrogatepass")
+    root = Parser(Language(tree_sitter_bash.language())).parse(source).root_node
+    positions: set[tuple[int, int]] = set()
+    nodes = [root]
+    while nodes:
+        node = nodes.pop()
+        nodes.extend(node.named_children)
+        if node.type != "case_item":
+            continue
+        for token in node.children:
+            if token.type == "(":
+                break
+            if token.type == ")" and not token.is_missing:
+                row, column = token.start_point
+                line = lines[start + row]
+                # Tree-sitter columns count bytes. The scanner indexes text.
+                if not line.isascii():
+                    column = len(
+                        line.encode("utf-8", "surrogatepass")[:column].decode(
+                            "utf-8", "surrogatepass"
+                        )
+                    )
+                positions.add((start + row, column))
+                break
+    return positions
+
+
 def _shell_quoting(lang: str) -> str:
     """Quote dialect for fence tracking in ``lang`` blocks."""
     if lang in ("ps1", "powershell"):
@@ -801,7 +856,10 @@ def _line_fence_states(
                 depth = 1
                 ambiguous_fence_kept = False
                 ipy_td = ipy_ts = ipy_s = ipy_d = False
-                shell = _ShellFenceState(quoting=_shell_quoting(outer_lang))
+                shell = _ShellFenceState(
+                    quoting=_shell_quoting(outer_lang),
+                    case_ends=_case_terminators(lines, i + 1, fence_len, outer_lang),
+                )
                 continue
             states.append((0, False, ""))
             continue
@@ -823,7 +881,10 @@ def _line_fence_states(
                 depth = 1
                 ambiguous_fence_kept = False
                 ipy_td = ipy_ts = ipy_s = ipy_d = False
-                shell = _ShellFenceState(quoting=_shell_quoting(outer_lang))
+                shell = _ShellFenceState(
+                    quoting=_shell_quoting(outer_lang),
+                    case_ends=_case_terminators(lines, i + 1, fence_len, outer_lang),
+                )
                 continue
             if rest.startswith(("<think>", "<thinking>")):
                 states.append((1, True, outer_lang))
@@ -833,7 +894,7 @@ def _line_fence_states(
                 continue
 
         if outer_lang in _SHELL_LANGS:
-            shell.scan(line, allow_heredoc=outer_lang in _HEREDOC_LANGS)
+            shell.scan(line, row=i, allow_heredoc=outer_lang in _HEREDOC_LANGS)
         elif outer_lang in ("ipython", "py"):
             ipy_td, ipy_ts, ipy_s, ipy_d = _scan_ipython_triple_quote(
                 line, ipy_td, ipy_ts, ipy_s, ipy_d
@@ -1471,7 +1532,10 @@ def _extract_codeblocks(
             # heuristic. After such a guess, a final fence before prose is no
             # longer a trustworthy closer (it may merge several blocks).
             ambiguous_fence_kept = False
-            shell = _ShellFenceState(quoting=_shell_quoting(lang))
+            shell = _ShellFenceState(
+                quoting=_shell_quoting(lang),
+                case_ends=_case_terminators(lines, i, fence_len, lang),
+            )
             # For IPython blocks: track whether we are inside a Python triple-quoted
             # string (``"""`` or ``'''``).  A bare fence inside such a string is
             # literal Python source, not a markdown block delimiter.
@@ -1522,7 +1586,7 @@ def _extract_codeblocks(
                         break
 
                 if lang in _SHELL_LANGS:
-                    shell.scan(line, allow_heredoc=lang in _HEREDOC_LANGS)
+                    shell.scan(line, row=i, allow_heredoc=lang in _HEREDOC_LANGS)
                 elif lang in ("ipython", "py"):
                     # Update triple-quoted-string state line-by-line so that
                     # bare fences inside ``"""..."""`` or ``'''...'''`` are
