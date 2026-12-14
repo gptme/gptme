@@ -1197,11 +1197,13 @@ def test_small_foreground_output_has_no_spool_or_job(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "5")
-    from gptme.tools import shell as shell_module
+    from gptme.tools import shell_syntax
 
     set_shell(ShellSession(cwd=str(tmp_path)))
-    check = Mock(wraps=shell_module._bash_syntax_error)
-    monkeypatch.setattr(shell_module, "_bash_syntax_error", check)
+    # Patch the defining module: split_commands calls _bash_syntax_error there,
+    # so a patch on the gptme.tools.shell re-export would not intercept it.
+    check = Mock(wraps=shell_syntax._bash_syntax_error)
+    monkeypatch.setattr(shell_syntax, "_bash_syntax_error", check)
     messages = list(execute_shell_impl("printf 'small'", logdir=tmp_path, timeout=10))
     assert "small" in messages[-1].content
     check.assert_called_once()
