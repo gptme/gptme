@@ -1,0 +1,65 @@
+"""Malformed config files must name the offending file and tolerate a UTF-8 BOM."""
+
+from pathlib import Path
+
+import pytest
+
+from gptme.config.project import get_project_config
+from gptme.config.user import _read_config_text, load_user_config
+
+
+def test_read_config_text_strips_bom(tmp_path: Path):
+    p = tmp_path / "config.toml"
+    p.write_bytes(b"\xef\xbb\xbf[env]\nA = '1'\n")
+    assert _read_config_text(p) == "[env]\nA = '1'\n"
+
+
+def test_user_config_with_bom_loads(tmp_path: Path):
+    p = tmp_path / "config.toml"
+    p.write_bytes(b"\xef\xbb\xbf[env]\nFOO_BAR = 'baz'\n")
+    assert load_user_config(str(p)).env["FOO_BAR"] == "baz"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["[env\nA=1", "[env]\nA='1'\nA='2'\n", "[env]\nA = 'x\n"],
+    ids=["unclosed-table", "dup-key", "unclosed-string"],
+)
+def test_user_config_parse_error_names_file(tmp_path: Path, text: str):
+    p = tmp_path / "config.toml"
+    p.write_text(text)
+    with pytest.raises(ValueError, match=r"config\.toml"):
+        load_user_config(str(p))
+
+
+def test_project_config_with_bom_loads(tmp_path: Path):
+    (tmp_path / "gptme.toml").write_bytes(b"\xef\xbb\xbffiles = ['a.txt']\n")
+    cfg = get_project_config(tmp_path, quiet=True)
+    assert cfg is not None and cfg.files == ["a.txt"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["[prompt\n", "env = 'oops'\n", "files = 'a.txt'\n"],
+    ids=["syntax", "env-not-table", "files-not-list"],
+)
+def test_project_config_error_names_file(tmp_path: Path, text: str):
+    (tmp_path / "gptme.toml").write_text(text)
+    with pytest.raises(ValueError, match=r"gptme\.toml"):
+        get_project_config(tmp_path, quiet=True)
+
+
+def test_project_config_error_names_broken_local_file(tmp_path: Path):
+    (tmp_path / "gptme.toml").write_text("files = ['a.txt']\n")
+    (tmp_path / "gptme.local.toml").write_text("[prompt\n")
+    with pytest.raises(ValueError, match=r"gptme\.local\.toml: ") as exc_info:
+        get_project_config(tmp_path, quiet=True)
+    # The intact main file is not blamed for the local file's syntax error.
+    assert f"{tmp_path / 'gptme.toml'}" not in str(exc_info.value)
+
+
+def test_project_config_error_without_local_file_names_only_main(tmp_path: Path):
+    (tmp_path / "gptme.toml").write_text("files = 'a.txt'\n")
+    with pytest.raises(ValueError, match=r"gptme\.toml: ") as exc_info:
+        get_project_config(tmp_path, quiet=True)
+    assert "gptme.local.toml" not in str(exc_info.value)

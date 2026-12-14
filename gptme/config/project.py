@@ -14,7 +14,7 @@ import tomlkit
 from ..util import path_with_tilde
 from .models import ProjectConfig
 from .trust import withhold_untrusted
-from .user import _merge_config_data, _read_config_text
+from .user import InvalidConfigError, _merge_config_data, _read_config_text
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +51,13 @@ def get_project_config(
     # digest read could cache a concurrent edit under the previous content's
     # key, then return the wrong config when that previous content is restored.
     # The files are small; reading them is cheap next to parsing and validation.
-    config = _get_project_config_cached(workspace, config_text, local_text)
+    try:
+        config = _get_project_config_cached(workspace, config_text, local_text)
+    except (tomlkit.exceptions.TOMLKitError, ValueError) as exc:
+        culprit = _blame_project_config(
+            config_path, config_text, local_config_path, local_text
+        )
+        raise InvalidConfigError(f"Invalid project config {culprit}: {exc}") from exc
 
     # Log only on first non-quiet access per workspace
     if not quiet and workspace not in _config_logged_workspaces:
@@ -64,6 +70,29 @@ def get_project_config(
 
     # Untrusted projects must not reach MCP spawns, plugin code, [env] or rag.
     return withhold_untrusted(config)
+
+
+def _blame_project_config(
+    config_path: Path,
+    config_text: str,
+    local_path: Path,
+    local_text: str | None,
+) -> str:
+    """Name the file behind a project config error.
+
+    A syntax error belongs to the one file that fails to parse. A validation
+    error of the merged result can come from either file, so name both.
+    """
+    for path, text in ((config_path, config_text), (local_path, local_text)):
+        if text is None:
+            continue
+        try:
+            tomlkit.loads(text)
+        except tomlkit.exceptions.TOMLKitError:
+            return str(path)
+    if local_text is None:
+        return str(config_path)
+    return f"{config_path} (merged with {local_path.name})"
 
 
 def _read_optional_config(path: Path) -> str | None:

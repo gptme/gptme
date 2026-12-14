@@ -157,6 +157,19 @@ class LazyGroup(click.Group):
 
     _describing = False
 
+    def invoke(self, ctx: click.Context) -> object:
+        """Report a broken config file as a one-line error, not a traceback."""
+        try:
+            return super().invoke(ctx)
+        except ValueError as e:
+            # Imported only on failure: this module stays free of tomlkit at
+            # import time (see the per-script --help import budget).
+            from ..config.user import InvalidConfigError
+
+            if isinstance(e, InvalidConfigError):
+                raise click.ClickException(str(e)) from e
+            raise
+
     def list_commands(self, ctx: click.Context) -> list[str]:
         commands = set(super().list_commands(ctx))
         commands.update(_LAZY_COMMANDS)

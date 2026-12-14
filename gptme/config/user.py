@@ -202,6 +202,14 @@ def _back_up_before_reencoding(path: str | Path) -> None:
     )
 
 
+class InvalidConfigError(ValueError, tomlkit.exceptions.TOMLKitError):
+    """A config file failed to parse or validate; the message names the file.
+
+    Subclasses both ValueError and TOMLKitError so existing handlers for either
+    (onboard recovery, ChatConfig.from_logdir, ...) keep working.
+    """
+
+
 def _read_config_text(path: str | Path) -> str:
     """Read a TOML config file as text.
 
@@ -230,6 +238,8 @@ def _read_config_text(path: str | Path) -> str:
     only the backup can undo it.
     """
     data = Path(path).read_bytes()
+    # Windows editors may prepend a UTF-8 BOM; tomlkit rejects it as an empty key.
+    data = data.removeprefix(b"\xef\xbb\xbf")
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
@@ -1478,11 +1488,13 @@ def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
     text = _read_config_text(path)
     try:
         return tomlkit.loads(text)
-    except tomlkit.exceptions.TOMLKitError:
+    except tomlkit.exceptions.TOMLKitError as exc:
         repaired = _repair_providers_corruption(text, path)
         if repaired is not None:
             return repaired
-        raise
+        # Name the file: a bare "Empty key at line 1 col 0" does not say which
+        # of config.toml / config.local.toml / gptme.toml is broken.
+        raise InvalidConfigError(f"Invalid config {path}: {exc}") from exc
 
 
 def set_config_value(
