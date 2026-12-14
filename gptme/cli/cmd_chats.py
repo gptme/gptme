@@ -1,25 +1,43 @@
-"""CLI commands for chat/conversation management."""
+"""CLI commands for chat/conversation management.
+
+Heavy imports (LogManager, the tools package) are deferred into the commands that
+need them so that `gptme-util chats --help` stays cheap; see
+tests/test_util_subcommand_help_imports.py.
+"""
+
+from __future__ import annotations
 
 import json
 import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import click
 
 from ..dirs import get_logs_dir
-from ..logmanager import LogManager
-from ..logmanager.conversations import ConversationMeta
-from ..prompt_queue import queue_prompt
-from ..tools import get_tools, init_tools
-from ..tools.chats import (
-    find_empty_conversations,
-    list_chats,
-    search_chats,
-    search_external_chats,
-)
 from ..util.conversation_ids import is_valid_conversation_lookup
+
+if TYPE_CHECKING:
+    from ..logmanager.conversations import ConversationMeta
+    from ..tools.base import ToolSpec
+
+
+# Module-level wrappers (not direct imports) keep these names patchable in tests
+# while deferring the `gptme.tools` package until a command actually runs.
+def get_tools() -> list[ToolSpec]:
+    from ..tools import get_tools as _get_tools
+
+    return _get_tools()
+
+
+def find_empty_conversations(
+    max_messages: int = 1, include_test: bool = False
+) -> list[dict]:
+    from ..tools.chats import find_empty_conversations as _find
+
+    return _find(max_messages=max_messages, include_test=include_test)
 
 
 def _is_valid_id(id: str) -> bool:
@@ -38,6 +56,8 @@ def _is_valid_id(id: str) -> bool:
 def _ensure_tools():
     """Lazily initialize tools only when needed."""
     if not get_tools():
+        from ..tools import init_tools
+
         init_tools()
 
 
@@ -112,6 +132,8 @@ def chats_list(limit: int, summarize: bool, output_json: bool, metadata: bool):
             tool_allowlist=[],
             tool_format="markdown",
         )
+    from ..tools.chats import list_chats
+
     list_chats(max_results=limit, metadata=metadata, include_summary=summarize)
 
 
@@ -206,6 +228,8 @@ def chats_search(
             tool_allowlist=[],
             tool_format="markdown",
         )
+    from ..tools.chats import search_chats, search_external_chats
+
     search_chats(
         query,
         max_results=limit,
@@ -380,6 +404,8 @@ def chats_send(
         raise click.ClickException(f"Chat '{id}' not found")
     if not content:
         raise click.UsageError("Queued message must not be empty.")
+    from ..prompt_queue import queue_prompt
+
     queue_prompt(logdir, content, branch=branch)
     click.echo(f"Queued prompt for '{id}'")
 
@@ -466,6 +492,8 @@ def chats_export(
         raise SystemExit(1)
 
     try:
+        from ..logmanager import LogManager
+
         log = LogManager.load(logdir, lock=False)
     except FileNotFoundError as exc:
         raise click.ClickException(f"Chat '{id}' not found") from exc
