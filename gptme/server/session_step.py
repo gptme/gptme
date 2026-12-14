@@ -520,6 +520,11 @@ def _fire_step_post(
         with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq != seq or session.interrupted:
                 return
+            # Another writer may have appended while the hook was running.
+            # Keep the same manager so subsequent hooks see each new message.
+            manager.log = LogManager.load(
+                conversation_id, branch=branch, lock=False
+            ).log
             _append_and_notify(manager, session, msg)
             manager.write()
 

@@ -364,6 +364,35 @@ def test_step_post_rejects_revoked_output(conversation, when: str, reason: str) 
     assert "stale observer output" not in [m.content for m in manager.log]
 
 
+@pytest.mark.parametrize("provided", [False, True])
+def test_step_post_preserves_concurrent_messages(conversation, provided: bool) -> None:
+    from gptme.server.session_step import _fire_step_post
+
+    name, session, original = conversation
+
+    def observe(manager: LogManager):
+        for i in range(2):
+            other = LogManager.load(name, lock=False)
+            other.append(Message("user", f"concurrent {i}"))
+            other.write()
+            yield Message("system", f"hook {i}")
+
+    register_hook("concurrent_step", HookType.STEP_POST, observe)
+    try:
+        _fire_step_post(
+            name, session, session.step_seq, "main", original if provided else None
+        )
+    finally:
+        unregister_hook("concurrent_step", HookType.STEP_POST)
+    saved = LogManager.load(name, lock=False)
+    assert [m.content for m in saved.log.messages[-4:]] == [
+        "concurrent 0",
+        "hook 0",
+        "concurrent 1",
+        "hook 1",
+    ]
+
+
 def test_queued_step_post_precedes_dispatch(conversation, monkeypatch) -> None:
     from gptme.server.session_models import PendingToolContinuation
     from gptme.server.session_step import _drain_pending_tool_continuations
