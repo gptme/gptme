@@ -35,9 +35,10 @@ def get_workspace_files(workspace: Path) -> list[Path]:
             timeout=30,
         )
         names = os.fsdecode(p.stdout).split("\0")
-        files = [workspace / f for f in names if f]
-        # Filter existing files
-        files = [f for f in files if f.exists()]
+        root = workspace.resolve()
+        files = [(root / f).resolve() for f in names if f]
+        # Automatic discovery must not read symlink targets outside the workspace.
+        files = [f for f in files if f.is_relative_to(root) and f.exists()]
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         # Fallback to glob if not a git repo or git fails
         # We exclude hidden files/dirs
@@ -46,7 +47,10 @@ def get_workspace_files(workspace: Path) -> list[Path]:
             for f in workspace.rglob("*")
             if f.is_file() and not any(p.startswith(".") for p in f.parts)
         ]
-    return files
+    root = workspace.resolve()
+    return list(
+        dict.fromkeys(f.resolve() for f in files if f.resolve().is_relative_to(root))
+    )
 
 
 def get_git_status_files(workspace: Path) -> dict[Path, str]:
