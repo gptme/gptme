@@ -749,6 +749,36 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         writable_keys.update(local_config)
         config = _merge_config_data(config, local_config)
 
+    # Record which layer supplied each section. Validation below runs on the
+    # merged config, where the runtime overlay hides the user file that
+    # actually introduced a bad section; naming the layer keeps the error
+    # attributable (lowest precedence first, so local overrides main overrides
+    # runtime).
+    layers: list[tuple[str, dict[str, Any]]] = []
+    if runtime_doc is not None:
+        layers.append(
+            (
+                str(path_with_tilde(get_user_config_runtime_path(config_file_path))),
+                runtime_doc.unwrap(),
+            )
+        )
+    layers.append((str(path_with_tilde(config_file)), main_config))
+    if has_local:
+        layers.append((str(path_with_tilde(local_path)), local_config))
+    section_origin: dict[str, str] = {}
+    for layer_path, layer_doc in layers:
+        for section in layer_doc:
+            section_origin[str(section)] = layer_path
+
+    def _blame(section: str, key: str | None = None) -> str:
+        """Name the layer that supplies ``section`` (or ``section.key``)."""
+        if key is not None:
+            for layer_path, layer_doc in reversed(layers):
+                table = layer_doc.get(section)
+                if isinstance(table, dict) and key in table:
+                    return layer_path
+        return section_origin.get(section, str(path_with_tilde(config_file)))
+
     if runtime_doc is not None:
         config = _with_builtin_defaults(config)
 
@@ -844,13 +874,17 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         hooks_data = {}
     scripts_data = hooks_data.pop("scripts", [])
     if not isinstance(scripts_data, list):
-        raise ValueError("hooks.scripts must be a list")
+        raise InvalidConfigError(
+            f"Invalid config {_blame('hooks', 'scripts')}: hooks.scripts must be a list"
+        )
     if hooks_data:
         logger.warning(
             f"Unknown keys in [hooks] config: {sorted(hooks_data)} (ignored)"
         )
     if not all(isinstance(item, dict) for item in scripts_data):
-        raise ValueError("each hooks.scripts entry must be an object")
+        raise InvalidConfigError(
+            f"Invalid config {_blame('hooks', 'scripts')}: each hooks.scripts entry must be an object"
+        )
     hooks = HooksConfig(
         scripts=[
             ScriptHookConfig(
@@ -941,8 +975,9 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     if not isinstance(plugins_data, dict):
         # Strict, unlike hooks/context: defaulting gives an empty `enabled`
         # allowlist, which means every discovered plugin loads.
-        raise ValueError(
-            f"[plugins] should be a table, got {type(plugins_data).__name__}"
+        raise InvalidConfigError(
+            f"Invalid config {_blame('plugins')}: [plugins] should be a table, "
+            f"got {type(plugins_data).__name__}"
         )
     plugins = PluginsConfig(
         paths=plugins_data.get("paths", []),

@@ -83,3 +83,55 @@ def test_broken_user_config_with_runtime_defaults_names_user_file(tmp_path: Path
         load_user_config(str(p))
     # The runtime defaults are intact and must not be blamed.
     assert "runtime" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "section_text",
+    [
+        'plugins = "oops"\n',
+        "[hooks]\nscripts = 'oops'\n",
+        "[hooks]\nscripts = ['oops']\n",
+    ],
+    ids=["plugins-not-table", "hooks-scripts-not-list", "hooks-entry-not-object"],
+)
+def test_user_config_validation_error_names_user_file(
+    tmp_path: Path, section_text: str
+):
+    """Validation errors (not just parse errors) name the file at fault."""
+    p = tmp_path / "config.toml"
+    p.write_text(section_text)
+    with pytest.raises(InvalidConfigError, match=r"Invalid config .*config\.toml: "):
+        load_user_config(str(p))
+
+
+def test_user_config_validation_error_blames_local_override(tmp_path: Path):
+    p = tmp_path / "config.toml"
+    p.write_text("[env]\nA = '1'\n")
+    (tmp_path / "config.local.toml").write_text('plugins = "oops"\n')
+    with pytest.raises(
+        InvalidConfigError, match=r"Invalid config .*config\.local\.toml: "
+    ) as exc_info:
+        load_user_config(str(p))
+    assert "config.toml: " not in str(exc_info.value)
+
+
+def test_user_validation_error_with_runtime_defaults_not_blamed_on_runtime(
+    tmp_path: Path,
+):
+    (tmp_path / "config.runtime.toml").write_text("[env]\nRT = 'x'\n")
+    p = tmp_path / "config.toml"
+    p.write_text('plugins = "oops"\n')
+    with pytest.raises(
+        InvalidConfigError, match=r"Invalid config .*config\.toml: "
+    ) as exc_info:
+        load_user_config(str(p))
+    assert "runtime" not in str(exc_info.value)
+
+
+def test_runtime_validation_error_still_names_runtime_file(tmp_path: Path):
+    """A bad runtime section keeps being attributed to the runtime file."""
+    (tmp_path / "config.runtime.toml").write_text("[hooks]\nscripts = 'oops'\n")
+    p = tmp_path / "config.toml"
+    p.write_text("[env]\nA = '1'\n")
+    with pytest.raises(InvalidConfigError, match=r"config\.runtime\.toml"):
+        load_user_config(str(p))
