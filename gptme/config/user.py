@@ -436,12 +436,13 @@ def _load_runtime_config_doc(path: str | None = None) -> TOMLDocument | None:
     """Read runtime defaults without creating, repairing, or rewriting the file."""
     runtime_path = get_user_config_runtime_path(path)
     try:
-        text = runtime_path.read_text(encoding="utf-8")
+        # utf-8-sig: accept a BOM, as _read_config_text does for the other layers.
+        text = runtime_path.read_text(encoding="utf-8-sig")
     except (FileNotFoundError, NotADirectoryError):
         # NotADirectoryError: a parent component is a file, so no runtime file exists.
         return None
     except (OSError, UnicodeError) as exc:
-        raise ValueError(
+        raise InvalidConfigError(
             f"Could not read runtime config {runtime_path}: {exc}"
         ) from exc
     try:
@@ -453,7 +454,9 @@ def _load_runtime_config_doc(path: str | None = None) -> TOMLDocument | None:
             UserPromptConfig(fragments=prompt["fragments"])
         return doc
     except (tomlkit.exceptions.TOMLKitError, ValueError) as exc:
-        raise ValueError(f"Invalid runtime config {runtime_path}: {exc}") from exc
+        raise InvalidConfigError(
+            f"Invalid runtime config {runtime_path}: {exc}"
+        ) from exc
 
 
 def _get_nested_config_value(doc: TOMLDocument, *keys: str) -> Any | None:
@@ -572,9 +575,11 @@ def load_user_config(path: str | None = None) -> UserConfig:
     try:
         return _load_user_config(path, runtime_doc)
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
-        if runtime_doc is None:
+        # An InvalidConfigError already names its file; re-wrapping it would
+        # blame the runtime defaults for a broken config.toml.
+        if runtime_doc is None or isinstance(exc, InvalidConfigError):
             raise
-        raise ValueError(
+        raise InvalidConfigError(
             "Invalid merged user configuration with runtime defaults from "
             f"{get_user_config_runtime_path(path)}: {exc}"
         ) from exc

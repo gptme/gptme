@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from gptme.config.project import get_project_config
-from gptme.config.user import _read_config_text, load_user_config
+from gptme.config.user import InvalidConfigError, _read_config_text, load_user_config
 
 
 def test_read_config_text_strips_bom(tmp_path: Path):
@@ -63,3 +63,23 @@ def test_project_config_error_without_local_file_names_only_main(tmp_path: Path)
     with pytest.raises(ValueError, match=r"gptme\.toml: ") as exc_info:
         get_project_config(tmp_path, quiet=True)
     assert "gptme.local.toml" not in str(exc_info.value)
+
+
+def test_runtime_config_with_bom_loads(tmp_path: Path):
+    (tmp_path / "config.runtime.toml").write_bytes(b"\xef\xbb\xbf[env]\nRT = 'x'\n")
+    p = tmp_path / "config.toml"
+    p.write_text("[env]\nFOO_BAR = 'baz'\n")
+    cfg = load_user_config(str(p))
+    assert cfg.env["RT"] == "x" and cfg.env["FOO_BAR"] == "baz"
+
+
+def test_broken_user_config_with_runtime_defaults_names_user_file(tmp_path: Path):
+    (tmp_path / "config.runtime.toml").write_text("[env]\nRT = 'x'\n")
+    p = tmp_path / "config.toml"
+    p.write_text("[env\nA=1")
+    with pytest.raises(
+        InvalidConfigError, match=r"Invalid config .*config\.toml: "
+    ) as exc_info:
+        load_user_config(str(p))
+    # The runtime defaults are intact and must not be blamed.
+    assert "runtime" not in str(exc_info.value)
