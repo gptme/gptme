@@ -84,9 +84,11 @@ def __getattr__(name: str) -> Any:
 
 
 def _risk_level(action: Any) -> str:
-    from ..tools._computer_gate import action_risk_level
-
-    return action_risk_level(action)
+    # Honor patches of the public re-export without loading tools during help.
+    classifier = globals().get("action_risk_level")
+    if classifier is None:
+        classifier = __getattr__("action_risk_level")
+    return classifier(action)
 
 
 # Audited calls and their positional parameter names (signature order), so that

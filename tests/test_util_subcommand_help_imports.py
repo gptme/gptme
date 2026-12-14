@@ -97,6 +97,23 @@ assert "requests" not in sys.modules
 with patch("gptme.mcp.registry.requests.get") as get:
     registry.requests.get("https://example.invalid")
     get.assert_called_once_with("https://example.invalid")
+from requests import RequestException
+with (
+    patch("requests.get", side_effect=AssertionError("unexpected real requests call")),
+    patch("gptme.mcp.registry.requests") as requests_mock,
+):
+    requests_mock.RequestException = RequestException
+    requests_mock.get.return_value.json.side_effect = [
+        {"servers": []},
+        {"servers": []},
+        {"name": "test-server", "description": "patched details"},
+    ]
+    client = registry.MCPRegistry()
+    assert client.search_official_registry("test") == []
+    server = client.get_server_details("12345678-1234-1234-1234-123456789012")
+    assert server is not None
+    assert server.name == "test-server"
+    assert requests_mock.get.call_count == 3
 try:
     registry.missing_attribute
 except AttributeError as exc:

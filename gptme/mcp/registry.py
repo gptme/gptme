@@ -31,6 +31,12 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+def _get_requests() -> Any:
+    # Whole-module replacements must control calls as well as attribute patches.
+    requests = globals().get("requests")
+    return requests if requests is not None else __getattr__("requests")
+
+
 _TEMPLATE_VARIABLE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _CREDENTIAL_HEADER = re.compile(
     r"auth|cookie|token|key|secret|password|credential|^host$|^proxy-",
@@ -485,7 +491,7 @@ class MCPRegistry:
         Returns:
             List of MCPServerInfo objects
         """
-        import requests
+        requests = _get_requests()
 
         try:
             # Use the official /v0/servers endpoint
@@ -684,7 +690,7 @@ class MCPRegistry:
             MCPServerInfo object or None if not found
         """
         # First try to get by exact name from official registry
-        import requests
+        requests = _get_requests()
 
         results = self.search_official_registry(name, limit=50)
 
