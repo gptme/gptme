@@ -756,12 +756,10 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     # runtime).
     layers: list[tuple[str, dict[str, Any]]] = []
     if runtime_doc is not None:
-        layers.append(
-            (
-                str(path_with_tilde(get_user_config_runtime_path(config_file_path))),
-                runtime_doc.unwrap(),
-            )
-        )
+        # Label the layer: operators need to know the operator-owned runtime
+        # defaults are at fault, not just which file path that is.
+        runtime_path = path_with_tilde(get_user_config_runtime_path(config_file_path))
+        layers.append((f"{runtime_path} (runtime defaults)", runtime_doc.unwrap()))
     layers.append((str(path_with_tilde(config_file)), main_config))
     if has_local:
         layers.append((str(path_with_tilde(local_path)), local_config))
