@@ -169,29 +169,94 @@ def chats_search(
                 "only gptme native sessions will be included.",
                 err=True,
             )
-        from ..logmanager import LogManager, get_user_conversations  # fmt: skip
-        from ..tools.chats import _get_matching_messages, _matching_excerpt  # fmt: skip
+        from ..logmanager import Log, LogManager, get_user_conversations  # fmt: skip
+        from ..logmanager import conversations as conv_mod  # fmt: skip
+        from ..logmanager import manager as manager_mod  # fmt: skip
+        from ..tools.chats import (  # fmt: skip
+            _get_matching_messages,
+            _get_matching_messages_from_iterable,
+            _matching_excerpt,
+        )
 
         results = []
-        for conv in get_user_conversations():
-            log_path = Path(conv.path)
-            log_manager = LogManager.load(log_path, lock=False)
-            matching = _get_matching_messages(log_manager, query)
-            if matching:
-                entry = _conv_to_dict(conv)
-                entry["matches"] = len(matching)
-                entry["snippets"] = [
-                    {
-                        "index": idx,
-                        "message_number": idx + 1,
-                        "role": msg.role,
-                        "content": _matching_excerpt(msg.content, query, budget=200),
-                    }
-                    for idx, msg in matching[:snippet_limit]
-                ]
-                results.append(entry)
-                if len(results) >= limit:
-                    break
+        use_fast_search = (
+            get_user_conversations is conv_mod._default_get_user_conversations
+            and conv_mod.get_conversations is conv_mod._default_get_conversations
+            and conv_mod._conversation_files is conv_mod._default_conversation_files
+            and LogManager is manager_mod.LogManager
+        )
+        if use_fast_search:
+            from ..logmanager import conv_index  # fmt: skip
+
+            logs_dir = conv_mod.get_logs_dir()
+            scanned_files = conv_mod._scan_conversation_files(
+                include_test=False, logs_dir=logs_dir
+            )
+            raw_hits = []
+            for conv_fn, st in conv_index.iter_search_candidates(
+                query, scanned_files, logs_dir=logs_dir
+            ):
+                try:
+                    log = Log.read_jsonl(conv_fn)
+                except FileNotFoundError:
+                    continue
+                matching = _get_matching_messages_from_iterable(log, query)
+                if matching:
+                    raw_hits.append((conv_fn, st, matching))
+                    if len(raw_hits) >= limit:
+                        break
+            if raw_hits:
+                hit_items = [(conv_fn, st) for conv_fn, st, _ in raw_hits]
+                cached = conv_index.get_cached_metas(logs_dir, hit_items, detail=True)
+                missing_records = []
+                for conv_fn, st, matching in raw_hits:
+                    conv = cached.get(conv_fn.parent.name)
+                    if conv is None:
+                        try:
+                            conv = conv_mod._meta_from_file(
+                                conv_fn, detail=True, conv_stat=st
+                            )
+                        except FileNotFoundError:
+                            continue
+                        missing_records.append((conv_fn, st, conv))
+                    entry = _conv_to_dict(conv)
+                    entry["matches"] = len(matching)
+                    entry["snippets"] = [
+                        {
+                            "index": idx,
+                            "message_number": idx + 1,
+                            "role": msg.role,
+                            "content": _matching_excerpt(
+                                msg.content, query, budget=200
+                            ),
+                        }
+                        for idx, msg in matching[:snippet_limit]
+                    ]
+                    results.append(entry)
+                if missing_records:
+                    conv_index.put_cached_metas(logs_dir, missing_records, detail=True)
+        else:
+            for conv in get_user_conversations():
+                log_path = Path(conv.path)
+                log_manager = LogManager.load(log_path, lock=False)
+                matching = _get_matching_messages(log_manager, query)
+                if matching:
+                    entry = _conv_to_dict(conv)
+                    entry["matches"] = len(matching)
+                    entry["snippets"] = [
+                        {
+                            "index": idx,
+                            "message_number": idx + 1,
+                            "role": msg.role,
+                            "content": _matching_excerpt(
+                                msg.content, query, budget=200
+                            ),
+                        }
+                        for idx, msg in matching[:snippet_limit]
+                    ]
+                    results.append(entry)
+                    if len(results) >= limit:
+                        break
 
         click.echo(json.dumps(results, indent=2))
         return

@@ -13,7 +13,10 @@ from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    import os
 
 from ..logmanager.conversations import _format_duration
 from ..message import Message
@@ -23,14 +26,15 @@ from .base import ToolFunction, ToolSpec, ToolUse
 logger = logging.getLogger(__name__)
 
 
-def _get_matching_messages(
-    log_manager, query: str, system=False
+def _get_matching_messages_from_iterable(
+    messages, query: str, system=False
 ) -> list[tuple[int, Message]]:
-    """Get messages matching the query."""
+    """Get messages matching the query from a message iterable."""
     if not query.strip():
         return []
+    query_lower = query.lower()
     matching = []
-    for i, msg in enumerate(log_manager.log):
+    for i, msg in enumerate(messages):
         if msg.role == "system" and not system:
             continue
         if not isinstance(msg.content, str):
@@ -38,9 +42,16 @@ def _get_matching_messages(
                 f"Skipping message with non-string content: {type(msg.content).__name__}"
             )
             continue
-        if query.lower() in msg.content.lower():
+        if query_lower in msg.content.lower():
             matching.append((i, msg))
     return matching
+
+
+def _get_matching_messages(
+    log_manager, query: str, system=False
+) -> list[tuple[int, Message]]:
+    """Get messages matching the query."""
+    return _get_matching_messages_from_iterable(log_manager.log, query, system)
 
 
 def list_chats(
@@ -55,10 +66,9 @@ def list_chats(
             If True, uses an LLM to generate a comprehensive summary.
             If False, uses a simple strategy showing snippets of the first and last messages.
     """
-    from ..llm import summarize  # fmt: skip
     from ..logmanager import LogManager, list_conversations  # fmt: skip
 
-    conversations = list_conversations(max_results)
+    conversations = list_conversations(max_results, detail=metadata)
     if not conversations:
         print("No conversations found.")
         return
@@ -76,6 +86,8 @@ def list_chats(
 
         # Use the LLM to generate a summary if requested
         if include_summary:
+            from ..llm import summarize  # fmt: skip
+
             log_manager = LogManager.load(Path(conv.path), lock=False)
             summary = summarize(log_manager.log.messages)
             print(
@@ -134,38 +146,107 @@ def search_chats(
             return
         print("Falling back to native substring search (different matching).")
 
-    from ..logmanager import LogManager, get_user_conversations  # fmt: skip
+    from ..logmanager import Log, LogManager, get_user_conversations  # fmt: skip
+    from ..logmanager import conversations as conv_mod  # fmt: skip
+    from ..logmanager import manager as manager_mod  # fmt: skip
 
     results: list[dict] = []
     scan_complete = True
     scanned = 0
     timeout_note = ""
     deadline = None if timeout is None else time.monotonic() + timeout
-    for conv in get_user_conversations(detail=False):
-        if deadline is not None and scanned and time.monotonic() >= deadline:
+
+    use_fast_search = (
+        get_user_conversations is conv_mod._default_get_user_conversations
+        and conv_mod.get_conversations is conv_mod._default_get_conversations
+        and conv_mod._conversation_files is conv_mod._default_conversation_files
+        and LogManager is manager_mod.LogManager
+    )
+
+    if use_fast_search:
+        from ..logmanager import conv_index  # fmt: skip
+
+        logs_dir = conv_mod.get_logs_dir()
+        scanned_files = conv_mod._scan_conversation_files(
+            include_test=False, logs_dir=logs_dir
+        )
+        progress: dict[str, int | bool] = {"scanned": 0, "timed_out": False}
+        raw_hits: list[tuple[Path, os.stat_result, list[tuple[int, Message]]]] = []
+        for conv_fn, st in conv_index.iter_search_candidates(
+            query,
+            scanned_files,
+            logs_dir=logs_dir,
+            deadline=deadline,
+            progress=progress,
+        ):
+            try:
+                log = Log.read_jsonl(conv_fn)
+            except FileNotFoundError:
+                continue
+
+            matching_messages = _get_matching_messages_from_iterable(log, query, system)
+
+            if matching_messages:
+                raw_hits.append((conv_fn, st, matching_messages))
+                if sort == "date" and len(raw_hits) >= max_results:
+                    scan_complete = False
+                    break
+
+        if progress.get("timed_out") and timeout is not None:
             scan_complete = False
             timeout_note = (
-                f"Search stopped after {timeout:g}s: only the {scanned} most recent "
+                f"Search stopped after {timeout:g}s: only the {progress['scanned']} most recent "
                 "conversation(s) were searched, older ones may also match."
             )
-            break
-        scanned += 1
-        log_path = Path(conv.path)
-        log_manager = LogManager.load(log_path, lock=False)
 
-        matching_messages = _get_matching_messages(log_manager, query, system)
-
-        if matching_messages:
-            results.append(
-                {
-                    "conversation": conv,
-                    "log_manager": log_manager,
-                    "matching_messages": matching_messages,
-                }
-            )
-            if sort == "date" and len(results) >= max_results:
+        if raw_hits:
+            hit_items = [(conv_fn, st) for conv_fn, st, _ in raw_hits]
+            cached = conv_index.get_cached_metas(logs_dir, hit_items, detail=False)
+            missing_records = []
+            for conv_fn, st, matching_messages in raw_hits:
+                conv = cached.get(conv_fn.parent.name)
+                if conv is None:
+                    try:
+                        conv = conv_mod._meta_from_file(
+                            conv_fn, detail=False, conv_stat=st
+                        )
+                    except FileNotFoundError:
+                        continue
+                    missing_records.append((conv_fn, st, conv))
+                results.append(
+                    {
+                        "conversation": conv,
+                        "matching_messages": matching_messages,
+                    }
+                )
+            if missing_records:
+                conv_index.put_cached_metas(logs_dir, missing_records, detail=False)
+    else:
+        for conv in get_user_conversations(detail=False):
+            if deadline is not None and scanned and time.monotonic() >= deadline:
                 scan_complete = False
+                timeout_note = (
+                    f"Search stopped after {timeout:g}s: only the {scanned} most recent "
+                    "conversation(s) were searched, older ones may also match."
+                )
                 break
+            scanned += 1
+            log_path = Path(conv.path)
+            log_manager = LogManager.load(log_path, lock=False)
+
+            matching_messages = _get_matching_messages(log_manager, query, system)
+
+            if matching_messages:
+                results.append(
+                    {
+                        "conversation": conv,
+                        "log_manager": log_manager,
+                        "matching_messages": matching_messages,
+                    }
+                )
+                if sort == "date" and len(results) >= max_results:
+                    scan_complete = False
+                    break
 
     if timeout_note:
         print(timeout_note)
