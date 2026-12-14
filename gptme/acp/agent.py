@@ -1255,6 +1255,9 @@ class GptmeAgent:
         info_text = (
             f"ℹ️ {status}\nUsing model: {model_info}\nUsing workspace: {workspace_info}"
         )
+        if resumed:
+            # Clients concatenate chunks: keep the banner off the replayed answer.
+            info_text = f"\n\n{info_text}"
         info_chunk = update_agent_message(text_block(info_text))
         try:
             await self._conn.session_update(

@@ -3502,6 +3502,33 @@ class TestSessionOpenNotifications:
         update = call_args.kwargs.get("update") or call_args.args[0]
         assert "New session" in str(update)
 
+    def test_resumed_banner_is_separated_from_replayed_answer(self):
+        """ACP clients concatenate chunks: the banner must not join the last answer."""
+        if not _import_acp():
+            pytest.skip("acp not installed")
+        from gptme.message import Message
+
+        agent = _make_agent_with_conn()
+        log = MagicMock()
+        log.log = [Message("user", "hello"), Message("assistant", "last answer")]
+
+        async def load():
+            await agent._replay_history("session_1", log)
+            await agent._send_session_open_notifications(
+                "session_1", "anthropic/claude-haiku-4-5", "/tmp", resumed=True
+            )
+
+        _run(load())
+        updates = [
+            c.kwargs["update"] for c in agent._conn.session_update.await_args_list
+        ]
+        text = "".join(
+            u.content.text
+            for u in updates
+            if getattr(u, "session_update", None) == "agent_message_chunk"
+        )
+        assert text.startswith("last answer\n\nℹ️ Resumed session")
+
 
 class TestPromptToolCallOutcomes:
     """Each ACP tool call is reported, and settled from its own result.
