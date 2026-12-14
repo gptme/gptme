@@ -59,11 +59,9 @@ export const PromptTextarea = forwardRef<HTMLTextAreaElement, PromptTextareaProp
     };
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      if (onKeyDownCapture?.(e)) return;
-
-      // Skip submit during IME composition (Japanese/Chinese/Korean input,
-      // mobile keyboards): the Enter that confirms a candidate must not submit.
+      // Let the IME handle candidate selection before file autocomplete or submit.
       if (e.nativeEvent.isComposing) return;
+      if (onKeyDownCapture?.(e)) return;
 
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
