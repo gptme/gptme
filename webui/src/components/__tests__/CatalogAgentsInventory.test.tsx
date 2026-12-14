@@ -5,12 +5,19 @@ import { CatalogAgentsInventory } from '../CatalogAgentsInventory';
 const mockQuery = jest.fn();
 let mockCapabilities: Record<string, boolean> = { external_session_catalog: true };
 let mockServerInfoError: Error | null = null;
+let mockServerInfoKeepsData = false;
 const mockServerInfoRefetch = jest.fn();
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (options: { queryKey: unknown[] }) =>
     options.queryKey[0] === 'server-info'
       ? mockServerInfoError
-        ? { error: mockServerInfoError, isPending: false, refetch: mockServerInfoRefetch }
+        ? {
+            error: mockServerInfoError,
+            // A failed background refetch keeps the earlier data in TanStack Query.
+            data: mockServerInfoKeepsData ? { capabilities: mockCapabilities } : undefined,
+            isPending: false,
+            refetch: mockServerInfoRefetch,
+          }
         : { data: { capabilities: mockCapabilities }, isPending: false }
       : mockQuery(options),
 }));
@@ -28,6 +35,7 @@ jest.mock('@/hooks/useWorkspaceSelection', () => ({
 beforeEach(() => {
   mockCapabilities = { external_session_catalog: true };
   mockServerInfoError = null;
+  mockServerInfoKeepsData = false;
   mockServerInfoRefetch.mockReset();
   mockQuery.mockReset();
 });
@@ -85,4 +93,32 @@ it('reports a failed capability probe with a retry instead of silently hiding th
   expect(mockServerInfoRefetch).toHaveBeenCalledTimes(1);
   expect(container).not.toBeEmptyDOMElement();
   expect(mockQuery.mock.calls.at(-1)[0].enabled).toBe(false);
+});
+
+it('keeps a known capability answer when a background server-info refetch fails', () => {
+  mockServerInfoError = new Error('Service Unavailable');
+  mockServerInfoKeepsData = true;
+  mockCapabilities = { external_session_catalog: false };
+  const { container } = render(
+    <MemoryRouter>
+      <CatalogAgentsInventory />
+    </MemoryRouter>
+  );
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(container).toBeEmptyDOMElement();
+});
+
+it('keeps showing the inventory on a catalog server when a background refetch fails', () => {
+  mockServerInfoError = new Error('Service Unavailable');
+  mockServerInfoKeepsData = true;
+  mockQuery.mockReturnValue({
+    data: { facets: { agent: { '/agents/builder': 4 } }, providers: [] },
+  });
+  render(
+    <MemoryRouter>
+      <CatalogAgentsInventory />
+    </MemoryRouter>
+  );
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.getByRole('link', { name: '/agents/builder (4 sessions)' })).toBeVisible();
 });

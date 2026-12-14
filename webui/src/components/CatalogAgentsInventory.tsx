@@ -35,8 +35,9 @@ export function CatalogAgentsInventory() {
   if (!connected)
     return <p role="status">Connect to a server to load the cross-harness agent inventory.</p>;
   if (serverInfo.isPending) return <p role="status">Loading cross-harness agents…</p>;
-  // A failed capability probe is unknown, not "no catalog": say so rather than hide the panel.
-  if (serverInfo.error)
+  // A probe that failed with nothing cached is unknown, not "no catalog": say so rather than hide
+  // the panel. A failed background refetch keeps the earlier data, which still answers.
+  if (serverInfo.error && !serverInfo.data)
     return (
       <div role="alert">
         Agent inventory unavailable: {serverInfo.error.message}{' '}
