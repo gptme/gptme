@@ -483,14 +483,18 @@ class Log:
             with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
                 path = Path(tmp.name)
                 tmp.write(f"{self._edit_parent()}:{child.hex()}".encode())
+                # Shared transcripts must also have a readable edit marker.
+                mode = target.stat().st_mode & 0o777
+                if hasattr(os, "fchmod"):
+                    os.fchmod(tmp.fileno(), mode)
+                else:
+                    os.chmod(path, mode)
             os.replace(path, marker)
         finally:
             if path is not None:
                 path.unlink(missing_ok=True)
 
-    def _matches_edit(self, output: Path, raw: bytes, rows: int) -> bool:
-        if rows < len(self.persisted):
-            return False
+    def _matches_edit(self, output: Path, raw: bytes) -> bool:
         target = output.resolve()
         try:
             marker = target.with_name(target.name + ".lineage").read_bytes()
@@ -530,29 +534,28 @@ class Log:
             info = output.stat()
             if not self._replaced(info):
                 return None
-            snapshot = Log.read_jsonl(output)
-            on_disk = snapshot.messages
-            # The tolerant reader skips rows it cannot parse. A shortfall from
-            # skipped rows is damage, not an undo: refuse so the rewrite keeps
-            # our full history instead of replacing it with the parsed rows.
+            # Parse and fingerprint a single snapshot. A concurrent append
+            # between independent reads used to raise EAGAIN in LogManager.append.
             with output.open("rb") as stream:
                 current = os.fstat(stream.fileno())
+                if not self._replaced(current):
+                    return None
                 raw_bytes = stream.read()
-            if (current.st_dev, current.st_ino) != snapshot.persisted_file_id or len(
-                raw_bytes
-            ) != snapshot.persisted_size:
-                raise BlockingIOError(
-                    errno.EAGAIN, "transcript changed during rebase", output
+            mtime = datetime.fromtimestamp(current.st_mtime, tz=timezone.utc)
+            on_disk: list[Message] = []
+            for line in raw_bytes.splitlines():
+                if not line.strip():
+                    continue
+                msg = _parse_jsonl_message(
+                    line.decode("utf-8", errors="replace"), output, mtime
                 )
-            rows = sum(1 for line in raw_bytes.splitlines() if line.strip())
-        except BlockingIOError:
-            raise
+                if msg is None:
+                    return None  # A skipped row is damage, not an undo.
+                on_disk.append(msg)
         except (OSError, ValueError):
             return None
-        if rows != len(on_disk):
-            return None
         if len(on_disk) >= len(self.persisted):
-            if self._matches_edit(output, raw_bytes, rows):
+            if self._matches_edit(output, raw_bytes):
                 return tuple(on_disk)
             return None
         from ..util.file_storage import get_stored_path

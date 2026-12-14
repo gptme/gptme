@@ -1,6 +1,8 @@
 """Stale-manager appends versus another manager's undo (gptme/gptme#6050)."""
 
 import json
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -400,3 +402,40 @@ def test_unrelated_replacement_does_not_inherit_edit_marker(tmp_path: Path) -> N
     Log([Message("user", "other")]).write_jsonl(path)
     stale.append(Message("assistant", "reply")).write_jsonl(path, append=True)
     assert _contents(path) == ["old", "reply"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX group permissions")
+@pytest.mark.parametrize("mode", [0o640, 0o600, 0o660])
+def test_edit_marker_inherits_transcript_mode(tmp_path: Path, mode: int) -> None:
+    path = tmp_path / "conversation.jsonl"
+    log = Log([Message("user", "before")]).write_jsonl(path)
+    path.chmod(mode)
+    log.pop().append(Message("user", "after")).write_jsonl(path)
+    assert (
+        stat.S_IMODE((tmp_path / "conversation.jsonl.lineage").stat().st_mode) == mode
+    )
+
+
+def test_append_during_edit_snapshot_keeps_both_writers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "before")]).write_jsonl(path)
+    Log.read_jsonl(path).pop().append(Message("user", "edited")).write_jsonl(path)
+    original = Path.open
+    injected = False
+
+    def open_with_append(self: Path, mode: str = "r", *args, **kwargs):
+        nonlocal injected
+        if self == path and mode == "rb" and not injected:
+            injected = True
+            with original(path, "a", encoding="utf-8") as out:
+                out.write(
+                    json.dumps(Message("assistant", "concurrent").to_dict()) + "\n"
+                )
+        return original(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_with_append)
+    stale.append(Message("user", "pending")).write_jsonl(path, append=True)
+    assert injected
+    assert _contents(path) == ["edited", "concurrent", "pending"]
