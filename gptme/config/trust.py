@@ -218,7 +218,9 @@ def _load_db() -> dict:
     if not p.exists():
         return {}
     try:
-        return tomlkit.loads(p.read_text()).unwrap()
+        from .user import _read_config_text
+
+        return tomlkit.loads(_read_config_text(p)).unwrap()
     except Exception as exc:  # pragma: no cover
         logger.warning("Could not read project trust db %s: %s", p, exc)
         return {}
@@ -230,7 +232,7 @@ def _save_db(db: dict) -> None:
     p = _trust_db_path()
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(tomlkit.dumps(db))
+        p.write_text(tomlkit.dumps(db), encoding="utf-8")
     except Exception as exc:  # pragma: no cover
         logger.warning("Could not write project trust db %s: %s", p, exc)
 

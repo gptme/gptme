@@ -77,6 +77,7 @@ from ..config.models import (
 )
 from ..config.user import (
     _parse_mcp_config,
+    _read_config_text,
     _write_config_text,
     get_default_model_source,
     get_user_config_env_source,
@@ -750,7 +751,7 @@ def _read_user_config_file_text() -> str:
     config_file, _local_path = get_user_config_paths()
     if not config_file.exists():
         load_user_config()
-    return config_file.read_text()
+    return _read_config_text(config_file)
 
 
 # Serialises atomic read-modify-write of the user config file.
@@ -5093,7 +5094,7 @@ def api_user_config_file_put():
 
         # If the submitted content contains redaction sentinels, restore the real
         # values from the on-disk file so the webui round-trip doesn't wipe secrets.
-        original = config_file.read_text() if config_file.exists() else ""
+        original = _read_config_text(config_file) if config_file.exists() else ""
         write_content = _restore_redacted_secrets(content, original)
 
         original_bytes = config_file.read_bytes() if config_file.exists() else None

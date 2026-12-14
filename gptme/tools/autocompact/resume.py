@@ -1544,7 +1544,7 @@ def _resume_via_llm(
     if manager.logdir:
         resume_path = manager.logdir / "RESUME.md"
         try:
-            with open(resume_path, "w") as f:
+            with open(resume_path, "w", encoding="utf-8") as f:
                 f.write(resume_content)
             logger.info(f"Saved resume to {resume_path}")
         except Exception as e:

@@ -1155,7 +1155,7 @@ def context_files(config: str | None):
         raise SystemExit(1)
 
     with open(toml_path, "rb") as f:
-        cfg = tomllib.load(f)
+        cfg = tomllib.loads(f.read().decode("utf-8-sig"))
 
     workspace = toml_path.parent.resolve()
     project = ProjectConfig.from_dict(copy.deepcopy(cfg), workspace=workspace)

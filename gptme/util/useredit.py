@@ -37,7 +37,7 @@ def edit_text_with_editor(initial_text: str, ext: str | None = None) -> str:
     newline = "" if "\r" in initial_text else None
     # Keep cleanup active while writing and closing the initial file too.
     initial_file = tempfile.NamedTemporaryFile(
-        suffix=suffix, mode="w", newline=newline, delete=False
+        suffix=suffix, mode="w", newline=newline, delete=False, encoding="utf-8"
     )
     temp_filename = initial_file.name
     try:
@@ -58,7 +58,7 @@ def edit_text_with_editor(initial_text: str, ext: str | None = None) -> str:
             raise RuntimeError(f"Editor exited with non-zero exit code: {p.returncode}")
 
         # Read the edited text back in.
-        with open(temp_filename, newline=newline) as f:
+        with open(temp_filename, newline=newline, encoding="utf-8") as f:
             edited_text = f.read()
 
         # Check that the user actually edited the file.

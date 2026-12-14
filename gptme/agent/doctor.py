@@ -12,6 +12,7 @@ from pathlib import Path
 
 import tomlkit
 
+from ..config.user import _read_config_text
 from ..util.git_cmd import GIT_CMD
 
 try:
@@ -117,8 +118,7 @@ def check_gptme_toml(workspace: Path, report: DoctorReport) -> None:
         return  # Already reported in core_files
 
     try:
-        with open(toml_path) as f:
-            config = tomlkit.load(f)
+        config = tomlkit.loads(_read_config_text(toml_path))
     except Exception as e:
         report.fail("gptme.toml", f"could not parse TOML: {e}")
         return
@@ -349,8 +349,7 @@ def check_lessons(workspace: Path, report: DoctorReport) -> None:
 
     if toml_path.exists():
         try:
-            with open(toml_path) as f:
-                config = tomlkit.load(f)
+            config = tomlkit.loads(_read_config_text(toml_path))
             configured_dirs = (
                 config.get("lessons", {}).get("dirs") if config.get("lessons") else None
             )

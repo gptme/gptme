@@ -33,6 +33,7 @@ from gptme.config import (
 )
 
 from ..config.trust import trust_source
+from ..config.user import _read_config_text
 from ..dirs import get_logs_dir
 from ..util.git_cmd import GIT_CMD
 
@@ -352,7 +353,7 @@ def write_agent_config(
         final_config.agent = AgentConfig(name=agent_name)
 
     # Write using tomlkit for proper formatting
-    with open(config_path, "w") as f:
+    with open(config_path, "w", encoding="utf-8") as f:
         f.write(tomlkit.dumps(final_config.to_dict()))
 
     return config_path
@@ -594,14 +595,14 @@ def _merge_project_config(
         # template's [prompt] section, comments, and unset defaults survive.
         # Round-tripping through ProjectConfig.to_dict() flattens [prompt] into
         # the legacy top-level form and freezes every default into the file.
-        doc = tomlkit.parse(config_path.read_text())
+        doc = tomlkit.parse(_read_config_text(config_path))
         agent = doc.get("agent")
         if agent is None:
             agent = tomlkit.table()
             doc["agent"] = agent
         if not agent.get("name"):
             agent["name"] = agent_name
-            config_path.write_text(tomlkit.dumps(doc))
+            config_path.write_text(tomlkit.dumps(doc), encoding="utf-8")
         return
 
     existing_config = _config_for_rewrite(path)
@@ -623,7 +624,7 @@ def _merge_project_config(
         final_config.agent = AgentConfig(name=agent_name)
 
     # Write the config
-    with open(path / "gptme.toml", "w") as f:
+    with open(path / "gptme.toml", "w", encoding="utf-8") as f:
         f.write(tomlkit.dumps(final_config.to_dict()))
 
 
