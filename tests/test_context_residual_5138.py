@@ -6,6 +6,8 @@ Reproductions adapted from four1er's closed PR gptme/gptme#5169.
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 from gptme.context.selector.file_selector import (
     FileSelectorConfig,
     select_relevant_files,
@@ -134,6 +136,12 @@ def test_symlink_workspace_no_duplicates_and_preserves_git_boost(
         ["git", "config", "user.email", "test@example.com"], cwd=real, check=True
     )
     subprocess.run(["git", "config", "user.name", "Test"], cwd=real, check=True)
+    subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=real, check=True)
+    subprocess.run(
+        ["git", "config", "core.hooksPath", str(real / "no-hooks")],
+        cwd=real,
+        check=True,
+    )
     (real / "a.py").write_text("a = 1\n")
     (real / "b.py").write_text("b = 2\n")
     subprocess.run(["git", "add", "a.py", "b.py"], cwd=real, check=True)
@@ -193,6 +201,50 @@ def test_tool_output_marker_survives_intervening_warning() -> None:
     warning = Message("system", "ShellCheck warning")
     output = Message("system", "actual output", metadata={"tool_call": 0})
     assert _is_tool_output(output, warning)
+
+
+def test_phase2_ignores_ui_only_notices_between_call_and_result() -> None:
+    from gptme.tools.autocompact import estimate_compaction_savings
+
+    model = get_default_model() or get_model("gpt-4")
+    messages = [
+        Message("user", "Inspect the log"),
+        Message("assistant", "```shell\ncat big.log\n```"),
+        Message("system", "hook notice", ui_only=True),
+        Message("system", "another notice", ui_only=True),
+        Message("system", "log entry\n" * 4000),
+    ]
+    limit = 1000
+    _, savings, _ = estimate_compaction_savings(messages, limit=limit)
+    assert savings > 2000
+    compacted = list(auto_compact_log(messages, limit=limit))
+    assert len_tokens([m for m in compacted if not m.ui_only], model.model) < limit
+    assert "[Large tool output removed" in compacted[-1].content
+    assert compacted[2:4] == messages[2:4]
+
+    # Transparency applies only to UI notices, not provider-visible instructions.
+    messages.insert(4, Message("system", "Follow these additional instructions."))
+    _, savings, _ = estimate_compaction_savings(messages, limit=limit)
+    assert savings == 0
+    assert (
+        list(auto_compact_log(messages, limit=limit))[-1].content
+        == messages[-1].content
+    )
+
+
+@pytest.mark.parametrize("tag", ["think", "thinking"])
+def test_reduce_preserves_unsigned_reasoning(tag: str) -> None:
+    thinking = Message(
+        "assistant",
+        f"<{tag}>\n<details><summary>Reasoning</summary>\n"
+        + "reasoning line\n" * 4000
+        + f"</details>\n</{tag}>",
+    )
+    output = Message("system", "```text\n" + "output line\n" * 500 + "```")
+    messages = [thinking, output]
+    reduced = list(reduce_log(messages, limit=len_tokens(messages, "gpt-4") - 500))
+    assert reduced[0].content == thinking.content
+    assert reduced[1].content != output.content
 
 
 def test_workspace_discovery_skips_symlink_loop(tmp_path: Path) -> None:

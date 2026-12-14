@@ -84,6 +84,11 @@ def _is_tool_output(msg: Message, prev: Message | None) -> bool:
     return prev is not None and message_contains_tool_use(prev)
 
 
+def _previous_visible_message(log: list[Message], idx: int) -> Message | None:
+    """UI-only notices do not interrupt a tool-call/result pair."""
+    return next((log[i] for i in range(idx - 1, -1, -1) if not log[i].ui_only), None)
+
+
 def _format_stale_output_stub(msg_tokens: int, saved_path: str) -> str:
     """Canonical Phase 0 stub text — shared by the engine and the estimator."""
     return (
@@ -554,7 +559,7 @@ def auto_compact_log(
         for idx, msg in enumerate(compacted_log):
             if msg.pinned or msg.ui_only or idx < keep_head:
                 continue
-            prev = compacted_log[idx - 1] if idx > 0 else None
+            prev = _previous_visible_message(compacted_log, idx)
             if _is_tool_output(msg, prev):
                 msg_tokens = len_tokens(msg.content, model.model)
                 if msg_tokens > max_tool_result_tokens:

@@ -104,13 +104,16 @@ def reduce_log(
         return
 
     # Try shorter candidates when the longest message cannot be reduced. Keep
-    # signed thinking intact: its signature authenticates the original text.
+    # reasoning intact, matching compaction's protected inline reasoning tags.
     for i, candidate in sorted(
         non_pinned,
         key=lambda t: len_tokens(t[1].content, model.model),
         reverse=True,
     ):
-        if candidate.role == "assistant" and "<!-- think-sig:" in candidate.content:
+        if candidate.role == "assistant" and any(
+            marker in candidate.content
+            for marker in ("<!-- think-sig:", "<think>", "<thinking>")
+        ):
             continue
         truncated = truncate_msg(candidate)
         if truncated is not None:
