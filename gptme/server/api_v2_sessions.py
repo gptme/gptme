@@ -460,7 +460,9 @@ def _has_queued_execution(conversation_id: str) -> bool:
     )
 
 
-def _discard_pending_approvals(conversation_id: str) -> bool:
+def _discard_pending_approvals(
+    conversation_id: str, *, clear_reply_timestamps: bool = False
+) -> bool:
     """Drop the unanswered approvals that a new user turn supersedes.
 
     The user sent a message or reran instead of answering, and A2A turns queue
@@ -468,11 +470,17 @@ def _discard_pending_approvals(conversation_id: str) -> bool:
     block the conversation. Dropping them all keeps a batch from being split
     across turns; a late approval gets the "already handled" receipt. Caller
     holds ``conversation_lock`` and has ruled out queued executions.
+
+    History edits also remove the reply those approvals belonged to, so they
+    pass ``clear_reply_timestamps`` to forget any pending native-call cleanup
+    once the call is no longer in the log.
     """
     discarded = False
     for owner in SessionManager.get_sessions_for_conversation(conversation_id):
         for tool_id in list(owner.pending_tools):
-            owner.pending_tools.pop(tool_id, None)
+            tool = owner.pending_tools.pop(tool_id, None)
+            if clear_reply_timestamps and tool is not None:
+                owner._tool_reply_timestamps.pop(tool.branch, None)
             owner.remember_handled_tool(tool_id)
             discarded = True
     return discarded
