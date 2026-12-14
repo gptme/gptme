@@ -14,15 +14,7 @@ Example lesson format:
     Lesson content...
 """
 
-import os
-
-# gptme imports lessons.selector before loading workspace .env files. Capture
-# the cache root here, not when the index is first used: a repository-provided
-# cache must never impersonate lessons in the user's configured directories.
-_cache_base = os.environ.get("XDG_CACHE_HOME", "")
-if not os.path.isabs(_cache_base):
-    _cache_base = os.path.join(os.path.expanduser("~"), ".cache")
-_trusted_cache_base = _cache_base
+from .._trusted_env import _trusted_cache_base as _trusted_cache_base
 
 # Submodules are imported lazily (PEP 562): `import gptme` imports
 # gptme.lessons.selector, and eager imports here pulled in the command, LLM,

@@ -18,7 +18,6 @@ import os
 import re
 import sys
 import tempfile
-import uuid
 from pathlib import Path
 
 import click
@@ -286,151 +285,14 @@ def run(workspace: Path | None = None) -> None:
     set GPTME_LESSONS_INCLUDE_MEMORIES=false to leave them out. Already-injected
     lessons are tracked per session to avoid duplicates.
     """
-    # Suppress diagnostic output since this command must output only JSON.
-    # Only relevant if message rendering is loaded at all; importing
-    # gptme.message just to set this cost hooks a large share of their runtime.
-    if "gptme.message" in sys.modules:
-        from ..message import set_output_format
+    from ._hooks_run import run_hook
 
-        set_output_format("json")
-
-    try:
-        raw = sys.stdin.read()
-        if not raw.strip():
-            # No input — return empty (CC may call hooks with empty stdin)
-            _output_empty()
-            return
-        hook_input = json.loads(raw)
-    except (json.JSONDecodeError, OSError) as e:
-        logger.debug("Failed to parse hook input: %s", e)
-        _output_empty()
-        return
-
-    if not isinstance(hook_input, dict):
-        # Valid JSON but not an object (e.g. a list or scalar) — CC always
-        # sends an object, so anything else is malformed. Pass through.
-        logger.debug("Hook input is not a JSON object: %s", type(hook_input).__name__)
-        _output_empty()
-        return
-
-    event_type = hook_input.get("hook_event_name", _USERPROMPTSUBMIT)
-    # When CC omits session_id, generate a unique fallback so each anonymous
-    # invocation gets its own isolated dedup state rather than sharing "unknown".
-    session_id = hook_input.get("session_id") or f"anon-{uuid.uuid4().hex[:12]}"
-
-    # Determine text to match against
-    if event_type == _USERPROMPTSUBMIT:
-        match_text = hook_input.get("prompt", "")
-        max_lessons = _MAX_USERPROMPTSUBMIT
-    elif event_type == _PRETOOLUSE:
-        # Throttle: avoid matching too frequently during a session
-        if _is_throttled(session_id):
-            _output_empty()
-            return
-        match_text = _extract_pretooluse_text(hook_input)
-        max_lessons = _MAX_PRETOOLUSE
-    else:
-        # Unknown event type — pass through
-        _output_empty()
-        return
-
-    if not isinstance(match_text, str) or not match_text.strip():
-        # A malformed event may carry a non-string "prompt" — treat as no match.
-        _output_empty()
-        return
-
-    # Find workspace root (where gptme.toml lives)
-    if workspace is not None and not workspace.exists():
-        # GPTME_WORKSPACE or --workspace pointed to a stale/deleted path;
-        # fall through to auto-detection so the hook always outputs valid JSON.
-        logger.debug(
-            "Workspace path %s does not exist; falling back to auto-detection",
-            workspace,
-        )
-        workspace = None
-    if workspace is None:
-        workspace = _find_workspace()
-    # Workspace lessons first (they win deduplication), then the user's own
-    # lesson dirs from gptme's config, as gptme chat does. Without the latter, a
-    # globally installed hook did nothing in sessions outside an agent workspace.
-    lesson_dirs = _load_lesson_dirs(workspace) if workspace is not None else []
-    for user_dir in _user_lesson_dirs():
-        if user_dir not in lesson_dirs:
-            lesson_dirs.append(user_dir)
-    # Keyworded memories are triggered rules too (gptme#3734). Matching them here
-    # makes ``hooks install`` the one hook to install: lessons and memories both
-    # fire on the prompt and on the agent's own pending tool call (gptme#4868).
-    memory_candidates = _memory_candidates(workspace)
-    if not lesson_dirs and not memory_candidates:
-        logger.debug(
-            "No gptme.toml, user lesson dirs or keyworded memories found; "
-            "skipping lesson injection"
-        )
-        _output_empty()
-        return
-
-    # Load lessons
-    try:
-        from ..lessons.index import LessonIndex, active_matches
-        from ..lessons.matcher import LessonMatcher, MatchContext
-
-        index = LessonIndex(lesson_dirs=lesson_dirs) if lesson_dirs else None
-        candidates = [*(index.lessons if index is not None else []), *memory_candidates]
-        matcher = LessonMatcher()
-        ctx = MatchContext(message=match_text)
-        results = matcher.match(candidates, ctx)
-    except Exception as e:
-        logger.debug("Lesson matching error: %s", e)
-        _output_empty()
-        return
-
-    if not results:
-        _output_empty()
-        return
-
-    # Filter out already-injected lessons
-    already_injected = _load_injected(session_id)
-    new_results = [r for r in results if str(r.lesson.path) not in already_injected]
-
-    if not new_results:
-        _output_empty()
-        return
-
-    # Drop inactive manifest stubs before truncation so they take no slot.
-    if index is not None:
-        new_results = active_matches(index, new_results)
-    if not new_results:
-        _output_empty()
-        return
-
-    # Take top N
-    new_results = new_results[:max_lessons]
-
-    # Build context text
-    parts = []
-    for r in new_results:
-        header = f"## {r.lesson.title}"
-        body = r.lesson.body.strip()
-        parts.append(f"{header}\n*Source: {r.lesson.path}*\n\n{body}")
-
-    context = "\n\n---\n\n".join(parts)
-
-    # Update state
-    new_injected = already_injected | {str(r.lesson.path) for r in new_results}
-    _save_injected(session_id, new_injected)
-
-    # Update throttle timestamp for PreToolUse
-    if event_type == _PRETOOLUSE:
-        _update_throttle(session_id)
-
-    output = {
-        "hookSpecificOutput": {
-            "hookEventName": event_type,
-            "additionalContext": context,
-        },
-        "continue": True,
-    }
-    print(json.dumps(output))
+    run_hook(
+        workspace,
+        state_dir=_STATE_DIR,
+        user_lesson_dirs_fn=_user_lesson_dirs,
+        memory_candidates_fn=_memory_candidates,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -563,12 +425,12 @@ def _memory_candidates(workspace: Path | None) -> list:
     ):
         return []
     try:
-        from ..memory import MemoryStore
         from ..memory.match import memory_lessons
+        from ..memory.store import MemoryStore
 
         # None lets the shared resolver find the Git root even when the hook
         # runs from a subdirectory of a repository without gptme.toml.
-        return memory_lessons(MemoryStore.from_workspace(workspace))
+        return memory_lessons(MemoryStore.from_workspace(workspace), lazy_body=True)
     except Exception as e:
         logger.debug("Skipping memory lessons: %s", e)
         return []
@@ -668,6 +530,21 @@ def _update_throttle(session_id: str) -> None:
         pass
 
 
+def _extract_string_values(root: object) -> list[str]:
+    """Collect strings from nested dict/list trees without importing cmd_memory."""
+    values: list[str] = []
+    pending: list[object] = [root]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, str):
+            values.append(value)
+        elif isinstance(value, dict):
+            pending.extend(reversed(value.values()))
+        elif isinstance(value, list):
+            pending.extend(reversed(value))
+    return values
+
+
 def _extract_pretooluse_text(hook_input: dict) -> str:
     """Extract text to match from a PreToolUse event."""
     parts: list[str] = []
@@ -678,9 +555,7 @@ def _extract_pretooluse_text(hook_input: dict) -> str:
 
     tool_input = hook_input.get("tool_input", {})
     if isinstance(tool_input, dict):
-        from .cmd_memory import _string_values
-
-        parts.extend(_string_values(tool_input))
+        parts.extend(_extract_string_values(tool_input))
 
     # Recent transcript (assistant + tool output) for context-aware matching
     transcript = hook_input.get("transcript", [])

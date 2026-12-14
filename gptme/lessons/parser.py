@@ -3,20 +3,34 @@
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
-try:
-    import yaml
+# PyYAML is imported lazily on first frontmatter parse so cache-hit hook
+# invocations never pay PyYAML's import cost. Tests may patch HAS_YAML = False.
+HAS_YAML = True
+_yaml_mod: Any = None
+_YamlSafeLoader: Any = None
 
-    try:
-        # libyaml-backed loader is ~10x faster; matters when indexing hundreds
-        # of lesson files at startup.
-        from yaml import CSafeLoader as _YamlSafeLoader
-    except ImportError:
-        from yaml import SafeLoader as _YamlSafeLoader
 
-    HAS_YAML = True
-except ImportError:
-    HAS_YAML = False
+def _get_yaml() -> tuple[Any, Any]:
+    global _yaml_mod, _YamlSafeLoader
+    if not HAS_YAML:
+        raise ImportError(
+            "PyYAML is required for lesson frontmatter. "
+            "Install with: pip install pyyaml"
+        )
+    if _yaml_mod is None:
+        try:
+            import yaml
+
+            _yaml_mod = yaml
+            _YamlSafeLoader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+        except ImportError as exc:
+            raise ImportError(
+                "PyYAML is required for lesson frontmatter. "
+                "Install with: pip install pyyaml"
+            ) from exc
+    return _yaml_mod, _YamlSafeLoader
 
 
 @dataclass
@@ -373,11 +387,7 @@ def parse_lesson(path: Path) -> Lesson:
     ambiguous_frontmatter = False
 
     if content.startswith("---"):
-        if not HAS_YAML:
-            raise ImportError(
-                "PyYAML is required for lesson frontmatter. "
-                "Install with: pip install pyyaml"
-            )
+        yaml, yaml_loader = _get_yaml()
 
         # Fences must be whole lines: a "---" inside a YAML value is not a fence.
         fence = _FRONTMATTER_RE.match(content)
@@ -401,7 +411,7 @@ def parse_lesson(path: Path) -> Lesson:
             # remain YAML. Quoted prose after a heading can still be a motto.
             try:
                 node = yaml.compose(
-                    _fix_unquoted_globs(fence.group(1)), Loader=_YamlSafeLoader
+                    _fix_unquoted_globs(fence.group(1)), Loader=yaml_loader
                 )
             except yaml.YAMLError:
                 pass  # Markdown code examples and prose need not be valid YAML.
@@ -409,7 +419,7 @@ def parse_lesson(path: Path) -> Lesson:
                 if isinstance(node, yaml.MappingNode):
                     # Inspect the same effective keys as the final YAML load,
                     # including declarations inherited through merge aliases.
-                    loader = _YamlSafeLoader("")
+                    loader = yaml_loader("")
                     try:
                         loader.flatten_mapping(node)
                     except yaml.YAMLError:
@@ -462,17 +472,16 @@ def parse_lesson(path: Path) -> Lesson:
                 # Pre-process frontmatter to handle unquoted glob patterns
                 # that look like YAML aliases (e.g., "globs: *,**/*")
                 frontmatter_str = _fix_unquoted_globs(frontmatter_str)
-                frontmatter = yaml.load(frontmatter_str, Loader=_YamlSafeLoader)
+                frontmatter = yaml.load(frontmatter_str, Loader=yaml_loader)
                 if frontmatter is None:
                     # An empty document has no YAML node; an explicit null does.
                     malformed_frontmatter = (
-                        yaml.compose(frontmatter_str, Loader=_YamlSafeLoader)
-                        is not None
+                        yaml.compose(frontmatter_str, Loader=yaml_loader) is not None
                     )
                 else:
                     malformed_frontmatter = not isinstance(frontmatter, dict)
                     if isinstance(frontmatter, str):
-                        node = yaml.compose(frontmatter_str, Loader=_YamlSafeLoader)
+                        node = yaml.compose(frontmatter_str, Loader=yaml_loader)
                         ambiguous_frontmatter = node is not None and node.style in {
                             None,
                             "",
