@@ -1,5 +1,6 @@
 """Tests for file context selector integration."""
 
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -242,6 +243,41 @@ class TestSelectRelevantFiles:
 
         # old.py should rank first despite being older (3 mentions vs 1)
         assert selected[0] == temp_files["old_py"]
+
+    def test_hybrid_keeps_ranked_files_when_recent_messages_lack_keywords(
+        self, tmp_path_factory: pytest.TempPathFactory
+    ):
+        """Mentions older than the query window must not empty the hybrid result.
+
+        The keyword pre-filter only sees the last five messages, so a file ranked
+        by earlier mentions used to come back as ``[]`` (gptme/gptme#5138 item 9).
+        """
+        # pytest's tmp_path names this test, so its words would match the query.
+        ws = tmp_path_factory.mktemp("ws")
+        subprocess.run(["git", "init", "-q", str(ws)], check=True)
+        module = ws / "important_module.py"
+        module.write_text("x = 1\n")
+        (ws / "other.py").write_text("y = 2\n")
+        subprocess.run(["git", "-C", str(ws), "add", module.name], check=True)
+        msgs = [Message("user", "look at important_module.py") for _ in range(5)]
+        msgs += [Message("assistant", "sure, running the suite now for you")] * 4
+        msgs.append(Message("user", "please run the failing tests again"))
+
+        rule = select_relevant_files(
+            msgs,
+            workspace=ws,
+            use_selector=True,
+            config=FileSelectorConfig(strategy="rule"),
+        )
+        hybrid = select_relevant_files(
+            msgs,
+            workspace=ws,
+            use_selector=True,
+            config=FileSelectorConfig(strategy="hybrid"),
+        )
+
+        assert rule == [module]
+        assert hybrid == rule
 
     @pytest.mark.parametrize(
         ("response_content", "falls_back"),

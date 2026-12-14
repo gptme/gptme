@@ -309,6 +309,21 @@ def select_relevant_files(
             candidates=ranked,
             max_results=max_files,
         )
+        if (
+            not selected
+            and ranked
+            and isinstance(selector, HybridSelector)
+            and not selector.rule_selector.select(
+                query=query, candidates=ranked, max_results=config.max_candidates
+            )
+        ):
+            # The keyword pre-filter only sees terms from the last few messages,
+            # so files ranked by older mentions or git status can all be dropped
+            # before the LLM ever sees them. They were ranked for this
+            # conversation, so use that ranking rather than selecting nothing
+            # (gptme/gptme#5138 item 9). An empty LLM refinement stays empty.
+            logger.debug("Hybrid pre-filter kept no files, using scored ranking")
+            return [item.path for item, _ in scored_items[:max_files]]
         return [cast(FileItem, item).path for item in selected]
     except Exception as e:
         logger.error(f"Context selector failed: {e}, falling back to scored ranking")
