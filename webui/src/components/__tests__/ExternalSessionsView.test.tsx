@@ -549,6 +549,10 @@ describe('ExternalSessionsView', () => {
     expect(screen.getByRole('button', { name: /Native chat/i })).toBeInTheDocument();
     const options = lastCatalogOptions();
     expect(options.refetchInterval({ state: { data: { pages: [partial] } } })).toBe(3000);
+    expect(
+      options.refetchInterval({ state: { status: 'error', data: { pages: [partial] } } })
+    ).toBe(30000);
+    expect(options.refetchInterval({ state: { status: 'error' } })).toBe(false);
     expect(options.getNextPageParam(partial)).toBeUndefined();
     const complete = catalogResponse();
     expect(options.refetchInterval({ state: { data: { pages: [complete] } } })).toBe(false);
@@ -574,7 +578,7 @@ describe('ExternalSessionsView', () => {
     const { refetchInterval } = lastCatalogOptions();
     const data = { pages: [failed] };
     expect(refetchInterval({ state: { data } })).toBe(30000);
-    expect(refetchInterval({ state: { data, status: 'error' } })).toBe(false);
+    expect(refetchInterval({ state: { data, status: 'error' } })).toBe(30000);
     expect(refetchInterval({ state: { data: { pages: [catalogResponse()] } } })).toBe(false);
   });
 

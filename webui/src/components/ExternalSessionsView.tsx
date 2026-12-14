@@ -287,9 +287,10 @@ export const ExternalSessionsView: FC = () => {
       return result;
     },
     refetchInterval: ({ state }) => {
-      if (state.status === 'error') return false;
+      // A failed background refetch retains the previous page. Keep polling
+      // pending discovery with backoff, but don't retry unrelated errors.
       const providers = state.data?.pages[0]?.providers;
-      if (isDiscovering(providers)) return 3000;
+      if (isDiscovering(providers)) return state.status === 'error' ? 30000 : 3000;
       // A failed scan backs off on the server. Keep checking at a lower
       // frequency so an open view can recover without a manual reload.
       return providers?.some((p) => p.scan?.refresh_error) ? 30000 : false;

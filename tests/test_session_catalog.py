@@ -448,8 +448,10 @@ def test_background_spawn_failure_releases_window_and_capacity() -> None:
     assert cache.get(owner, 30, scan)[0] == ["month"]
 
 
-def test_background_rechecks_after_another_request_populates_window(
+@pytest.mark.parametrize("background", [True, False])
+def test_rechecks_after_another_request_populates_window(
     monkeypatch: pytest.MonkeyPatch,
+    background: bool,
 ) -> None:
     cache: ExternalScanCache[str] = ExternalScanCache()
     owner = object()
@@ -462,10 +464,21 @@ def test_background_rechecks_after_another_request_populates_window(
 
     cache.get(owner, 7, scan)
     monkeypatch.setattr(cache, "_current", race)
-    items, meta = cache.get(owner, 7, scan, background=True)
+    items, meta = cache.get(owner, 7, scan, background=background)
     assert items == ["fresh"] and meta["cached"]
     assert not cache._scan_locks[7].locked()
     assert scan.calls == 1
+
+
+def test_failed_scan_does_not_delay_a_new_provider() -> None:
+    cache: ExternalScanCache[str] = ExternalScanCache(spawn=lambda fn: fn())
+    scan = _Scanner(RuntimeError("failed"), ["fresh"])
+    previous, current = object(), object()
+    cache.get(previous, 7, scan, background=True)
+    assert cache.get(previous, 7, scan, background=True)[1]["refresh_error"]
+    assert cache.get(current, 7, scan, background=True)[1]["loading"]
+    assert cache.get(current, 7, scan, background=True)[0] == ["fresh"]
+    assert scan.calls == 2
 
 
 def test_clear_allows_retry_after_failed_background_scan() -> None:
