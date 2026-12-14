@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 from ...llm.request_cancel import (
     RequestAborted,
     bind_thread_request_cancel,
+    register_thread_request_cancel,
     release_thread_request_cancel,
 )
 from ...llm.retry_abort import bind_thread_generation, release_thread
@@ -2244,6 +2245,7 @@ def _run_planner(
             )
             # Register subagent BEFORE starting thread to avoid race condition
             # (matches pattern in api.py — thread closure may look up _subagents)
+            register_thread_request_cancel(t)
             with _subagents_lock:
                 _subagents.append(sa)
             persist_subagent_meta(sa)

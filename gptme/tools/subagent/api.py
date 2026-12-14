@@ -21,6 +21,7 @@ from ...llm.request_cancel import (
     RequestAborted,
     abort_thread,
     bind_thread_request_cancel,
+    register_thread_request_cancel,
     release_thread_request_cancel,
 )
 from ...llm.retry_abort import bind_thread_generation, release_thread
@@ -1631,6 +1632,7 @@ def subagent(
             fork_message_count=len(fork_messages) if fork_messages is not None else 0,
         )
         _own_run.append(sa)
+        register_thread_request_cancel(t)
         with _subagents_lock:
             _subagents.append(sa)
             with _subagent_results_lock:
@@ -2417,6 +2419,8 @@ def subagent_continue(
                     f"cannot clear stale cancellation before continuing: {e}"
                 ) from e
             _subagents[:] = [s for s in _subagents if s.agent_id != agent_id]
+            if continued.execution_mode == "thread":
+                register_thread_request_cancel(thread)
             _subagents.append(continued)
             persist_subagent_meta(continued)
             # Start while holding the registry lock. A concurrent caller will then

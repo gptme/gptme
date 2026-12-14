@@ -68,11 +68,25 @@ _lock = threading.Lock()
 _by_thread: dict[threading.Thread, _CancelState] = {}
 
 
+def register_thread_request_cancel(thread: threading.Thread) -> None:
+    """Register *thread* before it is visible to cancel.
+
+    ``abort_thread`` does nothing until this runs. A cancel that arrives
+    after register and before bind is kept and adopted when the worker starts.
+    """
+    with _lock:
+        if getattr(thread, _RELEASED, False):
+            return
+        if thread not in _by_thread:
+            _by_thread[thread] = _CancelState()
+
+
 def bind_thread_request_cancel() -> None:
     """Register this worker so a later cancel can find its provider call.
 
-    Adopts a state that ``abort_thread`` stored on this ``Thread`` before
-    bind, including a cancel that arrived before the thread started.
+    Adopts a state that ``register_thread_request_cancel`` stored on this
+    ``Thread`` before bind, including a cancel that arrived before the
+    thread started.
     """
     thread = threading.current_thread()
     with _lock:
@@ -105,21 +119,16 @@ def request_aborted() -> bool:
 
 
 def abort_thread(thread: threading.Thread) -> None:
-    """Unblock *thread*'s private provider read, if it has registered one.
+    """Unblock *thread*'s private provider read, if it was registered.
 
-    Does nothing when the thread has released its registration or is already
-    dead and never bound. Never closes a client this thread does not own.
-    A cancel before bind is stored on *thread* and raised at the next send.
+    Does nothing when *thread* was never registered or has already released.
+    Never closes a client this thread does not own. A cancel after register
+    and before bind is stored on *thread* and raised at the next send.
     """
     with _lock:
         state = _by_thread.get(thread)
         if state is None:
-            if getattr(thread, _RELEASED, False) or (
-                thread.ident is not None and not thread.is_alive()
-            ):
-                return
-            state = _CancelState()
-            _by_thread[thread] = state
+            return
         state.event.set()
         for sock in tuple(state.sockets):
             _shutdown_socket(sock)
