@@ -193,3 +193,16 @@ def test_tool_output_marker_survives_intervening_warning() -> None:
     warning = Message("system", "ShellCheck warning")
     output = Message("system", "actual output", metadata={"tool_call": 0})
     assert _is_tool_output(output, warning)
+
+
+def test_workspace_discovery_skips_symlink_loop(tmp_path: Path) -> None:
+    import subprocess
+
+    from gptme.context.selector.file_selector import get_workspace_files
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "loop").symlink_to("loop")
+    inside = tmp_path / "inside.txt"
+    inside.write_text("workspace content")
+    subprocess.run(["git", "add", "loop", "inside.txt"], cwd=tmp_path, check=True)
+    assert get_workspace_files(tmp_path) == [inside]

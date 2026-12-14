@@ -2566,7 +2566,11 @@ def test_keep_head_success_path_pins_head_messages():
     messages = [
         Message("system", head1, datetime.now(tz=timezone.utc)),
         Message("user", head2, datetime.now(tz=timezone.utc)),
-        Message("assistant", "running", datetime.now(tz=timezone.utc)),
+        Message(
+            "assistant",
+            "```shell\nfind /usr -type f\n```",
+            datetime.now(tz=timezone.utc),
+        ),
         Message("system", massive, datetime.now(tz=timezone.utc)),
     ]
 
