@@ -110,7 +110,10 @@ def _read_optional_config(path: Path) -> str | None:
             return None
         return _read_config_text(path)
     except (FileNotFoundError, NotADirectoryError):
-        # The normal case for an absent candidate: stay quiet.
+        # An absent candidate is normal, but a broken symlink is an existing
+        # config entry whose settings cannot be loaded.
+        if path.is_symlink():
+            _warn_ignored_config(str(path), "symlink target is unavailable")
         return None
     except OSError as e:
         _warn_ignored_config(str(path), e.strerror or type(e).__name__)
