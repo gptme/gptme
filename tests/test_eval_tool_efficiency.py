@@ -135,3 +135,38 @@ def test_print_model_results_table_hides_tool_calls_for_error_rows(capsys):
     output = capsys.readouterr().out
     assert "error" in output
     assert "/4tc" not in output
+
+
+def test_count_tool_calls_survives_unloadable_tools():
+    """A tools list the worker cannot load must not raise from the metric.
+
+    Before the containment, a bad allowlist name made init_tools raise out of
+    execute() after all checks had run, turning a passing eval into an error.
+    Counting is best-effort: fall back to parsing with whatever loaded.
+    """
+    import contextvars
+
+    from gptme.tools import clear_tools, get_tools
+
+    native = [
+        Message(
+            "assistant",
+            '\n@save(call_1): {"path": "hello.py", "content": "print(1)"}',
+        ),
+    ]
+
+    def in_unloaded_worker() -> tuple[int, int, int]:
+        clear_tools()
+        before = count_tool_calls(native)
+        with_tool = count_tool_calls(
+            native, tool_format="tool", tools=["no-such-tool-exists"]
+        )
+        return before, with_tool, len(get_tools())
+
+    before, with_tool, tools_after = contextvars.copy_context().run(in_unloaded_worker)
+    # Unloaded caller context cannot parse native calls (0), and the failed
+    # load degrades to the same parse instead of raising.
+    assert before == 0
+    assert with_tool == 0
+    # No tools leaked into the caller's context.
+    assert tools_after == 0

@@ -94,9 +94,16 @@ def count_tool_calls(
         return count()
 
     def count_isolated() -> int:
-        clear_tools()
-        set_tool_format(tool_format)
-        init_tools(tools, include_mcp=False)
+        try:
+            clear_tools()
+            set_tool_format(tool_format)
+            init_tools(tools, include_mcp=False)
+        except Exception as e:
+            # Best-effort metric: a tools list the worker cannot load must not
+            # fail the eval after its checks already ran. Fall back to parsing
+            # with whatever loaded (possibly nothing), still in this isolated
+            # context so the caller's tool state is untouched.
+            print(f"Warning: tool loading failed while counting tool calls: {e}")
         return count()
 
     return contextvars.copy_context().run(count_isolated)
