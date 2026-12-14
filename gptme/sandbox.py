@@ -123,11 +123,22 @@ class SandboxConfig:
         docker_image = os.environ.get("GPTME_SANDBOX_DOCKER_IMAGE", "python:3.12-slim")
         # Only Docker and Wasmtime backends use a timeout. Do not let a stale or
         # malformed setting break shell or IPython execution.
-        timeout = (
-            int(os.environ.get("GPTME_SANDBOX_TIMEOUT", "30"))
-            if backend in ("docker", "wasmtime")
-            else 30
-        )
+        timeout = 30
+        if backend in ("docker", "wasmtime"):
+            raw_timeout = os.environ.get("GPTME_SANDBOX_TIMEOUT", "")
+            if raw_timeout.strip():
+                try:
+                    parsed = int(raw_timeout)
+                except ValueError:
+                    parsed = 0
+                # 0 or negative would time out every execution immediately.
+                if parsed > 0:
+                    timeout = parsed
+                else:
+                    logger.warning(
+                        "Invalid GPTME_SANDBOX_TIMEOUT value %r, using 30s",
+                        raw_timeout,
+                    )
         python_wasm_path = (
             Path(os.environ["GPTME_SANDBOX_PYTHON_WASM"])
             if "GPTME_SANDBOX_PYTHON_WASM" in os.environ
