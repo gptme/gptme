@@ -372,7 +372,7 @@ describe('ServerSelector in non-embedded mode', () => {
 
     const input = screen.getByLabelText('User Token');
     expect(input).toHaveAttribute('type', 'password');
-    expect(input).toHaveAttribute('autocomplete', 'off');
+    expect(input).toHaveAttribute('autocomplete', 'new-password');
   });
 });
 

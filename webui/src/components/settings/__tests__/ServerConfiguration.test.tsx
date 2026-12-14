@@ -104,7 +104,7 @@ describe('ServerConfiguration', () => {
       const input = (await screen.findByLabelText('User Token')) as HTMLInputElement;
       expect(input.value).toBe('super-secret-token');
       expect(input).toHaveAttribute('type', 'password');
-      expect(input).toHaveAttribute('autocomplete', 'off');
+      expect(input).toHaveAttribute('autocomplete', 'new-password');
     } finally {
       Object.assign(server, original);
     }
