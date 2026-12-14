@@ -1248,7 +1248,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
 
             const baseUrl = connectionConfig.baseUrl.replace(/\/+$/, '');
             const agentAvatarUrl = conversation$.data.agent?.avatar?.peek()
-              ? `${baseUrl}/api/v2/conversations/${conversationId}/agent/avatar`
+              ? `${baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/agent/avatar`
               : undefined;
             const agentName = conversation$.data.agent?.name?.peek();
             const agentColor = conversation$.data.agent?.color?.peek();

@@ -471,7 +471,7 @@ const ChatMessageComponent: FC<Props> = ({
                 .split('/')
                 .filter((part) => part !== '..')
                 .join('/');
-              const fileUrl = `${connectionConfig.baseUrl}/api/v2/conversations/${conversationId}/files/${sanitizedPath}`;
+              const fileUrl = `${connectionConfig.baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/files/${sanitizedPath}`;
               const isImage = /\.(jpg|jpeg|png|gif|webp|svg)$/i.test(filename);
 
               // Get just the filename without path for display
