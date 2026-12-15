@@ -735,7 +735,11 @@ multiple times inside one turn if the assistant keeps calling tools.</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">TOOL_EXECUTE_PRE</span></code>: Before executing any tool; a hook can deny the call
 (see <a class="reference internal" href="#pre-execution-deny-seam"><span class="std std-ref">The Pre-Execution Deny Seam</span></a>)</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">TOOL_EXECUTE_POST</span></code>: After executing any tool</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">TOOL_EXECUTE_POST</span></code>: After a tool call returns normally. It does not run
+for a call that was denied at <code class="docutils literal notranslate"><span class="pre">TOOL_EXECUTE_PRE</span></code>, that raised, or that was
+interrupted, so a <code class="docutils literal notranslate"><span class="pre">TOOL_EXECUTE_PRE</span></code> is not always followed by a
+<code class="docutils literal notranslate"><span class="pre">TOOL_EXECUTE_POST</span></code>. Hooks that pair the two (timers, cwd snapshots) must
+tolerate an unmatched pre</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">TOOL_TRANSFORM</span></code>: <em>Deprecated, never fired</em> (see <a class="reference internal" href="#unfired-hook-types"><span class="std std-ref">Declared But Unfired Hook Types</span></a>)</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">TOOL_CONFIRM</span></code>: Blocking confirmation/deny decision before execution
 (see <a class="reference internal" href="#confirmation-hooks-and-deny-decisions"><span class="std std-ref">Confirmation Hooks and Deny Decisions</span></a>)</p></li>
