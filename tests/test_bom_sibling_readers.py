@@ -119,3 +119,55 @@ def test_conversation_metadata_sidecar_accepts_bom(tmp_path, strict):
     md = read_metadata(tmp_path, strict=strict)  # was silent defaults / raise
     assert md.tags == ["a"]
     assert md.starred is True
+
+
+CORRUPT_PROVIDERS_TOML = """\
+providers = [name = "fixture"
+base_url = "http://127.0.0.1:37453/v1"
+]
+"""
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["", 'model = "openai/gpt-4o-mini"\n'],
+    ids=["providers-first-line", "providers-after-settings"],
+)
+def test_doctor_providers_repair_accepts_bom(tmp_path, prefix):
+    """The audit recommends `gptme-doctor --fix` for a BOM file; --fix must work.
+
+    detect_config_problems decodes as utf-8-sig, so it sees the corrupt
+    providers array and asks for a repair. fix_providers_corruption used to
+    decode as plain utf-8, keeping U+FEFF and never matching the block.
+    """
+    from gptme.config.validate import (
+        detect_config_problems,
+        fix_providers_corruption,
+    )
+
+    cfg = _write(tmp_path / "config.toml", prefix + CORRUPT_PROVIDERS_TOML)
+    problems = [
+        p
+        for p in detect_config_problems(config_root=tmp_path)
+        if p.name == "providers-not-array"
+    ]
+    assert problems, "audit must flag the corrupt array it can decode"
+    assert problems[0].repair_cmd == "gptme-doctor --fix"
+
+    fix_providers_corruption(cfg)  # ValueError("no safe providers repair") before
+
+    import tomllib
+
+    parsed = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    assert parsed["providers"] == [
+        {
+            "name": "fixture",
+            "base_url": "http://127.0.0.1:37453/v1",
+        }
+    ]
+    if prefix:
+        assert parsed["model"] == "openai/gpt-4o-mini"
+    assert not any(
+        p.name == "providers-not-array"
+        for p in detect_config_problems(config_root=tmp_path)
+    )

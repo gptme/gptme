@@ -313,7 +313,10 @@ def fix_providers_corruption(config_path: Path) -> Path:
     config_path = config_path.resolve(strict=True)
     original_stat = config_path.stat()
     original = config_path.read_bytes()
-    text = original.decode("utf-8")
+    # utf-8-sig: detect_config_problems strips a BOM before recognizing the
+    # corrupt block, so the repair must read the same view. Otherwise a BOM
+    # file is flagged as repairable and the repair can never match it.
+    text = original.decode("utf-8-sig")
     fixed_text = _repaired_providers_text(text)
     if fixed_text is None:
         raise ValueError("no safe providers repair recognized")
