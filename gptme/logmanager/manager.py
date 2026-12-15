@@ -33,6 +33,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from io import FileIO
 from itertools import islice, zip_longest
 from pathlib import Path
@@ -700,7 +701,7 @@ class Log:
                 row_positions: dict[int, int] = {}
                 for index, raw in enumerate(file):
                     start = read_size
-                    row_positions[start] = index
+                    row_positions[start] = len(messages)
                     read_size += len(raw)
                     if index < rebase.rows:
                         digest.update(raw)
@@ -756,16 +757,42 @@ class Log:
                 for start in sorted(rebase.emitted_starts.values())
                 if start in row_positions
             )
-            local_slots = set(positions)
+            # Unchanged message objects anchor edits to their original slots.
+            # Deleting/inserting an earlier row must not shift a later local
+            # row across a foreign row. Match identity, not message equality:
+            # an identical foreign message still belongs to the other writer.
+            matcher = SequenceMatcher(
+                a=[id(msg) for msg in published_local],
+                b=[id(msg) for msg in self.messages],
+                autojunk=False,
+            )
+            replacements: dict[int, list[Message]] = {
+                index: [] for index in range(len(positions))
+            }
+            for tag, old_start, old_end, new_start, new_end in matcher.get_opcodes():
+                if tag == "insert":
+                    # Insert before the next local anchor, or after the last.
+                    slot = min(old_start, len(positions) - 1)
+                    replacements.setdefault(slot, []).extend(
+                        self.messages[new_start:new_end]
+                    )
+                else:
+                    for slot in range(old_start, old_end):
+                        end = (
+                            new_end
+                            if slot == old_end - 1
+                            else min(new_start + 1, new_end)
+                        )
+                        replacements[slot].extend(self.messages[new_start:end])
+                        new_start = end
+            local_slots = {
+                position: replacements[index]
+                for index, position in enumerate(positions)
+            }
             updated: list[Message] = []
-            local_index = 0
             for index, msg in enumerate(messages):
                 if index in local_slots:
-                    if local_index < len(self.messages):
-                        updated.append(self.messages[local_index])
-                    local_index += 1
-                    if index == positions[-1]:
-                        updated.extend(self.messages[local_index:])
+                    updated.extend(local_slots[index])
                 else:
                     updated.append(msg)
             if not positions:

@@ -128,8 +128,13 @@ def test_manager_reedit_after_failed_sync(
 
 @pytest.mark.parametrize("action", ["undo", "edit"])
 @pytest.mark.parametrize("duplicate", [False, True])
+@pytest.mark.parametrize("blank_line", [False, True])
 def test_manager_changes_pending_row_after_backup_retry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str, duplicate: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    duplicate: bool,
+    blank_line: bool,
 ) -> None:
     logdir = tmp_path / "conv"
     logdir.mkdir()
@@ -156,6 +161,9 @@ def test_manager_changes_pending_row_after_backup_retry(
             editor.append(Message("user", "pending"))
     if duplicate:
         Log.read_jsonl(path).append(editor.log[-1]).write_jsonl(path, append=True)
+    if blank_line:
+        with path.open("ab") as file:
+            file.write(b"\n")
     if action == "undo":
         editor.undo(quiet=True)
         expected = ["a", "b", "foreign"] + (["pending"] if duplicate else [])
@@ -168,7 +176,9 @@ def test_manager_changes_pending_row_after_backup_retry(
     assert [m.content for m in editor.log] == expected
 
 
-@pytest.mark.parametrize("action", ["undo", "edit"])
+@pytest.mark.parametrize(
+    "action", ["undo", "edit", "delete-first", "insert-first", "replace-first"]
+)
 @pytest.mark.parametrize("fail_again", [False, True])
 def test_migration_append_then_history_change_after_failed_sync(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str, fail_again: bool
@@ -221,6 +231,18 @@ def test_migration_append_then_history_change_after_failed_sync(
     if action == "undo":
         editor.undo(quiet=True)
         expected = ["prompt", "foreign"]
+    elif action == "delete-first":
+        pending = editor.log[-1]
+        editor.edit([pending])
+        expected = ["foreign", pending.content]
+    elif action == "insert-first":
+        pending = editor.log[-1]
+        editor.edit([Message("user", "inserted"), *editor.log.messages])
+        expected = ["inserted", "prompt", "foreign", pending.content]
+    elif action == "replace-first":
+        pending = editor.log[-1]
+        editor.edit([Message("user", "replacement"), pending])
+        expected = ["replacement", "foreign", pending.content]
     else:
         editor.edit([editor.log[0], Message("user", "replacement")])
         expected = ["prompt", "foreign", "replacement"]
