@@ -10,6 +10,7 @@ import queue
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -229,13 +230,8 @@ def play_audio_data(data: Any, sample_rate: int, block: bool = False):
         if block:
             # Wait for this buffer only; cues share the queue and have their
             # own player timeout, so joining the queue would wait on them too.
-            # Bounded like shutdown, in case the device or worker stalls.
-            with _data_done:
-                if not _data_done.wait_for(
-                    lambda: id(item) not in _pending_data,
-                    timeout=_AUDIO_WAIT_TIMEOUT,
-                ):
-                    log.debug("Timed out waiting for audio data")
+            # Bounded per buffer like shutdown, in case the device stalls.
+            _wait_for_speech(lambda: id(item) not in _pending_data)
 
     except Exception as e:
         log.error(f"Failed to play audio: {e}")
@@ -334,9 +330,26 @@ def play_tool_start(tool_name: str) -> None:
         play_tool_sound(cue)
 
 
-def _speech_moved(seen: int) -> bool:
-    """True once all speech is done or another buffer finished since `seen`."""
-    return not _pending_data or _data_progress != seen
+def _wait_for_speech(done: Callable[[], bool]) -> None:
+    """Wait until `done()`, while queued speech keeps finishing.
+
+    Gives up only when no speech buffer finishes within the timeout (a stalled
+    device), so long readouts queued as many buffers still play out.
+    """
+    with _data_done:
+        while not done():
+            seen = _data_progress
+            if not _data_done.wait_for(
+                functools.partial(_speech_moved, done, seen),
+                timeout=_AUDIO_WAIT_TIMEOUT,
+            ):
+                log.debug("Timed out waiting for audio data")
+                return
+
+
+def _speech_moved(done: Callable[[], bool], seen: int) -> bool:
+    """True once `done()` or another speech buffer finished since `seen`."""
+    return done() or _data_progress != seen
 
 
 def wait_for_audio() -> None:
@@ -349,16 +362,7 @@ def wait_for_audio() -> None:
         time.sleep(0.1)
         if not is_sounddevice_available():
             return
-        with _data_done:
-            # Wait while speech keeps finishing; give up only when one buffer
-            # makes no progress within the timeout (a stalled device).
-            while _pending_data:
-                if not _data_done.wait_for(
-                    functools.partial(_speech_moved, _data_progress),
-                    timeout=_AUDIO_WAIT_TIMEOUT,
-                ):
-                    log.debug("Timed out waiting for audio data")
-                    break
+        _wait_for_speech(lambda: not _pending_data)
     except Exception as e:
         log.debug("Error waiting for audio: %s", e)
 

@@ -174,7 +174,7 @@ def test_shutdown_wait_is_per_buffer_not_total(
 ) -> None:
     # Three buffers that each finish within the timeout, but together exceed it:
     # a long readout must play out instead of being cut at the total deadline.
-    _speech_only_backend(monkeypatch, timeout=0.3)
+    _speech_only_backend(monkeypatch, timeout=1.0)
     for _ in range(3):
         sound.play_audio_data(Samples(), 44100)
     items = [sound.audio_queue.get_nowait() for _ in range(3)]
@@ -182,7 +182,7 @@ def test_shutdown_wait_is_per_buffer_not_total(
 
     def drain() -> None:
         for item in items:
-            time.sleep(0.2)
+            time.sleep(0.6)
             sound._audio_task_done(item)
         finished.append(True)
 
@@ -241,3 +241,34 @@ def test_blocking_speech_does_not_wait_for_later_cues(
         if worker is not None:
             worker.join(2)
         caller.join(2)
+
+
+def test_blocking_speech_deadline_resets_while_earlier_speech_plays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Earlier non-blocking chunks outlast the timeout in total; the blocking
+    # caller must still wait for its own chunk.
+    _speech_only_backend(monkeypatch, timeout=1.0)
+    for _ in range(2):
+        sound.play_audio_data(Samples(), 44100)
+    returned = threading.Event()
+
+    def speak() -> None:
+        sound.play_audio_data(Samples(), 44100, True)
+        returned.set()
+
+    caller = threading.Thread(target=speak, daemon=True)
+    caller.start()
+    deadline = time.monotonic() + 2
+    while sound.audio_queue.qsize() < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    items = [sound.audio_queue.get_nowait() for _ in range(3)]
+    for item in items[:2]:
+        time.sleep(0.6)
+        sound._audio_task_done(item)
+        assert not returned.is_set(), "returned before its own buffer played"
+    time.sleep(0.6)
+    assert not returned.is_set(), "returned before its own buffer played"
+    sound._audio_task_done(items[2])
+    assert returned.wait(1)
+    caller.join(1)
