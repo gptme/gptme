@@ -107,6 +107,7 @@ class Request:
     done: float = 0.0
     stage: str = ""
     tool_results: list[str] = field(default_factory=list)
+    tool_call_ids: list[str | None] = field(default_factory=list)
 
 
 class StubState:
@@ -275,6 +276,11 @@ def make_stub_handler(state: StubState) -> type[BaseHTTPRequestHandler]:
             stage, results = _plan(body, state.scenario)
             req = Request(kind, "POST", self.path, arrived, stage=stage)
             req.tool_results = results
+            req.tool_call_ids = [
+                m.get("tool_call_id")
+                for m in body.get("messages", [])
+                if m.get("role") == "tool"
+            ]
             if not main:
                 stage = "auxiliary"
                 req.stage = stage
@@ -511,11 +517,16 @@ def run_sample(
         results = inference[1].tool_results
         if len(results) != len(FIXTURES):
             failures.append(f"expected {len(FIXTURES)} tool results, got {results}")
-        failures.extend(
-            f"tool results missing {token}"
-            for token in FIXTURE_TOKENS
-            if not any(token in r for r in results)
-        )
+        call_ids = inference[1].tool_call_ids
+        expected_ids = [f"call_read_{i}" for i in range(len(FIXTURES))]
+        if sorted(call_id or "" for call_id in call_ids) != sorted(expected_ids):
+            failures.append(f"expected tool call IDs {expected_ids}, got {call_ids}")
+        # Match by call ID, not response order: parallel reads may finish in
+        # any order, but each result must carry its own fixture's token.
+        for call_id, token in zip(expected_ids, FIXTURE_TOKENS):
+            matches = [r for cid, r in zip(call_ids, results) if cid == call_id]
+            if len(matches) != 1 or token not in matches[0]:
+                failures.append(f"tool result {call_id} missing {token}")
     answer_req = next((r for r in inference if r.stage == "answer"), None)
     if answer_req is None:
         failures.append("no final-answer request served")

@@ -311,6 +311,10 @@ def test_main_validates_warmups_without_measuring_them(
     cache.mkdir()
     monkeypatch.setattr(bench, "compile_bytecode", lambda: 0.0)
     counter = tmp_path / "invocations"
+    results = [
+        dict(_tool_msg(token), tool_call_id=f"call_read_{i}")
+        for i, token in enumerate(bench.FIXTURE_TOKENS)
+    ]
     child = tmp_path / "gptme"
     child.write_text(
         f"#!{sys.executable}\n"
@@ -341,7 +345,7 @@ def test_main_validates_warmups_without_measuring_them(
         "    urllib.request.urlopen(request).read()\n"
         "send()\n"
         "if scenario != 'control':\n"
-        f"    body['messages'] += {[_tool_msg(t) for t in bench.FIXTURE_TOKENS]!r}\n"
+        f"    body['messages'] += {results!r}\n"
         "    send()\n"
         "if scenario == 'tools-default':\n"
         "    body['messages'].append({'role': 'assistant',\n"
@@ -388,3 +392,81 @@ def test_main_validates_warmups_without_measuring_them(
         assert all(f.startswith(f"{scenario} warmup[0]:") for f in report["failures"])
         expected = "exit code 7" if first_run == "exit" else "egress attempted:"
         assert any(expected in f for f in warmup["failures"])
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("scenario", ["tools-default", "tools-answer"])
+@pytest.mark.parametrize(
+    "result_mode",
+    ["valid", "reordered", "merged", "swapped", "duplicate-id", "missing-id"],
+)
+def test_run_sample_validates_each_tool_call_result(
+    tmp_path, stub, scenario, result_mode
+) -> None:
+    state, url = stub
+    results = [
+        {"role": "tool", "tool_call_id": f"call_read_{i}", "content": token}
+        for i, token in enumerate(bench.FIXTURE_TOKENS)
+    ]
+    if result_mode == "reordered":
+        results.reverse()
+    elif result_mode == "merged":
+        for i, result in enumerate(results):
+            result["content"] = " ".join(bench.FIXTURE_TOKENS) if i == 0 else ""
+    elif result_mode == "swapped":
+        results[0]["content"], results[1]["content"] = (
+            results[1]["content"],
+            results[0]["content"],
+        )
+    elif result_mode == "duplicate-id":
+        results[1]["tool_call_id"] = results[0]["tool_call_id"]
+    elif result_mode == "missing-id":
+        del results[1]["tool_call_id"]
+
+    # Use a real child and HTTP payloads, not synthesized Request records:
+    # exercise extraction by make_stub_handler as well as run_sample's checks.
+    child = tmp_path / "gptme"
+    child.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, urllib.request\n"
+        "body = {'stream': True,\n"
+        "        'tools': [{'type': 'function', 'function': {'name': 'read'}}],\n"
+        f"        'messages': [{{'role': 'user', 'content': {bench.PROMPT!r}}}]}}\n"
+        "def send():\n"
+        "    request = urllib.request.Request(\n"
+        "        os.environ['LLM_PROXY_URL'] + '/chat/completions',\n"
+        "        data=json.dumps(body).encode(),\n"
+        "        headers={'Content-Type': 'application/json'})\n"
+        "    urllib.request.urlopen(request).read()\n"
+        "send()\n"
+        f"body['messages'] += {results!r}\n"
+        "send()\n"
+        f"if {scenario!r} == 'tools-default':\n"
+        "    body['messages'].append({'role': 'assistant',\n"
+        f"                             'content': {bench.FINAL_MARKER!r}}})\n"
+        "    send()\n"
+        f"print({bench.FINAL_MARKER!r})\n"
+    )
+    child.chmod(0o755)
+    trap = bench.EgressTrap()
+    try:
+        sample, output = bench.run_sample(
+            argparse.Namespace(gptme=str(child), timeout=10),
+            bench.SCENARIOS[scenario],
+            state,
+            trap,
+            url,
+            tmp_path / "cache",
+        )
+        assert sample.returncode == 0, output
+        assert sample.inference_requests == bench.SCENARIOS[scenario].expected_inference
+        assert sample.egress_attempts == sample.unexpected_requests == 0
+        assert bench.FINAL_MARKER in output
+        if result_mode in ("valid", "reordered"):
+            assert not sample.failures
+        else:
+            assert sample.failures
+            assert all("tool" in f for f in sample.failures)
+    finally:
+        trap.server.shutdown()
+        trap.server.server_close()
