@@ -1331,8 +1331,9 @@ def _summary_without_attachments(messages: list[Message]) -> list[Message]:
     Compaction needs the observations already recorded in the transcript, not
     another vision pass over every screenshot. prepare_messages has already
     embedded readable text attachments in content; project the remaining files.
-    Token budgets do not bound the base64 payload size. Keep paths explicit so the resumed agent can reopen
-    an attachment if needed; never mutate the original or retained history.
+    Token budgets do not bound the base64 payload size. Keep paths explicit so
+    the resumed agent can reopen an attachment if needed; never mutate the
+    original or retained history.
     """
     return [
         msg.replace(

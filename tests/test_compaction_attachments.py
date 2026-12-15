@@ -85,7 +85,7 @@ def test_resume_never_sends_image_payloads(tmp_path, monkeypatch):
         (None, "Request body exceeds the 8 MiB limit."),
     ],
 )
-def test_payload_error_has_recovery_guidance(monkeypatch, status, detail):
+def test_payload_error_has_recovery_guidance(tmp_path, monkeypatch, status, detail):
     from gptme.llm.models import get_model
     from gptme.tools.autocompact.handlers import _compact_resume
 
@@ -104,6 +104,7 @@ def test_payload_error_has_recovery_guidance(monkeypatch, status, detail):
     monkeypatch.setattr("gptme.tools.autocompact.handlers._resume_via_llm", fail)
     ctx = MagicMock()
     ctx.manager.workspace = None
+    ctx.manager.logdir = tmp_path
     messages = [Message("user", "hello"), Message("assistant", "world")]
     outputs = list(_compact_resume(ctx, messages))
     assert detail in outputs[-1].content
