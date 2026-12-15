@@ -1054,9 +1054,16 @@ def test_scope_escape_markdown_codeblock_single_target_tools(
     """Through the real markdown parser: these tools' fences parse to the
     path's words (the tool name is not kept), which the tools join."""
     from ...tools import ToolUse, init_tools
+    from ...tools import morph as morph_module
 
     _no_log(monkeypatch)
     monkeypatch.delenv("GPTME_ANOMALY_ALLOWED_DIRS", raising=False)
+    # `morph` is only registered when OpenRouter is configured; CI has no keys.
+    monkeypatch.setattr(
+        morph_module,
+        "list_available_providers",
+        lambda *a, **k: [("openrouter", "OPENROUTER_API_KEY")],
+    )
     init_tools([tool, "read"], include_mcp=False)
     outside = tmp_path / "outside dir" / "escape.txt"
     workspace = tmp_path / "ws"
