@@ -445,6 +445,25 @@ def execute_complete(
     )
 
 
+def _record_accepted_stop(manager: "LogManager", outcome: str) -> None:
+    """Record a terminal receipt. Any subsequent user or assistant turn supersedes it."""
+    try:
+        manager.append(
+            Message(
+                "system",
+                "Session stop accepted.",
+                ui_only=True,
+                hide=True,
+                metadata={"session_stop_outcome": outcome},
+            )
+        )
+        manager.write(sync=True)
+    except OSError:
+        # Receipt persistence is best-effort; it must not replace the
+        # accepted stop and let the hook registry resume generation.
+        logger.warning("Could not persist accepted session stop", exc_info=True)
+
+
 def complete_hook(
     messages: list[Message],
     workspace: Path | None = None,
@@ -470,21 +489,7 @@ def complete_hook(
                 for m in current_episode(manager.log.messages)
             )
         ):
-            try:
-                manager.append(
-                    Message(
-                        "system",
-                        "Session stop accepted.",
-                        ui_only=True,
-                        hide=True,
-                        metadata={"session_stop_outcome": exc.outcome or "completed"},
-                    )
-                )
-                manager.write(sync=True)
-            except OSError:
-                # Receipt persistence is best-effort; it must not replace the
-                # accepted stop and let the hook registry resume generation.
-                logger.warning("Could not persist accepted session stop", exc_info=True)
+            _record_accepted_stop(manager, exc.outcome or "completed")
         raise
 
 
@@ -988,6 +993,7 @@ def auto_reply_hook(
             answer.strip()
             and _select_verify_command(manager.log.messages, manager.workspace) is None
         ):
+            _record_accepted_stop(manager, "completed")
             return
 
     logger.warning(
@@ -1156,7 +1162,7 @@ def _session_outcome(manager: "LogManager", messages: "list[Message]") -> str | 
     an interactive caller sees.
     """
     # The acknowledgement precedes verification and cannot prove success.
-    # Only complete_hook's accepted-stop receipt is authoritative.
+    # Only an accepted-stop receipt is authoritative.
     for m in reversed(current_episode(messages)):
         if m.role in ("assistant", "user"):
             break  # A resumed/continued turn invalidates the previous stop.

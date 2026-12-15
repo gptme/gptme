@@ -2778,8 +2778,9 @@ def test_stop_on_answer_env_allows_version(runner: CliRunner) -> None:
     assert result.exit_code == 0, result.output
 
 
+@pytest.mark.parametrize("explicit", [False, True])
 def test_stop_on_answer_auto_noninteractive(
-    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, explicit: bool
 ) -> None:
     seen = []
 
@@ -2790,9 +2791,9 @@ def test_stop_on_answer_auto_noninteractive(
     monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **kwargs: None)
     result = runner.invoke(
         cli.main,
-        ["--stop-on-answer", "hello"],
-        env={"PYTEST_CURRENT_TEST": None},
+        [*(["--stop-on-answer"] if explicit else []), "hello"],
+        env={"PYTEST_CURRENT_TEST": None, "GPTME_STOP_ON_ANSWER": "1"},
         catch_exceptions=False,
     )
     assert result.exit_code == 0, result.output
-    assert seen == [True]
+    assert seen == [explicit]

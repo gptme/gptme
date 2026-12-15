@@ -831,6 +831,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
 @click.option(
     "--stop-on-answer",
     is_flag=True,
+    allow_from_autoenv=False,
     help="With -n, accept a final text answer without asking for a separate complete call.",
 )
 @click.option(

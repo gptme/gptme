@@ -2551,6 +2551,21 @@ def test_stop_on_answer(
             )
         )
     assert bool(replies) is nudge
+    if nudge:
+        manager.append.assert_not_called()
+    else:
+        from gptme.tools.complete import session_end_metadata_hook
+
+        manager.append.assert_called_once()
+        receipt = manager.append.call_args.args[0]
+        assert receipt.ui_only and receipt.hide
+        manager.history_log.messages = [*manager.log.messages, receipt]
+        assert (
+            _extract_session_end(list(session_end_metadata_hook(manager)))["outcome"]
+            == "completed"
+        )
+        manager.history_log.messages.append(_user("follow up"))
+        assert not list(session_end_metadata_hook(manager))
 
 
 def test_stop_on_answer_keeps_inferred_verification(
