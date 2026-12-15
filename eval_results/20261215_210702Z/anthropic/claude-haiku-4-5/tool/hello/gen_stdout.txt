@@ -1,0 +1,12 @@
+
+--- Start of generation ---
+[21:06:11] Using model: anthropic/claude-haiku-4-5 (→ claude-haiku-4-5-20251001)
+[21:06:12] Using logdir:                                                        
+           ~/.local/share/gptme/logs/2026-12-15-gptme-evals-anthropic--claude-ha
+           iku-4-5-tool-fdc78c4e                                                
+           Using workspace:                                                     
+           ~/.local/share/gptme/logs/2026-12-15-gptme-evals-anthropic--claude-ha
+           iku-4-5-tool-fdc78c4e/workspace                                      
+Skipped 5 hidden system messages (/log --hidden to show)
+User: write a script hello.py which prints "Hello, world!"
+Assistant: Thinking...                                                                                
