@@ -46,6 +46,28 @@ def test_oversized_sandbox_timeout_clamps(
 
 
 @pytest.mark.parametrize("backend", ["docker", "wasmtime"])
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("00000030", 30),
+        ("00000007", 7),
+        ("00000000", 30),
+        ("+00000030", 30),
+        ("0" * 5000 + "7", 7),
+        ("+" + "0" * 5000 + "7", 7),
+        ("²" * 8, 30),
+        ("+" + "9" * 5000, 2_147_483),
+    ],
+)
+def test_padded_and_nondecimal_timeout_values(
+    monkeypatch: pytest.MonkeyPatch, backend: str, value: str, expected: int
+) -> None:
+    monkeypatch.setenv("GPTME_SANDBOX", backend)
+    monkeypatch.setenv("GPTME_SANDBOX_TIMEOUT", value)
+    assert SandboxConfig.from_env().timeout == expected
+
+
+@pytest.mark.parametrize("backend", ["docker", "wasmtime"])
 def test_largest_poll_safe_timeout_is_used(
     monkeypatch: pytest.MonkeyPatch, backend: str
 ) -> None:

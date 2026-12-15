@@ -137,11 +137,22 @@ class SandboxConfig:
                 # int() raises ValueError for decimal strings longer than
                 # sys.get_int_max_str_digits() (4300 by default), which would
                 # misreport an unambiguously oversized value as malformed.
-                if raw_timeout.isdigit() and len(raw_timeout) > _MAX_TIMEOUT_DIGITS:
+                decimal_timeout = raw_timeout.removeprefix("+")
+                if decimal_timeout.isascii() and decimal_timeout.isdecimal():
+                    # Count significant digits, not padding; normalize before
+                    # int() as even leading zeros count toward its digit limit.
+                    decimal_timeout = decimal_timeout.lstrip("0") or "0"
+                else:
+                    decimal_timeout = raw_timeout
+                if (
+                    decimal_timeout.isascii()
+                    and decimal_timeout.isdecimal()
+                    and len(decimal_timeout) > _MAX_TIMEOUT_DIGITS
+                ):
                     parsed = _MAX_TIMEOUT_SECONDS + 1
                 else:
                     try:
-                        parsed = int(raw_timeout)
+                        parsed = int(decimal_timeout)
                     except ValueError:
                         parsed = 0
                 # Non-positive values time out immediately; larger values would
