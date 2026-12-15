@@ -775,6 +775,7 @@ entry point — no workspace auto-detection, no cwd code loading.</p>
 <div class="line-block">
 <div class="line">gptme – “$(gptme-resume)”</div>
 <div class="line">gptme-resume –last 1 –output json</div>
+<div class="line">gptme-resume –list –output json</div>
 </div>
 <p class="rubric">Usage</p>
 <div class="highlight-shell notranslate"><div class="highlight"><pre><span></span>gptme-resume<span class="w"> </span><span class="o">[</span>OPTIONS<span class="o">]</span>
@@ -818,7 +819,7 @@ entry point — no workspace auto-detection, no cwd code loading.</p>
 <dl class="std option">
 <dt class="sig sig-object std" id="cmdoption-gptme-resume-output">
 <span class="sig-name descname"><span class="pre">--output</span></span><span class="sig-prename descclassname"> <span class="pre">&lt;output_fmt&gt;</span></span><a class="headerlink" href="#cmdoption-gptme-resume-output" title="Link to this definition">#</a></dt>
-<dd><p>Output format: ‘prompt’ (default) or ‘json’ metadata.</p>
+<dd><p>Output format: ‘prompt’ (default) or ‘json’ metadata. With –list, ‘json’ prints an array of session records.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Default<span class="colon">:</span></dt>
 <dd class="field-odd"><p><code class="docutils literal notranslate"><span class="pre">'prompt'</span></code></p>
