@@ -255,6 +255,10 @@ export function InlineToolConfirmation({
 
   if (!pendingTool) return null;
 
+  // Native calls have no args; their destination is the path kwarg.
+  const { args, kwargs } = pendingTool.tooluse;
+  const displayArgs = args?.length ? args : typeof kwargs?.path === 'string' ? [kwargs.path] : null;
+
   return (
     <div className="role-system mb-2 mt-2">
       <div className="mx-auto max-w-3xl px-4">
@@ -290,11 +294,11 @@ export function InlineToolConfirmation({
                 )}
 
                 {/* Arguments */}
-                {(pendingTool.tooluse.args?.length ?? 0) > 0 && (
+                {(displayArgs?.length ?? 0) > 0 && (
                   <div className="space-y-1">
                     <span className="text-xs font-medium text-muted-foreground">Arguments:</span>
                     <CodeDisplay
-                      code={formatArgs(pendingTool.tooluse.args)}
+                      code={formatArgs(displayArgs)}
                       maxHeight="80px"
                       showLineNumbers={false}
                     />
@@ -328,7 +332,8 @@ export function InlineToolConfirmation({
                   ) : (
                     <>
                       <div className="flex items-center gap-1.5">
-                        {(pendingTool.tooluse.content || !pendingTool.tooluse.kwargs) && (
+                        {/* The server refuses edits of native (kwargs) calls. */}
+                        {!kwargs && (
                           <Button
                             variant="outline"
                             size="sm"

@@ -179,6 +179,11 @@ def server_confirm_hook(
             # The resolved preview (e.g. shell's command) takes precedence.
             "content": preview or tool_use.preview_content or "",
         }
+        # Native (tool-format) calls carry their arguments, including a
+        # save/patch destination path, only in kwargs; the client needs them
+        # to show what will run and to know the call cannot be edited.
+        if tool_use.kwargs is not None:
+            tooluse["kwargs"] = tool_use.kwargs
         if tool_use.confirmation_header is not None:
             tooluse["confirmation_header"] = tool_use.confirmation_header
 

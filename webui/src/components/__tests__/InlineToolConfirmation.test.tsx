@@ -313,8 +313,23 @@ describe('InlineToolConfirmation — native kwargs preview', () => {
 
     expect(screen.getByText('regression-content')).toBeVisible();
     expect(document.querySelector('pre')?.textContent).toBe('regression-content');
-    // The previewed content is what Edit edits, so the action stays available
-    expect(screen.getByRole('button', { name: /^edit$/i })).toBeInTheDocument();
+    // The server refuses to edit native (kwargs) calls, so Edit is not offered
+    expect(screen.queryByRole('button', { name: /^edit$/i })).not.toBeInTheDocument();
+  });
+
+  it('shows the destination path of a native save call', () => {
+    renderConfirmation({
+      pendingTool: makePendingTool({
+        tool: 'save',
+        args: null,
+        content: 'file body',
+        kwargs: { path: '/tmp/elsewhere/notes.txt', content: 'file body' },
+      }),
+    });
+
+    const label = screen.getByText('Arguments:');
+    expect(label).toBeVisible();
+    expect(label.parentElement?.textContent).toContain('/tmp/elsewhere/notes.txt');
   });
 
   it('offers "Accept for this session" only when the host can save the policy', async () => {
