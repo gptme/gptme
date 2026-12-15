@@ -194,6 +194,28 @@ def _parse_bash(source: bytes) -> "Node":
     return Parser(Language(tree_sitter_bash.language())).parse(source).root_node
 
 
+def _has_semicolon_list(command: str) -> bool:
+    """A killed child can release Bash to execute another list element."""
+    if ";" not in command:
+        return False
+    root = _parse_bash(command.encode("utf-8"))
+    if root.has_error:
+        return True
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == ";":
+            following = node.next_sibling
+            if (
+                following is not None
+                and following.is_named
+                and following.type not in {"comment", "do_group"}
+            ):
+                return True
+        stack.extend(node.children)
+    return False
+
+
 def strip_ansi_codes(text: str) -> str:
     """Strip ANSI escape sequences from text.
 
@@ -1892,6 +1914,30 @@ class ShellSession:
             trim_blank_lines("".join(stderr)),
         )
 
+    def _abort_timed_out_list(self, protected: dict[int, int | None] | None) -> None:
+        """Discard pending Bash control flow, keeping earlier jobs alive."""
+        with self._lifecycle_lock:
+            if self._closed:
+                return
+            root = self._command_parent_pid()
+            try:
+                os.kill(root, signal.SIGSTOP)
+                try:
+                    _kill_descendants(root, keep=protected)
+                finally:
+                    os.kill(root, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            # Let restart close the old pipes without signalling the group.
+            # Existing background writers still need their pipes drained.
+            self.restart(preserve_jobs=bool(protected))
+            self._queue_restart_notice(
+                "The command list timed out. Bash restarted without running "
+                "the remaining statements. Functions, aliases and unexported "
+                "variables were lost. Earlier jobs may still be running but "
+                "the new shell cannot list or wait for them."
+            )
+
     def _read_output_unix(
         self,
         command: str,
@@ -1925,6 +1971,16 @@ class ShellSession:
                         # Bash and jobs from earlier commands alone. Bash
                         # then reports completion via the delimiter line.
                         logger.info(f"Command timed out after {timeout} seconds")
+                        if _has_semicolon_list(command):
+                            # Stop Bash *before* terminating the child it is
+                            # waiting on. Otherwise the next statement can run
+                            # while descendant cleanup is still in progress.
+                            self._abort_timed_out_list(protected_pids)
+                            return (
+                                -124,
+                                trim_blank_lines("".join(stdout)),
+                                trim_blank_lines("".join(stderr)),
+                            )
                         _kill_descendants(
                             self._command_parent_pid(), keep=protected_pids
                         )
@@ -2455,7 +2511,7 @@ class ShellSession:
             if self.process.stderr:
                 self.process.stderr.close()
 
-    def restart(self):
+    def restart(self, *, preserve_jobs: bool = False) -> None:
         if getattr(self, "_closed", False):
             return
         self._restarting = True
@@ -2463,7 +2519,7 @@ class ShellSession:
             with self._lifecycle_lock:
                 if self._closed:
                     return
-                self._close_process()
+                self._close_process(process_group=not preserve_jobs)
             self._init()
         finally:
             self._restarting = False

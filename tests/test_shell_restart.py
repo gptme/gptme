@@ -295,6 +295,56 @@ def test_broken_pipe_partial_write_is_not_retried(shell, tmp_path, monkeypatch, 
     assert shell.run("echo ok", output=False)[1].strip() == "ok"
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'a;b'",
+        "echo a\\;b",
+        "echo ok; # comment",
+        "for i in 1 2; do sleep 30; done",
+        "cat <<EOF\na;b\nEOF",
+        "bash -c 'sleep 30; echo later'",
+    ],
+)
+def test_non_list_semicolons(command: str) -> None:
+    assert not shell_module._has_semicolon_list(command)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sleep 30; touch marker",
+        "{ sleep 30; touch marker; }",
+        "f() { sleep 30; touch marker; }; f",
+        "while :; do sleep 30; touch marker; break; done",
+    ],
+)
+def test_timeout_stops_list(shell: ShellSession, tmp_path: Path, command: str) -> None:
+    rc, _, _ = shell.run(command, output=False, timeout=0.5)
+    assert rc == -124
+    assert not (tmp_path / "marker").exists()
+    assert _state(shell)[:2] == (str(tmp_path), "alive")
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+def test_list_timeout_preserves_previous_job(
+    shell: ShellSession, tmp_path: Path
+) -> None:
+    rc, out, _ = shell.run("sleep 60 >/dev/null 2>&1 & echo $!", output=False)
+    assert rc == 0
+    job = int(out)
+    try:
+        rc, _, _ = shell.run("sleep 30; touch marker", output=False, timeout=0.5)
+        assert rc == -124
+        assert _process_is_running(job)
+        assert not (tmp_path / "marker").exists()
+    finally:
+        if _process_is_running(job):
+            os.kill(job, signal.SIGTERM)
+
+
 @pytest.mark.slow
 def test_timeout_kills_command_but_keeps_shell(shell, tmp_path):
     pid = shell.process.pid
@@ -765,8 +815,15 @@ def test_timeout_cleans_up_background_jobs_from_any_line_of_the_same_call(
 
     assert rc == -124, (rc, out, err)
     assert not _process_is_running(int((tmp_path / "background.pid").read_text()))
-    assert _state(shell) == (str(tmp_path), "alive", bash_pid)
-    assert shell.consume_restart_notice() is None
+    if separator == " ":
+        # A same-line list is discarded as a unit. The snapshot restores
+        # exported state, while Bash control flow is deliberately lost.
+        assert _state(shell)[:2] == (str(tmp_path), "alive")
+        assert shell.process.pid != bash_pid
+        assert "list timed out" in (shell.consume_restart_notice() or "")
+    else:
+        assert _state(shell) == (str(tmp_path), "alive", bash_pid)
+        assert shell.consume_restart_notice() is None
 
 
 @pytest.mark.slow
