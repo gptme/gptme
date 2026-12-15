@@ -1,5 +1,6 @@
 """Concurrent transcript writes during edits and directory sync retries."""
 
+import json
 import os
 from pathlib import Path
 
@@ -248,3 +249,45 @@ def test_migration_append_then_history_change_after_failed_sync(
         expected = ["prompt", "foreign", "replacement"]
     assert [m.content for m in Log.read_jsonl(path)] == expected
     assert [m.content for m in editor.log] == expected
+
+
+@pytest.mark.parametrize("replace_inode", [False, True])
+def test_changed_retry_does_not_claim_replaced_emitted_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replace_inode: bool
+) -> None:
+    path = tmp_path / "conversation.jsonl"
+    original = _seed(path)
+    edited = original.pop()
+    original.append(Message("user", "foreign")).write_jsonl(path, append=True)
+
+    def fail_sync(directory: Path) -> None:
+        raise OSError("sync failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "sync_directory", fail_sync)
+        with pytest.raises(OSError, match="sync failed"):
+            edited.write_jsonl(path, append=True)
+    pending = edited.append(Message("user", "pending"))
+    append = storage._append_payload_if_size
+
+    def fail_after_write(*args: object, **kwargs: object) -> None:
+        append(*args, **kwargs)  # type: ignore[arg-type]
+        raise OSError("append failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_append_payload_if_size", fail_after_write)
+        with pytest.raises(OSError, match="append failed"):
+            pending.write_jsonl(path, append=True)
+    assert [m.content for m in Log.read_jsonl(path)] == ["a", "b", "foreign", "pending"]
+    rows = path.read_bytes().splitlines(keepends=True)
+    replacement = json.dumps(Message("user", "replacement").to_dict()) + "\n"
+    payload = b"".join(rows[:-1]) + replacement.encode()
+    if replace_inode:
+        other = tmp_path / "replacement.jsonl"
+        other.write_bytes(payload)
+        other.replace(path)
+    else:
+        path.write_bytes(payload)
+    with pytest.raises(BlockingIOError, match="emitted row changed"):
+        pending.pop().write_jsonl(path, append=True)
+    assert path.read_bytes() == payload

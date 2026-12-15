@@ -699,6 +699,7 @@ class Log:
                 repair = None
                 read_size = 0
                 row_positions: dict[int, int] = {}
+                emitted_rows: dict[int, bytes] = {}
                 for index, raw in enumerate(file):
                     start = read_size
                     row_positions[start] = len(messages)
@@ -726,6 +727,9 @@ class Log:
                         if msg is None:
                             damaged = True
                         else:
+                            emitted_rows[start] = _jsonl_row_fingerprint(
+                                json.dumps(msg.to_dict())
+                            )
                             messages.append(msg)
         except FileNotFoundError:
             return None
@@ -747,6 +751,14 @@ class Log:
         # before acknowledging its contents or appending any additional rows.
         sync_directory(target.parent)
         if changed:
+            # The prefix digest does not cover later emitted rows. A different
+            # writer may have replaced that suffix while retaining the prefix;
+            # a byte offset alone is not evidence that we still own its row.
+            if any(
+                emitted_rows.get(start) != rebase.emitted[offset]
+                for offset, start in rebase.emitted_starts.items()
+            ):
+                raise BlockingIOError(errno.EAGAIN, "emitted row changed", target)
             # Local rows can straddle foreign rows (attachment migration plus
             # append), and a backup may have published further pending rows.
             # Apply the new local history to those slots, not to an assumed
