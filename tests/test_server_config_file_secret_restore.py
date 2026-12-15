@@ -56,3 +56,19 @@ def test_deleting_a_provider_does_not_move_its_key_to_the_next(
     assert providers == [
         {"name": "vllm", "base_url": "http://localhost:2/v1", "api_key": "sk-vllm"}
     ]
+
+
+def test_renamed_entry_secret_is_rejected_not_written(client, isolate_user_config):
+    original = (
+        '[[providers]]\nname = "local"\nbase_url = "http://localhost:1/v1"\n'
+        'api_key = "sk-local"\n'
+    )
+    isolate_user_config.write_text(original)
+    content = client.get("/api/v2/user/config-file").get_json()["content"]
+    r = client.put(
+        "/api/v2/user/config-file",
+        json={"content": content.replace('"local"', '"renamed"')},
+    )
+    assert r.status_code == 400
+    assert "api_key is redacted" in r.get_json()["error"]
+    assert isolate_user_config.read_text() == original

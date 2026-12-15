@@ -737,7 +737,12 @@ def _secret_slots(text: str) -> list[list[tuple[tuple, re.Match]]]:
                 (m for pat in _SECRET_KEY_PATTERNS for m in pat.finditer(line)),
                 key=lambda m: m.start(),
             )
+            end = 0
             for m in matches:
+                if m.start() < end:
+                    # e.g. `token='x'` inside a double-quoted secret value
+                    continue
+                end = m.end()
                 key = m.group(1).split("=")[0].strip().strip("\"'").lower()
                 where = (ids[table_of_line[i]], line_name, key)
                 slots.append(((*where, occurrences.get(where, 0)), m))
@@ -754,6 +759,9 @@ def _restore_redacted_secrets(incoming: str, original: str) -> str:
     value rather than writing the placeholder. Each sentinel is matched to the
     on-disk secret with the same slot (see ``_secret_slots``): same table
     (array entries by ``name``), same key, same position on its line.
+
+    Raises ValueError for a sentinel with no saved secret in its slot (e.g. a
+    renamed entry), rather than writing a literal ``***`` over the secret.
     """
     originals = {
         slot: m.group(2)
@@ -765,9 +773,16 @@ def _restore_redacted_secrets(incoming: str, original: str) -> str:
     for line, line_slots in zip(lines, _secret_slots(incoming)):
         out, pos = [], 0
         for slot, m in line_slots:
-            if m.group(2) == _REDACT_SENTINEL and slot in originals:
-                out.append(line[pos : m.start(2)] + originals[slot])
-                pos = m.end(2)
+            if m.group(2) != _REDACT_SENTINEL:
+                continue
+            if slot not in originals:
+                table = slot[0][0] or "top level"
+                raise ValueError(
+                    f"[{table}] {slot[2]} is redacted but has no saved value "
+                    "to keep; enter the real value"
+                )
+            out.append(line[pos : m.start(2)] + originals[slot])
+            pos = m.end(2)
         result_lines.append("".join(out) + line[pos:])
     return "".join(result_lines)
 
@@ -5174,7 +5189,10 @@ def api_user_config_file_put():
         # If the submitted content contains redaction sentinels, restore the real
         # values from the on-disk file so the webui round-trip doesn't wipe secrets.
         original = _read_config_text(config_file) if config_file.exists() else ""
-        write_content = _restore_redacted_secrets(content, original)
+        try:
+            write_content = _restore_redacted_secrets(content, original)
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
 
         original_bytes = config_file.read_bytes() if config_file.exists() else None
         # _read_config_text above may have guessed a legacy codec for these bytes.
