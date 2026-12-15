@@ -1496,7 +1496,18 @@ def test_approving_a_sibling_after_a_skip_yields_one_reply(
 
     def observe(hook_type, **kwargs):
         if hook_type == HookType.TURN_POST:
-            turns.append(kwargs["notification_branch"])
+            from concurrent.futures import ThreadPoolExecutor
+
+            def can_interrupt() -> bool:
+                lock = SessionManager.conversation_lock(v2_conv["conversation_id"])
+                if not lock.acquire(timeout=1):
+                    return False
+                lock.release()
+                return True
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                if pool.submit(can_interrupt).result():
+                    turns.append(kwargs["notification_branch"])
         if hook_type == HookType.STEP_POST:
             observed.append([m.content for m in kwargs["manager"].log])
             if stop:

@@ -518,6 +518,10 @@ def test_acp_step_emits_events(
         SessionManager._conversation_sessions[conversation_id].add("sid-evt")
 
     turns = []
+    names = []
+    monkeypatch.setattr(
+        sessions_mod, "_try_auto_name_and_notify", lambda *args: names.append(args[-1])
+    )
     if stop:
         from gptme.hooks import HookType
         from gptme.tools.complete import SessionCompleteException
@@ -545,6 +549,7 @@ def test_acp_step_emits_events(
         assert "error" not in event_types and session.last_error is None
         if stop:
             assert turns == [HookType.TURN_POST]
+            assert names == [conversation_id]
 
         # The ACP runtime should have been called with the user message
         assert len(created) == 1

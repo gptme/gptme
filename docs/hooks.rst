@@ -28,6 +28,7 @@ Turn And Step Lifecycle Hooks
   exceptions that prevent completion do not fire this hook.
   Keep ``STEP_POST`` hooks fast. When a user skips the final tool, the server
   runs these hooks on the request thread before returning the confirmation.
+  A stop here also runs ``TURN_POST`` on that thread, outside the conversation lock.
 - ``TURN_POST``: After the whole turn completes
 - ``MESSAGE_TRANSFORM``: *Deprecated, never fired* (see :ref:`unfired-hook-types`)
 

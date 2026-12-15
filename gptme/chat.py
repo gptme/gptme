@@ -1014,18 +1014,7 @@ def _process_message_conversation(
             # before the session ends. A failing hook must not replace the
             # completion signal — chat() would skip SESSION_END and report a
             # failed run instead of the intended budget stop.
-            from .tools.subagent.drain import DrainCancelled
-
-            if isinstance(exc, DrainCancelled):
-                # Cancelled work is not a completed turn: the turn scope would
-                # otherwise report done, since DrainCancelled subclasses the
-                # completion signal (_run_chat_loop makes the same distinction,
-                # but only after this turn has already reported its outcome).
-                mark_turn_cancelled()
-            try:
-                _trigger_turn_post(manager)
-            except Exception:
-                logger.exception("TURN_POST during session-complete failed")
+            _finish_stopped_turn(manager, exc)
             raise
         except KeyboardInterrupt:
             if not is_output_json() and not is_output_quiet():
@@ -1081,8 +1070,12 @@ def _process_message_conversation(
             break
 
         # The reply and all tool results are now visible to step observers.
-        for post_msg in trigger_hook(HookType.STEP_POST, manager=manager):
-            manager.append(post_msg)
+        try:
+            for post_msg in trigger_hook(HookType.STEP_POST, manager=manager):
+                manager.append(post_msg)
+        except SessionCompleteException as exc:
+            _finish_stopped_turn(manager, exc)
+            raise
 
         pending_continuation = _has_pending_tooluse(manager.log)
         mid_turn_compacted = _run_post_tool_compaction(manager)
@@ -1181,6 +1174,21 @@ def _warn_unterminated_heredocs(msg: Message) -> None:
         first.lang,
         first.line,
     )
+
+
+def _finish_stopped_turn(manager: "LogManager", exc: SessionCompleteException) -> None:
+    from .tools.subagent.drain import DrainCancelled
+
+    if isinstance(exc, DrainCancelled):
+        # Cancelled work is not a completed turn: the turn scope would
+        # otherwise report done, since DrainCancelled subclasses the
+        # completion signal (_run_chat_loop makes the same distinction,
+        # but only after this turn has already reported its outcome).
+        mark_turn_cancelled()
+    try:
+        _trigger_turn_post(manager)
+    except Exception:
+        logger.exception("TURN_POST during session-complete failed")
 
 
 def _trigger_turn_post(manager: "LogManager") -> None:

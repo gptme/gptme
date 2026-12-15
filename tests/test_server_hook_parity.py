@@ -292,6 +292,9 @@ def test_step_post_stop_acknowledges_committed_reply(conversation, monkeypatch) 
             order.append("turn")
             yield Message("system", "turn finished")
 
+    monkeypatch.setattr(
+        session_step, "_try_auto_name_and_notify", lambda *a: order.append("name")
+    )
     monkeypatch.setattr(LogManager, "write", record_write)
     monkeypatch.setattr(session_step, "get_hooks", lambda kind: [trigger])
     monkeypatch.setattr(session_step, "trigger_hook", trigger)
@@ -301,7 +304,7 @@ def test_step_post_stop_acknowledges_committed_reply(conversation, monkeypatch) 
     cursor = session.events_count
     run_step(conversation)
     events = [e["type"] for e in session.get_events_since(cursor)]
-    assert order[-2:] == ["turn", "sync"]
+    assert order[-3:] == ["turn", "sync", "name"]
     assert events.count("generation_complete") == events.count("step_complete") == 1
     assert events.index("generation_complete") < events.index("step_complete")
     assert "error" not in events and session.last_error is None
@@ -334,7 +337,7 @@ def test_server_step_post_observes_reply(conversation, monkeypatch) -> None:
     ]
 
 
-@pytest.mark.parametrize("outcome", ["reply", "interrupt", "error"])
+@pytest.mark.parametrize("outcome", ["reply", "interrupt", "error", "stop"])
 def test_cli_step_post_only_after_completed_steps(
     tmp_path, monkeypatch, outcome: str
 ) -> None:
@@ -347,6 +350,8 @@ def test_cli_step_post_only_after_completed_steps(
 
     def observe(manager):
         seen.append(manager.log.messages[-1].content)
+        if outcome == "stop":
+            raise SessionCompleteException("stop")
         yield from ()
 
     def fake_step(*args, **kwargs):
@@ -359,24 +364,31 @@ def test_cli_step_post_only_after_completed_steps(
     chat = sys.modules["gptme.chat"]
     monkeypatch.setattr(chat, "step", fake_step)
     # Isolate the step boundary from end-of-turn hooks and disk sync.
-    monkeypatch.setattr(chat, "_trigger_turn_post", lambda manager: None)
+    turns = []
+    monkeypatch.setattr(
+        chat, "_trigger_turn_post", lambda manager: turns.append(manager)
+    )
     monkeypatch.setattr(chat, "maybe_start_auto_naming", lambda *a: None)
     register_hook("observe_cli_step", HookType.STEP_POST, observe)
     try:
-        if outcome == "error":
+        if outcome == "stop":
+            with pytest.raises(SessionCompleteException, match="stop"):
+                _process_message_conversation(manager, False, "markdown", None)
+            assert turns == [manager]
+        elif outcome == "error":
             with pytest.raises(ValueError, match="provider failed"):
                 _process_message_conversation(manager, False, "markdown", None)
         else:
             _process_message_conversation(manager, False, "markdown", None)
     finally:
         unregister_hook("observe_cli_step", HookType.STEP_POST)
-    assert seen == (["answer"] if outcome == "reply" else [])
+    assert seen == (["answer"] if outcome in ("reply", "stop") else [])
 
 
 @pytest.mark.parametrize("when", ["before", "during"])
 @pytest.mark.parametrize("reason", ["interrupt", "replace"])
 def test_step_post_rejects_revoked_output(conversation, when: str, reason: str) -> None:
-    from gptme.server.session_step import _fire_step_post
+    from gptme.server.session_step import _fire_post_hook
 
     name, session, manager = conversation
     seq = session.step_seq
@@ -397,7 +409,7 @@ def test_step_post_rejects_revoked_output(conversation, when: str, reason: str) 
     try:
         if when == "before":
             revoke()
-        _fire_step_post(name, session, seq, "main", manager)
+        _fire_post_hook(HookType.STEP_POST, name, session, seq, "main", manager)
     finally:
         unregister_hook("revoked_step", HookType.STEP_POST)
     assert calls == ([] if when == "before" else [manager])
@@ -406,7 +418,7 @@ def test_step_post_rejects_revoked_output(conversation, when: str, reason: str) 
 
 @pytest.mark.parametrize("provided", [False, True])
 def test_step_post_preserves_concurrent_messages(conversation, provided: bool) -> None:
-    from gptme.server.session_step import _fire_step_post
+    from gptme.server.session_step import _fire_post_hook
 
     name, session, original = conversation
 
@@ -419,8 +431,13 @@ def test_step_post_preserves_concurrent_messages(conversation, provided: bool) -
 
     register_hook("concurrent_step", HookType.STEP_POST, observe)
     try:
-        _fire_step_post(
-            name, session, session.step_seq, "main", original if provided else None
+        _fire_post_hook(
+            HookType.STEP_POST,
+            name,
+            session,
+            session.step_seq,
+            "main",
+            original if provided else None,
         )
     finally:
         unregister_hook("concurrent_step", HookType.STEP_POST)

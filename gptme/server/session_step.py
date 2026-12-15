@@ -492,7 +492,8 @@ def _append_and_notify(manager: LogManager, session: ConversationSession, msg: M
     )
 
 
-def _fire_step_post(
+def _fire_post_hook(
+    kind: HookType,
     conversation_id: str,
     session: ConversationSession,
     seq: int,
@@ -505,14 +506,15 @@ def _fire_step_post(
     originating branch to include every sibling's output, including skips.
     Never run plugin code under the conversation or step lock.
     """
-    if not get_hooks(HookType.STEP_POST):
+    if not get_hooks(kind):
         return
     with SessionManager.conversation_lock(conversation_id), session.step_lock:
         if session.step_seq != seq or session.interrupted:
             return
         if manager is None:
             manager = LogManager.load(conversation_id, branch=branch, lock=False)
-    for msg in trigger_hook(HookType.STEP_POST, manager=manager):
+    options = {"notification_branch": branch} if kind == HookType.TURN_POST else {}
+    for msg in trigger_hook(kind, manager=manager, **options):
         with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq != seq or session.interrupted:
                 return
@@ -536,7 +538,9 @@ def _reply_step_stopped(
     from ..tools.complete import SessionCompleteException
 
     try:
-        _fire_step_post(conversation_id, session, seq, branch, manager)
+        _fire_post_hook(
+            HookType.STEP_POST, conversation_id, session, seq, branch, manager
+        )
     except SessionCompleteException:
         return True
     return False
@@ -1794,7 +1798,6 @@ async def _acp_step(
 
                 if stopped:
                     session.checkpoint_needs_continuation = False
-                    return
 
             # Auto-generate display name AFTER signaling generation_complete,
             # so the event isn't blocked by a potentially slow LLM call.
@@ -2513,7 +2516,6 @@ def step(
             if stopped:
                 session.checkpoint_needs_continuation = False
                 skill_outcome = "completed"
-                return
 
         # Auto-generate display name AFTER signaling generation_complete,
         # so the event isn't blocked by a potentially slow LLM call.
@@ -2521,6 +2523,9 @@ def step(
         _try_auto_name_and_notify(
             chat_config, manager.log.messages, model, conversation_id
         )
+
+        if stopped:
+            return
 
         if len(tooluses) > 1:
             logger.debug(f"Processing {len(tooluses)} tool uses from single message")
@@ -2828,13 +2833,16 @@ def _continue_after_tools(
     from ..tools.complete import SessionCompleteException
 
     try:
-        _fire_step_post(conversation_id, session, seq, branch)
+        _fire_post_hook(HookType.STEP_POST, conversation_id, session, seq, branch)
     except SessionCompleteException:
+        try:
+            _fire_post_hook(HookType.TURN_POST, conversation_id, session, seq, branch)
+        except Exception:
+            logger.exception("TURN_POST during tool completion failed")
         with SessionManager.conversation_lock(conversation_id):
             with session.step_lock:
                 if session.step_seq != seq or session.interrupted:
                     return False
-            _run_turn_post_on_stop(branch, session)
             _keep_steer_prompts(conversation_id, session, branch)
             with session.step_lock:
                 if session.step_seq != seq or session.interrupted:
