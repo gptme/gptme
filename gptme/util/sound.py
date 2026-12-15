@@ -8,7 +8,6 @@ import logging
 import queue
 import tempfile
 import threading
-import time
 from pathlib import Path
 from typing import Any
 
@@ -31,8 +30,9 @@ from ._sound_sounddevice import (
 log = logging.getLogger(__name__)
 
 # Audio playback state
-audio_queue: queue.Queue[tuple[Any, int] | None] = queue.Queue()
+audio_queue: queue.Queue[Path | tuple[Any, int] | None] = queue.Queue()
 playback_thread: threading.Thread | None = None
+_playback_lock = threading.Lock()
 current_volume = 0.7
 
 media_path = Path(__file__).parent.parent.parent / "media"
@@ -55,6 +55,20 @@ def _audio_player_thread_fn() -> None:
             if item is None:  # Sentinel value to stop thread
                 log.debug("Received stop signal")
                 break
+
+            if isinstance(item, Path):
+                # Bundled cues are already WAVs. A command player can use them
+                # directly, even on a minimal install without scipy or PortAudio.
+                if is_cmd_audio_available() and play_with_system_command_blocking(
+                    item, current_volume
+                ):
+                    continue
+                if is_sounddevice_available() and (wav := load_wav_file(item)):
+                    sample_rate, data = wav
+                    play_with_sounddevice(data, sample_rate, current_volume)
+                else:
+                    log.warning("Could not play WAV file: %s", item)
+                continue
 
             data, sample_rate = item
 
@@ -116,13 +130,16 @@ def _audio_player_thread_fn() -> None:
             audio_queue.task_done()
 
 
-def ensure_playback_thread():
-    """Ensure the audio playback thread is running (only for sounddevice fallback)."""
+def ensure_playback_thread() -> None:
+    """Keep a single playback worker even when several tools finish together."""
     global playback_thread
 
-    if playback_thread is None or not playback_thread.is_alive():
-        playback_thread = threading.Thread(target=_audio_player_thread_fn, daemon=True)
-        playback_thread.start()
+    with _playback_lock:
+        if playback_thread is None or not playback_thread.is_alive():
+            playback_thread = threading.Thread(
+                target=_audio_player_thread_fn, daemon=True
+            )
+            playback_thread.start()
 
 
 def set_volume(volume: float):
@@ -190,7 +207,7 @@ def play_audio_data(data: Any, sample_rate: int, block: bool = False):
         log.error(f"Failed to play audio: {e}")
 
 
-def play_sound_file(file_path: Path, block: bool = False):
+def play_sound_file(file_path: Path, block: bool = False) -> None:
     """Play a sound file using the background audio system.
 
     Args:
@@ -207,17 +224,11 @@ def play_sound_file(file_path: Path, block: bool = False):
         return
 
     try:
-        # Load the audio file and queue it for background playback
         if file_path.suffix.lower() == ".wav":
-            if is_sounddevice_available():
-                wav_data = load_wav_file(file_path)
-                if wav_data:
-                    sample_rate, data = wav_data
-                    play_audio_data(data, sample_rate, block)
-                else:
-                    log.error(f"Failed to load WAV file: {file_path}")
-            else:
-                log.warning("WAV file playback requires sounddevice libraries")
+            ensure_playback_thread()
+            audio_queue.put(file_path.absolute())
+            if block:
+                audio_queue.join()
         elif file_path.suffix.lower() == ".mp3":
             # For MP3 files, we'd need additional libraries like pydub
             log.warning("MP3 files not directly supported, need to convert to WAV")
@@ -306,17 +317,10 @@ def get_tool_sound_for_tool(tool_name: str) -> str | None:
     return tool_sound_map.get(tool_name)
 
 
-def wait_for_audio():
-    """Wait for all audio playback to finish."""
-    # For system commands, we can't easily wait, so just give a short delay
-    time.sleep(0.1)
-
-    # For sounddevice fallback
-    if is_sounddevice_available() and playback_thread and playback_thread.is_alive():
-        try:
-            audio_queue.join()
-        except Exception as e:
-            log.debug(f"Error waiting for audio: {e}")
+def wait_for_audio() -> None:
+    """Wait for queued playback on either backend to finish."""
+    if playback_thread and playback_thread.is_alive():
+        audio_queue.join()
 
 
 def print_bell():
