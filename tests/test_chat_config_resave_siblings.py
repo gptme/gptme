@@ -136,6 +136,37 @@ def client(logs):
         yield c
 
 
+@pytest.fixture(autouse=True)
+def saves(monkeypatch):
+    """Logdirs whose ChatConfig.save() completed, so a site that raises or
+    returns an error before saving cannot pass as "preserved"."""
+    done: list[Path] = []
+    original = ChatConfig.save
+
+    def spy(self, *args, **kwargs):
+        result = original(self, *args, **kwargs)
+        done.append(Path(self._logdir).resolve())
+        return result
+
+    monkeypatch.setattr(ChatConfig, "save", spy)
+    return done
+
+
+def assert_reached(reached: bool, d: Path):
+    """A site may skip its write only when the seeded config is unreadable here
+    (the lenient-retry seeds until gptme/gptme#6307 lands). Any other skipped
+    write would let the survival check pass without exercising the save."""
+    if reached:
+        return
+    # ValueError: legacy type / newer enum; RuntimeError: unresolvable "~user".
+    with pytest.raises((ValueError, RuntimeError)):
+        ChatConfig.from_logdir(d)
+
+
+def assert_saved(saves: list[Path], d: Path):
+    assert_reached(d.resolve() in saves, d)
+
+
 def _run(fn):
     """Run a save site; a refusal (exception) is fine, data loss is not."""
     try:
@@ -155,7 +186,7 @@ P = pytest.mark.parametrize("seed", list(SEEDS))
 
 
 @P
-def test_cli_resume(seed, logs, ws):
+def test_cli_resume(seed, logs, ws, saves):
     """gptme --resume / --name <existing>: cli_setup.py persist_chat.save()."""
     from gptme.config import setup_config_from_cli
 
@@ -166,11 +197,12 @@ def test_cli_resume(seed, logs, ws):
             workspace=ws, logdir=d, interactive=False, no_confirm=True
         )
     )
+    assert_saved(saves, d)
     assert_survives(d / "config.toml", raw, set())
 
 
 @P
-def test_auto_naming(seed, logs, ws):
+def test_auto_naming(seed, logs, ws, saves):
     """util/auto_naming.try_auto_name -> config.save() (CLI thread + server)."""
     from gptme.message import Message
     from gptme.util import auto_naming
@@ -185,6 +217,7 @@ def test_auto_naming(seed, logs, ws):
                 ChatConfig.from_logdir(d), msgs, "openai/gpt-4o"
             )
         )
+    assert_saved(saves, d)
     assert_survives(d / "config.toml", raw, {("chat", "name")})
 
 
@@ -197,31 +230,33 @@ def _ctx(d: Path, args: list[str]):
 
 
 @P
-def test_slash_model(seed, logs, ws):
+def test_slash_model(seed, logs, ws, saves):
     """/model <m>: commands/llm.py cmd_model -> save() (changes model+tool_format)."""
     from gptme.commands.llm import cmd_model
 
     raw = _seed_bytes(ws, seed)
     d = _mkconv(logs, raw)
     _run(lambda: list(cmd_model(_ctx(d, ["openai/gpt-4o-mini"])) or []))
+    assert_saved(saves, d)
     assert_survives(
         d / "config.toml", raw, {("chat", "model"), ("chat", "tool_format")}
     )
 
 
 @P
-def test_slash_tools_load(seed, logs, ws):
+def test_slash_tools_load(seed, logs, ws, saves):
     """/tools load <t>: commands/llm.py cmd_tools -> save() (changes tools)."""
     from gptme.commands.llm import cmd_tools
 
     raw = _seed_bytes(ws, seed)
     d = _mkconv(logs, raw)
     _run(lambda: list(cmd_tools(_ctx(d, ["load", "read"])) or []))
+    assert_saved(saves, d)
     assert_survives(d / "config.toml", raw, {("chat", "tools")})
 
 
 @P
-def test_slash_rename(seed, logs, ws):
+def test_slash_rename(seed, logs, ws, saves):
     """/rename <n>: commands/session.py -> save() (changes name)."""
     from gptme.commands.session import cmd_rename
 
@@ -229,6 +264,7 @@ def test_slash_rename(seed, logs, ws):
     d = _mkconv(logs, raw)
     _run(lambda: cmd_rename(_ctx(d, ["renamed"])))
     assert (d / "config.toml").exists()
+    assert_saved(saves, d)
     assert_survives(d / "config.toml", raw, {("chat", "name")})
 
 
@@ -240,6 +276,8 @@ def test_logmanager_rename_control(seed, logs, ws):
     raw = _seed_bytes(ws, seed)
     d = _mkconv(logs, raw)
     _run(lambda: rename_conversation(d.name, "renamed"))
+    saved = tomllib.loads((d / "config.toml").read_text())
+    assert_reached(saved["chat"]["name"] == "renamed", d)
     assert_survives(d / "config.toml", raw, {("chat", "name")})
 
 
@@ -247,16 +285,17 @@ def test_logmanager_rename_control(seed, logs, ws):
 
 
 @P
-def test_server_get(seed, client, logs, ws):
+def test_server_get(seed, client, logs, ws, saves):
     """GET /api/v2/conversations/<id> (the #6307 site itself)."""
     raw = _seed_bytes(ws, seed)
     d = _mkconv(logs, raw)
     _run(lambda: client.get("/api/v2/conversations/c"))
+    assert_saved(saves, d)
     assert_survives(d / "config.toml", raw, set())
 
 
 @P
-def test_server_patch_config_name(seed, client, logs, ws):
+def test_server_patch_config_name(seed, client, logs, ws, saves):
     """PATCH /api/v2/conversations/<id>/config changing only chat.name."""
     raw = _seed_bytes(ws, seed)
     d = _mkconv(logs, raw)
@@ -265,11 +304,12 @@ def test_server_patch_config_name(seed, client, logs, ws):
             "/api/v2/conversations/c/config", json={"chat": {"name": "renamed"}}
         )
     )
+    assert_saved(saves, d)
     assert_survives(d / "config.toml", raw, {("chat", "name")})
 
 
 @P
-def test_server_step_model_change(seed, client, logs, ws):
+def test_server_step_model_change(seed, client, logs, ws, saves):
     """POST /step with a new model: api_v2_sessions.py chat_config.save()."""
     r = client.put("/api/v2/conversations/s", json={"prompt": "test"})
     assert r.status_code == 200, r.get_json()
@@ -283,6 +323,7 @@ def test_server_step_model_change(seed, client, logs, ws):
                 json={"session_id": session_id, "model": "openai/gpt-4o-mini"},
             )
         )
+    assert_saved(saves, d)
     assert_survives(d / "config.toml", raw, {("chat", "model")})
 
 
@@ -318,6 +359,30 @@ def test_explicit_change_of_dropped_value_is_saved(seed, attr, value, key, logs,
     cfg.save()
     saved = _flatten(tomllib.loads((d / "config.toml").read_text()))
     assert saved[key] == value
+
+
+@pytest.mark.parametrize(
+    ("seed", "attr", "changed", "revert"),
+    [
+        ("newer-tool-format", "tool_format", "xml", None),
+        ("unknown-approval-policy", "approval_policy", "session", "ask"),
+    ],
+)
+def test_revert_to_stand_in_after_save_is_written(
+    seed, attr, changed, revert, logs, ws
+):
+    """A long-lived config that saves a change and later reverts to the
+    read-time stand-in value must write the revert, not keep the change."""
+    raw = _seed_bytes(ws, seed)
+    d = _mkconv(logs, raw)
+    cfg = ChatConfig.from_logdir(d)
+    assert getattr(cfg, attr) == revert
+    setattr(cfg, attr, changed)
+    cfg.save()
+    assert tomllib.loads((d / "config.toml").read_text())["chat"][attr] == changed
+    setattr(cfg, attr, revert)
+    cfg.save()
+    assert tomllib.loads((d / "config.toml").read_text())["chat"].get(attr) == revert
 
 
 def test_explicit_env_value_replaces_malformed_entry(logs, ws):

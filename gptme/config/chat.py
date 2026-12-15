@@ -678,6 +678,13 @@ class ChatConfig:
                         "Could not remove config staging file %s: %s", temp_path, error
                     )
 
+        # A key just written with a changed value no longer holds a read-time
+        # stand-in, so a later revert to the stand-in value must be written too.
+        self._preserved = {
+            (section, k): stand_in
+            for (section, k), stand_in in self._preserved.items()
+            if k in keep_raw.get(section, set())
+        }
         return self
 
     def to_dict(self) -> dict:
