@@ -36,7 +36,7 @@ VOICE = {
 # Duration in ms and RMS relative to digital full scale. Keep frequent,
 # close-up work quieter than the less frequent changes of state.
 SOUNDS = {
-    "page_turn": (167, 0.028),
+    "page_turn": (410, 0.0235),
     "file_write": (173, 0.028),
     "seashell_click": (79, 0.027),
     "camera_shutter": (121, 0.030),
@@ -138,6 +138,48 @@ class Clip:
             self.samples[offset + i] += gain * env * math.tanh(y)
 
 
+def _page_turn(clip: Clip) -> None:
+    """Lift a corner, flex the sheet over the spine, then land on the stack."""
+    brush = clip.brush
+    # A fingertip lifting the corner. Keep a little space before the sweep.
+    brush(0, 116, 1220, 0.33, seed=1, attack=35, width=0.32)
+    brush(20, 88, 2320, 0.21, seed=31, attack=32)
+    brush(55, 83, 730, 0.24, seed=20, attack=23, width=0.28)
+
+    # As the page bows, the rustle gives way to a lower flutter.
+    brush(93, 169, 1120, 0.36, seed=23, attack=84, width=0.38)
+    brush(115, 188, 2470, 0.23, seed=21, attack=99, width=0.40)
+    brush(155, 164, 838, 0.41, seed=39, attack=57, width=0.34)
+    brush(177, 130, 549, 0.44, seed=18, attack=42, width=0.30)
+    clip.strike(177, 114, 437, 0.38, WOOD, attack=19, bend=0.53)
+
+    # A soft flap and the trailing edge sliding to rest.
+    brush(277, 117, 470, 0.44, seed=43, attack=26, width=0.33)
+    brush(295, 90, 1040, 0.39, seed=41, attack=16, width=0.45)
+    brush(301, 69, 2140, 0.21, seed=4, attack=11)
+    brush(340, 70, 730, 0.20, seed=17, attack=12, width=0.33)
+    clip.strike(292, 118, 365, 0.45, WOOD, attack=9, bend=0.42, decay=4)
+
+    # Irregular little creases give the sheet texture even on a narrow line.
+    creases = (
+        (32, 0.17),
+        (56, 0.15),
+        (87, 0.21),
+        (152, 0.14),
+        (185, 0.19),
+        (203, 0.23),
+        (218, 0.22),
+        (254, 0.13),
+        (306, 0.24),
+        (341, 0.14),
+    )
+    for i, (start, gain) in enumerate(creases):
+        brush(start, 23, 1380, gain, seed=46 + i, attack=4)
+        clip.strike(
+            start, 26, 650 + 60 * (i % 3), gain * 0.8, WOOD, attack=2.5, bend=0.25
+        )
+
+
 def render(
     name: str, *, duration: float | None = None, frequency: float = 587.33
 ) -> list[float]:
@@ -148,11 +190,7 @@ def render(
     hit, brush = clip.strike, clip.brush
 
     if name == "page_turn":
-        # A fingertip catching the edge, then the darker sweep of the page.
-        brush(0, 50, 2030, 0.44, seed=1, attack=13, width=0.40)
-        brush(29, 100, 1400, 0.48, seed=22, attack=50, width=0.33)
-        brush(60, 104, 780, 0.64, seed=61, attack=31, width=0.30)
-        hit(54, 113, 494, 0.57, WOOD, attack=23, bend=0.50)
+        _page_turn(clip)
     elif name == "file_write":
         # Three uneven pencil strokes with a low wooden full stop.
         for i, (start, span) in enumerate(((0, 40), (49, 30), (87, 54))):
@@ -226,28 +264,33 @@ def _level(samples: list[float], rms: float, peak: float) -> list[float]:
     return [gain * x for x in samples]
 
 
-@lru_cache(maxsize=80)
-def _kernel(phase: int) -> list[float]:
-    """Hann-windowed sinc at 3.35 kHz. 441 input samples span 80 output samples."""
+@lru_cache(maxsize=160)
+def _kernel(phase: int, cutoff_hz: int) -> list[float]:
+    """Hann-windowed sinc. Cache 80 phases per cutoff for 441:80 resampling."""
     weights = []
     for i in range(-64, 65):
         t = i - phase / VOICE_RATE
-        x = math.tau * 3350 / RATE * t
+        x = math.tau * cutoff_hz / RATE * t
         window = 0.5 + 0.5 * math.cos(math.pi * t / 65)
         weights.append(window * math.sin(x) / x if x else 1.0)
     total = sum(weights)
     return [w / total for w in weights]
 
 
-def voice_samples(samples: list[float]) -> list[float]:
+def voice_samples(samples: list[float], *, cue: str | None = None) -> list[float]:
     """Resample once, offline. Never let a narrow-band cue dominate speech."""
+    # The upper paper rustle sounds raspy on calls. Keep the lower creases
+    # and the page's motion, then restore a quiet but audible level.
+    cutoff_hz = 1650 if cue == "read" else 3350
     padded = [0.0] * 64 + samples + [0.0] * 65
     result = []
     for i in range(round(len(samples) * VOICE_RATE / RATE)):
         start, phase = divmod(i * RATE, VOICE_RATE)
-        taps = _kernel(phase)
+        taps = _kernel(phase, cutoff_hz)
         result.append(sum(map(float.__mul__, taps, padded[start : start + len(taps)])))
     result[0] = result[-1] = 0.0
+    if cue == "read":
+        return _level(result, 0.0225, 0.115)
     gain = min(1.0, 0.135 / max(map(abs, result)))
     return [gain * x for x in result]
 
@@ -269,7 +312,9 @@ def generate_all_sounds(output_dir: Path, voice_dir: Path | None = None) -> None
             for cue, source in VOICE.items():
                 if name == source:
                     write_wav(
-                        voice_dir / f"{cue}.wav", voice_samples(samples), VOICE_RATE
+                        voice_dir / f"{cue}.wav",
+                        voice_samples(samples, cue=cue),
+                        VOICE_RATE,
                     )
 
 

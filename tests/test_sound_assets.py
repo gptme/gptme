@@ -37,12 +37,32 @@ def test_cli_cues_are_short_and_quiet() -> None:
                 2,
             )
             n = wav.getnframes()
-            limit = 0.7 if name.startswith(("bell", "chime")) else 0.25
-            assert 0.06 <= n / 44100 <= limit, name
+            if name == "page_turn":
+                assert 0.34 <= n / 44100 <= 0.45
+            else:
+                limit = 0.7 if name.startswith(("bell", "chime")) else 0.25
+                assert 0.06 <= n / 44100 <= limit, name
             samples = struct.unpack(f"<{n}h", wav.readframes(n))
         assert samples[0] == samples[-1] == 0, name
         assert max(map(abs, samples)) / 32767 < 0.17, name
         assert 0.02 <= math.sqrt(sum(x * x for x in samples) / n) / 32767 < 0.05, name
+
+
+def test_page_turn_has_a_lift_sweep_and_landing() -> None:
+    """Keep the extra time audible even if a future score changes the texture."""
+    with wave.open(str(media_path / "page_turn.wav")) as wav:
+        rate = wav.getframerate()
+        n = wav.getnframes()
+        samples = struct.unpack(f"<{n}h", wav.readframes(n))
+
+    def rms(start_ms: int, end_ms: int) -> float:
+        part = samples[start_ms * rate // 1000 : end_ms * rate // 1000]
+        return math.sqrt(sum(x * x for x in part) / len(part))
+
+    lift, sweep, landing = rms(0, 100), rms(140, 260), rms(290, 380)
+    assert rms(100, 140) < lift < sweep
+    assert rms(265, 290) < min(sweep, landing)
+    assert landing > 0.5 * sweep
 
 
 @pytest.mark.slow
@@ -75,7 +95,10 @@ def test_regenerate_sound_sets(tmp_path: Path) -> None:
                 1,
                 2,
             )
-            assert 0 < wav.getnframes() <= 2000
+            if path.stem == "read":
+                assert 0.34 <= wav.getnframes() / 8000 <= 0.45
+            else:
+                assert 0 < wav.getnframes() <= 2000
 
     # Individual generation (including bell options) must also work outside the repo.
     bell = tmp_path / "single.wav"
