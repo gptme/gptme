@@ -2,7 +2,9 @@
 
 import queue
 import threading
+from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -52,3 +54,100 @@ def test_worker_completes_dequeued_items(
         worker.join(2)
     assert not worker.is_alive()
     assert tasks.unfinished_tasks == 0, "shutdown sentinel must also be completed"
+
+
+@pytest.mark.parametrize("speech_first", [False, True])
+def test_wait_for_audio_does_not_drain_stalled_cues(
+    monkeypatch: pytest.MonkeyPatch, speech_first: bool
+) -> None:
+    speech_started = threading.Event()
+    finish_speech = threading.Event()
+    cue_started = threading.Event()
+    finish_cue = threading.Event()
+
+    def play(item: Path | Samples, *args: object) -> bool:
+        if isinstance(item, Samples):
+            speech_started.set()
+            return finish_speech.wait(5)
+        cue_started.set()
+        return finish_cue.wait(5)
+
+    monkeypatch.setattr(sound, "audio_queue", queue.Queue())
+    monkeypatch.setattr(sound, "playback_thread", None)
+    monkeypatch.setattr(sound, "is_cmd_audio_available", lambda: not speech_first)
+    monkeypatch.setattr(sound, "is_sounddevice_available", lambda: speech_first)
+    monkeypatch.setattr(sound, "play_with_system_command_blocking", play)
+    monkeypatch.setattr(sound, "play_with_sounddevice", play)
+    monkeypatch.setattr(sound, "load_wav_file", lambda path: (44100, path))
+    monkeypatch.setattr(sound, "_prepare_audio_for_output", lambda data, sr: (data, sr))
+    if speech_first:
+        sound.play_audio_data(Samples(), 44100)
+    sound.play_sound_file(sound.media_path / "page_turn.wav")
+    sound.play_sound_file(sound.media_path / "dispatch.wav")
+    worker = sound.playback_thread
+    assert worker is not None
+    waiter = threading.Thread(target=sound.wait_for_audio, daemon=True)
+    try:
+        assert (speech_started if speech_first else cue_started).wait(2)
+        waiter.start()
+        if speech_first:
+            waiter.join(timeout=0.25)
+            assert waiter.is_alive(), "returned while speech was still playing"
+            finish_speech.set()
+            assert cue_started.wait(2)
+        waiter.join(timeout=1)
+        assert not waiter.is_alive(), "shutdown waited for a stalled cue"
+        assert sound.audio_queue.unfinished_tasks == 2
+    finally:
+        finish_speech.set()
+        finish_cue.set()
+        sound.audio_queue.put(None)
+        worker.join(timeout=2)
+        if waiter.is_alive():
+            waiter.join(timeout=2)
+    assert not worker.is_alive()
+    assert sound.audio_queue.unfinished_tasks == 0
+
+
+def test_wait_for_audio_is_best_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = Mock()
+    worker.is_alive.side_effect = RuntimeError("shutting down")
+    monkeypatch.setattr(sound, "playback_thread", worker)
+    sound.wait_for_audio()
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_audio_wait_tracks_the_last_speech_buffer(
+    monkeypatch: pytest.MonkeyPatch, stop: bool
+) -> None:
+    # Hold the worker so we can exercise the deadline and drain in stages.
+    tasks: queue.Queue[Any] = queue.Queue()
+    monkeypatch.setattr(sound, "audio_queue", tasks)
+    monkeypatch.setattr(sound, "playback_thread", threading.current_thread())
+    monkeypatch.setattr(sound, "_last_audio_data", None)
+    monkeypatch.setattr(sound, "_AUDIO_WAIT_TIMEOUT", 0.01)
+    monkeypatch.setattr(sound, "is_cmd_audio_available", lambda: False)
+    monkeypatch.setattr(sound, "is_sounddevice_available", lambda: True)
+    monkeypatch.setattr(sound, "_prepare_audio_for_output", lambda data, sr: (data, sr))
+    monkeypatch.setattr(sound, "stop_system_audio", lambda: None)
+    monkeypatch.setattr(sound, "stop_sounddevice_audio", lambda: None)
+    wait = Mock(wraps=sound._data_done.wait_for)
+    monkeypatch.setattr(sound._data_done, "wait_for", wait)
+
+    sound.play_audio_data(Samples(), 44100)
+    sound.play_audio_data(Samples(), 44100)
+    first = tasks.get_nowait()
+    sound._audio_task_done(first)
+    sound.wait_for_audio()
+    wait.assert_called_once()
+    assert wait.call_args.kwargs["timeout"] == 0.01
+
+    if stop:
+        sound.stop_audio()
+    else:
+        monkeypatch.setattr(sound, "play_with_sounddevice", Mock(side_effect=OSError))
+        tasks.put(None)
+        sound._audio_player_thread_fn()
+    assert tasks.unfinished_tasks == 0
+    sound.wait_for_audio()
+    wait.assert_called_once()
