@@ -140,7 +140,14 @@ Common invocations
     gptme "summarize this" @README.md        # start with a prompt, and a file as context
     gptme -r                                # resume the most recent conversation
     gptme -n "run the tests and fix failures"   # non-interactive: no confirmations
+    gptme -n --stop-on-answer -t read "Compare a.py and b.py"
     gptme --help                            # all options
+
+For bounded questions, ``-n --stop-on-answer`` lets the model use tools across
+multiple turns, then finish with plain text. The first visible answer without
+tool calls can end the run, even if it is only a progress update. Keep the
+default for autonomous work. Incomplete todos, malformed tool calls and
+configured completion verification retain the usual completion prompts.
 
 See :doc:`usage` for a guided tour, :doc:`commands` for the slash commands available
 inside a session, and :doc:`config` for configuration files and environment variables.

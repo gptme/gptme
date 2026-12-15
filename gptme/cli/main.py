@@ -829,6 +829,12 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     help="Non-interactive mode. Implies --no-confirm.",
 )
 @click.option(
+    "--stop-on-answer",
+    is_flag=True,
+    allow_from_autoenv=False,
+    help="With -n, accept a final text answer without asking for a separate complete call.",
+)
+@click.option(
     "--output-format",
     "output_format",
     type=click.Choice(["text", "json"]),
@@ -986,6 +992,7 @@ def main(
     verbose: bool,
     no_confirm: bool,
     non_interactive: bool,
+    stop_on_answer: bool,
     output_format: str,
     show_hidden: bool,
     show_prompt_stats: bool,
@@ -1289,6 +1296,9 @@ def main(
                 # subsequent logger.info calls (e.g. from init_telemetry) don't
                 # contaminate JSON stdout.
                 init_logging(verbose, stderr=True)
+
+    if stop_on_answer and interactive:
+        raise click.UsageError("--stop-on-answer requires --non-interactive (-n)")
 
     # add prompts to prompt-toolkit history (only useful, and only safe: it
     # creates a PromptSession that warns on non-TTY input, when interactive)
@@ -1719,6 +1729,7 @@ def main(
             output_schema_type,
             output_format,
             resume_msgs=resume_msgs,
+            stop_on_answer=stop_on_answer,
         )
         show_resume_hint_on_exit = True
     except click.ClickException:

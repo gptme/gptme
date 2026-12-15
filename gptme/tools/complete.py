@@ -445,6 +445,25 @@ def execute_complete(
     )
 
 
+def _record_accepted_stop(manager: "LogManager", outcome: str) -> None:
+    """Record a terminal receipt. Any subsequent user or assistant turn supersedes it."""
+    try:
+        manager.append(
+            Message(
+                "system",
+                "Session stop accepted.",
+                ui_only=True,
+                hide=True,
+                metadata={"session_stop_outcome": outcome},
+            )
+        )
+        manager.write(sync=True)
+    except OSError:
+        # Receipt persistence is best-effort; it must not replace the
+        # accepted stop and let the hook registry resume generation.
+        logger.warning("Could not persist accepted session stop", exc_info=True)
+
+
 def complete_hook(
     messages: list[Message],
     workspace: Path | None = None,
@@ -470,21 +489,7 @@ def complete_hook(
                 for m in current_episode(manager.log.messages)
             )
         ):
-            try:
-                manager.append(
-                    Message(
-                        "system",
-                        "Session stop accepted.",
-                        ui_only=True,
-                        hide=True,
-                        metadata={"session_stop_outcome": exc.outcome or "completed"},
-                    )
-                )
-                manager.write(sync=True)
-            except OSError:
-                # Receipt persistence is best-effort; it must not replace the
-                # accepted stop and let the hook registry resume generation.
-                logger.warning("Could not persist accepted session stop", exc_info=True)
+            _record_accepted_stop(manager, exc.outcome or "completed")
         raise
 
 
@@ -875,6 +880,7 @@ def auto_reply_hook(
     interactive: bool,
     prompt_queue: Any,
     no_confirm: bool = False,
+    stop_on_answer: bool = False,
 ) -> Generator[Message | StopPropagation, None, None]:
     """
     Hook that implements auto-reply mechanism for autonomous operation.
@@ -892,6 +898,7 @@ def auto_reply_hook(
         manager: Conversation manager with log and workspace
         interactive: Whether in interactive mode
         prompt_queue: Queue of pending prompts
+        stop_on_answer: Let a plain text answer finish a headless prompt.
         no_confirm: Whether tool confirmations are skipped (--no-confirm / -y mode)
     """
     # In interactive mode without -y, skip (real human conversation)
@@ -920,9 +927,13 @@ def auto_reply_hook(
     if tool_uses:
         return  # Has tools, no need to prompt
 
-    fence_hint = _unparsed_fence_hint(last_assistant_msg.content) or _cut_off_call_hint(
-        last_assistant_msg.content
-    )
+    answer = last_assistant_msg.content
+    if stop_on_answer:
+        from ..context.compress import remove_reasoning
+
+        # Fences in private reasoning are not attempted tool calls.
+        answer = remove_reasoning(answer, drop_unclosed=True)
+    fence_hint = _unparsed_fence_hint(answer) or _cut_off_call_hint(answer)
     # Let ordinary final text reach the drain wait, rather than nudging or
     # exiting first (#5192 item 11). A dropped/cut-off call still needs its
     # corrective nudge: it is not an ordinary final response.
@@ -973,16 +984,27 @@ def auto_reply_hook(
             quiet=False,
             metadata=_nudge_metadata(),
         )
-    else:
-        logger.warning(
-            "Auto-reply: Assistant message had no tools. Asking for confirmation..."
-        )
-        yield Message(
-            "user",
-            f"<system>No tool call detected in last message. Did you mean to finish? If so, make sure you are completely done and then use the `complete` tool to end the session.{fence_hint}</system>",
-            quiet=False,
-            metadata=_nudge_metadata(),
-        )
+        return
+
+    if stop_on_answer and not fence_hint:
+        # Only skip the nudge. The loop must still drain queued work and run
+        # session-end hooks. Keep explicit completion when verification would run.
+        if (
+            answer.strip()
+            and _select_verify_command(manager.log.messages, manager.workspace) is None
+        ):
+            _record_accepted_stop(manager, "completed")
+            return
+
+    logger.warning(
+        "Auto-reply: Assistant message had no tools. Asking for confirmation..."
+    )
+    yield Message(
+        "user",
+        f"<system>No tool call detected in last message. Did you mean to finish? If so, make sure you are completely done and then use the `complete` tool to end the session.{fence_hint}</system>",
+        quiet=False,
+        metadata=_nudge_metadata(),
+    )
 
 
 def _unparsed_fence_hint(content: str) -> str:
@@ -1140,7 +1162,7 @@ def _session_outcome(manager: "LogManager", messages: "list[Message]") -> str | 
     an interactive caller sees.
     """
     # The acknowledgement precedes verification and cannot prove success.
-    # Only complete_hook's accepted-stop receipt is authoritative.
+    # Only an accepted-stop receipt is authoritative.
     for m in reversed(current_episode(messages)):
         if m.role in ("assistant", "user"):
             break  # A resumed/continued turn invalidates the previous stop.
@@ -1244,7 +1266,7 @@ Make sure you have actually completely finished before calling this tool.
 
 Use only after all requested work is done and committed. Do not call it mid-task or while blocked on something fixable — only call when work is genuinely finished or you have hit a hard blocker requiring human intervention.
 
-Call it in the same message as your final summary. A final message without a tool call is answered with a confirmation prompt, so ending that way costs an extra round trip.
+Call it in the same message as your final summary. By default, a final message without a tool call is answered with a confirmation prompt, so ending that way costs an extra round trip.
 """,
     examples="""
 > User: Everything done, just complete
