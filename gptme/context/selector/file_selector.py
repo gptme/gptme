@@ -99,13 +99,17 @@ def get_git_status_files(workspace: Path) -> dict[Path, str]:
                 next(entries, None)
             path = (root / filepath).resolve()
 
-            # Determine status priority
-            if status_code[0] in ("M", "A", "D", "R", "C"):
-                status_map[path] = "staged"
-            elif status_code[1] == "M":
-                status_map[path] = "modified"
-            elif status_code == "??":
+            # Determine status priority. Unmerged (UU/AA/DD/AU/UA/DU/UD),
+            # intent-to-add (" A") and typechange (" T") entries are active work
+            # too, and the hybrid fallback uses membership as its filter.
+            if status_code == "??":
                 status_map[path] = "untracked"
+            elif "U" in status_code or status_code in ("AA", "DD"):
+                status_map[path] = "modified"
+            elif status_code[0] in ("M", "A", "D", "R", "C", "T"):
+                status_map[path] = "staged"
+            elif status_code[1] in ("M", "T", "A"):
+                status_map[path] = "modified"
 
         return status_map
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):

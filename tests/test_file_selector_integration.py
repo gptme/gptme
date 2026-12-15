@@ -490,6 +490,74 @@ class TestSelectRelevantFiles:
         assert selected == picked
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("signal", "filename"),
+    [
+        ("unmerged", "conflict.py"),
+        ("intent-to-add", "intent.py"),
+    ],
+)
+def test_hybrid_fallback_keeps_unmerged_and_intent_to_add_files(
+    tmp_path: Path, signal: str, filename: str
+) -> None:
+    """Active-but-unstaged git states survive the hybrid fallback filter.
+
+    The filter is membership in `get_git_status_files`, so an unmerged conflict
+    or a `git add -N` file is the only relevant file in a keyword-less turn
+    (gptme/gptme#6303 P2). Worktree typechanges are covered at the parser level:
+    `get_workspace_files` resolves a symlink to its target, so the candidate set
+    already holds the resolved path.
+    """
+    git = [
+        "git",
+        "-C",
+        str(tmp_path),
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ]
+    subprocess.run(["git", "init", "-q", "-b", "master", str(tmp_path)], check=True)
+    (tmp_path / "unrelated.py").write_text("y = 2\n")
+    subprocess.run(git + ["add", "unrelated.py"], check=True)
+    subprocess.run(git + ["commit", "-qm", "Unrelated file"], check=True)
+
+    module = tmp_path / filename
+    if signal == "unmerged":
+        module.write_text("base\n")
+        subprocess.run(git + ["add", filename], check=True)
+        subprocess.run(git + ["commit", "-qm", "Base"], check=True)
+        subprocess.run(git + ["checkout", "-qb", "other"], check=True)
+        module.write_text("theirs\n")
+        subprocess.run(git + ["commit", "-qam", "Theirs"], check=True)
+        subprocess.run(git + ["checkout", "-q", "master"], check=True)
+        module.write_text("ours\n")
+        subprocess.run(git + ["commit", "-qam", "Ours"], check=True)
+        subprocess.run(git + ["merge", "other"], check=False)
+    else:
+        module.write_text("x = 1\n")
+        subprocess.run(git + ["add", "-N", filename], check=True)
+
+    msgs = [Message("assistant", "done")] * 4 + [Message("user", "ok")]
+
+    with patch("gptme.llm.reply") as reply:
+        selected = select_relevant_files(
+            msgs,
+            workspace=tmp_path,
+            max_files=2,
+            use_selector=True,
+            config=FileSelectorConfig(strategy="hybrid"),
+        )
+
+    reply.assert_not_called()
+    assert selected == [module]
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
 
@@ -536,6 +604,18 @@ def test_project_max_selected_caps_selection(tmp_path: Path):
         (
             b" M  leading.py\0 M with\nnewline.py\0",
             {" leading.py": "modified", "with\nnewline.py": "modified"},
+        ),
+        (
+            # Real `git status --porcelain=v1` records for the active states the
+            # hybrid fallback filter must not drop: mid-merge, `git add -N` and
+            # worktree typechange (gptme/gptme#6303 P2).
+            b"UU conflict.py\0 A intent.py\0 T typechanged.py\0AA both.py\0",
+            {
+                "conflict.py": "modified",
+                "intent.py": "modified",
+                "typechanged.py": "modified",
+                "both.py": "modified",
+            },
         ),
     ],
 )
