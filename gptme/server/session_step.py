@@ -3164,7 +3164,7 @@ def start_tool_execution(
                                     session,
                                     _mark_if_revoked(session, current_tool_id, msg),
                                 )
-                        except Exception:
+                        except Exception as persist_error:
                             # Keep the worker's failure path, but settle the call
                             # first: clients saw tool_executing for it.
                             SessionManager.add_event(
@@ -3180,6 +3180,20 @@ def start_tool_execution(
                                     "status": ToolStatus.FAILED.value,
                                 },
                             )
+                            # Report the failed turn before releasing its reservation.
+                            # A stale worker must not overwrite a replacement's error
+                            # or publish a turn-level error into the replacement.
+                            with session.step_lock:
+                                if session.step_seq == my_seq:
+                                    error_message = (
+                                        str(persist_error)
+                                        or "Tool result persistence failed"
+                                    )
+                                    session.last_error = error_message
+                                    SessionManager.add_event(
+                                        conversation_id,
+                                        {"type": "error", "error": error_message},
+                                    )
                             raise
 
                     if tool_exec.status == ToolStatus.COMPLETED:
