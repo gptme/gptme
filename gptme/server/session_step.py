@@ -3132,35 +3132,55 @@ def start_tool_execution(
                                     "failed", error_type=type(e).__name__
                                 )
 
-                        with SessionManager.conversation_lock(conversation_id):
-                            manager = LogManager.load(
-                                conversation_id, branch=branch, lock=False
+                        # Persisting the error can fail the same way the result
+                        # did (e.g. a full disk).
+                        try:
+                            with SessionManager.conversation_lock(conversation_id):
+                                manager = LogManager.load(
+                                    conversation_id, branch=branch, lock=False
+                                )
+                                duration_ms = (
+                                    time.monotonic() - tool_exec.started_at
+                                ) * 1000
+                                msg = stamp_tool_result_timing(
+                                    Message(
+                                        "system",
+                                        f"Error: {e!s}",
+                                        call_id=tooluse.call_id,
+                                        metadata={
+                                            "tool": tooluse.tool,
+                                            "tool_status": "failed",
+                                            **(
+                                                {"tool_call": call_index}
+                                                if call_index is not None
+                                                else {}
+                                            ),
+                                        },
+                                    ),
+                                    duration_ms,
+                                )
+                                _append_and_notify(
+                                    manager,
+                                    session,
+                                    _mark_if_revoked(session, current_tool_id, msg),
+                                )
+                        except Exception:
+                            # Keep the worker's failure path, but settle the call
+                            # first: clients saw tool_executing for it.
+                            SessionManager.add_event(
+                                conversation_id,
+                                {
+                                    "type": "tool_complete",
+                                    "tool_id": current_tool_id,
+                                    "duration_ms": (
+                                        time.monotonic() - tool_exec.started_at
+                                    )
+                                    * 1000,
+                                    "success": False,
+                                    "status": ToolStatus.FAILED.value,
+                                },
                             )
-                            duration_ms = (
-                                time.monotonic() - tool_exec.started_at
-                            ) * 1000
-                            msg = stamp_tool_result_timing(
-                                Message(
-                                    "system",
-                                    f"Error: {e!s}",
-                                    call_id=tooluse.call_id,
-                                    metadata={
-                                        "tool": tooluse.tool,
-                                        "tool_status": "failed",
-                                        **(
-                                            {"tool_call": call_index}
-                                            if call_index is not None
-                                            else {}
-                                        ),
-                                    },
-                                ),
-                                duration_ms,
-                            )
-                            _append_and_notify(
-                                manager,
-                                session,
-                                _mark_if_revoked(session, current_tool_id, msg),
-                            )
+                            raise
 
                     if tool_exec.status == ToolStatus.COMPLETED:
                         worker_cwd_snapshot = publish_cwd(
