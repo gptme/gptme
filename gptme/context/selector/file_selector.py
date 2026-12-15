@@ -68,6 +68,15 @@ def get_git_status_files(workspace: Path) -> dict[Path, str]:
         - 'untracked': New files not yet tracked
     """
     try:
+        # Porcelain paths are repository-root-relative, even from a subdirectory.
+        root_result = subprocess.run(
+            [GIT_CMD, "rev-parse", "--show-toplevel"],
+            cwd=workspace,
+            capture_output=True,
+            check=True,
+            timeout=30,
+        )
+        root = Path(os.fsdecode(root_result.stdout).removesuffix("\n"))
         result = subprocess.run(
             [GIT_CMD, "status", "--porcelain=v1", "-z"],
             cwd=workspace,
@@ -88,7 +97,7 @@ def get_git_status_files(workspace: Path) -> dict[Path, str]:
             filepath = entry[3:]
             if "R" in status_code or "C" in status_code:
                 next(entries, None)
-            path = (workspace / filepath).resolve()
+            path = (root / filepath).resolve()
 
             # Determine status priority
             if status_code[0] in ("M", "A", "D", "R", "C"):

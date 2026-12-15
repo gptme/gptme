@@ -288,6 +288,7 @@ class TestSelectRelevantFiles:
         assert hybrid == rule
 
     @pytest.mark.slow
+    @pytest.mark.parametrize("subdirectory", [False, True])
     @pytest.mark.parametrize(
         "signal", ["mentioned", "staged", "modified", "renamed", "none"]
     )
@@ -319,11 +320,12 @@ class TestSelectRelevantFiles:
         ],
     )
     def test_hybrid_fallback_excludes_unrelated_clean_files(
-        self, tmp_path: Path, signal: str, filename: str
+        self, tmp_path: Path, signal: str, filename: str, subdirectory: bool
     ) -> None:
         """An empty pre-filter retains active files, not arbitrary workspace files."""
-        ws = tmp_path
-        subprocess.run(["git", "init", "-q", str(ws)], check=True)
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        ws = tmp_path / "pkg" if subdirectory else tmp_path
+        ws.mkdir(exist_ok=True)
         module = ws / ("original.py" if signal == "renamed" else filename)
         module.write_text("x = 1\n")
         unrelated = ws / "unrelated.py"
@@ -510,6 +512,7 @@ def test_project_max_selected_caps_selection(tmp_path: Path):
     assert len(selected) == 2
 
 
+@pytest.mark.parametrize("subdirectory", [False, True])
 @pytest.mark.parametrize(
     ("output", "expected"),
     [
@@ -537,16 +540,25 @@ def test_project_max_selected_caps_selection(tmp_path: Path):
     ],
 )
 def test_git_status_nul_records(
-    tmp_path: Path, output: bytes, expected: dict[str, str]
+    tmp_path: Path, output: bytes, expected: dict[str, str], subdirectory: bool
 ) -> None:
-    """Porcelain -z puts rename destinations first and never quotes paths."""
+    """Porcelain paths stay root-relative, with unquoted rename destinations first."""
     from gptme.context.selector.file_selector import get_git_status_files
 
+    workspace = tmp_path / "pkg" if subdirectory else tmp_path
     with patch(
         "gptme.context.selector.file_selector.subprocess.run",
-        return_value=subprocess.CompletedProcess([], 0, stdout=output, stderr=b""),
+        side_effect=[
+            subprocess.CompletedProcess(
+                [], 0, stdout=os.fsencode(tmp_path) + b"\n", stderr=b""
+            ),
+            subprocess.CompletedProcess([], 0, stdout=output, stderr=b""),
+        ],
     ) as run:
-        assert get_git_status_files(tmp_path) == {
+        assert get_git_status_files(workspace) == {
             tmp_path / name: status for name, status in expected.items()
         }
-    assert run.call_args.args[0][1:] == ["status", "--porcelain=v1", "-z"]
+    assert run.call_count == 2
+    assert run.call_args_list[0].args[0][1:] == ["rev-parse", "--show-toplevel"]
+    assert run.call_args_list[1].args[0][1:] == ["status", "--porcelain=v1", "-z"]
+    assert all(call.kwargs["cwd"] == workspace for call in run.call_args_list)
