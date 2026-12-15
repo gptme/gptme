@@ -539,10 +539,14 @@ def check_tool_pre(
         # named so the model can correct a malformed call (a bad path, a
         # non-str argument) instead of seeing a reasonless policy block.
         logger.exception("anomaly_watchdog check failed")
+        blocking = _mode() == "block"
+        # Only block mode stops the call; in warn mode it still runs, so the
+        # message must not claim the call was refused.
+        outcome = "fail closed" if blocking else "reported only, call allowed"
         findings = [
             (
-                _mode() == "block",
-                "[anomaly_watchdog] check failed (fail closed): "
+                blocking,
+                f"[anomaly_watchdog] check failed ({outcome}): "
                 f"{type(e).__name__}: {_quote(e)}",
             )
         ]

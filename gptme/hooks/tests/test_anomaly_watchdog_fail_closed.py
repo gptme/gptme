@@ -116,7 +116,8 @@ def test_url_parse_error_is_reported(
         assert not messages
     else:
         assert len(messages) == 1
-        assert "check failed (fail closed)" in messages[0].content
+        assert "check failed (reported only, call allowed)" in messages[0].content
+        assert "fail closed" not in messages[0].content
 
 
 def test_whitespace_browser_content_is_not_an_error(registry, tmp_path):
