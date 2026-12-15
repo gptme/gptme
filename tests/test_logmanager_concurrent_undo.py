@@ -7,12 +7,40 @@ from pathlib import Path
 
 import pytest
 
-from gptme.logmanager import Log, LogManager
+from gptme.logmanager import Log, LogManager, eventlog
 from gptme.message import Message
 
 
 def _contents(path: Path) -> list[str]:
     return [json.loads(line)["content"] for line in path.read_text().splitlines()]
+
+
+@pytest.mark.parametrize("as_log", [False, True])
+@pytest.mark.parametrize("index", [0, 1])
+def test_insert_before_concurrent_append_preserves_edit_snapshot(
+    tmp_path: Path, as_log: bool, index: int
+) -> None:
+    logdir = tmp_path / "conv"
+    LogManager(
+        [Message("user", "a"), Message("assistant", "b")], logdir=logdir, lock=False
+    ).write()
+    editor = LogManager.load(logdir, lock=False)
+    writer = LogManager.load(logdir, lock=False)
+    writer.append(Message("user", "c"))
+    writer.append(Message("assistant", "d"))
+    rows = list(editor.log)
+    rows.insert(index, Message("system", "x"))
+    editor.edit(Log(rows) if as_log else rows)
+
+    expected = [m.content for m in rows] + ["c", "d"]
+    assert _contents(logdir / "conversation.jsonl") == expected
+    assert [m.content for m in editor.log] == expected
+    edits = [
+        e
+        for e in eventlog.read_events(logdir)
+        if e["type"] == eventlog.EVENT_MESSAGE_EDIT
+    ]
+    assert [m["content"] for m in edits[-1]["payload"]["messages"]] == expected
 
 
 @pytest.mark.parametrize("as_log", [False, True])

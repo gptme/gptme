@@ -420,6 +420,15 @@ class Log:
             return False
         return all(old is new for old, new in zip(prefix, self.messages))
 
+    def _local_suffix_start(self) -> int:
+        """Only an intact history has a separable suffix of pending appends."""
+        baseline = self.loaded if self.loaded is not None else self.persisted
+        # An insertion can shift old rows past the original cursor. Keep the
+        # entire edited snapshot together, ahead of any concurrent tail.
+        if any(old is not new for old, new in zip(baseline, self.messages)):
+            return len(self.messages)
+        return min(len(self.persisted), len(self.messages))
+
     def _concurrent_tail(
         self, output: Path
     ) -> tuple[int, tuple[Message, ...], int | None, tuple[int, int] | None]:
@@ -476,7 +485,7 @@ class Log:
         # Compare what each message serializes to, not ``Message.__eq__`` (role
         # and content only): another writer's identical "continue" differs by
         # timestamp or attachments and must survive.
-        own_new = self.messages[len(self.persisted) :]
+        own_new = self.messages[self._local_suffix_start() :]
         skipped = 0
         while (
             skipped < len(tail)
@@ -853,7 +862,7 @@ class Log:
                     for old, new in zip(self.persisted, own[: len(self.persisted)])
                 )
                 for attempt in (1, 2):
-                    pivot = len(self.persisted) + skipped
+                    pivot = self._local_suffix_start() + skipped
                     unsaved = own[pivot:]
                     messages = [*own[:pivot], *tail, *unsaved]
                     if (
