@@ -43,6 +43,15 @@ def is_audio_available() -> bool:
     return is_cmd_audio_available() or is_sounddevice_available()
 
 
+def _prepare_audio_for_output(data: Any, sample_rate: int) -> tuple[Any, int]:
+    """Prepare unscaled float32 samples at the output device's rate."""
+    data = convert_audio_to_float32(data)
+    _, device_rate = get_output_device()
+    if sample_rate != device_rate:
+        data = resample_audio(data, sample_rate, device_rate)
+    return data, device_rate
+
+
 def _audio_player_thread_fn() -> None:
     """Background thread for playing audio using system commands (preferred) or sounddevice (fallback)."""
     log.debug("Audio player thread started")
@@ -65,6 +74,7 @@ def _audio_player_thread_fn() -> None:
                     continue
                 if is_sounddevice_available() and (wav := load_wav_file(item)):
                     sample_rate, data = wav
+                    data, sample_rate = _prepare_audio_for_output(data, sample_rate)
                     play_with_sounddevice(data, sample_rate, current_volume)
                 else:
                     log.warning("Could not play WAV file: %s", item)
@@ -179,17 +189,9 @@ def play_audio_data(data: Any, sample_rate: int, block: bool = False):
         return
 
     try:
-        # Convert to float32 for consistent processing
         if is_sounddevice_available():
-            data = convert_audio_to_float32(data)
-
-            # Get output device for sample rate
             try:
-                _, device_sr = get_output_device()
-                # Resample if needed
-                if sample_rate != device_sr:
-                    data = resample_audio(data, sample_rate, device_sr)
-                    sample_rate = device_sr
+                data, sample_rate = _prepare_audio_for_output(data, sample_rate)
             except RuntimeError as e:
                 log.error(f"Device error: {e}")
                 return

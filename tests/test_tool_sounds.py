@@ -1,5 +1,7 @@
 """Event routing with real tool dispatch and no sound hardware."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -82,6 +84,59 @@ def test_ipython_helpers_use_their_own_sound_once(
     assert played == ["camera_shutter", "drilling"]
 
 
+@contextmanager
+def _subagent_session(tmp_path: Path) -> Iterator[LogManager]:
+    """Keep these simulated runs local, even before conftest's worker cleanup."""
+    # API, hooks and Subagent methods hold aliases to the same containers.
+    # Restore them in place so every reader sees the original state.
+    with api._subagents_lock, api._subagent_results_lock:
+        agents = api._subagents.copy()
+        shadowed = api._shadowed_subagents.copy()
+        results = api._subagent_results.copy()
+        api._subagents.clear()
+        api._shadowed_subagents.clear()
+        api._subagent_results.clear()
+    try:
+        with LogManager.preserve_current(), LogManager(logdir=tmp_path) as parent:
+            yield parent
+    finally:
+        # If dispatch failed before subagent_wait, finish the stub worker
+        # before it can publish a result into the restored cache.
+        with api._subagents_lock:
+            runs = api._subagents.copy()
+        for run in runs:
+            if run.thread and run.thread.is_alive():
+                run.thread.join(timeout=5)
+        with api._subagents_lock, api._subagent_results_lock:
+            api._subagents[:] = agents
+            api._shadowed_subagents[:] = shadowed
+            api._subagent_results.clear()
+            api._subagent_results.update(results)
+
+
+def test_subagent_session_restores_state_on_error(tmp_path: Path) -> None:
+    """Reusing an ID must leave the previous run and its cached result intact."""
+    with _subagent_session(tmp_path / "first"):
+        previous = Subagent("worker", "first", None, tmp_path / "worker", None)
+        result = ReturnType("success", "done")
+        with api._subagents_lock, api._subagent_results_lock:
+            api._subagents.append(previous)
+            api._subagent_results["worker"] = result
+
+        with (
+            pytest.raises(RuntimeError, match="interrupted"),
+            _subagent_session(tmp_path / "second"),
+        ):
+            with api._subagents_lock, api._subagent_results_lock:
+                assert not hooks._subagents and not hooks._subagent_results
+                api._subagents.append(Subagent("worker", "new", None, tmp_path, None))
+                api._subagent_results["worker"] = ReturnType("cancelled", "")
+            raise RuntimeError("interrupted")
+
+        assert hooks._subagents == [previous]
+        assert hooks._subagent_results == {"worker": result}
+
+
 def test_dispatch_and_result_are_each_signalled_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, played: list[str]
 ) -> None:
@@ -90,7 +145,7 @@ def test_dispatch_and_result_are_each_signalled_once(
     monkeypatch.setattr(
         Subagent, "_read_log", lambda self: ReturnType("success", "done")
     )
-    with LogManager.preserve_current(), LogManager(logdir=tmp_path) as parent:
+    with _subagent_session(tmp_path) as parent:
         for code in (
             "subagent('worker', 'test')",
             "subagent_wait('worker')",
@@ -118,9 +173,9 @@ def test_only_explicit_cancellation_is_audible(
 ) -> None:
     set_tools(with_direct_function_calls([tool]))
     monkeypatch.setattr(Subagent, "is_running", lambda self: True)
-    with LogManager.preserve_current(), LogManager(logdir=tmp_path) as parent:
-        for name in ("explicit", "cleanup"):
-            api._subagents.append(
+    with _subagent_session(tmp_path) as parent:
+        with api._subagents_lock:
+            api._subagents.extend(
                 Subagent(
                     name,
                     "task",
@@ -129,6 +184,7 @@ def test_only_explicit_cancellation_is_audible(
                     None,
                     parent_logdir=parent.logdir,
                 )
+                for name in ("explicit", "cleanup")
             )
         list(ToolUse("subagent", [], "subagent_cancel('explicit')").execute())
         assert played == ["cancel"]
