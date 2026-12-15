@@ -94,7 +94,15 @@ def spawn_cli(tmp_path: Path):
     children = []
 
     def spawn(replies: list[str], *extra_args: str, prompt: str = "go"):
-        env = {k: v for k, v in os.environ.items() if k != "PYTEST_CURRENT_TEST"}
+        # The host's shell-timeout settings would change which execution path
+        # the shell tool takes (a short GPTME_SHELL_TIMEOUT disables foreground
+        # promotion), so local runs would not match CI.
+        dropped = {
+            "PYTEST_CURRENT_TEST",
+            "GPTME_SHELL_TIMEOUT",
+            "GPTME_SHELL_FOREGROUND_TIMEOUT",
+        }
+        env = {k: v for k, v in os.environ.items() if k not in dropped}
         env.update(
             HOME=str(home),
             XDG_CONFIG_HOME=str(home / ".config"),
@@ -157,6 +165,14 @@ def _submit(child, text: str) -> None:
     child.send(text + "\r")  # Enter; "\n" is Ctrl-J, which inserts a newline
 
 
+def _wait_for_tool_start(workspace: Path) -> None:
+    """Block until the slow tool has started (its start marker file exists)."""
+    deadline = time.monotonic() + PROMPT_TIMEOUT
+    while not (workspace / STARTED_FILE).exists():
+        assert time.monotonic() < deadline, "slow tool never started"
+        time.sleep(0.1)
+
+
 def _assert_tool_was_stopped(workspace: Path) -> None:
     """Wait past the tool's sleep and check its trailing command never ran."""
     time.sleep(TOOL_SLEEP + 1)
@@ -180,14 +196,15 @@ def _assert_back_at_prompt_then_exit(child) -> str:
     return child.before
 
 
-# The start marker is assembled by printf so the command preview never matches
-# it. The command's output is captured by the shell tool and never reaches the
-# pty, so completion is observed as a file instead: if Ctrl-C does not stop the
-# command, `touch` runs once the sleep elapses and the test sees the file.
+# The shell tool captures a foreground command's output (it is printed only
+# when the command ends), so start and completion are observed as files: the
+# test presses Ctrl-C once the start file exists, and if Ctrl-C does not stop
+# the command, `touch` runs once the sleep elapses and the test sees the file.
 TOOL_SLEEP = 4
+STARTED_FILE = "tool_started.txt"
 FINISHED_FILE = "tool_finished.txt"
 SLOW_TOOL = _shell(
-    f"printf 'TOOL_%s\\n' STARTED && sleep {TOOL_SLEEP} && touch {FINISHED_FILE}"
+    f"touch {STARTED_FILE} && sleep {TOOL_SLEEP} && touch {FINISHED_FILE}"
 )
 FIRST_TOOL = _shell("touch first.txt && printf 'FIRST_%s\\n' DONE")
 
@@ -207,7 +224,7 @@ def test_ctrl_c_while_tool_runs_interrupts_tool(spawn_cli, tmp_path):
     """Case 2: Ctrl-C during a slow shell command stops it and ends the turn."""
     child = spawn_cli([SLOW_TOOL, "unused"], "--no-confirm", prompt="")
     _submit(child, "go")
-    child.expect("TOOL_STARTED")
+    _wait_for_tool_start(tmp_path / "workspace")
     _ctrl_c(child)
     child.expect("Interrupted", timeout=INTERRUPT_TIMEOUT)
     _assert_tool_was_stopped(tmp_path / "workspace")
@@ -244,7 +261,7 @@ def test_ctrl_c_tool_after_always_confirm(spawn_cli, tmp_path):
     child.expect(r"Execute shell\?")
     child.send("a\r")
     child.expect("FIRST_DONE")
-    child.expect("TOOL_STARTED")
+    _wait_for_tool_start(tmp_path / "workspace")
     _ctrl_c(child)
     child.expect("Interrupted", timeout=INTERRUPT_TIMEOUT)
     _assert_tool_was_stopped(tmp_path / "workspace")
