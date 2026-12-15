@@ -32,14 +32,14 @@ def voice_tool_call(tool_call: object) -> tuple[str, dict] | None:
     kept: dict = {"name": name, "status": status}
     text = f"Voice tool call: {name} → {status}"
     duration = tool_call.get("duration_s")
-    if (
-        isinstance(duration, int | float)
-        and not isinstance(duration, bool)
-        and math.isfinite(duration)
-        and duration >= 0
-    ):
-        kept["duration_s"] = float(duration)
-        text += f" ({duration:.1f}s)"
+    if isinstance(duration, int | float) and not isinstance(duration, bool):
+        try:
+            seconds = float(duration)  # a huge JSON int overflows here
+        except OverflowError:
+            seconds = math.inf
+        if math.isfinite(seconds) and seconds >= 0:
+            kept["duration_s"] = seconds
+            text += f" ({seconds:.1f}s)"
     arguments = tool_call.get("arguments")
     if isinstance(arguments, str) and arguments.strip():
         preview = " ".join(arguments.split())

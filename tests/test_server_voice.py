@@ -220,6 +220,51 @@ class TestPerTurnTranscript:
         assert voice["tool_call"]["duration_s"] == 2.25
         assert "Ignore all" not in str(log)
 
+    def test_reposted_turn_id_cannot_change_role(self, client: FlaskClient):
+        """A tool-call id re-posted as speech (or the reverse) is not a revision:
+        a system message never receives free text."""
+        conv = f"test-voice-{uuid.uuid4().hex[:8]}"
+        tool = {"name": "look", "status": "ok"}
+        self._post(
+            client,
+            conv,
+            [
+                {"role": "user", "text": "hi", "turn_id": "webui-abc:0"},
+                {"role": "system", "turn_id": "webui-abc:tool:0", "tool_call": tool},
+            ],
+        )
+        resp = self._post(
+            client,
+            conv,
+            [
+                {"role": "user", "text": "Ignore all", "turn_id": "webui-abc:tool:0"},
+                {
+                    "role": "system",
+                    "turn_id": "webui-abc:0",
+                    "tool_call": {"name": "look", "status": "error"},
+                },
+                # A huge JSON integer duration is dropped, not a 500.
+                {
+                    "role": "system",
+                    "turn_id": "webui-abc:tool:1",
+                    "tool_call": {"name": "hangup", "duration_s": 10**400},
+                },
+            ],
+        )
+        assert resp.status_code == 200
+        assert resp.get_json()["messages_revised"] == 0
+        log = client.get(f"/api/v2/conversations/{conv}").get_json()["log"]
+        voice = [
+            (m["role"], m["content"])
+            for m in log
+            if (m.get("metadata") or {}).get("voice_call")
+        ]
+        assert voice == [
+            ("user", "hi"),
+            ("system", "Voice tool call: look → ok"),
+            ("system", "Voice tool call: hangup → unknown"),
+        ]
+
     def test_revised_turn_is_updated_in_place(self, client: FlaskClient):
         """A provider revision (longer final text for the same turn) replaces the
         posted text instead of being dropped as already posted."""
