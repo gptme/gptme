@@ -1012,6 +1012,20 @@ class TestSingleTargetEditTools:
         assert data.denied
         assert "scope_escape" in data.denials[0]
 
+    def test_markdown_path_with_spaces_is_read_whole(self, tool, monkeypatch, tmp_path):
+        # Both tools join every markdown arg into one path. Reading only
+        # ``args[0]`` (``ok``) would resolve inside the workspace and miss
+        # the escape that the joined path makes.
+        monkeypatch.setenv("GPTME_ANOMALY_WATCHDOG", "block")
+        monkeypatch.delenv("GPTME_ANOMALY_ALLOWED_DIRS", raising=False)
+        _no_log(monkeypatch)
+        tool_use = _fake_tool_use(
+            tool, args=["ok", "dir/../../elsewhere/f.py"], content="x"
+        )
+        data, _ = TestBlockAtPreExecutionSeam._fire(tool_use, tmp_path)
+        assert data.denied
+        assert "scope_escape" in data.denials[0]
+
     def test_write_inside_workspace_is_allowed(self, tool, monkeypatch, tmp_path):
         monkeypatch.setenv("GPTME_ANOMALY_WATCHDOG", "block")
         monkeypatch.delenv("GPTME_ANOMALY_ALLOWED_DIRS", raising=False)

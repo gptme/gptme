@@ -216,11 +216,13 @@ def _extract_paths(tool_use: Any) -> list[Path]:
             paths.append(Path(raw))
 
     if tool_use.args:
-        if tool_use.tool in ("save", "append", "patch"):
+        if tool_use.tool in ("save", "append", "patch", "morph", "hashline_edit"):
             # Resolve the path exactly as the tool does: a markdown block's
             # args are its info string (``["save /abs/path"]``), so reading
             # ``args[0]`` raw yields the relative path ``save /abs/path``,
-            # which always resolves inside the workspace.
+            # which always resolves inside the workspace. ``morph`` calls
+            # ``get_path`` itself and ``hashline_edit`` joins every arg the
+            # same way, so a path containing spaces is read whole for both.
             from ..tools.base import get_path  # fmt: skip
 
             paths.append(get_path(tool_use.content or "", tool_use.args, None))
