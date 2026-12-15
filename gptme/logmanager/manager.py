@@ -370,7 +370,8 @@ class Log:
         entry with a new ``Message`` (dataclasses are frozen), so identity
         catches truncation, reordering, and in-place edits alike.
         """
-        if self.persisted_path != output.resolve():
+        target = output.resolve()
+        if self.persisted_path != target:
             return False
         prefix = self.persisted
         if len(prefix) > len(self.messages):
@@ -397,7 +398,6 @@ class Log:
                     return False
                 # Two edits can restore both size and inode. Only a marker
                 # covering at least our prefix can belong to that chain.
-                target = output.resolve()
                 marker = target.with_name(target.name + ".lineage")
                 if marker.is_file():
                     try:
