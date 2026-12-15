@@ -275,20 +275,29 @@ def make_stub_handler(state: StubState) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:
             arrived = time.monotonic()
             length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(length) or b"{}")
-            if not self.path.endswith("/chat/completions") or state.scenario is None:
+            raw = self.rfile.read(length) or b"{}"
+            # Path check first, then parse: a POST that is not JSON is an
+            # unexpected request to count, not a handler crash.
+            scenario = state.scenario
+            body = None
+            if self.path.endswith("/chat/completions") and scenario is not None:
+                try:
+                    body = json.loads(raw)
+                except ValueError:
+                    pass
+            if scenario is None or not isinstance(body, dict):
                 req = Request("unexpected", "POST", self.path, arrived)
                 state.record(req)
-                self._json(404, {"error": "unexpected path"})
+                self._json(404, {"error": "unexpected request"})
                 req.done = time.monotonic()
                 return
             # Main-loop requests carry tool schemas (when tools are enabled)
             # and stream; auxiliary work (naming, summaries) does not.
             main = bool(body.get("stream")) and (
-                bool(body.get("tools")) or not state.scenario.tools
+                bool(body.get("tools")) or not scenario.tools
             )
             kind = "inference" if main else "auxiliary"
-            stage, results = _plan(body, state.scenario)
+            stage, results = _plan(body, scenario)
             req = Request(kind, "POST", self.path, arrived, stage=stage)
             req.tool_results = results
             req.tool_call_ids = [
