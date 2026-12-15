@@ -1045,3 +1045,30 @@ class TestSingleTargetEditTools:
         assert (
             sum(len(v) for v in anomaly_watchdog._write_times_by_session.values()) == 1
         )
+
+
+@pytest.mark.parametrize("tool", ["morph", "hashline_edit"])
+def test_scope_escape_markdown_codeblock_single_target_tools(
+    tool, tmp_path, monkeypatch
+):
+    """Through the real markdown parser: these tools' fences parse to the
+    path's words (the tool name is not kept), which the tools join."""
+    from ...tools import ToolUse, init_tools
+
+    _no_log(monkeypatch)
+    monkeypatch.delenv("GPTME_ANOMALY_ALLOWED_DIRS", raising=False)
+    init_tools([tool, "read"], include_mcp=False)
+    outside = tmp_path / "outside dir" / "escape.txt"
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    content = f"```{tool} {outside}\nhello\n```\n"
+    (tool_use,) = ToolUse.iter_from_content(content, tool_format_override="markdown")
+    assert " ".join(tool_use.args or []) == str(outside)
+
+    result = _check_scope_escape(tool_use, workspace)
+    assert result is not None
+    assert "scope_escape" in result[1]
+
+    inside = f"```{tool} {workspace / 'ok dir' / 'ok.txt'}\nhello\n```\n"
+    (tool_use,) = ToolUse.iter_from_content(inside, tool_format_override="markdown")
+    assert _check_scope_escape(tool_use, workspace) is None
