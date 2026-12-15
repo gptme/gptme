@@ -660,10 +660,20 @@ class TranscriptTurn(BaseModel):
 
     role: str = Field(
         ...,
-        description="Message role (user or assistant)",
-        pattern="^(user|assistant)$",
+        description=(
+            "Message role (user or assistant). system is accepted only for a "
+            "turn with a turn_id and a tool_call; the server builds its text."
+        ),
+        pattern="^(user|assistant|system)$",
     )
-    text: str = Field(..., description="Transcript text content")
+    text: str = Field("", description="Transcript text content")
+    tool_call: dict | None = Field(
+        None,
+        description=(
+            "A realtime tool call made by the voice agent: name, status, "
+            "duration_s, arguments (preview bounded to 200 chars) and at."
+        ),
+    )
     ended_at: float | None = Field(
         None, description="Unix timestamp when this turn ended"
     )
