@@ -123,8 +123,14 @@ def _session_key() -> str:
 # Tools that perform file writes (for write_storm + scope_escape detection).
 # ``patch_many`` is included: it edits an arbitrary number of files and
 # accepts absolute targets, so leaving it out left a direct file-editing path
-# with neither scope_escape nor write-storm coverage.
-_WRITE_TOOLS = frozenset({"save", "append", "patch", "patch_many"})
+# with neither scope_escape nor write-storm coverage. ``morph`` and
+# ``hashline_edit`` write their single ``path`` target the same way
+# (``resolve_in_workspace``, absolute paths accepted) and guardrails already
+# treats them as file tools; without them here, block mode denied a
+# ``save`` outside the workspace but let the same write through either tool.
+_WRITE_TOOLS = frozenset(
+    {"save", "append", "patch", "patch_many", "morph", "hashline_edit"}
+)
 
 # Browser-like tools that make network calls (for novel_host detection).
 # Subtools (e.g. "browser.read_url", "browser.open_page") are matched by
@@ -192,7 +198,7 @@ def _quote(value: object) -> str:
 
 
 def _extract_paths(tool_use: Any) -> list[Path]:
-    """Extract the target path(s) of a save/append/patch tool call.
+    """Extract the target path(s) of a file-writing tool call (see ``_WRITE_TOOLS``).
 
     Only explicit arguments are read. The ``patch`` tool's content is *literal
     file text* in gptme's conflict-marker format, not a unified diff, and the
