@@ -37,7 +37,7 @@ def voice_tool_call(tool_call: object) -> tuple[str, dict] | None:
             seconds = float(duration)  # a huge JSON int overflows here
         except OverflowError:
             seconds = math.inf
-        if math.isfinite(seconds) and seconds >= 0:
+        if math.isfinite(seconds) and 0 <= seconds <= 86400:
             kept["duration_s"] = seconds
             text += f" ({seconds:.1f}s)"
     arguments = tool_call.get("arguments")
