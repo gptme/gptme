@@ -416,13 +416,15 @@ Request size limits
 ~~~~~~~~~~~~~~~~~~~
 
 Request bodies are capped at 32 MiB (``GPTME_SERVER_MAX_JSON_BYTES``) unless
-they are multipart, enforced while the body is read, so a chunked request
-without ``Content-Length`` is cut off too, with a 413 before any parsing. The
-cap is keyed on the body's type, not on a ``Content-Type`` header a client
-chooses: a JSON route reached with ``text/plain`` or no ``Content-Type`` is
-still capped, because those routes read the body to report malformed JSON. File
-uploads (multipart) keep the 256 MiB request limit, as does the preview proxy,
-which forwards arbitrary bodies to a local dev server.
+the route reads a multipart body, enforced while the body is read, so a chunked
+request without ``Content-Length`` is cut off too, with a 413 before any
+parsing. The
+cap is keyed on the route, not on a ``Content-Type`` header a client chooses: a
+JSON route reached with ``text/plain``, no ``Content-Type``, or a multipart one
+is still capped, because those routes read the body to report malformed JSON.
+The two routes that read a multipart body (workspace upload and audio
+transcription) keep the 256 MiB request limit, as does the preview proxy, which
+forwards arbitrary bodies to a local dev server.
 
 A request may reference at most 1,000 attachment ``files``
 (``GPTME_SERVER_MAX_ATTACHMENTS``), counted across all messages in it,

@@ -33,6 +33,16 @@ MAX_REQUEST_BYTES = 256 * 1024 * 1024
 # bound than uploads; override with GPTME_SERVER_MAX_JSON_BYTES.
 DEFAULT_MAX_JSON_BYTES = 32 * 1024 * 1024
 
+# Endpoints whose handler legitimately reads a multipart body; they keep the
+# upload-sized MAX_REQUEST_BYTES. Matched by Flask endpoint (the route rule),
+# not by the request's Content-Type, which any client can set.
+MULTIPART_ENDPOINTS = frozenset(
+    {
+        "v2_api.api_audio_transcriptions",
+        "workspace_api.upload_files",
+    }
+)
+
 
 def max_json_request_bytes() -> int:
     """JSON body cap in bytes, from GPTME_SERVER_MAX_JSON_BYTES or the default."""
@@ -182,13 +192,13 @@ def create_app(
         # Flask enforces it while reading, so a chunked body without
         # Content-Length is cut off too (413 before any parsing).
         req = flask.request
-        # Keyed on the absence of multipart rather than on ``is_json``: the
-        # latter comes from the client-supplied Content-Type. A JSON route
-        # reached with no Content-Type (or text/plain) still parses its body,
-        # and the conversation routes fall back to ``get_data`` for a
-        # "Malformed JSON" reply, which would otherwise buffer the full
-        # MAX_REQUEST_BYTES.
-        if req.mimetype == "multipart/form-data":
+        # Keyed on the route, never on the client-supplied Content-Type: a
+        # ``multipart/form-data`` header on a JSON route would otherwise skip
+        # the cap while the handler's ``get_data`` fallback buffers the whole
+        # stream up to MAX_REQUEST_BYTES. A JSON route reached with no
+        # Content-Type (or text/plain) still parses its body and must be
+        # capped for the same reason.
+        if req.endpoint in MULTIPART_ENDPOINTS:
             return
         # The preview proxy forwards arbitrary request bodies (dev-server
         # uploads) and keeps the upload-sized limit.

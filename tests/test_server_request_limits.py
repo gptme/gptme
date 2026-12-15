@@ -4,6 +4,7 @@ import io
 import json
 import uuid
 
+import flask
 import pytest
 
 pytest.importorskip("flask", reason="flask not installed; install -E server")
@@ -128,6 +129,40 @@ def test_json_cap_does_not_trust_content_type(client, content_type):
     resp = client.put(f"/api/v2/conversations/{cid}", data=over, **kwargs)
     assert resp.status_code == 413
     assert not (get_logs_dir() / cid).exists()
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    ["multipart/form-data; boundary=x", "application/x-www-form-urlencoded"],
+)
+def test_json_cap_is_not_bypassed_by_a_multipart_header(client, content_type):
+    """The upload exemption is keyed on the route, not on ``Content-Type``.
+
+    A client that labels a conversation PUT as multipart would otherwise keep
+    the 256 MiB limit while the handler's ``get_data`` fallback buffers the
+    whole stream.
+    """
+    cid = uuid.uuid4().hex
+    over = _body_of_size(JSON_CAP * 2)
+    resp = client.put(
+        f"/api/v2/conversations/{cid}", data=over, content_type=content_type
+    )
+    assert resp.status_code == 413
+    assert not (get_logs_dir() / cid).exists()
+
+
+def test_multipart_endpoints_are_exempt_by_route():
+    """Every endpoint the hook exempts must be a real multipart route."""
+    from gptme.server.app import MULTIPART_ENDPOINTS, create_app
+
+    with create_app().test_request_context("/"):
+        endpoints = {rule.endpoint for rule in flask.current_app.url_map.iter_rules()}
+    expected = {
+        "v2_api.api_audio_transcriptions",
+        "workspace_api.upload_files",
+    }
+    assert expected == MULTIPART_ENDPOINTS
+    assert expected <= endpoints
 
 
 def _user_message_index(client, cid: str) -> int:
