@@ -41,6 +41,7 @@ def edit_text_with_editor(initial_text: str, ext: str | None = None) -> str:
         suffix=suffix, mode="w", newline=newline, delete=False, encoding="utf-8"
     )
     temp_filename = initial_file.name
+    preserve_edit = False
     try:
         with initial_file:
             initial_file.write(initial_text)
@@ -74,19 +75,16 @@ def edit_text_with_editor(initial_text: str, ext: str | None = None) -> str:
                     encoding=locale.getpreferredencoding(False),
                 ) as f:
                     edited_text = f.read()
-            except UnicodeDecodeError:
-                # The locale's codec can be UTF-8 (Linux, macOS, Windows UTF-8
-                # mode), so an editor that saved non-UTF-8 bytes fails the
-                # fallback too. Replace only the undecodable bytes rather than
-                # propagating, which would let the finally block delete the
-                # user's edit.
-                with open(
-                    temp_filename,
-                    newline=newline,
-                    encoding=locale.getpreferredencoding(False),
-                    errors="replace",
-                ) as f:
-                    edited_text = f.read()
+            except UnicodeDecodeError as exc:
+                # Neither known codec can read the edit losslessly. Keep the
+                # original bytes instead of returning replacement characters
+                # and deleting the only recoverable copy.
+                preserve_edit = True
+                raise RuntimeError(
+                    "Could not decode the edited text as UTF-8 or the locale "
+                    f"encoding. Original bytes preserved at {temp_filename}; "
+                    "save them as UTF-8 before retrying."
+                ) from exc
 
         # Check that the user actually edited the file.
         if edited_text == initial_text:
@@ -94,8 +92,9 @@ def edit_text_with_editor(initial_text: str, ext: str | None = None) -> str:
 
         return edited_text
     finally:
-        # Clean up the temporary file.
-        try:
-            os.remove(temp_filename)
-        except OSError:
-            pass
+        # Clean up unless decoding failed and the user needs the original bytes.
+        if not preserve_edit:
+            try:
+                os.remove(temp_filename)
+            except OSError:
+                pass
