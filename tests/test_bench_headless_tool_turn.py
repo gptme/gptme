@@ -179,7 +179,10 @@ def test_child_env_has_no_inherited_credentials(tmp_path, monkeypatch) -> None:
     [
         ("gptme", "gptme"),  # bare name: left for PATH lookup
         (".venv/bin/gptme", "{cwd}/.venv/bin/gptme"),
-        ("./gptme", "{cwd}/gptme"),
+        ("./gptme", "{cwd}/./gptme"),
+        # not normalized lexically: if ``link`` is a symlink, ``..`` must be
+        # resolved by the kernel from its target, as the caller's shell would
+        ("link/../gptme", "{cwd}/link/../gptme"),
         ("/opt/bin/gptme", "/opt/bin/gptme"),
     ],
 )

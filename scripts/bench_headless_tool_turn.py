@@ -366,9 +366,11 @@ def gptme_command(args: argparse.Namespace) -> list[str]:
         # Each child runs with cwd set to its temporary workspace, where a
         # relative path like ``.venv/bin/gptme`` no longer exists. Anchor any
         # path with a directory component to the caller's cwd; a bare name
-        # keeps its ordinary PATH lookup.
+        # keeps its ordinary PATH lookup. join, not abspath: normalizing
+        # ``link/..`` lexically could name a different file than the kernel
+        # (and the caller's shell) would resolve.
         if os.sep in exe or (os.altsep and os.altsep in exe):
-            exe = os.path.abspath(exe)
+            exe = os.path.join(os.getcwd(), exe)
         return [exe]
     exe = Path(sys.executable).with_name("gptme")
     if exe.exists():
