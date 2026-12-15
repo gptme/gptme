@@ -840,16 +840,32 @@ def _restore_redacted_secrets(incoming: str, original: str) -> str:
         for line_slots in _secret_slots(original)
         for slot, m in line_slots
     }
+    incoming_slots = _secret_slots(incoming)
+    # Live secrets still in the text; a live key the user commented out is not.
+    kept = {slot for line_slots in incoming_slots for slot, _ in line_slots}
     lines = incoming.splitlines(keepends=True)
     result_lines: list[str] = []
-    for line, line_slots in zip(lines, _secret_slots(incoming)):
+    for line, line_slots in zip(lines, incoming_slots):
         out, pos = [], 0
         for slot, m in line_slots:
             if m.group(2) != _REDACT_SENTINEL:
                 continue
+            if slot not in originals and slot[2].startswith("#"):
+                # A live key commented out in the editor: keep its value in
+                # the comment so re-enabling it does not lose the secret.
+                live = next(
+                    (
+                        s
+                        for s in originals
+                        if s[:3] == (*slot[:2], slot[2][1:]) and s not in kept
+                    ),
+                    None,
+                )
+                if live is None:
+                    continue  # a stray comment: leave its `***` as written
+                kept.add(live)
+                slot = live
             if slot not in originals:
-                if slot[2].startswith("#"):
-                    continue  # a comment: leave its `***` as written
                 table = slot[0][0] or "top level"
                 raise ValueError(
                     f"[{table}] {slot[2]} is redacted but has no saved value "

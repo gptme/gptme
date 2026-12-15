@@ -304,3 +304,30 @@ def test_deleting_env_secret_does_not_hand_it_to_headers(client, isolate_user_co
     server = tomllib.loads(isolate_user_config.read_text())["mcp"]["servers"][0]
     assert "env" not in server
     assert server["headers"] == {"API_TOKEN": "H"}
+
+
+@pytest.mark.parametrize(
+    ("original", "edit", "expected"),
+    [
+        # the caller's shape: `# key = "***"` in place of the live line
+        (
+            '[[providers]]\nname = "x"\napi_key = "sk-new"\n',
+            lambda t: t.replace('api_key = "***"', '# api_key = "***"'),
+            '[[providers]]\nname = "x"\n# api_key = "sk-new"\n',
+        ),
+        # two entries: only the commented one is restored into its comment
+        (
+            '[[providers]]\nname = "a"\napi_key = "sk-a"\n'
+            '[[providers]]\nname = "b"\napi_key = "sk-b"\n',
+            lambda t: t.replace('name = "b"\napi_key', 'name = "b"\n# api_key'),
+            '[[providers]]\nname = "a"\napi_key = "sk-a"\n'
+            '[[providers]]\nname = "b"\n# api_key = "sk-b"\n',
+        ),
+    ],
+)
+def test_commenting_out_a_live_secret_keeps_its_value(
+    client, isolate_user_config, original, edit, expected
+):
+    isolate_user_config.write_text(original)
+    _save_as_shown(client, edit)
+    assert isolate_user_config.read_text() == expected
