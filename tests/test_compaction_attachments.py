@@ -31,6 +31,7 @@ def test_summary_attachment_projection_is_explicit_and_lossless():
 
 
 def test_resume_never_sends_image_payloads(tmp_path, monkeypatch):
+    from gptme.llm.llm_openai import _prepare_messages_for_api
     from gptme.llm.models import get_model
     from gptme.logmanager import LogManager
     from gptme.tools.autocompact.resume import _resume_via_llm
@@ -42,12 +43,14 @@ def test_resume_never_sends_image_payloads(tmp_path, monkeypatch):
     ):
         monkeypatch.setattr(target, lambda: model)
     image = tmp_path / "screenshot.png"
-    # More than 8 MiB after base64; deliberately undecodable so the test also
-    # proves the summarizer does not run a vision decoder.
+    # More than 8 MiB after base64; provider conversion below must not attempt
+    # to decode this deliberately invalid image.
     image.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\xff" * (6 * 1024 * 1024))
+    spec = tmp_path / "requirements.md"
+    spec.write_text("The green button must remain accessible by keyboard.")
     messages = [
         Message("system", "System instructions"),
-        Message("user", "Inspect this screenshot", files=[image]),
+        Message("user", "Inspect this screenshot", files=[image, spec]),
         Message("assistant", "The green button is visible"),
         Message("user", "Keep the green button"),
     ]
@@ -58,7 +61,12 @@ def test_resume_never_sends_image_payloads(tmp_path, monkeypatch):
         requests.append(msgs)
         assert not any(m.files for m in msgs)
         assert any(str(image) in m.content for m in msgs)
-        assert len(json.dumps([m.to_dict() for m in msgs]).encode()) < 64 * 1024
+        assert any("accessible by keyboard" in m.content for m in msgs)
+        wire_messages, tools = _prepare_messages_for_api(msgs, model.full, None)
+        body = json.dumps({"model": model.model, "messages": wire_messages})
+        assert len(body.encode()) < 64 * 1024
+        assert "data:image" not in body
+        assert tools is None
         return Message("assistant", "## Objective\nKeep the green button")
 
     monkeypatch.setattr("gptme.tools.autocompact.resume.llm.reply", reply)
@@ -66,7 +74,7 @@ def test_resume_never_sends_image_payloads(tmp_path, monkeypatch):
 
     assert requests
     assert any("attachment" in m.content.lower() for m in outputs)
-    assert messages[1].files == [image]
+    assert messages[1].files == [image, spec]
     assert any(image in m.files for m in manager.log.messages)
 
 
@@ -99,5 +107,5 @@ def test_payload_error_has_recovery_guidance(monkeypatch, status, detail):
     messages = [Message("user", "hello"), Message("assistant", "world")]
     outputs = list(_compact_resume(ctx, messages))
     assert detail in outputs[-1].content
-    assert "/compact trim" in outputs[-1].content
     assert "/edit" in outputs[-1].content
+    assert "Retrying unchanged" in outputs[-1].content

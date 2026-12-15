@@ -229,9 +229,9 @@ def _compact_summarize(
         ):
             error_msg += (
                 "\nThe compaction request exceeds the provider's payload limit. "
-                "Retrying unchanged will not help. Use /compact trim to compact "
-                "without an LLM request, or /edit to remove large messages or "
-                "attachments before retrying. /edit preserves a backup branch."
+                "Retrying unchanged will not help. Use /edit to remove large "
+                "messages or attachments before retrying. "
+                "/edit preserves a backup branch."
             )
         yield Message("system", f"❌ Failed to generate resume: {error_msg}")
 
