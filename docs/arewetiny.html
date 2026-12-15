@@ -694,20 +694,20 @@ This is a major goal of the project, and it is important to keep in mind that th
 make[2]: Entering directory '/home/runner/work/gptme/gptme'
 Benchmarking import time for gptme
 time uv run python -X importtime -m gptme --model openai --non-interactive 2&gt;&amp;1 | grep "import time" | cut -d'|' -f 2- | sort -n | tail -n 10
-      17950 |       gptme.config
-      18758 |   gptme.lessons.selector
-      19075 | gptme
-      20805 |       gptme.tools
-      26018 |         httpx._main
-      35856 |       httpx
-      41006 | gptme.cli.main
-      87266 |     gptme.llm
-     104186 |   gptme.commands
-     168909 | gptme.chat
+      23231 |       gptme.config
+      24411 |   gptme.lessons.selector
+      24791 | gptme
+      25830 |       gptme.tools
+      32692 |         httpx._main
+      45402 |       httpx
+      50301 | gptme.cli.main
+     110472 |     gptme.llm
+     132301 |   gptme.commands
+     212867 | gptme.chat
 
-real	0m0.471s
-user	0m0.360s
-sys	0m0.086s
+real	0m0.532s
+user	0m0.448s
+sys	0m0.095s
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
 </div>
@@ -715,28 +715,28 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 make[2]: Entering directory '/home/runner/work/gptme/gptme'
 Benchmarking startup time for gptme
 Benchmark 1: import gptme.cli.main
-  Time (mean ± σ):      68.4 ms ±   1.4 ms    [User: 55.7 ms, System: 12.6 ms]
-  Range (min … max):    65.6 ms …  69.9 ms    10 runs
+  Time (mean ± σ):      82.6 ms ±   0.9 ms    [User: 66.8 ms, System: 15.7 ms]
+  Range (min … max):    81.3 ms …  83.7 ms    10 runs
  
 Benchmark 2: gptme --help
-  Time (mean ± σ):     330.3 ms ±  10.8 ms    [User: 285.9 ms, System: 44.3 ms]
-  Range (min … max):   315.7 ms … 354.2 ms    10 runs
+  Time (mean ± σ):     400.4 ms ±   3.6 ms    [User: 351.1 ms, System: 49.2 ms]
+  Range (min … max):   395.7 ms … 405.5 ms    10 runs
  
 Benchmark 3: full start/exit cycle
-  Time (mean ± σ):     451.3 ms ±   6.0 ms    [User: 370.8 ms, System: 94.8 ms]
-  Range (min … max):   441.7 ms … 461.6 ms    10 runs
+  Time (mean ± σ):     559.1 ms ±   4.3 ms    [User: 467.4 ms, System: 109.1 ms]
+  Range (min … max):   553.6 ms … 566.5 ms    10 runs
  
 Summary
   import gptme.cli.main ran
-    4.83 ± 0.19 times faster than gptme --help
-    6.60 ± 0.16 times faster than full start/exit cycle
+    4.85 ± 0.07 times faster than gptme --help
+    6.77 ± 0.09 times faster than full start/exit cycle
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
 </div>
 </section>
 <section id="code-size">
 <h2>Code size<a class="headerlink" href="#code-size" title="Link to this heading">#</a></h2>
-<p>Profile: <strong>monorepo</strong> · 341,179 source lines · 505,791 test lines · generated 2026-12-15T17:51:41+00:00</p>
+<p>Profile: <strong>monorepo</strong> · 341,181 source lines · 505,805 test lines · generated 2026-12-15T18:18:06+00:00</p>
 <p>Counts exclude prose and configuration files.</p>
 <section id="largest-source-files">
 <h3>Largest source files<a class="headerlink" href="#largest-source-files" title="Link to this heading">#</a></h3>
@@ -968,7 +968,7 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 <td><p>2026-12-15</p></td>
 </tr>
 <tr class="row-odd"><td><p>LLM</p></td>
-<td class="text-right"><p>17,383</p></td>
+<td class="text-right"><p>17,385</p></td>
 <td class="text-right"><p>0</p></td>
 <td class="text-right"><p>0%</p></td>
 <td><p>2026-12-15</p></td>
@@ -1005,7 +1005,7 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </tr>
 <tr class="row-odd"><td><p>Tests</p></td>
 <td class="text-right"><p>0</p></td>
-<td class="text-right"><p>437,897</p></td>
+<td class="text-right"><p>437,911</p></td>
 <td class="text-right"><p>100%</p></td>
 <td><p>2026-12-15</p></td>
 </tr>
@@ -1068,9 +1068,9 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 <td><p><code class="docutils literal notranslate"><span class="pre">gptme/tui/app.py</span></code> (5,925)</p></td>
 </tr>
 <tr class="row-odd"><td><p>2026-W51</p></td>
-<td><p>d4f1ae22a5</p></td>
-<td class="text-right"><p>341,179</p></td>
-<td class="text-right"><p>505,791</p></td>
+<td><p>39c26e6cfd</p></td>
+<td class="text-right"><p>341,181</p></td>
+<td class="text-right"><p>505,805</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">gptme/tui/app.py</span></code> (5,925)</p></td>
 </tr>
 </tbody>
@@ -1091,8 +1091,8 @@ make[2]: Entering directory '/home/runner/work/gptme/gptme'
 
 Project Overview:
   Files: 1428
-  Total blocks: 32113
-  Average complexity: 4.194126989069847
+  Total blocks: 32114
+  Average complexity: 4.19408980506944
 
 Most Complex Functions (D+):
   gptme/util/redact.py
@@ -1776,8 +1776,8 @@ Largest Files (&gt;300 SLOC):
    752 tests/conftest.py
    746 tests/test_execenv.py
    744 gptme/lessons/installer.py
+   738 tests/test_llm_models.py
    736 tests/test_llm_models_resolution.py
-   736 tests/test_llm_models.py
    735 tests/test_file_publication.py
    721 tests/test_computer_transport.py
    720 tests/test_tools_restart.py
@@ -1793,13 +1793,13 @@ Largest Files (&gt;300 SLOC):
    691 tests/test_server_peer_wake.py
    687 tests/test_relevance_pruning.py
    686 tests/test_llm_grok_subscription.py
+   684 tests/test_telemetry.py
    683 gptme/server/a2a_api.py
    683 gptme/cli/cmd_service.py
    682 tests/test_mcp_server.py
    680 tests/test_wake_admission_matrix.py
    680 gptme/server/tasks_api.py
    680 gptme/message.py
-   676 tests/test_telemetry.py
    673 gptme/server/acp_session_runtime.py
    666 tests/test_shell_restart.py
    663 tests/test_server_session_models.py
@@ -1904,9 +1904,9 @@ Largest Files (&gt;300 SLOC):
    477 tests/test_snapshot_command.py
    477 tests/test_preview_proxy.py
    476 tests/test_logmanager_append_during_rewrite.py
+   476 gptme/llm/llm_openai_models.py
    475 tests/test_search_alias.py
    475 gptme/agent/workspace.py
-   474 gptme/llm/llm_openai_models.py
    474 gptme/cli/cmd_hooks.py
    472 tests/test_work_snapshots.py
    472 gptme/hooks/tests/test_cost_awareness.py
@@ -2473,17 +2473,20 @@ Clone found (python)
  - llm/llm_openai.py [3103:48 - 3110:52] (8 lines, 50 tokens)
    llm/llm_openai.py [3116:32 - 3123:52]
 Clone found (python)
- - llm/llm_openai_models.py [404:20 - 413:7] (10 lines, 51 tokens)
-   llm/llm_openai_models.py [423:14 - 432:7]
+ - llm/llm_openai_models.py [31:18 - 43:7] (13 lines, 50 tokens)
+   llm/llm_openai_models.py [48:18 - 60:7]
 Clone found (python)
- - llm/llm_openai_models.py [404:20 - 413:7] (10 lines, 51 tokens)
-   llm/llm_openai_models.py [434:20 - 443:7]
+ - llm/llm_openai_models.py [406:20 - 415:7] (10 lines, 51 tokens)
+   llm/llm_openai_models.py [425:14 - 434:7]
 Clone found (python)
- - llm/llm_openai_models.py [445:24 - 454:7] (10 lines, 51 tokens)
-   llm/llm_openai_models.py [456:20 - 465:7]
+ - llm/llm_openai_models.py [406:20 - 415:7] (10 lines, 51 tokens)
+   llm/llm_openai_models.py [436:20 - 445:7]
 Clone found (python)
- - llm/llm_openai_models.py [445:24 - 454:7] (10 lines, 51 tokens)
-   llm/llm_openai_models.py [478:14 - 487:7]
+ - llm/llm_openai_models.py [447:24 - 456:7] (10 lines, 51 tokens)
+   llm/llm_openai_models.py [458:20 - 467:7]
+Clone found (python)
+ - llm/llm_openai_models.py [447:24 - 456:7] (10 lines, 51 tokens)
+   llm/llm_openai_models.py [480:14 - 489:7]
 Clone found (python)
  - llm/models/data.py [227:26 - 240:15] (14 lines, 58 tokens)
    llm/models/data.py [242:26 - 255:15]
@@ -2796,7 +2799,7 @@ Clone found (python)
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
 │ markup     │ 2              │ 488         │ 3271         │ 0            │ 0 (0.00%)        │ 0 (0.00%)         │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
-│ python     │ 574            │ 286369      │ 1439556      │ 225          │ 2919 (1.02%)     │ 15805 (1.10%)     │
+│ python     │ 574            │ 286371      │ 1439564      │ 226          │ 2932 (1.02%)     │ 15855 (1.10%)     │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
 │ rest       │ 54             │ 15884       │ 144943       │ 0            │ 0 (0.00%)        │ 0 (0.00%)         │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
@@ -2806,10 +2809,10 @@ Clone found (python)
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
 │ yaml       │ 3              │ 257         │ 1648         │ 0            │ 0 (0.00%)        │ 0 (0.00%)         │
 ├────────────┼────────────────┼─────────────┼──────────────┼──────────────┼──────────────────┼───────────────────┤
-│ Total:     │ 659            │ 306753      │ 1614449      │ 225          │ 2919 (0.95%)     │ 15805 (0.98%)     │
+│ Total:     │ 659            │ 306755      │ 1614457      │ 226          │ 2932 (0.96%)     │ 15855 (0.98%)     │
 └────────────┴────────────────┴─────────────┴──────────────┴──────────────┴──────────────────┴───────────────────┘
-Found 225 clones.
-time: 561.883ms
+Found 226 clones.
+time: 658.933ms
 make[3]: Leaving directory '/home/runner/work/gptme/gptme'
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
