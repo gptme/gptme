@@ -470,3 +470,99 @@ def test_run_sample_validates_each_tool_call_result(
     finally:
         trap.server.shutdown()
         trap.server.server_close()
+
+
+def test_scenarios_declare_stage_sequences() -> None:
+    stages = {n: s.expected_stages for n, s in bench.SCENARIOS.items()}
+    assert stages == {
+        "control": ("answer",),
+        "tools-default": ("tools", "answer", "complete"),
+        "tools-answer": ("tools", "answer"),
+    }
+    assert all(
+        s.expected_inference == len(s.expected_stages) for s in bench.SCENARIOS.values()
+    )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("scenario", "payloads", "valid"),
+    [
+        ("control", ["initial"], True),
+        # answers a completion turn that never had an answer to complete
+        ("control", ["answered"], False),
+        ("tools-answer", ["initial", "results"], True),
+        # the tool-call request was never served; results arrive anyway
+        ("tools-answer", ["results", "results"], False),
+        ("tools-default", ["initial", "results", "answered"], True),
+        # gptme/gptme#6328: the second payload is repeated without retaining
+        # the assistant answer, so the completion request never occurs
+        ("tools-default", ["initial", "results", "results"], False),
+        # completion before the final answer
+        ("tools-default", ["initial", "answered", "results"], False),
+    ],
+    ids=lambda v: "-".join(v) if isinstance(v, list) else str(v),
+)
+def test_run_sample_validates_stage_sequence(
+    tmp_path, stub, scenario, payloads, valid
+) -> None:
+    state, url = stub
+    tools = bench.SCENARIOS[scenario].tools
+    user = {"role": "user", "content": bench.PROMPT if tools else bench.CONTROL_PROMPT}
+    results = (
+        [
+            {"role": "tool", "tool_call_id": f"call_read_{i}", "content": token}
+            for i, token in enumerate(bench.FIXTURE_TOKENS)
+        ]
+        if tools
+        else []
+    )
+    answer = {"role": "assistant", "content": f"{bench.FINAL_MARKER}: done"}
+    messages = {
+        "initial": [user],
+        "results": [user, *results],
+        "answered": [user, *results, answer],
+    }
+    bodies = []
+    for name in payloads:
+        body: dict = {"stream": True, "messages": messages[name]}
+        if tools:
+            body["tools"] = [{"type": "function", "function": {"name": "read"}}]
+        bodies.append(body)
+
+    # Real child and HTTP payloads, so the stub's stage planning is exercised.
+    child = tmp_path / "gptme"
+    child.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, urllib.request\n"
+        f"for body in {bodies!r}:\n"
+        "    request = urllib.request.Request(\n"
+        "        os.environ['LLM_PROXY_URL'] + '/chat/completions',\n"
+        "        data=json.dumps(body).encode(),\n"
+        "        headers={'Content-Type': 'application/json'})\n"
+        "    urllib.request.urlopen(request).read()\n"
+        f"print({bench.FINAL_MARKER!r})\n"
+    )
+    child.chmod(0o755)
+    trap = bench.EgressTrap()
+    try:
+        sample, output = bench.run_sample(
+            argparse.Namespace(gptme=str(child), timeout=10),
+            bench.SCENARIOS[scenario],
+            state,
+            trap,
+            url,
+            tmp_path / "cache",
+        )
+        assert sample.returncode == 0, output
+        assert sample.inference_requests == bench.SCENARIOS[scenario].expected_inference
+        assert sample.egress_attempts == sample.unexpected_requests == 0
+        assert bench.FINAL_MARKER in output
+        stage_failures = [f for f in sample.failures if "inference stages" in f]
+        if valid:
+            assert not sample.failures
+        else:
+            assert len(stage_failures) == 1, sample.failures
+    finally:
+        trap.server.shutdown()
+        trap.server.server_close()
