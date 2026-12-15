@@ -278,3 +278,16 @@ def test_clear_survives_chained_merge_with_code_built_config():
     base = ProjectConfig.from_dict({"exclude": ["generated/**"]})
 
     assert base.merge(chained).exclude == []
+
+
+def test_explicit_empty_mcp_servers_clears_template_servers(tmp_path: Path):
+    (tmp_path / "gptme.toml").write_text(MCP_TEMPLATE_TOML)
+    payload = {"agent": {"name": "X"}, "mcp": {"servers": []}}
+
+    _merge_project_config(
+        tmp_path, "X", ProjectConfig.from_dict(payload, workspace=tmp_path)
+    )
+
+    written = _written(tmp_path)
+    assert written["mcp"]["servers"] == []
+    assert written["mcp"]["enabled"] is True
