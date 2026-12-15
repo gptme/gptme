@@ -179,6 +179,18 @@ def test_stub_serves_catalog_and_classifies_requests(stub, local_http) -> None:
     assert all(r.done >= r.arrived for r in state.requests)
 
 
+def test_stub_counts_non_json_post_as_unexpected(stub) -> None:
+    state, url = stub
+    state.reset(TOOLS)
+
+    for path in ("/chat/completions", "/elsewhere"):
+        resp = requests.post(f"{url}{path}", data=b"not json", timeout=5)
+        assert resp.status_code == 404
+    with state.lock:
+        kinds = [r.kind for r in state.requests]
+    assert kinds == ["unexpected", "unexpected"]
+
+
 def test_egress_trap_records_and_refuses() -> None:
     trap = bench.EgressTrap()
     try:
