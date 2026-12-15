@@ -6,7 +6,7 @@ including their serialization helpers (from_dict, to_dict, merge).
 
 import logging
 import re
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import MISSING, asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
@@ -876,8 +876,28 @@ class ProjectConfig:
         )
 
     def merge(self, other: Self) -> Self:
-        """Merge another ProjectConfig into this one."""
-        merged = replace(self, **dict(other.to_dict().items()))
+        """Merge another ProjectConfig into this one.
+
+        Fields ``other`` sets (differs from the default) override this config's
+        value; the rest are kept. Values stay typed: merging through
+        ``to_dict()`` turned nested configs such as ``agent`` into plain dicts
+        and replaced every field of ``self`` with ``other``'s defaults.
+        """
+        overrides = {}
+        for f in fields(other):
+            if not f.init or f.name.startswith("_"):
+                continue
+            value = getattr(other, f.name)
+            if f.default is not MISSING:
+                default = f.default
+            elif f.default_factory is not MISSING:
+                default = f.default_factory()
+            else:
+                overrides[f.name] = value
+                continue
+            if value != default:
+                overrides[f.name] = value
+        merged = replace(self, **overrides)
         # ``to_dict`` skips private fields, so the withheld source pointer would
         # be dropped and a withheld config would look like its own full config
         # (the trust prompt would then disclose only the shell surfaces).
