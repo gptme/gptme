@@ -237,7 +237,18 @@ class ChatConfig:
                     raise ValueError("Cannot use '@log' workspace without logdir")
                 chat_data["workspace"] = (_logdir / "workspace").resolve()
                 if create_workspace:
-                    ensure_workspace_dir(chat_data["workspace"])
+                    # Same tolerance as the no-config branch below: a workspace
+                    # dir we cannot create (permissions, ENOSPC) is an
+                    # environmental problem, not an invalid saved value, and
+                    # must not make a valid config.toml read as degraded.
+                    try:
+                        ensure_workspace_dir(chat_data["workspace"])
+                    except OSError as e:
+                        logger.warning(
+                            "Could not create workspace dir %s: %s",
+                            chat_data["workspace"],
+                            e,
+                        )
             else:
                 chat_data["workspace"] = _coerce_config_path(
                     workspace_value, "workspace"
@@ -487,12 +498,22 @@ class ChatConfig:
                 # (GET /conversations/<id> 500, `chats read` traceback). Drop only
                 # the offending saved values, keep the rest, and warn.
                 logger.warning("Invalid saved chat config in %s: %s", path, e)
+                cleaned = cls._drop_invalid_saved_values(config_data, path)
+                # from_dict pops "_logdir" from the dict it is given, so compare
+                # before the call.
+                dropped_values = cleaned != config_data
                 config = cls.from_dict(
-                    cls._drop_invalid_saved_values(config_data, path),
+                    cleaned,
                     create_workspace=False,
                     tolerate_malformed_env=True,
                 )
-                config._degraded = True
+                # _CHAT_CONFIG_VALUE_ERRORS also covers environmental failures
+                # (e.g. PermissionError creating a `@log` workspace dir) that are
+                # not about the saved values at all. When nothing was dropped the
+                # config is still safe to save; marking it degraded would make
+                # PATCH /config return 400 and resume fail on a valid config.toml.
+                if dropped_values:
+                    config._degraded = True
             config._preserved = preserved
             return config
         except (*_CHAT_CONFIG_LOAD_ERRORS, *_CHAT_CONFIG_VALUE_ERRORS) as e:

@@ -29,6 +29,10 @@ QUEUE_FILENAME = "prompt-queue.jsonl"
 LOCK_FILENAME = ".prompt-queue.lock"
 
 
+class PromptQueueError(ValueError):
+    """A prompt cannot be queued as written (e.g. it is not valid UTF-8)."""
+
+
 def get_prompt_queue_path(logdir: Path) -> Path:
     return logdir / QUEUE_FILENAME
 
@@ -217,7 +221,15 @@ def queue_prompt(
     if peer_sender_logdir is not None:
         record["peer_sender_logdir"] = peer_sender_logdir
 
-    json.dumps(record, ensure_ascii=False).encode("utf-8")
+    try:
+        json.dumps(record, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as error:
+        # JSON escapes such as "\\udcff" decode to lone surrogates, which strict
+        # UTF-8 encoding rejects. Reject the prompt here with a typed error so
+        # HTTP callers can answer 400 instead of surfacing an unhandled 500.
+        raise PromptQueueError(
+            f"Prompt content is not encodable as UTF-8: {error}"
+        ) from error
     with _prompt_queue_lock(logdir), queue_path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
 

@@ -104,7 +104,12 @@ from ..logmanager.metadata import (
     validate_metadata_patch,
 )
 from ..message import Message
-from ..prompt_queue import drain_prompt_queue, drain_steer_prompts, queue_prompt
+from ..prompt_queue import (
+    PromptQueueError,
+    drain_prompt_queue,
+    drain_steer_prompts,
+    queue_prompt,
+)
 from ..tools import get_toolchain, get_tools, init_tools
 from ..tools.base import ToolFormat
 from ..util.content import is_message_command
@@ -3555,7 +3560,10 @@ def api_conversation_steer(conversation_id: str):
         )
         if not busy:
             return flask.jsonify({"error": "No turn that can be steered"}), 409
-        queue_prompt(logdir, content, steer=True)
+        try:
+            queue_prompt(logdir, content, steer=True)
+        except PromptQueueError as error:
+            return flask.jsonify({"error": str(error)}), 400
     return flask.jsonify({"status": "ok"})
 
 

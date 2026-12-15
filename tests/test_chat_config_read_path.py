@@ -197,3 +197,45 @@ def test_get_tolerates_save_oserror(client, logs, monkeypatch):
     assert client.get("/api/v2/conversations/c").status_code == 200
     assert calls == [d]
     assert not (d / "config.toml").exists()
+
+
+def test_workspace_creation_oserror_does_not_degrade_valid_config(logs, monkeypatch):
+    """A workspace dir we cannot create is environmental, not a bad saved value.
+
+    `workspace = "@log"` makes from_dict create `logdir/workspace`. When that
+    mkdir raises (permissions, ENOSPC), the config is still perfectly valid, so
+    it must not come back degraded: a degraded config makes PATCH /config return
+    400 and resume fail with "repair config.toml".
+    """
+    raw = b'[chat]\nmodel = "openai/gpt-4o"\nworkspace = "@log"\n'
+    d = _mkconv(logs, "c", raw)
+
+    def fail_workspace(workspace):
+        raise PermissionError("synthetic: log dir owned by another user")
+
+    monkeypatch.setattr("gptme.config.chat.ensure_workspace_dir", fail_workspace)
+    cfg = ChatConfig.from_logdir(d, create_workspace=True)
+    assert cfg._degraded is False
+    assert cfg.model == "openai/gpt-4o"
+    assert cfg._logdir == d
+
+
+def test_environmental_error_does_not_degrade_when_nothing_dropped(logs, monkeypatch):
+    """Only a dropped saved value marks the config degraded.
+
+    A transient OSError from the strict path (create_workspace=True) with no
+    invalid values in config.toml must leave the config saveable.
+    """
+    raw = b'[chat]\nmodel = "openai/gpt-4o"\n'
+    d = _mkconv(logs, "c", raw)
+    real = ChatConfig.from_dict
+
+    def flaky(cls, config_data, *, create_workspace=True, **kwargs):
+        if create_workspace:
+            raise OSError(28, "synthetic: no space left on device")
+        return real(config_data, create_workspace=create_workspace, **kwargs)
+
+    monkeypatch.setattr(ChatConfig, "from_dict", classmethod(flaky))
+    cfg = ChatConfig.from_logdir(d, create_workspace=True)
+    assert cfg._degraded is False
+    assert cfg.model == "openai/gpt-4o"

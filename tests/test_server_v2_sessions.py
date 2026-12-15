@@ -75,6 +75,29 @@ class TestSteerValidation:
         )
         assert response.status_code == 400
 
+    def test_lone_surrogate_content_is_400_not_500(self, conv, client: FlaskClient):
+        """A JSON escape like "\\udcff" decodes to a lone surrogate.
+
+        Such content cannot be written as UTF-8, so queue_prompt rejects it. The
+        endpoint must answer 400 instead of surfacing an unhandled 500, and
+        nothing may reach the durable steer queue.
+        """
+        from gptme.dirs import get_logs_dir
+        from gptme.prompt_queue import drain_steer_prompts
+
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        session.generating = True
+        session.generating_branch = "main"
+        response = client.post(
+            f"/api/v2/conversations/{conv['conversation_id']}/steer",
+            data=json.dumps({"content": "change course \udcff"}),
+            content_type="application/json",
+        )
+        assert response.status_code == 400
+        assert "UTF-8" in response.get_json()["error"]
+        assert drain_steer_prompts(get_logs_dir() / conv["conversation_id"]) == []
+
     def test_new_message_keeps_undelivered_steer_first(self, conv, client: FlaskClient):
         from gptme.dirs import get_logs_dir
         from gptme.prompt_queue import queue_prompt
