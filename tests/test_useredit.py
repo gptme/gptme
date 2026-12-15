@@ -117,3 +117,39 @@ def test_editor_preserves_trailing_content_cr(monkeypatch: pytest.MonkeyPatch) -
     initial_text = "# Still a comment\r\n# another line\n"
 
     assert edit_text_with_editor(initial_text) == initial_text
+
+
+def test_editor_saved_bom_is_stripped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """An editor that saves UTF-8 with a BOM must not leak U+FEFF into the text."""
+    script = tmp_path / "bom editor.py"
+    script.write_text(
+        "import pathlib, sys\n"
+        "pathlib.Path(sys.argv[1]).write_bytes("
+        "b'\\xef\\xbb\\xbf' + 'edited \u00e9'.encode())\n"
+    )
+    monkeypatch.setenv("EDITOR", shlex.join([sys.executable, str(script)]))
+
+    assert edit_text_with_editor("before") == "edited \u00e9"
+
+
+def test_editor_saved_locale_code_page_is_read_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An editor configured for the legacy locale code page keeps the edit.
+
+    The temp file is deleted in the finally block, so a decode error here
+    would destroy the user's whole edit.
+    """
+    import locale
+
+    script = tmp_path / "cp1252 editor.py"
+    script.write_text(
+        "import pathlib, sys\n"
+        "pathlib.Path(sys.argv[1]).write_bytes('caf\u00e9'.encode('cp1252'))\n"
+    )
+    monkeypatch.setenv("EDITOR", shlex.join([sys.executable, str(script)]))
+    monkeypatch.setattr(
+        locale, "getpreferredencoding", lambda do_setlocale=True: "cp1252"
+    )
+
+    assert edit_text_with_editor("before") == "caf\u00e9"

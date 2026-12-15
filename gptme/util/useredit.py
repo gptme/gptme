@@ -4,6 +4,7 @@ Tool that lets the user edit something in a temporary file using their $EDITOR.
 This is typically used to edit a conversation log with /edit.
 """
 
+import locale
 import logging
 import os
 import shlex
@@ -57,9 +58,21 @@ def edit_text_with_editor(initial_text: str, ext: str | None = None) -> str:
         if p.returncode != 0:
             raise RuntimeError(f"Editor exited with non-zero exit code: {p.returncode}")
 
-        # Read the edited text back in.
-        with open(temp_filename, newline=newline, encoding="utf-8") as f:
-            edited_text = f.read()
+        # Read the edited text back in. utf-8-sig: some editors (older Windows
+        # Notepad) save a BOM, which must not become part of the edited text.
+        try:
+            with open(temp_filename, newline=newline, encoding="utf-8-sig") as f:
+                edited_text = f.read()
+        except UnicodeDecodeError:
+            # An editor configured for the legacy locale code page (classic
+            # Notepad, cp1252) must not cost the user the whole edit: the file
+            # is deleted in the finally block.
+            with open(
+                temp_filename,
+                newline=newline,
+                encoding=locale.getpreferredencoding(False),
+            ) as f:
+                edited_text = f.read()
 
         # Check that the user actually edited the file.
         if edited_text == initial_text:
