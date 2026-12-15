@@ -200,3 +200,70 @@ def test_prompt_table_keys_count_as_explicit():
 
     assert merged.files == []
     assert merged.context_cmd == "x"
+
+
+MCP_TEMPLATE_TOML = (
+    HOOKED_TEMPLATE_TOML
+    + """
+[mcp]
+enabled = true
+auto_start = true
+[[mcp.servers]]
+name = "inert"
+command = "/bin/false"
+"""
+)
+
+
+def test_mcp_servers_payload_keeps_template_enabled_flags(tmp_path: Path):
+    """``{"mcp": {"servers": [...]}}`` must not disable MCP for the new agent."""
+    (tmp_path / "gptme.toml").write_text(MCP_TEMPLATE_TOML)
+    payload = {
+        "agent": {"name": "X"},
+        "mcp": {"servers": [{"name": "added", "command": "/bin/false"}]},
+    }
+
+    _merge_project_config(
+        tmp_path, "X", ProjectConfig.from_dict(payload, workspace=tmp_path)
+    )
+
+    written = _written(tmp_path)
+    assert written["mcp"]["enabled"] is True
+    assert written["mcp"]["auto_start"] is True
+    assert [s["name"] for s in written["mcp"]["servers"]] == ["added"]
+    config = get_project_config(tmp_path)
+    assert config is not None and config.mcp is not None
+    assert config.mcp.enabled is True
+
+
+def test_mcp_explicit_enabled_false_overrides_template(tmp_path: Path):
+    (tmp_path / "gptme.toml").write_text(MCP_TEMPLATE_TOML)
+    payload = {"agent": {"name": "X"}, "mcp": {"enabled": False}}
+
+    _merge_project_config(
+        tmp_path, "X", ProjectConfig.from_dict(payload, workspace=tmp_path)
+    )
+
+    written = _written(tmp_path)
+    assert written["mcp"]["enabled"] is False
+    assert written["mcp"]["auto_start"] is True
+    assert [s["name"] for s in written["mcp"]["servers"]] == ["inert"]
+
+
+def test_empty_mcp_table_keeps_template_mcp(tmp_path: Path):
+    """``{"mcp": {}}`` declares no MCP keys, so it clears nothing."""
+    (tmp_path / "gptme.toml").write_text(MCP_TEMPLATE_TOML)
+    expected = ProjectConfig.from_dict(
+        tomlkit.parse(MCP_TEMPLATE_TOML).unwrap()
+    ).to_dict()
+    expected["agent"]["name"] = "X"
+
+    _merge_project_config(
+        tmp_path,
+        "X",
+        ProjectConfig.from_dict(
+            {"agent": {"name": "X"}, "mcp": {}}, workspace=tmp_path
+        ),
+    )
+
+    assert _written(tmp_path) == expected

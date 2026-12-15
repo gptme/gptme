@@ -8,7 +8,7 @@ import logging
 import re
 from dataclasses import MISSING, asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from typing_extensions import Self
@@ -724,7 +724,32 @@ def _explicit_project_fields(config_data: dict) -> frozenset[str]:
         for key, name in _PROJECT_KEY_FIELDS.items()
         if config_data.get(key) is not None and key not in flat_prompt_keys
     )
+    # from_dict only builds an MCPConfig for a non-empty table, so an empty
+    # ``mcp = {}`` declares nothing and must not clear inherited servers.
+    if not config_data.get("mcp"):
+        explicit.discard("mcp")
     return frozenset(explicit)
+
+
+def _merge_mcp(base: MCPConfig | None, override: MCPConfig | None) -> MCPConfig | None:
+    """Layer ``override`` over ``base`` per key, honouring the declared flags.
+
+    A key the override did not declare (``enabled``, ``auto_start``) inherits
+    from ``base``; replacing the whole object would leave it undeclared, so the
+    written ``gptme.toml`` would omit it and read back as ``False``. Servers
+    come from the override when it lists any, else from ``base``.
+    """
+    if base is None or override is None:
+        return override
+    return MCPConfig(
+        enabled=override.enabled if override.enabled_declared else base.enabled,
+        auto_start=(
+            override.auto_start if override.auto_start_declared else base.auto_start
+        ),
+        servers=override.servers or base.servers,
+        enabled_declared=base.enabled_declared or override.enabled_declared,
+        auto_start_declared=base.auto_start_declared or override.auto_start_declared,
+    )
 
 
 @dataclass
@@ -949,14 +974,16 @@ class ProjectConfig:
         ``other``'s defaults.
         """
         explicit = other._explicit_fields
-        overrides = {}
+        overrides: dict[str, Any] = {}
         for f in fields(other):
             if not f.init or f.name.startswith("_"):
                 continue
             value = getattr(other, f.name)
             if explicit is not None:
                 if f.name in explicit:
-                    overrides[f.name] = value
+                    overrides[f.name] = (
+                        _merge_mcp(self.mcp, value) if f.name == "mcp" else value
+                    )
                 continue
             default = (
                 f.default_factory() if f.default_factory is not MISSING else f.default
