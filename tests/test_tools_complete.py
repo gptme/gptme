@@ -2514,6 +2514,7 @@ class TestSessionEndReviewRegressions:
     [
         ("The result is 42.", False, "", False),
         ("<think>working</think> Done.", False, "", False),
+        ("<think>\n```\nnotes\n```\n</think>\nDone.", False, "", False),
         ("<think>working</think>", False, "", True),
         ("<think>working", False, "", True),
         ("", False, "", True),

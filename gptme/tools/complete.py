@@ -922,9 +922,13 @@ def auto_reply_hook(
     if tool_uses:
         return  # Has tools, no need to prompt
 
-    fence_hint = _unparsed_fence_hint(last_assistant_msg.content) or _cut_off_call_hint(
-        last_assistant_msg.content
-    )
+    answer = last_assistant_msg.content
+    if stop_on_answer:
+        from ..context.compress import remove_reasoning
+
+        # Fences in private reasoning are not attempted tool calls.
+        answer = remove_reasoning(answer, drop_unclosed=True)
+    fence_hint = _unparsed_fence_hint(answer) or _cut_off_call_hint(answer)
     # Let ordinary final text reach the drain wait, rather than nudging or
     # exiting first (#5192 item 11). A dropped/cut-off call still needs its
     # corrective nudge: it is not an ordinary final response.
@@ -978,12 +982,10 @@ def auto_reply_hook(
         return
 
     if stop_on_answer and not fence_hint:
-        from ..context.compress import remove_reasoning
-
         # Only skip the nudge. The loop must still drain queued work and run
         # session-end hooks. Keep explicit completion when verification is enabled.
         if (
-            remove_reasoning(last_assistant_msg.content, drop_unclosed=True).strip()
+            answer.strip()
             and not _env_flag("GPTME_VERIFY_COMPLETION_AUTO", "0")
             and _get_verify_cmd(manager.workspace) is None
         ):
