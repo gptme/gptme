@@ -48,6 +48,11 @@ from .util.workspace import get_sandbox_root
 
 logger = logging.getLogger(__name__)
 
+# Largest timeout that still fits poll()'s signed 32-bit millisecond argument
+# used by subprocess.communicate(timeout=...).
+_MAX_TIMEOUT_SECONDS = 2_147_483
+_MAX_TIMEOUT_DIGITS = len(str(_MAX_TIMEOUT_SECONDS))
+
 # Environment variables that are safe to pass into the sandbox.
 # The API key vars are included so the agent can still call the LLM.
 # Secrets NOT in this list are stripped before the subprocess is started.
@@ -127,22 +132,29 @@ class SandboxConfig:
         # malformed setting break shell or IPython execution.
         timeout = 30
         if backend in ("docker", "wasmtime"):
-            raw_timeout = os.environ.get("GPTME_SANDBOX_TIMEOUT", "")
-            if raw_timeout.strip():
-                try:
-                    parsed = int(raw_timeout)
-                except ValueError:
-                    parsed = 0
+            raw_timeout = os.environ.get("GPTME_SANDBOX_TIMEOUT", "").strip()
+            if raw_timeout:
+                # int() raises ValueError for decimal strings longer than
+                # sys.get_int_max_str_digits() (4300 by default), which would
+                # misreport an unambiguously oversized value as malformed.
+                if raw_timeout.isdigit() and len(raw_timeout) > _MAX_TIMEOUT_DIGITS:
+                    parsed = _MAX_TIMEOUT_SECONDS + 1
+                else:
+                    try:
+                        parsed = int(raw_timeout)
+                    except ValueError:
+                        parsed = 0
                 # Non-positive values time out immediately; larger values would
                 # overflow poll()'s signed 32-bit millisecond timeout in
                 # communicate(), so clamp them to the largest poll-safe value.
                 if parsed > 0:
-                    timeout = min(parsed, 2_147_483)
+                    timeout = min(parsed, _MAX_TIMEOUT_SECONDS)
                     if timeout != parsed:
                         logger.warning(
                             "GPTME_SANDBOX_TIMEOUT value %r exceeds the maximum of "
-                            "2_147_483s, clamping",
+                            "%ds, clamping",
                             raw_timeout,
+                            _MAX_TIMEOUT_SECONDS,
                         )
                 else:
                     logger.warning(

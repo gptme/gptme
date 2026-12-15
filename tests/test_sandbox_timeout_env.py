@@ -26,7 +26,17 @@ def test_valid_sandbox_timeout_is_used(monkeypatch):
 
 
 @pytest.mark.parametrize("backend", ["docker", "wasmtime"])
-@pytest.mark.parametrize("value", ["2147484", "999999999", "1" + "0" * 400])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "2147484",
+        "999999999",
+        "1" + "0" * 400,
+        # Longer than sys.get_int_max_str_digits() (4300): int() raises
+        # ValueError here, but the value is unambiguously oversized.
+        "9" * 5000,
+    ],
+)
 def test_oversized_sandbox_timeout_clamps(
     monkeypatch: pytest.MonkeyPatch, backend: str, value: str
 ) -> None:
