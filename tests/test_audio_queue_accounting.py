@@ -2,6 +2,7 @@
 
 import queue
 import threading
+import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -124,7 +125,8 @@ def test_audio_wait_tracks_the_last_speech_buffer(
     tasks: queue.Queue[Any] = queue.Queue()
     monkeypatch.setattr(sound, "audio_queue", tasks)
     monkeypatch.setattr(sound, "playback_thread", threading.current_thread())
-    monkeypatch.setattr(sound, "_last_audio_data", None)
+    monkeypatch.setattr(sound, "_pending_data", {})
+    monkeypatch.setattr(sound, "_data_progress", 0)
     monkeypatch.setattr(sound, "_AUDIO_WAIT_TIMEOUT", 0.01)
     monkeypatch.setattr(sound, "is_cmd_audio_available", lambda: False)
     monkeypatch.setattr(sound, "is_sounddevice_available", lambda: True)
@@ -151,3 +153,86 @@ def test_audio_wait_tracks_the_last_speech_buffer(
     assert tasks.unfinished_tasks == 0
     sound.wait_for_audio()
     wait.assert_called_once()
+
+
+def _speech_only_backend(monkeypatch: pytest.MonkeyPatch, timeout: float) -> None:
+    monkeypatch.setattr(sound, "audio_queue", queue.Queue())
+    monkeypatch.setattr(sound, "playback_thread", threading.current_thread())
+    monkeypatch.setattr(sound, "_pending_data", {})
+    monkeypatch.setattr(sound, "_data_progress", 0)
+    monkeypatch.setattr(sound, "_AUDIO_WAIT_TIMEOUT", timeout)
+    monkeypatch.setattr(sound, "is_cmd_audio_available", lambda: False)
+    monkeypatch.setattr(sound, "is_sounddevice_available", lambda: True)
+    monkeypatch.setattr(sound, "_prepare_audio_for_output", lambda data, sr: (data, sr))
+
+
+def test_shutdown_wait_is_per_buffer_not_total(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Three buffers that each finish within the timeout, but together exceed it:
+    # a long readout must play out instead of being cut at the total deadline.
+    _speech_only_backend(monkeypatch, timeout=0.3)
+    for _ in range(3):
+        sound.play_audio_data(Samples(), 44100)
+    items = [sound.audio_queue.get_nowait() for _ in range(3)]
+    finished: list[bool] = []
+
+    def drain() -> None:
+        for item in items:
+            time.sleep(0.2)
+            sound._audio_task_done(item)
+        finished.append(True)
+
+    player = threading.Thread(target=drain, daemon=True)
+    player.start()
+    sound.wait_for_audio()
+    assert finished, "shutdown gave up while speech was still progressing"
+    assert not sound._pending_data
+    player.join(1)
+
+
+def test_blocking_speech_does_not_wait_for_later_cues(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    speech_started = threading.Event()
+    finish_speech = threading.Event()
+    cue_started = threading.Event()
+    finish_cue = threading.Event()
+
+    def play(item: Path | Samples, *args: object) -> bool:
+        if isinstance(item, Samples):
+            speech_started.set()
+            return finish_speech.wait(5)
+        cue_started.set()
+        return finish_cue.wait(5)
+
+    monkeypatch.setattr(sound, "audio_queue", queue.Queue())
+    monkeypatch.setattr(sound, "playback_thread", None)
+    monkeypatch.setattr(sound, "_pending_data", {})
+    monkeypatch.setattr(sound, "is_cmd_audio_available", lambda: False)
+    monkeypatch.setattr(sound, "is_sounddevice_available", lambda: True)
+    monkeypatch.setattr(sound, "play_with_sounddevice", play)
+    monkeypatch.setattr(sound, "load_wav_file", lambda path: (44100, path))
+    monkeypatch.setattr(sound, "_prepare_audio_for_output", lambda data, sr: (data, sr))
+
+    caller = threading.Thread(
+        target=sound.play_audio_data, args=(Samples(), 44100, True), daemon=True
+    )
+    caller.start()
+    worker = None
+    try:
+        assert speech_started.wait(2)
+        worker = sound.playback_thread
+        assert worker is not None
+        sound.play_sound_file(sound.media_path / "page_turn.wav")
+        finish_speech.set()
+        assert cue_started.wait(2)
+        caller.join(1)
+        assert not caller.is_alive(), "blocking speech waited for a stalled cue"
+    finally:
+        finish_speech.set()
+        finish_cue.set()
+        sound.audio_queue.put(None)
+        if worker is not None:
+            worker.join(2)
+        caller.join(2)
