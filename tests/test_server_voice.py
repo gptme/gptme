@@ -265,6 +265,53 @@ class TestPerTurnTranscript:
             ("system", "Voice tool call: hangup → unknown"),
         ]
 
+    @pytest.mark.parametrize("revise", [False, True], ids=["append", "revise"])
+    @pytest.mark.parametrize(
+        ("duration", "expected"),
+        [
+            (0, 0.0),
+            (2.25, 2.25),
+            (86400, 86400.0),
+            (86400.1, None),
+            (1e308, None),
+            (10**400, None),
+            (-1, None),
+            (True, None),
+            ("2.25", None),
+        ],
+    )
+    def test_tool_call_duration_is_bounded(
+        self,
+        client: FlaskClient,
+        revise: bool,
+        duration: int | float | str,
+        expected: float | None,
+    ) -> None:
+        conv = f"test-voice-{uuid.uuid4().hex[:8]}"
+        turn = {
+            "role": "system",
+            "turn_id": "webui-abc:tool:0",
+            "tool_call": {"name": "look", "status": "ok", "duration_s": duration},
+        }
+        if revise:
+            initial = {
+                **turn,
+                "tool_call": {"name": "look", "status": "running", "duration_s": 1},
+            }
+            assert self._post(client, conv, [initial]).get_json()["messages_added"] == 1
+        resp = self._post(client, conv, [turn])
+        assert resp.status_code == 200
+        assert resp.get_json()["messages_revised" if revise else "messages_added"] == 1
+        log = client.get(f"/api/v2/conversations/{conv}").get_json()["log"]
+        (tool,) = [m for m in log if (m.get("metadata") or {}).get("voice_call")]
+        text = "Voice tool call: look → ok"
+        kept: dict[str, str | float] = {"name": "look", "status": "ok"}
+        if expected is not None:
+            text += f" ({expected:.1f}s)"
+            kept["duration_s"] = expected
+        assert tool["content"] == text
+        assert tool["metadata"]["voice_call"]["tool_call"] == kept
+
     def test_revised_turn_is_updated_in_place(self, client: FlaskClient):
         """A provider revision (longer final text for the same turn) replaces the
         posted text instead of being dropped as already posted."""
