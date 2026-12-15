@@ -532,13 +532,19 @@ def check_tool_pre(
 
     try:
         findings = _detect_findings(tool_use, data.workspace)
-    except Exception:
+    except Exception as e:
         # The hook registry logs and skips a raising hook, which would let the
         # call through. As in guardrails, a check that cannot evaluate a call
-        # must not allow it in block mode.
+        # must not allow it in block mode. The exception type and message are
+        # named so the model can correct a malformed call (a bad path, a
+        # non-str argument) instead of seeing a reasonless policy block.
         logger.exception("anomaly_watchdog check failed")
         findings = [
-            (_mode() == "block", "[anomaly_watchdog] check failed (fail closed)")
+            (
+                _mode() == "block",
+                "[anomaly_watchdog] check failed (fail closed): "
+                f"{type(e).__name__}: {_quote(e)}",
+            )
         ]
     if _mode() == "block":
         blockable = [msg for can_block, msg in findings if can_block]

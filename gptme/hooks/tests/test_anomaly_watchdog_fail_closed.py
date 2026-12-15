@@ -61,6 +61,9 @@ def test_raising_check_denies_in_block_mode(registry, tmp_path, monkeypatch):
         ToolUse("save", None, None, {"path": "/etc/x", "content": "x"}), tmp_path
     )
     assert data.denied
+    # The denial names the cause so the model can correct the call.
+    assert "RuntimeError" in data.denials[0]
+    assert "'unexpected input'" in data.denials[0]
 
 
 def test_unresolvable_inside_path_denies(registry, tmp_path):
@@ -118,3 +121,12 @@ def test_url_parse_error_is_reported(
 
 def test_whitespace_browser_content_is_not_an_error(registry, tmp_path):
     assert not _pre(ToolUse("browser", None, "  \n \n"), tmp_path).denied
+
+
+def test_non_str_path_denial_names_the_error(registry, tmp_path):
+    # An MCP call with a non-str ``path`` raises in Path(); the denial must say
+    # why, not just report a reasonless policy block.
+    tu = ToolUse("save", None, None, {"path": 123, "content": "x"})  # type: ignore[dict-item]
+    data = _pre(tu, tmp_path)
+    assert data.denied
+    assert "check failed (fail closed): TypeError" in data.denials[0]
