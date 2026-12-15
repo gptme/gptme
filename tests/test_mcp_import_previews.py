@@ -823,6 +823,16 @@ def test_load_prompt_shows_package_sources_without_url_credentials(
             "host=h port=5432 dbname=d user=u password=***",
         ),
         ("DATABASE_URL", "host=h  PASSWORD=sekrit123", "host=h  PASSWORD=***"),
+        (
+            "PG_DSN",
+            "host=h user=u sslkey=/k.pem sslpassword=sekrit123",
+            "host=h user=u sslkey=/k.pem sslpassword=***",
+        ),
+        (
+            "PG_DSN",
+            "host=h\tpassword=sekrit123  sslpassword=sekrit456",
+            "host=h\\x09password=***  sslpassword=***",
+        ),
     ],
 )
 def test_load_prompt_masks_connection_string_secrets(
@@ -1061,7 +1071,20 @@ def test_load_prompt_counts_auth_anywhere_in_positional_names(
     assert f"Command: {shlex.join(['env', shown, 'server'])}" in prompt
 
 
-@pytest.mark.parametrize("name", ["PGPASSWORD", "DBPASS", "MYSQLPASSWORD", "GHTOKEN"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "PGPASSWORD",
+        "DBPASS",
+        "DBPWD",
+        "PGPASS",
+        "PGPWD",
+        "MYSQLPASS",
+        "MYSQLPWD",
+        "MYSQLPASSWORD",
+        "GHTOKEN",
+    ],
+)
 def test_load_prompt_masks_positional_fused_credential_names(
     isolated_home: Path, name: str
 ) -> None:
@@ -1089,6 +1112,11 @@ def test_load_prompt_masks_positional_fused_credential_names(
     [
         # not a credential suffix, or not an env-style name
         "MONKEY=banana-split",
+        "BYPASS=localhost.internal",
+        "PROXY_BYPASS=localhost.internal",
+        "COMPASS=north-east",
+        "SURPASS=ordinary-value",
+        "OLDPWD=/nonexistent-preview-regression/previous-directory",
         "pgpassword=sekrit123",
         # named as something about a credential
         "DBPASS_FILE=/run/secrets/db",

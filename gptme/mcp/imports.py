@@ -1285,9 +1285,14 @@ _SWITCH_PREFIXES = frozenset(
 # An environment-style name ("PGPASSWORD", "DBPASS", "MYSQLPASSWORD") fuses its
 # credential word to a prefix, so it has no whole credential word. Such a name in
 # a positional "NAME=value" is a credential if its last word ends in one of
-# these. Not "key": "MONKEY" and "HOTKEY" stay visible.
+# these. Not "key": "MONKEY" and "HOTKEY" stay visible. Short "pass"/"pwd"
+# endings need a known credential name: "BYPASS", "COMPASS" and "OLDPWD" are
+# ordinary settings, even when prefixed ("PROXY_BYPASS").
 _ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]*")
-_FUSED_CREDENTIAL_SUFFIXES = ("password", "passwd", "pass", "pwd", "token", "secret")
+_FUSED_CREDENTIAL_SUFFIXES = ("password", "passwd", "token", "secret")
+_FUSED_SHORT_CREDENTIAL_NAMES = frozenset(
+    "dbpass dbpwd pgpass pgpwd mysqlpass mysqlpwd".split()
+)
 # the argument after one of these is code ("-lc" and "-Ic" end in "-c")
 _CODE_FLAG_RE = re.compile(r"-[A-Za-z]{0,3}c|-e|-r|--eval|eval")
 # ... except that "-e" sets an environment variable for these
@@ -1322,7 +1327,7 @@ _PLAIN_QUOTED_RE = re.compile(rf""""{_PLAIN}"|'{_PLAIN}'""")
 # a space-separated (libpq) connection string field: "host=h password=x"
 _KEYWORD_PAIR_RE = re.compile(rf"(?P<name>[A-Za-z_][A-Za-z0-9_]*)=(?P<value>{_PLAIN})")
 _CONNECTION_SECRET_NAMES = frozenset(
-    "password pwd accountkey sharedaccesskey secret token".split()
+    "password sslpassword pwd accountkey sharedaccesskey secret token".split()
 )
 # the connection string rule applies to env keys with one of these words, or a
 # credential name
@@ -1473,7 +1478,10 @@ def _is_fused_credential_env_name(name: str) -> bool:
     return (
         bool(_ENV_NAME_RE.fullmatch(name))
         and bool(words)
-        and words[-1].endswith(_FUSED_CREDENTIAL_SUFFIXES)
+        and (
+            words[-1].endswith(_FUSED_CREDENTIAL_SUFFIXES)
+            or words[-1] in _FUSED_SHORT_CREDENTIAL_NAMES
+        )
     )
 
 
