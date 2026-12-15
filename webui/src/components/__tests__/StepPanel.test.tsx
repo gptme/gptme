@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom';
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { StepPanel, countLines } from '../StepPanel';
 import { conversations$ } from '@/stores/conversations';
 import {
@@ -76,12 +77,22 @@ describe('StepPanel', () => {
     expect(countLines(text)).toBe(n);
   });
 
-  it('footer ignores the terminal newline but keeps the text unchanged', () => {
-    const text = 'first\nsecond\n';
+  it.each([
+    ['first\nsecond\n', 2],
+    ["cat <<'EOF'\na; b\nEOF\nprintf done\n", 4],
+    ['first\nsecond\n\n', 3],
+  ])('counts %j as %i lines while preserving preview and Copy bytes', async (text, n) => {
+    // Avoid mounting Radix's hover scrollbar: jsdom has no ResizeObserver.
+    const user = userEvent.setup({ skipHover: true });
+    const writeText = jest.spyOn(navigator.clipboard, 'writeText');
     selectedToolBlock$.set({ conversationId: 'c1', blockIndex: 0, lang: 'result', text });
     render(<StepPanel conversationId="c1" />);
-    expect(screen.getByText('2 lines')).toBeInTheDocument();
-    expect(selectedToolBlock$.get()?.text).toBe(text);
+    expect(screen.getByText(`${n} lines`)).toBeInTheDocument();
+    expect(screen.getByTestId('step-panel-tool-block').querySelector('pre')?.textContent).toBe(
+      text
+    );
+    await user.click(screen.getByRole('button', { name: 'Copy output' }));
+    expect(writeText).toHaveBeenCalledWith(text);
   });
 
   it('shows an empty state when nothing is selected', () => {
