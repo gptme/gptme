@@ -332,6 +332,7 @@ def chat(
     output_schema: type | None = None,
     output_format: str = "text",
     resume_msgs: list[Message] | None = None,
+    stop_on_answer: bool = False,
 ) -> None:
     """
     Run the chat loop.
@@ -477,6 +478,7 @@ def chat(
             no_confirm=no_confirm,
             logdir=logdir,
             output_schema=output_schema,
+            stop_on_answer=stop_on_answer,
         )
         # Includes session-end hook messages. A successful return is the
         # acknowledgement; previously streamed tokens are only provisional.
@@ -523,6 +525,7 @@ def _run_chat_loop(
     no_confirm=False,
     logdir=None,
     output_schema=None,
+    stop_on_answer: bool = False,
 ):
     """Main chat loop - extracted to allow clean exception handling."""
     headless_token = _headless_run.set(not interactive)
@@ -537,6 +540,7 @@ def _run_chat_loop(
             no_confirm=no_confirm,
             logdir=logdir,
             output_schema=output_schema,
+            stop_on_answer=stop_on_answer,
         )
     finally:
         _headless_run.reset(headless_token)
@@ -552,6 +556,7 @@ def _run_chat_loop_inner(
     no_confirm=False,
     logdir=None,
     output_schema=None,
+    stop_on_answer: bool = False,
 ):
 
     # After an exhausted interactive provider failure, skip drain/consume until
@@ -762,6 +767,7 @@ def _run_chat_loop_inner(
                 interactive=interactive,
                 prompt_queue=prompt_queue,
                 no_confirm=no_confirm,
+                stop_on_answer=stop_on_answer,
                 subagent_drain=not interactive and drain_window.deadline is not None,
                 subagent_notifications=(
                     child_ready_for_drain

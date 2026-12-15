@@ -829,6 +829,11 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     help="Non-interactive mode. Implies --no-confirm.",
 )
 @click.option(
+    "--stop-on-answer",
+    is_flag=True,
+    help="With -n, accept a final text answer without asking for a separate complete call.",
+)
+@click.option(
     "--output-format",
     "output_format",
     type=click.Choice(["text", "json"]),
@@ -986,6 +991,7 @@ def main(
     verbose: bool,
     no_confirm: bool,
     non_interactive: bool,
+    stop_on_answer: bool,
     output_format: str,
     show_hidden: bool,
     show_prompt_stats: bool,
@@ -1002,6 +1008,8 @@ def main(
     allow_hosts: str | None,
 ):
     """Main entrypoint for the CLI."""
+    if stop_on_answer and not non_interactive:
+        raise click.UsageError("--stop-on-answer requires --non-interactive (-n)")
     show_version = version or version_json
     dispatch_suppressed = click.get_current_context().meta.get(
         "shortcut_dispatch_suppressed", False
@@ -1719,6 +1727,7 @@ def main(
             output_schema_type,
             output_format,
             resume_msgs=resume_msgs,
+            stop_on_answer=stop_on_answer,
         )
         show_resume_hint_on_exit = True
     except click.ClickException:

@@ -2760,3 +2760,9 @@ def test_resume_reapplies_agent_profile(
     assert seen["initial_msgs"] == []
     assert seen["resume_msgs"] is not None
     assert seen["resume_msgs"][0].content.startswith("# Agent Profile: explorer")
+
+
+def test_stop_on_answer_requires_non_interactive(runner: CliRunner) -> None:
+    result = runner.invoke(cli.main, ["--stop-on-answer", "hello"])
+    assert result.exit_code == 2
+    assert "--stop-on-answer requires --non-interactive" in result.output

@@ -875,6 +875,7 @@ def auto_reply_hook(
     interactive: bool,
     prompt_queue: Any,
     no_confirm: bool = False,
+    stop_on_answer: bool = False,
 ) -> Generator[Message | StopPropagation, None, None]:
     """
     Hook that implements auto-reply mechanism for autonomous operation.
@@ -892,6 +893,7 @@ def auto_reply_hook(
         manager: Conversation manager with log and workspace
         interactive: Whether in interactive mode
         prompt_queue: Queue of pending prompts
+        stop_on_answer: Let a plain text answer finish a headless prompt.
         no_confirm: Whether tool confirmations are skipped (--no-confirm / -y mode)
     """
     # In interactive mode without -y, skip (real human conversation)
@@ -973,16 +975,29 @@ def auto_reply_hook(
             quiet=False,
             metadata=_nudge_metadata(),
         )
-    else:
-        logger.warning(
-            "Auto-reply: Assistant message had no tools. Asking for confirmation..."
-        )
-        yield Message(
-            "user",
-            f"<system>No tool call detected in last message. Did you mean to finish? If so, make sure you are completely done and then use the `complete` tool to end the session.{fence_hint}</system>",
-            quiet=False,
-            metadata=_nudge_metadata(),
-        )
+        return
+
+    if stop_on_answer and not fence_hint:
+        from ..context.compress import remove_reasoning
+
+        # Only skip the nudge. The loop must still drain queued work and run
+        # session-end hooks. Keep explicit completion when verification is enabled.
+        if (
+            remove_reasoning(last_assistant_msg.content, drop_unclosed=True).strip()
+            and not _env_flag("GPTME_VERIFY_COMPLETION_AUTO", "0")
+            and _get_verify_cmd(manager.workspace) is None
+        ):
+            return
+
+    logger.warning(
+        "Auto-reply: Assistant message had no tools. Asking for confirmation..."
+    )
+    yield Message(
+        "user",
+        f"<system>No tool call detected in last message. Did you mean to finish? If so, make sure you are completely done and then use the `complete` tool to end the session.{fence_hint}</system>",
+        quiet=False,
+        metadata=_nudge_metadata(),
+    )
 
 
 def _unparsed_fence_hint(content: str) -> str:
@@ -1244,7 +1259,7 @@ Make sure you have actually completely finished before calling this tool.
 
 Use only after all requested work is done and committed. Do not call it mid-task or while blocked on something fixable — only call when work is genuinely finished or you have hit a hard blocker requiring human intervention.
 
-Call it in the same message as your final summary. A final message without a tool call is answered with a confirmation prompt, so ending that way costs an extra round trip.
+Call it in the same message as your final summary. By default, a final message without a tool call is answered with a confirmation prompt, so ending that way costs an extra round trip.
 """,
     examples="""
 > User: Everything done, just complete
