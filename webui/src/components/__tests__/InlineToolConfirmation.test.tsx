@@ -384,6 +384,23 @@ describe('InlineToolConfirmation — native kwargs preview', () => {
     }
   );
 
+  it.each(['native', 'positional'])(
+    'distinguishes literal escapes from invisible characters in %s paths',
+    (source) => {
+      const path = '/tmp/literal\\n\\u{202e}-actual\t\u202e.txt';
+      renderConfirmation({
+        pendingTool: makePendingTool({
+          tool: 'save',
+          args: source === 'positional' ? [path] : null,
+          content: 'file body',
+          ...(source === 'native' ? { kwargs: { path, content: 'file body' } } : {}),
+        }),
+      });
+      const preview = screen.getByText('Arguments:').parentElement?.querySelector('pre');
+      expect(preview?.textContent).toBe('/tmp/literal\\\\n\\\\u{202e}-actual\\t\\u{202e}.txt');
+    }
+  );
+
   it('shows args, not kwargs.path, when a call carries both', () => {
     renderConfirmation({
       pendingTool: makePendingTool({
