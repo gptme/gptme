@@ -176,3 +176,57 @@ def test_inline_secret_ending_in_backslash_roundtrips(
     isolate_user_config.write_text(original)
     _save_as_shown(client)
     assert isolate_user_config.read_text() == original
+
+
+def test_open_brace_in_multiline_string_before_a_comment_does_not_crash(
+    client, isolate_user_config
+):
+    # `{` opened before an unquoted `#` and never closed, then `name = "..."`
+    # text after the `#`: valid TOML (it is inside a multi-line string).
+    original = (
+        '[[providers]]\nname = "local"\nbase_url = "http://localhost:1/v1"\n'
+        'notes = """\nExample: cfg = {  # set name = "foo"\n"""\n'
+        'api_key = "sk-local"\n'
+    )
+    isolate_user_config.write_text(original)
+    _save_as_shown(client)
+    assert isolate_user_config.read_text() == original
+
+
+@pytest.mark.parametrize(
+    ("original", "swap"),
+    [
+        # unnamed sibling inline tables, same secret key
+        (
+            (
+                '[[mcp.servers]]\nname = "s"\ncommand = "srv"\n'
+                'env = { API_TOKEN = "env-secret" }\n'
+                'headers = { API_TOKEN = "hdr-secret" }\n'
+            ),
+            ("env = ", "headers = "),
+        ),
+        # dotted keys, same secret key
+        (
+            (
+                '[[mcp.servers]]\nname = "s"\ncommand = "srv"\n'
+                'env.X_TOKEN = "env-secret"\n'
+                'headers.X_TOKEN = "hdr-secret"\n'
+            ),
+            ("env.", "headers."),
+        ),
+    ],
+)
+def test_reordering_unnamed_sibling_secrets_keeps_each_destination(
+    client, isolate_user_config, original, swap
+):
+    isolate_user_config.write_text(original)
+
+    def reorder(text):
+        *head, a, b = text.splitlines(keepends=True)
+        assert a.startswith(swap[0]) and b.startswith(swap[1])
+        return "".join([*head, b, a])
+
+    _save_as_shown(client, reorder)
+    servers = tomllib.loads(isolate_user_config.read_text())["mcp"]["servers"][0]
+    assert servers["env"] == dict.fromkeys(servers["env"], "env-secret")
+    assert servers["headers"] == dict.fromkeys(servers["headers"], "hdr-secret")

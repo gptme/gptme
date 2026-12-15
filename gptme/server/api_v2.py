@@ -682,6 +682,10 @@ def _redact_secrets(content: str) -> str:
 
 _NAME_LINE_RE = re.compile(r"""^\s*name\s*=\s*(["'])(.*?)\1""")
 _INLINE_NAME_RE = re.compile(r"""\bname\s*=\s*(["'])(.*?)\1""")
+# `env = {`: the key an inline table is assigned to; tells unnamed siblings apart.
+_INLINE_OWNER_RE = re.compile(r"""([\w-]+)\s*=\s*$""")
+# `env.` in `env.X_TOKEN = ...`: the dotted prefix of a secret key.
+_DOTTED_PREFIX_RE = re.compile(r"""((?:[\w-]+\.)+)$""")
 
 
 def _inline_entries(line: str) -> tuple[list[tuple[int, int, str | None]], int]:
@@ -725,11 +729,13 @@ def _inline_entries(line: str) -> tuple[list[tuple[int, int, str | None]], int]:
         name = next(
             (
                 n.group(2)
-                for n in _INLINE_NAME_RE.finditer(line, start, end)
+                for n in _INLINE_NAME_RE.finditer(line, start, min(end, comment_start))
                 if depth_at[n.start()] == 1
             ),
             None,
         )
+        if name is None and (owner := _INLINE_OWNER_RE.search(line[:start])):
+            name = f"={owner.group(1)}"
         entries.append((start, end, name))
     return entries, comment_start
 
@@ -795,6 +801,8 @@ def _secret_slots(text: str) -> list[list[tuple[tuple, re.Match]]]:
                     continue
                 end = m.end()
                 key = m.group(1).split("=")[0].strip().strip("\"'").lower()
+                if prefix := _DOTTED_PREFIX_RE.search(line[: m.start()]):
+                    key = prefix.group(1).lower() + key
                 # The inline table the secret sits in, by its own name
                 # (several entries can share a line).
                 entry = next(
