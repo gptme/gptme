@@ -230,6 +230,35 @@ def _encode_conversation_cursor(conv: ConversationMeta) -> str:
 _TRUTHY_ENV_VALUES = {"1", "true", "yes", "on"}
 _DEFAULT_OPENROUTER_STT_MODEL = "openai/whisper-1"
 _MAX_TRANSCRIPTION_AUDIO_BYTES = 25 * 1024 * 1024
+# Attachment references per request, counted across every message in it.
+_DEFAULT_MAX_ATTACHMENTS = 1000
+
+
+def _max_attachments() -> int:
+    raw = os.environ.get("GPTME_SERVER_MAX_ATTACHMENTS", "").strip()
+    try:
+        value = int(raw) if raw else _DEFAULT_MAX_ATTACHMENTS
+    except ValueError:
+        value = 0
+    if value <= 0:
+        logger.warning("Ignoring invalid GPTME_SERVER_MAX_ATTACHMENTS=%r", raw)
+        return _DEFAULT_MAX_ATTACHMENTS
+    return value
+
+
+def _too_many_attachments(
+    count: int, limit: int | None = None
+) -> tuple[flask.Response, int] | None:
+    """413 when a request references more files than allowed (duplicates count)."""
+    if limit is None:
+        limit = _max_attachments()
+    if count <= limit:
+        return None
+    return flask.jsonify(
+        {"error": f"Too many file attachments: {count} (limit {limit} per request)"}
+    ), 413
+
+
 _SUPPORTED_TRANSCRIPTION_FORMATS = {"wav", "mp3", "flac", "m4a", "ogg", "webm", "aac"}
 
 
@@ -2543,6 +2572,8 @@ def api_conversation_put(conversation_id: str):
         validated_msgs.append(
             (cast(_RoleType, msg["role"]), msg["content"], ts, files_raw)
         )
+    if error := _too_many_attachments(sum(len(m[3]) for m in validated_msgs)):
+        return error
 
     config_raw = req_json.get("config", {})
     if not isinstance(config_raw, dict):
@@ -2765,6 +2796,16 @@ def api_conversation_post(conversation_id: str):
     if isinstance(tool_allowlist, tuple):
         return tool_allowlist
 
+    # Count attachments before any side effect: LogManager.load and init_tools
+    # mutate process-wide tool state, so an over-limit POST must be rejected
+    # before them. Path resolution still needs the log's workspace and stays
+    # below.
+    files_result = _get_optional_string_list_field(req_json, "files")
+    if isinstance(files_result, tuple):
+        return files_result
+    if files_result is not None and (error := _too_many_attachments(len(files_result))):
+        return error
+
     # Check conversation existence before branch to return accurate error messages.
     logdir = get_logs_dir() / conversation_id
     if not logdir.exists():
@@ -2815,9 +2856,6 @@ def api_conversation_post(conversation_id: str):
             return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
 
         # Validate and convert file paths from JSON strings to Path objects
-        files_result = _get_optional_string_list_field(req_json, "files")
-        if isinstance(files_result, tuple):
-            return files_result
         file_paths: list[FilePath] = []
         if files_result is not None:
             validated_files = _validate_message_file_references(
@@ -3072,6 +3110,15 @@ def api_conversation_edit_message(conversation_id: str, index: int):
         files_changed = (
             files is not None and [str(f) for f in msgs[index].files] != files
         )
+        # Bound the references this request asks the server to resolve. A
+        # message written before the limit existed (or under a higher one)
+        # keeps its allowance, so editing its text does not force the client to
+        # strip attachments; only growth past that allowance is refused.
+        if files is not None:
+            allowance = max(_max_attachments(), len(msgs[index].files))
+            if error := _too_many_attachments(len(files), limit=allowance):
+                return error
+
         if (content_changed or files_changed) and msgs[index].role != "user":
             return flask.jsonify({"error": "Can only edit user messages"}), 400
 
