@@ -98,11 +98,46 @@ def stub():
         server.server_close()
 
 
-def test_stub_serves_catalog_and_classifies_requests(stub) -> None:
+_PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+_NO_PROXY_VARS = ("NO_PROXY", "no_proxy")
+
+
+@pytest.fixture
+def local_http(monkeypatch):
+    """A requests session for parent-side loopback traffic to the stub.
+
+    The benchmark child gets an isolated environment from ``child_env``; the
+    test process does not, so a developer or CI proxy (``HTTP_PROXY`` without a
+    loopback ``NO_PROXY``) would otherwise route stub requests to the proxy.
+    The fixture also installs such a hostile environment so the isolation is
+    exercised on every run, not only on proxied machines.
+    """
+    dead_proxy = "http://127.0.0.1:9"
+    for var in _PROXY_VARS:
+        monkeypatch.setenv(var, dead_proxy)
+        monkeypatch.setenv(var.lower(), dead_proxy)
+    for var in _NO_PROXY_VARS:
+        monkeypatch.delenv(var, raising=False)
+    session = requests.Session()
+    session.trust_env = False
+    with session:
+        yield session
+
+
+def test_local_http_ignores_inherited_proxies(local_http) -> None:
+    # The hostile environment is really in effect for the default client ...
+    url = "http://127.0.0.1:1/v1/models"
+    assert requests.utils.get_environ_proxies(url)["http"] == "http://127.0.0.1:9"
+    # ... and the local session does not consult it.
+    settings = local_http.merge_environment_settings(url, {}, None, None, None)
+    assert settings["proxies"] == {}
+
+
+def test_stub_serves_catalog_and_classifies_requests(stub, local_http) -> None:
     state, url = stub
     state.reset(TOOLS)
 
-    catalog = requests.get(f"{url}/models", timeout=5).json()
+    catalog = local_http.get(f"{url}/models", timeout=5).json()
     (model,) = catalog["data"]
     assert model["id"] == bench.MODEL_ID
     assert "parallel_tool_calls" in model["supported_parameters"]
@@ -113,7 +148,7 @@ def test_stub_serves_catalog_and_classifies_requests(stub) -> None:
         "tools": [{"type": "function", "function": {"name": "read"}}],
         "messages": [{"role": "user", "content": bench.PROMPT}],
     }
-    resp = requests.post(f"{url}/messages/chat/completions", json=body, timeout=5)
+    resp = local_http.post(f"{url}/messages/chat/completions", json=body, timeout=5)
     events = [
         line.removeprefix("data: ")
         for line in resp.text.splitlines()
@@ -124,14 +159,14 @@ def test_stub_serves_catalog_and_classifies_requests(stub) -> None:
     assert len(calls) == 3
 
     # non-streaming tool-less work (e.g. naming) is auxiliary, not inference
-    aux = requests.post(
+    aux = local_http.post(
         f"{url}/chat/completions",
         json={"model": bench.MODEL_ID, "messages": body["messages"]},
         timeout=5,
     )
     assert aux.json()["choices"][0]["message"]["content"]
 
-    requests.get(f"{url}/elsewhere", timeout=5)
+    local_http.get(f"{url}/elsewhere", timeout=5)
     # Requests are recorded on arrival, so the list is complete once the
     # client has its response; ``done`` is stamped just after the last write.
     with state.lock:
