@@ -731,8 +731,10 @@ def _secret_slots(text: str) -> list[list[tuple[tuple, re.Match]]]:
     for i, line in enumerate(lines):
         slots: list[tuple[tuple, re.Match]] = []
         if not _SECTION_HEADER_RE.match(line):
-            im = _INLINE_NAME_RE.search(line)
-            line_name = im.group(2) if im else None
+            # Commented-out secrets get their own slots, so adding or deleting
+            # a comment does not shift the occurrence of a live key.
+            comment = line.lstrip().startswith("#")
+            names = list(_INLINE_NAME_RE.finditer(line))
             matches = sorted(
                 (m for pat in _SECRET_KEY_PATTERNS for m in pat.finditer(line)),
                 key=lambda m: m.start(),
@@ -744,7 +746,13 @@ def _secret_slots(text: str) -> list[list[tuple[tuple, re.Match]]]:
                     continue
                 end = m.end()
                 key = m.group(1).split("=")[0].strip().strip("\"'").lower()
-                where = (ids[table_of_line[i]], line_name, key)
+                # The inline entry a secret belongs to: the last `name = ...`
+                # before it on the line (several entries can share a line).
+                entry = next(
+                    (n.group(2) for n in reversed(names) if n.start() < m.start()),
+                    None,
+                )
+                where = (ids[table_of_line[i]], entry, "#" * comment + key)
                 slots.append(((*where, occurrences.get(where, 0)), m))
                 occurrences[where] = occurrences.get(where, 0) + 1
         result.append(slots)
@@ -776,6 +784,8 @@ def _restore_redacted_secrets(incoming: str, original: str) -> str:
             if m.group(2) != _REDACT_SENTINEL:
                 continue
             if slot not in originals:
+                if slot[2].startswith("#"):
+                    continue  # a comment: leave its `***` as written
                 table = slot[0][0] or "top level"
                 raise ValueError(
                     f"[{table}] {slot[2]} is redacted but has no saved value "

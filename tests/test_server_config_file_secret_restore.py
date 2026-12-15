@@ -72,3 +72,37 @@ def test_renamed_entry_secret_is_rejected_not_written(client, isolate_user_confi
     assert r.status_code == 400
     assert "api_key is redacted" in r.get_json()["error"]
     assert isolate_user_config.read_text() == original
+
+
+def test_inline_entries_on_one_line_keep_their_own_secret(client, isolate_user_config):
+    isolate_user_config.write_text(
+        "[mcp]\nservers = ["
+        '{ name = "a", command = "a", env = { TOKEN = "A" } }, '
+        '{ name = "b", command = "b", env = { TOKEN = "B" } }, '
+        '{ name = "c", command = "c", env = { TOKEN = "C" } }]\n'
+    )
+
+    def swap_b_c(text):
+        b = '{ name = "b", command = "b", env = { TOKEN = "***" } }'
+        c = '{ name = "c", command = "c", env = { TOKEN = "***" } }'
+        return text.replace(b, "@B@").replace(c, b).replace("@B@", c)
+
+    _save_as_shown(client, swap_b_c)
+    servers = tomllib.loads(isolate_user_config.read_text())["mcp"]["servers"]
+    assert {s["name"]: s["env"]["TOKEN"] for s in servers} == {
+        "a": "A",
+        "b": "B",
+        "c": "C",
+    }
+    assert [s["name"] for s in servers] == ["a", "c", "b"]
+
+
+def test_commented_out_secret_does_not_shift_the_live_one(client, isolate_user_config):
+    isolate_user_config.write_text(
+        '[[providers]]\nname = "x"\n# api_key = "sk-old"\napi_key = "sk-new"\n'
+    )
+    _save_as_shown(client, lambda text: text.replace('# api_key = "***"\n', ""))
+    assert (
+        isolate_user_config.read_text()
+        == '[[providers]]\nname = "x"\napi_key = "sk-new"\n'
+    )
