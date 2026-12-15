@@ -362,7 +362,14 @@ class EgressTrap:
 # --------------------------------------------------------------------------- runner
 def gptme_command(args: argparse.Namespace) -> list[str]:
     if args.gptme:
-        return [args.gptme]
+        exe = args.gptme
+        # Each child runs with cwd set to its temporary workspace, where a
+        # relative path like ``.venv/bin/gptme`` no longer exists. Anchor any
+        # path with a directory component to the caller's cwd; a bare name
+        # keeps its ordinary PATH lookup.
+        if os.sep in exe or (os.altsep and os.altsep in exe):
+            exe = os.path.abspath(exe)
+        return [exe]
     exe = Path(sys.executable).with_name("gptme")
     if exe.exists():
         return [str(exe)]
