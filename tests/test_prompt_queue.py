@@ -13,6 +13,7 @@ import pytest
 
 from gptme.message import Message, MessageMetadata
 from gptme.prompt_queue import (
+    PromptQueueError,
     drain_prompt_queue,
     drain_steer_prompts,
     get_prompt_queue_path,
@@ -261,7 +262,7 @@ def test_queue_rejects_surrogates_before_persisting(tmp_path, steer, writer):
     queue_prompt(tmp_path, "already durable")
     original = get_prompt_queue_path(tmp_path).read_bytes()
     content = b"filename-\xff".decode("utf-8", errors="surrogateescape")
-    with pytest.raises(UnicodeEncodeError):
+    with pytest.raises(PromptQueueError):
         if writer == "queue":
             queue_prompt(tmp_path, content, steer=steer)
         else:

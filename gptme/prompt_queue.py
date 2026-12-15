@@ -144,8 +144,14 @@ def requeue_prompts(
     queue_path = get_prompt_queue_path(logdir)
     # Reject undeliverable records before touching the durable queue, just as
     # queue_prompt does. JSON's ASCII escapes would otherwise hide surrogates.
-    for record in records:
-        json.dumps(record, ensure_ascii=False).encode("utf-8")
+    try:
+        for record in records:
+            json.dumps(record, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as error:
+        # Same typed rejection as queue_prompt so HTTP callers get 400, not 500.
+        raise PromptQueueError(
+            f"Prompt content is not encodable as UTF-8: {error}"
+        ) from error
     new_lines = [json.dumps(record) for record in records]
     with _prompt_queue_lock(logdir):
         existing: list[str] = []
