@@ -689,17 +689,20 @@ _DOTTED_PREFIX_RE = re.compile(r"""((?:[\w-]+\.)+)$""")
 
 
 def _inline_entries(line: str) -> tuple[list[tuple[int, int, str | None]], int]:
-    """Return outermost inline tables and the unquoted comment's start (or EOF).
+    """Return inline tables and the unquoted comment's start (or EOF).
 
-    Each table is (start, end, own ``name``).
+    Each table is (start, end, identity), outermost first.
 
-    The name is the ``name = ...`` key directly inside the table (not in a
-    nested table), wherever it appears in the table, since inline-table keys
-    have no order.
+    An outermost table's identity is its own ``name``: the ``name = ...`` key
+    directly inside it (not in a nested table), wherever it appears, since
+    inline-table keys have no order. A nested table, and an unnamed outermost
+    one, is identified by the key it is assigned to (``=env``), so ``env`` and
+    ``headers`` inside one named entry stay apart.
     """
     depth_at: list[int] = []
     in_string: list[bool] = []  # a `name = ...` inside a string is not a key
-    spans: list[list] = []
+    spans: list[list] = []  # [start, end, depth], in order of appearance
+    open_spans: list[list] = []
     depth, quote = 0, ""
     escaped = False
     comment_start = len(line)
@@ -720,22 +723,25 @@ def _inline_entries(line: str) -> tuple[list[tuple[int, int, str | None]], int]:
             break
         elif ch == "{":
             depth += 1
-            if depth == 1:
-                spans.append([i, len(line)])
+            spans.append([i, len(line), depth])
+            open_spans.append(spans[-1])
         elif ch == "}" and depth:
             depth -= 1
-            if depth == 0:
-                spans[-1][1] = i
+            open_spans.pop()[1] = i
     entries: list[tuple[int, int, str | None]] = []
-    for start, end in spans:
-        name = next(
-            (
-                n.group(2)
-                for n in _INLINE_NAME_RE.finditer(line, start, min(end, comment_start))
-                if depth_at[n.start()] == 1 and not in_string[n.start()]
-            ),
-            None,
-        )
+    for start, end, span_depth in spans:
+        name = None
+        if span_depth == 1:
+            name = next(
+                (
+                    n.group(2)
+                    for n in _INLINE_NAME_RE.finditer(
+                        line, start, min(end, comment_start)
+                    )
+                    if depth_at[n.start()] == 1 and not in_string[n.start()]
+                ),
+                None,
+            )
         if name is None and (owner := _INLINE_OWNER_RE.search(line[:start])):
             name = f"={owner.group(1)}"
         entries.append((start, end, name))
@@ -805,12 +811,10 @@ def _secret_slots(text: str) -> list[list[tuple[tuple, re.Match]]]:
                 key = m.group(1).split("=")[0].strip().strip("\"'").lower()
                 if prefix := _DOTTED_PREFIX_RE.search(line[: m.start()]):
                     key = prefix.group(1).lower() + key
-                # The inline table the secret sits in, by its own name
-                # (several entries can share a line).
-                entry = next(
-                    (n for a, b, n in entries if a < m.start() < b),
-                    None,
-                )
+                # The inline tables the secret sits in, outermost first, by
+                # name or owner key (several entries can share a line, and
+                # one entry can hold `env` and `headers`).
+                entry = tuple(n for a, b, n in entries if a < m.start() < b)
                 comment = m.start() >= comment_start
                 where = (ids[table_of_line[i]], entry, "#" * comment + key)
                 slots.append(((*where, occurrences.get(where, 0)), m))

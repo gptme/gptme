@@ -272,3 +272,35 @@ def test_dotted_and_plain_owner_keys_with_one_last_segment_stay_apart(
     server = tomllib.loads(isolate_user_config.read_text())["mcp"]["servers"][0]
     assert server["env"]["foo"] == {"API_TOKEN": "dotted-secret"}
     assert server["foo"] == {"API_TOKEN": "plain-secret"}
+
+
+ENTRY_ENV_AND_HEADERS = (
+    '[mcp]\nservers = [{ name = "a", url = "http://h/mcp", '
+    'env = { API_TOKEN = "E" }, headers = { API_TOKEN = "H" } }]\n'
+)
+
+
+def test_named_entry_keeps_env_and_headers_secret_apart(client, isolate_user_config):
+    """`env` goes to a local process, `headers` to the remote `url`."""
+    isolate_user_config.write_text(ENTRY_ENV_AND_HEADERS)
+    _save_as_shown(
+        client,
+        lambda text: text.replace(
+            'env = { API_TOKEN = "***" }, headers = { API_TOKEN = "***" }',
+            'headers = { API_TOKEN = "***" }, env = { API_TOKEN = "***" }',
+        ),
+    )
+    server = tomllib.loads(isolate_user_config.read_text())["mcp"]["servers"][0]
+    assert server["env"] == {"API_TOKEN": "E"}
+    assert server["headers"] == {"API_TOKEN": "H"}
+
+
+def test_deleting_env_secret_does_not_hand_it_to_headers(client, isolate_user_config):
+    isolate_user_config.write_text(ENTRY_ENV_AND_HEADERS)
+    _save_as_shown(
+        client,
+        lambda text: text.replace('env = { API_TOKEN = "***" }, ', ""),
+    )
+    server = tomllib.loads(isolate_user_config.read_text())["mcp"]["servers"][0]
+    assert "env" not in server
+    assert server["headers"] == {"API_TOKEN": "H"}
