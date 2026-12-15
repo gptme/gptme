@@ -118,7 +118,9 @@ if hasattr(os, "register_at_fork"):
 
 # Field names accepted by Message.__init__, used to drop unknown keys when
 # reading stored logs (forward-compatibility with logs from newer versions).
-_MESSAGE_FIELD_NAMES = frozenset(f.name for f in fields(Message))
+_MESSAGE_FIELD_NAMES = frozenset(
+    f.name for f in fields(Message) if f.name != "unknown_fields"
+)
 
 
 def conversation_name_error(value: str) -> str | None:
@@ -3127,12 +3129,13 @@ def _message_from_json_line(line: str, path: PathLike, file_mtime: datetime) -> 
     # Migrate flat metadata format to nested usage format
     if json_data.get("metadata"):
         json_data["metadata"] = _migrate_metadata(json_data["metadata"])
-    # Drop unknown keys so logs written by a newer gptme version (with
-    # message fields this version doesn't know about) stay readable
-    # instead of crashing the whole read with a TypeError.
-    unknown = set(json_data) - _MESSAGE_FIELD_NAMES
+    # Set aside unknown keys so logs written by a newer gptme version (with
+    # message fields this version doesn't know about) stay readable instead of
+    # crashing the whole read with a TypeError. They are written back by
+    # Message.to_dict, so a full rewrite does not delete them.
+    unknown = {k: json_data.pop(k) for k in set(json_data) - _MESSAGE_FIELD_NAMES}
     if unknown:
-        logger.warning(f"Ignoring unknown message field(s) {sorted(unknown)} in {path}")
-        for key in unknown:
-            del json_data[key]
-    return Message(**json_data, files=files, file_hashes=file_hashes)
+        logger.warning(f"Keeping unknown message field(s) {sorted(unknown)} in {path}")
+    return Message(
+        **json_data, files=files, file_hashes=file_hashes, unknown_fields=unknown
+    )
