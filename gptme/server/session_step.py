@@ -513,8 +513,15 @@ def _fire_post_hook(
             return
         if manager is None:
             manager = LogManager.load(conversation_id, branch=branch, lock=False)
-    options = {"notification_branch": branch} if kind == HookType.TURN_POST else {}
-    for msg in trigger_hook(kind, manager=manager, **options):
+    if kind == HookType.STEP_POST:
+        messages = trigger_hook(HookType.STEP_POST, manager=manager)
+    elif kind == HookType.TURN_POST:
+        messages = trigger_hook(
+            HookType.TURN_POST, manager=manager, notification_branch=branch
+        )
+    else:
+        raise ValueError(f"Unexpected post hook: {kind}")
+    for msg in messages:
         with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq != seq or session.interrupted:
                 return
