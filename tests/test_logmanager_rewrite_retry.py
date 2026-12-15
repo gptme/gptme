@@ -61,3 +61,66 @@ def test_append_during_rewrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     saved = edited.write_jsonl(path, append=True)
     assert [m.content for m in saved] == ["a", "b", "late"]
     assert saved.messages == Log.read_jsonl(path).messages
+
+
+@pytest.mark.parametrize("action", ["undo", "edit"])
+def test_second_history_change_after_failed_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    path = tmp_path / "conversation.jsonl"
+    original = _seed(path)
+    edited = original.pop()
+    original.append(Message("user", "foreign")).write_jsonl(path, append=True)
+
+    def fail(directory: Path) -> None:
+        raise OSError("sync failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "sync_directory", fail)
+        with pytest.raises(OSError, match="sync failed"):
+            edited.write_jsonl(path, append=True)
+    Log.read_jsonl(path).append(Message("user", "later")).write_jsonl(path, append=True)
+    changed = (
+        edited.pop()
+        if action == "undo"
+        else edited.replace(messages=[edited[0], Message("user", "new")])
+    )
+    saved = changed.write_jsonl(path, append=True)
+    assert [m.content for m in saved] == [m.content for m in changed] + [
+        "foreign",
+        "later",
+    ]
+    assert saved.messages == Log.read_jsonl(path).messages
+
+
+@pytest.mark.parametrize("action", ["undo", "edit"])
+def test_manager_reedit_after_failed_sync(
+    action: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logdir = tmp_path / "conv"
+    logdir.mkdir()
+    path = logdir / "conversation.jsonl"
+    original = _seed(path)
+    editor = storage.LogManager.load(logdir, lock=False)
+    original.append(Message("user", "foreign")).write_jsonl(path, append=True)
+    sync = storage.sync_directory
+
+    def fail(directory: Path) -> None:
+        if directory == logdir and [m.content for m in Log.read_jsonl(path)] == [
+            "a",
+            "b",
+            "foreign",
+        ]:
+            raise OSError("sync failed")
+        sync(directory)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "sync_directory", fail)
+        with pytest.raises(OSError, match="sync failed"):
+            editor.undo(quiet=True)
+    if action == "undo":
+        editor.undo(quiet=True)
+        assert [m.content for m in Log.read_jsonl(path)] == ["a", "foreign"]
+        return
+    editor.edit([editor.log[0], Message("user", "replacement")])
+    assert [m.content for m in Log.read_jsonl(path)] == ["a", "replacement", "foreign"]

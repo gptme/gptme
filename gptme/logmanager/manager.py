@@ -668,13 +668,14 @@ class Log:
         baseline = self.loaded if self.loaded is not None else self.persisted
         if rebase.edited is not None:
             baseline = rebase.edited
-            if len(self.messages) < len(baseline):
-                return None
+        changed = len(self.messages) < len(baseline) or any(
+            old is not new for old, new in zip(baseline, self.messages)
+        )
         pending = self.messages[len(baseline) :]
         if (
             target != self.persisted_path
             or len(pending) < rebase.saved_pending
-            or any(old is not new for old, new in zip(baseline, self.messages))
+            or (changed and rebase.edited is None)
         ):
             return None  # A local edit or a different destination wins.
         try:
@@ -687,9 +688,12 @@ class Log:
                 file_id = (info.st_dev, info.st_ino)
                 repair = None
                 read_size = 0
+                local_size = 0
                 for index, raw in enumerate(file):
                     start = read_size
                     read_size += len(raw)
+                    if index < len(baseline):
+                        local_size = read_size
                     if index < rebase.rows:
                         digest.update(raw)
                     elif index == rebase.rows and digest.digest() != rebase.digest:
@@ -733,6 +737,22 @@ class Log:
         # The tempfile was already fsynced. Retry the failed namespace barrier
         # before acknowledging its contents or appending any additional rows.
         sync_directory(target.parent)
+        if changed:
+            # The first edit is already on disk. Use its local prefix as
+            # the new cursor so another undo/edit still sees the foreign
+            # tail, including appends made since the failed sync.
+            rebased_log = self.replace(
+                persisted=baseline,
+                loaded=None,
+                persisted_size=local_size,
+                persisted_file_id=file_id,
+                _retry=_TranscriptRetry(),
+            )
+            try:
+                return rebased_log.write_jsonl(output, append=True)
+            finally:
+                if rebased_log._retry.undo_rebased is not None:
+                    self._retry.undo_rebased = rebased_log._retry.undo_rebased
         retained: Counter[bytes] = Counter()
         if rebase.emitted:
             fingerprints = set(rebase.emitted.values())
@@ -863,6 +883,10 @@ class Log:
 
     def _write_jsonl(self, output: Path, *, append: bool, retries: int) -> "Log":
         path = output
+        if append and (rebase := self._retry.undo_rebased) is not None:
+            recovered = self._retry_undo_rebase(output, rebase)
+            if recovered is not None:
+                return recovered
         if append and self.persisted_path == output.resolve() and output.exists():
             # Preserve concurrent replacements as well as growth. A shorter
             # replacement may be an intentional undo/edit, not file damage.
@@ -885,10 +909,6 @@ class Log:
                 and _unchanged_since_persisted(self, output)
             ):
                 return self
-        if append and (rebase := self._retry.undo_rebased) is not None:
-            recovered = self._retry_undo_rebase(output, rebase)
-            if recovered is not None:
-                return recovered
         append_safe = append and self._can_append(output)
         start = len(self.persisted) if append_safe else 0
         messages = self.messages
@@ -1950,7 +1970,15 @@ class LogManager:
             self._branch_lossless_logs[name] = self.full_log.replace(
                 persisted=(), loaded=None
             )
+        # Saving the backup also flushes the active transcript. If that
+        # recovers a failed edit, the recovered log includes foreign rows
+        # the caller never saw. Keep the caller's edit boundary for the
+        # following undo/edit, which revalidates the published fingerprint.
+        local = self.log
+        retry = local._retry.undo_rebased
         self.write()
+        if retry is not None and retry.edited is not None:
+            self.log = local
 
     def edit(self, new_log: Log | list[Message]) -> None:
         """Edits the log."""
@@ -1959,7 +1987,11 @@ class LogManager:
         previous = self.log
         # The edited rows may come from a list or a different Log. Their
         # parent is the current branch snapshot, not the caller's cursor.
-        new_log = previous.replace(messages=list(new_log), _retry=_TranscriptRetry())
+        # Preserve any pending directory sync across a subsequent edit.
+        new_log = previous.replace(
+            messages=list(new_log),
+            _retry=_TranscriptRetry(undo_rebased=previous._retry.undo_rebased),
+        )
         self._reconcile_branch_history(previous, new_log)
         self.log = self._mark_deleted_acp_prompts(previous, new_log)
         self.write()
