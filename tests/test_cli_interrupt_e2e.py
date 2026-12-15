@@ -157,6 +157,14 @@ def _submit(child, text: str) -> None:
     child.send(text + "\r")  # Enter; "\n" is Ctrl-J, which inserts a newline
 
 
+def _assert_tool_was_stopped(workspace: Path) -> None:
+    """Wait past the tool's sleep and check its trailing command never ran."""
+    time.sleep(TOOL_SLEEP + 1)
+    assert not (workspace / FINISHED_FILE).exists(), (
+        "slow tool kept running after Ctrl-C"
+    )
+
+
 def _assert_back_at_prompt_then_exit(child) -> str:
     """The session survived the interrupt: it is alive and exits on Ctrl-D.
 
@@ -172,9 +180,14 @@ def _assert_back_at_prompt_then_exit(child) -> str:
     return child.before
 
 
-# Markers are assembled by printf so the command preview never matches them.
+# The start marker is assembled by printf so the command preview never matches
+# it. The command's output is captured by the shell tool and never reaches the
+# pty, so completion is observed as a file instead: if Ctrl-C does not stop the
+# command, `touch` runs once the sleep elapses and the test sees the file.
+TOOL_SLEEP = 4
+FINISHED_FILE = "tool_finished.txt"
 SLOW_TOOL = _shell(
-    "printf 'TOOL_%s\\n' STARTED && sleep 60 && printf 'TOOL_%s\\n' FINISHED"
+    f"printf 'TOOL_%s\\n' STARTED && sleep {TOOL_SLEEP} && touch {FINISHED_FILE}"
 )
 FIRST_TOOL = _shell("touch first.txt && printf 'FIRST_%s\\n' DONE")
 
@@ -190,14 +203,15 @@ def test_ctrl_c_while_streaming_returns_to_prompt(spawn_cli):
     _assert_back_at_prompt_then_exit(child)
 
 
-def test_ctrl_c_while_tool_runs_interrupts_tool(spawn_cli):
+def test_ctrl_c_while_tool_runs_interrupts_tool(spawn_cli, tmp_path):
     """Case 2: Ctrl-C during a slow shell command stops it and ends the turn."""
     child = spawn_cli([SLOW_TOOL, "unused"], "--no-confirm", prompt="")
     _submit(child, "go")
     child.expect("TOOL_STARTED")
     _ctrl_c(child)
     child.expect("Interrupted", timeout=INTERRUPT_TIMEOUT)
-    assert "TOOL_FINISHED" not in _assert_back_at_prompt_then_exit(child)
+    _assert_tool_was_stopped(tmp_path / "workspace")
+    _assert_back_at_prompt_then_exit(child)
 
 
 def test_ctrl_c_at_tool_confirmation_does_not_hang(spawn_cli, tmp_path):
@@ -224,7 +238,7 @@ def test_ctrl_c_streaming_after_always_confirm(spawn_cli):
     _assert_back_at_prompt_then_exit(child)
 
 
-def test_ctrl_c_tool_after_always_confirm(spawn_cli):
+def test_ctrl_c_tool_after_always_confirm(spawn_cli, tmp_path):
     """Case 3c: a tool auto-confirmed via "a" stays interruptible."""
     child = spawn_cli([FIRST_TOOL, SLOW_TOOL, "unused"])
     child.expect(r"Execute shell\?")
@@ -233,7 +247,8 @@ def test_ctrl_c_tool_after_always_confirm(spawn_cli):
     child.expect("TOOL_STARTED")
     _ctrl_c(child)
     child.expect("Interrupted", timeout=INTERRUPT_TIMEOUT)
-    assert "TOOL_FINISHED" not in _assert_back_at_prompt_then_exit(child)
+    _assert_tool_was_stopped(tmp_path / "workspace")
+    _assert_back_at_prompt_then_exit(child)
 
 
 def test_ctrl_c_during_user_input_keeps_session(spawn_cli):
