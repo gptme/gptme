@@ -1232,11 +1232,17 @@ def _turn_reply_completed(log: Log) -> bool:
 
 
 def _ended_on_user_interrupt(log: Log) -> bool:
-    """Whether the turn ended on Ctrl-C, not a decline or a max-steps stop."""
-    last = log.messages[-1] if log.messages else None
-    return (
-        last is not None and last.role == "system" and last.content == INTERRUPT_CONTENT
-    )
+    """Whether the turn ended on Ctrl-C, not a decline or a max-steps stop.
+
+    TURN_POST hooks (pre-commit, autocommit) append their output after the
+    interrupt marker, so scan the trailing system messages, not just the last.
+    """
+    for msg in reversed(log.messages):
+        if msg.role != "system":
+            return False
+        if msg.content == INTERRUPT_CONTENT:
+            return True
+    return False
 
 
 def _close_interrupted_tool_calls(manager: LogManager, *, quiet: bool = False) -> bool:
