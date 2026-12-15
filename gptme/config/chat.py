@@ -228,6 +228,10 @@ class ChatConfig:
         if agent_profile is not None and not isinstance(agent_profile, str):
             raise ValueError("chat.agent_profile must be a string")
 
+        name = chat_data.get("name")
+        if name is not None and not isinstance(name, str):
+            raise ValueError("chat.name must be a string")
+
         env = config_data.pop("env", {})
         if not isinstance(env, dict):
             raise ValueError("env must be an object")
