@@ -698,12 +698,14 @@ def _inline_entries(line: str) -> tuple[list[tuple[int, int, str | None]], int]:
     have no order.
     """
     depth_at: list[int] = []
+    in_string: list[bool] = []  # a `name = ...` inside a string is not a key
     spans: list[list] = []
     depth, quote = 0, ""
     escaped = False
     comment_start = len(line)
     for i, ch in enumerate(line):
         depth_at.append(depth)
+        in_string.append(bool(quote))
         if quote:
             if escaped:
                 escaped = False
@@ -730,7 +732,7 @@ def _inline_entries(line: str) -> tuple[list[tuple[int, int, str | None]], int]:
             (
                 n.group(2)
                 for n in _INLINE_NAME_RE.finditer(line, start, min(end, comment_start))
-                if depth_at[n.start()] == 1
+                if depth_at[n.start()] == 1 and not in_string[n.start()]
             ),
             None,
         )

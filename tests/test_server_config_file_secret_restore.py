@@ -230,3 +230,26 @@ def test_reordering_unnamed_sibling_secrets_keeps_each_destination(
     servers = tomllib.loads(isolate_user_config.read_text())["mcp"]["servers"][0]
     assert servers["env"] == dict.fromkeys(servers["env"], "env-secret")
     assert servers["headers"] == dict.fromkeys(servers["headers"], "hdr-secret")
+
+
+def test_name_text_inside_a_string_value_is_not_the_entry_name(
+    client, isolate_user_config
+):
+    original = (
+        "[mcp]\nservers = [\n"
+        '  { desc = "name = \'x\'", name = "a", token = "A" },\n'
+        '  { desc = "name = \'x\'", name = "b", token = "B" },\n]\n'
+    )
+    isolate_user_config.write_text(original)
+
+    def swap(text):
+        lines = text.split("\n")
+        lines[2], lines[3] = lines[3], lines[2]
+        return "\n".join(lines)
+
+    _save_as_shown(client, swap)
+    servers = {
+        s["name"]: s["token"]
+        for s in tomllib.loads(isolate_user_config.read_text())["mcp"]["servers"]
+    }
+    assert servers == {"a": "A", "b": "B"}
