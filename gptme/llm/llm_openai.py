@@ -3457,10 +3457,7 @@ def openrouter_model_to_modelmeta(model_data: dict) -> ModelMeta:
         modality = architecture.get("modality", "")
         input_side = modality.split("->")[0] if "->" in modality else ""
         vision = "image" in input_side
-    reasoning = "reasoning" in model_data.get("supported_parameters", [])
-    include_reasoning = "include_reasoning" in model_data.get(
-        "supported_parameters", []
-    )
+    parameters = model_data.get("supported_parameters") or []
 
     # Strip redundant "openrouter/" prefix — the Supabase models proxy pre-prefixes
     # IDs (e.g. "openrouter/anthropic/claude-3-5-sonnet"), but ModelMeta.full adds
@@ -3475,7 +3472,9 @@ def openrouter_model_to_modelmeta(model_data: dict) -> ModelMeta:
         or (model_data.get("top_provider") or {}).get("max_completion_tokens"),
         supports_streaming=True,  # Most OpenRouter models support streaming
         supports_vision=vision,
-        supports_reasoning=reasoning and include_reasoning,
+        supports_reasoning="reasoning" in parameters
+        and "include_reasoning" in parameters,
+        supports_parallel_tool_calls="parallel_tool_calls" in parameters,
         price_input=price_input,
         price_output=price_output,
         price_cache_read=price_cache_read,
