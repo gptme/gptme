@@ -471,6 +471,12 @@ def setup_config_from_cli(
             interactive=saved_run_modes[1],
             no_confirm=saved_run_modes[2],
         )
+    if tool_format is None and ("chat", "tool_format") in persist_chat._preserved:
+        # The saved tool_format was unknown to this version (e.g. written by a
+        # newer gptme) and was dropped on read. This run uses the resolved
+        # default in memory, but a resume without --tool-format must not
+        # replace the saved value with it.
+        persist_chat = replace(persist_chat, tool_format=None)
     persist_chat.save()
     # Leave unrestricted defaults as None: tool initialization adds 'complete'
     # without turning that default into an operator boundary (which would
