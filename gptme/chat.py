@@ -942,6 +942,11 @@ def _flush_queued_prompts(manager: LogManager, prompt_queue: list[Message]) -> i
         manager.append(include_paths(msg, manager.workspace))
         flushed += 1
     prompt_queue.clear()
+    if flushed:
+        # The flushed user messages mask the original interrupt on reload.
+        # Persist the stop after them too, so resume waits for real user input
+        # rather than treating queued context as an unfinished user turn.
+        manager.append(Message("system", INTERRUPT_CONTENT))
     return flushed
 
 
