@@ -947,6 +947,7 @@ class SessionManager:
         from ..dirs import get_logs_dir
         from ..tools.subagent.hooks import (
             _completion_message,
+            _play_completion_cue,
             take_queued_completions,
         )
         from ..tools.subagent.types import _completion_queue
@@ -985,7 +986,8 @@ class SessionManager:
                 requeue_watch_event(
                     logdir, watch_id, text, branch=branch, status=status
                 )
-        queued = take_queued_completions(logdir)
+        # Only one result can be accepted here. Requeued items stay silent.
+        queued = take_queued_completions(logdir, play_cues=False)
         if not queued:
             # Background shell jobs that finished while busy stay queued for
             # STEP_PRE; retry their idle wake now. Subagent completions keep
@@ -1008,13 +1010,18 @@ class SessionManager:
         for agent_id, status, summary, parent_branch in rest:
             _completion_queue.put((logdir, agent_id, status, summary, parent_branch))
         agent_id, status, summary, parent_branch = first
-        delivered = cls.request_watch_wake(
-            conversation_id,
-            _completion_message(agent_id, status, summary),
-            branch=parent_branch,
-        )
-        if not delivered:
-            _completion_queue.put((logdir, agent_id, status, summary, parent_branch))
+        delivered = False
+        try:
+            delivered = cls.request_watch_wake(
+                conversation_id,
+                _completion_message(agent_id, status, summary),
+                branch=parent_branch,
+            )
+        finally:
+            if delivered:
+                _play_completion_cue(status)
+            else:
+                _completion_queue.put((logdir, *first))
 
     @classmethod
     def request_peer_wake(cls, conversation_id: str, *, branch: str = "main") -> bool:
