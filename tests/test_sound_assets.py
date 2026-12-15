@@ -65,6 +65,30 @@ def test_page_turn_has_a_lift_sweep_and_landing() -> None:
     assert landing > 0.5 * sweep
 
 
+def test_shutter_stands_out_from_shell_tap_and_page_turn() -> None:
+    """Only the shutter has a strong release and return around a quiet gap."""
+
+    def energy_shares(name: str) -> tuple[float, float, float]:
+        with wave.open(str(media_path / f"{name}.wav")) as wav:
+            rate = wav.getframerate()
+            n = wav.getnframes()
+            samples = struct.unpack(f"<{n}h", wav.readframes(n))
+        energy = [x * x for x in samples]
+        total = sum(energy)
+
+        def share(start_ms: int, end_ms: int) -> float:
+            return sum(energy[start_ms * rate // 1000 : end_ms * rate // 1000]) / total
+
+        return share(0, 45), share(45, 75), share(120, 180)
+
+    release, gap, snap = energy_shares("camera_shutter")
+    paper_start, _, _ = energy_shares("page_turn")
+    _, _, tap_tail = energy_shares("seashell_click")
+    assert paper_start < 0.15 < release
+    assert gap < 0.03
+    assert tap_tail < 0.25 < snap
+
+
 @pytest.mark.slow
 def test_regenerate_sound_sets(tmp_path: Path) -> None:
     """The standalone script must reproduce shipped WAVs with no audio extras."""

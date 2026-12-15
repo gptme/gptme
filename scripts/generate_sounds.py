@@ -39,7 +39,7 @@ SOUNDS = {
     "page_turn": (410, 0.0235),
     "file_write": (173, 0.028),
     "seashell_click": (79, 0.027),
-    "camera_shutter": (121, 0.030),
+    "camera_shutter": (206, 0.026),
     "sawing": (114, 0.029),
     "drilling": (152, 0.027),
     "dispatch": (190, 0.036),
@@ -180,6 +180,51 @@ def _page_turn(clip: Clip) -> None:
         )
 
 
+def _camera_shutter(clip: Clip) -> None:
+    """A reflex camera's release, moving shutter and damped mirror return."""
+    hit, brush = clip.strike, clip.brush
+    # Short, inharmonic resonances shared by moving parts in the same housing.
+    housing: Modes = (
+        (1, 1, 1),
+        (1.56, 0.69, 1.3),
+        (2.47, 0.65, 1.7),
+        (3.86, 0.51, 2.1),
+        (5.5, 0.40, 3.8),
+    )
+
+    # Latch releases, then the mirror flips up against its stop.
+    brush(0, 21, 2860, 0.49, seed=12, attack=2, width=0.76)
+    hit(1, 21, 1528, 0.57, housing, attack=1, bend=0.13)
+    brush(5, 37, 1240, 0.58, seed=7, attack=13, width=0.70)
+    brush(12, 33, 656, 0.84, seed=48, attack=10, width=0.67)
+    brush(17, 21, 3650, 0.69, seed=6, attack=1.6)
+    hit(17, 50, 403, 0.77, housing, attack=1.5, bend=0.21, decay=4.4)
+    hit(25, 31, 1163, 0.39, housing, attack=1, bend=-0.09)
+
+    # After the exposure, the curtain zips across with a rising spring sound.
+    brush(71, 54, 2080, 0.49, seed=63, attack=27, width=0.73)
+    brush(83, 50, 3160, 0.50, seed=54, attack=23, width=0.75)
+    hit(79, 56, 1360, 0.69, WOOD, attack=13, bend=-0.64, decay=1.75)
+    hit(87, 50, 1750, 0.52, WOOD, attack=12, bend=-0.64, decay=1.88)
+    travel = ((83, 0.77), (95, 0.64), (106, 0.41), (115, 0.49), (123, 0.47))
+    for i, (start, gain) in enumerate(travel):
+        hit(start, 17, 1040 + 86 * i, gain, housing, attack=1, bend=0.21)
+
+    # Heavier return and progressively smaller, closer rebounds.
+    brush(112, 44, 541, 0.92, seed=50, attack=18, width=0.73)
+    brush(119, 49, 1330, 0.53, seed=70, attack=15, width=0.67)
+    hit(130, 66, 338, 0.91, housing, attack=1.5, bend=0.16, decay=4.2)
+    brush(131, 29, 3210, 0.73, seed=19, attack=1.7)
+    hit(137, 36, 867, 0.60, housing, attack=1.1, bend=0.08)
+    rebounds = ((148, 0.60), (160, 0.41), (168, 0.26), (174, 0.20))
+    for i, (start, gain) in enumerate(rebounds):
+        hit(start, 29, 1380 - i * 195, gain, housing, attack=1, bend=0.06)
+        brush(start, 17, 2390, gain * 0.72, seed=26 + i, attack=1.6)
+
+    # Round off coincident transients before levelling the whole mechanism.
+    clip.samples = [math.tanh(0.36 * x) for x in clip.samples]
+
+
 def render(
     name: str, *, duration: float | None = None, frequency: float = 587.33
 ) -> list[float]:
@@ -202,11 +247,7 @@ def render(
         brush(0, 24, 2350, 0.38, seed=33, attack=2.7)
         hit(0, 69, 388, 0.4, WOOD, attack=1.5, bend=0.1, decay=4)
     elif name == "camera_shutter":
-        # Two halves of a mechanical shutter, the second heavier and lower.
-        brush(0, 29, 2490, 0.45, seed=31, attack=2)
-        hit(0, 38, 1320, 0.76, WOOD, attack=2.8, decay=2.3)
-        brush(52, 39, 1780, 0.54, seed=32, attack=3)
-        hit(54, 67, 622, 0.93, WOOD, attack=3, bend=0.19, decay=2.3)
+        _camera_shutter(clip)
     elif name == "sawing":
         # Direct action. One springy, hollow upward scoop.
         hit(0, 114, 880, modes=WOOD, bend=-0.43, attack=9, decay=2.7)

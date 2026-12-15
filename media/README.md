@@ -24,7 +24,7 @@ harness, run `gptme-util sound list` and `gptme-util sound play page_turn`.
 | Read or search | `page_turn` | `read` | A corner lifts, the sheet sweeps over and settles |
 | Write or edit | `file_write` | | Pencil strokes and a wooden stop |
 | Shell | `seashell_click` | | A single dry tap |
-| Screenshot or look | `camera_shutter` | `camera` | Two shutter clicks |
+| Screenshot or look | `camera_shutter` | `camera` | Light shutter release, then a springy mirror snap |
 | General action | `sawing` | `action` | One hollow pluck that bends up |
 | Python or test run | `drilling` | | Three rising ticks |
 | Subagent starts | `dispatch` | `dispatch` | Two separated notes rising a fifth |
