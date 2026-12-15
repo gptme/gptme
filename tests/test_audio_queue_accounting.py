@@ -75,6 +75,9 @@ def test_wait_for_audio_does_not_drain_stalled_cues(
 
     monkeypatch.setattr(sound, "audio_queue", queue.Queue())
     monkeypatch.setattr(sound, "playback_thread", None)
+    monkeypatch.setattr(sound, "_pending_data", {})
+    monkeypatch.setattr(sound, "_data_progress", 0)
+    monkeypatch.setattr(sound, "_AUDIO_WAIT_TIMEOUT", 3.0)
     monkeypatch.setattr(sound, "is_cmd_audio_available", lambda: not speech_first)
     monkeypatch.setattr(sound, "is_sounddevice_available", lambda: speech_first)
     monkeypatch.setattr(sound, "play_with_system_command_blocking", play)
@@ -209,6 +212,8 @@ def test_blocking_speech_does_not_wait_for_later_cues(
     monkeypatch.setattr(sound, "audio_queue", queue.Queue())
     monkeypatch.setattr(sound, "playback_thread", None)
     monkeypatch.setattr(sound, "_pending_data", {})
+    monkeypatch.setattr(sound, "_data_progress", 0)
+    monkeypatch.setattr(sound, "_AUDIO_WAIT_TIMEOUT", 3.0)
     monkeypatch.setattr(sound, "is_cmd_audio_available", lambda: False)
     monkeypatch.setattr(sound, "is_sounddevice_available", lambda: True)
     monkeypatch.setattr(sound, "play_with_sounddevice", play)

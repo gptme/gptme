@@ -229,8 +229,13 @@ def play_audio_data(data: Any, sample_rate: int, block: bool = False):
         if block:
             # Wait for this buffer only; cues share the queue and have their
             # own player timeout, so joining the queue would wait on them too.
+            # Bounded like shutdown, in case the device or worker stalls.
             with _data_done:
-                _data_done.wait_for(lambda: id(item) not in _pending_data)
+                if not _data_done.wait_for(
+                    lambda: id(item) not in _pending_data,
+                    timeout=_AUDIO_WAIT_TIMEOUT,
+                ):
+                    log.debug("Timed out waiting for audio data")
 
     except Exception as e:
         log.error(f"Failed to play audio: {e}")
