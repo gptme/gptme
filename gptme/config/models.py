@@ -217,6 +217,7 @@ class MCPConfig:
     # configs are explicit, including merged configs returned by Config.mcp.
     enabled_declared: bool = field(default=True, repr=False, compare=False)
     auto_start_declared: bool = field(default=True, repr=False, compare=False)
+    servers_declared: bool = field(default=True, repr=False, compare=False)
 
     def to_dict(self) -> dict:
         """Serialize only the on-disk ``[mcp]`` schema.
@@ -237,6 +238,7 @@ class MCPConfig:
         """Create a MCPConfig instance from a dictionary. Warns about unknown keys."""
         enabled_declared = "enabled" in doc
         auto_start_declared = "auto_start" in doc
+        servers_declared = "servers" in doc
         enabled = doc.pop("enabled", False)
         auto_start = doc.pop("auto_start", False)
         raw_servers = doc.pop("servers", [])
@@ -258,6 +260,7 @@ class MCPConfig:
             servers=servers,
             enabled_declared=enabled_declared,
             auto_start_declared=auto_start_declared,
+            servers_declared=servers_declared,
         )
 
 
@@ -737,7 +740,8 @@ def _merge_mcp(base: MCPConfig | None, override: MCPConfig | None) -> MCPConfig 
     A key the override did not declare (``enabled``, ``auto_start``) inherits
     from ``base``; replacing the whole object would leave it undeclared, so the
     written ``gptme.toml`` would omit it and read back as ``False``. Servers
-    come from the override when it lists any, else from ``base``.
+    come from the override when it declares ``servers`` (even an empty list,
+    which clears them), else from ``base``.
     """
     if base is None or override is None:
         return override
@@ -746,9 +750,10 @@ def _merge_mcp(base: MCPConfig | None, override: MCPConfig | None) -> MCPConfig 
         auto_start=(
             override.auto_start if override.auto_start_declared else base.auto_start
         ),
-        servers=override.servers or base.servers,
+        servers=override.servers if override.servers_declared else base.servers,
         enabled_declared=base.enabled_declared or override.enabled_declared,
         auto_start_declared=base.auto_start_declared or override.auto_start_declared,
+        servers_declared=base.servers_declared or override.servers_declared,
     )
 
 
