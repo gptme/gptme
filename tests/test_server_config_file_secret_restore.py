@@ -134,3 +134,45 @@ def test_moving_an_inline_name_key_keeps_the_secret(client, isolate_user_config)
     )
     servers = tomllib.loads(isolate_user_config.read_text())["mcp"]["servers"]
     assert servers == [{"command": "srv", "env": {"TOKEN": "A"}, "name": "s"}]
+
+
+@pytest.mark.parametrize("remove_comment", [True, False])
+@pytest.mark.parametrize(
+    "url", ['"http://h/v1"', '"http://h/v1#fragment"', "'http://h/v1#fragment'"]
+)
+def test_trailing_comment_does_not_shift_the_live_secret(
+    client, isolate_user_config, remove_comment, url
+):
+    prefix = '[[providers]]\nname = "x"\n'
+    base = "base_url = " + url
+    comment = '  # old: api_key = "sk-old"'
+    original = (
+        prefix + base + (comment if remove_comment else "") + '\napi_key = "sk-new"\n'
+    )
+    isolate_user_config.write_text(original)
+
+    def edit(text):
+        if remove_comment:
+            return text.replace('  # old: api_key = "***"', "")
+        return text.replace(base, base + '  # old: api_key = "***"')
+
+    _save_as_shown(client, edit)
+    assert (
+        tomllib.loads(isolate_user_config.read_text())["providers"][0]["api_key"]
+        == "sk-new"
+    )
+
+
+@pytest.mark.parametrize("secret", [r'"x\\"', "'x\\'", r'"x\\\\"'])
+def test_inline_secret_ending_in_backslash_roundtrips(
+    client, isolate_user_config, secret
+):
+    original = (
+        '[mcp]\nservers = [{ name = "a", command = "a", env = { TOKEN = '
+        + secret
+        + ' } }, { name = "b", command = "b", env = { TOKEN = "y" } }]\n'
+    )
+    tomllib.loads(original)  # Check the literal input is valid TOML.
+    isolate_user_config.write_text(original)
+    _save_as_shown(client)
+    assert isolate_user_config.read_text() == original

@@ -684,8 +684,10 @@ _NAME_LINE_RE = re.compile(r"""^\s*name\s*=\s*(["'])(.*?)\1""")
 _INLINE_NAME_RE = re.compile(r"""\bname\s*=\s*(["'])(.*?)\1""")
 
 
-def _inline_entries(line: str) -> list[tuple[int, int, str | None]]:
-    """The outermost inline tables on a line: (start, end, own ``name``).
+def _inline_entries(line: str) -> tuple[list[tuple[int, int, str | None]], int]:
+    """Return outermost inline tables and the unquoted comment's start (or EOF).
+
+    Each table is (start, end, own ``name``).
 
     The name is the ``name = ...`` key directly inside the table (not in a
     nested table), wherever it appears in the table, since inline-table keys
@@ -694,14 +696,21 @@ def _inline_entries(line: str) -> list[tuple[int, int, str | None]]:
     depth_at: list[int] = []
     spans: list[list] = []
     depth, quote = 0, ""
+    escaped = False
+    comment_start = len(line)
     for i, ch in enumerate(line):
         depth_at.append(depth)
         if quote:
-            if ch == quote and line[i - 1] != "\\":
+            if escaped:
+                escaped = False
+            elif quote == '"' and ch == "\\":
+                escaped = True
+            elif ch == quote:
                 quote = ""
         elif ch in "\"'":
             quote = ch
         elif ch == "#":
+            comment_start = i
             break
         elif ch == "{":
             depth += 1
@@ -722,7 +731,7 @@ def _inline_entries(line: str) -> list[tuple[int, int, str | None]]:
             None,
         )
         entries.append((start, end, name))
-    return entries
+    return entries, comment_start
 
 
 def _secret_slots(text: str) -> list[list[tuple[tuple, re.Match]]]:
@@ -774,8 +783,7 @@ def _secret_slots(text: str) -> list[list[tuple[tuple, re.Match]]]:
         if not _SECTION_HEADER_RE.match(line):
             # Commented-out secrets get their own slots, so adding or deleting
             # a comment does not shift the occurrence of a live key.
-            comment = line.lstrip().startswith("#")
-            entries = _inline_entries(line)
+            entries, comment_start = _inline_entries(line)
             matches = sorted(
                 (m for pat in _SECRET_KEY_PATTERNS for m in pat.finditer(line)),
                 key=lambda m: m.start(),
@@ -793,6 +801,7 @@ def _secret_slots(text: str) -> list[list[tuple[tuple, re.Match]]]:
                     (n for a, b, n in entries if a < m.start() < b),
                     None,
                 )
+                comment = m.start() >= comment_start
                 where = (ids[table_of_line[i]], entry, "#" * comment + key)
                 slots.append(((*where, occurrences.get(where, 0)), m))
                 occurrences[where] = occurrences.get(where, 0) + 1
