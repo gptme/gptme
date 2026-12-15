@@ -312,6 +312,53 @@ class TestPerTurnTranscript:
         assert tool["content"] == text
         assert tool["metadata"]["voice_call"]["tool_call"] == kept
 
+    def test_tool_call_revision_updates_metadata_without_changing_text(
+        self, client: FlaskClient
+    ) -> None:
+        conv = f"test-voice-{uuid.uuid4().hex[:8]}"
+        turn = {"role": "system", "turn_id": "webui-abc:tool:0"}
+        first = {"name": "look", "status": "ok", "duration_s": 2.21, "at": "first"}
+        final = {**first, "duration_s": 2.24, "at": "final"}
+        self._post(client, conv, [{**turn, "tool_call": first}])
+        resp = self._post(client, conv, [{**turn, "tool_call": final}])
+        assert resp.status_code == 200
+        assert resp.get_json()["messages_revised"] == 1
+        log = client.get(f"/api/v2/conversations/{conv}").get_json()["log"]
+        (tool,) = [m for m in log if (m.get("metadata") or {}).get("voice_call")]
+        assert tool["content"] == "Voice tool call: look → ok (2.2s)"
+        assert tool["metadata"]["voice_call"]["tool_call"] == final
+        assert (
+            self._post(client, conv, [{**turn, "tool_call": final}]).get_json()[
+                "status"
+            ]
+            == "already_acked"
+        )
+
+    @pytest.mark.parametrize("existing", [False, True], ids=["new", "existing"])
+    def test_tool_call_batch_keeps_latest_same_role_state(
+        self, client: FlaskClient, existing: bool
+    ) -> None:
+        conv = f"test-voice-{uuid.uuid4().hex[:8]}"
+        turn = {"role": "system", "turn_id": "webui-abc:tool:0"}
+        running = {**turn, "tool_call": {"name": "look", "status": "running"}}
+        done = {**turn, "tool_call": {"name": "look", "status": "ok"}}
+        if existing:
+            self._post(client, conv, [running])
+        resp = self._post(
+            client,
+            conv,
+            [running, done, {**turn, "role": "user", "text": "different role"}],
+        )
+        assert resp.status_code == 200
+        assert (
+            resp.get_json()["messages_revised" if existing else "messages_added"] == 1
+        )
+        log = client.get(f"/api/v2/conversations/{conv}").get_json()["log"]
+        (tool,) = [m for m in log if (m.get("metadata") or {}).get("voice_call")]
+        assert tool["role"] == "system"
+        assert tool["content"] == "Voice tool call: look → ok"
+        assert tool["metadata"]["voice_call"]["tool_call"] == done["tool_call"]
+
     def test_revised_turn_is_updated_in_place(self, client: FlaskClient):
         """A provider revision (longer final text for the same turn) replaces the
         posted text instead of being dropped as already posted."""
