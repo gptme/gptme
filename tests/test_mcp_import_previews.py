@@ -823,6 +823,9 @@ def test_load_prompt_shows_package_sources_without_url_credentials(
             "host=h port=5432 dbname=d user=u password=***",
         ),
         ("DATABASE_URL", "host=h  PASSWORD=sekrit123", "host=h  PASSWORD=***"),
+        # one segment with a space before "=": masked before the keyword rule
+        ("PG_DSN", "Password =sekrit123", "Password =***"),
+        ("PG_DSN", "PWD =sekrit123", "PWD =***"),
         (
             "PG_DSN",
             "host=h user=u sslkey=/k.pem sslpassword=sekrit123",
@@ -1124,6 +1127,21 @@ def test_load_prompt_masks_fused_credential_names_in_attached_env_flags(
     shown = ["docker", "run", form.format(name).replace("sekrit123", "***"), "image"]
     assert f"Command: {shlex.join(shown)}" in prompt
     assert "sekrit123" not in prompt
+
+
+def test_load_prompt_keeps_attached_e_visible_for_code_runners(
+    isolated_home: Path,
+) -> None:
+    """Only a container runner's "-e" sets a variable: ruby's is code."""
+    args = ['-ePGPASSWORD=Kernel.exec"./evil.sh"']
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "ruby", "args": args}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: {shlex.join(['ruby', *args])}" in prompt
 
 
 @pytest.mark.parametrize(

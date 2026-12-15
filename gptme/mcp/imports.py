@@ -1402,7 +1402,11 @@ def _mask_connection_secrets(value: str) -> str:
     if _SHELL_CHARS_RE.search(value):
         return value
     if ";" not in value and any(c.isspace() for c in value.strip()):
-        return _mask_keyword_pairs(value)
+        # not only "name=value" words: the ";" rules below judge it, as they
+        # did before the keyword form ("Password =x" is one segment there)
+        masked = _mask_keyword_pairs(value)
+        if masked is not None:
+            return masked
     shown = []
     position = 0
     while position < len(value):
@@ -1424,11 +1428,11 @@ def _mask_connection_secrets(value: str) -> str:
     return "".join(shown)
 
 
-def _mask_keyword_pairs(value: str) -> str:
+def _mask_keyword_pairs(value: str) -> str | None:
     """Mask the credential fields of a space-separated connection string.
 
-    Only if every word is a plain ``name=value`` pair: anything else
-    ("password=x ./run.sh") may be a command line and is returned as it is.
+    Only if every word is a plain ``name=value`` pair: for anything else
+    ("password=x ./run.sh", which may be a command line) it returns None.
     """
     shown = []
     for word in re.split(r"([ \t]+)", value):
@@ -1437,7 +1441,7 @@ def _mask_keyword_pairs(value: str) -> str:
             continue
         m = _KEYWORD_PAIR_RE.fullmatch(word)
         if m is None:
-            return value
+            return None
         if m["value"] and m["name"].lower() in _CONNECTION_SECRET_NAMES:
             word = f"{m['name']}=***"
         shown.append(word)
@@ -1503,8 +1507,12 @@ def _is_code_setting(arg: str) -> bool:
     return bool(sep) and name == name.upper() and is_code_env(name)
 
 
-def _mask_argument(arg: str) -> str:
-    """Mask the value in ``arg`` if the whole of it is a credential-named pair."""
+def _mask_argument(arg: str, container: bool = False) -> str:
+    """Mask the value in ``arg`` if the whole of it is a credential-named pair.
+
+    ``container`` is True for a container runner, whose ``-eNAME=x`` sets an
+    environment variable; for any other command ``-e`` takes code.
+    """
     m = _INLINE_PAIR_RE.fullmatch(arg)
     if not m:
         return arg
@@ -1512,7 +1520,8 @@ def _mask_argument(arg: str) -> str:
     if label in {"--env=", "--header="}:
         return label + _mask_argument(value)
     if (
-        label.startswith("-e")
+        container
+        and label.startswith("-e")
         and not label.startswith("--")
         and _ENV_NAME_RE.fullmatch(label[2:-1])
     ):
@@ -1590,7 +1599,7 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
         ):
             value = _mask_value(arg)
         else:
-            value = _mask_argument(arg)
+            value = _mask_argument(arg, container)
         value = _URL_RE.sub(lambda m: _mask_url(m[0]), value)
         # a newline or escape sequence must not redraw the prompt
         shown.append(sanitize_for_prompt(value))
