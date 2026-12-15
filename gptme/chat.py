@@ -602,6 +602,11 @@ def _run_chat_loop_inner(
                 ):
                     # A stopped response is not permission to keep waiting.
                     drain_window.closed = True
+                    if _ended_on_user_interrupt(manager.log):
+                        # Ctrl-C stops the whole chain, as in the
+                        # KeyboardInterrupt handler below: queued prompts must
+                        # not start generating again on their own.
+                        prompt_queue.clear()
             else:
                 # Get user input or exit if non-interactive
                 if not interactive:
@@ -1224,6 +1229,20 @@ def _turn_reply_completed(log: Log) -> bool:
         "",
     )
     return bool(last_content.strip()) and not _has_pending_tooluse(log)
+
+
+def _ended_on_user_interrupt(log: Log) -> bool:
+    """Whether the turn ended on Ctrl-C, not a decline or a max-steps stop.
+
+    TURN_POST hooks (pre-commit, autocommit) append their output after the
+    interrupt marker, so scan the trailing system messages, not just the last.
+    """
+    for msg in reversed(log.messages):
+        if msg.role != "system":
+            return False
+        if msg.content == INTERRUPT_CONTENT:
+            return True
+    return False
 
 
 def _close_interrupted_tool_calls(manager: LogManager, *, quiet: bool = False) -> bool:
