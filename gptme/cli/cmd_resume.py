@@ -185,6 +185,20 @@ def _tools_used(session_dir: Path) -> list[str]:
     return tools
 
 
+def _session_record(session_dir: Path) -> dict[str, object]:
+    """Return the JSON metadata record for *session_dir*."""
+    mtime_ts = (session_dir / "conversation.jsonl").stat().st_mtime
+    return {
+        "session": str(session_dir),
+        "name": _session_name(session_dir),
+        "last_active": datetime.fromtimestamp(mtime_ts, tz=timezone.utc).strftime(
+            "%Y-%m-%d %H:%M UTC"
+        ),
+        "has_task": _user_message(session_dir) is not None,
+        "tools_used": _tools_used(session_dir),
+    }
+
+
 def synthesize_prompt(session_dir: Path, max_chars: int = 3000) -> str:
     """Build a <<RESUMED SESSION>> bootstrap prompt from *session_dir*.
 
@@ -274,7 +288,10 @@ def synthesize_prompt(session_dir: Path, max_chars: int = 3000) -> str:
     type=click.Choice(["prompt", "json"], case_sensitive=False),
     default="prompt",
     show_default=True,
-    help="Output format: 'prompt' (default) or 'json' metadata.",
+    help=(
+        "Output format: 'prompt' (default) or 'json' metadata. "
+        "With --list, 'json' prints an array of session records."
+    ),
 )
 def resume(
     do_list: bool,
@@ -290,6 +307,7 @@ def resume(
     \b
         gptme -- "$(gptme-resume)"
         gptme-resume --last 1 --output json
+        gptme-resume --list --output json
     """
     if not do_list and session_path is not None:
         session_dir = Path(session_path)
@@ -306,6 +324,12 @@ def resume(
 
         sessions = _list_sessions(logs_dir, n=20 if do_list else None)
         if do_list:
+            if output_fmt == "json":
+                records = [
+                    {"index": i, **_session_record(s)} for i, s in enumerate(sessions)
+                ]
+                click.echo(json.dumps(records, indent=2))
+                return
             if not sessions:
                 click.echo("No sessions found.", err=True)
                 return
@@ -332,25 +356,7 @@ def resume(
         session_dir = sessions[last]
 
     if output_fmt == "json":
-        name = _session_name(session_dir)
-        mtime_ts = (session_dir / "conversation.jsonl").stat().st_mtime
-        mtime = datetime.fromtimestamp(mtime_ts, tz=timezone.utc).strftime(
-            "%Y-%m-%d %H:%M UTC"
-        )
-        has_task = _user_message(session_dir) is not None
-        tools = _tools_used(session_dir)
-        click.echo(
-            json.dumps(
-                {
-                    "session": str(session_dir),
-                    "name": name,
-                    "last_active": mtime,
-                    "has_task": has_task,
-                    "tools_used": tools,
-                },
-                indent=2,
-            )
-        )
+        click.echo(json.dumps(_session_record(session_dir), indent=2))
     else:
         try:
             prompt = synthesize_prompt(session_dir, max_chars=max_chars)
