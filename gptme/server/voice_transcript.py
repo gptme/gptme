@@ -12,6 +12,8 @@ import re
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from ..message import Message
 
 _TOOL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
@@ -69,6 +71,42 @@ def parse_voice_turn(
     if not text or role not in ("user", "assistant"):
         return None
     return ("user" if role == "user" else "assistant"), text, None
+
+
+def seen_voice_turns(
+    messages: Iterable[Message], call_sid: str
+) -> dict[str, tuple[str, str, dict | None]]:
+    """Stored role, text and structured tool call for each turn in this call."""
+    seen: dict[str, tuple[str, str, dict | None]] = {}
+    for msg in messages:
+        voice = (msg.metadata or {}).get("voice_call") or {}
+        turn_id = voice.get("turn_id")
+        if voice.get("call_sid") == call_sid and isinstance(turn_id, str) and turn_id:
+            tool_call = voice.get("tool_call")
+            seen[turn_id] = (
+                msg.role,
+                msg.content,
+                tool_call if isinstance(tool_call, dict) else None,
+            )
+    return seen
+
+
+def voice_call_recorded(messages: Iterable[Message], call_sid: str) -> bool:
+    """Whether a post-call transcript has already been promoted."""
+    return any(
+        ((msg.metadata or {}).get("voice_call") or {}).get("call_sid") == call_sid
+        for msg in messages
+    )
+
+
+def revise_voice_message(msg: Message, text: str, tool_call: dict | None) -> Message:
+    """Replace a pending batch message, preserving its call and turn identifiers."""
+    return msg.replace(
+        content=text,
+        metadata=with_tool_call(msg, tool_call)
+        if tool_call is not None
+        else msg.metadata,
+    )
 
 
 def with_tool_call(msg: Message, tool_call: dict) -> dict:

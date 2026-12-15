@@ -2569,16 +2569,16 @@ class LogManager:
         revision. *metadata*, if given, maps a revised message to its new
         metadata. Returns whether anything changed.
         """
-        changed = self.update_messages(
-            lambda msg: (
-                msg.replace(
-                    content=content,
-                    **({"metadata": metadata(msg)} if metadata else {}),
-                )
-                if match(msg) and msg.content != content
-                else msg
-            )
-        )
+
+        def revise_message(msg: Message) -> Message:
+            if not match(msg):
+                return msg
+            new_metadata = metadata(msg) if metadata else msg.metadata
+            if msg.content == content and msg.metadata == new_metadata:
+                return msg
+            return msg.replace(content=content, metadata=new_metadata)
+
+        changed = self.update_messages(revise_message)
         if changed:
             # The event log sits beside the branch file: record the branch.
             self._write_event_log(

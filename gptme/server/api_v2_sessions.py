@@ -45,6 +45,7 @@ def _safe_session_id_for_log(session_id: str, max_len: int = 80) -> str:
     return _LOG_UNSAFE_RE.sub("?", session_id)[:max_len]
 
 
+from . import voice_transcript as voice
 from .approval_policy import (
     APPROVAL_POLICIES,
     POLICY_ASK,
@@ -97,7 +98,6 @@ from .session_step import (  # noqa: F401
     start_tool_execution,
     stop_session_health_monitor,
 )
-from .voice_transcript import parse_voice_turn, with_tool_call
 
 logger = logging.getLogger(__name__)
 
@@ -1750,31 +1750,24 @@ def api_conversation_transcript(conversation_id: str):
             # by turn), otherwise once per call (post-call promotion).
             # Full history, not the compacted view: a turn compacted out of
             # the view was still posted and must not be appended again.
-            seen_turns: dict[str, tuple[str, str]] = {}  # turn_id -> (role, text)
-            for msg in manager.history_log.messages:
-                voice_call = (msg.metadata or {}).get("voice_call")
-                if not voice_call or voice_call.get("call_sid") != call_sid:
-                    continue
-                if not per_turn:
-                    return flask.jsonify(
-                        {
-                            "status": "already_acked",
-                            "conversation_id": conversation_id,
-                            "messages_added": 0,
-                        }
-                    )
-                existing_turn_id = voice_call.get("turn_id")
-                if isinstance(existing_turn_id, str) and existing_turn_id:
-                    seen_turns[existing_turn_id] = (msg.role, msg.content)
+            seen_turns = voice.seen_voice_turns(manager.history_log.messages, call_sid)
+            if not per_turn and voice.voice_call_recorded(
+                manager.history_log.messages, call_sid
+            ):
+                return flask.jsonify(
+                    status="already_acked",
+                    conversation_id=conversation_id,
+                    messages_added=0,
+                )
 
             added: list[Message] = []
             # A provider can revise a turn after it was posted (e.g. a longer
             # final transcript for the same utterance): update it in place.
             revised: dict[str, str] = {}  # turn_id -> revised text
             revised_tool_calls: dict[str, dict] = {}
-            appended: set[str] = set()
+            appended: dict[str, int] = {}  # turn_id -> index in added
             for turn in turns:
-                parsed = parse_voice_turn(turn)
+                parsed = voice.parse_voice_turn(turn)
                 if parsed is None:  # empty, unknown role or raw system text
                     continue
                 role, text, tool_call = parsed
@@ -1782,9 +1775,19 @@ def api_conversation_transcript(conversation_id: str):
                 if turn_id and turn_id in seen_turns:
                     # A revision keeps the role: a re-posted id may not turn a
                     # server-built tool call into free text, or the reverse.
-                    seen_role, seen_text = seen_turns[turn_id]
-                    same_role = role == seen_role
-                    if turn_id not in appended and same_role and text != seen_text:
+                    seen_role, seen_text, seen_tool_call = seen_turns[turn_id]
+                    if role != seen_role or (text, tool_call) == (
+                        seen_text,
+                        seen_tool_call,
+                    ):
+                        continue
+                    seen_turns[turn_id] = (role, text, tool_call)
+                    if turn_id in appended:
+                        index = appended[turn_id]
+                        added[index] = voice.revise_voice_message(
+                            added[index], text, tool_call
+                        )
+                    else:
                         revised[turn_id] = text
                         if tool_call is not None:
                             revised_tool_calls[turn_id] = tool_call
@@ -1795,8 +1798,8 @@ def api_conversation_transcript(conversation_id: str):
                     metadata["tool_call"] = tool_call
                 if turn_id:
                     metadata["turn_id"] = turn_id
-                    seen_turns[turn_id] = (role, text)
-                    appended.add(turn_id)  # never revised twice per batch
+                    seen_turns[turn_id] = (role, text, tool_call)
+                    appended[turn_id] = len(added)
                 msg = Message(
                     role=role, content=text, metadata={"voice_call": metadata}
                 )
@@ -1815,7 +1818,7 @@ def api_conversation_transcript(conversation_id: str):
                     functools.partial(_is_turn, turn_id=turn_id),
                     text,
                     metadata=(
-                        functools.partial(with_tool_call, tool_call=tool_call)
+                        functools.partial(voice.with_tool_call, tool_call=tool_call)
                         if tool_call is not None
                         else None
                     ),
