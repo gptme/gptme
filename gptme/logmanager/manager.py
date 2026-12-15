@@ -843,10 +843,26 @@ class Log:
             live = Log.read_jsonl(output)
             size = live.persisted_size
             if size is None:
-                break
-            if size and not _jsonl_ends_with_newline(output):
-                # Another writer is mid-line: re-read rather than give up.
                 continue
+            separator = ""
+            if size and not _jsonl_ends_with_newline(output):
+                # An external editor can omit the final newline. Never seal a
+                # partial row left by an active writer; retry the snapshot.
+                raw = output.read_bytes()
+                if len(raw) != size:
+                    continue
+                last = raw.rsplit(b"\n", 1)[-1]
+                try:
+                    row = json.loads(last)
+                except (ValueError, UnicodeError):
+                    continue
+                if (
+                    not isinstance(row, dict)
+                    or "role" not in row
+                    or "content" not in row
+                ):
+                    continue
+                separator = "\n"
             # Do not count an identical row in the unchanged old prefix
             # as acknowledgement of a new append.
             start = 0
@@ -868,7 +884,7 @@ class Log:
                 return live
             payload = "".join(json.dumps(m.to_dict()) + "\n" for m in missing)
             status, _, written_id = _append_payload_if_size(
-                output, payload, size, live.persisted_file_id
+                output, separator + payload, size, live.persisted_file_id
             )
             if status != "mismatch":
                 saved = Log.read_jsonl(output)
