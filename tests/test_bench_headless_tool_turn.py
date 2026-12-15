@@ -9,6 +9,7 @@ import importlib.util
 import json
 import sys
 import threading
+import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -129,8 +130,14 @@ def test_stub_serves_catalog_and_classifies_requests(stub) -> None:
     assert aux.json()["choices"][0]["message"]["content"]
 
     requests.get(f"{url}/elsewhere", timeout=5)
-    kinds = [r.kind for r in state.requests]
+    # Requests are recorded on arrival, so the list is complete once the
+    # client has its response; ``done`` is stamped just after the last write.
+    with state.lock:
+        kinds = [r.kind for r in state.requests]
     assert kinds == ["catalog", "inference", "auxiliary", "unexpected"]
+    deadline = time.monotonic() + 5
+    while not all(r.done for r in state.requests) and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert all(r.done >= r.arrived for r in state.requests)
 
 

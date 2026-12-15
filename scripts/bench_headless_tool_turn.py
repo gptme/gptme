@@ -238,15 +238,23 @@ def make_stub_handler(state: StubState) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(data)
             self.wfile.flush()
 
+        # Each request is recorded on arrival, before any response byte is
+        # written: a client may return (or exit) as soon as it has read the
+        # response, so recording afterwards could race the reader.
         def do_GET(self) -> None:
-            req = Request("catalog", "GET", self.path, time.monotonic())
-            if self.path.rstrip("/").endswith("/models"):
+            catalog = self.path.rstrip("/").endswith("/models")
+            req = Request(
+                "catalog" if catalog else "unexpected",
+                "GET",
+                self.path,
+                time.monotonic(),
+            )
+            state.record(req)
+            if catalog:
                 self._json(200, _catalog())
             else:
-                req.kind = "unexpected"
                 self._json(404, {"error": "unexpected path"})
             req.done = time.monotonic()
-            state.record(req)
 
         def do_POST(self) -> None:
             arrived = time.monotonic()
@@ -254,9 +262,9 @@ def make_stub_handler(state: StubState) -> type[BaseHTTPRequestHandler]:
             body = json.loads(self.rfile.read(length) or b"{}")
             if not self.path.endswith("/chat/completions") or state.scenario is None:
                 req = Request("unexpected", "POST", self.path, arrived)
+                state.record(req)
                 self._json(404, {"error": "unexpected path"})
                 req.done = time.monotonic()
-                state.record(req)
                 return
             # Main-loop requests carry tool schemas (when tools are enabled)
             # and stream; auxiliary work (naming, summaries) does not.
@@ -270,6 +278,8 @@ def make_stub_handler(state: StubState) -> type[BaseHTTPRequestHandler]:
             if not main:
                 stage = "auxiliary"
                 req.stage = stage
+            state.record(req)
+            if not main:
                 self._json(
                     200,
                     {
@@ -305,7 +315,6 @@ def make_stub_handler(state: StubState) -> type[BaseHTTPRequestHandler]:
                 self.wfile.flush()
                 self.close_connection = True
             req.done = time.monotonic()
-            state.record(req)
 
     return Handler
 
@@ -467,8 +476,15 @@ def run_sample(
             p.read_text(errors="replace") for p in root.rglob("conversation.jsonl")
         )
 
-    with state.lock:
-        reqs = list(state.requests)
+    # A handler stamps ``done`` just after its last write; give a straggler a
+    # moment so no gap is computed against an unset timestamp.
+    deadline = time.monotonic() + 2
+    while True:
+        with state.lock:
+            reqs = list(state.requests)
+        if all(r.done for r in reqs) or time.monotonic() > deadline:
+            break
+        time.sleep(0.01)
     egress = trap.take()
     inference = sorted(
         (r for r in reqs if r.kind == "inference"), key=lambda r: r.arrived
