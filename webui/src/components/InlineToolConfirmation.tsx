@@ -26,6 +26,22 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 
+// Control characters plus bidi/zero-width format characters, which can hide or reorder text.
+const INVISIBLE_CHARS =
+  // eslint-disable-next-line no-control-regex
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
+
+/** Render control and bidi characters visibly (\n, \u{202e}) instead of acting on them. */
+function escapeInvisibleChars(text: string, keepNewlines = false): string {
+  return text.replace(INVISIBLE_CHARS, (ch) => {
+    if (keepNewlines && ch === '\n') return ch;
+    if (ch === '\n') return '\\n';
+    if (ch === '\r') return '\\r';
+    if (ch === '\t') return '\\t';
+    return `\\u{${ch.codePointAt(0)!.toString(16)}}`;
+  });
+}
+
 interface InlineToolConfirmationProps {
   pendingTool$: Observable<PendingTool | null>;
   onConfirm: () => Promise<void>;
@@ -257,7 +273,13 @@ export function InlineToolConfirmation({
 
   // Native calls have no args; their destination is the path kwarg.
   const { args, kwargs } = pendingTool.tooluse;
-  const displayArgs = args?.length ? args : typeof kwargs?.path === 'string' ? [kwargs.path] : null;
+  // A model-written path may hold newlines or bidi overrides that would push its real
+  // tail out of view, so show those characters escaped. Args keep their own newlines.
+  const displayArgs = args?.length
+    ? args.map((arg) => escapeInvisibleChars(arg, true))
+    : typeof kwargs?.path === 'string'
+      ? [escapeInvisibleChars(kwargs.path)]
+      : null;
 
   return (
     <div className="role-system mb-2 mt-2">
@@ -299,8 +321,9 @@ export function InlineToolConfirmation({
                     <span className="text-xs font-medium text-muted-foreground">Arguments:</span>
                     <CodeDisplay
                       code={formatArgs(displayArgs)}
-                      maxHeight="80px"
+                      maxHeight="120px"
                       showLineNumbers={false}
+                      wrap
                     />
                   </div>
                 )}

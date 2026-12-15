@@ -332,6 +332,37 @@ describe('InlineToolConfirmation — native kwargs preview', () => {
     expect(label.parentElement?.textContent).toContain('/tmp/elsewhere/notes.txt');
   });
 
+  it('shows newline and bidi characters in a native path escaped, wrapped in full', () => {
+    renderConfirmation({
+      pendingTool: makePendingTool({
+        tool: 'save',
+        args: null,
+        content: 'file body',
+        kwargs: { path: '/tmp/a\n/etc/\u202epasswd' },
+      }),
+    });
+
+    const text = screen.getByText('Arguments:').parentElement?.textContent ?? '';
+    expect(text).toContain('/tmp/a\\n/etc/\\u{202e}passwd');
+    expect(text).not.toContain('\u202e');
+    expect(document.querySelector('pre')?.className).toContain('whitespace-pre-wrap');
+  });
+
+  it('shows args, not kwargs.path, when a call carries both', () => {
+    renderConfirmation({
+      pendingTool: makePendingTool({
+        tool: 'save',
+        args: ['/tmp/from-args.txt'],
+        content: 'file body',
+        kwargs: { path: '/tmp/from-kwargs.txt' },
+      }),
+    });
+
+    const text = screen.getByText('Arguments:').parentElement?.textContent ?? '';
+    expect(text).toContain('/tmp/from-args.txt');
+    expect(text).not.toContain('from-kwargs');
+  });
+
   it('offers "Accept for this session" only when the host can save the policy', async () => {
     renderConfirmation();
     expect(screen.queryByRole('button', { name: /accept for this session/i })).toBeNull();
