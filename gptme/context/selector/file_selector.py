@@ -68,32 +68,48 @@ def get_git_status_files(workspace: Path) -> dict[Path, str]:
         - 'untracked': New files not yet tracked
     """
     try:
-        result = subprocess.run(
-            [GIT_CMD, "status", "--short"],
+        # Porcelain paths are repository-root-relative, even from a subdirectory.
+        root_result = subprocess.run(
+            [GIT_CMD, "rev-parse", "--show-toplevel"],
             cwd=workspace,
             capture_output=True,
-            text=True,
+            check=True,
+            timeout=30,
+        )
+        root = Path(os.fsdecode(root_result.stdout).removesuffix("\n"))
+        result = subprocess.run(
+            [GIT_CMD, "status", "--porcelain=v1", "-z"],
+            cwd=workspace,
+            capture_output=True,
             check=True,
             timeout=30,
         )
 
         status_map = {}
-        for line in result.stdout.splitlines():
-            if not line.strip():
+        entries = iter(os.fsdecode(result.stdout).split("\0"))
+        for entry in entries:
+            if not entry:
                 continue
 
-            # Format: "XY filename" where X=staged, Y=unstaged
-            status_code = line[:2]
-            filepath = line[3:].strip()
-            path = (workspace / filepath).resolve()
+            # NUL-delimited porcelain leaves paths unquoted, including whitespace.
+            # Rename/copy entries put the destination first, then a separate source.
+            status_code = entry[:2]
+            filepath = entry[3:]
+            if "R" in status_code or "C" in status_code:
+                next(entries, None)
+            path = (root / filepath).resolve()
 
-            # Determine status priority
-            if status_code[0] in ("M", "A", "D", "R"):
-                status_map[path] = "staged"
-            elif status_code[1] == "M":
-                status_map[path] = "modified"
-            elif status_code == "??":
+            # Determine status priority. Unmerged (UU/AA/DD/AU/UA/DU/UD),
+            # intent-to-add (" A") and typechange (" T") entries are active work
+            # too, and the hybrid fallback uses membership as its filter.
+            if status_code == "??":
                 status_map[path] = "untracked"
+            elif "U" in status_code or status_code in ("AA", "DD"):
+                status_map[path] = "modified"
+            elif status_code[0] in ("M", "A", "D", "R", "C", "T"):
+                status_map[path] = "staged"
+            elif status_code[1] in ("M", "T", "A"):
+                status_map[path] = "modified"
 
         return status_map
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
@@ -309,6 +325,25 @@ def select_relevant_files(
             candidates=ranked,
             max_results=max_files,
         )
+        if (
+            not selected
+            and ranked
+            and isinstance(selector, HybridSelector)
+            and not selector.rule_selector.select(
+                query=query, candidates=ranked, max_results=config.max_candidates
+            )
+        ):
+            # The keyword pre-filter only sees terms from the last few messages,
+            # so files ranked by older mentions or git status can all be dropped
+            # before the LLM ever sees them. Keep those signals in scored order,
+            # but don't fill context with unrelated clean workspace files
+            # (gptme/gptme#5138 item 9). An empty LLM refinement stays empty.
+            logger.debug("Hybrid pre-filter kept no files, using active scored files")
+            return [
+                item.path
+                for item, _ in scored_items
+                if item.mention_count > 0 or item.path in git_status_map
+            ][:max_files]
         return [cast(FileItem, item).path for item in selected]
     except Exception as e:
         logger.error(f"Context selector failed: {e}, falling back to scored ranking")

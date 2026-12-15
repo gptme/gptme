@@ -1,5 +1,7 @@
 """Tests for file context selector integration."""
 
+import os
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -243,6 +245,174 @@ class TestSelectRelevantFiles:
         # old.py should rank first despite being older (3 mentions vs 1)
         assert selected[0] == temp_files["old_py"]
 
+    @pytest.mark.slow
+    def test_hybrid_keeps_ranked_files_when_recent_messages_lack_keywords(
+        self, tmp_path: Path
+    ) -> None:
+        """Mentions older than the query window must not empty the hybrid result.
+
+        The keyword pre-filter only sees the last five messages, so a file ranked
+        by earlier mentions used to come back as ``[]`` (gptme/gptme#5138 item 9).
+        """
+        ws = tmp_path
+        subprocess.run(["git", "init", "-q", str(ws)], check=True)
+        module = ws / "important_module.py"
+        module.write_text("x = 1\n")
+        (ws / "other.py").write_text("y = 2\n")
+        subprocess.run(["git", "-C", str(ws), "add", module.name], check=True)
+        msgs = [
+            Message("user", "look at important_module.py", files=[module])
+            for _ in range(5)
+        ]
+        # Short acknowledgments produce an empty query regardless of basetemp's
+        # path keywords, so this always exercises the empty pre-filter branch.
+        msgs += [Message("assistant", "done")] * 4
+        msgs.append(Message("user", "ok"))
+
+        rule = select_relevant_files(
+            msgs,
+            workspace=ws,
+            use_selector=True,
+            config=FileSelectorConfig(strategy="rule"),
+        )
+        with patch("gptme.llm.reply") as reply:
+            hybrid = select_relevant_files(
+                msgs,
+                workspace=ws,
+                use_selector=True,
+                config=FileSelectorConfig(strategy="hybrid"),
+            )
+
+        reply.assert_not_called()
+        assert rule == [module]
+        assert hybrid == rule
+
+    @pytest.mark.slow
+    @pytest.mark.parametrize("subdirectory", [False, True])
+    @pytest.mark.parametrize(
+        "signal", ["mentioned", "staged", "modified", "renamed", "none"]
+    )
+    @pytest.mark.parametrize(
+        "filename",
+        [
+            "important_module.py",
+            "café.py",
+            "with space.py",
+            " leading.py",
+            pytest.param(
+                'with"quote.py',
+                marks=pytest.mark.skipif(
+                    os.name == "nt", reason="Invalid Windows filename"
+                ),
+            ),
+            pytest.param(
+                "with\\backslash.py",
+                marks=pytest.mark.skipif(
+                    os.name == "nt", reason="Backslash is a Windows separator"
+                ),
+            ),
+            pytest.param(
+                "with\nnewline.py",
+                marks=pytest.mark.skipif(
+                    os.name == "nt", reason="Invalid Windows filename"
+                ),
+            ),
+        ],
+    )
+    def test_hybrid_fallback_excludes_unrelated_clean_files(
+        self, tmp_path: Path, signal: str, filename: str, subdirectory: bool
+    ) -> None:
+        """An empty pre-filter retains active files, not arbitrary workspace files."""
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        ws = tmp_path / "pkg" if subdirectory else tmp_path
+        ws.mkdir(exist_ok=True)
+        module = ws / ("original.py" if signal == "renamed" else filename)
+        module.write_text("x = 1\n")
+        unrelated = ws / "unrelated.py"
+        unrelated.write_text("y = 2\n")
+        subprocess.run(["git", "-C", str(ws), "add", "."], check=True)
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(ws),
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "-qm",
+                "Initial files",
+            ],
+            check=True,
+        )
+        msgs = []
+        if signal == "mentioned":
+            msgs = [Message("user", "look at important_module.py", files=[module])]
+        elif signal == "renamed":
+            subprocess.run(
+                ["git", "-C", str(ws), "mv", module.name, filename], check=True
+            )
+            module = ws / filename
+        elif signal in {"staged", "modified"}:
+            module.write_text("x = 3\n")
+            if signal == "staged":
+                subprocess.run(["git", "-C", str(ws), "add", module.name], check=True)
+
+        # These are actual keyword-less turns through query=None, not a mock of
+        # HybridSelector. Even a basetemp containing query words cannot match.
+        msgs += [Message("assistant", "done")] * 4 + [Message("user", "ok")]
+
+        with patch("gptme.llm.reply") as reply:
+            selected = select_relevant_files(
+                msgs,
+                workspace=ws,
+                max_files=2,
+                use_selector=True,
+                config=FileSelectorConfig(strategy="hybrid"),
+            )
+
+        reply.assert_not_called()
+        assert selected == ([] if signal == "none" else [module])
+
+    @pytest.mark.parametrize("signal", ["mentioned", "staged", "modified", "none"])
+    def test_hybrid_fallback_without_git_processes(
+        self, temp_files: dict[str, Path], signal: str
+    ) -> None:
+        """Keep the fallback covered in PR CI, which excludes process-spawning tests."""
+        module = temp_files["recent_py"]
+        msgs = (
+            [Message("user", "look at recent.py", files=[module])]
+            if signal == "mentioned"
+            else []
+        )
+        msgs += [Message("assistant", "done")] * 4 + [Message("user", "ok")]
+        status = {module: signal} if signal in {"staged", "modified"} else {}
+        with (
+            patch(
+                "gptme.context.selector.file_selector.get_workspace_files",
+                return_value=list(temp_files.values()),
+            ),
+            patch(
+                "gptme.context.selector.file_selector.get_git_status_files",
+                return_value=status,
+            ),
+            patch("gptme.llm.reply") as reply,
+        ):
+            selected = select_relevant_files(
+                msgs,
+                workspace=module.parent,
+                max_files=2,
+                use_selector=True,
+                config=FileSelectorConfig(strategy="hybrid"),
+            )
+        reply.assert_not_called()
+        assert selected == ([] if signal == "none" else [module])
+
     @pytest.mark.parametrize(
         ("response_content", "falls_back"),
         [("I could not select files", True), ("<selected></selected>", False)],
@@ -320,6 +490,74 @@ class TestSelectRelevantFiles:
         assert selected == picked
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("signal", "filename"),
+    [
+        ("unmerged", "conflict.py"),
+        ("intent-to-add", "intent.py"),
+    ],
+)
+def test_hybrid_fallback_keeps_unmerged_and_intent_to_add_files(
+    tmp_path: Path, signal: str, filename: str
+) -> None:
+    """Active-but-unstaged git states survive the hybrid fallback filter.
+
+    The filter is membership in `get_git_status_files`, so an unmerged conflict
+    or a `git add -N` file is the only relevant file in a keyword-less turn
+    (gptme/gptme#6303 P2). Worktree typechanges are covered at the parser level:
+    `get_workspace_files` resolves a symlink to its target, so the candidate set
+    already holds the resolved path.
+    """
+    git = [
+        "git",
+        "-C",
+        str(tmp_path),
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ]
+    subprocess.run(["git", "init", "-q", "-b", "master", str(tmp_path)], check=True)
+    (tmp_path / "unrelated.py").write_text("y = 2\n")
+    subprocess.run(git + ["add", "unrelated.py"], check=True)
+    subprocess.run(git + ["commit", "-qm", "Unrelated file"], check=True)
+
+    module = tmp_path / filename
+    if signal == "unmerged":
+        module.write_text("base\n")
+        subprocess.run(git + ["add", filename], check=True)
+        subprocess.run(git + ["commit", "-qm", "Base"], check=True)
+        subprocess.run(git + ["checkout", "-qb", "other"], check=True)
+        module.write_text("theirs\n")
+        subprocess.run(git + ["commit", "-qam", "Theirs"], check=True)
+        subprocess.run(git + ["checkout", "-q", "master"], check=True)
+        module.write_text("ours\n")
+        subprocess.run(git + ["commit", "-qam", "Ours"], check=True)
+        subprocess.run(git + ["merge", "other"], check=False)
+    else:
+        module.write_text("x = 1\n")
+        subprocess.run(git + ["add", "-N", filename], check=True)
+
+    msgs = [Message("assistant", "done")] * 4 + [Message("user", "ok")]
+
+    with patch("gptme.llm.reply") as reply:
+        selected = select_relevant_files(
+            msgs,
+            workspace=tmp_path,
+            max_files=2,
+            use_selector=True,
+            config=FileSelectorConfig(strategy="hybrid"),
+        )
+
+    reply.assert_not_called()
+    assert selected == [module]
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
 
@@ -340,3 +578,67 @@ def test_project_max_selected_caps_selection(tmp_path: Path):
     selected = select_relevant_files(msgs, workspace=tmp_path, use_selector=True)
 
     assert len(selected) == 2
+
+
+@pytest.mark.parametrize("subdirectory", [False, True])
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        (b"", {}),
+        (
+            b"R  new.py\0old.py\0 M next.py\0",
+            {"new.py": "staged", "next.py": "modified"},
+        ),
+        (
+            b"C  copy.py\0old.py\0?? fresh.py\0",
+            {"copy.py": "staged", "fresh.py": "untracked"},
+        ),
+        (
+            ' M café.py\0A  with space.py\0A  with"quote.py\0'.encode(),
+            {
+                "café.py": "modified",
+                "with space.py": "staged",
+                'with"quote.py': "staged",
+            },
+        ),
+        (
+            b" M  leading.py\0 M with\nnewline.py\0",
+            {" leading.py": "modified", "with\nnewline.py": "modified"},
+        ),
+        (
+            # Real `git status --porcelain=v1` records for the active states the
+            # hybrid fallback filter must not drop: mid-merge, `git add -N` and
+            # worktree typechange (gptme/gptme#6303 P2).
+            b"UU conflict.py\0 A intent.py\0 T typechanged.py\0AA both.py\0",
+            {
+                "conflict.py": "modified",
+                "intent.py": "modified",
+                "typechanged.py": "modified",
+                "both.py": "modified",
+            },
+        ),
+    ],
+)
+def test_git_status_nul_records(
+    tmp_path: Path, output: bytes, expected: dict[str, str], subdirectory: bool
+) -> None:
+    """Porcelain paths stay root-relative, with unquoted rename destinations first."""
+    from gptme.context.selector.file_selector import get_git_status_files
+
+    workspace = tmp_path / "pkg" if subdirectory else tmp_path
+    with patch(
+        "gptme.context.selector.file_selector.subprocess.run",
+        side_effect=[
+            subprocess.CompletedProcess(
+                [], 0, stdout=os.fsencode(tmp_path) + b"\n", stderr=b""
+            ),
+            subprocess.CompletedProcess([], 0, stdout=output, stderr=b""),
+        ],
+    ) as run:
+        assert get_git_status_files(workspace) == {
+            tmp_path / name: status for name, status in expected.items()
+        }
+    assert run.call_count == 2
+    assert run.call_args_list[0].args[0][1:] == ["rev-parse", "--show-toplevel"]
+    assert run.call_args_list[1].args[0][1:] == ["status", "--porcelain=v1", "-z"]
+    assert all(call.kwargs["cwd"] == workspace for call in run.call_args_list)
