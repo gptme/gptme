@@ -418,7 +418,8 @@ def _extract_url(tool_use: Any) -> str | None:
         return tool_use.args[0]
     if tool_use.content:
         # First non-empty line may be the URL
-        first = tool_use.content.strip().splitlines()[0].strip()
+        lines = tool_use.content.strip().splitlines()
+        first = lines[0].strip() if lines else ""
         if first.startswith(("http://", "https://")):
             return first
     return None
@@ -531,7 +532,16 @@ def check_tool_pre(
     if tool_use is None or not _enabled():
         return
 
-    findings = _detect_findings(tool_use, data.workspace)
+    try:
+        findings = _detect_findings(tool_use, data.workspace)
+    except Exception:
+        # The hook registry logs and skips a raising hook, which would let the
+        # call through. As in guardrails, a check that cannot evaluate a call
+        # must not allow it in block mode.
+        logger.exception("anomaly_watchdog check failed")
+        findings = [
+            (_mode() == "block", "[anomaly_watchdog] check failed (fail closed)")
+        ]
     if _mode() == "block":
         blockable = [msg for can_block, msg in findings if can_block]
         if blockable:
