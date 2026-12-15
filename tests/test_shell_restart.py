@@ -310,6 +310,47 @@ def test_non_list_semicolons(command: str) -> None:
     assert not shell_module._has_semicolon_list(command)
 
 
+@pytest.mark.parametrize("gone", [False, True])
+def test_list_timeout_stops_interpreter_before_child_cleanup(
+    monkeypatch: pytest.MonkeyPatch, gone: bool
+) -> None:
+    shell = ShellSession.__new__(ShellSession)
+    shell._lifecycle_lock = threading.RLock()
+    shell._closed = False
+    shell.process = Mock(pid=100)
+    events = Mock()
+    if gone:
+        events.signal.side_effect = ProcessLookupError
+    monkeypatch.setattr(shell_module.os, "kill", events.signal)
+    monkeypatch.setattr(shell_module, "_kill_descendants", events.cleanup)
+    monkeypatch.setattr(shell, "restart", events.restart)
+    monkeypatch.setattr(shell_module.time, "time", lambda: 10.0)
+    result = shell._read_output_unix(
+        "sleep 30; touch marker",
+        False,
+        ["partial"],
+        ["err"],
+        None,
+        True,
+        "START_1",
+        "END_1",
+        8.0,
+        1.0,
+        protected_pids={200: 123},
+    )
+    assert result == (-124, "partial", "err")
+    expected = [call.signal(100, signal.SIGSTOP)]
+    if not gone:
+        expected.extend(
+            [call.cleanup(100, keep={200: 123}), call.signal(100, signal.SIGKILL)]
+        )
+    assert events.mock_calls == [*expected, call.restart(preserve_jobs=True)]
+    assert "list timed out" in (shell.consume_restart_notice() or "")
+    shell._closed = True
+    shell._abort_timed_out_list(None)
+    events.restart.assert_called_once()
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize(
     "command",
