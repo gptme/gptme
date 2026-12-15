@@ -1,16 +1,63 @@
 """Stale-manager appends versus another manager's undo (gptme/gptme#6050)."""
 
 import json
+import os
+import stat
 from pathlib import Path
 
 import pytest
 
-from gptme.logmanager import Log, LogManager
+from gptme.logmanager import Log, LogManager, eventlog
 from gptme.message import Message
 
 
 def _contents(path: Path) -> list[str]:
     return [json.loads(line)["content"] for line in path.read_text().splitlines()]
+
+
+@pytest.mark.parametrize("as_log", [False, True])
+@pytest.mark.parametrize("index", [0, 1])
+def test_insert_before_concurrent_append_preserves_edit_snapshot(
+    tmp_path: Path, as_log: bool, index: int
+) -> None:
+    logdir = tmp_path / "conv"
+    LogManager(
+        [Message("user", "a"), Message("assistant", "b")], logdir=logdir, lock=False
+    ).write()
+    editor = LogManager.load(logdir, lock=False)
+    writer = LogManager.load(logdir, lock=False)
+    writer.append(Message("user", "c"))
+    writer.append(Message("assistant", "d"))
+    rows = list(editor.log)
+    rows.insert(index, Message("system", "x"))
+    editor.edit(Log(rows) if as_log else rows)
+
+    expected = [m.content for m in rows] + ["c", "d"]
+    assert _contents(logdir / "conversation.jsonl") == expected
+    assert [m.content for m in editor.log] == expected
+    edits = [
+        e
+        for e in eventlog.read_events(logdir)
+        if e["type"] == eventlog.EVENT_MESSAGE_EDIT
+    ]
+    assert [m["content"] for m in edits[-1]["payload"]["messages"]] == expected
+
+
+@pytest.mark.parametrize("as_log", [False, True])
+@pytest.mark.parametrize("content", ["after!", "a longer edit"])
+def test_stale_manager_preserves_fresh_edit(
+    tmp_path: Path, as_log: bool, content: str
+) -> None:
+    logdir = tmp_path / "conv"
+    LogManager([Message("user", "before")], logdir=logdir, lock=False).write()
+    editor = LogManager.load(logdir, lock=False)
+    stale = LogManager.load(logdir, lock=False)
+    rows = [editor.log[0].replace(content=content)]
+    editor.edit(Log(rows) if as_log else rows)
+    stale.append(Message("assistant", "reply"))
+    assert [m.content for m in stale.log] == [content, "reply"]
+    editor.append(Message("user", "next"))
+    assert _contents(logdir / "conversation.jsonl") == [content, "reply", "next"]
 
 
 def test_stale_manager_append_does_not_resurrect_undone_message(tmp_path: Path):
@@ -369,3 +416,194 @@ def test_conversation_logdir_resolves_transcript_paths(
     output = logdir / rel
     output.parent.mkdir(parents=True, exist_ok=True)
     assert _conversation_logdir(output) == logdir
+
+
+@pytest.mark.parametrize("extra", [False, True])
+def test_stale_append_preserves_another_managers_edit(
+    tmp_path: Path, extra: bool
+) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "prompt"), Message("assistant", "x")]).write_jsonl(
+        path
+    )
+    edited = (
+        Log.read_jsonl(path)
+        .pop()
+        .append(Message("assistant", "x-edited"))
+        .write_jsonl(path)
+    )
+    expected = ["prompt", "x-edited"]
+    if extra:
+        edited.append(Message("user", "z")).write_jsonl(path, append=True)
+        expected.append("z")
+    stale.append(Message("user", "y")).write_jsonl(path, append=True)
+    assert _contents(path) == [*expected, "y"]
+
+
+def test_unwritable_lineage_does_not_abort_edit(tmp_path: Path) -> None:
+    path = tmp_path / "conversation.jsonl"
+    log = Log([Message("user", "before")]).write_jsonl(path)
+    # Replacing a directory with the marker fails even when running as root.
+    marker = tmp_path / "conversation.jsonl.lineage"
+    marker.mkdir()
+    before = set(tmp_path.iterdir())
+    edited = log.pop().append(Message("user", "after")).write_jsonl(path)
+    assert _contents(path) == ["after"]
+    assert set(tmp_path.iterdir()) == before
+    edited.append(Message("user", "next")).write_jsonl(path, append=True)
+    assert _contents(path) == ["after", "next"]
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_stale_append_preserves_equal_size_edit_without_marker(
+    tmp_path: Path, blocked: bool
+) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "before")]).write_jsonl(path)
+    edited = stale[0].replace(content="after!")
+    if blocked:
+        (tmp_path / "conversation.jsonl.lineage").mkdir()
+        stale.pop().append(edited).write_jsonl(path)
+    else:
+        Log([edited]).write_jsonl(path)
+    assert path.stat().st_size == stale.persisted_size
+    saved = stale.append(Message("assistant", "reply")).write_jsonl(path, append=True)
+    assert [m.content for m in saved] == ["after!", "reply"]
+    assert _contents(path) == ["after!", "reply"]
+
+
+@pytest.mark.parametrize(("index", "extra"), [(0, False), (1, False), (1, True)])
+@pytest.mark.parametrize("reuse_inode", [False, True])
+def test_stale_append_preserves_chained_edits(
+    tmp_path: Path,
+    index: int,
+    extra: bool,
+    reuse_inode: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logdir = tmp_path / "conv"
+    LogManager(
+        [Message("user", "a"), Message("assistant", "b")], logdir=logdir, lock=False
+    ).write()
+    editor = LogManager.load(logdir, lock=False)
+    stale = LogManager.load(logdir, lock=False)
+    editor.edit([editor.log[0].replace(content="first edit"), editor.log[1]])
+    if extra:
+        editor.append(Message("user", "extra"))
+    rows = list(editor.log)
+    rows[index] = rows[index].replace(content="second edit")
+    editor.edit(rows)
+    if reuse_inode:
+        # Linux can recycle the original inode on the second replacement.
+        monkeypatch.setattr(Log, "_replaced", lambda self, info: False)
+    stale.append(Message("user", "stale"))
+    assert _contents(logdir / "conversation.jsonl") == [m.content for m in rows] + [
+        "stale"
+    ]
+
+
+@pytest.mark.parametrize("final", ["c", "a"])
+def test_equal_size_recycled_inode_refreshes_cursor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, final: str
+) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "a")]).write_jsonl(path)
+    editor = Log.read_jsonl(path)
+    for content in ("b", final):
+        editor = (
+            editor.pop().append(editor[0].replace(content=content)).write_jsonl(path)
+        )
+    assert path.stat().st_size == stale.persisted_size
+    monkeypatch.setattr(Log, "_replaced", lambda self, info: False)
+    saved = stale.append(Message("assistant", "reply")).write_jsonl(path, append=True)
+    assert [m.content for m in saved.persisted] == [final, "reply"]
+    saved.pop().write_jsonl(path)
+    assert _contents(path) == [final]
+
+
+@pytest.mark.parametrize("marker", [b"broken", b"0:bad:parent", b"42:bad:parent"])
+def test_invalid_marker_does_not_hide_current_edit(
+    tmp_path: Path, marker: bytes
+) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "old")]).write_jsonl(path)
+    (tmp_path / "conversation.jsonl.lineage").write_bytes(marker)
+    stale.pop().append(Message("user", "a new edit")).write_jsonl(path)
+    stale.append(Message("assistant", "reply")).write_jsonl(path, append=True)
+    assert _contents(path) == ["a new edit", "reply"]
+
+
+def test_unrelated_replacement_does_not_inherit_edit_marker(tmp_path: Path) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "old")]).write_jsonl(path)
+    Log.read_jsonl(path).pop().append(Message("user", "edit")).write_jsonl(path)
+    Log([Message("user", "other")]).write_jsonl(path)
+    stale.append(Message("assistant", "reply")).write_jsonl(path, append=True)
+    assert _contents(path) == ["old", "reply"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX group permissions")
+@pytest.mark.parametrize("mode", [0o640, 0o600, 0o660])
+def test_edit_marker_inherits_transcript_mode(tmp_path: Path, mode: int) -> None:
+    path = tmp_path / "conversation.jsonl"
+    log = Log([Message("user", "before")]).write_jsonl(path)
+    path.chmod(mode)
+    log.pop().append(Message("user", "after")).write_jsonl(path)
+    assert (
+        stat.S_IMODE((tmp_path / "conversation.jsonl.lineage").stat().st_mode) == mode
+    )
+
+
+def test_append_during_edit_snapshot_keeps_both_writers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "before")]).write_jsonl(path)
+    # Different sizes bypass the fast append probe so the first binary
+    # open below really is the edit snapshot, not its trailing-newline check.
+    Log.read_jsonl(path).pop().append(Message("user", "longer edit")).write_jsonl(path)
+    assert path.stat().st_size != stale.persisted_size
+    original = Path.open
+    injected = False
+
+    def open_with_append(self: Path, mode: str = "r", *args, **kwargs):
+        nonlocal injected
+        if self == path and mode == "rb" and not injected:
+            injected = True
+            with original(path, "a", encoding="utf-8") as out:
+                out.write(
+                    json.dumps(Message("assistant", "concurrent").to_dict()) + "\n"
+                )
+        return original(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_with_append)
+    stale.append(Message("user", "pending")).write_jsonl(path, append=True)
+    assert injected
+    assert _contents(path) == ["longer edit", "concurrent", "pending"]
+
+
+def test_append_after_edit_snapshot_preserves_live_inode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "before")]).write_jsonl(path)
+    editor = (
+        Log.read_jsonl(path).pop().append(Message("user", "edited")).write_jsonl(path)
+    )
+    original = Log._matches_edit
+
+    def append_after_read(self: Log, output: Path, raw: bytes) -> bool:
+        nonlocal editor
+        # Only inject the race on the stale snapshot, not on its rebased retry.
+        if self.persisted != stale.persisted:
+            return original(self, output, raw)
+        assert original(self, output, raw)
+        editor = editor.append(Message("user", "z")).write_jsonl(path, append=True)
+        return True
+
+    monkeypatch.setattr(Log, "_matches_edit", append_after_read)
+    saved = stale.append(Message("user", "pending")).write_jsonl(path, append=True)
+    assert saved.persisted_file_id == editor.persisted_file_id
+    assert [m.content for m in saved] == ["edited", "z", "pending"]
+    editor.append(Message("assistant", "next")).write_jsonl(path, append=True)
+    assert _contents(path) == ["edited", "z", "pending", "next"]
