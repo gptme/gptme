@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page, type Request } from '@playwright/test';
 
 // Completion chime under a real browser autoplay policy.
 //
@@ -112,10 +112,18 @@ async function sendAndWaitForCompletion(page: Page, message: string): Promise<vo
   await expect(spinner).toBeHidden({ timeout: GENERATION_TIMEOUT });
 }
 
+// The audio fetch of the chime, not the module that exports its URL. Under the
+// Vite dev server, `import chimeUrl from '.../chime.wav?url'` loads
+// `/@fs/.../chime.wav?import&url` as a script on page load whatever the
+// settings say; a production build inlines that URL and has no such request.
+function isChimeAudioRequest(request: Request): boolean {
+  return request.resourceType() !== 'script' && /chime[^/]*\.(wav|mp3)(\?|$)/.test(request.url());
+}
+
 function chimeRequests(page: Page): string[] {
   const urls: string[] = [];
   page.on('request', (request) => {
-    if (/chime[^/]*\.(wav|mp3)(\?|$)/.test(request.url())) urls.push(request.url());
+    if (isChimeAudioRequest(request)) urls.push(request.url());
   });
   return urls;
 }
@@ -125,7 +133,7 @@ test.describe('Completion chime plays canonical media/chime.wav', () => {
     await installAudioProbe(page, { hasCompletedSetup: true });
     const chimeBodies: Buffer[] = [];
     page.on('response', async (response) => {
-      if (/chime[^/]*\.wav(\?|$)/.test(response.url()) && response.ok()) {
+      if (isChimeAudioRequest(response.request()) && response.ok()) {
         chimeBodies.push(await response.body());
       }
     });
