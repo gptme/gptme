@@ -22,9 +22,9 @@ Scenarios (each sample is a fresh process with fresh, temporary state):
     tools-default   3 reads, answer, completion turn     -> 3 inference requests
     tools-answer    same with ``--stop-on-answer``       -> 2 inference requests
 
-Request counts, tool results and final output are hard assertions. Timings are
-reported as medians only; there are deliberately no timing thresholds until
-runner variance is understood.
+Request counts, the exact stage sequence, tool results and final output are
+hard assertions. Timings are reported as medians only; there are deliberately
+no timing thresholds until runner variance is understood.
 
     python scripts/bench_headless_tool_turn.py --samples 5 --output headless.json
 
@@ -82,17 +82,32 @@ class Scenario:
     name: str
     tools: bool
     stop_on_answer: bool
-    expected_inference: int
+    # The exact stub stage served for each inference request, in order.
+    expected_stages: tuple[str, ...]
+
+    @property
+    def expected_inference(self) -> int:
+        return len(self.expected_stages)
 
 
 SCENARIOS = {
     s.name: s
     for s in (
-        Scenario("control", tools=False, stop_on_answer=True, expected_inference=1),
         Scenario(
-            "tools-default", tools=True, stop_on_answer=False, expected_inference=3
+            "control", tools=False, stop_on_answer=True, expected_stages=("answer",)
         ),
-        Scenario("tools-answer", tools=True, stop_on_answer=True, expected_inference=2),
+        Scenario(
+            "tools-default",
+            tools=True,
+            stop_on_answer=False,
+            expected_stages=("tools", "answer", "complete"),
+        ),
+        Scenario(
+            "tools-answer",
+            tools=True,
+            stop_on_answer=True,
+            expected_stages=("tools", "answer"),
+        ),
     )
 }
 
@@ -504,10 +519,17 @@ def run_sample(
     failures: list[str] = []
     if returncode != 0:
         failures.append(f"exit code {returncode}")
+    stages = [r.stage for r in inference]
     if len(inference) != scenario.expected_inference:
         failures.append(
             f"expected {scenario.expected_inference} inference requests, "
-            f"got {len(inference)} ({[r.stage for r in inference]})"
+            f"got {len(inference)} ({stages})"
+        )
+    elif stages != list(scenario.expected_stages):
+        # The right count is not enough: e.g. resending the tool-result payload
+        # instead of the completion request is ``tools, answer, answer``.
+        failures.append(
+            f"expected inference stages {list(scenario.expected_stages)}, got {stages}"
         )
     if by_kind["unexpected"]:
         failures.append(f"{by_kind['unexpected']} unexpected stub requests")
