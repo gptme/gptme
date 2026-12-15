@@ -8,6 +8,7 @@ regression fails fast instead of surfacing as a confusing count mismatch.
 import argparse
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -206,6 +207,92 @@ def test_child_env_has_no_inherited_credentials(tmp_path, monkeypatch) -> None:
     assert env["HTTPS_PROXY"] == env["https_proxy"] == "http://trap"
     assert env["PYTHONDONTWRITEBYTECODE"] == "1"
     assert env["HOME"].startswith(str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        ("gptme", "gptme"),  # bare name: left for PATH lookup
+        (".venv/bin/gptme", "{cwd}/.venv/bin/gptme"),
+        ("./gptme", "{cwd}/./gptme"),
+        # not normalized lexically: if ``link`` is a symlink, ``..`` must be
+        # resolved by the kernel from its target, as the caller's shell would
+        ("link/../gptme", "{cwd}/link/../gptme"),
+        ("/opt/bin/gptme", "/opt/bin/gptme"),
+    ],
+)
+def test_gptme_command_anchors_paths_to_caller_cwd(
+    tmp_path, monkeypatch, given, expected
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    cmd = bench.gptme_command(argparse.Namespace(gptme=given))
+    assert cmd == [expected.format(cwd=tmp_path)]
+
+
+def _write_control_child(path: Path) -> None:
+    """A stand-in gptme that answers the control scenario via the stub."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, urllib.request\n"
+        "body = {'stream': True, 'messages': [\n"
+        f"    {{'role': 'user', 'content': {bench.CONTROL_PROMPT!r}}}]}}\n"
+        "request = urllib.request.Request(\n"
+        "    os.environ['LLM_PROXY_URL'] + '/chat/completions',\n"
+        "    data=json.dumps(body).encode(),\n"
+        "    headers={'Content-Type': 'application/json'})\n"
+        "urllib.request.urlopen(request).read()\n"
+        f"print({bench.FINAL_MARKER!r})\n"
+    )
+    path.chmod(0o755)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("form", ["relative", "absolute", "path-lookup"])
+def test_main_runs_gptme_given_relative_absolute_or_bare(
+    tmp_path, monkeypatch, form
+) -> None:
+    # gptme/gptme#6329: each child runs with cwd set to a temporary workspace,
+    # so a caller-relative --gptme used to raise FileNotFoundError.
+    caller = tmp_path / "repo"
+    child = caller / ".venv" / "bin" / "gptme-bench-stub"
+    _write_control_child(child)
+    monkeypatch.chdir(caller)
+    monkeypatch.setattr(bench, "compile_bytecode", lambda: 0.0)
+    gptme = {
+        "relative": ".venv/bin/gptme-bench-stub",
+        "absolute": str(child),
+        "path-lookup": "gptme-bench-stub",
+    }[form]
+    if form == "path-lookup":
+        monkeypatch.setenv("PATH", f"{child.parent}{os.pathsep}{os.environ['PATH']}")
+    cache = tmp_path / "tokenizer"
+    cache.mkdir()
+    output = tmp_path / "report.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "bench",
+            "--samples",
+            "1",
+            "--warmup",
+            "0",
+            "--scenario",
+            "control",
+            "--gptme",
+            gptme,
+            "--tiktoken-cache",
+            str(cache),
+            "--skip-offline-check",
+            "--output",
+            str(output),
+        ],
+    )
+    assert bench.main() == 0
+    report = json.loads(output.read_text())
+    assert not report["failures"]
+    assert [s["returncode"] for s in report["samples"]] == [0]
 
 
 def test_summarize_reports_medians_and_count_sets() -> None:
