@@ -805,6 +805,50 @@ class Log:
             _retry=_TranscriptRetry(),
         )
 
+    def _resume_append(self, output: Path, pending: list[Message]) -> "Log":
+        """Keep disk order and append only missing, unacknowledged rows.
+
+        A replacement may already contain any subset of our pending rows.
+        Match full serialized values once each, including timestamps and
+        metadata. Never restore a removed persisted row. Missing pending
+        rows still belong to this write and go after any retained siblings.
+        """
+        for _ in range(3):
+            live = Log.read_jsonl(output)
+            size = live.persisted_size
+            if size is None or (size and not _jsonl_ends_with_newline(output)):
+                break
+            # Do not count an identical row in the unchanged old prefix
+            # as acknowledgement of a new append.
+            start = 0
+            for old, current in zip(self.persisted, live):
+                if json.loads(json.dumps(old.to_dict())) != current.to_dict():
+                    break
+                start += 1
+            retained = Counter(
+                json.dumps(m.to_dict(), sort_keys=True) for m in live.messages[start:]
+            )
+            missing = []
+            for msg in pending:
+                key = json.dumps(msg.to_dict(), sort_keys=True)
+                if retained[key]:
+                    retained[key] -= 1
+                else:
+                    missing.append(msg)
+            if not missing:
+                return live
+            payload = "".join(json.dumps(m.to_dict()) + "\n" for m in missing)
+            status, _, written_id = _append_payload_if_size(
+                output, payload, size, live.persisted_file_id
+            )
+            if status != "mismatch":
+                saved = Log.read_jsonl(output)
+                if saved.persisted_file_id == written_id:
+                    return saved
+        raise BlockingIOError(
+            errno.EAGAIN, "transcript changed during append retry", output
+        )
+
     def write_jsonl(self, path: PathLike, *, append: bool = False) -> "Log":
         output = Path(path)
         if append and self.persisted_path == output.resolve() and output.exists():
@@ -894,21 +938,7 @@ class Log:
                         # in this snapshot. Return the file, not the stale list.
                         return _log_from_disk(self, output)
                     if attempt == 2:
-                        # Both appends saw a different inode. ``messages`` is
-                        # the previous rejected snapshot; rewriting it would
-                        # revert the live foreign edit. Merge remaining
-                        # pending into the file that is on disk now.
-                        replacement = Log.read_jsonl(output)
-                        remaining = list(own[len(self.persisted) :])
-                        for retained in replacement.messages:
-                            for index, candidate in enumerate(remaining):
-                                if retained.to_dict() == json.loads(
-                                    json.dumps(candidate.to_dict())
-                                ):
-                                    remaining.pop(index)
-                                    break
-                        messages = [*replacement.messages, *remaining]
-                        break
+                        return self._resume_append(output, own[len(self.persisted) :])
                     skipped, tail, read_size, read_file_id = self._concurrent_tail(
                         output
                     )
@@ -922,40 +952,7 @@ class Log:
                 and acked_file_id is not None
                 and (info.st_dev, info.st_ino) != acked_file_id
             ):
-                # Another writer replaced the file under this append, so the
-                # lines went to the orphaned inode. A same-size replacement
-                # passes the size check. Write again from the snapshot the
-                # append was based on, not ``self``: its cursor is before the
-                # foreign tail, so a replacement that already holds our suffix
-                # would get it appended a second time (#5974).
-                cursor, _, _ = resume_cursor
-                replacement = Log.read_jsonl(output)
-                if [m.to_dict() for m in replacement.messages[:cursor]] != [
-                    json.loads(json.dumps(m.to_dict())) for m in messages[:cursor]
-                ]:
-                    # The foreign tail was edited or removed. Keep the
-                    # replacement, but still recognize our exact serialized
-                    # suffix if the replacement retained it after that edit.
-                    if replacement.messages[: len(self.persisted)] != list(
-                        self.persisted
-                    ):
-                        return self.write_jsonl(path, append=True)
-                    cursor = len(self.persisted)
-                # Use the replacement's cursor, not the old snapshot's byte
-                # size: equivalent JSON may have been compacted. A foreign
-                # insertion may also precede our already-written suffix.
-                pending = messages[resume_cursor[0] :]
-                remaining = list(pending)
-                for retained in replacement.messages[cursor:]:
-                    for index, candidate in enumerate(remaining):
-                        if retained.to_dict() == json.loads(
-                            json.dumps(candidate.to_dict())
-                        ):
-                            remaining.pop(index)
-                            break
-                return replacement.replace(
-                    messages=replacement.messages + remaining
-                ).write_jsonl(path, append=True)
+                return self._resume_append(output, messages[resume_cursor[0] :])
             if info.st_size != acked_size:
                 return _log_from_disk(self, output)
             return self.replace(
@@ -978,11 +975,7 @@ class Log:
                 written = os.fstat(file.fileno())
             current = output.stat()
             if (written.st_dev, written.st_ino) != (current.st_dev, current.st_ino):
-                # Another writer replaced the file under our append, so the
-                # lines went to the orphaned inode (#5974). ``self`` still has
-                # the pre-append cursor: write again, which keeps the
-                # replacement's tail and rewrites with our messages.
-                return self.write_jsonl(path, append=True)
+                return self._resume_append(output, messages[start:])
             if _append_covers_foreign_bytes(
                 self.persisted_size, written.st_size, payload
             ):

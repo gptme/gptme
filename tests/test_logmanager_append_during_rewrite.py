@@ -617,3 +617,60 @@ def test_read_cursor_counts_append_observed_during_iteration(tmp_path: Path):
     )
     assert _contents(saved) == _contents(Log.read_jsonl(jsonl_file))
     assert _contents(saved) == ["prompt", "resume", "reply"]
+
+
+def test_size_only_retry_exhaustion_never_rewrites(tmp_path: Path) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = _stale_with_tail(path)
+    append = manager_module._append_payload_if_size
+    additions = iter(["one", "two"])
+
+    def race(
+        output: Path, payload: str, size: int, file_id: tuple[int, int] | None = None
+    ) -> tuple[str, int, tuple[int, int] | None]:
+        if content := next(additions, None):
+            _foreign_line(path, content)
+        return append(output, payload, size, file_id)
+
+    with (
+        patch.object(manager_module, "_append_payload_if_size", side_effect=race),
+        patch.object(os, "replace", side_effect=AssertionError("unsafe rewrite")),
+    ):
+        saved = stale.write_jsonl(path, append=True)
+    assert _contents(saved) == ["prompt", "resume", "one", "two", "reply"]
+    assert _contents(Log.read_jsonl(path)) == _contents(saved)
+
+
+@pytest.mark.parametrize("tail", [False, True])
+def test_replaced_prefix_and_interleaved_reply(tmp_path: Path, tail: bool) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "prompt")]).write_jsonl(path)
+    if tail:
+        _foreign_line(path, "resume")
+    pending = stale.append(Message("assistant", "reply"))
+    real_stat = Path.stat
+    switched = False
+
+    def swap(target: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        nonlocal switched
+        if not switched and target == path and b'"reply"' in path.read_bytes():
+            switched = True
+            rows = path.read_bytes().splitlines(keepends=True)
+            tmp = path.with_suffix(".swap")
+            tmp.write_bytes(b"".join(rows[:-1]).replace(b'"prompt"', b'"edited"'))
+            _foreign_line(tmp, "foreign")
+            with tmp.open("ab") as f:
+                f.write(rows[-1])
+            os.replace(tmp, path)
+        return real_stat(target, follow_symlinks=follow_symlinks)
+
+    with patch.object(Path, "stat", swap):
+        saved = pending.write_jsonl(path, append=True)
+    assert switched
+    assert _contents(saved) == [
+        "edited",
+        *(["resume"] if tail else []),
+        "foreign",
+        "reply",
+    ]
+    assert _contents(saved) == _contents(Log.read_jsonl(path))
