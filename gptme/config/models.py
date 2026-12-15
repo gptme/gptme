@@ -711,16 +711,18 @@ def _explicit_project_fields(config_data: dict) -> frozenset[str]:
     prompt_data = config_data.get("prompt")
     if isinstance(prompt_data, dict):
         # A [prompt] table owns these keys; from_dict ignores top-level copies.
-        explicit.update(k for k in _PROMPT_SECTION_FIELDS if k in prompt_data)
+        explicit.update(
+            k for k in _PROMPT_SECTION_FIELDS if prompt_data.get(k) is not None
+        )
         flat_prompt_keys = set(_PROMPT_SECTION_FIELDS)
     else:
-        if "prompt" in config_data:
+        if prompt_data is not None:
             explicit.add("prompt")
         flat_prompt_keys = set()
     explicit.update(
         name
         for key, name in _PROJECT_KEY_FIELDS.items()
-        if key in config_data and key not in flat_prompt_keys
+        if config_data.get(key) is not None and key not in flat_prompt_keys
     )
     return frozenset(explicit)
 
@@ -938,8 +940,9 @@ class ProjectConfig:
 
         Fields ``other`` sets override this config's value; the rest are kept.
         For a config parsed by ``from_dict`` "sets" means the source dict named
-        the field, so an explicit empty or default value (``hooks.scripts = []``)
-        clears the inherited one. For a config built in code, which carries no
+        the field with a non-null value. An explicit empty or default value
+        (``hooks.scripts = []``) clears the inherited one. For a config built
+        in code, which carries no
         presence record, it means the value differs from the default. Values stay
         typed: merging through ``to_dict()`` turned nested configs such as
         ``agent`` into plain dicts and replaced every field of ``self`` with

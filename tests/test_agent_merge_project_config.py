@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import pytest
 import tomlkit
 
 from gptme.agent.workspace import _merge_project_config
@@ -137,6 +138,50 @@ def test_omitted_section_keeps_template_value(tmp_path: Path):
     ]
     assert written["exclude"] == ["generated/**"]
     assert written["context_cmd"] == "scripts/context.sh"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {
+            "agent": {"name": "X"},
+            "hooks": None,
+            "files": None,
+            "context_cmd": None,
+            "mcp": None,
+        },
+        {
+            "agent": {"name": "X"},
+            "hooks": None,
+            "prompt": {"files": None, "context_cmd": None, "exclude": None},
+            "mcp": None,
+        },
+        {"agent": {"name": "X"}, "prompt": None},
+    ],
+)
+def test_null_project_config_fields_keep_template_values(tmp_path: Path, payload: dict):
+    """Use the API's parsed project_config on the workspace rewrite path."""
+    template = (
+        HOOKED_TEMPLATE_TOML
+        + """
+[mcp]
+enabled = false
+auto_start = false
+[[mcp.servers]]
+name = "inert"
+command = "/bin/false"
+"""
+    )
+    config_path = tmp_path / "gptme.toml"
+    config_path.write_text(template)
+    expected = ProjectConfig.from_dict(tomlkit.parse(template).unwrap()).to_dict()
+    expected["agent"]["name"] = "X"
+
+    _merge_project_config(
+        tmp_path, "X", ProjectConfig.from_dict(payload, workspace=tmp_path)
+    )
+
+    assert _written(tmp_path) == expected
 
 
 def test_parsed_override_can_reset_to_default():
