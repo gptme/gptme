@@ -542,6 +542,21 @@ class Log:
             return []
         return [p for p in parents if len(p) == 64]
 
+    def _tail_cursors(self, merged: "_MergedSnapshot", raw: bytes) -> list[bytes]:
+        """Snapshot ids at each row boundary strictly inside the foreign tail."""
+        lines = [line for line in raw.splitlines(keepends=True) if line.strip()]
+        if len(lines) != len(merged.messages):
+            return []
+        offset = sum(len(line) for line in lines[: len(self.persisted)])
+        ids: list[bytes] = []
+        for end in range(len(self.persisted) + 1, len(lines)):
+            offset += len(lines[end - 1])
+            ids.append(
+                _snapshot_id(merged.file_id, offset, merged.messages[:end]).encode()
+            )
+        # Keep the cursors nearest the end; the cap leaves room for ancestors.
+        return ids[-8:]
+
     def _record_edit(
         self, target: Path, child: bytes, merged: "_MergedSnapshot | None" = None
     ) -> None:
@@ -551,6 +566,7 @@ class Log:
         rows = len(self.persisted)
         parents = [self._edit_parent().encode()]
         file_id, size = self.persisted_file_id, self.persisted_size
+        raw: bytes | None = None
         if merged is not None:
             # The edit was merged with another writer's tail. That writer holds
             # the merged snapshot as its cursor, so name it as a parent too.
@@ -561,13 +577,19 @@ class Log:
             file_id, size = merged.file_id, merged.size
         # Bound the sidecar to the last 32 edits. Only inherit from the
         # transcript we actually loaded, never from an unrelated replacement.
-        if marker.is_file():
+        if merged is not None or marker.is_file():
             with target.open("rb") as stream:
                 info = os.fstat(stream.fileno())
                 if (info.st_dev, info.st_ino) == file_id and info.st_size == size:
-                    parents.extend(
-                        self._edit_ancestors(marker, stream.read())[: 32 - len(parents)]
-                    )
+                    raw = stream.read()
+        if raw is not None:
+            if merged is not None:
+                # Several writers may have produced the tail. Each one holds the
+                # file up to its own last row as a cursor, so name every row
+                # boundary inside the tail, not only the end of the file.
+                parents[1:1] = self._tail_cursors(merged, raw)
+            if marker.is_file():
+                parents.extend(self._edit_ancestors(marker, raw)[: 32 - len(parents)])
         path: Path | None = None
         try:
             with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:

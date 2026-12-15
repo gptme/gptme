@@ -58,3 +58,29 @@ def test_edit_then_stale_append_keeps_edit(tmp_path: Path):
     editor.edit(rows)
     writer.append(Message("assistant", "d"))
     assert _contents(path) == ["a longer edit", "b", "c", "d"]
+
+
+def test_edit_merged_with_tail_of_two_writers_keeps_edit_for_both(tmp_path: Path):
+    """The merged file is only the *last* writer's cursor; the first writer's
+    cursor is an intermediate snapshot of the tail and must be a parent too."""
+    logdir = tmp_path / "conv"
+    path = logdir / "conversation.jsonl"
+    LogManager(
+        [Message("user", "a"), Message("assistant", "b")], logdir=logdir, lock=False
+    ).write()
+    editor = LogManager.load(logdir, lock=False)
+    first = LogManager.load(logdir, lock=False)
+    second = LogManager.load(logdir, lock=False)
+    first.append(Message("user", "c"))
+    second.append(Message("user", "e"))
+    assert _contents(path) == ["a", "b", "c", "e"]
+
+    rows = list(editor.log)
+    rows[0] = rows[0].replace(content="a longer edit")
+    editor.edit(rows)
+    assert _contents(path) == ["a longer edit", "b", "c", "e"]
+
+    first.append(Message("assistant", "d"))
+    assert _contents(path) == ["a longer edit", "b", "c", "e", "d"]
+    second.append(Message("assistant", "f"))
+    assert _contents(path) == ["a longer edit", "b", "c", "e", "d", "f"]
