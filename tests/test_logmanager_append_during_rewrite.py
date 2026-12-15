@@ -1,5 +1,6 @@
 """An append between the tail read and the file replace must stay on disk."""
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -674,3 +675,57 @@ def test_replaced_prefix_and_interleaved_reply(tmp_path: Path, tail: bool) -> No
         "reply",
     ]
     assert _contents(saved) == _contents(Log.read_jsonl(path))
+
+
+def test_resume_append_rereads_half_written_tail(tmp_path: Path) -> None:
+    """A foreign writer's unfinished last line is retried, not an instant EAGAIN."""
+    path = tmp_path / "conversation.jsonl"
+    stale = _stale_with_tail(path)
+    line = json.dumps(Message("user", "foreign").to_dict()) + "\n"
+    with open(path, "ab") as file:
+        file.write(line[:10].encode())
+    real = manager_module._jsonl_ends_with_newline
+    calls = 0
+
+    def finish_line(output: Path) -> bool:
+        nonlocal calls
+        calls += 1
+        result = real(output)
+        if calls == 1:
+            with open(output, "ab") as file:
+                file.write(line[10:].encode())
+        return result
+
+    with patch.object(
+        manager_module, "_jsonl_ends_with_newline", side_effect=finish_line
+    ):
+        saved = stale._resume_append(path, [Message("assistant", "reply")])
+    assert calls >= 2
+    assert _contents(saved) == ["prompt", "resume", "foreign", "reply"]
+    assert _contents(Log.read_jsonl(path)) == _contents(saved)
+
+
+def test_resume_append_raises_eagain_after_retries(tmp_path: Path) -> None:
+    """Every attempt racing a foreign append ends in EAGAIN, without a rewrite."""
+    path = tmp_path / "conversation.jsonl"
+    stale = _stale_with_tail(path)
+    append = manager_module._append_payload_if_size
+    attempts = 0
+
+    def race(
+        output: Path, payload: str, size: int, file_id: tuple[int, int] | None = None
+    ) -> tuple[str, int, tuple[int, int] | None]:
+        nonlocal attempts
+        attempts += 1
+        _foreign_line(path, f"foreign-{attempts}")
+        return append(output, payload, size, file_id)
+
+    with (
+        patch.object(manager_module, "_append_payload_if_size", side_effect=race),
+        patch.object(os, "replace", side_effect=AssertionError("unsafe rewrite")),
+        pytest.raises(BlockingIOError) as excinfo,
+    ):
+        stale._resume_append(path, [Message("assistant", "reply")])
+    assert excinfo.value.errno == errno.EAGAIN
+    assert attempts == 3
+    assert "reply" not in _contents(Log.read_jsonl(path))
