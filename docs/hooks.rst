@@ -123,8 +123,8 @@ Migrating deprecated hooks
 Remove references to ``HookType.MESSAGE_TRANSFORM``, ``HookType.TOOL_TRANSFORM``
 and ``HookType.GENERATION_INTERRUPT`` from plugins. These members were removed
 after deprecation because they never fired. Direct attribute access now raises
-``AttributeError``. A tool using their string values logs a registration warning
-and continues registering its other hooks.
+``AttributeError``. Direct and tool-based registrations with their string values
+log a warning and skip the obsolete hook, leaving other registrations intact.
 
 Use ``TOOL_EXECUTE_PRE`` to inspect or deny a tool call. There is no direct
 replacement for message transformation or generation interruption.

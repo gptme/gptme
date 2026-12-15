@@ -194,6 +194,7 @@ def helper():
 def test_removed_hooks_do_not_disable_other_tool_hooks(
     value: str, caplog: pytest.LogCaptureFixture
 ) -> None:
+    from typing import cast
     from unittest.mock import Mock
 
     from gptme.hooks import get_hooks
@@ -202,6 +203,10 @@ def test_removed_hooks_do_not_disable_other_tool_hooks(
     noop = Mock()
     with pytest.raises(ValueError, match="not a valid HookType"):
         HookType(value)
+    register_hook("legacy.direct", cast(HookType, value), noop)
+    assert "legacy.direct" in caplog.text and value in caplog.text
+    assert all(h.name != "legacy.direct" for h in get_hooks())
+    caplog.clear()
     tool = ToolSpec(
         name="legacy",
         desc="legacy tool",
@@ -225,6 +230,10 @@ def test_registering_fired_hook_type_does_not_warn(caplog):
     with caplog.at_level(logging.WARNING, logger="gptme.hooks.registry"):
         register_hook("test_fired_no_warn", HookType.TURN_POST, noop)
     try:
-        assert not any("never triggers" in r.getMessage() for r in caplog.records)
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "gptme.hooks.registry" and r.levelno >= logging.WARNING
+        ]
     finally:
         unregister_hook("test_fired_no_warn", HookType.TURN_POST)

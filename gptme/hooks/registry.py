@@ -133,6 +133,12 @@ class HookRegistry:
             enabled: Whether the hook is enabled (default True)
             async_mode: If True, run in background thread without blocking (default False)
         """
+        # Untyped plugins may bypass ToolSpec and pass string values directly.
+        try:
+            hook_type = HookType(hook_type)
+        except ValueError:
+            logger.warning("Skipping hook '%s': unknown hook type %r", name, hook_type)
+            return
         with self._lock:
             if hook_type not in self.hooks:
                 self.hooks[hook_type] = []
