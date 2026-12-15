@@ -3,13 +3,14 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from gptme.logmanager import LogManager
 from gptme.tools import ToolUse, set_tools, with_direct_function_calls
 from gptme.tools import python as python_tool
-from gptme.tools.subagent import ReturnType, Subagent, api, hooks, tool
+from gptme.tools.subagent import ReturnType, Status, Subagent, api, hooks, tool
 from gptme.util import sound
 
 
@@ -179,6 +180,80 @@ def test_only_delivered_outcomes_are_audible(tmp_path: Path, played: list[str]) 
     assert not played
     assert len(hooks.take_queued_completions(tmp_path)) == 4
     assert played == ["timeout", "error"]
+
+
+@pytest.fixture
+def server_wake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Let the server record events without starting a model step."""
+    pytest.importorskip("flask")
+    from gptme.server.session_models import ConversationSession, SessionManager
+
+    session = ConversationSession(id="test", conversation_id=tmp_path.name)
+    monkeypatch.setattr("gptme.dirs.get_logs_dir", lambda: tmp_path.parent)
+    monkeypatch.setattr(
+        SessionManager, "get_sessions_for_conversation", Mock(return_value=[session])
+    )
+    wake = Mock(return_value=True)
+    monkeypatch.setattr(SessionManager, "request_watch_wake", wake)
+    return wake
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        ("success", ["success"]),
+        ("failure", ["error"]),
+        ("budget_exceeded", ["error"]),
+        ("timeout", ["timeout"]),
+        ("cancelled", []),
+        ("clarification_needed", []),
+    ],
+)
+def test_server_wake_plays_outcome_once(
+    tmp_path: Path,
+    server_wake: Mock,
+    played: list[str],
+    status: Status,
+    expected: list[str],
+) -> None:
+    hooks.notify_completion("worker", status, "result", parent_logdir=tmp_path)
+    server_wake.assert_called_once()
+    assert played == expected
+    assert not hooks.take_queued_completions(tmp_path)
+    assert played == expected
+
+
+def test_server_decline_and_failure_stay_quiet_until_delivery(
+    tmp_path: Path, server_wake: Mock, played: list[str]
+) -> None:
+    from gptme.server.session_models import SessionManager
+
+    server_wake.side_effect = [False, False, OSError("offline"), True]
+    hooks.notify_completion("one", "failure", "failed", parent_logdir=tmp_path)
+    SessionManager.retry_deferred_watch_wakes(tmp_path.name)
+    hooks.notify_completion("two", "timeout", "expired", parent_logdir=tmp_path)
+    assert played == []
+    # Only the first wake is accepted. The second result stays queued.
+    SessionManager.retry_deferred_watch_wakes(tmp_path.name)
+    assert played == ["error"]
+    assert hooks.take_queued_completions(tmp_path) == [
+        ("two", "timeout", "expired", "main")
+    ]
+    assert played == ["error", "timeout"]
+
+
+def test_server_retry_exception_preserves_pending_result(
+    tmp_path: Path, server_wake: Mock, played: list[str]
+) -> None:
+    from gptme.server.session_models import SessionManager
+
+    server_wake.side_effect = [False, OSError("offline")]
+    hooks.notify_completion("worker", "success", "done", parent_logdir=tmp_path)
+    with pytest.raises(OSError, match="offline"):
+        SessionManager.retry_deferred_watch_wakes(tmp_path.name)
+    assert played == []
+    assert len(hooks.take_queued_completions(tmp_path)) == 1
+    assert played == ["success"]
 
 
 def test_only_explicit_cancellation_is_audible(

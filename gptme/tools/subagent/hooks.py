@@ -318,16 +318,18 @@ def notify_completion(
     parent_logdir: Path | None = None,
     parent_branch: str | None = None,
 ) -> None:
-    """Queue a completion for delivery to its owning parent conversation."""
+    """Deliver to the owning server session or queue for the parent to consume."""
     parent_logdir = _notification_parent(agent_id, parent_logdir=parent_logdir)
     parent_branch = _notification_branch(agent_id, parent_logdir, parent_branch)
-    if not _notify_server(
+    if _notify_server(
         parent_logdir,
         agent_id,
         status,
         summary,
         branch=parent_branch,
     ):
+        _play_completion_cue(status)
+    else:
         _completion_queue.put((parent_logdir, agent_id, status, summary, parent_branch))
         from ...util.notification_ready import signal
 
@@ -667,7 +669,7 @@ def _unpack_completion(
 
 
 def _play_completion_cue(status: Status) -> None:
-    """Signal delivery in the parent's config context, outside queue locks.
+    """Signal delivery to the server or local parent, outside queue locks.
 
     Status polls and waits may observe the same result many times. Only
     delivering its notification should make a sound. Explicit cancellation
@@ -685,8 +687,9 @@ def take_queued_completions(
     parent_logdir: Path,
     *,
     branch: str | None = None,
+    play_cues: bool = True,
 ) -> list[tuple[str, Status, str, str]]:
-    """Remove queued completions belonging to one parent conversation."""
+    """Remove one parent's completions. Server retries defer cues until acceptance."""
     parent = Path(parent_logdir).resolve()
     taken: list[tuple[str, Status, str, str]] = []
     with _completion_queue.mutex:
@@ -702,8 +705,9 @@ def take_queued_completions(
             else:
                 retained.append(item)
         _completion_queue.queue = retained
-    for _, status, _, _ in taken:
-        _play_completion_cue(status)
+    if play_cues:
+        for _, status, _, _ in taken:
+            _play_completion_cue(status)
     return taken
 
 

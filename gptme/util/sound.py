@@ -4,10 +4,13 @@ Sound utility for playing audio files and system sounds.
 Extracts core audio playback functionality for reuse across TTS and UI sounds.
 """
 
+import functools
 import logging
 import queue
 import tempfile
 import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +36,15 @@ log = logging.getLogger(__name__)
 audio_queue: queue.Queue[Path | tuple[Any, int] | None] = queue.Queue()
 playback_thread: threading.Thread | None = None
 _playback_lock = threading.Lock()
+# One FIFO worker plays both speech buffers and best-effort WAV cues. Speech
+# waits track the speech buffers themselves (keyed by id, value kept alive so
+# ids stay unique), so cues queued around them never hold a speech caller.
+_data_done = threading.Condition()
+_pending_data: dict[int, tuple[Any, int]] = {}
+_data_progress = 0  # Speech buffers finished so far; shutdown waits on progress.
+# Per buffer, like the command player's timeout: a long readout queued as many
+# buffers may take longer in total, but each buffer must finish within this.
+_AUDIO_WAIT_TIMEOUT = 60.0
 current_volume = 0.7
 
 media_path = Path(__file__).parent.parent.parent / "media"
@@ -50,6 +62,17 @@ def _prepare_audio_for_output(data: Any, sample_rate: int) -> tuple[Any, int]:
     if sample_rate != device_rate:
         data = resample_audio(data, sample_rate, device_rate)
     return data, device_rate
+
+
+def _audio_task_done(item: Path | tuple[Any, int] | None) -> None:
+    """Account for playback, errors and items discarded by stop_audio."""
+    global _data_progress
+    audio_queue.task_done()
+    if isinstance(item, tuple):
+        with _data_done:
+            if _pending_data.pop(id(item), None) is not None:
+                _data_progress += 1
+                _data_done.notify_all()
 
 
 def _audio_player_thread_fn() -> None:
@@ -137,7 +160,7 @@ def _audio_player_thread_fn() -> None:
         except Exception as e:
             log.error(f"Error in audio playback thread: {e}")
         finally:
-            audio_queue.task_done()
+            _audio_task_done(item)
 
 
 def ensure_playback_thread() -> None:
@@ -170,8 +193,7 @@ def stop_audio():
     # Clear queue
     while not audio_queue.empty():
         try:
-            audio_queue.get_nowait()
-            audio_queue.task_done()
+            _audio_task_done(audio_queue.get_nowait())
         except queue.Empty:
             break
 
@@ -199,11 +221,17 @@ def play_audio_data(data: Any, sample_rate: int, block: bool = False):
         # Ensure playback thread is running
         ensure_playback_thread()
 
-        # Queue for playback
-        audio_queue.put((data, sample_rate))
+        # Register before queuing, so a fast worker can't finish it unseen.
+        item = (data, sample_rate)
+        with _data_done:
+            _pending_data[id(item)] = item
+            audio_queue.put(item)
 
         if block:
-            audio_queue.join()
+            # Wait for this buffer only; cues share the queue and have their
+            # own player timeout, so joining the queue would wait on them too.
+            # Bounded per buffer like shutdown, in case the device stalls.
+            _wait_for_speech(lambda: id(item) not in _pending_data)
 
     except Exception as e:
         log.error(f"Failed to play audio: {e}")
@@ -302,10 +330,41 @@ def play_tool_start(tool_name: str) -> None:
         play_tool_sound(cue)
 
 
+def _wait_for_speech(done: Callable[[], bool]) -> None:
+    """Wait until `done()`, while queued speech keeps finishing.
+
+    Gives up only when no speech buffer finishes within the timeout (a stalled
+    device), so long readouts queued as many buffers still play out.
+    """
+    with _data_done:
+        while not done():
+            seen = _data_progress
+            if not _data_done.wait_for(
+                functools.partial(_speech_moved, done, seen),
+                timeout=_AUDIO_WAIT_TIMEOUT,
+            ):
+                log.debug("Timed out waiting for audio data")
+                return
+
+
+def _speech_moved(done: Callable[[], bool], seen: int) -> bool:
+    """True once `done()` or another speech buffer finished since `seen`."""
+    return done() or _data_progress != seen
+
+
 def wait_for_audio() -> None:
-    """Wait for queued playback on either backend to finish."""
-    if playback_thread and playback_thread.is_alive():
-        audio_queue.join()
+    """Give cues a short head start and allow pending speech to finish."""
+    try:
+        if not playback_thread or not playback_thread.is_alive():
+            return
+        # A player may stall or more tools may keep queuing cues. Never join
+        # the shared queue at shutdown, even when sounddevice is installed.
+        time.sleep(0.1)
+        if not is_sounddevice_available():
+            return
+        _wait_for_speech(lambda: not _pending_data)
+    except Exception as e:
+        log.debug("Error waiting for audio: %s", e)
 
 
 def print_bell():

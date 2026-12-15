@@ -38,8 +38,9 @@ harness, run `gptme-util sound list` and `gptme-util sound play page_turn`.
 | Commit, push, PR | `chime_clean_ring`, `chime_complex_ring`, `chime_improved` | | One note, a rising roll, a falling chord |
 
 Session and git milestones come from the optional gptme-agent-events
-listener. In core, subagent outcomes sound when their notifications reach the
-parent's local completion queue and are consumed. Polling stays quiet.
+listener. Core plays a subagent outcome when the parent consumes a queued
+notification or the server accepts it. Server cues play on the machine
+running gptme-server. Polling and deferred retries stay quiet until delivery.
 
 ### Regeneration
 
