@@ -267,3 +267,14 @@ def test_empty_mcp_table_keeps_template_mcp(tmp_path: Path):
     )
 
     assert _written(tmp_path) == expected
+
+
+def test_clear_survives_chained_merge_with_code_built_config():
+    """A parsed ``exclude = []`` still clears after a programmatic merge."""
+    cleared = ProjectConfig.from_dict({"exclude": []})
+    chained = cleared.merge(ProjectConfig(agent=AgentConfig(name="B")))
+    assert chained.agent is not None and chained.agent.name == "B"
+
+    base = ProjectConfig.from_dict({"exclude": ["generated/**"]})
+
+    assert base.merge(chained).exclude == []
