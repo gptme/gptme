@@ -1162,6 +1162,10 @@ def execute_python(
         yield Message("system", DECLINED_CONTENT)
         return
 
+    from ..util.sound import play_tool_start
+
+    play_tool_start(owner or "ipython")
+
     # Sandboxed execution path: docker or wasmtime backend.
     from ..sandbox import (
         SandboxConfig,

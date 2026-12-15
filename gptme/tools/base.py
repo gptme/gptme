@@ -1149,11 +1149,12 @@ class ToolUse:
                         yield denial
                         return
 
-                    # Play tool sound if enabled
-                    from ..util.sound import get_tool_sound_for_tool, play_tool_sound
+                    # IPython resolves the owning tool of registered helpers
+                    # when it parses the cell for confirmation.
+                    if tool.name != "ipython":
+                        from ..util.sound import play_tool_start
 
-                    if sound_type := get_tool_sound_for_tool(self.tool):
-                        play_tool_sound(sound_type)
+                        play_tool_start(tool.name)
 
                     # Measure tool execution time
                     start_time = time.time()

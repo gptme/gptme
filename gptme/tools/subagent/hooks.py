@@ -578,6 +578,7 @@ def _subagent_completion_hook(
         _completion_queue.queue = retained_completions
 
     for agent_id, status, summary in notifications:
+        _play_completion_cue(status)
         message = _completion_message(agent_id, status, summary)
         logger.debug("Delivering subagent notification: %s", message.content)
         yield message
@@ -665,6 +666,21 @@ def _unpack_completion(
     return parent_logdir, agent_id, status, summary, parent_branch
 
 
+def _play_completion_cue(status: Status) -> None:
+    """Signal delivery in the parent's config context, outside queue locks.
+
+    Status polls and waits may observe the same result many times. Only
+    delivering its notification should make a sound. Explicit cancellation
+    is acknowledged directly in the API and may never queue a notification.
+    """
+    from ...util.sound import play_tool_sound
+
+    if status in ("success", "timeout"):
+        play_tool_sound(status)
+    elif status in ("failure", "budget_exceeded"):
+        play_tool_sound("error")
+
+
 def take_queued_completions(
     parent_logdir: Path,
     *,
@@ -686,6 +702,8 @@ def take_queued_completions(
             else:
                 retained.append(item)
         _completion_queue.queue = retained
+    for _, status, _, _ in taken:
+        _play_completion_cue(status)
     return taken
 
 

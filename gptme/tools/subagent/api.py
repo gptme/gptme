@@ -806,6 +806,7 @@ def _spawn_subagent(
     # LogManager.get_current_log() reads a ContextVar set by the chat loop, so
     # this works when subagent() is called from within an ipython tool execution.
     from ...logmanager import LogManager  # fmt: skip
+    from ...util.sound import play_tool_sound  # fmt: skip
 
     parent_log = LogManager.get_current_log()
     parent_logdir = (
@@ -987,6 +988,7 @@ def _spawn_subagent(
             _timer.start()
 
         try:
+            play_tool_sound("dispatch")
             _exec._run_planner(
                 agent_id,
                 prompt,
@@ -1681,6 +1683,7 @@ def _spawn_subagent(
         _timer.daemon = True
         _timer.start()
 
+    play_tool_sound("dispatch")
     return sa
 
 
@@ -1772,7 +1775,11 @@ def subagent_cancel(agent_id: str) -> str:
     Returns:
         A human-readable status message
     """
-    return _cancel_subagent(agent_id)
+    from ..base import get_current_tool_use
+
+    # Session teardown also calls this function. Only an explicit tool call
+    # should play the cancellation cue.
+    return _cancel_subagent(agent_id, _play_cue=get_current_tool_use() is not None)
 
 
 def _cancel_pipeline_attempt(sa: Subagent) -> str:
@@ -1813,7 +1820,11 @@ def _cancel_pipeline_attempt(sa: Subagent) -> str:
     return f"Subagent '{sa.agent_id}' marked cancelled."
 
 
-def _cancel_subagent(agent_id: str, *, _attempt: Subagent | None = None) -> str:
+def _cancel_subagent(
+    agent_id: str, *, _attempt: Subagent | None = None, _play_cue: bool = False
+) -> str:
+    from ...util.sound import play_tool_sound
+
     if _attempt is not None:
         if _attempt.agent_id != agent_id:
             raise ValueError(f"Subagent with ID {agent_id} not found.")
@@ -1853,6 +1864,8 @@ def _cancel_subagent(agent_id: str, *, _attempt: Subagent | None = None) -> str:
                 sa.process, sa.logdir / _exec._SHELL_PGIDS_FILENAME
             )
         logger.info(f"Subagent '{agent_id}' subprocess terminated.")
+        if _play_cue:
+            play_tool_sound("cancel")
         return f"Subagent '{agent_id}' cancelled."
     if sa.execution_mode == "thread":
         # Thread mode: mark result BEFORE writing the control file (same race fix).
@@ -1882,6 +1895,8 @@ def _cancel_subagent(agent_id: str, *, _attempt: Subagent | None = None) -> str:
         logger.info(
             f"Subagent '{agent_id}' marked cancelled (thread will stop at next checkpoint)."
         )
+        if _play_cue:
+            play_tool_sound("cancel")
         return (
             f"Subagent '{agent_id}' marked as cancelled. "
             "The background thread will stop at its next cooperative checkpoint."
@@ -1892,6 +1907,8 @@ def _cancel_subagent(agent_id: str, *, _attempt: Subagent | None = None) -> str:
     logger.info(
         f"Subagent '{agent_id}' (ACP) marked cancelled (no cooperative checkpoint)."
     )
+    if _play_cue:
+        play_tool_sound("cancel")
     return (
         f"Subagent '{agent_id}' marked as cancelled. "
         "The background thread will stop at its next step boundary."
@@ -2521,6 +2538,10 @@ def subagent_continue(
         )
         timer.daemon = True
         timer.start()
+
+    from ...util.sound import play_tool_sound
+
+    play_tool_sound("dispatch")
 
 
 def subagent_reply(agent_id: str, reply: str) -> None:

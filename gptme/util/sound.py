@@ -250,71 +250,54 @@ def play_ding():
         log.warning(f"Bell sound file not found: {bell_path}")
 
 
-def play_tool_sound(sound_type: str):
-    """Play a tool sound.
+def play_tool_sound(sound_type: str) -> None:
+    """Queue an opt-in tool cue. Audio failures must never interrupt a tool."""
+    try:
+        # Check the opt-in before probing players or loading audio libraries.
+        if get_config().get_env_bool("GPTME_TOOL_SOUNDS") and is_audio_available():
+            play_sound_file(media_path / f"{sound_type}.wav", block=False)
+    except Exception:
+        log.debug("Could not play tool sound %s", sound_type, exc_info=True)
 
-    Args:
-        sound_type: Type of sound to play. One of:
-            - "sawing": General tool use (sawing sound)
-            - "drilling": General tool use (drilling sound)
-            - "page_turn": Read operations
-            - "seashell_click": Shell commands
-            - "camera_shutter": Screenshot operations
-    """
-    if not is_audio_available():
-        log.debug("Audio not available, skipping tool sound playback")
-        return
 
-    if not get_config().get_env_bool("GPTME_TOOL_SOUNDS"):
-        log.debug("GPTME_TOOL_SOUNDS not enabled, skipping tool sound playback")
-        return
-
-    # Get the sound file from the package
-    sound_path = media_path / f"{sound_type}.wav"
-
-    if sound_path.exists():
-        log.debug(f"Playing tool sound: {sound_type}")
-        play_sound_file(sound_path, block=False)
-    else:
-        log.warning(f"Tool sound file not found: {sound_path}")
+# Keep the original file names usable in other harnesses' sound hooks.
+_TOOL_SOUNDS = {
+    "read": "page_turn",
+    "chats": "page_turn",
+    "rag": "page_turn",
+    "recall": "page_turn",
+    "shell": "seashell_click",
+    "tmux": "seashell_click",
+    "screenshot": "camera_shutter",
+    "vision": "camera_shutter",
+    "save": "file_write",
+    "append": "file_write",
+    "patch": "file_write",
+    "patch_many": "file_write",
+    "hashline_edit": "file_write",
+    "morph": "file_write",
+    "memory": "file_write",
+    "python": "drilling",
+    "ipython": "drilling",
+    "py": "drilling",
+    "browser": "sawing",
+    "gh": "sawing",
+    "computer": "sawing",
+    "subagent": "dispatch",
+}
 
 
 def get_tool_sound_for_tool(tool_name: str) -> str | None:
-    """Get the appropriate sound type for a tool.
+    """Return the bundled cue for a tool, or None for unmapped tools."""
+    return _TOOL_SOUNDS.get(tool_name)
 
-    Args:
-        tool_name: Name of the tool
 
-    Returns:
-        Sound type to play, or None if no specific sound is configured
-    """
-    # Map tools to their sounds
-    tool_sound_map = {
-        # Read operations - page turn sound
-        "read": "page_turn",
-        # Shell commands - seashell click sound
-        "shell": "seashell_click",
-        # Screenshot - camera shutter sound
-        "screenshot": "camera_shutter",
-        # File write operations - file write sound
-        "save": "file_write",
-        "append": "file_write",
-        "patch": "file_write",
-        "morph": "file_write",
-        # General tool use - sawing sound by default
-        # We can add more specific mappings here
-        "python": "sawing",
-        "ipython": "sawing",
-        "browser": "sawing",
-        "gh": "sawing",
-        "tmux": "sawing",
-        "computer": "sawing",
-        "chats": "sawing",
-        "rag": "sawing",
-        "subagent": "sawing",
-    }
-
-    return tool_sound_map.get(tool_name)
+def play_tool_start(tool_name: str) -> None:
+    """Play one cue for a direct tool or a registered IPython helper."""
+    # The subagent group includes polls, waits and cancellation. Its API
+    # signals a dispatch only when it actually starts a new attempt.
+    if tool_name != "subagent" and (cue := get_tool_sound_for_tool(tool_name)):
+        play_tool_sound(cue)
 
 
 def wait_for_audio() -> None:
