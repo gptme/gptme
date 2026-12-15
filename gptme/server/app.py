@@ -181,8 +181,20 @@ def create_app(
         # Registered first so no hook reads the stream before the cap is set.
         # Flask enforces it while reading, so a chunked body without
         # Content-Length is cut off too (413 before any parsing).
-        if flask.request.is_json:
-            flask.request.max_content_length = json_cap
+        req = flask.request
+        # Keyed on the absence of multipart rather than on ``is_json``: the
+        # latter comes from the client-supplied Content-Type. A JSON route
+        # reached with no Content-Type (or text/plain) still parses its body,
+        # and the conversation routes fall back to ``get_data`` for a
+        # "Malformed JSON" reply, which would otherwise buffer the full
+        # MAX_REQUEST_BYTES.
+        if req.mimetype == "multipart/form-data":
+            return
+        # The preview proxy forwards arbitrary request bodies (dev-server
+        # uploads) and keeps the upload-sized limit.
+        if req.blueprint == "preview_proxy_api":
+            return
+        req.max_content_length = json_cap
 
     webui_available = static_folder is not None
 

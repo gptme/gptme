@@ -114,6 +114,75 @@ def test_post_and_patch_reject_too_many_attachments(client):
     assert (get_logs_dir() / cid / "conversation.jsonl").read_bytes() == log
 
 
+@pytest.mark.parametrize("content_type", ["text/plain", None])
+def test_json_cap_does_not_trust_content_type(client, content_type):
+    """A JSON route reached without a JSON Content-Type is still capped.
+
+    ``is_json`` is client-controlled, and the conversation routes fall back to
+    ``get_data`` for a malformed-JSON 400, which would buffer the full
+    MAX_REQUEST_BYTES instead of the JSON cap.
+    """
+    cid = uuid.uuid4().hex
+    over = _body_of_size(JSON_CAP * 2)
+    kwargs = {} if content_type is None else {"content_type": content_type}
+    resp = client.put(f"/api/v2/conversations/{cid}", data=over, **kwargs)
+    assert resp.status_code == 413
+    assert not (get_logs_dir() / cid).exists()
+
+
+def _user_message_index(client, cid: str) -> int:
+    """Index of the user message; the server may prepend system messages."""
+    msgs = client.get(f"/api/v2/conversations/{cid}?branch=main").get_json()["log"]
+    return next(i for i, m in enumerate(msgs) if m["role"] == "user")
+
+
+def test_edit_keeps_echoing_an_over_limit_message_editable(client, monkeypatch):
+    """Editing text must not re-check a message's pre-existing file count."""
+    cid = uuid.uuid4().hex
+    monkeypatch.setenv("GPTME_SERVER_MAX_ATTACHMENTS", "10")
+    files = ["f.txt"] * 5
+    assert (
+        _put(
+            client, cid, [{"role": "user", "content": "hi", "files": files}]
+        ).status_code
+        == 200
+    )
+    idx = _user_message_index(client, cid)
+
+    # Operator lowers the limit below what the stored message already holds.
+    monkeypatch.setenv("GPTME_SERVER_MAX_ATTACHMENTS", "3")
+
+    echoed = client.patch(
+        f"/api/v2/conversations/{cid}/messages/{idx}",
+        json={"content": "edited", "files": files},
+    )
+    assert echoed.status_code == 200, echoed.get_json()
+
+    # Growth past the message's own allowance is still refused.
+    changed = client.patch(
+        f"/api/v2/conversations/{cid}/messages/{idx}", json={"files": ["g.txt"] * 6}
+    )
+    assert changed.status_code == 413
+    assert "Too many file attachments" in changed.get_json()["error"]
+
+
+def test_post_rejects_attachments_before_init_tools(client, monkeypatch):
+    """An over-limit POST must not re-initialise process-wide tool state."""
+    from gptme.server import api_v2
+
+    cid = uuid.uuid4().hex
+    assert _put(client, cid, [{"role": "user", "content": "hi"}]).status_code == 200
+
+    calls = []
+    monkeypatch.setattr(api_v2, "init_tools", lambda *a, **kw: calls.append(a))
+    resp = client.post(
+        f"/api/v2/conversations/{cid}",
+        json={"role": "user", "content": "x", "files": ["a"] * 4, "tools": ["shell"]},
+    )
+    assert resp.status_code == 413
+    assert calls == []
+
+
 def test_invalid_overrides_fall_back_to_defaults(monkeypatch):
     from gptme.server import api_v2, app
 

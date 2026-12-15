@@ -244,9 +244,12 @@ def _max_attachments() -> int:
     return value
 
 
-def _too_many_attachments(count: int) -> tuple[flask.Response, int] | None:
+def _too_many_attachments(
+    count: int, limit: int | None = None
+) -> tuple[flask.Response, int] | None:
     """413 when a request references more files than allowed (duplicates count)."""
-    limit = _max_attachments()
+    if limit is None:
+        limit = _max_attachments()
     if count <= limit:
         return None
     return flask.jsonify(
@@ -2791,6 +2794,16 @@ def api_conversation_post(conversation_id: str):
     if isinstance(tool_allowlist, tuple):
         return tool_allowlist
 
+    # Count attachments before any side effect: LogManager.load and init_tools
+    # mutate process-wide tool state, so an over-limit POST must be rejected
+    # before them. Path resolution still needs the log's workspace and stays
+    # below.
+    files_result = _get_optional_string_list_field(req_json, "files")
+    if isinstance(files_result, tuple):
+        return files_result
+    if files_result is not None and (error := _too_many_attachments(len(files_result))):
+        return error
+
     # Check conversation existence before branch to return accurate error messages.
     logdir = get_logs_dir() / conversation_id
     if not logdir.exists():
@@ -2841,13 +2854,6 @@ def api_conversation_post(conversation_id: str):
             return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
 
         # Validate and convert file paths from JSON strings to Path objects
-        files_result = _get_optional_string_list_field(req_json, "files")
-        if isinstance(files_result, tuple):
-            return files_result
-        if files_result is not None and (
-            error := _too_many_attachments(len(files_result))
-        ):
-            return error
         file_paths: list[FilePath] = []
         if files_result is not None:
             validated_files = _validate_message_file_references(
@@ -3050,8 +3056,6 @@ def api_conversation_edit_message(conversation_id: str, index: int):
         not isinstance(files, list) or not all(isinstance(f, str) for f in files)
     ):
         return flask.jsonify({"error": "files must be a list of strings"}), 400
-    if files is not None and (error := _too_many_attachments(len(files))):
-        return error
 
     # Content or files required for edits, but optional for pure truncation
     has_changes = content is not None or files is not None
@@ -3104,6 +3108,15 @@ def api_conversation_edit_message(conversation_id: str, index: int):
         files_changed = (
             files is not None and [str(f) for f in msgs[index].files] != files
         )
+        # Bound the references this request asks the server to resolve. A
+        # message written before the limit existed (or under a higher one)
+        # keeps its allowance, so editing its text does not force the client to
+        # strip attachments; only growth past that allowance is refused.
+        if files is not None:
+            allowance = max(_max_attachments(), len(msgs[index].files))
+            if error := _too_many_attachments(len(files), limit=allowance):
+                return error
+
         if (content_changed or files_changed) and msgs[index].role != "user":
             return flask.jsonify({"error": "Can only edit user messages"}), 400
 
