@@ -2863,7 +2863,28 @@ def _continue_after_tools(
         if not queued and not _drain_pending_tool_continuations(conversation_id):
             SessionManager.retry_deferred_watch_wakes(conversation_id)
         return False
-    return True
+
+    # Only the elected continuation compacts, after all sibling results
+    # and STEP_POST output are visible, before the next provider call.
+    try:
+        conv_lock = SessionManager.conversation_lock(conversation_id)
+        with conv_lock:
+            manager = LogManager.load(conversation_id, branch=branch, lock=False)
+            _compact_after_tool_results(
+                manager,
+                session,
+                conversation_id,
+                llm_unlocked=_released(conv_lock),
+                step_seq=seq,
+            )
+    except Exception:
+        logger.exception(
+            "Failed to load conversation %s for post-tool compaction",
+            conversation_id,
+        )
+
+    with session.step_lock:
+        return session.step_seq == seq and not session.interrupted
 
 
 def _drain_pending_tool_continuations(conversation_id: str) -> bool:
@@ -3413,29 +3434,6 @@ def start_tool_execution(
                             and session._unregistered_tool_branch != branch
                         ):
                             session._tool_reply_timestamps.pop(branch, None)
-
-            # Compact after tool results, before the continuation provider call.
-            # Serialize with the same conversation lock as tool-result appends
-            # and continuation election so concurrent workers cannot race view
-            # creation or the active-view marker.
-            try:
-                conv_lock = SessionManager.conversation_lock(conversation_id)
-                with conv_lock:
-                    manager = LogManager.load(
-                        conversation_id, branch=branch, lock=False
-                    )
-                    _compact_after_tool_results(
-                        manager,
-                        session,
-                        conversation_id,
-                        llm_unlocked=_released(conv_lock),
-                        step_seq=my_seq,
-                    )
-            except Exception:
-                logger.exception(
-                    "Failed to load conversation %s for post-tool compaction",
-                    conversation_id,
-                )
 
             # Elect exactly one continuation while holding the same lock used to
             # add and remove execution claims. This makes quiescence observation

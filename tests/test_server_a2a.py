@@ -1516,6 +1516,11 @@ def test_approving_a_sibling_after_a_skip_yields_one_reply(
 
     monkeypatch.setattr(step_mod, "get_hooks", lambda kind: [observe])
     monkeypatch.setattr(step_mod, "trigger_hook", observe)
+
+    def compact(manager, *args, **kwargs):
+        manager.append(Message("user", "checkpoint request"))
+
+    monkeypatch.setattr(step_mod, "_compact_after_tool_results", compact)
     skip_dispatches: list[dict] = []
     response = _skip_tool(client, v2_conv, "skip-me", monkeypatch, skip_dispatches)
     assert response.status_code == 200
@@ -1549,7 +1554,8 @@ def test_approving_a_sibling_after_a_skip_yields_one_reply(
 
     assert len(observed) == 1
     assert any("User chose not to execute" in content for content in observed[0])
-    assert any("kept tool output" in content for content in observed[0])
+    assert "kept tool output" in observed[0][-1]
+    assert "checkpoint request" not in observed[0]
     if stop:
         continuation.assert_not_called()
         assert turns == ["main"]

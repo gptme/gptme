@@ -470,6 +470,13 @@ def test_queued_step_post_precedes_dispatch(
         events.append(LogManager.load(name, lock=False).log.messages[-1].content)
         return True
 
+    def compact(manager, *args, **kwargs):
+        events.append(manager.log.messages[-1].content)
+        manager.append(Message("user", "checkpoint request"))
+
+    monkeypatch.setattr(
+        "gptme.server.session_step._compact_after_tool_results", compact
+    )
     monkeypatch.setattr("gptme.server.session_step._start_step_thread", dispatch)
     SessionManager.queue_tool_continuation(
         name,
@@ -491,4 +498,4 @@ def test_queued_step_post_precedes_dispatch(
             "step_complete"
         ) == 1
     else:
-        assert events == ["post", "queued hook output"]
+        assert events == ["post", "queued hook output", "checkpoint request"]
