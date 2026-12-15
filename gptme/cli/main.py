@@ -1008,8 +1008,6 @@ def main(
     allow_hosts: str | None,
 ):
     """Main entrypoint for the CLI."""
-    if stop_on_answer and not non_interactive:
-        raise click.UsageError("--stop-on-answer requires --non-interactive (-n)")
     show_version = version or version_json
     dispatch_suppressed = click.get_current_context().meta.get(
         "shortcut_dispatch_suppressed", False
@@ -1297,6 +1295,9 @@ def main(
                 # subsequent logger.info calls (e.g. from init_telemetry) don't
                 # contaminate JSON stdout.
                 init_logging(verbose, stderr=True)
+
+    if stop_on_answer and interactive:
+        raise click.UsageError("--stop-on-answer requires --non-interactive (-n)")
 
     # add prompts to prompt-toolkit history (only useful, and only safe: it
     # creates a PromptSession that warns on non-TTY input, when interactive)

@@ -983,11 +983,10 @@ def auto_reply_hook(
 
     if stop_on_answer and not fence_hint:
         # Only skip the nudge. The loop must still drain queued work and run
-        # session-end hooks. Keep explicit completion when verification is enabled.
+        # session-end hooks. Keep explicit completion when verification would run.
         if (
             answer.strip()
-            and not _env_flag("GPTME_VERIFY_COMPLETION_AUTO", "0")
-            and _get_verify_cmd(manager.workspace) is None
+            and _select_verify_command(manager.log.messages, manager.workspace) is None
         ):
             return
 

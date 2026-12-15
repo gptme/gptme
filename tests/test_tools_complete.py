@@ -2521,7 +2521,7 @@ class TestSessionEndReviewRegressions:
         ("Reading\n```save file.txt\npartial", False, "", True),
         ("Done.", True, "", True),
         ("Done.", False, "true", True),
-        ("Done.", False, "auto", True),
+        ("Done.", False, "auto", False),
         ("Done.", False, "workspace", True),
     ],
 )
@@ -2551,3 +2551,27 @@ def test_stop_on_answer(
             )
         )
     assert bool(replies) is nudge
+
+
+def test_stop_on_answer_keeps_inferred_verification(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GPTME_VERIFY_COMPLETION", raising=False)
+    monkeypatch.setenv("GPTME_VERIFY_COMPLETION_AUTO", "1")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    manager = _mock_manager(
+        [
+            _user("implement it"),
+            _assistant("```save src/example.py\nvalue = 1\n```"),
+            _system("saved"),
+            _assistant("Done."),
+        ]
+    )
+    manager.workspace = tmp_path
+    with patch("gptme.tools.complete.has_incomplete_todos", return_value=False):
+        assert list(
+            auto_reply_hook(
+                manager, interactive=False, prompt_queue=[], stop_on_answer=True
+            )
+        )

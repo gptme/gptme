@@ -2763,6 +2763,36 @@ def test_resume_reapplies_agent_profile(
 
 
 def test_stop_on_answer_requires_non_interactive(runner: CliRunner) -> None:
-    result = runner.invoke(cli.main, ["--stop-on-answer", "hello"])
+    result = runner.invoke(
+        cli.main,
+        ["--stop-on-answer", "hello"],
+        input="context",
+        env={"PYTEST_CURRENT_TEST": None},
+    )
     assert result.exit_code == 2
     assert "--stop-on-answer requires --non-interactive" in result.output
+
+
+def test_stop_on_answer_env_allows_version(runner: CliRunner) -> None:
+    result = runner.invoke(cli.main, ["--version"], env={"GPTME_STOP_ON_ANSWER": "1"})
+    assert result.exit_code == 0, result.output
+
+
+def test_stop_on_answer_auto_noninteractive(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = []
+
+    def fake_chat(*args: Any, **kwargs: Any) -> None:
+        seen.append(kwargs["stop_on_answer"])
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", fake_chat)
+    monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **kwargs: None)
+    result = runner.invoke(
+        cli.main,
+        ["--stop-on-answer", "hello"],
+        env={"PYTEST_CURRENT_TEST": None},
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 0, result.output
+    assert seen == [True]
