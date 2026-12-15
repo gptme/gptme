@@ -723,7 +723,17 @@
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">TURN_PRE</span></code>: Once per submitted user prompt, before the turn starts</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">STEP_PRE</span></code>: Before each generation/tool-execution step within a turn</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">STEP_POST</span></code>: <em>Not fired yet</em> (see <a class="reference internal" href="#unfired-hook-types"><span class="std std-ref">Declared But Unfired Hook Types</span></a>)</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">STEP_POST</span></code>: After a completed step, with <code class="docutils literal notranslate"><span class="pre">manager</span></code> containing the reply
+and any tool results. Yielded messages are appended before the next step.
+A tool-free reply fires immediately. For automatic or manual tool batches
+the server fires once when the continuation is reserved, including a final
+skip, never while approvals are outstanding. A queued continuation fires
+when dispatched. A tool error returned as a result counts as resolved.
+Aborted generation, interruptions, CLI declines that stop the turn and
+exceptions that prevent completion do not fire this hook.
+Keep <code class="docutils literal notranslate"><span class="pre">STEP_POST</span></code> hooks fast. When a user skips the final tool, the server
+runs these hooks on the request thread before returning the confirmation.
+A stop here also runs <code class="docutils literal notranslate"><span class="pre">TURN_POST</span></code> on that thread, outside the conversation lock.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">TURN_POST</span></code>: After the whole turn completes</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">MESSAGE_TRANSFORM</span></code>: <em>Deprecated, never fired</em> (see <a class="reference internal" href="#unfired-hook-types"><span class="std std-ref">Declared But Unfired Hook Types</span></a>)</p></li>
 </ul>
@@ -818,8 +828,6 @@ must not answer the prompt — it is a notification seam, not a decision.</p>
 triggers, each with a reason. Registering a hook for one of them logs a warning,
 because the hook will not run:</p>
 <ul class="simple">
-<li><p><code class="docutils literal notranslate"><span class="pre">STEP_POST</span></code>: not wired in any loop yet. Use <code class="docutils literal notranslate"><span class="pre">TOOL_EXECUTE_POST</span></code> (after
-each tool) or <code class="docutils literal notranslate"><span class="pre">TURN_POST</span></code> (after the turn).</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">MESSAGE_TRANSFORM</span></code>, <code class="docutils literal notranslate"><span class="pre">TOOL_TRANSFORM</span></code>, <code class="docutils literal notranslate"><span class="pre">GENERATION_INTERRUPT</span></code>: deprecated.
 They were never implemented, have no defined signature, and will be removed.
 Use <code class="docutils literal notranslate"><span class="pre">TOOL_EXECUTE_PRE</span></code> to inspect or deny a tool call.</p></li>
