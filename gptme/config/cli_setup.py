@@ -481,6 +481,10 @@ def setup_config_from_cli(
             no_confirm=saved_run_modes[2],
         )
     persist_chat.save()
+    # save() retires preservation for concrete replacements. Resume writes a
+    # run-mode copy, so carry that successful-write metadata back to the live
+    # object as well (otherwise clearing an explicit format keeps the old one).
+    config.chat._preserved = dict(persist_chat._preserved)
     # Leave unrestricted defaults as None: tool initialization adds 'complete'
     # without turning that default into an operator boundary (which would
     # incorrectly disable ACP delegation). Only an explicit boundary is extended.

@@ -260,6 +260,29 @@ def test_cli_resume_then_auto_naming_preserves_unknown_format(
     assert "tool_format" not in tomllib.loads((d / "config.toml").read_text())["chat"]
 
 
+@pytest.mark.parametrize("explicit_format", ["markdown", "xml"])
+def test_cli_resume_explicit_format_then_clear(logs, ws, explicit_format):
+    """The initial save through a run-mode copy must retire the live marker too."""
+    from gptme.config import setup_config_from_cli
+
+    d = _mkconv(logs, _seed_bytes(ws, "newer-tool-format"))
+    config = setup_config_from_cli(
+        workspace=ws,
+        logdir=d,
+        interactive=False,
+        no_confirm=True,
+        tool_format=explicit_format,
+    )
+    assert (
+        tomllib.loads((d / "config.toml").read_text())["chat"]["tool_format"]
+        == explicit_format
+    )
+    assert config.chat is not None
+    config.chat.tool_format = None
+    config.chat.save()
+    assert "tool_format" not in tomllib.loads((d / "config.toml").read_text())["chat"]
+
+
 @P
 def test_auto_naming(seed, logs, ws, saves):
     """util/auto_naming.try_auto_name -> config.save() (CLI thread + server)."""
