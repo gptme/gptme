@@ -541,8 +541,13 @@ def _load_lesson_dirs(workspace: Path) -> list[Path]:
             import tomllib
         else:
             import tomli as tomllib
-        with open(toml_path, "rb") as f:
-            cfg = tomllib.load(f)
+        # Read through the shared config reader so a legacy-encoded or BOM-prefixed
+        # gptme.toml parses here exactly as it does in doctor and `context files`.
+        # A strict decode here would raise UnicodeDecodeError and silently fall
+        # back to workspace/lessons, ignoring the configured dirs.
+        from ..config.user import _read_config_text
+
+        cfg = tomllib.loads(_read_config_text(toml_path))
         raw_dirs = cfg.get("lessons", {}).get("dirs", ["lessons"])
         return [workspace / d for d in raw_dirs if isinstance(d, str)]
     except Exception:
@@ -599,7 +604,7 @@ def _user_lesson_dirs() -> list[Path]:
     for name in ("config.runtime.toml", "config.toml", "config.local.toml"):
         try:
             with open(config_dir / name, "rb") as f:
-                cfg = tomllib.load(f)
+                cfg = tomllib.loads(f.read().decode("utf-8-sig"))
         except Exception:
             continue
         lessons = cfg.get("lessons")

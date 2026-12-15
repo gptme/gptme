@@ -4,6 +4,7 @@ Tool that lets the user edit something in a temporary file using their $EDITOR.
 This is typically used to edit a conversation log with /edit.
 """
 
+import locale
 import logging
 import os
 import shlex
@@ -37,7 +38,7 @@ def edit_text_with_editor(initial_text: str, ext: str | None = None) -> str:
     newline = "" if "\r" in initial_text else None
     # Keep cleanup active while writing and closing the initial file too.
     initial_file = tempfile.NamedTemporaryFile(
-        suffix=suffix, mode="w", newline=newline, delete=False
+        suffix=suffix, mode="w", newline=newline, delete=False, encoding="utf-8"
     )
     temp_filename = initial_file.name
     try:
@@ -57,9 +58,35 @@ def edit_text_with_editor(initial_text: str, ext: str | None = None) -> str:
         if p.returncode != 0:
             raise RuntimeError(f"Editor exited with non-zero exit code: {p.returncode}")
 
-        # Read the edited text back in.
-        with open(temp_filename, newline=newline) as f:
-            edited_text = f.read()
+        # Read the edited text back in. utf-8-sig: some editors (older Windows
+        # Notepad) save a BOM, which must not become part of the edited text.
+        try:
+            with open(temp_filename, newline=newline, encoding="utf-8-sig") as f:
+                edited_text = f.read()
+        except UnicodeDecodeError:
+            # An editor configured for the legacy locale code page (classic
+            # Notepad, cp1252) must not cost the user the whole edit: the file
+            # is deleted in the finally block.
+            try:
+                with open(
+                    temp_filename,
+                    newline=newline,
+                    encoding=locale.getpreferredencoding(False),
+                ) as f:
+                    edited_text = f.read()
+            except UnicodeDecodeError:
+                # The locale's codec can be UTF-8 (Linux, macOS, Windows UTF-8
+                # mode), so an editor that saved non-UTF-8 bytes fails the
+                # fallback too. Replace only the undecodable bytes rather than
+                # propagating, which would let the finally block delete the
+                # user's edit.
+                with open(
+                    temp_filename,
+                    newline=newline,
+                    encoding=locale.getpreferredencoding(False),
+                    errors="replace",
+                ) as f:
+                    edited_text = f.read()
 
         # Check that the user actually edited the file.
         if edited_text == initial_text:

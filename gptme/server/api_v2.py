@@ -76,7 +76,9 @@ from ..config.models import (
     mcp_servers_by_name,
 )
 from ..config.user import (
+    _back_up_before_reencoding,
     _parse_mcp_config,
+    _read_config_text,
     _write_config_text,
     get_default_model_source,
     get_user_config_env_source,
@@ -750,7 +752,7 @@ def _read_user_config_file_text() -> str:
     config_file, _local_path = get_user_config_paths()
     if not config_file.exists():
         load_user_config()
-    return config_file.read_text()
+    return _read_config_text(config_file)
 
 
 # Serialises atomic read-modify-write of the user config file.
@@ -5093,10 +5095,13 @@ def api_user_config_file_put():
 
         # If the submitted content contains redaction sentinels, restore the real
         # values from the on-disk file so the webui round-trip doesn't wipe secrets.
-        original = config_file.read_text() if config_file.exists() else ""
+        original = _read_config_text(config_file) if config_file.exists() else ""
         write_content = _restore_redacted_secrets(content, original)
 
         original_bytes = config_file.read_bytes() if config_file.exists() else None
+        # _read_config_text above may have guessed a legacy codec for these bytes.
+        if config_file.exists():
+            _back_up_before_reencoding(config_file)
         _write_config_text(config_file, write_content)
         try:
             _keep_user_config_if_loadable(config_file, original_bytes)
@@ -5277,6 +5282,11 @@ def api_user_mcp_config_put():
         doc["mcp"] = _mcp_config_to_toml(mcp)
         config_file, _local_path = get_user_config_paths()
         config_file.parent.mkdir(parents=True, exist_ok=True)
+        # _read_user_mcp_config above read through _read_config_text, which may
+        # have guessed a legacy codec for these bytes. Keep the original before
+        # re-encoding the document as UTF-8.
+        if config_file.exists():
+            _back_up_before_reencoding(config_file)
         _write_config_text(config_file, tomlkit.dumps(doc))
         from gptme.config.core import reload_config
 

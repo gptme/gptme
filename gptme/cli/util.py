@@ -1154,8 +1154,12 @@ def context_files(config: str | None):
         click.echo("No gptme.toml found. Use --config to specify path.", err=True)
         raise SystemExit(1)
 
-    with open(toml_path, "rb") as f:
-        cfg = tomllib.load(f)
+    # The same reader the project-config loader uses: a gptme.toml left behind
+    # by an older install in the platform's preferred encoding stays readable,
+    # so this command cannot crash on a file the rest of gptme accepts.
+    from ..config.user import _read_config_text
+
+    cfg = tomllib.loads(_read_config_text(toml_path))
 
     workspace = toml_path.parent.resolve()
     project = ProjectConfig.from_dict(copy.deepcopy(cfg), workspace=workspace)

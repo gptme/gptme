@@ -50,7 +50,7 @@ def _session_name(session_dir: Path) -> str:
     """Extract human-readable name from config.toml or directory name."""
     try:
         with (session_dir / "config.toml").open("rb") as config:
-            data = tomllib.load(config)
+            data = tomllib.loads(config.read().decode("utf-8-sig"))
         chat = data.get("chat")
         name = chat.get("name") if isinstance(chat, dict) else None
         if not isinstance(name, str) or not name:
