@@ -253,3 +253,20 @@ def test_prompt_queue_keeps_json_line_with_escaped_lone_surrogate(tmp_path):
     (tmp_path / "prompt-queue.jsonl").write_bytes(raw)
     assert drain_prompt_queue(tmp_path) == []
     assert (tmp_path / "prompt-queue.jsonl").read_bytes() == raw
+
+
+@pytest.mark.parametrize("steer", [False, True])
+@pytest.mark.parametrize("writer", ["queue", "requeue"])
+def test_queue_rejects_surrogates_before_persisting(tmp_path, steer, writer):
+    queue_prompt(tmp_path, "already durable")
+    original = get_prompt_queue_path(tmp_path).read_bytes()
+    content = b"filename-\xff".decode("utf-8", errors="surrogateescape")
+    with pytest.raises(UnicodeEncodeError):
+        if writer == "queue":
+            queue_prompt(tmp_path, content, steer=steer)
+        else:
+            requeue_prompts(
+                tmp_path, [Message("user", content, metadata={"steer": steer})]
+            )
+    assert get_prompt_queue_path(tmp_path).read_bytes() == original
+    assert [m.content for m in drain_prompt_queue(tmp_path)] == ["already durable"]

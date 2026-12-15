@@ -138,6 +138,10 @@ def requeue_prompts(
         return 0
 
     queue_path = get_prompt_queue_path(logdir)
+    # Reject undeliverable records before touching the durable queue, just as
+    # queue_prompt does. JSON's ASCII escapes would otherwise hide surrogates.
+    for record in records:
+        json.dumps(record, ensure_ascii=False).encode("utf-8")
     new_lines = [json.dumps(record) for record in records]
     with _prompt_queue_lock(logdir):
         existing: list[str] = []
@@ -213,6 +217,7 @@ def queue_prompt(
     if peer_sender_logdir is not None:
         record["peer_sender_logdir"] = peer_sender_logdir
 
+    json.dumps(record, ensure_ascii=False).encode("utf-8")
     with _prompt_queue_lock(logdir), queue_path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
 

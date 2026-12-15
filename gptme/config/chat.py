@@ -187,6 +187,8 @@ class ChatConfig:
     # system prompt even when the flag is not passed again.
     agent_profile: str | None = None
 
+    # A lenient read may serve metadata, but must never persist its defaults.
+    _degraded: bool = False
     env: dict = field(default_factory=dict)
     mcp: MCPConfig | None = None
     # Hostname allowlist for web tool access. None = unrestricted (default).
@@ -353,6 +355,7 @@ class ChatConfig:
         _known_chat_fields = {f.name for f in fields(cls)} - {
             "_logdir",
             "_preserved",
+            "_degraded",
             "agent",
             "env",
             "mcp",
@@ -486,9 +489,10 @@ class ChatConfig:
                 logger.warning("Invalid saved chat config in %s: %s", path, e)
                 config = cls.from_dict(
                     cls._drop_invalid_saved_values(config_data, path),
-                    create_workspace=create_workspace,
+                    create_workspace=False,
                     tolerate_malformed_env=True,
                 )
+                config._degraded = True
             config._preserved = preserved
             return config
         except (*_CHAT_CONFIG_LOAD_ERRORS, *_CHAT_CONFIG_VALUE_ERRORS) as e:
@@ -617,6 +621,11 @@ class ChatConfig:
                 the unrecoverable bytes stay on disk; only a config that already
                 went through the legacy fallback can reach this.
         """
+        if self._degraded:
+            raise ValueError(
+                "Cannot save degraded chat config; repair config.toml before resuming "
+                "or changing settings"
+            )
         if not self._logdir:
             raise ValueError("ChatConfig has no logdir set")
         self._logdir.mkdir(parents=True, exist_ok=True)

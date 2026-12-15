@@ -99,7 +99,7 @@ def client(logs, monkeypatch):
         b'env = "x"\n',
         b"[chat\nname=1\n",  # TOML syntax error -> was 500 (save() with no logdir)
         b'[chat]\nname = "abc',  # truncated
-        b'[chat]\nworkspace = "' + b"a" * 5000 + b'"\n',  # ENAMETOOLONG on re-save
+        b'[chat]\nworkspace = "' + b"a" * 5000 + b'"\n',  # ENAMETOOLONG on load
     ],
     ids=lambda b: b[:24].decode(),
 )
@@ -145,3 +145,55 @@ def test_get_still_materializes_a_missing_config(client, logs):
     (d / "conversation.jsonl").write_text(json.dumps(ROW) + "\n")
     assert client.get("/api/v2/conversations/c").status_code == 200
     assert (d / "config.toml").exists()
+
+
+def test_get_migrates_inherited_mcp_secrets(client, logs, tmp_path, monkeypatch):
+    user_config = tmp_path / "user.toml"
+    user_config.write_text(
+        '[[mcp.servers]]\nname = "demo"\ncommand = "demo"\n'
+        '[mcp.servers.env]\nAPI_KEY = "current-secret"\n'
+    )
+    monkeypatch.setattr("gptme.config.user.config_path", str(user_config))
+    monkeypatch.setattr("gptme.config.core.reload_config", lambda: None)
+    d = _mkconv(
+        logs,
+        "c",
+        b'[[mcp.servers]]\nname = "demo"\ncommand = "demo"\n'
+        b'[mcp.servers.env]\nAPI_KEY = "old-snapshot"\n',
+    )
+    assert client.get("/api/v2/conversations/c").status_code == 200
+    assert "old-snapshot" not in (d / "config.toml").read_text()
+
+
+@pytest.mark.parametrize("writer", ["patch", "resume"])
+def test_degraded_config_cannot_persist_fallback_workspace(client, logs, writer):
+    raw = b'[chat]\nworkspace = "~nouser/x"\n'
+    d = _mkconv(logs, "c", raw)
+    if writer == "patch":
+        response = client.patch(
+            "/api/v2/conversations/c/config", json={"chat": {"name": "renamed"}}
+        )
+        assert response.status_code == 400
+        assert "degraded" in response.json["error"]
+    else:
+        config = ChatConfig.load_or_create(d, ChatConfig())
+        with pytest.raises(ValueError, match="degraded"):
+            config.save()
+    assert (d / "config.toml").read_bytes() == raw
+    assert not (d / "workspace").exists()
+
+
+def test_get_tolerates_save_oserror(client, logs, monkeypatch):
+    d = logs / "c"
+    d.mkdir()
+    (d / "conversation.jsonl").write_text(json.dumps(ROW) + "\n")
+    calls = []
+
+    def fail_save(self):
+        calls.append(self._logdir)
+        raise OSError("synthetic disk full")
+
+    monkeypatch.setattr(ChatConfig, "save", fail_save)
+    assert client.get("/api/v2/conversations/c").status_code == 200
+    assert calls == [d]
+    assert not (d / "config.toml").exists()
