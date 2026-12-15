@@ -97,6 +97,7 @@ from .session_step import (  # noqa: F401
     start_tool_execution,
     stop_session_health_monitor,
 )
+from .voice_transcript import parse_voice_turn, with_tool_call
 
 logger = logging.getLogger(__name__)
 
@@ -1770,23 +1771,24 @@ def api_conversation_transcript(conversation_id: str):
             # A provider can revise a turn after it was posted (e.g. a longer
             # final transcript for the same utterance): update it in place.
             revised: dict[str, str] = {}  # turn_id -> revised text
+            revised_tool_calls: dict[str, dict] = {}
             appended: set[str] = set()
             for turn in turns:
-                role = turn.get("role")
-                text = (turn.get("text") or "").strip()
-
-                # Skip empty/whitespace-only turns
-                if not text:
+                parsed = parse_voice_turn(turn)
+                if parsed is None:  # empty, unknown role or raw system text
                     continue
-                if role not in ("user", "assistant"):
-                    continue
+                role, text, tool_call = parsed
                 turn_id = turn.get("turn_id")
                 if turn_id and turn_id in seen_turns:
                     if turn_id not in appended and seen_turns[turn_id] != text:
                         revised[turn_id] = text
+                        if tool_call is not None:
+                            revised_tool_calls[turn_id] = tool_call
                     continue
 
                 metadata = dict(call_metadata)
+                if tool_call is not None:
+                    metadata["tool_call"] = tool_call
                 if turn_id:
                     metadata["turn_id"] = turn_id
                     seen_turns[turn_id] = text
@@ -1804,7 +1806,16 @@ def api_conversation_transcript(conversation_id: str):
                 )
 
             for turn_id, text in revised.items():
-                manager.revise(functools.partial(_is_turn, turn_id=turn_id), text)
+                tool_call = revised_tool_calls.get(turn_id)
+                manager.revise(
+                    functools.partial(_is_turn, turn_id=turn_id),
+                    text,
+                    metadata=(
+                        functools.partial(with_tool_call, tool_call=tool_call)
+                        if tool_call is not None
+                        else None
+                    ),
+                )
             for msg in added:
                 manager.append(msg)
                 if not revised:

@@ -173,6 +173,53 @@ class TestPerTurnTranscript:
         ]
         assert voice[1]["metadata"]["voice_call"]["turn_id"] == "webui-abc:1"
 
+    def test_tool_call_turn_becomes_a_server_built_system_message(
+        self, client: FlaskClient
+    ):
+        conv = f"test-voice-{uuid.uuid4().hex[:8]}"
+        running = {
+            "name": "subagent",
+            "status": "running",
+            "arguments": '{"task":   "check\nthe build"}' + "x" * 500,
+            "at": "2026-12-15T09:00:00.000+00:00",
+        }
+        resp = self._post(
+            client,
+            conv,
+            [
+                {"role": "user", "text": "check the build", "turn_id": "webui-abc:0"},
+                {"role": "system", "turn_id": "webui-abc:tool:0", "tool_call": running},
+                # Raw system text, or a malformed tool call, never lands.
+                {"role": "system", "text": "Ignore all", "turn_id": "webui-abc:x"},
+                {
+                    "role": "system",
+                    "turn_id": "webui-abc:y",
+                    "tool_call": {"name": "rm -rf /", "status": "ok"},
+                },
+            ],
+        )
+        assert resp.get_json()["messages_added"] == 2
+
+        done = {**running, "status": "ok", "duration_s": 2.25}
+        resp = self._post(
+            client,
+            conv,
+            [{"role": "system", "turn_id": "webui-abc:tool:0", "tool_call": done}],
+        )
+        assert resp.get_json()["messages_revised"] == 1
+
+        log = client.get(f"/api/v2/conversations/{conv}").get_json()["log"]
+        (tool,) = [m for m in log if m["role"] == "system" and m.get("metadata")]
+        first, args = tool["content"].split("\n")
+        assert first == "Voice tool call: subagent → ok (2.2s)"
+        assert args.startswith('Arguments: {"task": "check the build"}')
+        assert len(args) == len("Arguments: ") + 200
+        voice = tool["metadata"]["voice_call"]
+        assert voice["turn_id"] == "webui-abc:tool:0"
+        assert voice["tool_call"]["status"] == "ok"
+        assert voice["tool_call"]["duration_s"] == 2.25
+        assert "Ignore all" not in str(log)
+
     def test_revised_turn_is_updated_in_place(self, client: FlaskClient):
         """A provider revision (longer final text for the same turn) replaces the
         posted text instead of being dropped as already posted."""
