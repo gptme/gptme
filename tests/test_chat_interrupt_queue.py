@@ -1,4 +1,4 @@
-"""Ctrl-C during a queued prompt must stop the rest of the chained prompts."""
+"""Ctrl-C during a queued prompt stops the chain without dropping queued prompts."""
 
 import pytest
 
@@ -43,7 +43,7 @@ def test_not_ended_on_user_interrupt(tail):
     assert not chat._ended_on_user_interrupt(_log(Message("user", "go"), *tail))
 
 
-def test_interrupt_with_hook_output_clears_queued_prompts(tmp_path, monkeypatch):
+def test_interrupt_with_hook_output_flushes_queued_prompts(tmp_path, monkeypatch):
     clear_hooks()
     manager = LogManager([], logdir=tmp_path / "log", lock=False)
     seen: list[str] = []
@@ -63,3 +63,36 @@ def test_interrupt_with_hook_output_clears_queued_prompts(tmp_path, monkeypatch)
         logdir=manager.logdir,
     )
     assert seen == ["first"]
+    # Delivered into the conversation, not generated and not dropped (#6370).
+    users = [m.content for m in manager.log.messages if m.role == "user"]
+    assert users == ["first", "queued"]
+
+
+def test_interrupt_flushes_durable_queue_without_generating(tmp_path, monkeypatch):
+    """A durable-queue prompt from another session survives Ctrl-C as context."""
+    from gptme.prompt_queue import queue_prompt
+
+    clear_hooks()
+    manager = LogManager([], logdir=tmp_path / "log", lock=False)
+    seen: list[str] = []
+
+    def interrupted_turn(mgr, *_a, **_kw):
+        seen.append(mgr.log.messages[-1].content)
+        # Arrives while the turn runs, e.g. a peer message or server API prompt.
+        queue_prompt(mgr.logdir, "from another session")
+        mgr.append(Message("system", INTERRUPT_CONTENT))
+        return True
+
+    monkeypatch.setattr(chat, "_process_message_conversation", interrupted_turn)
+    chat._run_chat_loop(
+        manager,
+        [Message("user", "first")],
+        False,
+        interactive=False,
+        logdir=manager.logdir,
+    )
+    assert seen == ["first"]
+    users = [m.content for m in manager.log.messages if m.role == "user"]
+    assert users == ["first", "from another session"]
+    contents = [m.content for m in manager.log.messages]
+    assert contents.index(INTERRUPT_CONTENT) < contents.index("from another session")

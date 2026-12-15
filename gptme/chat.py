@@ -604,9 +604,12 @@ def _run_chat_loop_inner(
                     drain_window.closed = True
                     if _ended_on_user_interrupt(manager.log):
                         # Ctrl-C stops the whole chain, as in the
-                        # KeyboardInterrupt handler below: queued prompts must
-                        # not start generating again on their own.
-                        prompt_queue.clear()
+                        # KeyboardInterrupt handler below: queued prompts are
+                        # delivered, not dropped, and nothing generates until
+                        # the user's next message.
+                        _flush_queued_prompts(manager, prompt_queue)
+                        hold_queued_prompts = True
+                        parked_waiting = True
             else:
                 # Get user input or exit if non-interactive
                 if not interactive:
@@ -826,13 +829,14 @@ def _run_chat_loop_inner(
             if not is_output_json() and not is_output_quiet():
                 console.log("Interrupted.")
             manager.append(Message("system", INTERRUPT_CONTENT))
-            # Clear any remaining prompts to avoid confusion
-            prompt_queue.clear()
+            # Deliver queued prompts instead of dropping them; hold until the
+            # user's next message.
+            _flush_queued_prompts(manager, prompt_queue)
             _idle_autowake_blocked.set(True)
             # Signals end the closing window; teardown stays bounded.
             drain_window.closed = True
-            if parked_waiting:
-                hold_queued_prompts = True
+            hold_queued_prompts = True
+            parked_waiting = True
             continue
         except Exception as e:
             # A failed LLM reply (provider outage or detected degeneration) must
@@ -921,6 +925,24 @@ def _trigger_turn_pre(manager: LogManager) -> None:
         turn_pre_msgs = trigger_hook(HookType.TURN_PRE, manager=manager)
     for hook_msg in turn_pre_msgs or []:
         manager.append(hook_msg)
+
+
+def _flush_queued_prompts(manager: LogManager, prompt_queue: list[Message]) -> int:
+    """Ctrl-C: deliver queued and durable prompts into the log without generating.
+
+    Durable prompts are where steering and messages from other sessions land, so
+    an interrupt must not drop them (#6370). They become ordinary user messages
+    that the next turn sees; the caller holds generation until the user speaks.
+    """
+    _drain_external_prompt_queue(manager, prompt_queue)
+    flushed = 0
+    for msg in prompt_queue:
+        if msg is None:
+            continue
+        manager.append(include_paths(msg, manager.workspace))
+        flushed += 1
+    prompt_queue.clear()
+    return flushed
 
 
 def _drain_external_prompt_queue(

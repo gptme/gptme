@@ -277,12 +277,12 @@ def test_ctrl_c_during_user_input_keeps_session(spawn_cli):
     _assert_back_at_prompt_then_exit(child)
 
 
-def test_ctrl_c_drops_queued_prompts_and_keeps_session(spawn_cli):
+def test_ctrl_c_holds_queued_prompts_and_keeps_session(spawn_cli):
     """Case 5: Ctrl-C with a chained prompt queued stops the chain, not the session.
 
-    The queued prompt must not start generating on its own after the interrupt
-    (the KeyboardInterrupt handler in the chat loop clears the queue for the
-    same reason); the user is back at the prompt instead.
+    The queued prompt is delivered into the conversation (#6370) but must not
+    start generating on its own after the interrupt; the user is back at the
+    prompt instead.
     """
     child = spawn_cli(
         [STREAM_FOREVER, "QUEUED_PROMPT_ANSWERED", "unused"],
@@ -296,5 +296,5 @@ def test_ctrl_c_drops_queued_prompts_and_keeps_session(spawn_cli):
     _ctrl_c(child)
     child.expect("Interrupted during response generation", timeout=INTERRUPT_TIMEOUT)
     out = _assert_back_at_prompt_then_exit(child)
-    assert "queued" not in out, "queued prompt ran after Ctrl-C"
+    assert "QUEUED_PROMPT_ANSWERED" not in out, "queued prompt ran after Ctrl-C"
     assert "STREAM_START" not in out, "generation restarted after Ctrl-C"
