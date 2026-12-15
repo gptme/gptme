@@ -328,3 +328,61 @@ def test_fork_initializes_missing_log_workspace(client, logs):
     assert (d / "workspace").is_dir()
     assert (fork / "workspace").is_dir()
     assert (fork / "workspace").resolve() == (d / "workspace").resolve()
+
+
+@pytest.mark.parametrize(
+    "raw", [b'[chat]\nworkspace = "~nouser/x"\n', b"[chat\nname=1\n"]
+)
+@pytest.mark.parametrize("action", ["rerun", "confirm", "edit", "auto", "skip"])
+def test_recovery_config_tool_paths_refuse_before_side_effects(
+    client, logs, raw, action
+):
+    from unittest.mock import patch
+
+    from gptme.server.session_models import SessionManager, ToolExecution
+    from gptme.tools import ToolUse
+
+    response = client.put("/api/v2/conversations/c", json={"prompt": "test"})
+    assert response.status_code == 200
+    session_id = response.json["session_id"]
+    response = client.post(
+        "/api/v2/conversations/c",
+        json={"role": "assistant", "content": "```shell\necho recovery-probe\n```"},
+    )
+    assert response.status_code == 200
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+    tool = ToolExecution(tool_id="pending", tooluse=ToolUse("shell", [], "echo probe"))
+    session.pending_tools[tool.tool_id] = tool
+    raw_path = logs / "c" / "config.toml"
+    raw_path.write_bytes(raw)
+    log_path = logs / "c" / "conversation.jsonl"
+    log_before = log_path.read_bytes()
+    seq = session.step_seq
+    with (
+        patch("gptme.server.api_v2_sessions.start_tool_execution") as execute,
+        patch("gptme.server.api_v2_sessions._start_step_thread") as generate,
+        patch("gptme.server.api_v2_sessions.resolve_hook_confirmation") as resolve,
+        patch("gptme.tools.init_tools") as init,
+    ):
+        response = client.post(
+            "/api/v2/conversations/c/"
+            + ("rerun" if action == "rerun" else "tool/confirm"),
+            json={
+                "session_id": session_id,
+                "tool_id": tool.tool_id,
+                "action": action,
+                "content": "echo edited",
+            },
+        )
+    assert response.status_code == 400, response.json
+    assert "repair config.toml" in response.json["error"]
+    execute.assert_not_called()
+    generate.assert_not_called()
+    resolve.assert_not_called()
+    init.assert_not_called()
+    assert session.pending_tools == {tool.tool_id: tool}
+    assert not session.handled_tools
+    assert session.step_seq == seq
+    assert raw_path.read_bytes() == raw
+    assert log_path.read_bytes() == log_before

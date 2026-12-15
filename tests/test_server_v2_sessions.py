@@ -2279,8 +2279,11 @@ class TestToolConfirmEndpoint:
         lock.__enter__.side_effect = lambda: setattr(lock, "held", True)
         lock.__exit__.side_effect = lambda *_: setattr(lock, "held", False)
         from gptme.config import ChatConfig
+        from gptme.dirs import get_logs_dir
 
-        cfg = ChatConfig(model="fresh/model")
+        cfg = ChatConfig(
+            model="fresh/model", _logdir=get_logs_dir() / conv["conversation_id"]
+        )
 
         def load_config(*_args, **_kwargs):
             lock.config_loaded_while_held = lock.held
