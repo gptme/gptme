@@ -776,9 +776,15 @@ arguments.</p>
 gptme<span class="w"> </span><span class="s2">"summarize this"</span><span class="w"> </span>@README.md<span class="w">        </span><span class="c1"># start with a prompt, and a file as context</span>
 gptme<span class="w"> </span>-r<span class="w">                                </span><span class="c1"># resume the most recent conversation</span>
 gptme<span class="w"> </span>-n<span class="w"> </span><span class="s2">"run the tests and fix failures"</span><span class="w">   </span><span class="c1"># non-interactive: no confirmations</span>
+gptme<span class="w"> </span>-n<span class="w"> </span>--stop-on-answer<span class="w"> </span>-t<span class="w"> </span><span class="nb">read</span><span class="w"> </span><span class="s2">"Compare a.py and b.py"</span>
 gptme<span class="w"> </span>--help<span class="w">                            </span><span class="c1"># all options</span>
 </pre></div>
 </div>
+<p>For bounded questions, <code class="docutils literal notranslate"><span class="pre">-n</span> <span class="pre">--stop-on-answer</span></code> lets the model use tools across
+multiple turns, then finish with plain text. The first visible answer without
+tool calls can end the run, even if it is only a progress update. Keep the
+default for autonomous work. Incomplete todos, malformed tool calls and
+configured completion verification retain the usual completion prompts.</p>
 <p>See <a class="reference internal" href="usage.html"><span class="doc">Usage</span></a> for a guided tour, <a class="reference internal" href="commands.html"><span class="doc">Commands</span></a> for the slash commands available
 inside a session, and <a class="reference internal" href="config.html"><span class="doc">Configuration</span></a> for configuration files and environment variables.</p>
 <script>
