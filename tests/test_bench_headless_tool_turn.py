@@ -299,3 +299,92 @@ def test_main_compiles_bytecode_even_with_provided_cache(
     assert len([cmd for cmd in commands if "compileall" in cmd]) == 1
     assert report["cold_setup"]["bytecode_compile_s"] > 0
     assert len([cmd for cmd in commands if "-c" in cmd]) == (not provided_cache)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("scenario", list(bench.SCENARIOS))
+@pytest.mark.parametrize("first_run", ["success", "exit", "egress"])
+def test_main_validates_warmups_without_measuring_them(
+    tmp_path, monkeypatch, scenario, first_run
+) -> None:
+    cache = tmp_path / "tokenizer"
+    cache.mkdir()
+    monkeypatch.setattr(bench, "compile_bytecode", lambda: 0.0)
+    counter = tmp_path / "invocations"
+    child = tmp_path / "gptme"
+    child.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys, urllib.request\n"
+        "from pathlib import Path\n"
+        f"counter = Path({str(counter)!r})\n"
+        "n = int(counter.read_text()) if counter.exists() else 0\n"
+        "counter.write_text(str(n + 1))\n"
+        f"if n == 0 and {first_run!r} == 'exit':\n"
+        "    print('warmup-only exit', flush=True)\n"
+        "    sys.exit(7)\n"
+        f"if n == 0 and {first_run!r} == 'egress':\n"
+        "    try:\n"
+        "        urllib.request.urlopen('http://example.invalid/warmup').read()\n"
+        "    except Exception:\n"
+        "        pass\n"
+        f"scenario = {scenario!r}\n"
+        "body = {'stream': True, 'messages': [\n"
+        f"    {{'role': 'user', 'content': {bench.CONTROL_PROMPT!r}}}]}}\n"
+        "if scenario != 'control':\n"
+        "    body['tools'] = [{'type': 'function', 'function': {'name': 'read'}}]\n"
+        f"    body['messages'][0]['content'] = {bench.PROMPT!r}\n"
+        "def send():\n"
+        "    request = urllib.request.Request(\n"
+        "        os.environ['LLM_PROXY_URL'] + '/chat/completions',\n"
+        "        data=json.dumps(body).encode(),\n"
+        "        headers={'Content-Type': 'application/json'})\n"
+        "    urllib.request.urlopen(request).read()\n"
+        "send()\n"
+        "if scenario != 'control':\n"
+        f"    body['messages'] += {[_tool_msg(t) for t in bench.FIXTURE_TOKENS]!r}\n"
+        "    send()\n"
+        "if scenario == 'tools-default':\n"
+        "    body['messages'].append({'role': 'assistant',\n"
+        f"                             'content': {bench.FINAL_MARKER!r}}})\n"
+        "    send()\n"
+        f"print({bench.FINAL_MARKER!r})\n"
+    )
+    child.chmod(0o755)
+    output = tmp_path / "report.json"
+    # The workflow supplies --samples 5 and uses the default one warmup.
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "bench",
+            "--samples",
+            "5",
+            "--output",
+            str(output),
+            "--gptme",
+            str(child),
+            "--scenario",
+            scenario,
+            "--tiktoken-cache",
+            str(cache),
+            "--skip-offline-check",
+        ],
+    )
+    assert bench.main() == (0 if first_run == "success" else 1)
+    report = json.loads(output.read_text())
+    assert counter.read_text() == "6"
+    assert len(report["samples"]) == 5
+    assert report["scenarios"][scenario] == bench.summarize(
+        [bench.Sample(**s) for s in report["samples"]]
+    )
+    assert all(not s["failures"] for s in report["samples"])
+    assert len(report["warmups"]) == 1
+    warmup = report["warmups"][0]
+    if first_run == "success":
+        assert not report["failures"]
+        assert not warmup["failures"]
+    else:
+        assert report["failures"]
+        assert all(f.startswith(f"{scenario} warmup[0]:") for f in report["failures"])
+        expected = "exit code 7" if first_run == "exit" else "egress attempted:"
+        assert any(expected in f for f in warmup["failures"])

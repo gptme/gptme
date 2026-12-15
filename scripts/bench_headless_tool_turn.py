@@ -728,6 +728,7 @@ def main() -> int:
             "cold_setup": cold,
             "scenarios": {},
             "samples": [],
+            "warmups": [],
         }
         failures: list[str] = []
 
@@ -750,8 +751,16 @@ def main() -> int:
                 )
 
         for scenario in scenarios:
-            for _ in range(args.warmup):
-                run_sample(args, scenario, state, trap, stub_url, vetted)
+            for i in range(args.warmup):
+                sample, output = run_sample(
+                    args, scenario, state, trap, stub_url, vetted
+                )
+                report["warmups"].append(asdict(sample))
+                if sample.failures:
+                    failures += [
+                        f"{scenario.name} warmup[{i}]: {f}" for f in sample.failures
+                    ]
+                    print(output[-4000:], file=sys.stderr)
             samples = []
             for i in range(args.samples):
                 sample, output = run_sample(
