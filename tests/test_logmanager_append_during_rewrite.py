@@ -738,12 +738,16 @@ def test_resume_append_without_newline(tmp_path: Path, partial: bool) -> None:
     data = path.read_bytes().rstrip(b"\r\n")
     path.write_bytes(data[:-2] if partial else data)
     read = Log.read_jsonl
+    attempts = 0
 
     def snapshot(output: Path) -> Log:
-        log = read(output)
-        if partial and path.read_bytes() == data[:-2]:
+        nonlocal attempts
+        attempts += 1
+        # Keep the first snapshot incomplete through the newline/JSON check.
+        # The independent writer finishes only before the second snapshot.
+        if partial and attempts == 2:
             path.write_bytes(data + b"\n")
-        return log
+        return read(output)
 
     with patch.object(Log, "read_jsonl", side_effect=snapshot):
         saved = stale._resume_append(path, [stale[-1]])

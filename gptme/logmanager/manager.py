@@ -275,6 +275,9 @@ class _UndoRebase:
     fragment: _RetryFragment | None = None
     # A published local edit may have inserted/deleted rows before a foreign tail.
     edited: tuple[Message, ...] | None = None
+    local_positions: tuple[int, ...] = ()
+    emitted_messages: dict[int, Message] = field(default_factory=dict)
+    emitted_starts: dict[int, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -668,10 +671,16 @@ class Log:
         baseline = self.loaded if self.loaded is not None else self.persisted
         if rebase.edited is not None:
             baseline = rebase.edited
-        changed = len(self.messages) < len(baseline) or any(
-            old is not new for old, new in zip(baseline, self.messages)
-        )
         pending = self.messages[len(baseline) :]
+        published_local = baseline
+        if rebase.edited is not None:
+            published_local += tuple(
+                rebase.emitted_messages[offset]
+                for offset in sorted(rebase.emitted_messages)
+            )
+        changed = len(self.messages) < len(published_local) or any(
+            old is not new for old, new in zip(published_local, self.messages)
+        )
         if (
             target != self.persisted_path
             or len(pending) < rebase.saved_pending
@@ -688,12 +697,11 @@ class Log:
                 file_id = (info.st_dev, info.st_ino)
                 repair = None
                 read_size = 0
-                local_size = 0
+                row_positions: dict[int, int] = {}
                 for index, raw in enumerate(file):
                     start = read_size
+                    row_positions[start] = index
                     read_size += len(raw)
-                    if index < len(baseline):
-                        local_size = read_size
                     if index < rebase.rows:
                         digest.update(raw)
                     elif index == rebase.rows and digest.digest() != rebase.digest:
@@ -738,21 +746,52 @@ class Log:
         # before acknowledging its contents or appending any additional rows.
         sync_directory(target.parent)
         if changed:
-            # The first edit is already on disk. Use its local prefix as
-            # the new cursor so another undo/edit still sees the foreign
-            # tail, including appends made since the failed sync.
+            # Local rows can straddle foreign rows (attachment migration plus
+            # append), and a backup may have published further pending rows.
+            # Apply the new local history to those slots, not to an assumed
+            # contiguous prefix. The complete disk snapshot is the cursor.
+            positions = list(rebase.local_positions)
+            positions.extend(
+                row_positions[start]
+                for start in sorted(rebase.emitted_starts.values())
+                if start in row_positions
+            )
+            local_slots = set(positions)
+            updated: list[Message] = []
+            local_index = 0
+            for index, msg in enumerate(messages):
+                if index in local_slots:
+                    if local_index < len(self.messages):
+                        updated.append(self.messages[local_index])
+                    local_index += 1
+                    if index == positions[-1]:
+                        updated.extend(self.messages[local_index:])
+                else:
+                    updated.append(msg)
+            if not positions:
+                updated = [*self.messages, *messages]
             rebased_log = self.replace(
-                persisted=baseline,
+                messages=updated,
+                persisted=tuple(messages),
                 loaded=None,
-                persisted_size=local_size,
+                persisted_size=read_size,
                 persisted_file_id=file_id,
                 _retry=_TranscriptRetry(),
             )
             try:
                 return rebased_log.write_jsonl(output, append=True)
             finally:
-                if rebased_log._retry.undo_rebased is not None:
-                    self._retry.undo_rebased = rebased_log._retry.undo_rebased
+                if (retry := rebased_log._retry.undo_rebased) is not None:
+                    # The temporary rebased view includes foreign rows. Keep
+                    # the original caller's boundary if its rewrite also fails.
+                    local_ids = {id(msg) for msg in self.messages}
+                    retry.edited = tuple(self.messages)
+                    retry.local_positions = tuple(
+                        index
+                        for index, msg in enumerate(updated)
+                        if id(msg) in local_ids
+                    )
+                    self._retry.undo_rebased = retry
         retained: Counter[bytes] = Counter()
         if rebase.emitted:
             fingerprints = set(rebase.emitted.values())
@@ -789,7 +828,7 @@ class Log:
                 # O_APPEND places the bytes after any independent append. The
                 # descriptor offset belongs to this write, not the global EOF.
                 pos = end - count
-                for (offset, _, _, fingerprint), row in zip(extra, rows):
+                for (offset, msg, _, fingerprint), row in zip(extra, rows):
                     needed = len(row) - skip if offset == extra[0][0] else len(row)
                     if count < needed:
                         if count:
@@ -799,6 +838,8 @@ class Log:
                             )
                         break
                     rebase.emitted[offset] = fingerprint
+                    rebase.emitted_messages[offset] = msg
+                    rebase.emitted_starts[offset] = pos - (len(row) - needed)
                     rebase.fragment = None
                     pos += needed
                     count -= needed
@@ -1122,6 +1163,7 @@ class Log:
                     sync_directory(target.parent)
                 except OSError:
                     if digest is not None:
+                        local_ids = {id(msg) for msg in self.messages}
                         self._retry.undo_rebased = _UndoRebase(
                             len(messages),
                             len(self.messages) - len(self.persisted)
@@ -1129,6 +1171,13 @@ class Log:
                             else 0,
                             digest.digest(),
                             edited=tuple(self.messages) if undone is None else None,
+                            local_positions=tuple(
+                                index
+                                for index, msg in enumerate(messages)
+                                if id(msg) in local_ids
+                            )
+                            if undone is None
+                            else (),
                         )
                     raise
             finally:
