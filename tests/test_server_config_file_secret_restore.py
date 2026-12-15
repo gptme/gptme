@@ -1,0 +1,58 @@
+"""Saving the raw config editor must put each redacted secret back where it was.
+
+GET /api/v2/user/config-file shows secrets as ``***``; PUT swaps them back for
+the on-disk values. That swap must not drop a secret, or hand one entry's
+secret to another.
+"""
+
+import pytest
+import tomllib
+
+pytest.importorskip("flask")
+
+
+def _save_as_shown(client, edit=lambda text: text):
+    content = client.get("/api/v2/user/config-file").get_json()["content"]
+    assert "***" in content
+    r = client.put("/api/v2/user/config-file", json={"content": edit(content)})
+    assert r.status_code == 200, r.get_data(as_text=True)[:300]
+
+
+def test_two_secrets_in_one_inline_table_are_both_kept(client, isolate_user_config):
+    isolate_user_config.write_text(
+        '[[mcp.servers]]\nname = "s"\ncommand = "srv"\n'
+        'env = { GITHUB_TOKEN = "ghp-a", SLACK_TOKEN = "xoxb-b" }\n'
+    )
+    _save_as_shown(client)
+    env = tomllib.loads(isolate_user_config.read_text())["mcp"]["servers"][0]["env"]
+    assert env == {"GITHUB_TOKEN": "ghp-a", "SLACK_TOKEN": "xoxb-b"}
+
+
+def test_inline_servers_keep_their_own_secret(client, isolate_user_config):
+    original = (
+        "[mcp]\nservers = [\n"
+        '  { name = "a", command = "a", env = { GITHUB_TOKEN = "ghp-A" } },\n'
+        '  { name = "b", command = "b", env = { GITHUB_TOKEN = "ghp-B" } },\n]\n'
+    )
+    isolate_user_config.write_text(original)
+    _save_as_shown(client)
+    assert isolate_user_config.read_text() == original
+
+
+def test_deleting_a_provider_does_not_move_its_key_to_the_next(
+    client, isolate_user_config
+):
+    isolate_user_config.write_text(
+        '[[providers]]\nname = "local"\nbase_url = "http://localhost:1/v1"\n'
+        'api_key = "sk-local"\n\n'
+        '[[providers]]\nname = "vllm"\nbase_url = "http://localhost:2/v1"\n'
+        'api_key = "sk-vllm"\n'
+    )
+    # the user deletes the first block in the editor and saves
+    _save_as_shown(
+        client, lambda text: text[text.index('[[providers]]\nname = "vllm"') :]
+    )
+    providers = tomllib.loads(isolate_user_config.read_text())["providers"]
+    assert providers == [
+        {"name": "vllm", "base_url": "http://localhost:2/v1", "api_key": "sk-vllm"}
+    ]
