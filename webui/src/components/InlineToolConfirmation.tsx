@@ -26,10 +26,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 
-// Control characters plus bidi/zero-width format characters, which can hide or reorder text.
-const INVISIBLE_CHARS =
-  // eslint-disable-next-line no-control-regex
-  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
+// Unicode properties include astral tags/selectors, not just BMP bidi/zero-width characters.
+const INVISIBLE_CHARS = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
 
 /** Render control and bidi characters visibly (\n, \u{202e}) instead of acting on them. */
 function escapeInvisibleChars(text: string, keepNewlines = false): string {

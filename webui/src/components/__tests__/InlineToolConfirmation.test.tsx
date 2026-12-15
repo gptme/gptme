@@ -348,6 +348,42 @@ describe('InlineToolConfirmation — native kwargs preview', () => {
     expect(document.querySelector('pre')?.className).toContain('whitespace-pre-wrap');
   });
 
+  it.each(
+    [
+      [
+        'Unicode tags',
+        '\u{e0001}\u{e0068}\u{e0069}\u{e007f}',
+        '\\u{e0001}\\u{e0068}\\u{e0069}\\u{e007f}',
+      ],
+      ['variation selectors', '\ufe00\ufe0f', '\\u{fe00}\\u{fe0f}'],
+      ['supplementary variation selectors', '\u{e0100}\u{e01ef}', '\\u{e0100}\\u{e01ef}'],
+      ['Mongolian vowel separator', '\u180e', '\\u{180e}'],
+      ['interlinear annotation marks', '\ufff9\ufffa\ufffb', '\\u{fff9}\\u{fffa}\\u{fffb}'],
+      ['combining grapheme joiner', '\u034f', '\\u{34f}'],
+    ].flatMap(([name, hidden, escaped]) =>
+      ['native', 'positional'].map((source) => ({ name, hidden, escaped, source }))
+    )
+  )(
+    'shows $name visibly in a $source path without altering the pending call',
+    ({ hidden, escaped, source }) => {
+      const path = `/tmp/notes${hidden}.txt`;
+      const { pendingTool$ } = renderConfirmation({
+        pendingTool: makePendingTool({
+          tool: 'save',
+          args: source === 'positional' ? [path] : null,
+          content: 'file body',
+          ...(source === 'native' ? { kwargs: { path, content: 'file body' } } : {}),
+        }),
+      });
+
+      const preview = screen.getByText('Arguments:').parentElement?.querySelector('pre');
+      expect(preview?.textContent).toBe(`/tmp/notes${escaped}.txt`);
+      expect(preview?.textContent).not.toContain(hidden);
+      const tooluse = pendingTool$.peek()!.tooluse;
+      expect(source === 'native' ? tooluse.kwargs?.path : tooluse.args?.[0]).toBe(path);
+    }
+  );
+
   it('shows args, not kwargs.path, when a call carries both', () => {
     renderConfirmation({
       pendingTool: makePendingTool({
