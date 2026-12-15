@@ -1156,7 +1156,17 @@ def _mcp_config_to_toml(mcp: MCPConfig) -> "tomlkit.items.Table":
         entry = tomlkit.table()
         entry["name"] = srv.name
         entry["enabled"] = srv.enabled
-        for key in ("command", "args", "url", "env", "headers", "transport"):
+        for key in (
+            "command",
+            "args",
+            "url",
+            "env",
+            "headers",
+            "transport",
+            "oauth_client_id",
+            "oauth_client_secret_env",
+            "oauth_redirect_port",
+        ):
             value = getattr(srv, key)
             if value:
                 entry[key] = value
@@ -5326,7 +5336,14 @@ def api_user_mcp_config_put():
                         "error": "Rename servers with stored secrets by removing and re-adding them with their credentials."
                     }
                 ), 400
-        doc["mcp"] = _mcp_config_to_toml(mcp)
+        table = _mcp_config_to_toml(mcp)
+        # Keep [mcp] keys this version does not model (e.g. written by a newer
+        # gptme); the structured editor only replaces the keys it owns.
+        if "mcp" in doc:
+            for key, value in doc["mcp"].items():
+                if key not in ("enabled", "auto_start", "servers"):
+                    table[key] = value
+        doc["mcp"] = table
         config_file, _local_path = get_user_config_paths()
         config_file.parent.mkdir(parents=True, exist_ok=True)
         # _read_user_mcp_config above read through _read_config_text, which may
