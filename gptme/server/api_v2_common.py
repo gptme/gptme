@@ -86,6 +86,12 @@ def _conversation_config_response(
     user/project config, so ``inherited_mcp`` reports what that resolves to.
     """
     config = _redact_conversation_config(chat_config.to_dict())
+    if chat_config._degraded or chat_config._logdir is None:
+        config["degraded"] = True
+        config["error"] = (
+            "Saved chat config is read-only; repair config.toml before resuming "
+            "or changing settings"
+        )
     if conversation_id is None and chat_config._logdir is not None:
         conversation_id = Path(chat_config._logdir).name
     if conversation_id is not None and isinstance(config.get("chat"), dict):

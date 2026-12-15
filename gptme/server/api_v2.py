@@ -3651,6 +3651,14 @@ def api_conversation_fork(conversation_id: str):
                 400,
             )
 
+        # Validate before copying attachments or publishing the destination log.
+        # A recovered config contains defaults that must not become fork settings.
+        source_config = ChatConfig.from_logdir(manager.logdir, create_workspace=False)
+        if source_config._degraded or source_config._logdir is None:
+            return flask.jsonify(
+                {"error": "Cannot fork: repair config.toml before forking"}
+            ), 409
+
         new_conversation_id = _generate_fork_conversation_id()
         new_logdir = get_logs_dir() / new_conversation_id
 
@@ -3662,7 +3670,6 @@ def api_conversation_fork(conversation_id: str):
         )
         fork_manager.write()
 
-        source_config = ChatConfig.from_logdir(manager.logdir)
         fork_name = f"Fork of {manager.name} @ msg {after_message + 1}"
         # A fork is a new conversation: it asks again until granted there.
         replace(
@@ -4324,6 +4331,17 @@ def api_conversation_config_patch(conversation_id: str):
                 409,
             )
 
+        # Recovery is read-only: even an explicit replacement of one bad field
+        # cannot safely persist defaults for other dropped or unreadable values.
+        existing_config = ChatConfig.from_logdir(logdir, create_workspace=False)
+        if existing_config._degraded or existing_config._logdir is None:
+            return flask.jsonify(
+                {
+                    "error": "Cannot save degraded chat config; repair config.toml "
+                    "before changing settings"
+                }
+            ), 400
+
         # Read the saved model and effort under the lock that writes them, so
         # a save that landed while this request waited is what we compare to.
         saved_model, saved_effort, saved_effective = _saved_model_and_effort(
@@ -4375,7 +4393,6 @@ def api_conversation_config_patch(conversation_id: str):
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
 
-        existing_config = ChatConfig.from_logdir(logdir, create_workspace=False)
         stored_mcp = existing_config.mcp
         if _mcp_patch_is_inherit_default(request_config.mcp) and stored_mcp is None:
             request_config.mcp = None

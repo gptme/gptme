@@ -239,3 +239,40 @@ def test_environmental_error_does_not_degrade_when_nothing_dropped(logs, monkeyp
     cfg = ChatConfig.from_logdir(d, create_workspace=True)
     assert cfg._degraded is False
     assert cfg.model == "openai/gpt-4o"
+
+
+@pytest.mark.parametrize("raw", [b'[chat]\ntemperature = "0.7"\n', b"[chat\n"])
+def test_recovery_config_response_exposes_read_only_state(client, logs, raw):
+    d = _mkconv(logs, "c", raw)
+    response = client.get("/api/v2/conversations/c/config")
+    assert response.status_code == 200
+    assert response.json["degraded"] is True
+    assert "repair config.toml" in response.json["error"]
+    # Even explicitly replacing a dropped field must not silently save other defaults.
+    response = client.patch(
+        "/api/v2/conversations/c/config", json={"chat": {"temperature": 0.5}}
+    )
+    assert response.status_code == 400
+    assert "repair config.toml" in response.json["error"]
+    assert (d / "config.toml").read_bytes() == raw
+    assert not (d / "workspace").exists()
+
+
+@pytest.mark.parametrize("raw", [b'[chat]\ntemperature = "0.7"\n', b"[chat\n"])
+def test_fork_recovery_config_rejected_before_destination_writes(client, logs, raw):
+    d = _mkconv(logs, "c", raw)
+    before = set(logs.iterdir())
+    response = client.post("/api/v2/conversations/c/fork?after_message=0")
+    assert response.status_code == 409
+    assert "repair config.toml" in response.json["error"]
+    assert set(logs.iterdir()) == before
+    assert (d / "config.toml").read_bytes() == raw
+    assert not (d / "workspace").exists()
+
+
+def test_readable_config_response_not_degraded(client, logs):
+    _mkconv(logs, "c", b"[chat]\ntemperature = 0.7\n")
+    response = client.get("/api/v2/conversations/c/config")
+    assert response.status_code == 200
+    assert response.json.get("degraded", False) is False
+    assert "error" not in response.json
