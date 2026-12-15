@@ -1115,6 +1115,13 @@ def _parse_mcp_request(body: dict, current: MCPConfig) -> MCPConfig:
             raise ValueError(f"{srv.name}: enabled must be a boolean")
         if not isinstance(srv.command, str) or not isinstance(srv.url, str):
             raise ValueError(f"{srv.name}: command and url must be strings")
+        for field_name in ("oauth_client_id", "oauth_client_secret_env"):
+            if not isinstance(getattr(srv, field_name), str):
+                raise ValueError(f"{srv.name}: {field_name} must be a string")
+        if not isinstance(srv.oauth_redirect_port, int) or isinstance(
+            srv.oauth_redirect_port, bool
+        ):
+            raise ValueError(f"{srv.name}: oauth_redirect_port must be an integer")
         if not srv.command and not srv.url:
             raise ValueError(f"{srv.name}: set either command or url")
         if not isinstance(srv.args, list) or not all(
