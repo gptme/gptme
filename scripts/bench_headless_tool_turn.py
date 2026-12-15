@@ -1,0 +1,812 @@
+#!/usr/bin/env python3
+"""Benchmark a complete headless gptme tool turn against a local streaming stub.
+
+The startup benchmark times ``gptme '/exit'``; it cannot see latency *between*
+inference requests, a redundant completion turn, or a tokenizer download on the
+first tool result. This benchmark runs a fresh ``gptme -n`` process per sample
+against an in-process OpenAI-compatible stub (gptme/gptme#6315):
+
+* the stub serves a model catalog advertising ``parallel_tool_calls`` and
+  streams native tool calls (SSE), so no provider credentials or external
+  inference are involved;
+* the first response asks for three ``read`` calls on three fixture files, the
+  second returns plain final text, and a third request (the default headless
+  mode's completion turn) is answered with a ``complete`` call;
+* every other connection to the outside goes through an *egress trap*
+  (``HTTP(S)_PROXY``) that records and refuses it, so a missing tokenizer
+  vocabulary cannot silently turn the offline benchmark into a download.
+
+Scenarios (each sample is a fresh process with fresh, temporary state):
+
+    control         plain-text answer, no tool calls     -> 1 inference request
+    tools-default   3 reads, answer, completion turn     -> 3 inference requests
+    tools-answer    same with ``--stop-on-answer``       -> 2 inference requests
+
+Request counts, tool results and final output are hard assertions. Timings are
+reported as medians only; there are deliberately no timing thresholds until
+runner variance is understood.
+
+    python scripts/bench_headless_tool_turn.py --samples 5 --output headless.json
+
+Phases:
+
+1. *cold setup* (measured separately): compile bytecode for the gptme package
+   and load the tokenizer into a fresh cache, network permitted.
+2. *offline check*: an isolated run with an empty tokenizer cache must hit the
+   egress trap (proves the trap would catch a download), unless
+   ``--skip-offline-check``.
+3. *samples*: isolated runs with the vetted cache copied read-only,
+   ``PYTHONDONTWRITEBYTECODE=1`` and zero permitted egress.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import stat
+import statistics
+import subprocess
+import sys
+import sysconfig
+import tempfile
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+MODEL_ID = "bench/headless-stub"
+MODEL = f"openrouter/{MODEL_ID}"
+STUB_KEY = "bench-stub-not-a-secret"
+FINAL_MARKER = "BENCH-FINAL-ANSWER"
+FIXTURES = {
+    "alpha.txt": "alpha fixture token BENCH-ALPHA-7f3a\n",
+    "beta.txt": "beta fixture token BENCH-BETA-91c2\n",
+    "gamma.txt": "gamma fixture token BENCH-GAMMA-04de\n",
+}
+FIXTURE_TOKENS = ["BENCH-ALPHA-7f3a", "BENCH-BETA-91c2", "BENCH-GAMMA-04de"]
+PROMPT = "Read alpha.txt, beta.txt and gamma.txt and report the token in each."
+CONTROL_PROMPT = "Say hello."
+
+# Env vars a developer machine may set that would leak credentials or redirect
+# traffic. The child env is built from an allowlist, so these are dropped
+# anyway; listed for the assertion that none are forwarded.
+_ENV_PASSTHROUGH = ("PATH", "LANG", "LC_ALL", "TZ", "SYSTEMROOT", "TMPDIR")
+
+
+@dataclass(frozen=True)
+class Scenario:
+    name: str
+    tools: bool
+    stop_on_answer: bool
+    expected_inference: int
+
+
+SCENARIOS = {
+    s.name: s
+    for s in (
+        Scenario("control", tools=False, stop_on_answer=True, expected_inference=1),
+        Scenario(
+            "tools-default", tools=True, stop_on_answer=False, expected_inference=3
+        ),
+        Scenario("tools-answer", tools=True, stop_on_answer=True, expected_inference=2),
+    )
+}
+
+
+# --------------------------------------------------------------------------- stub
+@dataclass
+class Request:
+    kind: str  # catalog | inference | auxiliary | unexpected
+    method: str
+    path: str
+    arrived: float
+    done: float = 0.0
+    stage: str = ""
+    tool_results: list[str] = field(default_factory=list)
+    tool_call_ids: list[str | None] = field(default_factory=list)
+
+
+class StubState:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.scenario: Scenario | None = None
+        self.requests: list[Request] = []
+
+    def reset(self, scenario: Scenario) -> None:
+        with self.lock:
+            self.scenario = scenario
+            self.requests = []
+
+    def record(self, req: Request) -> None:
+        with self.lock:
+            self.requests.append(req)
+
+
+def _catalog() -> dict:
+    return {
+        "object": "list",
+        "data": [
+            {
+                "id": MODEL_ID,
+                "name": "Headless benchmark stub",
+                "context_length": 128_000,
+                "top_provider": {"max_completion_tokens": 4096},
+                "pricing": {"prompt": "0", "completion": "0"},
+                "architecture": {"input_modalities": ["text"]},
+                "supported_parameters": ["tools", "tool_choice", "parallel_tool_calls"],
+            }
+        ],
+    }
+
+
+def _message_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            part.get("text", "") for part in content if isinstance(part, dict)
+        )
+    return ""
+
+
+def _plan(body: dict, scenario: Scenario) -> tuple[str, list[str]]:
+    """Decide the next stub reply from the conversation so far.
+
+    Returns (stage, tool_results seen). Stages: ``tools`` (emit three reads),
+    ``answer`` (final text), ``complete`` (emit a complete call).
+    """
+    messages = body.get("messages", [])
+    tool_results = [
+        _message_text(m.get("content")) for m in messages if m.get("role") == "tool"
+    ]
+    answered = any(
+        m.get("role") == "assistant" and FINAL_MARKER in _message_text(m.get("content"))
+        for m in messages
+    )
+    if answered:
+        return "complete", tool_results
+    if scenario.tools and not tool_results:
+        return "tools", tool_results
+    return "answer", tool_results
+
+
+def _chunk(delta: dict, finish: str | None = None) -> dict:
+    return {
+        "id": "chatcmpl-bench",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": MODEL_ID,
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+    }
+
+
+def _tool_call(index: int, call_id: str, name: str, args: dict) -> dict:
+    return {
+        "index": index,
+        "id": call_id,
+        "type": "function",
+        "function": {"name": name, "arguments": json.dumps(args)},
+    }
+
+
+def _reply_chunks(stage: str) -> list[dict]:
+    if stage == "tools":
+        chunks = [_chunk({"role": "assistant", "content": ""})]
+        for i, fname in enumerate(FIXTURES):
+            call = _tool_call(i, f"call_read_{i}", "read", {"path": fname})
+            # split arguments over two deltas, as real providers stream them
+            args = call["function"]["arguments"]
+            head = dict(call, function={"name": "read", "arguments": args[:5]})
+            tail = {"index": i, "function": {"arguments": args[5:]}}
+            chunks += [_chunk({"tool_calls": [head]}), _chunk({"tool_calls": [tail]})]
+        return [*chunks, _chunk({}, "tool_calls")]
+    if stage == "complete":
+        call = _tool_call(0, "call_complete_0", "complete", {})
+        return [
+            _chunk({"role": "assistant", "content": ""}),
+            _chunk({"tool_calls": [call]}),
+            _chunk({}, "tool_calls"),
+        ]
+    text = f"{FINAL_MARKER}: " + ", ".join(FIXTURE_TOKENS)
+    return [
+        _chunk({"role": "assistant", "content": ""}),
+        _chunk({"content": text[:20]}),
+        _chunk({"content": text[20:]}),
+        _chunk({}, "stop"),
+    ]
+
+
+_USAGE = {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}
+
+
+def make_stub_handler(state: StubState) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format, *args):
+            pass
+
+        def _json(self, code: int, payload: dict) -> None:
+            data = json.dumps(payload).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            self.wfile.flush()
+
+        # Each request is recorded on arrival, before any response byte is
+        # written: a client may return (or exit) as soon as it has read the
+        # response, so recording afterwards could race the reader.
+        def do_GET(self) -> None:
+            catalog = self.path.rstrip("/").endswith("/models")
+            req = Request(
+                "catalog" if catalog else "unexpected",
+                "GET",
+                self.path,
+                time.monotonic(),
+            )
+            state.record(req)
+            if catalog:
+                self._json(200, _catalog())
+            else:
+                self._json(404, {"error": "unexpected path"})
+            req.done = time.monotonic()
+
+        def do_POST(self) -> None:
+            arrived = time.monotonic()
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length) or b"{}")
+            if not self.path.endswith("/chat/completions") or state.scenario is None:
+                req = Request("unexpected", "POST", self.path, arrived)
+                state.record(req)
+                self._json(404, {"error": "unexpected path"})
+                req.done = time.monotonic()
+                return
+            # Main-loop requests carry tool schemas (when tools are enabled)
+            # and stream; auxiliary work (naming, summaries) does not.
+            main = bool(body.get("stream")) and (
+                bool(body.get("tools")) or not state.scenario.tools
+            )
+            kind = "inference" if main else "auxiliary"
+            stage, results = _plan(body, state.scenario)
+            req = Request(kind, "POST", self.path, arrived, stage=stage)
+            req.tool_results = results
+            req.tool_call_ids = [
+                m.get("tool_call_id")
+                for m in body.get("messages", [])
+                if m.get("role") == "tool"
+            ]
+            if not main:
+                stage = "auxiliary"
+                req.stage = stage
+            state.record(req)
+            if not main:
+                self._json(
+                    200,
+                    {
+                        "id": "chatcmpl-bench-aux",
+                        "object": "chat.completion",
+                        "created": 0,
+                        "model": MODEL_ID,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "benchmark-run",
+                                },
+                                "finish_reason": "stop",
+                            }
+                        ],
+                        "usage": _USAGE,
+                    },
+                )
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                chunks = _reply_chunks(stage)
+                usage = dict(_chunk({}), choices=[], usage=_USAGE)
+                for c in [*chunks, usage]:
+                    self.wfile.write(f"data: {json.dumps(c)}\n\n".encode())
+                    self.wfile.flush()
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+                self.close_connection = True
+            req.done = time.monotonic()
+
+    return Handler
+
+
+# --------------------------------------------------------------------------- egress trap
+class EgressTrap:
+    """An HTTP(S) proxy that records every connection attempt and refuses it."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.attempts: list[str] = []
+        trap = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def _refuse(self) -> None:
+                with trap.lock:
+                    trap.attempts.append(f"{self.command} {self.path}")
+                self.send_response(403, "benchmark egress blocked")
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+
+            do_CONNECT = do_GET = do_POST = do_HEAD = _refuse
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def take(self) -> list[str]:
+        with self.lock:
+            attempts, self.attempts = self.attempts, []
+        return attempts
+
+
+# --------------------------------------------------------------------------- runner
+def gptme_command(args: argparse.Namespace) -> list[str]:
+    if args.gptme:
+        return [args.gptme]
+    exe = Path(sys.executable).with_name("gptme")
+    if exe.exists():
+        return [str(exe)]
+    return [sys.executable, "-m", "gptme"]
+
+
+def child_env(
+    root: Path, stub_url: str, trap_url: str, tiktoken_cache: Path, *, offline: bool
+) -> dict[str, str]:
+    env = {k: os.environ[k] for k in _ENV_PASSTHROUGH if k in os.environ}
+    home = root / "home"
+    for d in (home, root / "config", root / "data", root / "cache", root / "state"):
+        d.mkdir(parents=True, exist_ok=True)
+    env.update(
+        HOME=str(home),
+        XDG_CONFIG_HOME=str(root / "config"),
+        XDG_DATA_HOME=str(root / "data"),
+        XDG_CACHE_HOME=str(root / "cache"),
+        XDG_STATE_HOME=str(root / "state"),
+        LLM_PROXY_URL=stub_url,
+        LLM_PROXY_API_KEY=STUB_KEY,
+        TIKTOKEN_CACHE_DIR=str(tiktoken_cache),
+        PYTHONUNBUFFERED="1",
+        GPTME_CHECK_UPDATES="false",
+        NO_COLOR="1",
+        TERM="dumb",
+    )
+    if offline:
+        env.update(
+            HTTP_PROXY=trap_url,
+            HTTPS_PROXY=trap_url,
+            http_proxy=trap_url,
+            https_proxy=trap_url,
+            ALL_PROXY=trap_url,
+            all_proxy=trap_url,
+            NO_PROXY="127.0.0.1",
+            no_proxy="127.0.0.1",
+            PYTHONDONTWRITEBYTECODE="1",
+        )
+    return env
+
+
+@dataclass
+class Sample:
+    scenario: str
+    returncode: int
+    wall_s: float
+    launch_to_first_inference_s: float | None
+    first_response_to_next_request_s: float | None
+    answer_to_completion_request_s: float | None
+    time_to_final_answer_s: float | None
+    shutdown_s: float | None
+    inference_requests: int
+    auxiliary_requests: int
+    catalog_requests: int
+    unexpected_requests: int
+    egress_attempts: int
+    egress_targets: list[str]
+    failures: list[str]
+
+
+def run_sample(
+    args: argparse.Namespace,
+    scenario: Scenario,
+    state: StubState,
+    trap: EgressTrap,
+    stub_url: str,
+    tiktoken_cache: Path,
+    *,
+    offline: bool = True,
+) -> tuple[Sample, str]:
+    with tempfile.TemporaryDirectory(prefix="gptme-bench-headless-") as tmp:
+        root = Path(tmp)
+        workspace = root / "workspace"
+        workspace.mkdir()
+        for name, content in FIXTURES.items():
+            (workspace / name).write_text(content)
+        env = child_env(root, stub_url, trap.url, tiktoken_cache, offline=offline)
+        cmd = [
+            *gptme_command(args),
+            "-n",
+            "--model",
+            MODEL,
+            "--tool-format",
+            "tool",
+            "--tools",
+            "read" if scenario.tools else "none",
+        ]
+        if scenario.stop_on_answer:
+            cmd.append("--stop-on-answer")
+        cmd += ["--", PROMPT if scenario.tools else CONTROL_PROMPT]
+
+        state.reset(scenario)
+        trap.take()
+        t0 = time.monotonic()
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=workspace,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=args.timeout,
+                check=False,
+            )
+            returncode, output = proc.returncode, proc.stdout + proc.stderr
+        except subprocess.TimeoutExpired as e:
+            returncode = -1
+            partial = [
+                x.decode(errors="replace") if isinstance(x, bytes) else x or ""
+                for x in (e.stdout, e.stderr)
+            ]
+            output = f"TIMEOUT after {args.timeout}s\n" + "".join(partial)
+        t_exit = time.monotonic()
+        log_text = "".join(
+            p.read_text(errors="replace") for p in root.rglob("conversation.jsonl")
+        )
+
+    # A handler stamps ``done`` just after its last write; give a straggler a
+    # moment. An interrupted response may remain unset after the deadline;
+    # gap() excludes those timestamps rather than reporting clock-sized gaps.
+    deadline = time.monotonic() + 2
+    while True:
+        with state.lock:
+            reqs = list(state.requests)
+        if all(r.done for r in reqs) or time.monotonic() > deadline:
+            break
+        time.sleep(0.01)
+    egress = trap.take()
+    inference = sorted(
+        (r for r in reqs if r.kind == "inference"), key=lambda r: r.arrived
+    )
+    by_kind = {
+        k: sum(r.kind == k for r in reqs)
+        for k in ("auxiliary", "catalog", "unexpected")
+    }
+
+    failures: list[str] = []
+    if returncode != 0:
+        failures.append(f"exit code {returncode}")
+    if len(inference) != scenario.expected_inference:
+        failures.append(
+            f"expected {scenario.expected_inference} inference requests, "
+            f"got {len(inference)} ({[r.stage for r in inference]})"
+        )
+    if by_kind["unexpected"]:
+        failures.append(f"{by_kind['unexpected']} unexpected stub requests")
+    if offline and egress:
+        failures.append(f"egress attempted: {egress}")
+    if scenario.tools and len(inference) >= 2:
+        results = inference[1].tool_results
+        if len(results) != len(FIXTURES):
+            failures.append(f"expected {len(FIXTURES)} tool results, got {results}")
+        call_ids = inference[1].tool_call_ids
+        expected_ids = [f"call_read_{i}" for i in range(len(FIXTURES))]
+        if sorted(call_id or "" for call_id in call_ids) != sorted(expected_ids):
+            failures.append(f"expected tool call IDs {expected_ids}, got {call_ids}")
+        # Match by call ID, not response order: parallel reads may finish in
+        # any order, but each result must carry its own fixture's token.
+        for call_id, token in zip(expected_ids, FIXTURE_TOKENS):
+            matches = [r for cid, r in zip(call_ids, results) if cid == call_id]
+            if len(matches) != 1 or token not in matches[0]:
+                failures.append(f"tool result {call_id} missing {token}")
+    answer_req = next((r for r in inference if r.stage == "answer"), None)
+    if answer_req is None:
+        failures.append("no final-answer request served")
+    if FINAL_MARKER not in output and FINAL_MARKER not in log_text:
+        failures.append("final answer missing from output and log")
+
+    def gap(a: float | None, b: float | None) -> float | None:
+        return None if not a or not b else round(b - a, 4)
+
+    sample = Sample(
+        scenario=scenario.name,
+        returncode=returncode,
+        wall_s=round(t_exit - t0, 4),
+        launch_to_first_inference_s=gap(
+            t0, inference[0].arrived if inference else None
+        ),
+        first_response_to_next_request_s=(
+            gap(inference[0].done, inference[1].arrived)
+            if len(inference) >= 2
+            else None
+        ),
+        answer_to_completion_request_s=(
+            gap(answer_req.done, inference[-1].arrived)
+            if answer_req is not None and inference[-1].stage == "complete"
+            else None
+        ),
+        time_to_final_answer_s=gap(t0, answer_req.done if answer_req else None),
+        shutdown_s=gap(inference[-1].done if inference else None, t_exit),
+        inference_requests=len(inference),
+        auxiliary_requests=by_kind["auxiliary"],
+        catalog_requests=by_kind["catalog"],
+        unexpected_requests=by_kind["unexpected"],
+        egress_attempts=len(egress),
+        egress_targets=sorted(set(egress)),
+        failures=failures,
+    )
+    return sample, output
+
+
+def compile_bytecode() -> float:
+    """Warm bytecode regardless of how the tokenizer cache is supplied."""
+    import gptme
+
+    # The measured runs set PYTHONDONTWRITEBYTECODE, so anything not compiled
+    # here would be recompiled in memory on every sample. uv does not compile
+    # on install, and gptme itself may be an editable install outside purelib.
+    pkg = Path(gptme.__file__).parent
+    purelib = sysconfig.get_paths()["purelib"]
+    t0 = time.monotonic()
+    # Some vendored test files in dependencies fail to compile; that is fine.
+    subprocess.run(
+        [sys.executable, "-m", "compileall", "-q", "-j", "0", str(pkg), purelib],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    return round(time.monotonic() - t0, 4)
+
+
+def cold_setup(args: argparse.Namespace, cache: Path) -> dict:
+    """Compile gptme bytecode and fetch the tokenizer (network permitted)."""
+    bytecode_compile_s = compile_bytecode()
+    t1 = time.monotonic()
+    env = dict(os.environ, TIKTOKEN_CACHE_DIR=str(cache))
+    code = (
+        "from gptme.util.tokens import get_tokenizer;"
+        f"enc = get_tokenizer({MODEL!r});"
+        "assert enc is not None, 'tokenizer unavailable';"
+        "print(enc.name)"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    t2 = time.monotonic()
+    if proc.returncode != 0:
+        raise SystemExit(f"tokenizer warmup failed:\n{proc.stdout}{proc.stderr}")
+    files = sorted(p.name for p in cache.iterdir())
+    if not files:
+        raise SystemExit("tokenizer warmup left the cache empty")
+    return {
+        "bytecode_compile_s": bytecode_compile_s,
+        "tokenizer_warm_s": round(t2 - t1, 4),
+        "encoding": proc.stdout.strip(),
+        "tokenizer_cache_files": files,
+    }
+
+
+def make_read_only(src: Path, dst: Path) -> None:
+    shutil.copytree(src, dst)
+    for p in [*dst.rglob("*"), dst]:
+        mode = p.stat().st_mode
+        p.chmod(mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+
+
+def summarize(samples: list[Sample]) -> dict:
+    keys = [
+        "launch_to_first_inference_s",
+        "first_response_to_next_request_s",
+        "answer_to_completion_request_s",
+        "time_to_final_answer_s",
+        "shutdown_s",
+        "wall_s",
+    ]
+    out: dict[str, float | int | list[int] | None] = {"samples": len(samples)}
+    for k in keys:
+        values = [getattr(s, k) for s in samples if getattr(s, k) is not None]
+        out[f"{k}_median"] = round(statistics.median(values), 4) if values else None
+    for k in ("inference_requests", "auxiliary_requests", "catalog_requests"):
+        out[k] = sorted({getattr(s, k) for s in samples})
+    return out
+
+
+def markdown(report: dict) -> str:
+    def fmt(v) -> str:
+        return "–" if v is None else f"{v:.3f}"
+
+    lines = [
+        "### Headless tool-turn benchmark (medians, seconds)",
+        "",
+        (
+            "| scenario | launch→1st req | 1st resp→next req "
+            "| answer→completion req | →final answer | shutdown | wall "
+            "| inference/aux reqs |"
+        ),
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for name, s in report["scenarios"].items():
+        lines.append(
+            f"| {name} | {fmt(s['launch_to_first_inference_s_median'])} "
+            f"| {fmt(s['first_response_to_next_request_s_median'])} "
+            f"| {fmt(s['answer_to_completion_request_s_median'])} "
+            f"| {fmt(s['time_to_final_answer_s_median'])} "
+            f"| {fmt(s['shutdown_s_median'])} | {fmt(s['wall_s_median'])} "
+            f"| {s['inference_requests']}/{s['auxiliary_requests']} |"
+        )
+    cold = report["cold_setup"]
+    lines += [
+        "",
+        (
+            f"Cold setup (separate): bytecode compile "
+            f"{cold['bytecode_compile_s']:.3f}s, tokenizer warm "
+            f"{cold['tokenizer_warm_s']:.3f}s ({cold['encoding']})."
+        ),
+    ]
+    check = report.get("offline_check")
+    if check:
+        lines.append(
+            f"Offline check: empty tokenizer cache hit the egress trap "
+            f"{check['egress_attempts']} time(s) "
+            f"({', '.join(check['egress_targets'])}) — trap verified."
+        )
+    return "\n".join(lines) + "\n"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--samples", type=int, default=5)
+    ap.add_argument("--warmup", type=int, default=1, help="unmeasured runs/scenario")
+    ap.add_argument(
+        "--scenario",
+        action="append",
+        choices=sorted(SCENARIOS),
+        help="run only these scenarios (default: all)",
+    )
+    ap.add_argument("--gptme", help="gptme executable (default: next to python)")
+    ap.add_argument("--timeout", type=float, default=120.0)
+    ap.add_argument("--output", type=Path, help="write the JSON report here")
+    ap.add_argument("--markdown", type=Path, help="append a markdown summary here")
+    ap.add_argument(
+        "--tiktoken-cache",
+        type=Path,
+        help="pre-populated tokenizer cache (skips the networked warmup)",
+    )
+    ap.add_argument("--skip-offline-check", action="store_true")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    args = ap.parse_args()
+
+    scenarios = [SCENARIOS[n] for n in (args.scenario or SCENARIOS)]
+    state = StubState()
+    stub = ThreadingHTTPServer(("127.0.0.1", 0), make_stub_handler(state))
+    stub_url = f"http://127.0.0.1:{stub.server_address[1]}/v1"
+    threading.Thread(target=stub.serve_forever, daemon=True).start()
+    trap = EgressTrap()
+
+    with tempfile.TemporaryDirectory(prefix="gptme-bench-cache-") as cache_tmp:
+        cache_root = Path(cache_tmp)
+        warm = cache_root / "warm"
+        if args.tiktoken_cache:
+            shutil.copytree(args.tiktoken_cache, warm)
+            cold = {
+                "bytecode_compile_s": compile_bytecode(),
+                "tokenizer_warm_s": 0.0,
+                "encoding": "provided",
+                "tokenizer_cache_files": sorted(p.name for p in warm.iterdir()),
+            }
+        else:
+            warm.mkdir()
+            cold = cold_setup(args, warm)
+        vetted = cache_root / "vetted"
+        make_read_only(warm, vetted)
+        report: dict = {
+            "benchmark": "headless-tool-turn",
+            "model": MODEL,
+            "python": platform.python_version(),
+            "platform": platform.platform(),
+            "cold_setup": cold,
+            "scenarios": {},
+            "samples": [],
+            "warmups": [],
+        }
+        failures: list[str] = []
+
+        if not args.skip_offline_check:
+            empty = cache_root / "empty"
+            empty.mkdir()
+            empty.chmod(0o555)
+            # Always a tool scenario: the tokenizer loads on the first tool result.
+            sample, output = run_sample(
+                args, SCENARIOS["tools-answer"], state, trap, stub_url, empty
+            )
+            report["offline_check"] = {
+                "egress_attempts": sample.egress_attempts,
+                "egress_targets": sample.egress_targets,
+            }
+            if sample.egress_attempts == 0:
+                failures.append(
+                    "offline check: an empty tokenizer cache produced no egress "
+                    "attempt, so the trap cannot prove the vetted cache is used"
+                )
+
+        for scenario in scenarios:
+            for i in range(args.warmup):
+                sample, output = run_sample(
+                    args, scenario, state, trap, stub_url, vetted
+                )
+                report["warmups"].append(asdict(sample))
+                if sample.failures:
+                    failures += [
+                        f"{scenario.name} warmup[{i}]: {f}" for f in sample.failures
+                    ]
+                    print(output[-4000:], file=sys.stderr)
+            samples = []
+            for i in range(args.samples):
+                sample, output = run_sample(
+                    args, scenario, state, trap, stub_url, vetted
+                )
+                samples.append(sample)
+                report["samples"].append(asdict(sample))
+                if args.verbose:
+                    print(json.dumps(asdict(sample)), file=sys.stderr)
+                if sample.failures:
+                    failures += [f"{scenario.name}[{i}]: {f}" for f in sample.failures]
+                    print(output[-4000:], file=sys.stderr)
+            report["scenarios"][scenario.name] = summarize(samples)
+        for p in [*vetted.rglob("*"), vetted]:
+            p.chmod(p.stat().st_mode | stat.S_IWUSR)  # let tempdir cleanup work
+        empty = cache_root / "empty"
+        if empty.exists():
+            empty.chmod(0o755)
+
+    stub.shutdown()
+    trap.server.shutdown()
+    report["failures"] = failures
+    text = json.dumps(report, indent=2)
+    if args.output:
+        args.output.write_text(text + "\n")
+    md = markdown(report)
+    if args.markdown:
+        with args.markdown.open("a") as f:
+            f.write(md)
+    print(md)
+    if failures:
+        print("FAILURES:\n  " + "\n  ".join(failures), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

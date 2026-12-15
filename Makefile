@@ -391,6 +391,10 @@ bench-startup:  ## Benchmark startup time (import + full start/exit cycle)
 		-n "full start/exit cycle" "$$VENV/bin/gptme '/exit' < /dev/null" \
 	|| "$$VENV/bin/gptme" '/exit' < /dev/null || exit 1
 
+bench-headless:  ## Benchmark a headless tool turn against a local streaming stub
+	@VENV=$$(uv run python -c "import sys, os; print(os.path.dirname(os.path.dirname(sys.executable)))") && \
+	"$$VENV/bin/python" scripts/bench_headless_tool_turn.py --samples 5 --output headless.json
+
 help:  ## Show this help message
 	@echo $(MAKEFILE_LIST)
 	@echo "gptme Makefile commands:"
