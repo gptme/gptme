@@ -107,3 +107,25 @@ def test_edit_merged_with_a_long_tail_keeps_edit_for_the_first_writer(tmp_path: 
 
     first.append(Message("assistant", "d"))
     assert _contents(path) == ["a longer edit", *before[1:], "d"]
+
+
+def test_tail_cursor_offsets_count_blank_lines(tmp_path: Path):
+    logdir = tmp_path / "conv"
+    logdir.mkdir()
+    path = logdir / "conversation.jsonl"
+    rows = [Message("user", "a"), Message("assistant", "b")]
+    path.write_text(
+        json.dumps(rows[0].to_dict()) + "\n\n" + json.dumps(rows[1].to_dict()) + "\n"
+    )
+    editor = LogManager.load(logdir, lock=False)
+    first = LogManager.load(logdir, lock=False)
+    second = LogManager.load(logdir, lock=False)
+    first.append(Message("user", "c"))
+    second.append(Message("user", "e"))
+
+    edited = list(editor.log)
+    edited[0] = edited[0].replace(content="a longer edit")
+    editor.edit(edited)
+
+    first.append(Message("assistant", "d"))
+    assert [c for c in _contents(path) if c] == ["a longer edit", "b", "c", "e", "d"]

@@ -544,16 +544,19 @@ class Log:
 
     def _tail_cursors(self, merged: "_MergedSnapshot", raw: bytes) -> list[bytes]:
         """Snapshot ids at each row boundary strictly inside the foreign tail."""
-        lines = [line for line in raw.splitlines(keepends=True) if line.strip()]
-        if len(lines) != len(merged.messages):
+        # Blank lines count toward the byte offset but are not rows.
+        ends: list[int] = []
+        offset = 0
+        for line in raw.splitlines(keepends=True):
+            offset += len(line)
+            if line.strip():
+                ends.append(offset)
+        if len(ends) != len(merged.messages):
             return []
-        offset = sum(len(line) for line in lines[: len(self.persisted)])
-        ids: list[bytes] = []
-        for end in range(len(self.persisted) + 1, len(lines)):
-            offset += len(lines[end - 1])
-            ids.append(
-                _snapshot_id(merged.file_id, offset, merged.messages[:end]).encode()
-            )
+        ids = [
+            _snapshot_id(merged.file_id, ends[end - 1], merged.messages[:end]).encode()
+            for end in range(len(self.persisted) + 1, len(ends))
+        ]
         # The sidecar holds at most 32 parents. Keep the cursors nearest the end;
         # the cap leaves room for the two snapshots above and some ancestors.
         return ids[-24:]
