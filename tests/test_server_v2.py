@@ -7711,6 +7711,27 @@ def test_v2_user_mcp_config_put_round_trip_keeps_secret_and_rest_of_file(
     assert len(_parse_mcp_config(saved["mcp"], strict=True).servers) == 2
 
 
+def test_v2_user_mcp_config_put_keeps_original_bytes_after_guessed_decode(
+    client: FlaskClient, mcp_config_file
+):
+    """A PUT after a guessed-codec read backs up the original bytes as .orig."""
+    legacy = b'[env]\nMODEL = "anthropic/caf\xe9"\n\n[mcp]\nenabled = true\n'
+    mcp_config_file.write_bytes(legacy)
+
+    response = client.put(
+        "/api/v2/user/config/mcp",
+        json={
+            "enabled": True,
+            "servers": [{"name": "remote", "url": "https://mcp.example/sse"}],
+        },
+    )
+
+    assert response.status_code == 200, response.get_json()
+    backup = mcp_config_file.with_name(mcp_config_file.name + ".orig")
+    assert backup.read_bytes() == legacy
+    assert mcp_config_file.read_bytes().startswith(b"[env]")
+
+
 @pytest.mark.parametrize(
     ("servers", "error"),
     [

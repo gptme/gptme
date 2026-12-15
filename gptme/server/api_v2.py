@@ -5282,6 +5282,11 @@ def api_user_mcp_config_put():
         doc["mcp"] = _mcp_config_to_toml(mcp)
         config_file, _local_path = get_user_config_paths()
         config_file.parent.mkdir(parents=True, exist_ok=True)
+        # _read_user_mcp_config above read through _read_config_text, which may
+        # have guessed a legacy codec for these bytes. Keep the original before
+        # re-encoding the document as UTF-8.
+        if config_file.exists():
+            _back_up_before_reencoding(config_file)
         _write_config_text(config_file, tomlkit.dumps(doc))
         from gptme.config.core import reload_config
 
