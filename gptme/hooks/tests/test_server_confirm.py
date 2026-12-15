@@ -234,6 +234,9 @@ class TestServerConfirmHook:
                 "gptme.hooks.server_confirm.check_auto_confirm",
                 return_value=(False, None),
             ),
+            # Bound the wait: if registration never happens the hook must time
+            # out in seconds, not block for the 3600s default.
+            patch("gptme.hooks.server_confirm.PENDING_WAIT_TIMEOUT_S", 5.0),
             patch.dict(
                 "sys.modules",
                 {
