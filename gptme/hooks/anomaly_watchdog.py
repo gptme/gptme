@@ -437,10 +437,8 @@ def _check_novel_host(tool_use: Any) -> tuple[bool, str] | None:
     if not url:
         return None
 
-    try:
-        parsed = urlparse(url)
-    except Exception:
-        return None
+    # Let parse errors reach check_tool_pre's mode-aware error handler.
+    parsed = urlparse(url)
 
     scheme = (parsed.scheme or "").lower()
     if scheme and scheme not in ("http", "https"):
