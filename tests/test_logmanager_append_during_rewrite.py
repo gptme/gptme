@@ -729,3 +729,37 @@ def test_resume_append_raises_eagain_after_retries(tmp_path: Path) -> None:
     assert excinfo.value.errno == errno.EAGAIN
     assert attempts == 3
     assert "reply" not in _contents(Log.read_jsonl(path))
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_resume_append_without_newline(tmp_path: Path, partial: bool) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = _stale_with_tail(path)
+    data = path.read_bytes().rstrip(b"\r\n")
+    path.write_bytes(data[:-2] if partial else data)
+    read = Log.read_jsonl
+    attempts = 0
+
+    def snapshot(output: Path) -> Log:
+        nonlocal attempts
+        attempts += 1
+        # Keep the first snapshot incomplete through the newline/JSON check.
+        # The independent writer finishes only before the second snapshot.
+        if partial and attempts == 2:
+            path.write_bytes(data + b"\n")
+        return read(output)
+
+    with patch.object(Log, "read_jsonl", side_effect=snapshot):
+        saved = stale._resume_append(path, [stale[-1]])
+    assert _contents(saved) == ["prompt", "resume", "reply"]
+    assert _contents(Log.read_jsonl(path)) == _contents(saved)
+
+
+def test_resume_append_does_not_seal_partial_row(tmp_path: Path) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = _stale_with_tail(path)
+    data = path.read_bytes() + b'{"role":'
+    path.write_bytes(data)
+    with pytest.raises(BlockingIOError, match="transcript changed"):
+        stale._resume_append(path, [stale[-1]])
+    assert path.read_bytes() == data

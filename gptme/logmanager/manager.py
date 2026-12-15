@@ -33,6 +33,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from io import FileIO
 from itertools import islice, zip_longest
 from pathlib import Path
@@ -275,6 +276,9 @@ class _UndoRebase:
     fragment: _RetryFragment | None = None
     # A published local edit may have inserted/deleted rows before a foreign tail.
     edited: tuple[Message, ...] | None = None
+    local_positions: tuple[int, ...] = ()
+    emitted_messages: dict[int, Message] = field(default_factory=dict)
+    emitted_starts: dict[int, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -668,13 +672,20 @@ class Log:
         baseline = self.loaded if self.loaded is not None else self.persisted
         if rebase.edited is not None:
             baseline = rebase.edited
-            if len(self.messages) < len(baseline):
-                return None
         pending = self.messages[len(baseline) :]
+        published_local = baseline
+        if rebase.edited is not None:
+            published_local += tuple(
+                rebase.emitted_messages[offset]
+                for offset in sorted(rebase.emitted_messages)
+            )
+        changed = len(self.messages) < len(published_local) or any(
+            old is not new for old, new in zip(published_local, self.messages)
+        )
         if (
             target != self.persisted_path
             or len(pending) < rebase.saved_pending
-            or any(old is not new for old, new in zip(baseline, self.messages))
+            or (changed and rebase.edited is None)
         ):
             return None  # A local edit or a different destination wins.
         try:
@@ -687,8 +698,11 @@ class Log:
                 file_id = (info.st_dev, info.st_ino)
                 repair = None
                 read_size = 0
+                row_positions: dict[int, int] = {}
+                emitted_rows: dict[int, bytes] = {}
                 for index, raw in enumerate(file):
                     start = read_size
+                    row_positions[start] = len(messages)
                     read_size += len(raw)
                     if index < rebase.rows:
                         digest.update(raw)
@@ -713,6 +727,9 @@ class Log:
                         if msg is None:
                             damaged = True
                         else:
+                            emitted_rows[start] = _jsonl_row_fingerprint(
+                                json.dumps(msg.to_dict())
+                            )
                             messages.append(msg)
         except FileNotFoundError:
             return None
@@ -733,6 +750,88 @@ class Log:
         # The tempfile was already fsynced. Retry the failed namespace barrier
         # before acknowledging its contents or appending any additional rows.
         sync_directory(target.parent)
+        if changed:
+            # The prefix digest does not cover later emitted rows. A different
+            # writer may have replaced that suffix while retaining the prefix;
+            # a byte offset alone is not evidence that we still own its row.
+            if any(
+                emitted_rows.get(start) != rebase.emitted[offset]
+                for offset, start in rebase.emitted_starts.items()
+            ):
+                raise BlockingIOError(errno.EAGAIN, "emitted row changed", target)
+            # Local rows can straddle foreign rows (attachment migration plus
+            # append), and a backup may have published further pending rows.
+            # Apply the new local history to those slots, not to an assumed
+            # contiguous prefix. The complete disk snapshot is the cursor.
+            positions = list(rebase.local_positions)
+            positions.extend(
+                row_positions[start]
+                for start in sorted(rebase.emitted_starts.values())
+                if start in row_positions
+            )
+            # Unchanged local rows anchor edits to their original slots, even
+            # when an editor reconstructs Message objects. Only local history
+            # participates in matching; identical foreign rows stay untouched.
+            matcher = SequenceMatcher(
+                a=[
+                    json.dumps(msg.to_dict(), sort_keys=True) for msg in published_local
+                ],
+                b=[json.dumps(msg.to_dict(), sort_keys=True) for msg in self.messages],
+                autojunk=False,
+            )
+            replacements: dict[int, list[Message]] = {
+                index: [] for index in range(len(positions))
+            }
+            for tag, old_start, old_end, new_start, new_end in matcher.get_opcodes():
+                if tag == "insert":
+                    # Insert before the next local anchor, or after the last.
+                    slot = min(old_start, len(positions) - 1)
+                    replacements.setdefault(slot, []).extend(
+                        self.messages[new_start:new_end]
+                    )
+                else:
+                    for slot in range(old_start, old_end):
+                        end = (
+                            new_end
+                            if slot == old_end - 1
+                            else min(new_start + 1, new_end)
+                        )
+                        replacements[slot].extend(self.messages[new_start:end])
+                        new_start = end
+            local_slots = {
+                position: replacements[index]
+                for index, position in enumerate(positions)
+            }
+            updated: list[Message] = []
+            for index, msg in enumerate(messages):
+                if index in local_slots:
+                    updated.extend(local_slots[index])
+                else:
+                    updated.append(msg)
+            if not positions:
+                updated = [*self.messages, *messages]
+            rebased_log = self.replace(
+                messages=updated,
+                persisted=tuple(messages),
+                loaded=None,
+                persisted_size=read_size,
+                persisted_file_id=file_id,
+                _retry=_TranscriptRetry(),
+            )
+            try:
+                return rebased_log.write_jsonl(output, append=True)
+            finally:
+                if (retry := rebased_log._retry.undo_rebased) is not None:
+                    # The temporary rebased view includes foreign rows. Keep
+                    # the original caller's boundary if its rewrite also fails.
+                    local_ids = {id(msg) for msg in self.messages}
+                    retry.edited = tuple(self.messages)
+                    retry.local_positions = tuple(
+                        index
+                        for index, msg in enumerate(updated)
+                        if id(msg) in local_ids
+                    )
+                    self._retry.undo_rebased = retry
         retained: Counter[bytes] = Counter()
         if rebase.emitted:
             fingerprints = set(rebase.emitted.values())
@@ -769,7 +868,7 @@ class Log:
                 # O_APPEND places the bytes after any independent append. The
                 # descriptor offset belongs to this write, not the global EOF.
                 pos = end - count
-                for (offset, _, _, fingerprint), row in zip(extra, rows):
+                for (offset, msg, _, fingerprint), row in zip(extra, rows):
                     needed = len(row) - skip if offset == extra[0][0] else len(row)
                     if count < needed:
                         if count:
@@ -779,6 +878,8 @@ class Log:
                             )
                         break
                     rebase.emitted[offset] = fingerprint
+                    rebase.emitted_messages[offset] = msg
+                    rebase.emitted_starts[offset] = pos - (len(row) - needed)
                     rebase.fragment = None
                     pos += needed
                     count -= needed
@@ -823,10 +924,26 @@ class Log:
             live = Log.read_jsonl(output)
             size = live.persisted_size
             if size is None:
-                break
-            if size and not _jsonl_ends_with_newline(output):
-                # Another writer is mid-line: re-read rather than give up.
                 continue
+            separator = ""
+            if size and not _jsonl_ends_with_newline(output):
+                # An external editor can omit the final newline. Never seal a
+                # partial row left by an active writer; retry the snapshot.
+                raw = output.read_bytes()
+                if len(raw) != size:
+                    continue
+                last = raw.rsplit(b"\n", 1)[-1]
+                try:
+                    row = json.loads(last)
+                except (ValueError, UnicodeError):
+                    continue
+                if (
+                    not isinstance(row, dict)
+                    or "role" not in row
+                    or "content" not in row
+                ):
+                    continue
+                separator = "\n"
             # Do not count an identical row in the unchanged old prefix
             # as acknowledgement of a new append.
             start = 0
@@ -848,7 +965,7 @@ class Log:
                 return live
             payload = "".join(json.dumps(m.to_dict()) + "\n" for m in missing)
             status, _, written_id = _append_payload_if_size(
-                output, payload, size, live.persisted_file_id
+                output, separator + payload, size, live.persisted_file_id
             )
             if status != "mismatch":
                 saved = Log.read_jsonl(output)
@@ -863,6 +980,10 @@ class Log:
 
     def _write_jsonl(self, output: Path, *, append: bool, retries: int) -> "Log":
         path = output
+        if append and (rebase := self._retry.undo_rebased) is not None:
+            recovered = self._retry_undo_rebase(output, rebase)
+            if recovered is not None:
+                return recovered
         if append and self.persisted_path == output.resolve() and output.exists():
             # Preserve concurrent replacements as well as growth. A shorter
             # replacement may be an intentional undo/edit, not file damage.
@@ -885,10 +1006,6 @@ class Log:
                 and _unchanged_since_persisted(self, output)
             ):
                 return self
-        if append and (rebase := self._retry.undo_rebased) is not None:
-            recovered = self._retry_undo_rebase(output, rebase)
-            if recovered is not None:
-                return recovered
         append_safe = append and self._can_append(output)
         start = len(self.persisted) if append_safe else 0
         messages = self.messages
@@ -1086,6 +1203,7 @@ class Log:
                     sync_directory(target.parent)
                 except OSError:
                     if digest is not None:
+                        local_ids = {id(msg) for msg in self.messages}
                         self._retry.undo_rebased = _UndoRebase(
                             len(messages),
                             len(self.messages) - len(self.persisted)
@@ -1093,6 +1211,13 @@ class Log:
                             else 0,
                             digest.digest(),
                             edited=tuple(self.messages) if undone is None else None,
+                            local_positions=tuple(
+                                index
+                                for index, msg in enumerate(messages)
+                                if id(msg) in local_ids
+                            )
+                            if undone is None
+                            else (),
                         )
                     raise
             finally:
@@ -1950,7 +2075,15 @@ class LogManager:
             self._branch_lossless_logs[name] = self.full_log.replace(
                 persisted=(), loaded=None
             )
+        # Saving the backup also flushes the active transcript. If that
+        # recovers a failed edit, the recovered log includes foreign rows
+        # the caller never saw. Keep the caller's edit boundary for the
+        # following undo/edit, which revalidates the published fingerprint.
+        local = self.log
+        retry = local._retry.undo_rebased
         self.write()
+        if retry is not None and retry.edited is not None:
+            self.log = local
 
     def edit(self, new_log: Log | list[Message]) -> None:
         """Edits the log."""
@@ -1959,7 +2092,11 @@ class LogManager:
         previous = self.log
         # The edited rows may come from a list or a different Log. Their
         # parent is the current branch snapshot, not the caller's cursor.
-        new_log = previous.replace(messages=list(new_log), _retry=_TranscriptRetry())
+        # Preserve any pending directory sync across a subsequent edit.
+        new_log = previous.replace(
+            messages=list(new_log),
+            _retry=_TranscriptRetry(undo_rebased=previous._retry.undo_rebased),
+        )
         self._reconcile_branch_history(previous, new_log)
         self.log = self._mark_deleted_acp_prompts(previous, new_log)
         self.write()
