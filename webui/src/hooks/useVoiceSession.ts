@@ -272,6 +272,8 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
                   type: string;
                   resume_token?: string;
                   resume_grace_seconds?: number;
+                  audio?: string;
+                  sample_rate?: number;
                 };
                 if (msg.type === 'ready') {
                   carriesCall = true;
@@ -282,6 +284,14 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
                       ? { token: msg.resume_token, graceMs: msg.resume_grace_seconds * 1000 }
                       : null;
                   onReady();
+                } else if (msg.type === 'sound_cue') {
+                  // Cues are complete PCM16 clips, usually 8 kHz, sharing the speech queue.
+                  const { audio, sample_rate: rate } = msg;
+                  if (typeof audio !== 'string' || !rate || !Number.isInteger(rate)) return;
+                  if (rate < 8000 || rate > 96000) return;
+                  const raw = atob(audio);
+                  if (!raw.length || raw.length % 2 !== 0) return;
+                  session.player.feed(Uint8Array.from(raw, (c) => c.charCodeAt(0)).buffer, rate);
                 } else if (msg.type === 'clear') {
                   // The user started talking over the reply: drop queued audio.
                   // ('audio_end' only means the provider finished streaming the
@@ -289,7 +299,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
                   session.player.reset();
                 }
               } catch {
-                // non-JSON control frame — ignore
+                // Ignore malformed control frames and unplayable cues.
               }
             };
 
