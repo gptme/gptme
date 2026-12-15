@@ -84,3 +84,26 @@ def test_edit_merged_with_tail_of_two_writers_keeps_edit_for_both(tmp_path: Path
     assert _contents(path) == ["a longer edit", "b", "c", "e", "d"]
     second.append(Message("assistant", "f"))
     assert _contents(path) == ["a longer edit", "b", "c", "e", "d", "f"]
+
+
+def test_edit_merged_with_a_long_tail_keeps_edit_for_the_first_writer(tmp_path: Path):
+    logdir = tmp_path / "conv"
+    path = logdir / "conversation.jsonl"
+    LogManager(
+        [Message("user", "a"), Message("assistant", "b")], logdir=logdir, lock=False
+    ).write()
+    editor = LogManager.load(logdir, lock=False)
+    first = LogManager.load(logdir, lock=False)
+    second = LogManager.load(logdir, lock=False)
+    first.append(Message("user", "c"))
+    for i in range(12):
+        second.append(Message("user", f"x{i}"))
+    before = _contents(path)
+    assert len(before) == 15
+
+    rows = list(editor.log)
+    rows[0] = rows[0].replace(content="a longer edit")
+    editor.edit(rows)
+
+    first.append(Message("assistant", "d"))
+    assert _contents(path) == ["a longer edit", *before[1:], "d"]

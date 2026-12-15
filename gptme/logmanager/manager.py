@@ -554,8 +554,9 @@ class Log:
             ids.append(
                 _snapshot_id(merged.file_id, offset, merged.messages[:end]).encode()
             )
-        # Keep the cursors nearest the end; the cap leaves room for ancestors.
-        return ids[-8:]
+        # The sidecar holds at most 32 parents. Keep the cursors nearest the end;
+        # the cap leaves room for the two snapshots above and some ancestors.
+        return ids[-24:]
 
     def _record_edit(
         self, target: Path, child: bytes, merged: "_MergedSnapshot | None" = None
