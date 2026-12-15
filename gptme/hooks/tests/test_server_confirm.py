@@ -209,6 +209,52 @@ class TestServerConfirmHook:
 
         assert result.action.name == "CONFIRM"
 
+    @pytest.mark.parametrize("kwargs", [None, {"path": "/tmp/x.txt", "content": "hi"}])
+    def test_pending_event_carries_native_kwargs(self, kwargs):
+        """A native call's kwargs (e.g. a save path) reach the tool_pending event."""
+        current_conversation_id.set("conv-1")
+        current_session_id.set("sess-1")
+        tool_use = _make_tool_use(tool="save", content="hi")
+        tool_use.kwargs = kwargs
+        tool_use.confirmation_header = None
+        mock_event_cls = MagicMock()
+
+        def resolve_when_pending():
+            import time
+
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                for tool_id in list(_pending_confirmations):
+                    resolve_pending(tool_id, ConfirmationResult.confirm())
+                    return
+                time.sleep(0.01)
+
+        with (
+            patch(
+                "gptme.hooks.server_confirm.check_auto_confirm",
+                return_value=(False, None),
+            ),
+            patch.dict(
+                "sys.modules",
+                {
+                    "gptme.server.api_v2_common": MagicMock(
+                        ToolPendingEvent=mock_event_cls
+                    ),
+                    "gptme.server.api_v2_sessions": MagicMock(),
+                },
+            ),
+        ):
+            t = threading.Thread(target=resolve_when_pending)
+            t.start()
+            server_confirm_hook(tool_use)
+            t.join(timeout=5)
+
+        tooluse = mock_event_cls.call_args.kwargs["tooluse"]
+        if kwargs is None:
+            assert "kwargs" not in tooluse
+        else:
+            assert tooluse["kwargs"] == kwargs
+
     def test_import_error_auto_confirms(self):
         """Auto-confirms when server modules are not available."""
         current_conversation_id.set("conv-1")
