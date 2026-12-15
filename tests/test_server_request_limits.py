@@ -4,10 +4,11 @@ import io
 import json
 import uuid
 
-import flask
 import pytest
 
 pytest.importorskip("flask", reason="flask not installed; install -E server")
+
+import flask
 
 from gptme.dirs import get_logs_dir
 
