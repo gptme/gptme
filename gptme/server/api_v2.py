@@ -680,64 +680,200 @@ def _redact_secrets(content: str) -> str:
     return content
 
 
+_NAME_LINE_RE = re.compile(r"""^\s*name\s*=\s*(["'])(.*?)\1""")
+_INLINE_NAME_RE = re.compile(r"""\bname\s*=\s*(["'])(.*?)\1""")
+# `env = {`: the key an inline table is assigned to; tells unnamed siblings apart.
+_INLINE_OWNER_RE = re.compile(r"""([\w.-]+)\s*=\s*$""")
+# `env.` in `env.X_TOKEN = ...`: the dotted prefix of a secret key.
+_DOTTED_PREFIX_RE = re.compile(r"""((?:[\w-]+\.)+)$""")
+
+
+def _inline_entries(line: str) -> tuple[list[tuple[int, int, str | None]], int]:
+    """Return inline tables and the unquoted comment's start (or EOF).
+
+    Each table is (start, end, identity), outermost first.
+
+    An outermost table's identity is its own ``name``: the ``name = ...`` key
+    directly inside it (not in a nested table), wherever it appears, since
+    inline-table keys have no order. A nested table, and an unnamed outermost
+    one, is identified by the key it is assigned to (``=env``), so ``env`` and
+    ``headers`` inside one named entry stay apart.
+    """
+    depth_at: list[int] = []
+    in_string: list[bool] = []  # a `name = ...` inside a string is not a key
+    spans: list[list] = []  # [start, end, depth], in order of appearance
+    open_spans: list[list] = []
+    depth, quote = 0, ""
+    escaped = False
+    comment_start = len(line)
+    for i, ch in enumerate(line):
+        depth_at.append(depth)
+        in_string.append(bool(quote))
+        if quote:
+            if escaped:
+                escaped = False
+            elif quote == '"' and ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "#":
+            comment_start = i
+            break
+        elif ch == "{":
+            depth += 1
+            spans.append([i, len(line), depth])
+            open_spans.append(spans[-1])
+        elif ch == "}" and depth:
+            depth -= 1
+            open_spans.pop()[1] = i
+    entries: list[tuple[int, int, str | None]] = []
+    for start, end, span_depth in spans:
+        name = None
+        if span_depth == 1:
+            name = next(
+                (
+                    n.group(2)
+                    for n in _INLINE_NAME_RE.finditer(
+                        line, start, min(end, comment_start)
+                    )
+                    if depth_at[n.start()] == 1 and not in_string[n.start()]
+                ),
+                None,
+            )
+        if name is None and (owner := _INLINE_OWNER_RE.search(line[:start])):
+            name = f"={owner.group(1)}"
+        entries.append((start, end, name))
+    return entries, comment_start
+
+
+def _secret_slots(text: str) -> list[list[tuple[tuple, re.Match]]]:
+    """For each line, the secret values on it with a stable identity ("slot").
+
+    A slot is (table, inline entry name, key, occurrence). The table is its
+    header path plus, for ``[[array]]`` entries and their sub-tables, the
+    entry's ``name`` when it has one, so deleting or reordering named entries
+    (e.g. ``[[providers]]``) does not shift secrets onto another entry.
+    Unnamed entries fall back to their position. Every secret on a line gets
+    its own slot, including several in one inline table.
+    """
+    lines = text.splitlines(keepends=True)
+    # Pass 1: split into tables, and find each table's own `name = ...` line.
+    tables: list[list] = [["", None]]
+    table_of_line: list[int] = []
+    for line in lines:
+        sm = _SECTION_HEADER_RE.match(line)
+        if sm:
+            tables.append([sm.group(1).strip(), None])
+        elif tables[-1][1] is None and (nm := _NAME_LINE_RE.match(line)):
+            tables[-1][1] = nm.group(2)
+        table_of_line.append(len(tables) - 1)
+    # Pass 2: a stable identity per table.
+    ids: list[tuple] = []
+    seen: dict[tuple, int] = {}
+    current_entry: dict[str, tuple] = {}  # [[path]] -> identity of its open entry
+    for header, name in tables:
+        is_aot = header.startswith("[")
+        path = header.strip("[] ")
+        parent = next(
+            (
+                current_entry[p]
+                for p in sorted(current_entry, key=len, reverse=True)
+                if path.startswith(p + ".")
+            ),
+            None,
+        )
+        base = (path, is_aot, parent, name if is_aot else None)
+        ids.append((*base, seen.get(base, 0)))
+        seen[base] = seen.get(base, 0) + 1
+        if is_aot:
+            current_entry[path] = ids[-1]
+    # Pass 3: slots for every secret value on every non-header line.
+    result: list[list[tuple[tuple, re.Match]]] = []
+    occurrences: dict[tuple, int] = {}
+    for i, line in enumerate(lines):
+        slots: list[tuple[tuple, re.Match]] = []
+        if not _SECTION_HEADER_RE.match(line):
+            # Commented-out secrets get their own slots, so adding or deleting
+            # a comment does not shift the occurrence of a live key.
+            entries, comment_start = _inline_entries(line)
+            matches = sorted(
+                (m for pat in _SECRET_KEY_PATTERNS for m in pat.finditer(line)),
+                key=lambda m: m.start(),
+            )
+            end = 0
+            for m in matches:
+                if m.start() < end:
+                    # e.g. `token='x'` inside a double-quoted secret value
+                    continue
+                end = m.end()
+                key = m.group(1).split("=")[0].strip().strip("\"'").lower()
+                if prefix := _DOTTED_PREFIX_RE.search(line[: m.start()]):
+                    key = prefix.group(1).lower() + key
+                # The inline tables the secret sits in, outermost first, by
+                # name or owner key (several entries can share a line, and
+                # one entry can hold `env` and `headers`).
+                entry = tuple(n for a, b, n in entries if a < m.start() < b)
+                comment = m.start() >= comment_start
+                where = (ids[table_of_line[i]], entry, "#" * comment + key)
+                slots.append(((*where, occurrences.get(where, 0)), m))
+                occurrences[where] = occurrences.get(where, 0) + 1
+        result.append(slots)
+    return result
+
+
 def _restore_redacted_secrets(incoming: str, original: str) -> str:
     """Restore sentinel placeholders with the real values from the on-disk file.
 
     When the webui reads a redacted config and then submits it back via PUT,
     any field that still holds the sentinel should preserve the real on-disk
-    value rather than writing the placeholder.
+    value rather than writing the placeholder. Each sentinel is matched to the
+    on-disk secret with the same slot (see ``_secret_slots``): same table
+    (array entries by ``name``), same key, same position on its line.
 
-    Uses (section, occurrence_index, key_name) as the lookup key so that
-    repeated TOML array-of-tables (e.g. [[providers]]) restore each entry
-    to its own correct secret rather than the last-seen value.
+    Raises ValueError for a sentinel with no saved secret in its slot (e.g. a
+    renamed entry), rather than writing a literal ``***`` over the secret.
     """
-    # Build section-scoped map of real secret values from the on-disk file.
-    # Key: (section_header, occurrence_index, key_name)
-    originals: dict[tuple[str, int, str], str] = {}
-    section_counts: dict[str, int] = {}
-    current_section = ""
-    current_section_idx = 0
-    for line in original.splitlines():
-        sm = _SECTION_HEADER_RE.match(line)
-        if sm:
-            current_section = sm.group(1)
-            current_section_idx = section_counts.get(current_section, 0)
-            section_counts[current_section] = current_section_idx + 1
-            continue
-        for pat in _SECRET_KEY_PATTERNS:
-            km = pat.search(line)
-            if km:
-                key = km.group(1).split("=")[0].strip().lower()
-                originals[(current_section, current_section_idx, key)] = km.group(2)
-                break
-
-    def _make_restore(section: str, section_idx: int):
-        def _restore(m: re.Match) -> str:
-            key = m.group(1).split("=")[0].strip().lower()
-            if m.group(2) == _REDACT_SENTINEL:
-                real = originals.get((section, section_idx, key))
-                if real is not None:
-                    return m.group(1) + real + m.group(3)
-            return m.group(0)
-
-        return _restore
-
+    originals = {
+        slot: m.group(2)
+        for line_slots in _secret_slots(original)
+        for slot, m in line_slots
+    }
+    incoming_slots = _secret_slots(incoming)
+    # Live secrets still in the text; a live key the user commented out is not.
+    kept = {slot for line_slots in incoming_slots for slot, _ in line_slots}
+    lines = incoming.splitlines(keepends=True)
     result_lines: list[str] = []
-    current_section = ""
-    current_section_idx = 0
-    section_counts = {}
-    for line in incoming.splitlines(keepends=True):
-        sm = _SECTION_HEADER_RE.match(line)
-        if sm:
-            current_section = sm.group(1)
-            current_section_idx = section_counts.get(current_section, 0)
-            section_counts[current_section] = current_section_idx + 1
-            result_lines.append(line)
-            continue
-        for pat in _SECRET_KEY_PATTERNS:
-            line = pat.sub(_make_restore(current_section, current_section_idx), line)
-        result_lines.append(line)
-
+    for line, line_slots in zip(lines, incoming_slots):
+        out, pos = [], 0
+        for slot, m in line_slots:
+            if m.group(2) != _REDACT_SENTINEL:
+                continue
+            if slot not in originals and slot[2].startswith("#"):
+                # A live key commented out in the editor: keep its value in
+                # the comment so re-enabling it does not lose the secret.
+                live = next(
+                    (
+                        s
+                        for s in originals
+                        if s[:3] == (*slot[:2], slot[2][1:]) and s not in kept
+                    ),
+                    None,
+                )
+                if live is None:
+                    continue  # a stray comment: leave its `***` as written
+                kept.add(live)
+                slot = live
+            if slot not in originals:
+                table = slot[0][0] or "top level"
+                raise ValueError(
+                    f"[{table}] {slot[2]} is redacted but has no saved value "
+                    "to keep; enter the real value"
+                )
+            out.append(line[pos : m.start(2)] + originals[slot])
+            pos = m.end(2)
+        result_lines.append("".join(out) + line[pos:])
     return "".join(result_lines)
 
 
@@ -5160,7 +5296,10 @@ def api_user_config_file_put():
         # If the submitted content contains redaction sentinels, restore the real
         # values from the on-disk file so the webui round-trip doesn't wipe secrets.
         original = _read_config_text(config_file) if config_file.exists() else ""
-        write_content = _restore_redacted_secrets(content, original)
+        try:
+            write_content = _restore_redacted_secrets(content, original)
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
 
         original_bytes = config_file.read_bytes() if config_file.exists() else None
         # _read_config_text above may have guessed a legacy codec for these bytes.
