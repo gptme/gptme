@@ -253,3 +253,22 @@ def test_name_text_inside_a_string_value_is_not_the_entry_name(
         for s in tomllib.loads(isolate_user_config.read_text())["mcp"]["servers"]
     }
     assert servers == {"a": "A", "b": "B"}
+
+
+def test_dotted_and_plain_owner_keys_with_one_last_segment_stay_apart(
+    client, isolate_user_config
+):
+    isolate_user_config.write_text(
+        '[[mcp.servers]]\nname = "s"\ncommand = "srv"\n'
+        'env.foo = { API_TOKEN = "dotted-secret" }\n'
+        'foo = { API_TOKEN = "plain-secret" }\n'
+    )
+
+    def reorder(text):
+        *head, a, b = text.splitlines(keepends=True)
+        return "".join([*head, b, a])
+
+    _save_as_shown(client, reorder)
+    server = tomllib.loads(isolate_user_config.read_text())["mcp"]["servers"][0]
+    assert server["env"]["foo"] == {"API_TOKEN": "dotted-secret"}
+    assert server["foo"] == {"API_TOKEN": "plain-secret"}

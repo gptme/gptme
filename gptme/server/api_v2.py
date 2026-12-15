@@ -683,7 +683,7 @@ def _redact_secrets(content: str) -> str:
 _NAME_LINE_RE = re.compile(r"""^\s*name\s*=\s*(["'])(.*?)\1""")
 _INLINE_NAME_RE = re.compile(r"""\bname\s*=\s*(["'])(.*?)\1""")
 # `env = {`: the key an inline table is assigned to; tells unnamed siblings apart.
-_INLINE_OWNER_RE = re.compile(r"""([\w-]+)\s*=\s*$""")
+_INLINE_OWNER_RE = re.compile(r"""([\w.-]+)\s*=\s*$""")
 # `env.` in `env.X_TOKEN = ...`: the dotted prefix of a secret key.
 _DOTTED_PREFIX_RE = re.compile(r"""((?:[\w-]+\.)+)$""")
 
