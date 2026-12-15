@@ -684,6 +684,47 @@ _NAME_LINE_RE = re.compile(r"""^\s*name\s*=\s*(["'])(.*?)\1""")
 _INLINE_NAME_RE = re.compile(r"""\bname\s*=\s*(["'])(.*?)\1""")
 
 
+def _inline_entries(line: str) -> list[tuple[int, int, str | None]]:
+    """The outermost inline tables on a line: (start, end, own ``name``).
+
+    The name is the ``name = ...`` key directly inside the table (not in a
+    nested table), wherever it appears in the table, since inline-table keys
+    have no order.
+    """
+    depth_at: list[int] = []
+    spans: list[list] = []
+    depth, quote = 0, ""
+    for i, ch in enumerate(line):
+        depth_at.append(depth)
+        if quote:
+            if ch == quote and line[i - 1] != "\\":
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "#":
+            break
+        elif ch == "{":
+            depth += 1
+            if depth == 1:
+                spans.append([i, len(line)])
+        elif ch == "}" and depth:
+            depth -= 1
+            if depth == 0:
+                spans[-1][1] = i
+    entries: list[tuple[int, int, str | None]] = []
+    for start, end in spans:
+        name = next(
+            (
+                n.group(2)
+                for n in _INLINE_NAME_RE.finditer(line, start, end)
+                if depth_at[n.start()] == 1
+            ),
+            None,
+        )
+        entries.append((start, end, name))
+    return entries
+
+
 def _secret_slots(text: str) -> list[list[tuple[tuple, re.Match]]]:
     """For each line, the secret values on it with a stable identity ("slot").
 
@@ -734,7 +775,7 @@ def _secret_slots(text: str) -> list[list[tuple[tuple, re.Match]]]:
             # Commented-out secrets get their own slots, so adding or deleting
             # a comment does not shift the occurrence of a live key.
             comment = line.lstrip().startswith("#")
-            names = list(_INLINE_NAME_RE.finditer(line))
+            entries = _inline_entries(line)
             matches = sorted(
                 (m for pat in _SECRET_KEY_PATTERNS for m in pat.finditer(line)),
                 key=lambda m: m.start(),
@@ -746,10 +787,10 @@ def _secret_slots(text: str) -> list[list[tuple[tuple, re.Match]]]:
                     continue
                 end = m.end()
                 key = m.group(1).split("=")[0].strip().strip("\"'").lower()
-                # The inline entry a secret belongs to: the last `name = ...`
-                # before it on the line (several entries can share a line).
+                # The inline table the secret sits in, by its own name
+                # (several entries can share a line).
                 entry = next(
-                    (n.group(2) for n in reversed(names) if n.start() < m.start()),
+                    (n for a, b, n in entries if a < m.start() < b),
                     None,
                 )
                 where = (ids[table_of_line[i]], entry, "#" * comment + key)

@@ -106,3 +106,31 @@ def test_commented_out_secret_does_not_shift_the_live_one(client, isolate_user_c
         isolate_user_config.read_text()
         == '[[providers]]\nname = "x"\napi_key = "sk-new"\n'
     )
+
+
+def test_inline_entry_named_after_its_secret(client, isolate_user_config):
+    """Inline-table keys have no order: `name` may come after `env`."""
+    isolate_user_config.write_text(
+        "[mcp]\nservers = [\n"
+        '  { command = "a", env = { TOKEN = "A" }, name = "a" },\n'
+        '  { command = "b", env = { TOKEN = "B" }, name = "b" },\n]\n'
+    )
+    # delete the first entry
+    _save_as_shown(client, lambda text: text.replace(text.splitlines()[2] + "\n", ""))
+    servers = tomllib.loads(isolate_user_config.read_text())["mcp"]["servers"]
+    assert servers == [{"command": "b", "env": {"TOKEN": "B"}, "name": "b"}]
+
+
+def test_moving_an_inline_name_key_keeps_the_secret(client, isolate_user_config):
+    isolate_user_config.write_text(
+        '[mcp]\nservers = [{ name = "s", command = "srv", env = { TOKEN = "A" } }]\n'
+    )
+    _save_as_shown(
+        client,
+        lambda text: text.replace(
+            '{ name = "s", command = "srv", env = { TOKEN = "***" } }',
+            '{ command = "srv", env = { TOKEN = "***" }, name = "s" }',
+        ),
+    )
+    servers = tomllib.loads(isolate_user_config.read_text())["mcp"]["servers"]
+    assert servers == [{"command": "srv", "env": {"TOKEN": "A"}, "name": "s"}]
