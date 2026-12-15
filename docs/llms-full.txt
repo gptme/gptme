@@ -15297,7 +15297,6 @@ Turn And Step Lifecycle Hooks
   runs these hooks on the request thread before returning the confirmation.
   A stop here also runs ``TURN_POST`` on that thread, outside the conversation lock.
 - ``TURN_POST``: After the whole turn completes
-- ``MESSAGE_TRANSFORM``: *Deprecated, never fired* (see :ref:`unfired-hook-types`)
 
 ``TURN_PRE`` is the clean "user prompt submitted" surface. ``STEP_PRE`` may run
 multiple times inside one turn if the assistant keeps calling tools.
@@ -15312,7 +15311,6 @@ Tool Lifecycle Hooks
   interrupted, so a ``TOOL_EXECUTE_PRE`` is not always followed by a
   ``TOOL_EXECUTE_POST``. Hooks that pair the two (timers, cwd snapshots) must
   tolerate an unmatched pre
-- ``TOOL_TRANSFORM``: *Deprecated, never fired* (see :ref:`unfired-hook-types`)
 - ``TOOL_CONFIRM``: Blocking confirmation/deny decision before execution
   (see :ref:`confirmation-hooks-and-deny-decisions`)
 - ``TURN_BLOCKED``: Observation event fired just *before* the agent blocks on
@@ -15383,20 +15381,21 @@ Generation Hooks
 - ``GENERATION_PRE``: Before generating response
 - ``GENERATION_POST``: After generating response
 - ``GENERATION_CHUNK``: On each streamed response line
-- ``GENERATION_INTERRUPT``: *Deprecated, never fired* (see :ref:`unfired-hook-types`)
 
 .. _unfired-hook-types:
 
-Declared But Unfired Hook Types
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Migrating deprecated hooks
+~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``gptme.hooks.UNFIRED_HOOK_TYPES`` lists the hook types gptme declares but never
-triggers, each with a reason. Registering a hook for one of them logs a warning,
-because the hook will not run:
+Remove references to ``HookType.MESSAGE_TRANSFORM``, ``HookType.TOOL_TRANSFORM``
+and ``HookType.GENERATION_INTERRUPT`` from plugins. These members were removed
+after deprecation because they never fired. Direct attribute access now raises
+``AttributeError``. Direct and tool-based registrations with their string values
+log a warning and skip the obsolete hook, leaving other registrations intact.
 
-- ``MESSAGE_TRANSFORM``, ``TOOL_TRANSFORM``, ``GENERATION_INTERRUPT``: deprecated.
-  They were never implemented, have no defined signature, and will be removed.
-  Use ``TOOL_EXECUTE_PRE`` to inspect or deny a tool call.
+Use ``TOOL_EXECUTE_PRE`` to inspect or deny a tool call. There is no direct
+replacement for message transformation or generation interruption.
+The compatibility export ``gptme.hooks.UNFIRED_HOOK_TYPES`` is now empty.
 
 Usage
 -----
@@ -22452,7 +22451,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 341,312 source lines · 506,333 test lines · generated 2026-12-15T20:23:39+00:00
+Profile: **monorepo** · 341,287 source lines · 506,343 test lines · generated 2026-12-15T20:45:07+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22505,7 +22504,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 123,438 | 11,260 | 8% | 2026-12-15 |
+| Core | 123,413 | 11,260 | 8% | 2026-12-15 |
 | Tools | 64,990 | 0 | 0% | 2026-12-15 |
 | Web UI | 56,460 | 56,084 | 50% | 2026-12-15 |
 | Eval | 33,105 | 153 | 0% | 2026-12-14 |
@@ -22516,7 +22515,7 @@ Counts exclude prose and configuration files.
 | site | 3,238 | 130 | 4% | 2026-12-01 |
 | docs | 478 | 0 | 0% | 2026-12-15 |
 | .github | 88 | 0 | 0% | 2026-12-15 |
-| Tests | 0 | 438,439 | 100% | 2026-12-15 |
+| Tests | 0 | 438,449 | 100% | 2026-12-15 |
 
 # Trend (weekly git samples)
 
@@ -22529,7 +22528,7 @@ Counts exclude prose and configuration files.
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
-| 2026-W51 | 1553639d28 | 341,312 | 506,333 | `gptme/tui/app.py` (5,925) |
+| 2026-W51 | e4809371ae | 341,287 | 506,343 | `gptme/tui/app.py` (5,925) |
 
 
    :parser: myst_parser.parsers.docutils_

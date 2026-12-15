@@ -654,7 +654,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#file-operation-hooks">File Operation Hooks</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#session-lifecycle-hooks">Session Lifecycle Hooks</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#generation-hooks">Generation Hooks</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#declared-but-unfired-hook-types">Declared But Unfired Hook Types</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#migrating-deprecated-hooks">Migrating deprecated hooks</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#usage">Usage</a><ul class="pst-show_toc_level nav section-nav flex-column">
@@ -735,7 +735,6 @@ Keep <code class="docutils literal notranslate"><span class="pre">STEP_POST</spa
 runs these hooks on the request thread before returning the confirmation.
 A stop here also runs <code class="docutils literal notranslate"><span class="pre">TURN_POST</span></code> on that thread, outside the conversation lock.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">TURN_POST</span></code>: After the whole turn completes</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">MESSAGE_TRANSFORM</span></code>: <em>Deprecated, never fired</em> (see <a class="reference internal" href="#unfired-hook-types"><span class="std std-ref">Declared But Unfired Hook Types</span></a>)</p></li>
 </ul>
 <p><code class="docutils literal notranslate"><span class="pre">TURN_PRE</span></code> is the clean “user prompt submitted” surface. <code class="docutils literal notranslate"><span class="pre">STEP_PRE</span></code> may run
 multiple times inside one turn if the assistant keeps calling tools.</p>
@@ -750,7 +749,6 @@ for a call that was denied at <code class="docutils literal notranslate"><span c
 interrupted, so a <code class="docutils literal notranslate"><span class="pre">TOOL_EXECUTE_PRE</span></code> is not always followed by a
 <code class="docutils literal notranslate"><span class="pre">TOOL_EXECUTE_POST</span></code>. Hooks that pair the two (timers, cwd snapshots) must
 tolerate an unmatched pre</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">TOOL_TRANSFORM</span></code>: <em>Deprecated, never fired</em> (see <a class="reference internal" href="#unfired-hook-types"><span class="std std-ref">Declared But Unfired Hook Types</span></a>)</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">TOOL_CONFIRM</span></code>: Blocking confirmation/deny decision before execution
 (see <a class="reference internal" href="#confirmation-hooks-and-deny-decisions"><span class="std std-ref">Confirmation Hooks and Deny Decisions</span></a>)</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">TURN_BLOCKED</span></code>: Observation event fired just <em>before</em> the agent blocks on
@@ -819,19 +817,18 @@ must not answer the prompt — it is a notification seam, not a decision.</p>
 <li><p><code class="docutils literal notranslate"><span class="pre">GENERATION_PRE</span></code>: Before generating response</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">GENERATION_POST</span></code>: After generating response</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">GENERATION_CHUNK</span></code>: On each streamed response line</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">GENERATION_INTERRUPT</span></code>: <em>Deprecated, never fired</em> (see <a class="reference internal" href="#unfired-hook-types"><span class="std std-ref">Declared But Unfired Hook Types</span></a>)</p></li>
 </ul>
 </section>
-<section id="declared-but-unfired-hook-types">
-<span id="unfired-hook-types"></span><h3>Declared But Unfired Hook Types<a class="headerlink" href="#declared-but-unfired-hook-types" title="Link to this heading">#</a></h3>
-<p><code class="docutils literal notranslate"><span class="pre">gptme.hooks.UNFIRED_HOOK_TYPES</span></code> lists the hook types gptme declares but never
-triggers, each with a reason. Registering a hook for one of them logs a warning,
-because the hook will not run:</p>
-<ul class="simple">
-<li><p><code class="docutils literal notranslate"><span class="pre">MESSAGE_TRANSFORM</span></code>, <code class="docutils literal notranslate"><span class="pre">TOOL_TRANSFORM</span></code>, <code class="docutils literal notranslate"><span class="pre">GENERATION_INTERRUPT</span></code>: deprecated.
-They were never implemented, have no defined signature, and will be removed.
-Use <code class="docutils literal notranslate"><span class="pre">TOOL_EXECUTE_PRE</span></code> to inspect or deny a tool call.</p></li>
-</ul>
+<section id="migrating-deprecated-hooks">
+<span id="unfired-hook-types"></span><h3>Migrating deprecated hooks<a class="headerlink" href="#migrating-deprecated-hooks" title="Link to this heading">#</a></h3>
+<p>Remove references to <code class="docutils literal notranslate"><span class="pre">HookType.MESSAGE_TRANSFORM</span></code>, <code class="docutils literal notranslate"><span class="pre">HookType.TOOL_TRANSFORM</span></code>
+and <code class="docutils literal notranslate"><span class="pre">HookType.GENERATION_INTERRUPT</span></code> from plugins. These members were removed
+after deprecation because they never fired. Direct attribute access now raises
+<code class="docutils literal notranslate"><span class="pre">AttributeError</span></code>. Direct and tool-based registrations with their string values
+log a warning and skip the obsolete hook, leaving other registrations intact.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">TOOL_EXECUTE_PRE</span></code> to inspect or deny a tool call. There is no direct
+replacement for message transformation or generation interruption.
+The compatibility export <code class="docutils literal notranslate"><span class="pre">gptme.hooks.UNFIRED_HOOK_TYPES</span></code> is now empty.</p>
 </section>
 </section>
 <section id="usage">
@@ -1548,7 +1545,7 @@ If not provided, defaults will be loaded from env/config.</p></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#file-operation-hooks">File Operation Hooks</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#session-lifecycle-hooks">Session Lifecycle Hooks</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#generation-hooks">Generation Hooks</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#declared-but-unfired-hook-types">Declared But Unfired Hook Types</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#migrating-deprecated-hooks">Migrating deprecated hooks</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#usage">Usage</a><ul class="pst-show_toc_level nav section-nav flex-column">

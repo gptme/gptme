@@ -30,7 +30,6 @@ Turn And Step Lifecycle Hooks
   runs these hooks on the request thread before returning the confirmation.
   A stop here also runs ``TURN_POST`` on that thread, outside the conversation lock.
 - ``TURN_POST``: After the whole turn completes
-- ``MESSAGE_TRANSFORM``: *Deprecated, never fired* (see :ref:`unfired-hook-types`)
 
 ``TURN_PRE`` is the clean "user prompt submitted" surface. ``STEP_PRE`` may run
 multiple times inside one turn if the assistant keeps calling tools.
@@ -45,7 +44,6 @@ Tool Lifecycle Hooks
   interrupted, so a ``TOOL_EXECUTE_PRE`` is not always followed by a
   ``TOOL_EXECUTE_POST``. Hooks that pair the two (timers, cwd snapshots) must
   tolerate an unmatched pre
-- ``TOOL_TRANSFORM``: *Deprecated, never fired* (see :ref:`unfired-hook-types`)
 - ``TOOL_CONFIRM``: Blocking confirmation/deny decision before execution
   (see :ref:`confirmation-hooks-and-deny-decisions`)
 - ``TURN_BLOCKED``: Observation event fired just *before* the agent blocks on
@@ -116,20 +114,21 @@ Generation Hooks
 - ``GENERATION_PRE``: Before generating response
 - ``GENERATION_POST``: After generating response
 - ``GENERATION_CHUNK``: On each streamed response line
-- ``GENERATION_INTERRUPT``: *Deprecated, never fired* (see :ref:`unfired-hook-types`)
 
 .. _unfired-hook-types:
 
-Declared But Unfired Hook Types
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Migrating deprecated hooks
+~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``gptme.hooks.UNFIRED_HOOK_TYPES`` lists the hook types gptme declares but never
-triggers, each with a reason. Registering a hook for one of them logs a warning,
-because the hook will not run:
+Remove references to ``HookType.MESSAGE_TRANSFORM``, ``HookType.TOOL_TRANSFORM``
+and ``HookType.GENERATION_INTERRUPT`` from plugins. These members were removed
+after deprecation because they never fired. Direct attribute access now raises
+``AttributeError``. Direct and tool-based registrations with their string values
+log a warning and skip the obsolete hook, leaving other registrations intact.
 
-- ``MESSAGE_TRANSFORM``, ``TOOL_TRANSFORM``, ``GENERATION_INTERRUPT``: deprecated.
-  They were never implemented, have no defined signature, and will be removed.
-  Use ``TOOL_EXECUTE_PRE`` to inspect or deny a tool call.
+Use ``TOOL_EXECUTE_PRE`` to inspect or deny a tool call. There is no direct
+replacement for message transformation or generation interruption.
+The compatibility export ``gptme.hooks.UNFIRED_HOOK_TYPES`` is now empty.
 
 Usage
 -----
