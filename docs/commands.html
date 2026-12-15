@@ -760,6 +760,10 @@ Use <code class="docutils literal notranslate"><span class="pre">/tools</span></
 <p>Edit the conversation in your default editor.</p>
 <p>Opens the conversation as TOML in <code class="docutils literal notranslate"><span class="pre">$EDITOR</span></code>, allowing you to modify, delete, or reorder messages.
 After saving and closing, the edited conversation is loaded.</p>
+<p>The pre-edit conversation is preserved in the conversation’s <code class="docutils literal notranslate"><span class="pre">branches/</span></code> directory
+as <code class="docutils literal notranslate"><span class="pre">&lt;branch&gt;-edit-&lt;n&gt;.jsonl</span></code> (for example, <code class="docutils literal notranslate"><span class="pre">branches/main-edit-0.jsonl</span></code> for the
+first edit on <code class="docutils literal notranslate"><span class="pre">main</span></code>). Removing a message from the edited conversation does not
+remove it from that backup.</p>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>/edit
 </pre></div>
 </div>
@@ -1175,7 +1179,12 @@ not emit a successful backtrack summary.</p>
 <ul class="simple">
 <li><p><strong>summarize</strong> (default) — LLM-powered: asks the model to produce a <code class="docutils literal notranslate"><span class="pre">RESUME.md</span></code>
 capturing key decisions, open tasks, and relevant file paths, then starts a fresh
-context from that summary. More thorough but requires a model call.</p></li>
+context from that summary. More thorough but requires a model call.
+Generic summarization sends attachment paths and recorded text observations,
+not binary attachment contents, so accumulated screenshots do not inflate the
+request with base64 data. Originals remain on disk, and attachments in the
+retained recent history are unchanged. The summary cannot recover visual details
+that were never described in the transcript; reopen the referenced files when needed.</p></li>
 <li><p><strong>trim</strong> — rule-based: strips old reasoning blocks, truncates massive tool
 results, and compresses long assistant messages. Fast and deterministic; no LLM call.
 Trim only runs when the rule-based heuristic determines it is worthwhile, and
