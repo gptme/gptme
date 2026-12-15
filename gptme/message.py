@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 from xml.sax.saxutils import escape as xml_escape
 from xml.sax.saxutils import quoteattr
 
@@ -554,6 +554,13 @@ class Message:
     # Content shown only by the immediate text-terminal render. It is deliberately
     # not persisted, so resumed logs render the complete message content.
     terminal_display_content: str | None = None
+    # Row keys this version does not know (e.g. written by a newer gptme).
+    # Kept so a full transcript rewrite (undo, edit, fork, ...) writes them back
+    # instead of deleting them from rows the operation did not touch. They are
+    # bound to the content they were read with: once the content is edited
+    # they may describe stale data, so to_dict stops writing them.
+    unknown_fields: dict[str, Any] = field(default_factory=dict, repr=False)
+    _unknown_fields_content: str | None = field(default=None, repr=False)
 
     def __post_init__(self):
         assert isinstance(self.timestamp, datetime)
@@ -651,6 +658,9 @@ class Message:
             if isinstance(usage, dict):
                 meta_dict["usage"] = dict(usage)
             d["metadata"] = meta_dict
+        if self.unknown_fields and self._unknown_fields_content == self.content:
+            for key, value in self.unknown_fields.items():
+                d.setdefault(key, value)
         if keys:
             return {k: d[k] for k in keys if k in d}
         return d
