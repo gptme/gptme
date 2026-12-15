@@ -226,20 +226,56 @@ def _load_db() -> dict:
         return {}
 
 
-def _save_db(db: dict) -> None:
+def _save_db(db: dict, *, records_denial: bool = False) -> None:
+    """Write the trust db, logging (not raising) if it cannot be written.
+
+    ``_load_db`` reads through ``_read_config_text``, which may have guessed a
+    legacy codec, so the original bytes are backed up before the db is
+    rewritten as UTF-8, and a failed backup normally refuses the rewrite.
+
+    A denial is the exception. Refusing it would leave the earlier file in
+    place, and an unattended run would then honour whatever approval that file
+    still holds (such as a pre-upgrade shell-only approval) -- the user's "no"
+    would fail open. The trust db is gptme-generated: a misread can only garble
+    a workspace-path key, and losing that costs a re-prompt, which fails
+    closed. So a denial is written even when its backup cannot be made.
+    """
     import tomlkit
 
-    from .user import _back_up_before_reencoding
+    from .user import _back_up_before_reencoding, _encoding_unverified
 
     p = _trust_db_path()
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        # _load_db reads through _read_config_text, which may have guessed a
-        # legacy codec; keep the original bytes before rewriting as UTF-8.
-        _back_up_before_reencoding(p)
+        try:
+            _back_up_before_reencoding(p)
+        except OSError as exc:
+            if not records_denial:
+                raise
+            logger.error(
+                "Could not back up project trust db %s before rewriting it as "
+                "UTF-8 (%s). Writing it anyway so that your denial is kept; "
+                "the original bytes are not preserved.",
+                p,
+                exc,
+            )
+            p.write_text(tomlkit.dumps(db), encoding="utf-8")
+            # The file is UTF-8 now; there are no unpreserved bytes left to
+            # protect, so later saves in this process need not retry the backup.
+            _encoding_unverified.discard(str(p.resolve()))
+            return
         p.write_text(tomlkit.dumps(db), encoding="utf-8")
-    except Exception as exc:  # pragma: no cover
-        logger.warning("Could not write project trust db %s: %s", p, exc)
+    except Exception as exc:
+        if records_denial:
+            logger.error(
+                "Could not save your denial to project trust db %s: %s. It "
+                "applies to this session only; an unattended run may still use "
+                "an earlier approval stored there.",
+                p,
+                exc,
+            )
+        else:
+            logger.warning("Could not write project trust db %s: %s", p, exc)
 
 
 def is_trusted(shell_hash: str, workspace: Path | None) -> bool:
@@ -260,7 +296,7 @@ def _record(shell_hash: str, approved: bool, workspace: Path | None) -> None:
         "approved": approved,
         "at": datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
     }
-    _save_db(db)
+    _save_db(db, records_denial=not approved)
 
 
 def _prompt_user(
