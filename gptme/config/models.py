@@ -674,6 +674,57 @@ class SubagentConfig:
     """
 
 
+# Raw project-config keys (top level, or inside a [prompt] table) and the
+# ProjectConfig field each one sets.
+_PROJECT_KEY_FIELDS = {
+    "base_prompt": "base_prompt",
+    "files": "files",
+    "exclude": "exclude",
+    "context_cmd": "context_cmd",
+    "hooks": "hooks",
+    "rag": "rag",
+    "agent": "agent",
+    "lessons": "lessons",
+    "context": "context",
+    "context_selector": "context",
+    "plugins": "plugins",
+    "plugin": "plugin",
+    "env": "env",
+    "mcp": "mcp",
+    "subagent": "subagent",
+    "shell": "shell",
+    "settings": "settings",
+}
+_PROMPT_SECTION_FIELDS = (
+    "prompt",
+    "system",
+    "base_prompt",
+    "files",
+    "exclude",
+    "context_cmd",
+)
+
+
+def _explicit_project_fields(config_data: dict) -> frozenset[str]:
+    """ProjectConfig fields that ``config_data`` sets, mirroring ``from_dict``."""
+    explicit: set[str] = set()
+    prompt_data = config_data.get("prompt")
+    if isinstance(prompt_data, dict):
+        # A [prompt] table owns these keys; from_dict ignores top-level copies.
+        explicit.update(k for k in _PROMPT_SECTION_FIELDS if k in prompt_data)
+        flat_prompt_keys = set(_PROMPT_SECTION_FIELDS)
+    else:
+        if "prompt" in config_data:
+            explicit.add("prompt")
+        flat_prompt_keys = set()
+    explicit.update(
+        name
+        for key, name in _PROJECT_KEY_FIELDS.items()
+        if key in config_data and key not in flat_prompt_keys
+    )
+    return frozenset(explicit)
+
+
 @dataclass
 class ProjectConfig:
     """Project-level configuration, such as which files to include in the context by default.
@@ -719,10 +770,16 @@ class ProjectConfig:
     _untrusted_original: "ProjectConfig | None" = field(
         default=None, repr=False, compare=False
     )
+    # Fields the source dict set explicitly (from_dict only). merge() uses it to
+    # tell an explicit reset (``hooks.scripts = []``) from an omitted section.
+    _explicit_fields: frozenset[str] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     @classmethod
     def from_dict(cls, config_data: dict, workspace: Path | None = None) -> Self:
         """Create a ProjectConfig instance from a dictionary. Warns about unknown keys."""
+        explicit_fields = _explicit_project_fields(config_data)
         # Support new "prompt" section or old-style base_prompt + files + context_cmd
         prompt_data = config_data.pop("prompt", None)
         system: str | None = None
@@ -873,27 +930,42 @@ class ProjectConfig:
             subagent=subagent,
             shell=shell,
             settings=settings,
+            _explicit_fields=explicit_fields,
         )
 
     def merge(self, other: Self) -> Self:
         """Merge another ProjectConfig into this one.
 
-        Fields ``other`` sets (differs from the default) override this config's
-        value; the rest are kept. Values stay typed: merging through
-        ``to_dict()`` turned nested configs such as ``agent`` into plain dicts
-        and replaced every field of ``self`` with ``other``'s defaults.
+        Fields ``other`` sets override this config's value; the rest are kept.
+        For a config parsed by ``from_dict`` "sets" means the source dict named
+        the field, so an explicit empty or default value (``hooks.scripts = []``)
+        clears the inherited one. For a config built in code, which carries no
+        presence record, it means the value differs from the default. Values stay
+        typed: merging through ``to_dict()`` turned nested configs such as
+        ``agent`` into plain dicts and replaced every field of ``self`` with
+        ``other``'s defaults.
         """
+        explicit = other._explicit_fields
         overrides = {}
         for f in fields(other):
             if not f.init or f.name.startswith("_"):
                 continue
             value = getattr(other, f.name)
+            if explicit is not None:
+                if f.name in explicit:
+                    overrides[f.name] = value
+                continue
             default = (
                 f.default_factory() if f.default_factory is not MISSING else f.default
             )
             if value != default:
                 overrides[f.name] = value
         merged = replace(self, **overrides)
+        merged._explicit_fields = (
+            self._explicit_fields | explicit
+            if self._explicit_fields is not None and explicit is not None
+            else None
+        )
         # ``to_dict`` skips private fields, so the withheld source pointer would
         # be dropped and a withheld config would look like its own full config
         # (the trust prompt would then disclose only the shell surfaces).

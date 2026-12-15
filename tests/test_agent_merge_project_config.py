@@ -83,3 +83,75 @@ def test_project_config_merge_keeps_fields_other_leaves_unset():
     assert isinstance(merged.agent, AgentConfig)
     assert merged.agent.name == "B"
     assert merged.plugin == {"retrieval": {"k": 3}}
+
+
+HOOKED_TEMPLATE_TOML = (
+    TEMPLATE_TOML
+    + """
+exclude = ["generated/**"]
+
+[[hooks.scripts]]
+event = "session.start"
+command = "echo started"
+"""
+)
+
+
+def _written(tmp_path: Path) -> dict:
+    return tomlkit.parse((tmp_path / "gptme.toml").read_text()).unwrap()
+
+
+def test_explicit_empty_section_clears_template_value(tmp_path: Path):
+    """An API project_config that sets ``hooks.scripts = []`` removes the
+    template's hooks; comparing with the default used to keep them."""
+    (tmp_path / "gptme.toml").write_text(HOOKED_TEMPLATE_TOML)
+
+    _merge_project_config(
+        tmp_path,
+        "MyAgent",
+        ProjectConfig.from_dict({"hooks": {"scripts": []}, "exclude": []}),
+    )
+
+    written = _written(tmp_path)
+    assert written.get("hooks", {}).get("scripts", []) == []
+    assert written.get("exclude", []) == []
+    assert written["files"] == ["README.md"]
+
+
+def test_omitted_section_keeps_template_value(tmp_path: Path):
+    (tmp_path / "gptme.toml").write_text(HOOKED_TEMPLATE_TOML)
+
+    _merge_project_config(
+        tmp_path, "Renamed", ProjectConfig.from_dict({"agent": {"name": "Renamed"}})
+    )
+
+    written = _written(tmp_path)
+    assert written["agent"]["name"] == "Renamed"
+    assert written["hooks"]["scripts"] == [
+        {
+            "event": "session.start",
+            "command": "echo started",
+            "timeout": 30,
+            "priority": 0,
+        }
+    ]
+    assert written["exclude"] == ["generated/**"]
+    assert written["context_cmd"] == "scripts/context.sh"
+
+
+def test_parsed_override_can_reset_to_default():
+    base = ProjectConfig.from_dict({"rag": {"enabled": True}, "files": ["a.md"]})
+
+    merged = base.merge(ProjectConfig.from_dict({"rag": {"enabled": False}}))
+
+    assert merged.rag.enabled is False
+    assert merged.files == ["a.md"]
+
+
+def test_prompt_table_keys_count_as_explicit():
+    base = ProjectConfig.from_dict({"prompt": {"files": ["a.md"], "context_cmd": "x"}})
+
+    merged = base.merge(ProjectConfig.from_dict({"prompt": {"files": []}}))
+
+    assert merged.files == []
+    assert merged.context_cmd == "x"
