@@ -119,7 +119,9 @@ if hasattr(os, "register_at_fork"):
 # Field names accepted by Message.__init__, used to drop unknown keys when
 # reading stored logs (forward-compatibility with logs from newer versions).
 _MESSAGE_FIELD_NAMES = frozenset(
-    f.name for f in fields(Message) if f.name != "unknown_fields"
+    f.name
+    for f in fields(Message)
+    if f.name not in ("unknown_fields", "_unknown_fields_content")
 )
 
 
@@ -3137,5 +3139,9 @@ def _message_from_json_line(line: str, path: PathLike, file_mtime: datetime) -> 
     if unknown:
         logger.warning(f"Keeping unknown message field(s) {sorted(unknown)} in {path}")
     return Message(
-        **json_data, files=files, file_hashes=file_hashes, unknown_fields=unknown
+        **json_data,
+        files=files,
+        file_hashes=file_hashes,
+        unknown_fields=unknown,
+        _unknown_fields_content=json_data["content"] if unknown else None,
     )

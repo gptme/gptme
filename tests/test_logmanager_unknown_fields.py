@@ -98,3 +98,31 @@ def test_rewrite_keeps_unknown_fields_on_untouched_rows(tmp_path, monkeypatch, r
             if line.strip()
         ]
         assert seeded in stored, f"{path}: untouched row lost its unknown key"
+
+
+def test_editing_a_row_drops_its_unknown_fields(tmp_path):
+    """Unknown keys may be derived from the content (a digest, a verdict), so
+    they are only written back while the row's content is unchanged."""
+    import dataclasses
+
+    from gptme.logmanager import Log
+
+    path = tmp_path / "conversation.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "role": "user",
+                "content": "u1",
+                "timestamp": "2026-01-01T00:00:01+00:00",
+                "future_field": 1,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    [msg] = Log.read_jsonl(path).messages
+
+    assert msg.to_dict()["future_field"] == 1
+    assert msg.replace(pinned=True).to_dict()["future_field"] == 1
+    assert "future_field" not in msg.replace(content="edited").to_dict()
+    assert "future_field" not in dataclasses.replace(msg, content="x").to_dict()
