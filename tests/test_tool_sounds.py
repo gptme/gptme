@@ -67,21 +67,34 @@ def test_opt_in_and_audio_failures(
     assert played == ["page_turn"]
 
 
-def test_ipython_helpers_use_their_own_sound_once(
-    monkeypatch: pytest.MonkeyPatch, played: list[str]
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("screenshot()", ["camera_shutter"]),
+        ("plugin_lookup()", ["drilling"]),
+        ("plugin_lookup()\n1 + 1", ["drilling"]),
+        ("1 + 1", ["drilling"]),
+        ("subagent_wait('worker')", []),
+    ],
+)
+def test_ipython_cell_plays_one_cue_unless_delegated_to_subagent(
+    monkeypatch: pytest.MonkeyPatch, played: list[str], code: str, expected: list[str]
 ) -> None:
     set_tools([python_tool.tool])
     monkeypatch.setattr(
         python_tool,
         "registered_function_tools",
-        {"screenshot": "screenshot", "subagent_wait": "subagent"},
+        {
+            "screenshot": "screenshot",
+            "plugin_lookup": "example_plugin",
+            "subagent_wait": "subagent",
+        },
     )
     # Stop at the kernel boundary. No Python actually runs.
     monkeypatch.setattr(python_tool, "_resolve_kernel_backend", lambda: True)
     monkeypatch.setattr(python_tool, "_execute_python_kernel", lambda code: iter(()))
-    for code in ("screenshot()", "1 + 1", "subagent_wait('worker')"):
-        list(ToolUse("ipython", [], code).execute())
-    assert played == ["camera_shutter", "drilling"]
+    list(ToolUse("ipython", [], code).execute())
+    assert played == expected
 
 
 @contextmanager

@@ -1162,9 +1162,11 @@ def execute_python(
         yield Message("system", DECLINED_CONTENT)
         return
 
-    from ..util.sound import play_tool_start
+    from ..util.sound import get_tool_sound_for_tool, play_tool_start
 
-    play_tool_start(owner or "ipython")
+    # Unmapped helpers keep the cell's default cue. Subagent helpers have a
+    # mapping, so play_tool_start can leave their cues to the subagent API.
+    play_tool_start(owner if owner and get_tool_sound_for_tool(owner) else "ipython")
 
     # Sandboxed execution path: docker or wasmtime backend.
     from ..sandbox import (

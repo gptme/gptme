@@ -110,7 +110,17 @@ def test_regenerate_sound_sets(tmp_path: Path) -> None:
     )
     assert sorted(p.stem for p in output.glob("*.wav")) == _sound_names()
     for path in output.glob("*.wav"):
-        assert path.read_bytes() == (media_path / path.name).read_bytes(), path.name
+        with (
+            wave.open(str(media_path / path.name)) as shipped,
+            wave.open(str(path)) as generated,
+        ):
+            assert generated.getparams() == shipped.getparams(), path.name
+            n = shipped.getnframes()
+            expected = struct.unpack(f"<{n}h", shipped.readframes(n))
+            actual = struct.unpack(f"<{n}h", generated.readframes(n))
+        # A libm rounding difference can push a sample across a PCM16 boundary.
+        max_delta = max(abs(a - b) for a, b in zip(actual, expected, strict=True))
+        assert max_delta <= 1, path.name
     assert {p.stem for p in voice.glob("*.wav")} == VOICE
     for path in voice.glob("*.wav"):
         with wave.open(str(path)) as wav:
