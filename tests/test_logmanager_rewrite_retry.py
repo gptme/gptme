@@ -178,7 +178,8 @@ def test_manager_changes_pending_row_after_backup_retry(
 
 
 @pytest.mark.parametrize(
-    "action", ["undo", "edit", "delete-first", "insert-first", "replace-first"]
+    "action",
+    ["undo", "edit", "delete-first", "clone-last", "insert-first", "replace-first"],
 )
 @pytest.mark.parametrize("fail_again", [False, True])
 def test_migration_append_then_history_change_after_failed_sync(
@@ -232,9 +233,9 @@ def test_migration_append_then_history_change_after_failed_sync(
     if action == "undo":
         editor.undo(quiet=True)
         expected = ["prompt", "foreign"]
-    elif action == "delete-first":
+    elif action in ("delete-first", "clone-last"):
         pending = editor.log[-1]
-        editor.edit([pending])
+        editor.edit([pending.replace() if action == "clone-last" else pending])
         expected = ["foreign", pending.content]
     elif action == "insert-first":
         pending = editor.log[-1]

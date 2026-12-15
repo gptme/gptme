@@ -769,13 +769,14 @@ class Log:
                 for start in sorted(rebase.emitted_starts.values())
                 if start in row_positions
             )
-            # Unchanged message objects anchor edits to their original slots.
-            # Deleting/inserting an earlier row must not shift a later local
-            # row across a foreign row. Match identity, not message equality:
-            # an identical foreign message still belongs to the other writer.
+            # Unchanged local rows anchor edits to their original slots, even
+            # when an editor reconstructs Message objects. Only local history
+            # participates in matching; identical foreign rows stay untouched.
             matcher = SequenceMatcher(
-                a=[id(msg) for msg in published_local],
-                b=[id(msg) for msg in self.messages],
+                a=[
+                    json.dumps(msg.to_dict(), sort_keys=True) for msg in published_local
+                ],
+                b=[json.dumps(msg.to_dict(), sort_keys=True) for msg in self.messages],
                 autojunk=False,
             )
             replacements: dict[int, list[Message]] = {
