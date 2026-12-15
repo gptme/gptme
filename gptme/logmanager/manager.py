@@ -395,6 +395,24 @@ class Log:
                 # An edit can replace the inode without changing byte length.
                 if self._replaced(os.fstat(file.fileno())):
                     return False
+                # Two edits can restore both size and inode. Only a marker
+                # covering at least our prefix can belong to that chain.
+                target = output.resolve()
+                marker = target.with_name(target.name + ".lineage")
+                if marker.is_file():
+                    try:
+                        with marker.open("rb") as stream:
+                            rows = int(stream.read(32).split(b":", 1)[0])
+                    except (OSError, ValueError):
+                        rows = 0
+                    if rows >= len(prefix):
+                        edited = self._undone_prefix(output)
+                        # Edits may also return to the original content. Let
+                        # that cursor append without rebasing forever.
+                        if edited is not None and [m.to_dict() for m in edited] != [
+                            m.to_dict() for m in prefix
+                        ]:
+                            return False
                 file.seek(-1, os.SEEK_END)
                 if file.read(1) != b"\n":
                     return False

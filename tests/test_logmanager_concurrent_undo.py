@@ -474,6 +474,25 @@ def test_stale_append_preserves_chained_edits(
     ]
 
 
+@pytest.mark.parametrize("final", ["c", "a"])
+def test_equal_size_recycled_inode_refreshes_cursor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, final: str
+) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "a")]).write_jsonl(path)
+    editor = Log.read_jsonl(path)
+    for content in ("b", final):
+        editor = (
+            editor.pop().append(editor[0].replace(content=content)).write_jsonl(path)
+        )
+    assert path.stat().st_size == stale.persisted_size
+    monkeypatch.setattr(Log, "_replaced", lambda self, info: False)
+    saved = stale.append(Message("assistant", "reply")).write_jsonl(path, append=True)
+    assert [m.content for m in saved.persisted] == [final, "reply"]
+    saved.pop().write_jsonl(path)
+    assert _contents(path) == [final]
+
+
 @pytest.mark.parametrize("marker", [b"broken", b"0:bad:parent", b"42:bad:parent"])
 def test_invalid_marker_does_not_hide_current_edit(
     tmp_path: Path, marker: bytes
