@@ -121,6 +121,32 @@ jobs:
         echo "cycle_time=$CYCLE_TIME" >> $GITHUB_OUTPUT
         echo "Full start/exit cycle median: ${CYCLE_TIME}s"
 
+    - name: Benchmark headless tool turn
+      # A fresh `gptme -n` per sample against a local streaming stub: three
+      # parallel reads, a final answer and (default mode) a completion turn,
+      # plus a tool-less control. Request counts, tool results and zero egress
+      # are hard assertions; timings are reported as medians with no
+      # thresholds until runner variance is understood (#6315).
+      run: |
+        VENV_PATH=$(uv run python -c "import sys, os; print(os.path.dirname(os.path.dirname(sys.executable)))")
+        "$VENV_PATH/bin/python" scripts/bench_headless_tool_turn.py \
+          --samples 5 \
+          --output headless.json \
+          --markdown "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload benchmark measurements
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: benchmark-results
+        path: |
+          cold.json
+          warm.json
+          help.json
+          cycle.json
+          headless.json
+        if-no-files-found: ignore
+
     - name: Check thresholds
       env:
         COLD_TIME: ${{ steps.cold.outputs.cold_time }}
