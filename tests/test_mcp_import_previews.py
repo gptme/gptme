@@ -1107,6 +1107,50 @@ def test_load_prompt_masks_positional_fused_credential_names(
     assert f"Command: {shlex.join(shown)}" in prompt
 
 
+@pytest.mark.parametrize("name", ["PGPASSWORD", "DBPASS", "MYSQLPWD", "GHTOKEN"])
+@pytest.mark.parametrize("form", ["-e{}=sekrit123", "--env={}=sekrit123"])
+def test_load_prompt_masks_fused_credential_names_in_attached_env_flags(
+    isolated_home: Path, name: str, form: str
+) -> None:
+    """gptme/gptme#6322: "docker run -ePGPASSWORD=x" (no space) stays hidden too."""
+    arg = form.format(name)
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "docker", "args": ["run", arg, "image"]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    shown = ["docker", "run", form.format(name).replace("sekrit123", "***"), "image"]
+    assert f"Command: {shlex.join(shown)}" in prompt
+    assert "sekrit123" not in prompt
+
+
+@pytest.mark.parametrize(
+    "arg",
+    [
+        # attached "-e" form: same lookalikes and code stay visible
+        "-eBYPASS=localhost.internal",
+        "-ePROXY_BYPASS=localhost.internal",
+        "-ePGPASSWORD=$(./fetch-password.sh)",
+        "-eDBPASS_FILE=/run/secrets/db",
+        "-epgpassword=sekrit123",
+    ],
+)
+def test_load_prompt_keeps_attached_env_flag_lookalikes_visible(
+    isolated_home: Path, arg: str
+) -> None:
+    args = ["run", arg, "image"]
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "docker", "args": args}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: {shlex.join(['docker', *args])}" in prompt
+
+
 @pytest.mark.parametrize(
     "arg",
     [

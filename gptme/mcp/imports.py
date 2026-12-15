@@ -1511,6 +1511,17 @@ def _mask_argument(arg: str) -> str:
     label, value = m[1], m[2]
     if label in {"--env=", "--header="}:
         return label + _mask_argument(value)
+    if (
+        label.startswith("-e")
+        and not label.startswith("--")
+        and _ENV_NAME_RE.fullmatch(label[2:-1])
+    ):
+        # the attached container form "-ePGPASSWORD=x": judged as the
+        # positional "PGPASSWORD=x" it is, as the flag rule sees "-ePGPASSWORD".
+        # Otherwise the flag rule below still applies ("-eAPI_KEY=a b")
+        masked = _mask_argument(arg[2:])
+        if masked != arg[2:]:
+            return "-e" + masked
     if label.startswith("-"):
         if not _is_credential_flag(label[:-1]):
             return arg
