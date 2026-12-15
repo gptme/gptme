@@ -171,3 +171,19 @@ def test_doctor_providers_repair_accepts_bom(tmp_path, prefix):
         p.name == "providers-not-array"
         for p in detect_config_problems(config_root=tmp_path)
     )
+
+
+def test_hooks_lesson_dirs_accepts_legacy_encoding(tmp_path):
+    """A latin-1 gptme.toml must not make the hook ignore configured dirs.
+
+    doctor and `context files` read this file through _read_config_text, so a
+    legacy-encoded [lessons] table parses there; a strict decode here raised
+    UnicodeDecodeError, which the hook swallowed and fell back to
+    workspace/lessons.
+    """
+    from gptme.cli.cmd_hooks import _load_lesson_dirs
+
+    (tmp_path / "gptme.toml").write_bytes(
+        b'# caf\xe9\n[lessons]\ndirs = ["mylessons"]\n'
+    )
+    assert _load_lesson_dirs(tmp_path) == [tmp_path / "mylessons"]

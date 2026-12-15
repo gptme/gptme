@@ -153,3 +153,26 @@ def test_editor_saved_locale_code_page_is_read_back(
     )
 
     assert edit_text_with_editor("before") == "caf\u00e9"
+
+
+def test_non_utf8_editor_output_keeps_edit_on_utf8_locale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A UTF-8 locale must not delete the user's edit when the editor saves latin-1.
+
+    The utf-8-sig read fails on b"caf\\xe9"; the locale fallback then decodes with
+    UTF-8 too, so it failed again, and the finally block removed the temp file.
+    Undecodable bytes are replaced instead of discarding the whole edit.
+    """
+    from gptme.util import useredit
+
+    script = tmp_path / "latin1 editor.py"
+    script.write_text(
+        "import pathlib, sys\npathlib.Path(sys.argv[1]).write_bytes(b'caf\\xe9')\n"
+    )
+    monkeypatch.setenv("EDITOR", shlex.join([sys.executable, str(script)]))
+    monkeypatch.setattr(
+        useredit.locale, "getpreferredencoding", lambda *a, **k: "utf-8"
+    )
+
+    assert edit_text_with_editor("before") == "caf\ufffd"

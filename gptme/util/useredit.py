@@ -67,12 +67,26 @@ def edit_text_with_editor(initial_text: str, ext: str | None = None) -> str:
             # An editor configured for the legacy locale code page (classic
             # Notepad, cp1252) must not cost the user the whole edit: the file
             # is deleted in the finally block.
-            with open(
-                temp_filename,
-                newline=newline,
-                encoding=locale.getpreferredencoding(False),
-            ) as f:
-                edited_text = f.read()
+            try:
+                with open(
+                    temp_filename,
+                    newline=newline,
+                    encoding=locale.getpreferredencoding(False),
+                ) as f:
+                    edited_text = f.read()
+            except UnicodeDecodeError:
+                # The locale's codec can be UTF-8 (Linux, macOS, Windows UTF-8
+                # mode), so an editor that saved non-UTF-8 bytes fails the
+                # fallback too. Replace only the undecodable bytes rather than
+                # propagating, which would let the finally block delete the
+                # user's edit.
+                with open(
+                    temp_filename,
+                    newline=newline,
+                    encoding=locale.getpreferredencoding(False),
+                    errors="replace",
+                ) as f:
+                    edited_text = f.read()
 
         # Check that the user actually edited the file.
         if edited_text == initial_text:
