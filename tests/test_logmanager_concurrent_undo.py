@@ -445,8 +445,13 @@ def test_stale_append_preserves_equal_size_edit_without_marker(
 
 
 @pytest.mark.parametrize(("index", "extra"), [(0, False), (1, False), (1, True)])
+@pytest.mark.parametrize("reuse_inode", [False, True])
 def test_stale_append_preserves_chained_edits(
-    tmp_path: Path, index: int, extra: bool
+    tmp_path: Path,
+    index: int,
+    extra: bool,
+    reuse_inode: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     logdir = tmp_path / "conv"
     LogManager(
@@ -460,6 +465,9 @@ def test_stale_append_preserves_chained_edits(
     rows = list(editor.log)
     rows[index] = rows[index].replace(content="second edit")
     editor.edit(rows)
+    if reuse_inode:
+        # Linux can recycle the original inode on the second replacement.
+        monkeypatch.setattr(Log, "_replaced", lambda self, info: False)
     stale.append(Message("user", "stale"))
     assert _contents(logdir / "conversation.jsonl") == [m.content for m in rows] + [
         "stale"
@@ -539,6 +547,9 @@ def test_append_after_edit_snapshot_preserves_live_inode(
 
     def append_after_read(self: Log, output: Path, raw: bytes) -> bool:
         nonlocal editor
+        # Only inject the race on the stale snapshot, not on its rebased retry.
+        if self.persisted != stale.persisted:
+            return original(self, output, raw)
         assert original(self, output, raw)
         editor = editor.append(Message("user", "z")).write_jsonl(path, append=True)
         return True

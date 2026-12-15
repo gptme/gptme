@@ -560,16 +560,18 @@ class Log:
         ):
             return None
         try:
-            info = output.stat()
-            if not self._replaced(info):
-                return None
+            # Two atomic edits can recycle the original inode. In that
+            # case require verified ancestry, never infer an undo from size.
+            if not self._replaced(output.stat()):
+                target = output.resolve()
+                if not target.with_name(target.name + ".lineage").is_file():
+                    return None
             # Parse and fingerprint a single snapshot. A concurrent append
             # between independent reads used to raise EAGAIN in LogManager.append.
             with output.open("rb") as stream:
                 current = os.fstat(stream.fileno())
-                if not self._replaced(current):
-                    return None
                 raw_bytes = stream.read()
+            replaced = self._replaced(current)
             mtime = datetime.fromtimestamp(current.st_mtime, tz=timezone.utc)
             on_disk: list[Message] = []
             for line in raw_bytes.splitlines():
@@ -594,9 +596,13 @@ class Log:
             # Older or external editors may leave no marker. Preserve the
             # previous equal-size append behavior, using the replacement rows.
             if self._matches_edit(output, raw_bytes) or (
-                len(raw_bytes) == self.persisted_size and raw_bytes.endswith(b"\n")
+                replaced
+                and len(raw_bytes) == self.persisted_size
+                and raw_bytes.endswith(b"\n")
             ):
                 return snapshot
+            return None
+        if not replaced:
             return None
         from ..util.file_storage import get_stored_path
 
