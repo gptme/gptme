@@ -766,6 +766,14 @@ def api_conversation_step(conversation_id: str):
         if effort_provided or effort_reset:
             changed_fields.append("reasoning_effort")
         if changed_fields:
+            if chat_config._degraded:
+                # Same answer as PATCH /config: save() refuses a degraded read.
+                return flask.jsonify(
+                    {
+                        "error": "Cannot save degraded chat config; repair "
+                        "config.toml before changing settings"
+                    }
+                ), 400
             chat_config.save()
             SessionManager.add_event(
                 conversation_id,

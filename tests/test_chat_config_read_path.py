@@ -183,6 +183,26 @@ def test_degraded_config_cannot_persist_fallback_workspace(client, logs, writer)
     assert not (d / "workspace").exists()
 
 
+def test_degraded_config_step_model_change_is_400_not_500(client, logs):
+    """A step that changes the model must refuse a degraded config like PATCH."""
+    from unittest.mock import patch
+
+    r = client.put("/api/v2/conversations/c", json={"prompt": "test"})
+    assert r.status_code == 200, r.get_json()
+    session_id = r.get_json()["session_id"]
+    raw = b'[chat]\nmodel = "openai/gpt-4o"\nworkspace = "~nouser/x"\n'
+    d = logs / "c"
+    (d / "config.toml").write_bytes(raw)
+    with patch("gptme.server.api_v2_sessions._start_step_thread", return_value=True):
+        response = client.post(
+            "/api/v2/conversations/c/step",
+            json={"session_id": session_id, "model": "openai/gpt-4o-mini"},
+        )
+    assert response.status_code == 400, response.get_json()
+    assert "degraded" in response.get_json()["error"]
+    assert (d / "config.toml").read_bytes() == raw
+
+
 def test_get_tolerates_save_oserror(client, logs, monkeypatch):
     d = logs / "c"
     d.mkdir()
