@@ -11,6 +11,7 @@ from gptme.llm.models import (
     RECOMMENDED_MODELS,
     SUMMARY_MODELS,
     ModelMeta,
+    Provider,
     _apply_model_filters,
     _find_closest_model_properties,
     _get_models_for_provider,
@@ -289,12 +290,13 @@ def test_get_recommended_model(provider, expected_model):
 
 
 @pytest.mark.parametrize("provider", ["openai", "openai-subscription"])
-def test_gpt_6_1_sol_registered(provider):
+def test_gpt_6_1_sol_registered(provider: Provider) -> None:
     """GPT-6.1 Sol is in the static registry, priced at $2/$10 per 1M (below GPT-5.6 Sol's $5/$30)."""
     meta = MODELS[provider]["gpt-6.1-sol"]
     assert meta["context"] == 1_050_000
     assert meta["price_input"] == 2
     assert meta["price_output"] == 10
+    assert meta["price_cache_read"] == 0.10
     assert get_model(f"{provider}/gpt-6.1-sol").context == 1_050_000
 
 
