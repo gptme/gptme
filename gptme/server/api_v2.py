@@ -76,6 +76,7 @@ from ..config.models import (
     mcp_servers_by_name,
 )
 from ..config.user import (
+    _back_up_before_reencoding,
     _parse_mcp_config,
     _read_config_text,
     _write_config_text,
@@ -5098,6 +5099,9 @@ def api_user_config_file_put():
         write_content = _restore_redacted_secrets(content, original)
 
         original_bytes = config_file.read_bytes() if config_file.exists() else None
+        # _read_config_text above may have guessed a legacy codec for these bytes.
+        if config_file.exists():
+            _back_up_before_reencoding(config_file)
         _write_config_text(config_file, write_content)
         try:
             _keep_user_config_if_loadable(config_file, original_bytes)

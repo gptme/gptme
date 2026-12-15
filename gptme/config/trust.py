@@ -229,9 +229,14 @@ def _load_db() -> dict:
 def _save_db(db: dict) -> None:
     import tomlkit
 
+    from .user import _back_up_before_reencoding
+
     p = _trust_db_path()
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
+        # _load_db reads through _read_config_text, which may have guessed a
+        # legacy codec; keep the original bytes before rewriting as UTF-8.
+        _back_up_before_reencoding(p)
         p.write_text(tomlkit.dumps(db), encoding="utf-8")
     except Exception as exc:  # pragma: no cover
         logger.warning("Could not write project trust db %s: %s", p, exc)
