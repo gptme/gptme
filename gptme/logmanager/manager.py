@@ -477,15 +477,47 @@ class Log:
             digest.update(json.dumps(msg.to_dict(), sort_keys=True).encode())
         return digest.hexdigest()
 
+    @staticmethod
+    def _edit_ancestors(marker: Path, raw: bytes) -> list[bytes]:
+        """Accept ancestry only for the exact published prefix, allowing later appends."""
+        try:
+            with marker.open("rb") as stream:
+                count, digest, *parents = stream.read(4096).split(b":")
+            rows = int(count)
+        except (OSError, ValueError):
+            return []
+        lines = raw.splitlines(keepends=True)
+        if not 0 < rows <= len(lines):
+            return []
+        if hashlib.sha256(b"".join(lines[:rows])).hexdigest().encode() != digest:
+            return []
+        return [p for p in parents if len(p) == 64]
+
     def _record_edit(self, target: Path, child: bytes) -> None:
         # Publish before the transcript. A failed replace leaves a harmless
         # marker: readers require both the original snapshot and the new bytes.
         marker = target.with_name(target.name + ".lineage")
+        parents = [self._edit_parent().encode()]
+        # Bound the sidecar to the last 32 edits. Only inherit from the
+        # transcript we actually loaded, never from an unrelated replacement.
+        if marker.is_file():
+            with target.open("rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not self._replaced(info) and info.st_size == self.persisted_size:
+                    parents.extend(self._edit_ancestors(marker, stream.read())[:31])
         path: Path | None = None
         try:
             with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
                 path = Path(tmp.name)
-                tmp.write(f"{self._edit_parent()}:{child.hex()}".encode())
+                tmp.write(
+                    b":".join(
+                        [
+                            str(len(self.persisted)).encode(),
+                            child.hex().encode(),
+                            *parents,
+                        ]
+                    )
+                )
                 # Shared transcripts must also have a readable edit marker.
                 mode = target.stat().st_mode & 0o777
                 if hasattr(os, "fchmod"):
@@ -499,14 +531,8 @@ class Log:
 
     def _matches_edit(self, output: Path, raw: bytes) -> bool:
         target = output.resolve()
-        try:
-            marker = target.with_name(target.name + ".lineage").read_bytes()
-        except OSError:
-            return False
-        # An append after the edit does not invalidate the edited prefix.
-        prefix = raw.splitlines(keepends=True)[: len(self.persisted)]
-        child = hashlib.sha256(b"".join(prefix)).hexdigest()
-        return marker == f"{self._edit_parent()}:{child}".encode()
+        marker = target.with_name(target.name + ".lineage")
+        return self._edit_parent().encode() in self._edit_ancestors(marker, raw)
 
     def _undone_prefix(self, output: Path) -> "Log | None":
         """History left by a verified same-length edit or a shorter undo.
@@ -565,7 +591,11 @@ class Log:
             persisted_file_id=(current.st_dev, current.st_ino),
         )
         if len(on_disk) >= len(self.persisted):
-            if self._matches_edit(output, raw_bytes):
+            # Older or external editors may leave no marker. Preserve the
+            # previous equal-size append behavior, using the replacement rows.
+            if self._matches_edit(output, raw_bytes) or (
+                len(raw_bytes) == self.persisted_size and raw_bytes.endswith(b"\n")
+            ):
                 return snapshot
             return None
         from ..util.file_storage import get_stored_path

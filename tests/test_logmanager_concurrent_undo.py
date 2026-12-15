@@ -426,6 +426,58 @@ def test_unwritable_lineage_does_not_abort_edit(tmp_path: Path) -> None:
     assert _contents(path) == ["after", "next"]
 
 
+@pytest.mark.parametrize("blocked", [False, True])
+def test_stale_append_preserves_equal_size_edit_without_marker(
+    tmp_path: Path, blocked: bool
+) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "before")]).write_jsonl(path)
+    edited = stale[0].replace(content="after!")
+    if blocked:
+        (tmp_path / "conversation.jsonl.lineage").mkdir()
+        stale.pop().append(edited).write_jsonl(path)
+    else:
+        Log([edited]).write_jsonl(path)
+    assert path.stat().st_size == stale.persisted_size
+    saved = stale.append(Message("assistant", "reply")).write_jsonl(path, append=True)
+    assert [m.content for m in saved] == ["after!", "reply"]
+    assert _contents(path) == ["after!", "reply"]
+
+
+@pytest.mark.parametrize(("index", "extra"), [(0, False), (1, False), (1, True)])
+def test_stale_append_preserves_chained_edits(
+    tmp_path: Path, index: int, extra: bool
+) -> None:
+    logdir = tmp_path / "conv"
+    LogManager(
+        [Message("user", "a"), Message("assistant", "b")], logdir=logdir, lock=False
+    ).write()
+    editor = LogManager.load(logdir, lock=False)
+    stale = LogManager.load(logdir, lock=False)
+    editor.edit([editor.log[0].replace(content="first edit"), editor.log[1]])
+    if extra:
+        editor.append(Message("user", "extra"))
+    rows = list(editor.log)
+    rows[index] = rows[index].replace(content="second edit")
+    editor.edit(rows)
+    stale.append(Message("user", "stale"))
+    assert _contents(logdir / "conversation.jsonl") == [m.content for m in rows] + [
+        "stale"
+    ]
+
+
+@pytest.mark.parametrize("marker", [b"broken", b"0:bad:parent", b"42:bad:parent"])
+def test_invalid_marker_does_not_hide_current_edit(
+    tmp_path: Path, marker: bytes
+) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "old")]).write_jsonl(path)
+    (tmp_path / "conversation.jsonl.lineage").write_bytes(marker)
+    stale.pop().append(Message("user", "a new edit")).write_jsonl(path)
+    stale.append(Message("assistant", "reply")).write_jsonl(path, append=True)
+    assert _contents(path) == ["a new edit", "reply"]
+
+
 def test_unrelated_replacement_does_not_inherit_edit_marker(tmp_path: Path) -> None:
     path = tmp_path / "conversation.jsonl"
     stale = Log([Message("user", "old")]).write_jsonl(path)
