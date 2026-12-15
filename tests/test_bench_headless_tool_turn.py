@@ -5,8 +5,10 @@ workflow; these tests pin the stub's protocol and the egress trap so a fixture
 regression fails fast instead of surfacing as a confusing count mismatch.
 """
 
+import argparse
 import importlib.util
 import json
+import subprocess
 import sys
 import threading
 import time
@@ -195,3 +197,105 @@ def test_summarize_reports_medians_and_count_sets() -> None:
     assert out["wall_s_median"] == 2.0
     assert out["first_response_to_next_request_s_median"] is None
     assert out["inference_requests"] == [2]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "scenario", list(bench.SCENARIOS.values()), ids=lambda s: s.name
+)
+def test_timeout_during_answer_does_not_report_unset_timestamps(
+    tmp_path, monkeypatch, stub, scenario
+) -> None:
+    state, url = stub
+    release = threading.Event()
+    original_chunks = bench._reply_chunks
+
+    def stalled_chunks(stage):
+        release.wait(timeout=10)
+        return original_chunks(stage)
+
+    monkeypatch.setattr(bench, "_reply_chunks", stalled_chunks)
+    body = {
+        "stream": True,
+        "messages": [{"role": "user", "content": bench.CONTROL_PROMPT}],
+    }
+    if scenario.tools:
+        body["tools"] = [{"type": "function", "function": {"name": "read"}}]
+        body["messages"] = [
+            {"role": "user", "content": bench.PROMPT},
+            *[_tool_msg(t) for t in bench.FIXTURE_TOKENS],
+        ]
+    child = tmp_path / "gptme"
+    child.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, urllib.request\n"
+        f"body = json.dumps({body!r}).encode()\n"
+        "request = urllib.request.Request(\n"
+        "    os.environ['LLM_PROXY_URL'] + '/chat/completions', data=body,\n"
+        "    headers={'Content-Type': 'application/json'})\n"
+        "urllib.request.urlopen(request).read()\n"
+    )
+    child.chmod(0o755)
+    trap = bench.EgressTrap()
+    try:
+        args = argparse.Namespace(gptme=str(child), timeout=1)
+        sample, output = bench.run_sample(
+            args, scenario, state, trap, url, tmp_path / "cache"
+        )
+        assert "TIMEOUT" in output
+        assert sample.returncode == -1
+        assert sample.inference_requests == 1
+        assert state.requests[0].done == 0.0
+        assert sample.launch_to_first_inference_s is not None
+        assert sample.time_to_final_answer_s is None
+        assert sample.shutdown_s is None
+        assert bench.summarize([sample])["shutdown_s_median"] is None
+    finally:
+        release.set()
+        trap.server.shutdown()
+        trap.server.server_close()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("provided_cache", [False, True])
+def test_main_compiles_bytecode_even_with_provided_cache(
+    tmp_path, monkeypatch, provided_cache
+) -> None:
+    cache = tmp_path / "tokenizer"
+    cache.mkdir()
+    (cache / "vocab").write_text("cached tokenizer")
+    output = tmp_path / "report.json"
+    argv = [
+        "bench",
+        "--samples",
+        "0",
+        "--warmup",
+        "0",
+        "--skip-offline-check",
+        "--output",
+        str(output),
+    ]
+    if provided_cache:
+        argv += ["--tiktoken-cache", str(cache)]
+    monkeypatch.setattr(sys, "argv", argv)
+    commands = []
+    original_run = subprocess.run
+
+    def setup_process(cmd, **kwargs):
+        if cmd[0] != sys.executable:
+            return original_run(cmd, **kwargs)
+        commands.append(cmd)
+        if "-c" in cmd:
+            Path(kwargs["env"]["TIKTOKEN_CACHE_DIR"], "vocab").write_text("cached")
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout="cl100k_base\n", stderr=""
+            )
+        time.sleep(0.01)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(bench.subprocess, "run", setup_process)
+    assert bench.main() == 0
+    report = json.loads(output.read_text())
+    assert len([cmd for cmd in commands if "compileall" in cmd]) == 1
+    assert report["cold_setup"]["bytecode_compile_s"] > 0
+    assert len([cmd for cmd in commands if "-c" in cmd]) == (not provided_cache)

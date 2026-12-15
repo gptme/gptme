@@ -477,7 +477,8 @@ def run_sample(
         )
 
     # A handler stamps ``done`` just after its last write; give a straggler a
-    # moment so no gap is computed against an unset timestamp.
+    # moment. An interrupted response may remain unset after the deadline;
+    # gap() excludes those timestamps rather than reporting clock-sized gaps.
     deadline = time.monotonic() + 2
     while True:
         with state.lock:
@@ -522,7 +523,7 @@ def run_sample(
         failures.append("final answer missing from output and log")
 
     def gap(a: float | None, b: float | None) -> float | None:
-        return None if a is None or b is None else round(b - a, 4)
+        return None if not a or not b else round(b - a, 4)
 
     sample = Sample(
         scenario=scenario.name,
@@ -554,8 +555,8 @@ def run_sample(
     return sample, output
 
 
-def cold_setup(args: argparse.Namespace, cache: Path) -> dict:
-    """Compile gptme bytecode and fetch the tokenizer (network permitted)."""
+def compile_bytecode() -> float:
+    """Warm bytecode regardless of how the tokenizer cache is supplied."""
     import gptme
 
     # The measured runs set PYTHONDONTWRITEBYTECODE, so anything not compiled
@@ -571,6 +572,12 @@ def cold_setup(args: argparse.Namespace, cache: Path) -> dict:
         stderr=subprocess.DEVNULL,
         check=False,
     )
+    return round(time.monotonic() - t0, 4)
+
+
+def cold_setup(args: argparse.Namespace, cache: Path) -> dict:
+    """Compile gptme bytecode and fetch the tokenizer (network permitted)."""
+    bytecode_compile_s = compile_bytecode()
     t1 = time.monotonic()
     env = dict(os.environ, TIKTOKEN_CACHE_DIR=str(cache))
     code = (
@@ -593,7 +600,7 @@ def cold_setup(args: argparse.Namespace, cache: Path) -> dict:
     if not files:
         raise SystemExit("tokenizer warmup left the cache empty")
     return {
-        "bytecode_compile_s": round(t1 - t0, 4),
+        "bytecode_compile_s": bytecode_compile_s,
         "tokenizer_warm_s": round(t2 - t1, 4),
         "encoding": proc.stdout.strip(),
         "tokenizer_cache_files": files,
@@ -703,7 +710,7 @@ def main() -> int:
         if args.tiktoken_cache:
             shutil.copytree(args.tiktoken_cache, warm)
             cold = {
-                "bytecode_compile_s": 0.0,
+                "bytecode_compile_s": compile_bytecode(),
                 "tokenizer_warm_s": 0.0,
                 "encoding": "provided",
                 "tokenizer_cache_files": sorted(p.name for p in warm.iterdir()),
