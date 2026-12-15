@@ -30,7 +30,11 @@ Tool Lifecycle Hooks
 
 - ``TOOL_EXECUTE_PRE``: Before executing any tool; a hook can deny the call
   (see :ref:`pre-execution-deny-seam`)
-- ``TOOL_EXECUTE_POST``: After executing any tool
+- ``TOOL_EXECUTE_POST``: After a tool call returns normally. It does not run
+  for a call that was denied at ``TOOL_EXECUTE_PRE``, that raised, or that was
+  interrupted, so a ``TOOL_EXECUTE_PRE`` is not always followed by a
+  ``TOOL_EXECUTE_POST``. Hooks that pair the two (timers, cwd snapshots) must
+  tolerate an unmatched pre
 - ``TOOL_TRANSFORM``: *Deprecated, never fired* (see :ref:`unfired-hook-types`)
 - ``TOOL_CONFIRM``: Blocking confirmation/deny decision before execution
   (see :ref:`confirmation-hooks-and-deny-decisions`)
