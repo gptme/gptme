@@ -27,12 +27,12 @@ def test_valid_sandbox_timeout_is_used(monkeypatch):
 
 @pytest.mark.parametrize("backend", ["docker", "wasmtime"])
 @pytest.mark.parametrize("value", ["2147484", "999999999", "1" + "0" * 400])
-def test_oversized_sandbox_timeout_falls_back(
+def test_oversized_sandbox_timeout_clamps(
     monkeypatch: pytest.MonkeyPatch, backend: str, value: str
 ) -> None:
     monkeypatch.setenv("GPTME_SANDBOX", backend)
     monkeypatch.setenv("GPTME_SANDBOX_TIMEOUT", value)
-    assert SandboxConfig.from_env().timeout == 30
+    assert SandboxConfig.from_env().timeout == 2_147_483
 
 
 @pytest.mark.parametrize("backend", ["docker", "wasmtime"])

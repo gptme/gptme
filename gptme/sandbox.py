@@ -133,10 +133,17 @@ class SandboxConfig:
                     parsed = int(raw_timeout)
                 except ValueError:
                     parsed = 0
-                # Non-positive values time out immediately; larger values overflow
-                # poll()'s signed 32-bit millisecond timeout in communicate().
-                if 0 < parsed <= 2_147_483:
-                    timeout = parsed
+                # Non-positive values time out immediately; larger values would
+                # overflow poll()'s signed 32-bit millisecond timeout in
+                # communicate(), so clamp them to the largest poll-safe value.
+                if parsed > 0:
+                    timeout = min(parsed, 2_147_483)
+                    if timeout != parsed:
+                        logger.warning(
+                            "GPTME_SANDBOX_TIMEOUT value %r exceeds the maximum of "
+                            "2_147_483s, clamping",
+                            raw_timeout,
+                        )
                 else:
                     logger.warning(
                         "Invalid GPTME_SANDBOX_TIMEOUT value %r, using 30s",
