@@ -273,6 +273,8 @@ class _UndoRebase:
     # Pending offsets whose guarded writes published complete rows.
     emitted: dict[int, bytes] = field(default_factory=dict)
     fragment: _RetryFragment | None = None
+    # A published local edit may have inserted/deleted rows before a foreign tail.
+    edited: tuple[Message, ...] | None = None
 
 
 @dataclass
@@ -664,7 +666,11 @@ class Log:
         """Sync a known published prefix, preserving any append to that prefix."""
         target = output.resolve()
         baseline = self.loaded if self.loaded is not None else self.persisted
-        pending = self.messages[len(self.persisted) :]
+        if rebase.edited is not None:
+            baseline = rebase.edited
+            if len(self.messages) < len(baseline):
+                return None
+        pending = self.messages[len(baseline) :]
         if (
             target != self.persisted_path
             or len(pending) < rebase.saved_pending
@@ -806,7 +812,10 @@ class Log:
         )
 
     def write_jsonl(self, path: PathLike, *, append: bool = False) -> "Log":
-        output = Path(path)
+        return self._write_jsonl(Path(path), append=append, retries=2)
+
+    def _write_jsonl(self, output: Path, *, append: bool, retries: int) -> "Log":
+        path = output
         if append and self.persisted_path == output.resolve() and output.exists():
             # Preserve concurrent replacements as well as growth. A shorter
             # replacement may be an intentional undo/edit, not file damage.
@@ -840,6 +849,9 @@ class Log:
         acked_size = 0
         acked_file_id: tuple[int, int] | None = None
         resume_cursor: tuple[int, int | None, tuple[int, int] | None] | None = None
+        # Observe before reading the tail, including a currently empty tail.
+        guard = append and not append_safe and self.persisted_path == output.resolve()
+        before = output.stat() if guard and output.exists() else None
         undone = self._undone_prefix(output) if append and not append_safe else None
         if undone is not None:
             messages = [*undone, *messages[len(self.persisted) :]]
@@ -1002,7 +1014,7 @@ class Log:
             _preserve_skipped_rows(target)
             existing_mode = target.stat().st_mode if target.exists() else None
             temp_path: Path | None = None
-            digest = hashlib.sha256() if undone is not None else None
+            digest = hashlib.sha256() if undone is not None or guard else None
 
             baseline = self.loaded if self.loaded is not None else self.persisted
             edit = (
@@ -1049,6 +1061,28 @@ class Log:
                         logger.warning(
                             "Could not record edit lineage for %s: %s", target, exc
                         )
+                if guard:
+                    try:
+                        now = target.stat()
+                    except FileNotFoundError:
+                        now = None
+                    if (before is None) != (now is None) or (
+                        before is not None
+                        and now is not None
+                        and (
+                            not os.path.samestat(before, now)
+                            or before.st_size != now.st_size
+                        )
+                    ):
+                        if not retries:
+                            raise BlockingIOError(
+                                errno.EAGAIN,
+                                "transcript changed during rewrite",
+                                target,
+                            )
+                        return self._write_jsonl(
+                            output, append=True, retries=retries - 1
+                        )
                 os.replace(temp_path, target)
                 # Direct rewrite callers (fork, undo, edit) acknowledge here
                 # without a later write(sync=True). No-op on Windows.
@@ -1056,9 +1090,13 @@ class Log:
                     sync_directory(target.parent)
                 except OSError:
                     if digest is not None:
-                        saved_pending = len(self.messages) - len(self.persisted)
                         self._retry.undo_rebased = _UndoRebase(
-                            len(messages), saved_pending, digest.digest()
+                            len(messages),
+                            len(self.messages) - len(self.persisted)
+                            if undone is not None
+                            else 0,
+                            digest.digest(),
+                            edited=tuple(self.messages) if undone is None else None,
                         )
                     raise
             finally:
