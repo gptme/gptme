@@ -28,7 +28,7 @@ if os.name == "nt":
     except ImportError:
         pass
 from collections import Counter
-from collections.abc import Callable, Generator, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
@@ -277,6 +277,26 @@ class _UndoRebase:
     edited: tuple[Message, ...] | None = None
 
 
+@dataclass(frozen=True)
+class _MergedSnapshot:
+    """The on-disk transcript a local edit was merged with (persisted + tail)."""
+
+    file_id: tuple[int, int] | None
+    size: int | None
+    messages: tuple[Message, ...]
+
+
+def _snapshot_id(
+    file_id: tuple[int, int] | None, size: int | None, messages: Sequence[Message]
+) -> str:
+    """Identify an exact persisted snapshot, before attachment migration."""
+    digest = hashlib.sha256()
+    digest.update(str((file_id, size)).encode())
+    for msg in messages:
+        digest.update(json.dumps(msg.to_dict(), sort_keys=True).encode())
+    return digest.hexdigest()
+
+
 @dataclass
 class _TranscriptRetry:
     """Shared by pending messages until the next persisted cursor is created."""
@@ -504,11 +524,7 @@ class Log:
 
     def _edit_parent(self) -> str:
         """Identify the exact persisted snapshot, before attachment migration."""
-        digest = hashlib.sha256()
-        digest.update(str((self.persisted_file_id, self.persisted_size)).encode())
-        for msg in self.persisted:
-            digest.update(json.dumps(msg.to_dict(), sort_keys=True).encode())
-        return digest.hexdigest()
+        return _snapshot_id(self.persisted_file_id, self.persisted_size, self.persisted)
 
     @staticmethod
     def _edit_ancestors(marker: Path, raw: bytes) -> list[bytes]:
@@ -526,18 +542,32 @@ class Log:
             return []
         return [p for p in parents if len(p) == 64]
 
-    def _record_edit(self, target: Path, child: bytes) -> None:
+    def _record_edit(
+        self, target: Path, child: bytes, merged: "_MergedSnapshot | None" = None
+    ) -> None:
         # Publish before the transcript. A failed replace leaves a harmless
         # marker: readers require both the original snapshot and the new bytes.
         marker = target.with_name(target.name + ".lineage")
+        rows = len(self.persisted)
         parents = [self._edit_parent().encode()]
+        file_id, size = self.persisted_file_id, self.persisted_size
+        if merged is not None:
+            # The edit was merged with another writer's tail. That writer holds
+            # the merged snapshot as its cursor, so name it as a parent too.
+            rows = len(merged.messages)
+            parents.insert(
+                0, _snapshot_id(merged.file_id, merged.size, merged.messages).encode()
+            )
+            file_id, size = merged.file_id, merged.size
         # Bound the sidecar to the last 32 edits. Only inherit from the
         # transcript we actually loaded, never from an unrelated replacement.
         if marker.is_file():
             with target.open("rb") as stream:
                 info = os.fstat(stream.fileno())
-                if not self._replaced(info) and info.st_size == self.persisted_size:
-                    parents.extend(self._edit_ancestors(marker, stream.read())[:31])
+                if (info.st_dev, info.st_ino) == file_id and info.st_size == size:
+                    parents.extend(
+                        self._edit_ancestors(marker, stream.read())[: 32 - len(parents)]
+                    )
         path: Path | None = None
         try:
             with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
@@ -545,7 +575,7 @@ class Log:
                 tmp.write(
                     b":".join(
                         [
-                            str(len(self.persisted)).encode(),
+                            str(rows).encode(),
                             child.hex().encode(),
                             *parents,
                         ]
@@ -896,6 +926,7 @@ class Log:
         acked_size = 0
         acked_file_id: tuple[int, int] | None = None
         resume_cursor: tuple[int, int | None, tuple[int, int] | None] | None = None
+        merged: _MergedSnapshot | None = None
         # Observe before reading the tail, including a currently empty tail.
         guard = append and not append_safe and self.persisted_path == output.resolve()
         before = output.stat() if guard and output.exists() else None
@@ -928,6 +959,15 @@ class Log:
                     pivot = self._local_suffix_start() + skipped
                     unsaved = own[pivot:]
                     messages = [*own[:pivot], *tail, *unsaved]
+                    # An edit keeps no own suffix (pivot covers it), so the
+                    # file it merged with is exactly persisted + tail.
+                    merged = (
+                        None
+                        if prefix_intact or skipped
+                        else _MergedSnapshot(
+                            read_file_id, read_size, (*self.persisted, *tail)
+                        )
+                    )
                     if (
                         not prefix_intact
                         or read_size is None
@@ -959,6 +999,7 @@ class Log:
                     )
                     if not tail:
                         messages = own
+                        merged = None
                         break
         if written_directly:
             info = output.stat()
@@ -1013,11 +1054,15 @@ class Log:
             digest = hashlib.sha256() if undone is not None or guard else None
 
             baseline = self.loaded if self.loaded is not None else self.persisted
+            # A same-count edit, possibly merged ahead of another writer's
+            # tail. That writer's next stale append needs the marker too.
+            foreign = len(merged.messages) - len(self.persisted) if merged else 0
+            edited_rows = messages[: len(messages) - foreign]
             edit = (
                 self.persisted_path == target
                 and self.persisted_file_id is not None
-                and len(messages) == len(self.persisted)
-                and any(a is not b for a, b in zip(baseline, messages))
+                and len(edited_rows) == len(self.persisted)
+                and any(a is not b for a, b in zip(baseline, edited_rows))
                 and undone is None
             )
             edit_digest = hashlib.sha256() if edit else None
@@ -1051,7 +1096,7 @@ class Log:
                     os.fsync(temp.fileno())
                 if edit_digest is not None:
                     try:
-                        self._record_edit(target, edit_digest.digest())
+                        self._record_edit(target, edit_digest.digest(), merged)
                     except OSError as exc:
                         # Lineage only helps stale writers recognize an edit.
                         logger.warning(
