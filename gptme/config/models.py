@@ -991,9 +991,13 @@ class ProjectConfig:
             if value != default:
                 overrides[f.name] = value
         merged = replace(self, **overrides)
+        # Keep the base's presence record through a merge with a code-built
+        # config, adding the fields that merge overrode, so a later merge still
+        # sees an explicit clear (``exclude = []``) as an override.
         merged._explicit_fields = (
-            self._explicit_fields | explicit
-            if self._explicit_fields is not None and explicit is not None
+            self._explicit_fields
+            | (explicit if explicit is not None else overrides.keys())
+            if self._explicit_fields is not None
             else None
         )
         # ``to_dict`` skips private fields, so the withheld source pointer would
