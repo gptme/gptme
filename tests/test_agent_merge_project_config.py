@@ -5,6 +5,7 @@ from pathlib import Path
 import tomlkit
 
 from gptme.agent.workspace import _merge_project_config
+from gptme.config.models import AgentConfig, ProjectConfig
 from gptme.config.project import get_project_config
 
 TEMPLATE_TOML = """\
@@ -54,3 +55,31 @@ def test_no_config_creates_default(tmp_path: Path):
     assert config is not None
     assert config.agent is not None
     assert config.agent.name == "MyAgent"
+
+
+def test_project_config_override_keeps_types_and_template_fields(tmp_path: Path):
+    """POST /api/v2/agents with a project_config over a template's gptme.toml
+    used to raise AttributeError: merge() turned ``agent`` into a dict."""
+    config_path = tmp_path / "gptme.toml"
+    config_path.write_text(TEMPLATE_TOML)
+
+    _merge_project_config(
+        tmp_path, "Renamed", ProjectConfig(agent=AgentConfig(name="Renamed"))
+    )
+
+    config = get_project_config(tmp_path)
+    assert config is not None
+    assert config.agent is not None
+    assert config.agent.name == "Renamed"
+    assert config.files == ["README.md"]
+    assert config.context_cmd == "scripts/context.sh"
+
+
+def test_project_config_merge_keeps_fields_other_leaves_unset():
+    base = ProjectConfig(agent=AgentConfig(name="A"), plugin={"retrieval": {"k": 3}})
+
+    merged = base.merge(ProjectConfig(agent=AgentConfig(name="B")))
+
+    assert isinstance(merged.agent, AgentConfig)
+    assert merged.agent.name == "B"
+    assert merged.plugin == {"retrieval": {"k": 3}}
