@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom';
 import { render, screen } from '@testing-library/react';
-import { StepPanel } from '../StepPanel';
+import { StepPanel, countLines } from '../StepPanel';
 import { conversations$ } from '@/stores/conversations';
 import {
   openStepInPanel,
@@ -62,6 +62,26 @@ describe('StepPanel', () => {
     expect(screen.getByText('2 lines')).toBeInTheDocument();
     screen.getByRole('button', { name: 'Close' }).click();
     expect(selectedToolBlock$.get()).toBeNull();
+  });
+
+  it.each([
+    ['', 0],
+    ['one', 1],
+    ['a\nb', 2],
+    ['a\nb\n', 2],
+    ["cat <<'EOF'\na; b\nEOF\nprintf done\n", 4],
+    ['a\n\n', 2],
+    ['a\n\n\n', 3],
+  ])('countLines(%j) is %i (a terminal newline is not an extra line)', (text, n) => {
+    expect(countLines(text)).toBe(n);
+  });
+
+  it('footer ignores the terminal newline but keeps the text unchanged', () => {
+    const text = 'first\nsecond\n';
+    selectedToolBlock$.set({ conversationId: 'c1', blockIndex: 0, lang: 'result', text });
+    render(<StepPanel conversationId="c1" />);
+    expect(screen.getByText('2 lines')).toBeInTheDocument();
+    expect(selectedToolBlock$.get()?.text).toBe(text);
   });
 
   it('shows an empty state when nothing is selected', () => {
