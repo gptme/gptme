@@ -84,7 +84,14 @@ def check_core_files(workspace: Path, report: DoctorReport) -> None:
             continue
 
         try:
-            content = path.read_text(encoding="utf-8")
+            # gptme.toml goes through the same config reader as check_gptme_toml:
+            # a legacy-encoded file must not be reported unreadable here while
+            # the TOML check parses it fine.
+            content = (
+                _read_config_text(path)
+                if filename == "gptme.toml"
+                else path.read_text(encoding="utf-8")
+            )
         except (UnicodeDecodeError, OSError):
             report.warn(desc, f"{filename} exists but could not be read")
             continue
