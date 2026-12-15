@@ -888,13 +888,9 @@ class ProjectConfig:
             if not f.init or f.name.startswith("_"):
                 continue
             value = getattr(other, f.name)
-            if f.default is not MISSING:
-                default = f.default
-            elif f.default_factory is not MISSING:
-                default = f.default_factory()
-            else:
-                overrides[f.name] = value
-                continue
+            default = (
+                f.default_factory() if f.default_factory is not MISSING else f.default
+            )
             if value != default:
                 overrides[f.name] = value
         merged = replace(self, **overrides)
