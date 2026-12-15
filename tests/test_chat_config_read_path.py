@@ -183,24 +183,44 @@ def test_degraded_config_cannot_persist_fallback_workspace(client, logs, writer)
     assert not (d / "workspace").exists()
 
 
-def test_degraded_config_step_model_change_is_400_not_500(client, logs):
-    """A step that changes the model must refuse a degraded config like PATCH."""
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'[chat]\nmodel = "openai/gpt-4o"\nworkspace = "~nouser/x"\n',
+        b'[chat]\nmodel = "openai/gpt-4o"\ntemperature = "0.7"\n',
+        b"[chat\nname=1\n",
+    ],
+    ids=["invalid-workspace", "invalid-temperature", "unreadable-toml"],
+)
+@pytest.mark.parametrize(
+    "settings",
+    [{}, {"model": "openai/gpt-4o-mini"}, {"reasoning_effort": ""}, {"use_acp": True}],
+    ids=["plain-step", "model-change", "effort-change", "acp-step"],
+)
+def test_recovery_config_step_refused_before_generation(client, logs, raw, settings):
+    """All step variants must refuse recovery defaults, not just config writes."""
     from unittest.mock import patch
 
     r = client.put("/api/v2/conversations/c", json={"prompt": "test"})
     assert r.status_code == 200, r.get_json()
     session_id = r.get_json()["session_id"]
-    raw = b'[chat]\nmodel = "openai/gpt-4o"\nworkspace = "~nouser/x"\n'
     d = logs / "c"
     (d / "config.toml").write_bytes(raw)
-    with patch("gptme.server.api_v2_sessions._start_step_thread", return_value=True):
+    before = set(d.iterdir())
+    with (
+        patch("gptme.server.api_v2_sessions._start_step_thread") as start,
+        patch("gptme.server.api_v2_sessions._start_acp_step_thread") as start_acp,
+    ):
         response = client.post(
             "/api/v2/conversations/c/step",
-            json={"session_id": session_id, "model": "openai/gpt-4o-mini"},
+            json={"session_id": session_id, **settings},
         )
     assert response.status_code == 400, response.get_json()
-    assert "degraded" in response.get_json()["error"]
+    assert "repair config.toml" in response.get_json()["error"]
+    start.assert_not_called()
+    start_acp.assert_not_called()
     assert (d / "config.toml").read_bytes() == raw
+    assert set(d.iterdir()) == before
 
 
 def test_get_tolerates_save_oserror(client, logs, monkeypatch):
@@ -296,3 +316,15 @@ def test_readable_config_response_not_degraded(client, logs):
     assert response.status_code == 200
     assert response.json.get("degraded", False) is False
     assert "error" not in response.json
+
+
+def test_fork_initializes_missing_log_workspace(client, logs):
+    """The real fork caller resolves @log before saving its workspace link."""
+    d = _mkconv(logs, "c", b'[chat]\nworkspace = "@log"\n')
+    assert not (d / "workspace").exists()
+    response = client.post("/api/v2/conversations/c/fork?after_message=0")
+    assert response.status_code == 200, response.get_json()
+    fork = logs / response.get_json()["conversation_id"]
+    assert (d / "workspace").is_dir()
+    assert (fork / "workspace").is_dir()
+    assert (fork / "workspace").resolve() == (d / "workspace").resolve()

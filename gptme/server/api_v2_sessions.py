@@ -685,6 +685,14 @@ def api_conversation_step(conversation_id: str):
                 {"error": "Cannot step while tools are waiting to run"}
             ), 409
         chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+        if chat_config._degraded or chat_config._logdir is None:
+            # Recovery defaults are safe for metadata, not generation or tools.
+            return flask.jsonify(
+                {
+                    "error": "Cannot step with degraded or unreadable chat config; "
+                    "repair config.toml before continuing"
+                }
+            ), 400
         effort_provided = req_json.get("reasoning_effort") is not None
         if effort_provided:
             try:
@@ -766,14 +774,6 @@ def api_conversation_step(conversation_id: str):
         if effort_provided or effort_reset:
             changed_fields.append("reasoning_effort")
         if changed_fields:
-            if chat_config._degraded:
-                # Same answer as PATCH /config: save() refuses a degraded read.
-                return flask.jsonify(
-                    {
-                        "error": "Cannot save degraded chat config; repair "
-                        "config.toml before changing settings"
-                    }
-                ), 400
             chat_config.save()
             SessionManager.add_event(
                 conversation_id,

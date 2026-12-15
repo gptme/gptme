@@ -687,8 +687,9 @@ class TestStepEndpoint:
             ) as mock_ws_config,
         ):
             from gptme.config import ChatConfig
+            from gptme.dirs import get_logs_dir
 
-            cfg = ChatConfig()
+            cfg = ChatConfig(_logdir=get_logs_dir() / conv["conversation_id"])
             cfg.model = None
             mock_config.return_value = cfg
             mock_ws_config.return_value = MagicMock(
