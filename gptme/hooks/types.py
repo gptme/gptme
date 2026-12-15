@@ -187,10 +187,6 @@ class HookType(str, Enum):
 # hook type means adding its trigger and removing it from this mapping; a
 # static test (tests/test_hook_fire_sites.py) keeps the two in sync.
 UNFIRED_HOOK_TYPES: dict[HookType, str] = {
-    HookType.STEP_POST: (
-        "not wired in any loop yet; use TOOL_EXECUTE_POST (after each tool) "
-        "or TURN_POST (after the turn) instead"
-    ),
     HookType.MESSAGE_TRANSFORM: (
         "deprecated, never implemented: it has no defined signature or call "
         "site and will be removed"

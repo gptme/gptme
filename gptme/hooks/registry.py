@@ -583,6 +583,7 @@ def register_hook(
     name: str,
     hook_type: Literal[
         HookType.STEP_PRE,
+        HookType.STEP_POST,
         HookType.TURN_POST,
     ],
     func: MessageProcessHook,

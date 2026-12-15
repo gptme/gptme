@@ -82,6 +82,7 @@ from .session_step import (  # noqa: F401
     _append_and_notify,
     _append_steer_prompts,
     _close_revoked_calls,
+    _continue_after_tools,
     _get_use_acp_default,
     _repair_dangling_calls,
     _run_health_check,
@@ -1304,7 +1305,10 @@ def api_conversation_tool_confirm(conversation_id: str):
 
         # Worker pinning takes step_lock; never dispatch while holding it.
         try:
-            continuation_dispatched = _start_step_thread(
+            assert skip_step_seq is not None
+            continuation_dispatched = _continue_after_tools(
+                conversation_id, session, skip_step_seq, current_tool.branch
+            ) and _start_step_thread(
                 conversation_id,
                 session,
                 model,
