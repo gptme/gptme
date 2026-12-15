@@ -162,17 +162,28 @@ def test_non_utf8_editor_output_keeps_edit_on_utf8_locale(
 
     The utf-8-sig read fails on b"caf\\xe9"; the locale fallback then decodes with
     UTF-8 too, so it failed again, and the finally block removed the temp file.
-    Undecodable bytes are replaced instead of discarding the whole edit.
+    Refuse to return corrupted text and retain the original bytes for recovery.
     """
     from gptme.util import useredit
 
     script = tmp_path / "latin1 editor.py"
-    script.write_text(
-        "import pathlib, sys\npathlib.Path(sys.argv[1]).write_bytes(b'caf\\xe9')\n"
-    )
     monkeypatch.setenv("EDITOR", shlex.join([sys.executable, str(script)]))
     monkeypatch.setattr(
         useredit.locale, "getpreferredencoding", lambda *a, **k: "utf-8"
     )
 
-    assert edit_text_with_editor("before") == "caf\ufffd"
+    recorded = tmp_path / "edited-path.txt"
+    script.write_text(
+        "import pathlib, sys\n"
+        "pathlib.Path(sys.argv[1]).write_bytes(b'caf\\xe9')\n"
+        f"pathlib.Path({str(recorded)!r}).write_text(sys.argv[1])\n"
+    )
+    try:
+        with pytest.raises(RuntimeError, match="preserved") as exc:
+            edit_text_with_editor("before")
+        preserved = Path(recorded.read_text())
+        assert str(preserved) in str(exc.value)
+        assert preserved.read_bytes() == b"caf\xe9"
+    finally:
+        if recorded.exists():
+            Path(recorded.read_text()).unlink(missing_ok=True)
