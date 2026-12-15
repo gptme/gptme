@@ -1,523 +1,330 @@
-#!/usr/bin/env -S uv run
-# /// script
-# requires-python = ">=3.10"
-# dependencies = [
-#   "scipy>=1.11.0",
-#   "soundfile>=0.12.1",
-#   "numpy",
-# ]
-# ///
+#!/usr/bin/env python3
+"""Render Felt, gptme's original set of tool and call sounds. No samples or DSP dependencies.
+
+Times in the score are milliseconds, pitches are Hz. The voice renders are
+band-limited copies of the desktop performance, with a tighter peak ceiling.
 """
-Generate various sounds for gptme tool notifications.
-"""
+
+from __future__ import annotations
 
 import argparse
-import os
+import math
+import random
 import shutil
+import struct
 import subprocess
-import tempfile
-from collections.abc import Callable
+import wave
+from functools import lru_cache
 from pathlib import Path
 
-import numpy as np
-import soundfile as sf
-
-SoundGenerator = Callable[[], np.ndarray]
-
-
-def generate_bell_sound(
-    duration: float = 1.5,
-    sample_rate: int = 44100,
-    fundamental_freq: float = 800.0,
-    volume: float = 0.3,
-) -> np.ndarray:
-    """Generate a pleasant bell sound using multiple harmonics with exponential decay."""
-    t = np.linspace(0, duration, int(sample_rate * duration))
-
-    # Bell harmonics (frequency ratios based on real bell acoustics)
-    harmonics = [
-        (1.0, 1.0),  # Fundamental
-        (2.76, 0.6),  # First overtone
-        (5.40, 0.4),  # Second overtone
-        (8.93, 0.25),  # Third overtone
-        (13.34, 0.15),  # Fourth overtone
-        (18.64, 0.1),  # Fifth overtone
-    ]
-
-    bell_sound = np.zeros_like(t)
-
-    for freq_ratio, amplitude in harmonics:
-        freq = fundamental_freq * freq_ratio
-        sine_wave = np.sin(2 * np.pi * freq * t)
-        decay_rate = 3.0 + freq_ratio * 0.5
-        envelope = np.exp(-decay_rate * t)
-        modulation = 1 + 0.02 * np.sin(2 * np.pi * 5 * t) * envelope
-        bell_sound += amplitude * sine_wave * envelope * modulation
-
-    # Attack envelope
-    attack_samples = int(0.01 * sample_rate)
-    attack_envelope = np.ones_like(t)
-    attack_envelope[:attack_samples] = np.linspace(0, 1, attack_samples)
-
-    bell_sound *= attack_envelope
-    bell_sound = bell_sound / np.max(np.abs(bell_sound))
-    bell_sound *= volume
-
-    return bell_sound.astype(np.float32)
-
-
-def generate_sawing_sound(
-    duration: float = 0.5,
-    sample_rate: int = 44100,
-    volume: float = 0.2,
-) -> np.ndarray:
-    """Generate a gentle whir sound for general tool use."""
-    t = np.linspace(0, duration, int(sample_rate * duration))
-
-    # Gentle whir: soft oscillating tone
-    base_freq = 300.0
-    modulation_freq = 8.0
-
-    # Create oscillating frequency
-    freq_modulation = 1 + 0.3 * np.sin(2 * np.pi * modulation_freq * t)
-    whir_sound = np.sin(2 * np.pi * base_freq * freq_modulation * t)
-
-    # Add subtle harmonics
-    whir_sound += 0.4 * np.sin(2 * np.pi * base_freq * 2 * freq_modulation * t)
-    whir_sound += 0.2 * np.sin(2 * np.pi * base_freq * 3 * freq_modulation * t)
-
-    # Smooth envelope
-    envelope = np.sin(np.pi * t / duration) * 0.8 + 0.2
-    whir_sound *= envelope
-
-    # Final envelope
-    fade_samples = int(0.05 * sample_rate)
-    final_envelope = np.ones_like(t)
-    final_envelope[:fade_samples] = np.linspace(0, 1, fade_samples)
-    final_envelope[-fade_samples:] = np.linspace(1, 0, fade_samples)
-
-    whir_sound *= final_envelope
-    whir_sound = whir_sound / np.max(np.abs(whir_sound))
-    whir_sound *= volume
-
-    return whir_sound.astype(np.float32)
-
-
-def generate_drilling_sound(
-    duration: float = 0.4,
-    sample_rate: int = 44100,
-    volume: float = 0.25,
-) -> np.ndarray:
-    """Generate a soft buzz sound for alternative general tool use."""
-    t = np.linspace(0, duration, int(sample_rate * duration))
-
-    # Soft buzz: steady tone with slight vibrato
-    buzz_freq = 400.0
-    vibrato_freq = 6.0
-    vibrato_depth = 0.1
-
-    # Create vibrato
-    vibrato = 1 + vibrato_depth * np.sin(2 * np.pi * vibrato_freq * t)
-    buzz_sound = np.sin(2 * np.pi * buzz_freq * vibrato * t)
-
-    # Add harmonics for warmth
-    buzz_sound += 0.3 * np.sin(2 * np.pi * buzz_freq * 2 * vibrato * t)
-    buzz_sound += 0.1 * np.sin(2 * np.pi * buzz_freq * 3 * vibrato * t)
-
-    # Smooth envelope
-    envelope = np.sin(np.pi * t / duration) * 0.9 + 0.1
-    buzz_sound *= envelope
-
-    # Final envelope
-    fade_samples = int(0.03 * sample_rate)
-    final_envelope = np.ones_like(t)
-    final_envelope[:fade_samples] = np.linspace(0, 1, fade_samples)
-    final_envelope[-fade_samples:] = np.linspace(1, 0, fade_samples)
-
-    buzz_sound *= final_envelope
-    buzz_sound = buzz_sound / np.max(np.abs(buzz_sound))
-    buzz_sound *= volume
-
-    return buzz_sound.astype(np.float32)
-
-
-def generate_page_turn_sound(
-    duration: float = 0.6,
-    sample_rate: int = 44100,
-    volume: float = 0.25,
-) -> np.ndarray:
-    """Generate a soft whoosh sound for read operations."""
-    t = np.linspace(0, duration, int(sample_rate * duration))
-
-    # Soft whoosh: frequency sweep from low to high
-    start_freq = 200.0
-    end_freq = 800.0
-
-    # Create frequency sweep
-    freq_sweep = start_freq + (end_freq - start_freq) * (t / duration)
-    whoosh_sound = np.sin(2 * np.pi * freq_sweep * t)
-
-    # Add subtle harmonics
-    whoosh_sound += 0.3 * np.sin(2 * np.pi * freq_sweep * 2 * t)
-
-    # Smooth envelope that peaks in the middle
-    envelope = np.sin(np.pi * t / duration) * np.exp(-2 * t)
-    whoosh_sound *= envelope
-
-    # Final envelope
-    fade_samples = int(0.05 * sample_rate)
-    final_envelope = np.ones_like(t)
-    final_envelope[:fade_samples] = np.linspace(0, 1, fade_samples)
-    final_envelope[-fade_samples:] = np.linspace(1, 0, fade_samples)
-
-    whoosh_sound *= final_envelope
-    whoosh_sound = whoosh_sound / np.max(np.abs(whoosh_sound))
-    whoosh_sound *= volume
-
-    return whoosh_sound.astype(np.float32)
-
-
-def generate_seashell_click_sound(
-    duration: float = 0.3,
-    sample_rate: int = 44100,
-    volume: float = 0.3,
-) -> np.ndarray:
-    """Generate a pleasant click sound for shell commands."""
-    t = np.linspace(0, duration, int(sample_rate * duration))
-
-    # Pleasant click: short, crisp tone with harmonics
-    click_freq = 1000.0
-    click_sound = np.sin(2 * np.pi * click_freq * t)
-
-    # Add harmonics for pleasant timbre
-    click_sound += 0.5 * np.sin(2 * np.pi * click_freq * 2 * t)
-    click_sound += 0.25 * np.sin(2 * np.pi * click_freq * 3 * t)
-
-    # Quick exponential decay for crisp click
-    click_envelope = np.exp(-12 * t)
-    click_sound *= click_envelope
-
-    # Final envelope
-    fade_samples = int(0.005 * sample_rate)
-    envelope = np.ones_like(t)
-    envelope[:fade_samples] = np.linspace(0, 1, fade_samples)
-    envelope[-fade_samples:] = np.linspace(1, 0, fade_samples)
-
-    click_sound *= envelope
-    click_sound = click_sound / np.max(np.abs(click_sound))
-    click_sound *= volume
-
-    return click_sound.astype(np.float32)
-
-
-def generate_camera_shutter_sound(
-    duration: float = 0.4,
-    sample_rate: int = 44100,
-    volume: float = 0.3,
-) -> np.ndarray:
-    """Generate a bright snap sound for screenshot operations."""
-    t = np.linspace(0, duration, int(sample_rate * duration))
-
-    # Bright snap: two quick tones
-    snap_freq1 = 1200.0
-    snap_freq2 = 1800.0
-
-    # First snap (quick and bright)
-    snap1_duration = 0.1
-    snap1_mask = t < snap1_duration
-    snap1_t = t[snap1_mask]
-    snap1 = np.sin(2 * np.pi * snap_freq1 * snap1_t) * np.exp(-15 * snap1_t)
-
-    # Second snap (slightly different pitch)
-    snap2_start = 0.15
-    snap2_duration = 0.1
-    snap2_mask = (t >= snap2_start) & (t < snap2_start + snap2_duration)
-    snap2_t = t[snap2_mask] - snap2_start
-    snap2 = np.sin(2 * np.pi * snap_freq2 * snap2_t) * np.exp(-15 * snap2_t)
-
-    # Combine snaps
-    snap_sound = np.zeros_like(t)
-    snap_sound[snap1_mask] += snap1
-    snap_sound[snap2_mask] += snap2
-
-    # Final envelope
-    fade_samples = int(0.01 * sample_rate)
-    envelope = np.ones_like(t)
-    envelope[:fade_samples] = np.linspace(0, 1, fade_samples)
-    envelope[-fade_samples:] = np.linspace(1, 0, fade_samples)
-
-    snap_sound *= envelope
-    snap_sound = snap_sound / np.max(np.abs(snap_sound))
-    snap_sound *= volume
-
-    return snap_sound.astype(np.float32)
-
-
-def generate_file_write_sound(
-    duration: float = 0.5,
-    sample_rate: int = 44100,
-    volume: float = 0.15,
-) -> np.ndarray:
-    """Generate a gentle scribble sound for file write operations."""
-    t = np.linspace(0, duration, int(sample_rate * duration))
-
-    # Gentle scribble: very subtle frequency wobble
-    base_freq = 350.0  # Lower frequency for gentler feel
-    wobble_freq = 8.0  # Slower wobble
-    wobble_depth = 0.2  # Less wobble depth
-
-    # Create gentle frequency wobble
-    freq_wobble = base_freq * (1 + wobble_depth * np.sin(2 * np.pi * wobble_freq * t))
-    scribble_sound = np.sin(2 * np.pi * freq_wobble * t)
-
-    # Add very subtle harmonics
-    scribble_sound += 0.15 * np.sin(2 * np.pi * freq_wobble * 1.5 * t)
-    scribble_sound += 0.1 * np.sin(2 * np.pi * freq_wobble * 2.5 * t)
-
-    # Minimal texture noise
-    texture_noise = np.random.normal(0, 0.02, len(t))
-    scribble_sound += texture_noise
-
-    # Very gentle envelope that fades in and out smoothly
-    envelope = np.sin(np.pi * t / duration) * 0.8 + 0.2
-    scribble_sound *= envelope
-
-    # Longer fade for smoother sound
-    fade_samples = int(0.08 * sample_rate)
-    final_envelope = np.ones_like(t)
-    final_envelope[:fade_samples] = np.linspace(0, 1, fade_samples)
-    final_envelope[-fade_samples:] = np.linspace(1, 0, fade_samples)
-
-    scribble_sound *= final_envelope
-    scribble_sound = scribble_sound / np.max(np.abs(scribble_sound))
-    scribble_sound *= volume
-
-    return scribble_sound.astype(np.float32)
-
-
-def generate_chime_sound(
-    duration: float = 1.8,  # Longer to match the original's sustain
-    sample_rate: int = 44100,
-    fundamental_freq: float = 2240.0,
-    volume: float = 0.22,  # Slightly quieter for cleaner sound
-) -> np.ndarray:
-    """Generate a clean, long-ringing chime like the gptme-webui chime."""
-    t = np.linspace(0, duration, int(sample_rate * duration))
-
-    # Create multiple beating effects for complex "ring" quality
-    # This creates the varying, organic amplitude swings
-
-    # Primary beating pair (main beat)
-    beat_freq1 = 4.2  # Hz
-    freq1a = fundamental_freq - beat_freq1 / 2
-    freq1b = fundamental_freq + beat_freq1 / 2
-    beat_wave1 = (np.sin(2 * np.pi * freq1a * t) + np.sin(2 * np.pi * freq1b * t)) * 0.4
-
-    # Secondary beating pair (creates variation in beat intensity)
-    beat_freq2 = 6.8  # Hz - different beat rate
-    freq2a = fundamental_freq - beat_freq2 / 2
-    freq2b = fundamental_freq + beat_freq2 / 2
-    beat_wave2 = (np.sin(2 * np.pi * freq2a * t) + np.sin(2 * np.pi * freq2b * t)) * 0.3
-
-    # Third beating pair (subtle, adds complexity)
-    beat_freq3 = 3.1  # Hz - slower beat
-    freq3a = fundamental_freq - beat_freq3 / 2
-    freq3b = fundamental_freq + beat_freq3 / 2
-    beat_wave3 = (np.sin(2 * np.pi * freq3a * t) + np.sin(2 * np.pi * freq3b * t)) * 0.2
-
-    # Combine all beating patterns - this creates varying intensity!
-    fundamental_wave = beat_wave1 + beat_wave2 + beat_wave3
-
-    # Add the main overtone at 2.61x with slower decay
-    overtone_freq = fundamental_freq * 2.61
-    overtone_decay = np.exp(-2.2 * t)  # Slower decay for longer ring
-    overtone_wave = 0.3 * np.sin(2 * np.pi * overtone_freq * t) * overtone_decay
-
-    # Minimal additional harmonics for cleaner sound
-    harm3 = 0.08 * np.sin(2 * np.pi * fundamental_freq * 1.5 * t) * np.exp(-2.8 * t)
-
-    # Combine components
-    chime_sound = fundamental_wave + overtone_wave + harm3
-
-    # Apply slower decay envelope for longer ring
-    decay_rate = 2.2  # Much slower decay for longer sustain
-    envelope = np.exp(-decay_rate * t)
-    chime_sound *= envelope
-
-    # Very minimal noise for slight texture without muddiness
-    texture_noise = np.random.normal(0, 0.003, len(t))
-    texture_envelope = np.exp(-8 * t)  # Noise fades very quickly
-    chime_sound += texture_noise * texture_envelope
-
-    # Sharp attack envelope
-    attack_samples = int(0.005 * sample_rate)  # 5ms attack
-    attack_envelope = np.ones_like(t)
-    attack_envelope[:attack_samples] = np.linspace(0, 1, attack_samples)
-
-    chime_sound *= attack_envelope
-    chime_sound = chime_sound / np.max(np.abs(chime_sound))
-    chime_sound *= volume
-
-    return chime_sound.astype(np.float32)
-
-
-def save_bell_sound(output_path: Path, **kwargs) -> None:
-    """Generate and save a bell sound to a file."""
-    bell_sound = generate_bell_sound(**kwargs)
-    sf.write(output_path, bell_sound, 44100)
-    print(f"Bell sound saved to: {output_path}")
-
-
-def play_sound(audio_data: np.ndarray, sample_rate: int = 44100) -> None:
-    """Play the sound using the system's default audio player."""
-    # Create a temporary file
-    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_file:
-        tmp_path = tmp_file.name
-
-    try:
-        # Save to temporary file
-        sf.write(tmp_path, audio_data, sample_rate)
-
-        # Try to play using different system commands
-        play_commands = [
-            ["afplay", tmp_path],  # macOS
-            ["aplay", tmp_path],  # Linux (ALSA)
-            ["paplay", tmp_path],  # Linux (PulseAudio)
-            ["play", tmp_path],  # SoX
-        ]
-
-        for cmd in play_commands:
-            if shutil.which(cmd[0]):
-                try:
-                    subprocess.run(cmd, check=True, capture_output=True)
-                    return
-                except subprocess.CalledProcessError:
-                    continue
-
-        print(
-            "Could not find a suitable audio player. Audio saved to temporary file:",
-            tmp_path,
+RATE = 44_100
+VOICE_RATE = 8_000
+MEDIA = Path(__file__).resolve().parents[1] / "media"
+
+# Voice protocol name -> public gptme-util sound name.
+VOICE = {
+    "read": "page_turn",
+    "camera": "camera_shutter",
+    "action": "sawing",
+    "dispatch": "dispatch",
+    "success": "success",
+    "cancel": "cancel",
+    "timeout": "timeout",
+    "error": "error",
+}
+
+# Duration in ms and RMS relative to digital full scale. Keep frequent,
+# close-up work quieter than the less frequent changes of state.
+SOUNDS = {
+    "page_turn": (167, 0.028),
+    "file_write": (173, 0.028),
+    "seashell_click": (79, 0.027),
+    "camera_shutter": (121, 0.030),
+    "sawing": (114, 0.029),
+    "drilling": (152, 0.027),
+    "dispatch": (190, 0.036),
+    "success": (235, 0.034),
+    "cancel": (160, 0.034),
+    "timeout": (200, 0.042),
+    "error": (209, 0.038),
+    "bell": (590, 0.034),
+    "chime": (650, 0.031),
+    "chime_clean_ring": (289, 0.033),
+    "chime_complex_ring": (355, 0.033),
+    "chime_improved": (415, 0.032),
+}
+
+
+def _frames(ms: float) -> int:
+    return round(ms * RATE / 1000)
+
+
+def _rise(x: float) -> float:
+    """Half a raised cosine, including zero slope at each end."""
+    return 0.5 - 0.5 * math.cos(math.pi * min(x, 1.0))
+
+
+# Material modes as (frequency ratio, relative amplitude, relative damping).
+# A short-lived, slightly inharmonic rim over a softer, longer-lived body.
+WOOD = ((1, 1, 1), (2.68, 0.31, 2.4), (4.11, 0.12, 4))
+FELT = ((1, 1, 1), (2.01, 0.24, 1.8), (3.03, 0.10, 3.2))
+GLASS = ((1, 1, 1), (1.004, 0.26, 1.3), (2.72, 0.22, 1.8), (4.18, 0.08, 3))
+Modes = tuple[tuple[float, float, float], ...]
+
+
+class Clip:
+    def __init__(self, ms: float) -> None:
+        self.samples = [0.0] * _frames(ms)
+
+    def strike(
+        self,
+        start: int,
+        length: float,
+        hz: float,
+        gain: float = 1.0,
+        modes: Modes = FELT,
+        *,
+        attack: float = 4,
+        bend: float = 0.018,
+        decay: float = 3.2,
+    ) -> None:
+        """A mallet strike. Integrate the settling pitch to keep phase continuous."""
+        offset = _frames(start)
+        count = min(_frames(length), len(self.samples) - offset)
+        rise = min(_frames(attack), count / 3)
+        fall = count * 0.28
+        # The pitch offset decays exponentially in the first part of the note.
+        settle = min(0.040, length / 5000)
+        audible_modes = [m for m in modes if hz * m[0] * (1 + abs(bend)) < RATE / 2]
+        for i in range(count):
+            t = i / RATE
+            phase = math.tau * hz * (t + bend * settle * (1 - math.exp(-t / settle)))
+            envelope = _rise(i / rise) * _rise((count - 1 - i) / fall)
+            value = 0.0
+            for ratio, level, damping in audible_modes:
+                value += (
+                    level
+                    * math.sin(phase * ratio)
+                    * math.exp(-decay * damping * i / count)
+                )
+            self.samples[offset + i] += gain * envelope * value
+
+    def brush(
+        self,
+        start: int,
+        length: int,
+        hz: float,
+        gain: float,
+        *,
+        seed: int,
+        attack: float,
+        width: float = 0.55,
+    ) -> None:
+        """Drag a tip over a surface. Drive a band-pass resonator with seeded noise."""
+        rng = random.Random(seed)
+        omega = math.tau * hz / RATE
+        alpha = math.sin(omega) * width / 2
+        a = 2 * math.cos(omega) / (1 + alpha)
+        b = (1 - alpha) / (1 + alpha)
+        # Band-pass zeros at DC and Nyquist. Scale for similar energy across widths.
+        drive = math.sqrt(1.5 * alpha) / (1 + alpha)
+        x1 = x2 = y1 = y2 = 0.0
+        count, rise, offset = _frames(length), _frames(attack), _frames(start)
+        for i in range(count):
+            x = rng.uniform(-1, 1)
+            y = drive * (x - x2) + a * y1 - b * y2
+            x2, x1, y2, y1 = x1, x, y1, y
+            env = _rise(i / rise) * _rise((count - 1 - i) / (count - rise))
+            self.samples[offset + i] += gain * env * math.tanh(y)
+
+
+def render(
+    name: str, *, duration: float | None = None, frequency: float = 587.33
+) -> list[float]:
+    """Score in D. Articulation and rhythm carry meaning even on a narrow phone line."""
+    ms, rms = SOUNDS[name]
+    length = duration * 1000 if name == "bell" and duration is not None else ms
+    clip = Clip(length)
+    hit, brush = clip.strike, clip.brush
+
+    if name == "page_turn":
+        # A fingertip catching the edge, then the darker sweep of the page.
+        brush(0, 50, 2030, 0.44, seed=1, attack=13, width=0.40)
+        brush(29, 100, 1400, 0.48, seed=22, attack=50, width=0.33)
+        brush(60, 104, 780, 0.64, seed=61, attack=31, width=0.30)
+        hit(54, 113, 494, 0.57, WOOD, attack=23, bend=0.50)
+    elif name == "file_write":
+        # Three uneven pencil strokes with a low wooden full stop.
+        for i, (start, span) in enumerate(((0, 40), (49, 30), (87, 54))):
+            brush(start, span, 1650 + 300 * i, 0.45, seed=20 + i, attack=7)
+            hit(start, span, 740, 0.39, WOOD, bend=-0.16)
+        hit(107, 66, 370, 0.82, WOOD)
+    elif name == "seashell_click":
+        hit(0, 79, 740, modes=WOOD, attack=2.8, bend=0.15, decay=3.9)
+        brush(0, 24, 2350, 0.38, seed=33, attack=2.7)
+        hit(0, 69, 388, 0.4, WOOD, attack=1.5, bend=0.1, decay=4)
+    elif name == "camera_shutter":
+        # Two halves of a mechanical shutter, the second heavier and lower.
+        brush(0, 29, 2490, 0.45, seed=31, attack=2)
+        hit(0, 38, 1320, 0.76, WOOD, attack=2.8, decay=2.3)
+        brush(52, 39, 1780, 0.54, seed=32, attack=3)
+        hit(54, 67, 622, 0.93, WOOD, attack=3, bend=0.19, decay=2.3)
+    elif name == "sawing":
+        # Direct action. One springy, hollow upward scoop.
+        hit(0, 114, 880, modes=WOOD, bend=-0.43, attack=9, decay=2.7)
+        hit(2, 100, 440, 0.38, WOOD, attack=6, bend=-0.20)
+        brush(0, 48, 960, 0.17, seed=41, attack=8)
+    elif name == "drilling":
+        # A miniature ratchet running up to speed.
+        for start, pitch in ((0, 440), (54, 554), (96, 659)):
+            hit(start, 56, pitch, modes=WOOD, attack=3)
+    elif name == "dispatch":
+        # Send a rising fifth out into space. Leave a real gap for phone calls.
+        hit(0, 80, 587, 0.84, decay=2.2)
+        hit(110, 80, 880, decay=2.1)
+    elif name == "success":
+        # Answer with the same fifth, now sounded together with its major third.
+        hit(0, 235, 587, modes=GLASS, attack=7)
+        hit(16, 200, 880, 0.64, attack=12)
+        hit(32, 180, 740, 0.54, attack=14)
+    elif name == "cancel":
+        hit(0, 70, 988, 0.84, decay=2.6)
+        hit(90, 70, 494, modes=WOOD, decay=2.6)
+    elif name == "timeout":
+        # A single slow exhale. Keep the low end above the telephone cutoff.
+        hit(0, 200, 388, attack=21, decay=1.5, bend=0.29)
+    elif name == "error":
+        # Muted double knock, then a short lower echo.
+        hit(0, 59, 466, modes=WOOD)
+        hit(65, 53, 466, 0.88, WOOD)
+        hit(132, 77, 370, 0.76, WOOD)
+    elif name == "bell":
+        hit(0, length, frequency, modes=GLASS, attack=6, decay=4.3)
+        hit(0, length, frequency * 2, 0.23, attack=24, decay=5)
+    elif name == "chime":
+        hit(0, 490, 740, 0.8, GLASS, attack=12)
+        hit(126, 524, 988, modes=GLASS, attack=10)
+    elif name == "chime_clean_ring":  # commit
+        hit(0, 289, 440, modes=GLASS)
+        hit(5, 194, 880, 0.5)
+    elif name == "chime_complex_ring":  # push
+        for start, pitch in ((0, 494), (68, 740), (135, 988)):
+            hit(start, 220, pitch, modes=GLASS, attack=6)
+    elif name == "chime_improved":  # PR opened
+        hit(0, 240, 1175, 0.72, GLASS)
+        hit(88, 327, 880, modes=GLASS)
+        hit(90, 280, 587, 0.8)
+
+    return _level(clip.samples, rms, 0.16)
+
+
+def _level(samples: list[float], rms: float, peak: float) -> list[float]:
+    gain = min(
+        rms / math.sqrt(sum(x * x for x in samples) / len(samples)),
+        peak / max(map(abs, samples)),
+    )
+    return [gain * x for x in samples]
+
+
+@lru_cache(maxsize=80)
+def _kernel(phase: int) -> list[float]:
+    """Hann-windowed sinc at 3.35 kHz. 441 input samples span 80 output samples."""
+    weights = []
+    for i in range(-64, 65):
+        t = i - phase / VOICE_RATE
+        x = math.tau * 3350 / RATE * t
+        window = 0.5 + 0.5 * math.cos(math.pi * t / 65)
+        weights.append(window * math.sin(x) / x if x else 1.0)
+    total = sum(weights)
+    return [w / total for w in weights]
+
+
+def voice_samples(samples: list[float]) -> list[float]:
+    """Resample once, offline. Never let a narrow-band cue dominate speech."""
+    padded = [0.0] * 64 + samples + [0.0] * 65
+    result = []
+    for i in range(round(len(samples) * VOICE_RATE / RATE)):
+        start, phase = divmod(i * RATE, VOICE_RATE)
+        taps = _kernel(phase)
+        result.append(sum(map(float.__mul__, taps, padded[start : start + len(taps)])))
+    result[0] = result[-1] = 0.0
+    gain = min(1.0, 0.135 / max(map(abs, result)))
+    return [gain * x for x in result]
+
+
+def write_wav(path: Path, samples: list[float], rate: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        wav.writeframes(
+            struct.pack(f"<{len(samples)}h", *(round(x * 32767) for x in samples))
         )
 
-    finally:
-        # Clean up temporary file
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
+
+def generate_all_sounds(output_dir: Path, voice_dir: Path | None = None) -> None:
+    for name in SOUNDS:
+        samples = render(name)
+        write_wav(output_dir / f"{name}.wav", samples, RATE)
+        if voice_dir:
+            for cue, source in VOICE.items():
+                if name == source:
+                    write_wav(
+                        voice_dir / f"{cue}.wav", voice_samples(samples), VOICE_RATE
+                    )
 
 
-def generate_all_sounds(output_dir: Path):
-    """Generate all tool sounds and save them to the output directory."""
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    sounds: dict[str, SoundGenerator] = {
-        "bell.wav": generate_bell_sound,
-        "sawing.wav": generate_sawing_sound,
-        "drilling.wav": generate_drilling_sound,
-        "page_turn.wav": generate_page_turn_sound,
-        "seashell_click.wav": generate_seashell_click_sound,
-        "camera_shutter.wav": generate_camera_shutter_sound,
-        "file_write.wav": generate_file_write_sound,
-        "chime.wav": generate_chime_sound,
-    }
-
-    for filename, generator in sounds.items():
-        sound_data = generator()
-        output_path = output_dir / filename
-        sf.write(output_path, sound_data, 44100)
-        print(f"Generated {filename}")
-
-
-SRC_DIR = Path(__file__).parent.resolve()
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Generate tool sounds for gptme")
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sound", choices=[*SOUNDS, "all"], default="all")
     parser.add_argument(
-        "-o",
-        "--output",
-        type=Path,
-        help="Output directory or file path (default: $GPTME_ROOT/media for --sound=all, or specific filename for individual sounds)",
+        "-o", "--output", type=Path, help="Directory for all, file for one sound"
     )
     parser.add_argument(
-        "--sound",
-        choices=[
-            "bell",
-            "sawing",
-            "drilling",
-            "page_turn",
-            "seashell_click",
-            "camera_shutter",
-            "file_write",
-            "chime",
-            "all",
-        ],
-        default="all",
-        help="Which sound to generate (default: all)",
+        "--voice-dir", type=Path, help="Also export gptme-voice WAVs (all only)"
     )
     parser.add_argument(
-        "-p", "--play", action="store_true", help="Play the generated sound"
+        "-p", "--play", action="store_true", help="Play a single sound after writing"
     )
-
-    # Bell sound customization options
+    parser.add_argument("-d", "--duration", type=float, help="Bell duration in seconds")
     parser.add_argument(
-        "-d",
-        "--duration",
-        type=float,
-        default=1.5,
-        help="Duration in seconds for bell sound (default: 1.5)",
+        "-f", "--frequency", type=float, default=587.33, help="Bell fundamental in Hz"
     )
-    parser.add_argument(
-        "-f",
-        "--frequency",
-        type=float,
-        default=800.0,
-        help="Fundamental frequency in Hz for bell sound (default: 800.0)",
-    )
-    parser.add_argument(
-        "-v",
-        "--volume",
-        type=float,
-        default=0.3,
-        help="Volume level 0.0-1.0 for bell sound (default: 0.3)",
-    )
-
+    parser.add_argument("-v", "--volume", type=float, help="Override bell peak (0–1)")
     args = parser.parse_args()
-
     if args.sound == "all":
-        output_dir = args.output or (SRC_DIR / ".." / "media").resolve()
-        generate_all_sounds(output_dir)
-    else:
-        generators: dict[str, SoundGenerator] = {
-            "bell": lambda: generate_bell_sound(
-                duration=args.duration,
-                fundamental_freq=args.frequency,
-                volume=args.volume,
-            ),
-            "sawing": generate_sawing_sound,
-            "drilling": generate_drilling_sound,
-            "page_turn": generate_page_turn_sound,
-            "seashell_click": generate_seashell_click_sound,
-            "camera_shutter": generate_camera_shutter_sound,
-            "file_write": generate_file_write_sound,
-            "chime": generate_chime_sound,
-        }
-
-        sound_data = generators[args.sound]()
-
-        if args.output:
-            output_path = args.output
-        else:
-            output_dir = (SRC_DIR / ".." / "media").resolve()
-            output_path = output_dir / f"{args.sound}.wav"
-
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        sf.write(output_path, sound_data, 44100)
-        print(f"Generated {args.sound}.wav at {output_path}")
-
-        if args.play:
-            play_sound(sound_data)
+        output_dir = args.output or MEDIA
+        if args.voice_dir and args.voice_dir.resolve() == output_dir.resolve():
+            parser.error("Choose different directories for desktop and voice")
+        generate_all_sounds(output_dir, args.voice_dir)
+        print(f"Generated {len(SOUNDS)} sounds in {output_dir}")
+        return
+    if args.voice_dir:
+        parser.error("--voice-dir requires --sound all")
+    if args.duration is not None and not 0.001 <= args.duration <= 60:
+        parser.error("Bell duration must be between 0.001 and 60 seconds")
+    if not 0 < args.frequency < RATE / 2 / 1.018:
+        parser.error(
+            "Bell frequency must be positive and below Nyquist including pitch bend"
+        )
+    samples = render(args.sound, duration=args.duration, frequency=args.frequency)
+    if args.sound == "bell" and args.volume is not None:
+        if not 0 <= args.volume <= 1:
+            parser.error("Bell volume must be between 0 and 1")
+        gain = args.volume / max(map(abs, samples))
+        samples = [gain * x for x in samples]
+    path = args.output or MEDIA / f"{args.sound}.wav"
+    write_wav(path, samples, RATE)
+    print(f"Generated {path}")
+    if args.play:
+        for player in ("afplay", "aplay", "paplay", "play", "ffplay"):
+            flags = ["-nodisp", "-autoexit"] if player == "ffplay" else []
+            if (
+                shutil.which(player)
+                and subprocess.run([player, *flags, str(path)], check=False).returncode
+                == 0
+            ):
+                return
+        parser.error("No working audio player found")
 
 
 if __name__ == "__main__":
