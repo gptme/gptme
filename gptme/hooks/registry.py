@@ -22,7 +22,6 @@ from ..message import Message
 from .confirm import ToolConfirmHook
 from .elicitation import ElicitationHook
 from .types import (
-    UNFIRED_HOOK_TYPES,
     CacheInvalidatedHook,
     CwdChangedHook,
     FilePostSaveHook,
@@ -134,14 +133,6 @@ class HookRegistry:
             enabled: Whether the hook is enabled (default True)
             async_mode: If True, run in background thread without blocking (default False)
         """
-        if reason := UNFIRED_HOOK_TYPES.get(hook_type):
-            logger.warning(
-                "Hook '%s' registered for %s, which gptme never triggers "
-                "(%s); it will not run.",
-                name,
-                hook_type.value,
-                reason,
-            )
         with self._lock:
             if hook_type not in self.hooks:
                 self.hooks[hook_type] = []
