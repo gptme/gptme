@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Render Felt, gptme's original set of tool and call sounds. No samples or DSP dependencies.
+"""Render Felt, gptme's tool and call sounds, using only the standard library.
 
-Times in the score are milliseconds, pitches are Hz. The voice renders are
-band-limited copies of the desktop performance, with a tighter peak ceiling.
+Times in the score are milliseconds, pitches are Hz. Three gestures use
+CC0 recordings from sound_sources. The other cues are synthesized.
 """
 
 from __future__ import annotations
@@ -36,10 +36,10 @@ VOICE = {
 # Duration in ms and RMS relative to digital full scale. Keep frequent,
 # close-up work quieter than the less frequent changes of state.
 SOUNDS = {
-    "page_turn": (410, 0.0235),
-    "file_write": (173, 0.028),
+    "page_turn": (440, 0.0235),
+    "file_write": (388, 0.0216),
     "seashell_click": (79, 0.027),
-    "camera_shutter": (206, 0.026),
+    "camera_shutter": (248, 0.0248),
     "sawing": (114, 0.029),
     "drilling": (152, 0.027),
     "dispatch": (190, 0.036),
@@ -138,116 +138,102 @@ class Clip:
             self.samples[offset + i] += gain * env * math.tanh(y)
 
 
-def _page_turn(clip: Clip) -> None:
-    """Lift a corner, flex the sheet over the spine, then land on the stack."""
-    brush = clip.brush
-    # A fingertip lifting the corner. Keep a little space before the sweep.
-    brush(0, 116, 1220, 0.33, seed=1, attack=35, width=0.32)
-    brush(20, 88, 2320, 0.21, seed=31, attack=32)
-    brush(55, 83, 730, 0.24, seed=20, attack=23, width=0.28)
-
-    # As the page bows, the rustle gives way to a lower flutter.
-    brush(93, 169, 1120, 0.36, seed=23, attack=84, width=0.38)
-    brush(115, 188, 2470, 0.23, seed=21, attack=99, width=0.40)
-    brush(155, 164, 838, 0.41, seed=39, attack=57, width=0.34)
-    brush(177, 130, 549, 0.44, seed=18, attack=42, width=0.30)
-    clip.strike(177, 114, 437, 0.38, WOOD, attack=19, bend=0.53)
-
-    # A soft flap and the trailing edge sliding to rest.
-    brush(277, 117, 470, 0.44, seed=43, attack=26, width=0.33)
-    brush(295, 90, 1040, 0.39, seed=41, attack=16, width=0.45)
-    brush(301, 69, 2140, 0.21, seed=4, attack=11)
-    brush(340, 70, 730, 0.20, seed=17, attack=12, width=0.33)
-    clip.strike(292, 118, 365, 0.45, WOOD, attack=9, bend=0.42, decay=4)
-
-    # Irregular little creases give the sheet texture even on a narrow line.
-    creases = (
-        (32, 0.17),
-        (56, 0.15),
-        (87, 0.21),
-        (152, 0.14),
-        (185, 0.19),
-        (203, 0.23),
-        (218, 0.22),
-        (254, 0.13),
-        (306, 0.24),
-        (341, 0.14),
-    )
-    for i, (start, gain) in enumerate(creases):
-        brush(start, 23, 1380, gain, seed=46 + i, attack=4)
-        clip.strike(
-            start, 26, 650 + 60 * (i % 3), gain * 0.8, WOOD, attack=2.5, bend=0.25
-        )
+def _source(name: str) -> list[float]:
+    """Read a dry mono excerpt. See sound_sources/README.md for the cuts."""
+    path = Path(__file__).with_name("sound_sources") / f"{name}.wav"
+    with wave.open(str(path)) as wav:
+        if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (RATE, 1, 2):
+            raise ValueError(f"{path} must be 44.1 kHz mono PCM16")
+        count = wav.getnframes()
+        data = wav.readframes(count)
+    return [s / 32768 for s in struct.unpack(f"<{count}h", data)]
 
 
-def _camera_shutter(clip: Clip) -> None:
-    """A reflex camera's release, moving shutter and damped mirror return."""
-    hit, brush = clip.strike, clip.brush
-    # Short, inharmonic resonances shared by moving parts in the same housing.
-    housing: Modes = (
-        (1, 1, 1),
-        (1.56, 0.69, 1.3),
-        (2.47, 0.65, 1.7),
-        (3.86, 0.51, 2.1),
-        (5.5, 0.40, 3.8),
-    )
+def _filter(samples: list[float], hz: int, *, highpass: bool = False) -> list[float]:
+    """Two-pole Butterworth high-pass (rumble) or low-pass (edge)."""
+    k = math.tan(math.pi * hz / RATE)
+    damping = math.sqrt(2) * k
+    norm = 1 / (1 + damping + k * k)
+    gain = (1 if highpass else k * k) * norm
+    middle = -2 if highpass else 2
+    a1, a2 = 2 * (k * k - 1) * norm, (1 - damping + k * k) * norm
+    x1 = x2 = y1 = y2 = 0.0
+    result = []
+    for x in samples:
+        y = gain * (x + middle * x1 + x2) - a1 * y1 - a2 * y2
+        result.append(y)
+        x2, x1, y2, y1 = x1, x, y1, y
+    return result
 
-    # Latch releases, then the mirror flips up against its stop.
-    brush(0, 21, 2860, 0.49, seed=12, attack=2, width=0.76)
-    hit(1, 21, 1528, 0.57, housing, attack=1, bend=0.13)
-    brush(5, 37, 1240, 0.58, seed=7, attack=13, width=0.70)
-    brush(12, 33, 656, 0.84, seed=48, attack=10, width=0.67)
-    brush(17, 21, 3650, 0.69, seed=6, attack=1.6)
-    hit(17, 50, 403, 0.77, housing, attack=1.5, bend=0.21, decay=4.4)
-    hit(25, 31, 1163, 0.39, housing, attack=1, bend=-0.09)
 
-    # After the exposure, the curtain zips across with a rising spring sound.
-    brush(71, 54, 2080, 0.49, seed=63, attack=27, width=0.73)
-    brush(83, 50, 3160, 0.50, seed=54, attack=23, width=0.75)
-    hit(79, 56, 1360, 0.69, WOOD, attack=13, bend=-0.64, decay=1.75)
-    hit(87, 50, 1750, 0.52, WOOD, attack=12, bend=-0.64, decay=1.88)
-    travel = ((83, 0.77), (95, 0.64), (106, 0.41), (115, 0.49), (123, 0.47))
-    for i, (start, gain) in enumerate(travel):
-        hit(start, 17, 1040 + 86 * i, gain, housing, attack=1, bend=0.21)
+def _fade(samples: list[float], attack: int, release: int) -> None:
+    start, end = _frames(attack), _frames(release)
+    for i in range(start):
+        samples[i] *= _rise(i / (start - 1))
+    for i in range(end):
+        samples[-1 - i] *= _rise(i / (end - 1))
 
-    # Heavier return and progressively smaller, closer rebounds.
-    brush(112, 44, 541, 0.92, seed=50, attack=18, width=0.73)
-    brush(119, 49, 1330, 0.53, seed=70, attack=15, width=0.67)
-    hit(130, 66, 338, 0.91, housing, attack=1.5, bend=0.16, decay=4.2)
-    brush(131, 29, 3210, 0.73, seed=19, attack=1.7)
-    hit(137, 36, 867, 0.60, housing, attack=1.1, bend=0.08)
-    rebounds = ((148, 0.60), (160, 0.41), (168, 0.26), (174, 0.20))
-    for i, (start, gain) in enumerate(rebounds):
-        hit(start, 29, 1380 - i * 195, gain, housing, attack=1, bend=0.06)
-        brush(start, 17, 2390, gain * 0.72, seed=26 + i, attack=1.6)
 
-    # Round off coincident transients before levelling the whole mechanism.
-    clip.samples = [math.tanh(0.36 * x) for x in clip.samples]
+def _soften(samples: list[float], knee: float = 4) -> list[float]:
+    """Round sharp transients before levelling. Knee is in multiples of RMS."""
+    scale = knee * math.sqrt(sum(x * x for x in samples) / len(samples))
+    return [math.tanh(x / scale) for x in samples]
+
+
+def _recorded(name: str) -> list[float]:
+    ms, rms = SOUNDS[name]
+    if name == "page_turn":
+        samples = _source("book")
+        # Bring the lifted edge forward, duck the scrape, then let the sheet
+        # flex and land at its original speed.
+        for i, sample in enumerate(samples):
+            t = i * 1000 / RATE
+            lift = min(1.0, max(0.0, (113 - t) / 33))
+            sweep = min(1.0, max(0.0, (t - 134) / 23))
+            samples[i] = sample * (0.56 + 1.24 * lift + 0.44 * sweep)
+        low, high, warmth = 82, 4150, 0.35
+        attack, release = 16, 22
+    elif name == "camera_shutter":
+        # Open up a short exposure between the release and the return.
+        shutter = _source("shutter")
+        latch, mirror = shutter[: _frames(46)], shutter[_frames(46) :]
+        _fade(latch, 4, 8)
+        _fade(mirror, 5, 14)
+        samples = latch + [0.0] * (_frames(ms) - len(shutter)) + mirror
+        low, high, warmth = 175, 4070, 1.14
+        attack, release = 2, 8
+    else:
+        # One unbroken gesture keeps the changes in pencil pressure audible.
+        samples = _source("pencil")
+        low, high, warmth = 165, 3550, 0.0
+        attack, release = 15, 23
+
+    if len(samples) != _frames(ms):
+        raise ValueError(f"Expected {ms} ms for {name}")
+    samples = _filter(_filter(samples, low, highpass=True), high)
+    if warmth:
+        body = _filter(samples, 1210)
+        samples = [x + warmth * y for x, y in zip(samples, body)]
+    _fade(samples, attack, release)
+    return _level(_soften(samples, 4.5 if name == "file_write" else 4), rms, 0.129)
 
 
 def render(
     name: str, *, duration: float | None = None, frequency: float = 587.33
 ) -> list[float]:
     """Score in D. Articulation and rhythm carry meaning even on a narrow phone line."""
+    if name in ("page_turn", "file_write", "camera_shutter"):
+        return _recorded(name)
+
     ms, rms = SOUNDS[name]
     length = duration * 1000 if name == "bell" and duration is not None else ms
     clip = Clip(length)
     hit, brush = clip.strike, clip.brush
 
-    if name == "page_turn":
-        _page_turn(clip)
-    elif name == "file_write":
-        # Three uneven pencil strokes with a low wooden full stop.
-        for i, (start, span) in enumerate(((0, 40), (49, 30), (87, 54))):
-            brush(start, span, 1650 + 300 * i, 0.45, seed=20 + i, attack=7)
-            hit(start, span, 740, 0.39, WOOD, bend=-0.16)
-        hit(107, 66, 370, 0.82, WOOD)
-    elif name == "seashell_click":
+    if name == "seashell_click":
         hit(0, 79, 740, modes=WOOD, attack=2.8, bend=0.15, decay=3.9)
         brush(0, 24, 2350, 0.38, seed=33, attack=2.7)
         hit(0, 69, 388, 0.4, WOOD, attack=1.5, bend=0.1, decay=4)
-    elif name == "camera_shutter":
-        _camera_shutter(clip)
     elif name == "sawing":
         # Direct action. One springy, hollow upward scoop.
         hit(0, 114, 880, modes=WOOD, bend=-0.43, attack=9, decay=2.7)
@@ -318,11 +304,7 @@ def _kernel(phase: int, cutoff_hz: int) -> list[float]:
     return [w / total for w in weights]
 
 
-def voice_samples(samples: list[float], *, cue: str | None = None) -> list[float]:
-    """Resample once, offline. Never let a narrow-band cue dominate speech."""
-    # The upper paper rustle sounds raspy on calls. Keep the lower creases
-    # and the page's motion, then restore a quiet but audible level.
-    cutoff_hz = 1650 if cue == "read" else 3350
+def _resample(samples: list[float], cutoff_hz: int) -> list[float]:
     padded = [0.0] * 64 + samples + [0.0] * 65
     result = []
     for i in range(round(len(samples) * VOICE_RATE / RATE)):
@@ -330,8 +312,24 @@ def voice_samples(samples: list[float], *, cue: str | None = None) -> list[float
         taps = _kernel(phase, cutoff_hz)
         result.append(sum(map(float.__mul__, taps, padded[start : start + len(taps)])))
     result[0] = result[-1] = 0.0
-    if cue == "read":
-        return _level(result, 0.0225, 0.115)
+    return result
+
+
+def voice_samples(samples: list[float], *, cue: str | None = None) -> list[float]:
+    """Give recorded sounds a phone mix before converting to PCM16."""
+    if cue in ("read", "camera"):
+        samples = _filter(samples, 350, highpass=True)
+        if cue == "read":
+            # Remove the book's low thump. Keep just a trace of the upper
+            # rustle so that the sheet still sounds like paper through μ-law.
+            samples = _filter(samples, 350, highpass=True)
+            body = _resample(samples, 1200)
+            edge = _resample(samples, 3250)
+            result = [x + 0.09 * y for x, y in zip(body, edge)]
+            return _level(_soften(result), 0.0224, 0.126)
+        return _level(_soften(_resample(samples, 3250)), 0.0235, 0.126)
+
+    result = _resample(samples, 3350)
     gain = min(1.0, 0.135 / max(map(abs, result)))
     return [gain * x for x in result]
 

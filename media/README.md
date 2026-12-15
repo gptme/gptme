@@ -23,9 +23,9 @@ harness, run `gptme-util sound list` and `gptme-util sound play page_turn`.
 | Event | Desktop WAV stem | gptme-voice name | What to listen for |
 | --- | --- | --- | --- |
 | Read or search | `page_turn` | `read` | A corner lifts, the sheet sweeps over and settles |
-| Write or edit | `file_write` | | Pencil strokes and a wooden stop |
+| Write or edit | `file_write` | | One continuous pencil gesture |
 | Shell | `seashell_click` | | A single dry tap |
-| Screenshot or look | `camera_shutter` | `camera` | Light shutter release, then a springy mirror snap |
+| Screenshot or look | `camera_shutter` | `camera` | Shutter release, short pause and mirror return |
 | General action | `sawing` | `action` | One hollow pluck that bends up |
 | Python or test run | `drilling` | | Three rising ticks |
 | Subagent starts | `dispatch` | `dispatch` | Two separated notes rising a fifth |
@@ -43,11 +43,12 @@ parent's local completion queue and are consumed. Polling stays quiet.
 
 ### Regeneration
 
-These original procedural sounds are covered by the repository's MIT license.
-The score and synthesis live in [generate_sounds.py](../scripts/generate_sounds.py).
-It uses only Python's standard library. The mallet strikes share decaying modes
-and a small pitch bend. Filtered, seeded noise adds paper and mechanical texture.
-Short raised-cosine ramps prevent clicks. Each cue has an RMS target and peak cap.
+The [score and renderer](../scripts/generate_sounds.py) use only Python's
+standard library. The page, pencil and shutter use short CC0 recordings.
+See the [source credits, licenses and cuts](../scripts/sound_sources/README.md).
+The other cues use the original MIT-licensed synthesis, with decaying mallet
+strikes and filtered, seeded noise. All cues have raised-cosine fades, an RMS
+target and a peak cap.
 
 Run from the gptme root. The final command updates both repositories when
 checked out side by side.
@@ -58,9 +59,10 @@ python3 scripts/generate_sounds.py --sound bell -o /tmp/bell.wav --play
 python3 scripts/generate_sounds.py --voice-dir ../gptme-contrib/packages/gptme-voice/src/gptme_voice/realtime/cues
 ```
 
-Desktop WAVs are mono PCM16 at 44.1 kHz. The windowed-sinc filter used to
-resample for 8 kHz calls cuts off at 3.35 kHz for most cues. The 410 ms
-page turn uses 1.65 kHz to soften the paper rustle through μ-law.
+Desktop WAVs are mono PCM16 at 44.1 kHz. A windowed-sinc filter resamples
+the phone cues to 8 kHz. The 440 ms page turn keeps a trace of high-frequency
+paper detail over a softer 1.2 kHz low-pass mix to avoid rasp through μ-law.
+The shutter keeps detail up to 3.25 kHz. Other cues use a 3.35 kHz cutoff.
 
 The voice package ships its own renders, so either product can be upgraded
 first. Commit the regenerated WAVs with score changes. New files under

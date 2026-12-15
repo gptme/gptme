@@ -39,6 +39,8 @@ def test_cli_cues_are_short_and_quiet() -> None:
             n = wav.getnframes()
             if name == "page_turn":
                 assert 0.34 <= n / 44100 <= 0.45
+            elif name == "file_write":
+                assert 0.30 <= n / 44100 <= 0.42
             else:
                 limit = 0.7 if name.startswith(("bell", "chime")) else 0.25
                 assert 0.06 <= n / 44100 <= limit, name
@@ -46,6 +48,21 @@ def test_cli_cues_are_short_and_quiet() -> None:
         assert samples[0] == samples[-1] == 0, name
         assert max(map(abs, samples)) / 32767 < 0.17, name
         assert 0.02 <= math.sqrt(sum(x * x for x in samples) / n) / 32767 < 0.05, name
+
+
+def test_pencil_pressure_is_spread_across_the_stroke() -> None:
+    """A single 20 ms hit carried 43% of the energy in the drum-like write."""
+    with wave.open(str(media_path / "file_write.wav")) as wav:
+        width = wav.getframerate() // 50
+        n = wav.getnframes()
+        samples = struct.unpack(f"<{n}h", wav.readframes(n))
+    energy = [x * x for x in samples]
+    window = sum(energy[:width])
+    strongest = window
+    for i in range(width, n):
+        window += energy[i] - energy[i - width]
+        strongest = max(strongest, window)
+    assert strongest < 0.22 * sum(energy)
 
 
 def test_page_turn_has_a_lift_sweep_and_landing() -> None:
