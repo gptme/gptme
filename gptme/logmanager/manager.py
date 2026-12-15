@@ -275,11 +275,40 @@ class _UndoRebase:
     fragment: _RetryFragment | None = None
 
 
+@dataclass(frozen=True)
+class _ReplacedCursor:
+    """A rewrite that ``os.replace`` published before its directory sync failed."""
+
+    # The exact messages the failed call was asked to write, by identity.
+    source: tuple["Message", ...]
+    # The cursor the call would have returned: it names the merged rows.
+    log: "Log"
+
+
 @dataclass
 class _TranscriptRetry:
     """Shared by pending messages until the next persisted cursor is created."""
 
     undo_rebased: _UndoRebase | None = None
+    replaced: _ReplacedCursor | None = None
+
+
+class _SnapshotChanged(Exception):
+    """The transcript changed between the merge read and ``os.replace``."""
+
+
+# A rewrite whose merge snapshot keeps going stale gives up with EAGAIN rather
+# than replacing the file and dropping the rows written in the meantime.
+_REWRITE_ATTEMPTS = 3
+
+
+def _file_state(path: Path) -> tuple[int, int, int] | None:
+    """``(st_dev, st_ino, st_size)`` of ``path``, or ``None`` when it is missing."""
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size
 
 
 @dataclass(frozen=True, repr=False)
@@ -805,8 +834,51 @@ class Log:
             _retry=_TranscriptRetry(),
         )
 
+    def _rebase_on_replacement(
+        self, output: Path, replaced: _ReplacedCursor
+    ) -> "Log | None":
+        """Adopt a rewrite that was published before its directory sync failed.
+
+        ``os.replace`` already made the merged rows (ours plus another
+        writer's tail) visible. Keeping the pre-rewrite cursor would treat
+        those foreign rows as unknown and drop them on the next rewrite.
+        Returns ``None`` when the caller changed what it had asked to write,
+        or writes elsewhere: those keep the normal rewrite semantics.
+        """
+        target = output.resolve()
+        source = replaced.source
+        if (
+            replaced.log.persisted_path != target
+            or len(self.messages) < len(source)
+            or any(old is not new for old, new in zip(source, self.messages))
+        ):
+            return None
+        # The replacement was fsynced; retry only the failed namespace barrier
+        # before acknowledging it. A repeated failure keeps the marker.
+        sync_directory(target.parent)
+        return replaced.log.replace(
+            messages=[*replaced.log.messages, *self.messages[len(source) :]],
+            _retry=_TranscriptRetry(),
+        )
+
     def write_jsonl(self, path: PathLike, *, append: bool = False) -> "Log":
+        for _ in range(_REWRITE_ATTEMPTS):
+            try:
+                return self._write_jsonl_once(path, append=append)
+            except _SnapshotChanged:
+                # Another writer touched the file after the rows we merged were
+                # read. Nothing was replaced; read the new state and merge again.
+                continue
+        raise BlockingIOError(
+            errno.EAGAIN, "transcript kept changing during rewrite", str(path)
+        )
+
+    def _write_jsonl_once(self, path: PathLike, *, append: bool) -> "Log":
         output = Path(path)
+        if append and (replaced := self._retry.replaced) is not None:
+            rebased = self._rebase_on_replacement(output, replaced)
+            if rebased is not None:
+                return rebased.write_jsonl(path, append=True)
         if append and self.persisted_path == output.resolve() and output.exists():
             # Preserve concurrent replacements as well as growth. A shorter
             # replacement may be an intentional undo/edit, not file damage.
@@ -840,6 +912,10 @@ class Log:
         acked_size = 0
         acked_file_id: tuple[int, int] | None = None
         resume_cursor: tuple[int, int | None, tuple[int, int] | None] | None = None
+        # The on-disk state an append-mode rewrite merged with. ``os.replace``
+        # discards anything written after it, so the rewrite re-checks it last.
+        merged_state: tuple[int, int, int] | None = None
+        guard_rewrite = False
         undone = self._undone_prefix(output) if append and not append_safe else None
         if undone is not None:
             messages = [*undone, *messages[len(self.persisted) :]]
@@ -847,12 +923,22 @@ class Log:
                 # Rebase on the verified edit cursor. Normal append handling
                 # picks up growth since the read without replacing a live inode.
                 return undone.replace(messages=messages).write_jsonl(path, append=True)
+            if (
+                undone.persisted_file_id is not None
+                and undone.persisted_size is not None
+            ):
+                guard_rewrite = True
+                merged_state = (*undone.persisted_file_id, undone.persisted_size)
         elif append and not append_safe:
             # Keep appends that landed after our snapshot. Without this the
             # size/id mismatch below would rewrite the transcript from our
             # stale copy and silently drop them (e.g. a resume/A2A append that
             # arrives while a server step is generating).
+            guard_rewrite = True
+            merged_state = _file_state(output)
             skipped, tail, read_size, read_file_id = self._concurrent_tail(output)
+            if tail and read_size is not None and read_file_id is not None:
+                merged_state = (*read_file_id, read_size)
             if tail:
                 # Already-written messages stay in front of ours. The other
                 # writer's persisted prefix then remains a prefix of the file.
@@ -899,6 +985,14 @@ class Log:
                         # revert the live foreign edit. Merge remaining
                         # pending into the file that is on disk now.
                         replacement = Log.read_jsonl(output)
+                        if (
+                            replacement.persisted_file_id is not None
+                            and replacement.persisted_size is not None
+                        ):
+                            merged_state = (
+                                *replacement.persisted_file_id,
+                                replacement.persisted_size,
+                            )
                         remaining = list(own[len(self.persisted) :])
                         for retained in replacement.messages:
                             for index, candidate in enumerate(remaining):
@@ -909,9 +1003,12 @@ class Log:
                                     break
                         messages = [*replacement.messages, *remaining]
                         break
+                    merged_state = _file_state(output)
                     skipped, tail, read_size, read_file_id = self._concurrent_tail(
                         output
                     )
+                    if tail and read_size is not None and read_file_id is not None:
+                        merged_state = (*read_file_id, read_size)
                     if not tail:
                         messages = own
                         break
@@ -1041,6 +1138,9 @@ class Log:
                         else:
                             os.chmod(temp_path, existing_mode)
                     os.fsync(temp.fileno())
+                    # The cursor names the bytes we wrote. A row appended to
+                    # the target after the replace must stay visible as drift.
+                    written = os.fstat(temp.fileno())
                 if edit_digest is not None:
                     try:
                         self._record_edit(target, edit_digest.digest())
@@ -1049,6 +1149,10 @@ class Log:
                         logger.warning(
                             "Could not record edit lineage for %s: %s", target, exc
                         )
+                if guard_rewrite and _file_state(target) != merged_state:
+                    # A row written after the merge read would go to the old
+                    # inode, or past the bytes we merged, and be dropped.
+                    raise _SnapshotChanged
                 os.replace(temp_path, target)
                 # Direct rewrite callers (fork, undo, edit) acknowledge here
                 # without a later write(sync=True). No-op on Windows.
@@ -1060,13 +1164,29 @@ class Log:
                         self._retry.undo_rebased = _UndoRebase(
                             len(messages), saved_pending, digest.digest()
                         )
+                    else:
+                        # The replacement is visible. Keep its cursor so the
+                        # next write does not drop the merged foreign rows.
+                        self._retry.replaced = _ReplacedCursor(
+                            tuple(self.messages),
+                            self.replace(
+                                loaded=None,
+                                messages=messages,
+                                persisted=tuple(messages),
+                                persisted_path=target,
+                                persisted_size=written.st_size,
+                                persisted_file_id=(written.st_dev, written.st_ino),
+                                _retry=_TranscriptRetry(),
+                            ),
+                        )
                     raise
             finally:
                 if temp_path is not None:
                     temp_path.unlink(missing_ok=True)
-        # An append cursor belongs to the handle we wrote, not a replacement
-        # that may have landed after the inode check. Keep later drift visible.
-        info = written if append_safe else output.stat()
+        # A cursor belongs to the bytes we wrote (the append handle or the
+        # replacement temp file), not to a newer file that may have landed
+        # after the inode check or the replace. Keep later drift visible.
+        info = written
         return self.replace(
             loaded=None,
             messages=messages,
