@@ -822,8 +822,11 @@ class Log:
         for _ in range(3):
             live = Log.read_jsonl(output)
             size = live.persisted_size
-            if size is None or (size and not _jsonl_ends_with_newline(output)):
+            if size is None:
                 break
+            if size and not _jsonl_ends_with_newline(output):
+                # Another writer is mid-line: re-read rather than give up.
+                continue
             # Do not count an identical row in the unchanged old prefix
             # as acknowledgement of a new append.
             start = 0
