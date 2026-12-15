@@ -9,6 +9,7 @@ operation intentionally changes. No LLM calls (naming and step threads mocked).
 import json
 import os
 from pathlib import Path
+from typing import Literal
 from unittest.mock import patch
 
 import pytest
@@ -199,6 +200,64 @@ def test_cli_resume(seed, logs, ws, saves):
     )
     assert_saved(saves, d)
     assert_survives(d / "config.toml", raw, set())
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+@pytest.mark.parametrize("default_format", ["markdown", "xml"])
+@pytest.mark.parametrize("explicit_format", [None, "markdown", "xml"])
+def test_cli_resume_then_auto_naming_preserves_unknown_format(
+    logs, ws, monkeypatch, interactive, default_format, explicit_format
+):
+    """The CLI passes the resumed runtime config to auto-naming, not a fresh read."""
+    from gptme.config import get_config, setup_config_from_cli
+    from gptme.message import Message
+    from gptme.util import auto_naming
+
+    monkeypatch.setenv("GPTME_TOOL_FORMAT", default_format)
+    raw = _seed_bytes(ws, "newer-tool-format", named=False)
+    d = _mkconv(logs, raw)
+    config = setup_config_from_cli(
+        workspace=ws,
+        logdir=d,
+        interactive=interactive,
+        no_confirm=not interactive,
+        tool_format=explicit_format,
+    )
+    chat = get_config().chat
+    assert chat is config.chat and chat is not None
+    assert chat.tool_format == (explicit_format or default_format)
+    expected = explicit_format or "json"
+    assert (
+        tomllib.loads((d / "config.toml").read_text())["chat"]["tool_format"]
+        == expected
+    )
+
+    with patch.object(auto_naming, "auto_generate_display_name", return_value="auto"):
+        assert (
+            auto_naming.try_auto_name(
+                chat,
+                [Message("user", "hi"), Message("assistant", "hello")],
+                "openai/gpt-4o",
+            )
+            == "auto"
+        )
+    saved = tomllib.loads((d / "config.toml").read_text())["chat"]
+    assert saved["name"] == "auto"
+    assert saved["tool_format"] == expected
+
+    # A subsequent intentional change retires preservation; reverting or clearing
+    # after that must still work on the same long-lived config object.
+    changed: Literal["xml", "markdown"] = (
+        "xml" if chat.tool_format == "markdown" else "markdown"
+    )
+    chat.tool_format = changed
+    chat.save()
+    assert (
+        tomllib.loads((d / "config.toml").read_text())["chat"]["tool_format"] == changed
+    )
+    chat.tool_format = None
+    chat.save()
+    assert "tool_format" not in tomllib.loads((d / "config.toml").read_text())["chat"]
 
 
 @P
