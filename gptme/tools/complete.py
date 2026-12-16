@@ -494,7 +494,7 @@ def complete_hook(
 
 
 def _owning_manager(
-    messages: "list[Message]", kwargs: "dict[str, Any]"
+    messages: "list[Message]", hint: "LogManager | None" = None
 ) -> "LogManager | None":
     """The LogManager that owns *messages*, or None for a bare message list.
 
@@ -503,7 +503,7 @@ def _owning_manager(
     """
     from ..logmanager import LogManager
 
-    manager = kwargs.get("manager") or LogManager.get_current_log()
+    manager = hint or LogManager.get_current_log()
     last_assistant = next(
         (m for m in reversed(messages) if m.role == "assistant"), None
     )
@@ -595,21 +595,24 @@ def _complete_hook(
             # Persistence budget (--persist): push back while budget remains.
             # State is read from the full history: the prepared messages can be a
             # compacted view that lost the anchor and earlier pushbacks.
-            owner = _owning_manager(messages, kwargs)
+            owner = _owning_manager(messages, kwargs.get("manager"))
             history = _history_messages(messages, owner)
             episode = current_episode(history)
             from ..util.persist import (
+                already_pushed_back,
                 count_pushbacks,
                 early_complete_pushback,
                 pushback_marker,
             )
 
-            if episode:
+            # Without an owning log the marker cannot be recorded, so neither the
+            # insist rule nor the cap could ever fire: don't push back at all.
+            if episode and owner is not None:
                 anchor = history[max(len(history) - len(episode) - 1, 0)].timestamp
                 pushback = early_complete_pushback(episode, anchor)
                 if pushback is not None:
                     logger.info("Persistence budget remains; pushing back on complete")
-                    if owner is not None:
+                    if not already_pushed_back(episode):
                         owner.append(pushback_marker())
                     yield pushback
                     return

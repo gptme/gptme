@@ -709,7 +709,10 @@ message renews it. It does not set the deadline reminders described above,
 because those count from process start and the persistence budget counts from
 the last human message; a runner that wants both sets ``GPTME_SESSION_DEADLINE``
 itself. The budget is not enforced as a hard limit: a run that never calls
-``complete`` is unaffected.
+``complete`` is unaffected. Subagents (thread or subprocess mode) inherit the
+variable but are never pushed back, so delegated tasks can finish. Pushback
+needs the session log to record its attempts; when none is available it is
+skipped.
 
 .. rubric:: CLI Options via Environment Variables
 

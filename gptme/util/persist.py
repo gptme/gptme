@@ -100,6 +100,19 @@ def _is_pushback_marker(m: Message) -> bool:
     return m.role == "system" and bool((m.metadata or {}).get("persist_pushback"))
 
 
+def _in_subagent() -> bool:
+    """Whether this process or thread is a subagent, which never persists.
+
+    ``GPTME_PERSIST`` is inherited through ``os.environ`` by thread-mode and
+    subprocess children; a delegated quick task must be able to finish.
+    """
+    from ..tools.subagent.execution import get_thread_agent_id
+
+    return get_thread_agent_id() is not None or bool(
+        os.environ.get("GPTME_SUBAGENT_AGENT_ID")
+    )
+
+
 def count_pushbacks(episode: list[Message]) -> int:
     """How many ``complete`` calls in this episode were pushed back."""
     return sum(1 for m in episode if _is_pushback_marker(m))
@@ -118,6 +131,19 @@ def _did_other_work(messages: list[Message]) -> bool:
     )
 
 
+def already_pushed_back(episode: list[Message]) -> bool:
+    """Whether the latest ``complete`` call already has its pushback marker.
+
+    The hook runs again for the same call when a request is retried (for example
+    after a context-window overflow compacts the log and generation restarts),
+    so the marker sits after the last assistant message.
+    """
+    last_assistant = max(
+        (i for i, m in enumerate(episode) if m.role == "assistant"), default=-1
+    )
+    return any(_is_pushback_marker(m) for m in episode[last_assistant + 1 :])
+
+
 def early_complete_pushback(
     episode: list[Message],
     anchor: datetime,
@@ -132,7 +158,7 @@ def early_complete_pushback(
         now: injectable clock for tests.
     """
     budget = configured_budget()
-    if budget is None:
+    if budget is None or _in_subagent():
         return None
     now = now or clock.now()
     remaining = clock.to_local(anchor) + budget - now
@@ -140,6 +166,11 @@ def early_complete_pushback(
         return None
 
     marker_idx = [i for i, m in enumerate(episode) if _is_pushback_marker(m)]
+    if already_pushed_back(episode):
+        # A retry of the call that was just pushed back: answer it the same way.
+        # Its own marker is not an earlier attempt, so it cannot trigger the
+        # insist rule or the cap.
+        marker_idx.pop()
     if len(marker_idx) >= _max_pushbacks():
         return None
     if marker_idx and not _did_other_work(episode[marker_idx[-1] + 1 :]):

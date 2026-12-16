@@ -3,6 +3,7 @@
 import os
 import subprocess
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -28,13 +29,21 @@ COMPLETE = "Done.\n```complete\n```"
 WORK = "Working.\n```save a.txt\nhello\n```"
 
 
+_LOGDIR: dict[str, Path] = {}
+
+
 @pytest.fixture(autouse=True)
-def _init_tools(monkeypatch):
+def _init_tools(monkeypatch, tmp_path):
     from gptme.tools import init_tools
 
     init_tools(allowlist=["complete", "save"])
-    for var in ("GPTME_PERSIST", "GPTME_PERSIST_MAX_PUSHBACKS"):
+    for var in (
+        "GPTME_PERSIST",
+        "GPTME_PERSIST_MAX_PUSHBACKS",
+        "GPTME_SUBAGENT_AGENT_ID",
+    ):
         monkeypatch.delenv(var, raising=False)
+    _LOGDIR["root"] = tmp_path
 
 
 def _at(minutes: float) -> datetime:
@@ -62,6 +71,9 @@ def _run_hook(
 ) -> list[Message | StopPropagation]:
     monkeypatch.setattr(clock, "now", lambda: _at(minutes))
     kwargs.setdefault("workspace", None)
+    if "manager" not in kwargs:
+        # Pushback needs an owning log to record its marker in.
+        kwargs["manager"] = _manager(_LOGDIR["root"] / "owner", messages)
     return list(complete_hook(messages, **kwargs))
 
 
@@ -259,3 +271,56 @@ def test_pushback_is_recorded_in_the_owning_log(tmp_path, monkeypatch):
     out = _run_hook(manager.log.messages, 1, monkeypatch, manager=manager)
     assert len(out) == 1
     assert count_pushbacks(current_episode(manager.history_log.messages)) == 1
+
+
+def test_retry_of_a_pushed_back_call_is_pushed_back_again(tmp_path, monkeypatch):
+    """A context-window retry re-runs the hook for the same ``complete`` call.
+
+    The first run recorded the marker after that call. The retry must not read
+    it as the model insisting, and must not record a second marker.
+    """
+    monkeypatch.setenv("GPTME_PERSIST", "2h")
+    manager = _manager(
+        tmp_path,
+        [_m("user", "task"), *_complete_turn(1)],
+    )
+    first = _run_hook(manager.log.messages, 1, monkeypatch, manager=manager)
+    assert len(first) == 1
+    # Same call again, now with its marker in the log (as after a retry).
+    retry = _run_hook(manager.log.messages, 1, monkeypatch, manager=manager)
+    assert len(retry) == 1
+    assert isinstance(retry[0], Message)
+    assert count_pushbacks(current_episode(manager.history_log.messages)) == 1
+    # The model then really insists: a new complete with no work in between.
+    manager.append(_m("assistant", COMPLETE, 2))
+    manager.append(_m("system", _TASK_COMPLETE_MSG, 2))
+    with pytest.raises(SessionCompleteException):
+        _run_hook(manager.log.messages, 2, monkeypatch, manager=manager)
+
+
+def test_retry_does_not_count_toward_the_cap(tmp_path, monkeypatch):
+    monkeypatch.setenv("GPTME_PERSIST", "10h")
+    monkeypatch.setenv("GPTME_PERSIST_MAX_PUSHBACKS", "1")
+    manager = _manager(tmp_path, [_m("user", "task"), *_pushed_back_turn(1)])
+    # One pushback recorded for this very call: the retry is still pushed back.
+    assert len(_run_hook(manager.log.messages, 1, monkeypatch, manager=manager)) == 1
+
+
+def test_no_owning_log_means_no_pushback(monkeypatch):
+    """Without a log to record markers in the cap could never fire: fail open."""
+    from gptme.logmanager import LogManager
+
+    monkeypatch.setenv("GPTME_PERSIST", "2h")
+    monkeypatch.setattr(clock, "now", lambda: _at(1))
+    monkeypatch.setattr(LogManager, "get_current_log", staticmethod(lambda: None))
+    messages = [_m("user", "task"), *_complete_turn(1)]
+    with pytest.raises(SessionCompleteException):
+        list(complete_hook(messages, workspace=None))
+
+
+def test_subagents_are_not_pushed_back(monkeypatch):
+    monkeypatch.setenv("GPTME_PERSIST", "2h")
+    monkeypatch.setenv("GPTME_SUBAGENT_AGENT_ID", "child")
+    messages = [_m("user", "task"), *_complete_turn(1)]
+    with pytest.raises(SessionCompleteException):
+        _run_hook(messages, 1, monkeypatch)
