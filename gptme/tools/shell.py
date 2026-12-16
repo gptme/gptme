@@ -14,7 +14,7 @@ Configuration:
         Set to 0 to disable promotion. GPTME_SHELL_TIMEOUT remains the hard limit.
         A command that starts with ``timeout DURATION`` is not promoted before
         that duration (plus a short grace) has passed. Promoted jobs are managed
-        with the ``output N``, ``wait N [timeout]``, ``kill N`` and ``jobs``
+        with the ``output N``, ``wait N [timeout]``, ``job-kill N`` and ``jobs``
         control commands, each given as the entire shell command.
         POSIX only — Windows has no process-group promotion path, so this setting
         is ignored there and long commands wait for GPTME_SHELL_TIMEOUT.
@@ -275,8 +275,10 @@ its checkout.
 Soft-timeout automatic promotion preserves the running command/state.
 Bash `&` inherits shell state. Managed jobs report exit/output automatically.
 `timeout DURATION` keeps work foreground that long.
-Job controls: `output N`, `wait N [timeout]`, `kill N`, `jobs`.
+Job controls: `output N`, `wait N [timeout]`, `job-kill N`, `jobs`.
 Send each as an entire tool call, never in Bash pipelines/scripts.
+N is a managed job ID, not a PID or Bash job number. Do not use Bash `kill N`
+or `kill %N` to stop a managed job; use `job-kill N` on its own.
 """.strip()
 
 instructions_format: dict[str, str] = {}
@@ -349,7 +351,7 @@ def examples(tool_format):
 > Manage it with these gptme job-control commands. Each must be the *entire* shell command (they are not bash commands, so they cannot be piped, chained, or used inside a script):
 > - `output 1` - show recent output (`output 1 --new` for output since the last check)
 > - `wait 1 [timeout]` - block until it finishes, e.g. `wait 1 10m`, then show its output
-> - `kill 1` - terminate it
+> - `job-kill 1` - terminate the managed job (the job ID is not a PID)
 > - `jobs` - list background jobs
 
 > User: how is it going?
@@ -3467,7 +3469,8 @@ def execute_shell_impl(
                     msg,
                     terminal_display_content=(
                         f"Promoted to background shell job #{job.id} after "
-                        f"{foreground_timeout:g}s; completion will be reported automatically."
+                        f"{foreground_timeout:g}s; completion will be reported automatically. "
+                        f"Stop with a separate shell call: job-kill {job.id} (not a PID)."
                     ),
                 )
                 return
@@ -3953,6 +3956,12 @@ def execute_shell(
         isinstance(background_value, str)
         and background_value.lower() in {"1", "true", "yes", "on"}
     )
+
+    # The unambiguous stop control never falls through to Bash, even for an
+    # unknown job. Retain the old standalone ``kill N`` form for compatibility.
+    if match := re.fullmatch(r"job-kill (\d+)", cmd_stripped):
+        yield from execute_kill_command(match.group(1))
+        return
 
     # Management commands remain available, but only as complete tool calls and
     # only when they refer to this conversation's harness-owned jobs. Otherwise

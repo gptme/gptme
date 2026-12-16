@@ -409,9 +409,51 @@ def test_promotion_message_names_job_control_commands(
     content = _confirmed_shell("sleep 1")[-1].content
 
     assert "Promoted to background shell job #1" in content
-    for call in ("`output 1`", "`wait 1 [timeout]`", "`kill 1`", "`jobs`"):
+    for call in ("`output 1`", "`wait 1 [timeout]`", "`job-kill 1`", "`jobs`"):
         assert call in content
     assert "*entire* shell command" in content
+    assert "not a PID" in content
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("background", [False, True])
+def test_advertised_stop_terminates_only_the_managed_job(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, background: bool
+) -> None:
+    from gptme.tools.shell import execute_shell
+
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0.05")
+    set_shell(ShellSession(cwd=str(tmp_path)))
+    if background:
+        # Use the real public entry point, including its confirmation hook.
+        from unittest.mock import patch
+
+        from gptme.hooks.confirm import ConfirmationResult
+
+        with patch(
+            "gptme.hooks.get_confirmation", return_value=ConfirmationResult.confirm()
+        ):
+            content = list(execute_shell("sleep 60", [], {"background": "true"}))[
+                -1
+            ].content
+    else:
+        content = _confirmed_shell("sleep 60")[-1].content
+
+    assert "`job-kill 1`" in content
+    job = list_background_jobs()[0]
+    result = _confirmed_shell("job-kill 1")[-1].content
+    assert "Terminated job #1" in result
+    job.process.wait(timeout=5)
+    assert not job.is_running()
+    assert "still-alive" in _confirmed_shell("printf still-alive")[-1].content
+
+
+def test_unknown_job_kill_never_reaches_bash(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected_bash(*args: object, **kwargs: object) -> None:
+        pytest.fail("job-kill must not be interpreted as a Bash command")
+
+    monkeypatch.setattr("gptme.tools.shell.execute_shell_impl", unexpected_bash)
+    assert "No job with ID #999" in _confirmed_shell("job-kill 999")[-1].content
 
 
 @pytest.mark.slow

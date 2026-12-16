@@ -69,8 +69,13 @@ running a build/test command. For a disposable worktree, a harmless check is:
 Do not set a path variable in one foreground call and assume it exists in a
 later explicit background call. Files remain shared; shell process state does
 not. Managed jobs report their completion automatically. Inspect them with
-``output N``, ``wait N [timeout]``, ``kill N`` or ``jobs`` as a complete shell-tool
-call, not as a Bash pipeline or part of a script.
+``output N``, ``wait N [timeout]``, ``job-kill N`` or ``jobs`` as a complete
+shell-tool call, not as a Bash pipeline or part of a script. ``N`` is a managed
+job ID, not a PID or a Bash job number: Bash ``kill N`` can signal an unrelated
+process (including gptme in a PID namespace), and ``kill %N`` refers to Bash's
+own job table. Use ``job-kill N`` on its own to stop a managed job. The old
+standalone ``kill N`` control remains supported for known managed jobs, but is
+no longer advertised because adding shell syntax changes its meaning.
 
 Command Confirmation
 --------------------

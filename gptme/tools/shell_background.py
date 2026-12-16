@@ -1373,8 +1373,11 @@ def control_commands_help(job_id: int) -> str:
         "output since the last check)\n"
         f"- `wait {job_id} [timeout]` - block until it finishes, e.g. "
         f"`wait {job_id} 10m`, then show its output\n"
-        f"- `kill {job_id}` - terminate it\n"
-        "- `jobs` - list background jobs"
+        f"- `job-kill {job_id}` - terminate it\n"
+        "- `jobs` - list background jobs\n\n"
+        f"#{job_id} is a managed job ID, not a PID or Bash job number. "
+        f"Do not use Bash `kill {job_id}` or `kill %{job_id}`: those target "
+        "a PID or a job in Bash's own job table, not this managed job."
     )
 
 
