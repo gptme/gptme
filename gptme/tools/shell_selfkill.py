@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 # kill options that take a value, so the value is not mistaken for a target.
-_KILL_VALUE_OPTS = frozenset({"-s", "-n", "-l", "-L"})
+_KILL_VALUE_OPTS = frozenset({"-s", "-n", "-l", "-L", "--signal"})
 
 
 def _proc_ppid(pid: int) -> int | None:

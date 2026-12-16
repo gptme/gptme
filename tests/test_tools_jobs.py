@@ -161,6 +161,7 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "kill -s 0 2",
         "/bin/kill -0 2",
         "echo /bin/kill 2",
+        "kill --signal 1 12345",  # long-form signal option takes the `1` as its value
     ],
 )
 def test_other_kill_commands_run(script):
@@ -256,3 +257,38 @@ def test_profiles_with_shell_also_load_jobs(name):
     tools = BUILTIN_PROFILES[name].tools or []
     assert "shell" in tools
     assert "jobs" in tools
+
+
+def test_legacy_pointer_bookkeeping_takes_the_job_lock():
+    """reset_background_jobs iterates the shown-set under _job_lock (SESSION_END)."""
+    import threading
+
+    from gptme.tools.shell import _legacy_job_control_pointer
+    from gptme.tools.shell_background import _job_lock
+
+    held, release, done = threading.Event(), threading.Event(), threading.Event()
+
+    def holder():
+        with _job_lock:
+            held.set()
+            release.wait(5)
+
+    def caller():
+        with patch("gptme.tools.has_tool", return_value=True):
+            assert (
+                _legacy_job_control_pointer("job-kill 7") is not None
+            )  # always answered
+        done.set()
+
+    t = threading.Thread(target=holder)
+    t.start()
+    assert held.wait(5)
+    c = threading.Thread(target=caller)
+    c.start()
+    try:
+        assert not done.wait(0.3), "pointer bookkeeping ran without the job lock"
+    finally:
+        release.set()
+        t.join()
+        c.join()
+    assert done.is_set()

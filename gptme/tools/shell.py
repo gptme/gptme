@@ -4057,12 +4057,14 @@ def _legacy_job_control_pointer(cmd: str) -> str | None:
             "kill": f"job_stop({job_id})",
             "job-kill": f"job_stop({job_id})",
         }[verb]
-    from .shell_background import _current_conversation_id
+    from .shell_background import _current_conversation_id, _job_lock
 
     key = (_current_conversation_id(), cmd)
-    if not always and key in _legacy_pointer_shown:
-        return None
-    _legacy_pointer_shown.add(key)
+    # reset_background_jobs iterates this set under _job_lock (SESSION_END).
+    with _job_lock:
+        if not always and key in _legacy_pointer_shown:
+            return None
+        _legacy_pointer_shown.add(key)
     tail = "" if always else " Send the same command again to run it as Bash."
     return (
         f"Not run: `{cmd}` is no longer a gptme job control. Managed background jobs "
