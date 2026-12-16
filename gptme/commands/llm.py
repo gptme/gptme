@@ -1,5 +1,5 @@
 """
-LLM-related commands: model, tools, context, tokens.
+LLM-related commands: model, tools, context, tokens, btw.
 """
 
 from collections import defaultdict
@@ -426,6 +426,48 @@ def cmd_tokens(ctx: CommandContext) -> None:
     conversation = gather_conversation_costs(ctx.manager.log.messages)
     per_step = gather_per_step_costs(ctx.manager.log.messages)
     display_costs(session, conversation, per_step=per_step)
+
+
+_BTW_INSTRUCTION = (
+    "The user is asking a quick side question (/btw). Answer it briefly, "
+    "using the conversation above as context. Do not call or use any tools "
+    "and do not continue the main task: this question and your answer are "
+    "not saved to the conversation."
+)
+
+
+@command("btw")
+def cmd_btw(ctx: CommandContext) -> None:
+    """Ask a side question about the conversation without saving it.
+
+    The model sees the conversation so far, but the question and answer are
+    never added to the log, and no tools are offered or executed.
+    """
+    from ..llm import reply  # fmt: skip
+    from ..llm.models import get_default_model  # fmt: skip
+    from ..logmanager import prepare_messages  # fmt: skip
+    from ..message import Message  # fmt: skip
+
+    question = ctx.full_args.strip()
+    if not question:
+        print("Usage: /btw <question>  (ask a side question; not saved)")
+        return
+
+    model = get_default_model()
+    if model is None:
+        print("No model loaded; cannot answer /btw.")
+        return
+
+    # The /btw message itself was already undone by the command decorator.
+    msgs = prepare_messages(
+        ctx.manager.log.messages, ctx.manager.workspace, logdir=ctx.manager.logdir
+    )
+    msgs.append(Message("user", f"{_BTW_INSTRUCTION}\n\nSide question: {question}"))
+
+    # tools=None: no tool schemas are offered. The reply is printed by reply()
+    # and then discarded: it is never appended to the log or passed to
+    # execute_msg, so any tool block in it is ignored.
+    reply(msgs, model.full, stream=True, tools=None, workspace=ctx.manager.workspace)
 
 
 def _print_available_models() -> None:

@@ -117,6 +117,20 @@ Generate an LLM-powered summary of the conversation.
 
    /summarize
 
+/btw
+^^^^
+
+Ask a quick side question without derailing the conversation.
+
+.. code-block:: text
+
+   /btw what was the name of that config file again?
+
+The model answers using the current conversation as context, but neither the
+question nor the answer is added to the conversation log, and no tools are
+offered or executed (a tool block in the answer is shown but not run). Useful
+for clarifying something mid-task without polluting the context.
+
 /replay
 ^^^^^^^
 
