@@ -22461,7 +22461,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 342,270 source lines · 509,854 test lines · generated 2026-12-16T17:02:59+00:00
+Profile: **monorepo** · 342,455 source lines · 509,854 test lines · generated 2026-12-16T17:59:54+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22481,7 +22481,7 @@ Counts exclude prose and configuration files.
 | 2,606 | `gptme/tools/shell_background.py` | Tools | 24 |
 | 2,593 | `gptme/acp/agent.py` | Core | 17 |
 | 2,465 | `gptme/cli/doctor.py` | Core | 17 |
-| 2,305 | `gptme/cli/util.py` | Core | 23 |
+| 2,305 | `gptme/cli/util.py` | Core | 22 |
 | 2,275 | `gptme/tools/subagent/execution.py` | Tools | 31 |
 | 2,271 | `gptme/llm/llm_anthropic.py` | LLM | 32 |
 
@@ -22520,10 +22520,10 @@ Counts exclude prose and configuration files.
 | Eval | 33,105 | 153 | 0% | 2026-12-14 |
 | Server | 28,307 | 0 | 0% | 2026-12-16 |
 | LLM | 17,398 | 0 | 0% | 2026-12-16 |
-| scripts | 10,628 | 0 | 0% | 2026-12-15 |
+| scripts | 10,801 | 0 | 0% | 2026-12-16 |
 | Desktop | 3,341 | 267 | 7% | 2026-12-08 |
 | site | 3,238 | 130 | 4% | 2026-12-01 |
-| docs | 496 | 0 | 0% | 2026-12-16 |
+| docs | 508 | 0 | 0% | 2026-12-16 |
 | .github | 88 | 0 | 0% | 2026-12-16 |
 | Tests | 0 | 441,279 | 100% | 2026-12-16 |
 
@@ -22538,7 +22538,7 @@ Counts exclude prose and configuration files.
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
-| 2026-W51 | c51322390b | 342,270 | 509,854 | `gptme/server/api_v2.py` (6,046) |
+| 2026-W51 | 2e11258e76 | 342,455 | 509,854 | `gptme/server/api_v2.py` (6,046) |
 
 
    :parser: myst_parser.parsers.docutils_

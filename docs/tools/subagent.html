@@ -41,7 +41,7 @@
     <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=8f2a1f02" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/sphinx-book-theme.css?v=4418a689" />
     <link rel="stylesheet" type="text/css" href="../_static/asciinema-player_3.12.1.css" />
-    <link rel="stylesheet" type="text/css" href="../_static/custom.css?v=a1156ce1" />
+    <link rel="stylesheet" type="text/css" href="../_static/custom.css?v=40c788bd" />
   
   <!-- So that users can add custom icons -->
   <script defer src="../_static/scripts/fontawesome.js?digest=90905a2f556bf617f1a9"></script>
@@ -850,7 +850,7 @@ conversation.
 </div>
 <p class="rubric">Examples</p>
 <p>Executor Mode (single task)</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -887,7 +887,7 @@ conversation.
   </td>
 </tr>
 </table><p>Planner Mode (multi-task delegation)</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -938,7 +938,7 @@ subagent("feature-planner", "Feature X adds new functionality", mode="planner", 
   </td>
 </tr>
 </table><p>Full Context (default)</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -955,7 +955,7 @@ subagent("feature-planner", "Feature X adds new functionality", mode="planner", 
   </td>
 </tr>
 </table><p>Selective Context (choose specific components)</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -972,7 +972,7 @@ subagent("feature-planner", "Feature X adds new functionality", mode="planner", 
   </td>
 </tr>
 </table><p>Subprocess Mode (output isolation)</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -995,7 +995,7 @@ subagent("feature-planner", "Feature X adds new functionality", mode="planner", 
   </td>
 </tr>
 </table><p>Workspace-Aware Subagent (explicit workdir)</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -1018,7 +1018,7 @@ subagent("feature-planner", "Feature X adds new functionality", mode="planner", 
   </td>
 </tr>
 </table><p>ACP Mode (multi-harness support)</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -1041,7 +1041,7 @@ subagent("feature-planner", "Feature X adds new functionality", mode="planner", 
   </td>
 </tr>
 </table><p>List Subagents (observability)</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -1066,7 +1066,7 @@ subagent("feature-planner", "Feature X adds new functionality", mode="planner", 
   </td>
 </tr>
 </table><p>Parallel Fan-out (wait for all, ordered results)</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -1098,7 +1098,7 @@ docs: success — API documented in docs/auth.md</pre>
   </td>
 </tr>
 </table><p>Budget-Aware Parallel (fleet cap + token budget)</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -1141,7 +1141,7 @@ Total output tokens used: 298430</pre>
   </td>
 </tr>
 </table><p>Dynamic Fan-out Loop (respawn until budget exhausted)</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -1176,7 +1176,7 @@ print(f"Completed {len(all_results)} tasks, spent {budget.spent()} output tokens
   </td>
 </tr>
 </table><p>Pipeline (multi-stage fan-out, no barrier between stages)</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -1218,7 +1218,7 @@ for (prefix, _), stage_results in zip([("auth", ...), ("db", ...)], results):
   </td>
 </tr>
 </table><p>Batch Execution (fire-and-forget with explicit sync)</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -1252,7 +1252,7 @@ results = job.wait_all(timeout=300)
   </td>
 </tr>
 </table><p>Fire-and-Forget with Hook Notifications</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -1287,7 +1287,7 @@ results = job.wait_all(timeout=300)
   </td>
 </tr>
 </table><p>Profile-Based Subagents (auto-detected from agent_id)</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -1310,7 +1310,7 @@ results = job.wait_all(timeout=300)
   </td>
 </tr>
 </table><p>Profile with Model Override</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -1333,7 +1333,7 @@ results = job.wait_all(timeout=300)
   </td>
 </tr>
 </table><p>Structured Delegation Template</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -1356,7 +1356,7 @@ results = job.wait_all(timeout=300)
   </td>
 </tr>
 </table><p>Isolated Subagent (Worktree)</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -1379,7 +1379,7 @@ results = job.wait_all(timeout=300)
   </td>
 </tr>
 </table><p>Context-Isolated Subagent (no workspace context)</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
@@ -1402,7 +1402,7 @@ results = job.wait_all(timeout=300)
   </td>
 </tr>
 </table><p>Steer a Running Subagent (in-flight course correction)</p>
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
