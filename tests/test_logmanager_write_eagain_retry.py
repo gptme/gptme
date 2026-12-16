@@ -76,7 +76,13 @@ def test_write_raises_when_the_retry_also_loses(
 
     assert exc.value.errno == errno.EAGAIN
     assert len(calls) == 2  # one retry, not a loop
-    assert _contents(tmp_path) == ["prompt"]  # the reply really was not saved
+    assert _contents(tmp_path) == ["prompt"]
+    assert [message.content for message in manager.log] == ["prompt", "reply"]
+
+    # The exhausted race must not discard the pending reply: a later save works.
+    manager.write()
+    assert len(calls) == 3
+    assert _contents(tmp_path) == ["prompt", "reply"]
 
 
 def test_write_propagates_other_errnos_without_retrying(
@@ -91,3 +97,9 @@ def test_write_propagates_other_errnos_without_retrying(
     assert exc.value.errno == errno.EIO
     assert len(calls) == 1  # only EAGAIN is retried
     assert _contents(tmp_path) == ["prompt"]
+    assert [message.content for message in manager.log] == ["prompt", "reply"]
+
+    # Even a non-retryable error must leave the reply available for a later save.
+    manager.write()
+    assert len(calls) == 2
+    assert _contents(tmp_path) == ["prompt", "reply"]
