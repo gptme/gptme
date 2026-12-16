@@ -1,18 +1,30 @@
-/* Phones: keep pages from scrolling sideways. Long unbroken tokens (commit hashes and compare URLs
-   in release notes, test ids and paths in inline code, autodoc signatures) wrap instead of widening
-   the page, and raw HTML tables (the chat examples in tools/*) scroll inside their own box.
-   Code blocks already scroll in div.highlight. Desktop layouts are untouched. */
-@media (max-width: 767.98px) {
+/* Keep pages from scrolling sideways on phones (check: scripts/check_docs_mobile_overflow.py).
+   A chat example's answer column may shrink below its widest code block, which then scrolls in its
+   own box (that <pre> is overflow: scroll) instead of widening the table and the page. */
+table.chat-example td:last-child {
+  max-width: 0;
+}
+/* genindex entries are long dotted names in links (pydata sets `a { overflow-wrap: break-word }`) */
+table.genindextable td,
+table.genindextable td a {
+  overflow-wrap: anywhere;
+}
+/* Below pydata-sphinx-theme's lg breakpoint only, so desktop rendering is unchanged: break long
+   URLs, hashes and identifiers. Sphinx's `span.pre { white-space: nowrap }` makes inline literals
+   and autodoc signatures unbreakable, heading literals are inline-block, and field-list grid
+   items default to min-width: auto. */
+@media (max-width: 959.98px) {
   .bd-article {
     overflow-wrap: break-word;
   }
-  /* Sphinx wraps each word of inline literals and signatures in span.pre, which does not wrap */
   .bd-article span.pre {
-    white-space: pre-wrap;
+    white-space: normal;
   }
-  .bd-article table {
-    display: block;
-    overflow-x: auto;
+  .bd-article :is(h1, h2, h3, h4, h5, h6) code {
+    max-width: 100%;
+  }
+  .bd-article dl.field-list > :is(dt, dd) {
+    min-width: 0;
   }
 }
 
