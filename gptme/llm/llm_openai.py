@@ -1406,8 +1406,8 @@ def chat(
         # Match the streaming path: an incomplete response (e.g. it hit the
         # output token limit) still counts usage but is not a success.
         incomplete = _obj_get(response, "status", None) == "incomplete"
+        details = _obj_get(response, "incomplete_details", None)
         if incomplete:
-            details = _obj_get(response, "incomplete_details", None)
             logger.warning(
                 "Responses API response ended incomplete (reason=%s); "
                 "output may be truncated",
@@ -1462,6 +1462,9 @@ def chat(
                     )
 
         if not output_chunks:
+            if incomplete and _obj_get(details, "reason", None) == "max_output_tokens":
+                # A reasoning model spent the whole budget on thinking.
+                raise EmptyResponseError("length")
             raise ValueError("Responses API returned no usable output items")
         separator = "\n"
         content = separator.join(

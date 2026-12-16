@@ -858,6 +858,27 @@ def test_review_empty_phased_nonstream_still_raises(
         _generate(monkeypatch, "sdk_nonstream", [item], "terminal")
 
 
+def test_incomplete_reasoning_only_response_raises_length_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reasoning model that spent max_output_tokens thinking maps to finish_reason=length."""
+    reasoning = SimpleNamespace(type="reasoning", id="rs_1", summary=[], content=None)
+    response = SimpleNamespace(
+        status="incomplete",
+        incomplete_details=SimpleNamespace(reason="max_output_tokens"),
+        output=[reasoning],
+        usage=None,
+    )
+    client = SimpleNamespace(
+        responses=SimpleNamespace(create=Mock(return_value=response))
+    )
+    monkeypatch.setattr(llm_openai, "get_client", lambda _: client)
+    monkeypatch.setattr(llm_openai, "_is_proxy", lambda _: False)
+    with pytest.raises(llm_openai.EmptyResponseError) as exc:
+        llm_openai.chat([Message("user", "hi")], "openai/gpt-5", None)
+    assert exc.value.finish_reason == "length"
+
+
 @pytest.mark.parametrize("provider", ["subscription", "sdk", "sdk_nonstream"])
 @pytest.mark.parametrize("source", ["terminal", "deltas", "both"])
 @pytest.mark.parametrize("serialization", ["json", "toml"])
