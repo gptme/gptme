@@ -17,7 +17,23 @@ const CLOSE_HANGUP = 1000;
 const CLOSE_REFUSED = 1008;
 const CLOSE_ABANDONED = 4000;
 
+export interface SessionReview {
+  id: string;
+  owner: string;
+  host: string;
+  target: string;
+  message: string;
+  status: 'draft' | 'waiting' | 'queued' | 'discarded' | 'expired' | 'unknown';
+}
+
+function nonempty(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
 export interface UseVoiceSessionReturn {
+  review: SessionReview | null;
+  decide: (draft: SessionReview, approve: boolean) => void;
+  dismissReceipt: () => void;
   state: VoiceState;
   error: string | null;
   /** Level 0–1 from mic analyser (0 when not recording). */
@@ -32,6 +48,9 @@ export interface UseVoiceSessionReturn {
 }
 
 interface Session {
+  // Draft IDs are single-use across all connections carrying this call.
+  seenDrafts: Set<string>;
+  review: SessionReview | null;
   ws: WebSocket;
   /** Whether *ws* carries the call: its server has said "ready". */
   ready: boolean;
@@ -80,6 +99,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
   const [state, setState] = useState<VoiceState>('idle');
   const [error, setError] = useState<string | null>(null);
   const [level, setLevel] = useState(0);
+  const [review, setReview] = useState<SessionReview | null>(null);
 
   const sessionRef = useRef<Session | null>(null);
   // Incremented on each start/stop call to cancel in-flight async setup.
@@ -100,6 +120,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
     const s = sessionRef.current;
     if (!s) return;
     sessionRef.current = null;
+    setReview(null);
 
     cancelAnimationFrame(s.rafId);
     s.stream.getTracks().forEach((t) => t.stop());
@@ -186,6 +207,8 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
           // Stash session before async events can fire
           const session: Session = {
             ws: new WebSocket(url),
+            seenDrafts: new Set(),
+            review: null,
             ready: false,
             player: player!,
             audioCtx: ctx!,
@@ -234,6 +257,8 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
             clearTimeout(session.rejoinTimer);
             detach(session.ws);
             session.ready = false;
+            session.review = null;
+            setReview(null);
             if (Date.now() + REJOIN_DELAY_MS >= deadline) {
               fail('Voice connection lost');
               return;
@@ -262,6 +287,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
             ws.binaryType = 'arraybuffer';
 
             ws.onmessage = (evt) => {
+              if (sessionRef.current !== session || session.ws !== ws) return;
               if (typeof evt.data !== 'string') {
                 // Binary: raw PCM from the model
                 session.player.feed(evt.data as ArrayBuffer);
@@ -274,6 +300,12 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
                   resume_grace_seconds?: number;
                   audio?: string;
                   sample_rate?: number;
+                  id?: unknown;
+                  owner?: unknown;
+                  host?: unknown;
+                  target?: unknown;
+                  message?: unknown;
+                  status?: unknown;
                 };
                 if (msg.type === 'ready') {
                   carriesCall = true;
@@ -284,6 +316,32 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
                       ? { token: msg.resume_token, graceMs: msg.resume_grace_seconds * 1000 }
                       : null;
                   onReady();
+                } else if (carriesCall && msg.type === 'session_draft') {
+                  const { id, owner, host, target, message } = msg;
+                  if (
+                    !nonempty(id) ||
+                    !nonempty(owner) ||
+                    !nonempty(host) ||
+                    !nonempty(target) ||
+                    !nonempty(message) ||
+                    session.seenDrafts.has(id)
+                  )
+                    return;
+                  session.seenDrafts.add(id);
+                  session.review = { id, owner, host, target, message, status: 'draft' };
+                  setReview(session.review);
+                } else if (carriesCall && msg.type === 'session_receipt') {
+                  const { id, status } = msg;
+                  if (!session.review || session.review.id !== id) return;
+                  if (
+                    status !== 'queued' &&
+                    status !== 'discarded' &&
+                    status !== 'expired' &&
+                    status !== 'unknown'
+                  )
+                    return;
+                  setReview({ ...session.review, status });
+                  session.review = null;
                 } else if (msg.type === 'sound_cue') {
                   // Cues are complete PCM16 clips, usually 8 kHz, sharing the speech queue.
                   const { audio, sample_rate: rate } = msg;
@@ -361,6 +419,20 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
     cleanup();
   }, [cleanup, releasePending]);
 
+  const decide = useCallback((draft: SessionReview, approve: boolean) => {
+    const session = sessionRef.current;
+    // The rendered object must still be the one on this socket. Consume it
+    // synchronously: a second click can arrive before React re-renders.
+    if (!isLive(session) || session.review !== draft || draft.status !== 'draft') return;
+    session.review = { ...draft, status: 'waiting' };
+    setReview(session.review);
+    session.ws.send(JSON.stringify({ type: 'session_decision', id: draft.id, approve }));
+  }, []);
+
+  const dismissReceipt = useCallback(() => {
+    setReview((current) => (current === review ? null : current));
+  }, [review]);
+
   const commit = useCallback(() => {
     const session = sessionRef.current;
     if (isLive(session)) session.ws.send(JSON.stringify({ type: 'commit' }));
@@ -384,5 +456,5 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
   // which cancels any in-flight async setup that is still awaiting getUserMedia/addModule.
   useEffect(() => () => stop(), [stop]);
 
-  return { state, error, level, start, stop, commit, sendText };
+  return { state, error, level, start, stop, commit, sendText, review, decide, dismissReceipt };
 }

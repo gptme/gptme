@@ -4,7 +4,10 @@
  * Covers: state machine transitions, WebSocket lifecycle, mic level, commit signal.
  * Uses mocked AudioContext, WebSocket, navigator.mediaDevices, and AudioWorkletNode.
  */
-import { act } from '@testing-library/react';
+import '@testing-library/jest-dom';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { VoiceCallProvider, useVoiceCall } from '@/contexts/VoiceCallContext';
+import type { IApiClient } from '@/utils/api';
 import { renderHook, waitFor } from '@testing-library/react';
 import { useVoiceSession } from '../useVoiceSession';
 import { PCMPlayer } from '@/audio/pcm-player';
@@ -238,6 +241,113 @@ function pcm16Buffer(samples: number[]): ArrayBuffer {
 }
 
 // ─── Tests ──────────────────────────────────────────────────────────────────
+
+const draft = {
+  type: 'session_draft',
+  id: 'draft-1',
+  owner: 'operator',
+  host: 'build-box',
+  target: 'Fix the sidebar',
+  message: 'Keep  the spacing.\n<em>Run tests</em>',
+};
+
+function CallControls({ page }: { page: string }) {
+  const { start, stop } = useVoiceCall();
+  const client = {
+    createVoiceSession: async () => ({ provider: 'openai' }),
+    voiceWebSocketUrl: async () => 'ws://test.local/voice',
+  } as unknown as IApiClient;
+  return (
+    <>
+      <input aria-label={page} />
+      <button onClick={() => start('operator', { client })}>Call</button>
+      <button onClick={stop}>Hang up</button>
+    </>
+  );
+}
+
+describe('voice session confirmation', () => {
+  it.each([true, false])(
+    'keeps the original draft across navigation and sends only a click (approve=%s)',
+    async (approve) => {
+      const view = (page: string) => (
+        <VoiceCallProvider>
+          <CallControls key={page} page={page} />
+        </VoiceCallProvider>
+      );
+      const { rerender } = render(view('chat'));
+      fireEvent.click(screen.getByText('Call'));
+      await flushMicrotasks();
+      const input = screen.getByRole('textbox');
+      input.focus();
+      act(() => {
+        mockWs.emitReady();
+        mockWs.emit(draft);
+      });
+      expect(input).toHaveFocus();
+      fireEvent.keyDown(input, { key: 'Enter' });
+      rerender(view('settings'));
+      const panel = screen.getByRole('region', { name: 'Voice session message' });
+      expect(panel).toHaveTextContent(draft.owner);
+      expect(panel).toHaveTextContent(draft.host);
+      expect(panel).toHaveTextContent(draft.target);
+      expect(panel.textContent).toContain(draft.message);
+      expect(mockWs.sentMessages).toEqual([]);
+
+      fireEvent.click(screen.getByRole('button', { name: approve ? 'Queue message' : 'Discard' }));
+      expect(screen.queryByText('Queue message')).not.toBeInTheDocument();
+      expect(screen.getByRole('status')).toHaveTextContent('Waiting for receipt');
+      expect(mockWs.sentMessages).toEqual([
+        JSON.stringify({ type: 'session_decision', id: draft.id, approve }),
+      ]);
+      const status = approve ? 'queued' : 'discarded';
+      act(() => mockWs.emit({ type: 'session_receipt', id: draft.id, status }));
+      expect(screen.getByRole('status')).toHaveTextContent(approve ? 'Queued' : 'Discarded');
+      fireEvent.click(screen.getByText('Dismiss'));
+      expect(panel).not.toBeInTheDocument();
+    }
+  );
+
+  it('ignores malformed and premature drafts, stale decisions, double clicks and replays', async () => {
+    const { result } = renderHook(() => useVoiceSession('ws://test.local/voice'));
+    act(() => result.current.start());
+    await flushMicrotasks();
+    act(() => {
+      mockWs.emit(draft);
+      mockWs.emitReady();
+      mockWs.emit({ ...draft, host: ' ' });
+      mockWs.emit({ ...draft, message: 123 });
+    });
+    expect(result.current.review).toBeNull();
+    act(() => mockWs.emit(draft));
+    const first = result.current.review!;
+    const next = { ...draft, id: 'draft-2', target: 'Other chat' };
+    act(() => {
+      mockWs.emit(next);
+      result.current.decide(first, true);
+      mockWs.emit({ type: 'session_receipt', id: first.id, status: 'queued' });
+    });
+    expect(mockWs.sentMessages).toEqual([]);
+    const current = result.current.review!;
+    expect(current.target).toBe(next.target);
+    act(() => {
+      result.current.decide(current, false);
+      result.current.decide(current, true);
+      mockWs.emit({ type: 'session_receipt', id: next.id, status: 'invalid' });
+    });
+    expect(result.current.review?.status).toBe('waiting');
+    expect(mockWs.sentMessages).toEqual([
+      JSON.stringify({ type: 'session_decision', id: next.id, approve: false }),
+    ]);
+    act(() => {
+      mockWs.emit({ type: 'session_receipt', id: next.id, status: 'unknown' });
+      mockWs.emit(next);
+    });
+    expect(result.current.review?.status).toBe('unknown');
+    act(() => result.current.stop());
+    expect(result.current.review).toBeNull();
+  });
+});
 
 describe('useVoiceSession', () => {
   it('starts in idle state with no error', () => {
@@ -672,6 +782,37 @@ describe('useVoiceSession', () => {
       await advance(60_000);
       expect(result.current.state).toBe('recording');
       expect(sockets).toHaveLength(2);
+    });
+
+    it('never carries an old confirmation over a rejoin or hangup', async () => {
+      const { result } = await liveCall();
+      act(() => sockets[0].emit(draft));
+      const first = result.current.review!;
+      act(() => sockets[0].emitLost());
+      expect(result.current.review).toBeNull();
+      await advance(500);
+      act(() => {
+        sockets[1].emit(ready('r2', { resumed: true }));
+        sockets[1].emit(draft);
+        result.current.decide(first, true);
+      });
+      expect(result.current.review).toBeNull();
+      const next = { ...draft, id: 'next' };
+      act(() => sockets[1].emit(next));
+      const pending = result.current.review!;
+      act(() => {
+        sockets[1].emit({ type: 'session_receipt', id: next.id, status: 'expired' });
+        result.current.decide(pending, true);
+      });
+      expect(result.current.review?.status).toBe('expired');
+      act(() => sockets[1].emit({ ...draft, id: 'last' }));
+      const last = result.current.review!;
+      act(() => {
+        result.current.stop();
+        result.current.decide(last, true);
+      });
+      expect(result.current.review).toBeNull();
+      expect(sockets[1].sentMessages).toEqual([]);
     });
 
     it('uses the next token for the next loss', async () => {
