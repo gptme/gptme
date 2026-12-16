@@ -171,7 +171,8 @@ def reachable(html_dir: Path) -> dict[int, str]:
         )
 
     def ok(sel: str) -> bool:
-        s = sel
+        # [attr="a.b"] values are not class names: strip them before looking for ".name"
+        s = re.sub(r"\[(?:[^\]\"']|\"[^\"]*\"|'[^']*')*\]", "", sel)
         while (t := re.sub(r":(?:is|where|not|has)\([^()]*\)", "", s)) != s:
             s = t
         return all(n in classes for n in re.findall(r"\.(-?[A-Za-z_][\w-]*)", s))

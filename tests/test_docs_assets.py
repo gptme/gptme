@@ -94,6 +94,19 @@ def test_reachable_reads_double_and_single_quoted_content(tmp_path):
     assert {0xF013, 0xF015} <= set(sdf.reachable(root))
 
 
+def test_reachable_ignores_dots_inside_attribute_selector_values(tmp_path):
+    root = _css_page(
+        tmp_path,
+        'a[href$=".pdf"]::after { content: "\\f1c1"; }\n'
+        "a[href*='github.com']::before { content: \"\\f09b\"; }\n"
+        '.icon[data-x="a.b"]::before { content: "\\f015"; }\n'
+        '.nothere[data-x="y"]::before { content: "\\f013"; }\n',
+    )
+    cps = set(sdf.reachable(root))
+    assert {0xF1C1, 0xF09B, 0xF015} <= cps
+    assert 0xF013 not in cps  # a real class that no page uses stays unreachable
+
+
 def test_reachable_single_quoted_custom_property_used_by_content(tmp_path):
     root = _css_page(
         tmp_path,
