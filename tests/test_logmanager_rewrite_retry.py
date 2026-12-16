@@ -15,7 +15,9 @@ def _seed(path: Path) -> Log:
     return Log([Message("user", c) for c in "abc"]).write_jsonl(path)
 
 
-@pytest.mark.parametrize("shape", ["middle", "last", "replace", "insert"])
+@pytest.mark.parametrize(
+    "shape", ["middle", "last", "replace", "insert", "reconstructed"]
+)
 def test_edit_sync_retry_keeps_concurrent_tail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
 ) -> None:
@@ -26,6 +28,7 @@ def test_edit_sync_retry_keeps_concurrent_tail(
     rows = {
         "middle": [a, c],
         "last": [a, b],
+        "reconstructed": [a, b],
         "replace": [a, x, c],
         "insert": [a, x, b, c],
     }[shape]
@@ -42,6 +45,8 @@ def test_edit_sync_retry_keeps_concurrent_tail(
     expected = [m.content for m in rows] + ["foreign"]
     assert [m.content for m in Log.read_jsonl(path)] == expected
     Log.read_jsonl(path).append(Message("user", "later")).write_jsonl(path, append=True)
+    if shape == "reconstructed":
+        edited = edited.replace(messages=[a.replace(), b])
     saved = edited.append(Message("user", "next")).write_jsonl(path, append=True)
     assert [m.content for m in saved] == expected + ["later", "next"]
     assert saved.messages == Log.read_jsonl(path).messages

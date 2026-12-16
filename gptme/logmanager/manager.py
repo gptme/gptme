@@ -805,8 +805,19 @@ class Log:
                 rebase.emitted_messages[offset]
                 for offset in sorted(rebase.emitted_messages)
             )
+
+        def row_key(message: Message) -> str:
+            return json.dumps(message.to_dict(), sort_keys=True)
+
+        def row_changed(old: Message, new: Message) -> bool:
+            if old is new:
+                return False
+            # A reconstructed identical row must not move new appends ahead
+            # of the foreign tail. Keep the original identity guard for undo.
+            return rebase.edited is None or row_key(old) != row_key(new)
+
         changed = len(self.messages) < len(published_local) or any(
-            old is not new for old, new in zip(published_local, self.messages)
+            row_changed(old, new) for old, new in zip(published_local, self.messages)
         )
         if (
             target != self.persisted_path
@@ -899,10 +910,8 @@ class Log:
             # when an editor reconstructs Message objects. Only local history
             # participates in matching; identical foreign rows stay untouched.
             matcher = SequenceMatcher(
-                a=[
-                    json.dumps(msg.to_dict(), sort_keys=True) for msg in published_local
-                ],
-                b=[json.dumps(msg.to_dict(), sort_keys=True) for msg in self.messages],
+                a=[row_key(msg) for msg in published_local],
+                b=[row_key(msg) for msg in self.messages],
                 autojunk=False,
             )
             replacements: dict[int, list[Message]] = {
