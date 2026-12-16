@@ -3957,7 +3957,7 @@ def execute_shell(
         and background_value.lower() in {"1", "true", "yes", "on"}
     )
 
-    # The unambiguous stop control never falls through to Bash, even for an
+    # A standalone stop control never falls through to Bash, even for an
     # unknown job. Retain the old standalone ``kill N`` form for compatibility.
     if match := re.fullmatch(r"job-kill (\d+)", cmd_stripped):
         yield from execute_kill_command(match.group(1))

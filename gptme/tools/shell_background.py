@@ -2375,7 +2375,8 @@ def background_job_wait_hook(
                             "system",
                             f"Background wait timed out after {limit:g}s; {len(pending)} job(s) still pending. "
                             "Automatic waiting is disabled for these jobs; late completions will still be reported. "
-                            "Use `output <id>`, `wait <id> [timeout]`, or `kill <id>` as needed.",
+                            "Use `output <id>`, `wait <id> [timeout]`, or `job-kill <id>` "
+                            "(each as the entire shell command) as needed.",
                         )
                     ]
                     break
