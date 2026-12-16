@@ -214,6 +214,7 @@ def test_btw_shows_answer_in_json_mode_without_saving(
     capsys: pytest.CaptureFixture[str],
     restore_output_format,
 ):
+    """The command wrapper makes one event; the answer must not be a nested event."""
     import json
 
     restore_output_format("json")
@@ -222,24 +223,32 @@ def test_btw_shows_answer_in_json_mode_without_saving(
     _run_real_reply(manager, "It is a state machine.")
 
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert any(
-        e.get("role") == "assistant" and "state machine" in e.get("content", "")
-        for e in events
-    )
+    # The only assistant event is the wrapper's, carrying the plain answer text.
+    assert [e["content"] for e in events if e["role"] == "assistant"] == [
+        "It is a state machine."
+    ]
     assert len(manager.log.messages) == before_len
 
 
 def test_btw_disables_anthropic_native_web_search(
     manager: LogManager, monkeypatch: pytest.MonkeyPatch
 ):
-    """The Anthropic adapter adds web search from this env var even with tools=None."""
+    """The Anthropic adapter adds web search from an env var even with tools=None.
+
+    Runs the adapter's real payload builder inside /btw's reply() call, and
+    checks the process environment is never touched.
+    """
     import os
 
-    monkeypatch.setenv("GPTME_ANTHROPIC_WEB_SEARCH", "true")
-    seen: list[str | None] = []
+    from gptme.llm.llm_anthropic import _prepare_messages_for_api
 
-    def fake_reply(*args, **kwargs):
-        seen.append(os.environ.get("GPTME_ANTHROPIC_WEB_SEARCH"))
+    monkeypatch.setenv("GPTME_ANTHROPIC_WEB_SEARCH", "true")
+    env_before = dict(os.environ)
+    seen: list[list | None] = []
+
+    def fake_reply(msgs, *args, **kwargs):
+        assert dict(os.environ) == env_before
+        seen.append(_prepare_messages_for_api(msgs, None)[2])
         return Message("assistant", "ok")
 
     model = get_model("openai/gpt-4o")
@@ -249,5 +258,9 @@ def test_btw_disables_anthropic_native_web_search(
     ):
         assert _run_btw(manager, "/btw what pattern are we using?")
 
-    assert seen == [""]
-    assert os.environ["GPTME_ANTHROPIC_WEB_SEARCH"] == "true"
+    assert seen == [None]
+    # Outside /btw the same call still offers native search.
+    after = _prepare_messages_for_api(
+        [Message("system", "sys"), Message("user", "hi")], None
+    )[2]
+    assert after is not None and after[0]["name"] == "web_search"

@@ -6,6 +6,7 @@ import time
 import zlib
 from bisect import bisect_right
 from collections.abc import Callable, Generator, Iterable
+from contextlib import contextmanager
 from dataclasses import replace
 from functools import wraps
 from pathlib import Path
@@ -107,6 +108,21 @@ _is_proxy: bool = False
 # Thread-local absolute deadline for thread-mode subagent requests. The absolute
 # value lets each request and retry recompute its shrinking remaining budget.
 _subagent_deadline = threading.local()
+
+# Per-thread opt-out of the native web search tool, so a caller can offer no
+# tools for one request without touching process-wide environment variables.
+_native_web_search_off = threading.local()
+
+
+@contextmanager
+def native_web_search_disabled() -> Generator[None, None, None]:
+    """Skip the native web search tool for requests made by this thread."""
+    previous = getattr(_native_web_search_off, "value", False)
+    _native_web_search_off.value = True
+    try:
+        yield
+    finally:
+        _native_web_search_off.value = previous
 
 
 def set_subagent_request_deadline(deadline: float | None) -> None:
@@ -2159,7 +2175,9 @@ def _prepare_messages_for_api(
     tools_dict = [_spec2tool(tool) for tool in tools] if tools else None
 
     # Add native web search tool if enabled
-    web_search_enabled = os.environ.get("GPTME_ANTHROPIC_WEB_SEARCH", "").lower() in (
+    web_search_enabled = not getattr(
+        _native_web_search_off, "value", False
+    ) and os.environ.get("GPTME_ANTHROPIC_WEB_SEARCH", "").lower() in (
         "1",
         "true",
         "yes",
