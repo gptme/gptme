@@ -122,18 +122,56 @@ def test_non_interactive_and_queued_prompts_are_left_alone():
 
 
 def test_complete_interactive_nudge_defers_to_this_hook():
-    """With `complete` loaded in interactive -y, a cut-off reply is nudged once."""
-    manager = _manager([Message("user", "build it"), Message("assistant", CUT_OFF)])
-    assert (
-        list(
+    """With the core hook registered, `complete` does not nudge a cut-off reply twice."""
+    from gptme.hooks import clear_hooks
+    from gptme.hooks.cut_off_reply import register as register_cut_off_reply
+
+    clear_hooks()
+    try:
+        register_cut_off_reply()
+        manager = _manager([Message("user", "build it"), Message("assistant", CUT_OFF)])
+        assert (
+            list(
+                auto_reply_hook(
+                    manager, interactive=True, prompt_queue=[], no_confirm=True
+                )
+            )
+            == []
+        )
+    finally:
+        clear_hooks()
+
+
+def test_complete_nudge_still_fires_when_core_hook_is_not_registered():
+    """A HOOK_ALLOWLIST that drops the core hook must not silence the nudge (#6387)."""
+    from gptme.hooks import clear_hooks
+
+    clear_hooks()
+    try:
+        manager = _manager([Message("user", "build it"), Message("assistant", CUT_OFF)])
+        out = list(
             auto_reply_hook(manager, interactive=True, prompt_queue=[], no_confirm=True)
         )
-        == []
-    )
+        assert len(out) == 1
+        assert isinstance(out[0], Message)
+        assert "No tool call detected" in out[0].content
+    finally:
+        clear_hooks()
 
 
-def test_registered_by_default():
+def test_registered_by_default(monkeypatch):
+    from types import SimpleNamespace
+
     from gptme.hooks import HookType, clear_hooks, get_hooks, init_hooks
+
+    # Hermetic: no HOOK_ALLOWLIST from the environment or the user/project config,
+    # which would make "registered by default" depend on the developer's machine.
+    monkeypatch.delenv("HOOK_ALLOWLIST", raising=False)
+    monkeypatch.delenv("GPTME_HOOK_ALLOWLIST", raising=False)
+    monkeypatch.setattr(
+        "gptme.config.get_config",
+        lambda: SimpleNamespace(get_env=lambda key, default=None: default),
+    )
 
     clear_hooks()
     try:

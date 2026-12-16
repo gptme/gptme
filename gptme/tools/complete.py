@@ -829,9 +829,15 @@ def _auto_reply_nudge_interactive(
     if tool_uses:
         return  # Has tools, no need to nudge
 
+    from ..hooks import HookType, get_hooks
     from ..hooks.cut_off_reply import cut_off_reply_hint
 
-    if cut_off_reply_hint(last_assistant_msg):
+    # Defer only when the core hook is actually registered and enabled: a
+    # HOOK_ALLOWLIST config that excludes it must not silence the nudge too.
+    if cut_off_reply_hint(last_assistant_msg) and any(
+        hook.name == "cut_off_reply" and hook.enabled
+        for hook in get_hooks(HookType.LOOP_CONTINUE)
+    ):
         return  # The core cut_off_reply hook owns cut-off replies (#6382)
 
     # Count existing nudges — only nudge once per think-only sequence
