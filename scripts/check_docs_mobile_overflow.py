@@ -96,7 +96,8 @@ def load(page: Page, url: str) -> str | None:
     # measured as its placeholder text, which only wraps.
     try:
         page.wait_for_function(
-            "() => !document.querySelector('pre.mermaid:not([data-processed])')",
+            "() => [...document.querySelectorAll('pre.mermaid')].every("
+            "el => el.querySelector('svg') || el.hasAttribute('data-mermaid-render-failed'))",
             timeout=MERMAID_WAIT_MS,
         )
     except PlaywrightError:
