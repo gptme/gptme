@@ -140,11 +140,18 @@ def _statement_copies_stdin(node: "Node") -> bool:
 def _captured(node: "Node") -> list[tuple[int, int, bytes]]:
     """Substitutions in a command that capture the stdin the command inherited."""
     found: list[tuple[int, int, bytes]] = []
+    called = _called_names(node)
     pending = list(node.named_children)
     while pending:
         child = pending.pop()
         if child.type == "function_definition":
-            continue  # Defining a function does not execute its substitutions.
+            # Defining a function does not execute its substitutions, but
+            # calling it does: inspect the body of any function that is called.
+            fname = child.child_by_field_name("name")
+            if fname is None or (fname.text or b"") not in called:
+                continue
+            pending.extend(child.named_children)
+            continue
         is_text = child.type == "command_substitution"
         if (
             is_text
@@ -158,9 +165,21 @@ def _captured(node: "Node") -> list[tuple[int, int, bytes]]:
     return found
 
 
+def _called_names(node: "Node") -> set[bytes]:
+    """Every command name invoked anywhere under ``node``."""
+    names: set[bytes] = set()
+    pending = [node]
+    while pending:
+        child = pending.pop()
+        if child.type == "command_name":
+            names.add(child.text or b"")
+        pending.extend(child.named_children)
+    return names
+
+
 def _words_with_markers(
     node: "Node", captured: list[tuple[int, int, bytes]]
-) -> list[str]:
+) -> list[str] | None:
     """`_words` with the captured substitutions replaced by their markers."""
     from ._credential_output import _command_words_only, _glued_descriptors
 
@@ -181,7 +200,9 @@ def _words_with_markers(
     try:
         return _command_words_only(shlex.split(text.decode()))
     except ValueError:
-        return []
+        # bash accepts quoting shlex cannot split (e.g. ANSI-C ``$'\\''``).
+        # The command captures piped stdin, so refuse rather than fail open.
+        return None
 
 
 def _is_code(words: list[str]) -> bool:
@@ -222,6 +243,9 @@ def _is_code(words: list[str]) -> bool:
 def captured_stdin_reason(node: "Node") -> str | None:
     """Refuse `eval "$(cat)"`, `sh -c "$(cat)"` and `source <(cat)` on a pipe."""
     captured = _captured(node)
-    if captured and _is_code(_words_with_markers(node, captured)):
+    if not captured:
+        return None
+    words = _words_with_markers(node, captured)
+    if words is None or _is_code(words):
         return REASON
     return None

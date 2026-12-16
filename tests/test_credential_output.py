@@ -1149,6 +1149,10 @@ def test_unknown_shells_and_wrappers_reading_a_pipe_are_refused(command):
         "echo env | . <(cat /dev/stdin)",
         "echo env | bash <(cat)",
         "echo env | $(cat)",
+        # A called function's body runs, so its capture counts.
+        'echo env | eval "$(f() { echo "$(cat)"; }; f)"',
+        # Quoting bash accepts but shlex cannot split must not fail open.
+        "echo env | eval \"$(cat)\" $'#\\''",
     ],
 )
 def test_captured_stdin_run_as_code_is_refused(command):
