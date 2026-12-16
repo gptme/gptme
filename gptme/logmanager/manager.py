@@ -2029,6 +2029,19 @@ class LogManager:
             sync: Sync written transcripts, recovery logs and namespace before
                 returning. POSIX barrier failures propagate to the caller.
         """
+        try:
+            self._write_once(branches=branches, sync=sync)
+        except BlockingIOError as exc:
+            if exc.errno != errno.EAGAIN:
+                raise
+            # A concurrent writer won every bounded re-read in Log._write_jsonl.
+            # That is a lost race, not something the CLI or server caller can
+            # act on, so try once more. Each persisted part records its own
+            # progress, so a repeat skips what the first attempt already wrote.
+            logger.info("Transcript changed during write; retrying once: %s", exc)
+            self._write_once(branches=branches, sync=sync)
+
+    def _write_once(self, branches: bool, sync: bool) -> None:
         self._require_writable_transcript()
         # create directory if it doesn't exist
         Path(self.logfile).parent.mkdir(parents=True, exist_ok=True)
