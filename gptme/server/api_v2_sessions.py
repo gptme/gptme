@@ -48,8 +48,6 @@ def _safe_session_id_for_log(session_id: str, max_len: int = 80) -> str:
 from .approval_policy import (
     APPROVAL_POLICIES,
     POLICY_ASK,
-    SOURCE_RISK_CLASS,
-    SOURCE_SESSION_POLICY,
     SOURCE_TURN,
     revoke_policy_approvals,
     save_approval_policy,
@@ -74,7 +72,7 @@ from .openapi_docs import (
 
 # Re-export public symbols so existing imports (e.g. ``from .api_v2_sessions
 # import SessionManager``) continue to work without changes.
-from .risk_approval import assess_tool_risk
+from .risk_approval import approval_fields, assess_tool_risk
 from .session_cwd import start_cwd
 from .session_models import (
     ConversationSession,
@@ -1478,18 +1476,7 @@ def api_conversation_rerun(conversation_id: str):
                     tool_id=tool_id,
                     tooluse=tooluse,
                     workspace=chat_config.workspace,
-                    auto_confirm=turn_auto or policy_auto or risk is not None,
-                    approval_source=(
-                        SOURCE_TURN
-                        if turn_auto
-                        else SOURCE_SESSION_POLICY
-                        if policy_auto
-                        else SOURCE_RISK_CLASS
-                        if risk
-                        else None
-                    ),
-                    risk_class=risk.risk_class if risk else None,
-                    approval_reason=risk.reason if risk else None,
+                    **approval_fields(turn_auto, policy_auto, risk),
                     assistant_msg_timestamp=last_assistant.timestamp,
                     step_seq=session.step_seq,
                 )

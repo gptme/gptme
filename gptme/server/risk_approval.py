@@ -32,11 +32,13 @@ import os
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from ..config import get_config
 from ..hooks.guardrails import _tool_block_reason
 from ..tools import get_tool
 from ..tools.base import ToolUse, get_path
+from .approval_policy import SOURCE_RISK_CLASS, SOURCE_SESSION_POLICY, SOURCE_TURN
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +76,25 @@ class RiskAssessment:
 
     risk_class: str
     reason: str
+
+
+def approval_fields(
+    turn_auto: bool, policy_auto: bool, risk: RiskAssessment | None
+) -> dict[str, Any]:
+    """``ToolExecution`` approval fields: the turn grant, then the session
+    policy, then the risk class decide whether a call runs without a prompt."""
+    return {
+        "auto_confirm": turn_auto or policy_auto or risk is not None,
+        "approval_source": SOURCE_TURN
+        if turn_auto
+        else SOURCE_SESSION_POLICY
+        if policy_auto
+        else SOURCE_RISK_CLASS
+        if risk
+        else None,
+        "risk_class": risk.risk_class if risk else None,
+        "approval_reason": risk.reason if risk else None,
+    }
 
 
 def auto_approve_mode() -> str:
