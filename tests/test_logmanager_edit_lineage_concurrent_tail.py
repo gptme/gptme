@@ -261,3 +261,29 @@ def test_edit_merged_with_legacy_rows_keeps_edit_for_the_writer(tmp_path: Path):
 
     writer.append(Message("assistant", "d"))
     assert _contents(path) == ["a longer edit", "b", "c", "d"]
+
+
+def test_tail_cursor_offsets_ignore_a_bom_only_line(tmp_path: Path):
+    """A line holding only a BOM is not a row to `_parse_jsonl_message`, so the
+    cursor offsets must not count it either (gptme/gptme#6373 P2: the row
+    counts disagreed and `_tail_cursors` published no cursor at all)."""
+    logdir = tmp_path / "conv"
+    logdir.mkdir()
+    path = logdir / "conversation.jsonl"
+    rows = [Message("user", "a"), Message("assistant", "b")]
+    path.write_bytes(
+        b"\xef\xbb\xbf\n"
+        + "".join(json.dumps(row.to_dict()) + "\n" for row in rows).encode()
+    )
+    editor = LogManager.load(logdir, lock=False)
+    first = LogManager.load(logdir, lock=False)
+    second = LogManager.load(logdir, lock=False)
+    first.append(Message("user", "c"))
+    second.append(Message("user", "e"))
+
+    edited = list(editor.log)
+    edited[0] = edited[0].replace(content="a longer edit")
+    editor.edit(edited)
+
+    first.append(Message("assistant", "d"))
+    assert [c for c in _contents(path) if c] == ["a longer edit", "b", "c", "e", "d"]

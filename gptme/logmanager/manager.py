@@ -586,12 +586,14 @@ class Log:
 
     def _tail_cursors(self, merged: "_MergedSnapshot", raw: bytes) -> list[bytes]:
         """Snapshot ids at each row boundary strictly inside the foreign tail."""
-        # Blank lines count toward the byte offset but are not rows.
+        # Blank lines count toward the byte offset but are not rows. A line
+        # holding only a BOM is blank to `_parse_jsonl_message`, which strips
+        # it first, so strip it here too or the row counts disagree.
         ends: list[int] = []
         offset = 0
         for line in raw.splitlines(keepends=True):
             offset += len(line)
-            if line.strip():
+            if line.removeprefix(b"\xef\xbb\xbf").strip():
                 ends.append(offset)
         if len(ends) != len(merged.messages):
             return []
