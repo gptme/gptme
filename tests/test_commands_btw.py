@@ -254,6 +254,65 @@ def test_btw_hides_thinking_block_and_signature(
     assert thinking not in out
 
 
+@pytest.mark.parametrize("fmt", ["quiet", "json"])
+def test_btw_hides_reasoning_that_contains_closing_tag(
+    manager: LogManager,
+    capsys: pytest.CaptureFixture[str],
+    restore_output_format,
+    fmt: str,
+):
+    """Reasoning may quote </think>; the framed block still ends at its footer."""
+    from gptme.llm.llm_anthropic import _thinking_footer
+
+    thinking = "The parser closes blocks at </think> and then continues."
+    footer = _thinking_footer("c2lnbmF0dXJl" * 20, thinking)
+    streamed = f"<think>\n{thinking}\n{footer}\n</think>\n\nIt is a state machine."
+    restore_output_format(fmt)
+
+    _run_real_reply(manager, streamed)
+
+    out = capsys.readouterr().out
+    assert "It is a state machine." in out
+    assert "think-sig" not in out
+    assert "and then continues" not in out
+
+
+@pytest.mark.parametrize("fmt", ["quiet", "json"])
+def test_btw_keeps_literal_think_tags_in_answer(
+    manager: LogManager,
+    capsys: pytest.CaptureFixture[str],
+    restore_output_format,
+    fmt: str,
+):
+    """An answer explaining the tag syntax is not reasoning and must survive."""
+    streamed = "Wrap it like <think>reasoning</think> and put the answer after."
+    restore_output_format(fmt)
+
+    _run_real_reply(manager, streamed)
+
+    assert streamed in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fmt", ["quiet", "json"])
+def test_btw_hides_redacted_and_unfinished_reasoning(
+    manager: LogManager,
+    capsys: pytest.CaptureFixture[str],
+    restore_output_format,
+    fmt: str,
+):
+    restore_output_format(fmt)
+    _run_real_reply(
+        manager, "<think redacted>\nopaque\n</think redacted>\n\nVisible answer."
+    )
+    out = capsys.readouterr().out
+    assert "Visible answer." in out
+    assert "opaque" not in out
+
+    # Cut off by max_tokens mid-reasoning: nothing of it is shown.
+    _run_real_reply(manager, "<think>\nstill reasoning when the budget ran out")
+    assert "still reasoning" not in capsys.readouterr().out
+
+
 def test_btw_disables_anthropic_native_web_search(
     manager: LogManager, monkeypatch: pytest.MonkeyPatch
 ):

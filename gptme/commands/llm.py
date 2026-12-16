@@ -437,11 +437,26 @@ _BTW_INSTRUCTION = (
 )
 
 
-# Anthropic thinking blocks are streamed into the content as
-# "<think>...<!-- think-sig: ... -->\n</think>"; none of it belongs in the answer.
-_THINK_BLOCK_RE = re.compile(
-    r"<think(?: redacted)?>.*?</think(?: redacted)?>\s*", re.DOTALL
-)
+# Redacted thinking is opaque: "<think redacted>\n...\n</think redacted>".
+_REDACTED_THINK_RE = re.compile(r"<think redacted>.*?</think redacted>\s*", re.DOTALL)
+
+
+def _answer_without_thinking(content: str) -> str:
+    """The answer text with the model's reasoning blocks removed.
+
+    Anthropic thinking is streamed into the content as length-framed
+    ``<think>...<!-- think-sig: ... -->`` blocks. Reuse the adapter's own
+    parser: reasoning may contain ``</think>`` itself, and a literal
+    ``<think>`` example in the answer must survive.
+    """
+    from ..llm.llm_anthropic import _extract_thinking_content  # fmt: skip
+
+    text = _REDACTED_THINK_RE.sub("", content)
+    text = _extract_thinking_content(text)[1].strip()
+    # A reply cut off by max_tokens mid-reasoning leaves an unclosed leading block.
+    if text.startswith(("<think>", "<think redacted>")):
+        return ""
+    return text
 
 
 @command("btw")
@@ -489,7 +504,7 @@ def cmd_btw(ctx: CommandContext) -> None:
     # Reasoning models embed <think> blocks (with signature comments) in the
     # content; drop them so only the answer is shown.
     if is_output_json() or is_output_quiet():
-        print(_THINK_BLOCK_RE.sub("", answer.content).strip())
+        print(_answer_without_thinking(answer.content))
 
 
 def _print_available_models() -> None:
