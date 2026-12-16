@@ -22,6 +22,12 @@ table.genindextable td a {
 .bd-article table.wide-comparison {
   font-size: 0.9em;
 }
+/* System fonts vary by reader (the docs use system-ui), and with wider fallbacks such as DejaVu Sans the
+   9 header words still need ~38 px more than the column. Tighter cell padding fits every font tested. */
+.bd-article table.wide-comparison :is(td, th) {
+  padding-left: 0.35rem;
+  padding-right: 0.35rem;
+}
 /* Below pydata-sphinx-theme's lg breakpoint only, so desktop rendering is unchanged: break long
    URLs, hashes and identifiers. Sphinx's `span.pre { white-space: nowrap }` makes inline literals
    and autodoc signatures unbreakable, heading literals are inline-block, and field-list grid
