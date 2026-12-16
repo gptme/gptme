@@ -2663,6 +2663,7 @@ def _finish_worker_shell(shell: ShellSession) -> None:
                 if running is not None
                 else "builtin wait; (exit 1)"
             )
+            returncode: int | None
             if running == "":
                 returncode, stdout, stderr = -1, "", ""
             else:
