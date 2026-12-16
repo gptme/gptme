@@ -25,6 +25,12 @@ from contextvars import copy_context
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 
+from ...llm.request_cancel import (
+    RequestAborted,
+    bind_thread_request_cancel,
+    register_thread_request_cancel,
+    release_thread_request_cancel,
+)
 from ...llm.retry_abort import bind_thread_generation, release_thread
 from ...message import Message
 from ...prompt_queue import drain_steer_prompts
@@ -2196,6 +2202,7 @@ def _run_planner(
                 # Bind retry generation at thread birth so test-teardown
                 # interrupts abort backoffs even post-teardown (see retry_abort).
                 bind_thread_generation()
+                bind_thread_request_cancel()
                 _sem = get_slot_sem()
                 _sem.acquire()
                 try:
@@ -2206,22 +2213,26 @@ def _run_planner(
                                 f"executor {executor_agent_id}"
                             )
                             return
-                    _create_subagent_thread(
-                        parent_tool_allowlist=parent_tool_allowlist,
-                        prompt=prompt,
-                        logdir=log_dir,
-                        model=model,
-                        context_mode=context_mode,
-                        context_include=context_include,
-                        workspace=ws,
-                        target="planner",
-                        profile_name=subtask_profile,
-                        agent_id=executor_agent_id,
-                        redact_secrets=redact_secrets,
-                        context_window=context_window,
-                        reasoning_effort=reasoning_effort,
-                    )
+                    try:
+                        _create_subagent_thread(
+                            parent_tool_allowlist=parent_tool_allowlist,
+                            prompt=prompt,
+                            logdir=log_dir,
+                            model=model,
+                            context_mode=context_mode,
+                            context_include=context_include,
+                            workspace=ws,
+                            target="planner",
+                            profile_name=subtask_profile,
+                            agent_id=executor_agent_id,
+                            redact_secrets=redact_secrets,
+                            context_window=context_window,
+                            reasoning_effort=reasoning_effort,
+                        )
+                    except RequestAborted:
+                        return
                 finally:
+                    release_thread_request_cancel()
                     release_thread()
                     try:
                         _cleanup_isolation(cleanup_subagent)
@@ -2255,6 +2266,7 @@ def _run_planner(
             )
             # Register subagent BEFORE starting thread to avoid race condition
             # (matches pattern in api.py — thread closure may look up _subagents)
+            register_thread_request_cancel(t)
             with _subagents_lock:
                 _subagents.append(sa)
             persist_subagent_meta(sa)

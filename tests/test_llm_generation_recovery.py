@@ -239,7 +239,7 @@ def test_openai_429_retries_only_transient_errors(
         return httpx.Response(429, json={"error": body})
 
     monkeypatch.setattr(llm_openai, "get_max_retries", lambda: 3)
-    monkeypatch.setattr(llm_openai, "backoff_wait", lambda *args: False)
+    monkeypatch.setattr(llm_openai, "backoff_wait", lambda *args, **kwargs: False)
     messages = [Message("user", "hi")]
     transport = httpx.MockTransport(respond)
     with OpenAI(
