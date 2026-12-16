@@ -44,6 +44,21 @@ from .types import (
 
 logger = logging.getLogger(__name__)
 
+_REMOVED_HOOK_NAMES = ("message.transform", "tool.transform", "generation.interrupt")
+
+
+def registration_hook_type(value: str | HookType) -> HookType:
+    """Give plugins a migration path for the three retired hook names."""
+    try:
+        return HookType(value)
+    except ValueError:
+        if value in _REMOVED_HOOK_NAMES:
+            raise ValueError(
+                f"hook type {value!r} was removed. See "
+                "https://gptme.org/docs/hooks.html#unfired-hook-types"
+            ) from None
+        raise ValueError(f"unknown hook type {value!r}") from None
+
 
 def _filter_kwargs_for_hook(hook: Hook, kwargs: dict[str, Any]) -> dict[str, Any]:
     """Return kwargs accepted by a hook, preserving **kwargs-compatible hooks."""
@@ -135,9 +150,9 @@ class HookRegistry:
         """
         # Untyped plugins may bypass ToolSpec and pass string values directly.
         try:
-            hook_type = HookType(hook_type)
-        except ValueError:
-            logger.warning("Skipping hook '%s': unknown hook type %r", name, hook_type)
+            hook_type = registration_hook_type(hook_type)
+        except ValueError as exc:
+            logger.warning("Skipping hook '%s': %s", name, exc)
             return
         with self._lock:
             if hook_type not in self.hooks:

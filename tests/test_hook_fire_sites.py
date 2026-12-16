@@ -204,7 +204,8 @@ def test_removed_hooks_do_not_disable_other_tool_hooks(
     with pytest.raises(ValueError, match="not a valid HookType"):
         HookType(value)
     register_hook("legacy.direct", cast(HookType, value), noop)
-    assert "legacy.direct" in caplog.text and value in caplog.text
+    warning = f"hook type {value!r} was removed. See https://gptme.org/docs/hooks.html#unfired-hook-types"
+    assert "legacy.direct" in caplog.text and warning in caplog.text
     assert all(h.name != "legacy.direct" for h in get_hooks())
     caplog.clear()
     tool = ToolSpec(
@@ -217,10 +218,23 @@ def test_removed_hooks_do_not_disable_other_tool_hooks(
     )
     try:
         tool.register_hooks()
-        assert value in caplog.text
+        assert warning in caplog.text
         assert any(h.name == "legacy.live" for h in get_hooks(HookType.TURN_POST))
     finally:
         unregister_hook("legacy.live", HookType.TURN_POST)
+
+
+def test_unknown_hook_is_not_reported_as_removed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from typing import cast
+    from unittest.mock import Mock
+
+    from gptme.hooks import get_hooks
+
+    register_hook("typo", cast(HookType, "turn.typo"), Mock())
+    assert "unknown hook type 'turn.typo'" in caplog.text
+    assert all(h.name != "typo" for h in get_hooks())
 
 
 def test_registering_fired_hook_type_does_not_warn(caplog):
