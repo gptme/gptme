@@ -345,6 +345,8 @@ describe('voice session confirmation', () => {
     });
     expect(result.current.review?.status).toBe('unknown');
     act(() => result.current.stop());
+    expect(result.current.review?.status).toBe('unknown');
+    act(() => result.current.dismissReceipt());
     expect(result.current.review).toBeNull();
   });
 });
@@ -849,6 +851,28 @@ describe('useVoiceSession', () => {
         expect(result.current.review).toBeNull();
       }
     );
+
+    it('defers a second draft through an approval, disconnect and late receipt', async () => {
+      const { result } = await liveCall();
+      act(() => sockets[0].emit(draft));
+      act(() => {
+        result.current.decide(result.current.review!, true);
+        sockets[0].emit({ ...draft, id: 'later' });
+      });
+      expect(result.current.review).toMatchObject({ id: draft.id, status: 'waiting' });
+      act(() => sockets[0].emitLost());
+      await advance(500);
+      act(() => {
+        sockets[1].emit(ready('r2', { resumed: true }));
+        sockets[1].emit({ ...draft, id: 'latest' });
+      });
+      expect(result.current.review).toMatchObject({ id: draft.id, status: 'unknown' });
+      act(() => sockets[1].emit({ type: 'session_receipt', id: draft.id, status: 'queued' }));
+      expect(result.current.review).toMatchObject({ id: draft.id, status: 'queued' });
+      act(() => result.current.dismissReceipt());
+      expect(result.current.review).toMatchObject({ id: 'latest', status: 'draft' });
+      expect(sockets[1].sentMessages).toEqual([]);
+    });
 
     it('uses the next token for the next loss', async () => {
       const { result } = await liveCall();

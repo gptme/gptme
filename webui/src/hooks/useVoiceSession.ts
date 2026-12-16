@@ -51,6 +51,7 @@ interface Session {
   // Draft IDs are single-use across all connections carrying this call.
   seenDrafts: Set<string>;
   awaitingApprovalReceipt: boolean;
+  deferredDraft: SessionReview | null;
   review: SessionReview | null;
   ws: WebSocket;
   /** Whether *ws* carries the call: its server has said "ready". */
@@ -120,8 +121,9 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
   // A click can reach the server just before a disconnect. Never invite a
   // retry by dropping that decision. Keep its id for a late receipt on rejoin.
   const loseReview = useCallback((session: Session) => {
+    session.deferredDraft = null;
     session.review =
-      session.review && session.awaitingApprovalReceipt
+      session.review && (session.awaitingApprovalReceipt || session.review.status === 'unknown')
         ? { ...session.review, status: 'unknown' }
         : null;
     setReview(session.review);
@@ -220,6 +222,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
             ws: new WebSocket(url),
             seenDrafts: new Set(),
             awaitingApprovalReceipt: false,
+            deferredDraft: null,
             review: null,
             ready: false,
             player: player!,
@@ -339,11 +342,32 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
                   )
                     return;
                   session.seenDrafts.add(id);
-                  session.awaitingApprovalReceipt = false;
-                  session.review = { id, owner, host, target, message, status: 'draft' };
+                  const proposal: SessionReview = {
+                    id,
+                    owner,
+                    host,
+                    target,
+                    message,
+                    status: 'draft',
+                  };
+                  // Do not hide an approval in flight or an unresolved outcome.
+                  // Only the latest proposal can still be active on the server.
+                  if (
+                    session.awaitingApprovalReceipt ||
+                    session.review?.status === 'unknown' ||
+                    session.deferredDraft
+                  ) {
+                    session.deferredDraft = proposal;
+                    return;
+                  }
+                  session.review = proposal;
                   setReview(session.review);
                 } else if (carriesCall && msg.type === 'session_receipt') {
                   const { id, status } = msg;
+                  if (session.deferredDraft && session.deferredDraft.id === id) {
+                    if (status === 'expired') session.deferredDraft = null;
+                    return;
+                  }
                   if (!session.review || session.review.id !== id) return;
                   if (
                     status !== 'queued' &&
@@ -352,9 +376,10 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
                     status !== 'unknown'
                   )
                     return;
-                  setReview({ ...session.review, status });
+                  const receipt: SessionReview = { ...session.review, status };
+                  setReview(receipt);
                   session.awaitingApprovalReceipt = false;
-                  session.review = null;
+                  session.review = session.deferredDraft || status === 'unknown' ? receipt : null;
                 } else if (msg.type === 'sound_cue') {
                   // Cues are complete PCM16 clips, usually 8 kHz, sharing the speech queue.
                   const { audio, sample_rate: rate } = msg;
@@ -445,9 +470,18 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
 
   const dismissReceipt = useCallback(() => {
     const session = sessionRef.current;
-    if (session && session.review === review && review?.status === 'unknown') {
-      session.review = null;
+    if (
+      session &&
+      session.review === review &&
+      review &&
+      review.status !== 'draft' &&
+      review.status !== 'waiting'
+    ) {
+      session.review = session.deferredDraft;
+      session.deferredDraft = null;
       session.awaitingApprovalReceipt = false;
+      setReview(session.review);
+      return;
     }
     setReview((current) => (current === review ? null : current));
   }, [review]);
