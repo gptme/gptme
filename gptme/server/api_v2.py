@@ -4992,30 +4992,10 @@ def _persist_subscription_default_model(provider: str, app: flask.Flask) -> str 
 
 
 def _is_headless_server() -> bool:
-    """Return True if no interactive browser is available on the server host.
+    """Return True if no interactive browser is available on the server host."""
+    from ..util.headless import is_headless
 
-    ``BROWSER`` is an explicit override (the user named a browser command).
-    CI, ``GPTME_HEADLESS``, SSH without a display, Windows services, and
-    Unix hosts without ``DISPLAY``/``WAYLAND_DISPLAY`` are treated as
-    headless. macOS/Windows desktops are not assumed to always have a
-    browser — remote/service sessions still count as headless.
-    """
-    import sys
-
-    if os.environ.get("BROWSER"):
-        return False
-    if os.environ.get("CI") or os.environ.get("GPTME_HEADLESS"):
-        return True
-    has_display = any(os.environ.get(v) for v in ("DISPLAY", "WAYLAND_DISPLAY"))
-    if (
-        os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT")
-    ) and not has_display:
-        return True
-    if sys.platform == "win32":
-        return os.environ.get("SESSIONNAME", "").lower() == "services"
-    if sys.platform == "darwin":
-        return False
-    return not has_display
+    return is_headless()
 
 
 def _run_subscription_oauth(task_id: str, provider: str, app: flask.Flask) -> None:

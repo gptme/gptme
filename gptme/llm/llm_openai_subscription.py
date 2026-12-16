@@ -218,13 +218,26 @@ class _OAuthCallbackHandler(http.server.BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         params = parse_qs(parsed.query)
 
-        # Validate state parameter to prevent CSRF attacks
+        # Browsers also ask for /favicon.ico and similar; only the callback path counts.
+        if parsed.path != OAUTH_CALLBACK_PATH:
+            self.send_response(404)
+            self.end_headers()
+            return
+
+        # Validate the state parameter (CSRF protection). A mismatch is rejected
+        # but doesn't end the flow: it's usually a tab left over from an earlier
+        # attempt, and the real callback may still arrive.
         received_state = params.get("state", [None])[0]
         if received_state != _OAuthCallbackHandler.expected_state:
-            _OAuthCallbackHandler.error = (
-                "Invalid state parameter (possible CSRF attack)"
+            print(
+                "   Ignored a sign-in callback from a different attempt "
+                "(state mismatch). Use the URL printed most recently.",
+                flush=True,
             )
-            self._send_error_response("Security error: Invalid state parameter")
+            self._send_error_response(
+                "This sign-in link belongs to a different attempt. "
+                "Use the URL printed most recently in your terminal."
+            )
             return
 
         if "code" in params:

@@ -26,6 +26,38 @@ from ..llm.llm_gptme import DEFAULT_SERVICE_URL, is_supabase_service_url
 logger = logging.getLogger(__name__)
 console = Console()
 
+_NO_BROWSER_HELP = (
+    "Print the sign-in URL instead of opening a browser. "
+    "Implied over SSH and on Linux without a display."
+)
+
+
+def _is_headless() -> bool:
+    """True when a browser launched here wouldn't reach the user.
+
+    Over SSH without a display, Python's ``webbrowser`` falls through to a
+    terminal browser such as lynx, which takes over the session. Same rules as
+    the server's subscription sign-in (see ``gptme.util.headless``): an explicit
+    ``BROWSER`` wins, and SSH with a forwarded display is not headless.
+    """
+    from ..util.headless import is_headless
+
+    return is_headless()
+
+
+def _should_open_browser(no_browser: bool) -> bool:
+    return not no_browser and not _is_headless()
+
+
+def _print_callback_hint(port: int) -> None:
+    """Explain how a browser on another machine can reach the local callback."""
+    console.print(
+        f"  Sign-in finishes by redirecting to http://localhost:{port}, which must reach"
+        " this machine.\n"
+        "  From another computer, forward the port before opening the URL:\n"
+        f"    [cyan]ssh -L {port}:localhost:{port} <this host>[/cyan]\n"
+    )
+
 
 @click.group()
 def main():
@@ -116,7 +148,7 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
     console.print(f"\n  [bold yellow]{user_code}[/bold yellow]\n")
     console.print(f"  Code expires in {expires_in // 60} minutes.\n")
 
-    if not no_browser:
+    if _should_open_browser(no_browser):
         try:
             webbrowser.open(verification_uri_complete)
             console.print("  [dim](Opened browser automatically)[/dim]\n")
@@ -298,22 +330,33 @@ def auth_status(url: str):
 
 
 @main.command("openai-subscription")
-def auth_openai_subscription():
+@click.option("--no-browser", is_flag=True, default=False, help=_NO_BROWSER_HELP)
+def auth_openai_subscription(no_browser: bool):
     """Authenticate with OpenAI using your ChatGPT Plus/Pro subscription.
 
-    This opens a browser for you to log in with your OpenAI account.
+    This opens a browser for you to log in with your OpenAI account (or, over
+    SSH or without a display, prints the URL to open elsewhere).
     After successful login, tokens are stored locally for future use.
     """
     try:
-        from ..llm.llm_openai_subscription import oauth_authenticate
+        from ..llm.llm_openai_subscription import (
+            OAUTH_CALLBACK_PORT,
+            oauth_authenticate,
+        )
 
+        open_browser = _should_open_browser(no_browser)
         console.print("\n[bold]OpenAI Subscription Authentication[/bold]\n")
-        console.print("This will open your browser to log in with your OpenAI account.")
+        if open_browser:
+            console.print(
+                "This will open your browser to log in with your OpenAI account."
+            )
+        else:
+            _print_callback_hint(OAUTH_CALLBACK_PORT)
         console.print(
             "Your ChatGPT Plus/Pro subscription will be used for API access.\n"
         )
 
-        auth = oauth_authenticate()
+        auth = oauth_authenticate(on_url_ready=lambda _url: open_browser)
 
         console.print("\n[green bold]✓ Authentication successful![/green bold]")
         console.print(f"  Account ID: {auth.account_id[:20]}...")
@@ -329,7 +372,8 @@ def auth_openai_subscription():
 
 
 @main.command("grok-subscription")
-def auth_grok_subscription():
+@click.option("--no-browser", is_flag=True, default=False, help=_NO_BROWSER_HELP)
+def auth_grok_subscription(no_browser: bool):
     """Authenticate with xAI using your SuperGrok subscription.
 
     If you have the grok CLI installed and have run ``grok login``, gptme
@@ -375,7 +419,8 @@ def auth_grok_subscription():
     from urllib.parse import parse_qs, urlencode, urlparse
 
     console.print("\n[bold]Grok Subscription Authentication[/bold]\n")
-    console.print("This will open your browser to log in with your xAI account.")
+    if _should_open_browser(no_browser):
+        console.print("This will open your browser to log in with your xAI account.")
     console.print("Your SuperGrok subscription will be used for API access.\n")
 
     # PKCE
@@ -438,14 +483,19 @@ def auth_grok_subscription():
         )
         sys.exit(1)
 
-    console.print("   Opening browser for xAI authentication...")
-    console.print(f"   If browser doesn't open, visit:\n   {auth_url}")
+    if _should_open_browser(no_browser):
+        console.print("   Opening browser for xAI authentication...")
+        console.print(f"   If browser doesn't open, visit:\n   {auth_url}")
 
-    def _open():
-        time.sleep(0.5)
-        webbrowser.open(auth_url)
+        def _open():
+            time.sleep(0.5)
+            webbrowser.open(auth_url)
 
-    threading.Thread(target=_open, daemon=True).start()
+        threading.Thread(target=_open, daemon=True).start()
+    else:
+        _print_callback_hint(OAUTH_CALLBACK_PORT)
+        console.print("   Open this URL to authenticate:")
+        console.print(f"   {auth_url}", markup=False, highlight=False, soft_wrap=True)
     console.print(f"   Waiting for callback on port {OAUTH_CALLBACK_PORT}...")
 
     _auth_deadline = time.time() + 300  # 5-minute overall timeout
@@ -533,17 +583,24 @@ def auth_openrouter(no_browser: bool):
         sys.exit(1)
 
     console.print("\n[bold]OpenRouter Authentication[/bold]\n")
-    if not no_browser:
+    if _should_open_browser(no_browser):
         console.print("This will open your browser to sign in to openrouter.ai.")
     console.print(
         "After sign-in, a permanent API key will be created and saved to your"
         " gptme config.\n"
     )
 
+    from ..llm.llm_openrouter_subscription import OAUTH_CALLBACK_PORT
+
     def on_url_ready(url: str) -> bool:
-        console.print("Open this URL in a browser on this machine to sign in:")
+        open_browser = _should_open_browser(no_browser)
+        if open_browser:
+            console.print("Open this URL in a browser on this machine to sign in:")
+        else:
+            _print_callback_hint(OAUTH_CALLBACK_PORT)
+            console.print("Open this URL to sign in:")
         console.print(url, markup=False, highlight=False, soft_wrap=True)
-        return not no_browser
+        return open_browser
 
     try:
         api_key = oauth_get_api_key(on_url_ready=on_url_ready)
