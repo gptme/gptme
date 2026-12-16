@@ -720,6 +720,13 @@ OAuth flow to obtain tokens stored at ~/.config/gptme/oauth/grok_subscription.js
 <div class="highlight-shell notranslate"><div class="highlight"><pre><span></span>gptme-auth<span class="w"> </span>grok-subscription<span class="w"> </span><span class="o">[</span>OPTIONS<span class="o">]</span>
 </pre></div>
 </div>
+<p class="rubric">Options</p>
+<dl class="std option">
+<dt class="sig sig-object std" id="cmdoption-gptme-auth-grok-subscription-no-browser">
+<span class="sig-name descname"><span class="pre">--no-browser</span></span><span class="sig-prename descclassname"></span><a class="headerlink" href="#cmdoption-gptme-auth-grok-subscription-no-browser" title="Link to this definition">#</a></dt>
+<dd><p>Print the sign-in URL instead of opening a browser. Implied over SSH and on Linux without a display.</p>
+</dd></dl>
+
 </section>
 <section id="gptme-auth-login">
 <h3>login<a class="headerlink" href="#gptme-auth-login" title="Link to this heading">#</a></h3>
@@ -784,12 +791,20 @@ OAuth flow to obtain tokens stored at ~/.config/gptme/oauth/grok_subscription.js
 <section id="gptme-auth-openai-subscription">
 <h3>openai-subscription<a class="headerlink" href="#gptme-auth-openai-subscription" title="Link to this heading">#</a></h3>
 <p>Authenticate with OpenAI using your ChatGPT Plus/Pro subscription.</p>
-<p>This opens a browser for you to log in with your OpenAI account.
+<p>This opens a browser for you to log in with your OpenAI account (or, over
+SSH or without a display, prints the URL to open elsewhere).
 After successful login, tokens are stored locally for future use.</p>
 <p class="rubric">Usage</p>
 <div class="highlight-shell notranslate"><div class="highlight"><pre><span></span>gptme-auth<span class="w"> </span>openai-subscription<span class="w"> </span><span class="o">[</span>OPTIONS<span class="o">]</span>
 </pre></div>
 </div>
+<p class="rubric">Options</p>
+<dl class="std option">
+<dt class="sig sig-object std" id="cmdoption-gptme-auth-openai-subscription-no-browser">
+<span class="sig-name descname"><span class="pre">--no-browser</span></span><span class="sig-prename descclassname"></span><a class="headerlink" href="#cmdoption-gptme-auth-openai-subscription-no-browser" title="Link to this definition">#</a></dt>
+<dd><p>Print the sign-in URL instead of opening a browser. Implied over SSH and on Linux without a display.</p>
+</dd></dl>
+
 </section>
 <section id="gptme-auth-openrouter">
 <h3>openrouter<a class="headerlink" href="#gptme-auth-openrouter" title="Link to this heading">#</a></h3>
