@@ -1,0 +1,154 @@
+"""The typed ``jobs`` tool, the shell's legacy-control pointer and the self-kill guard (#6410)."""
+
+from unittest.mock import patch
+
+import pytest
+
+from gptme.hooks.confirm import ConfirmationResult
+from gptme.tools.jobs import job_output, job_stop, job_wait, jobs_list, tool
+from gptme.tools.shell import (
+    _legacy_pointer_shown,
+    execute_shell,
+    reset_background_jobs,
+    start_background_job,
+)
+
+
+@pytest.fixture(autouse=True)
+def _clean_jobs():
+    reset_background_jobs()
+    _legacy_pointer_shown.clear()
+    yield
+    reset_background_jobs()
+    _legacy_pointer_shown.clear()
+
+
+def _run_shell(command: str):
+    """Run through the public entry point; return (messages, bash executions)."""
+    with (
+        patch(
+            "gptme.hooks.get_confirmation", return_value=ConfirmationResult.confirm()
+        ),
+        patch("gptme.tools.shell.execute_shell_impl", return_value=iter([])) as bash,
+    ):
+        messages = list(execute_shell(command, [], None))
+    return messages, bash
+
+
+def test_jobs_tool_exposes_typed_functions():
+    names = {f.fn.__name__ for f in tool.functions or []}
+    assert names == {"jobs_list", "job_output", "job_wait", "job_stop"}
+
+
+def test_jobs_tool_controls_a_job_without_parsing_shell_text():
+    assert "No background jobs" in jobs_list().content
+    job = start_background_job("printf hello; sleep 30")
+    assert f"#{job.id}" in jobs_list().content
+
+    assert "Running" in job_output(job.id).content
+    assert "still running" in job_wait(job.id, timeout=0.05).content
+    assert f"Terminated job #{job.id}" in job_stop(job.id).content
+    job.process.wait(timeout=5)
+    assert "already finished" in job_stop(job.id).content
+    assert "Finished" in job_wait(job.id, timeout="5s").content
+
+
+def test_unknown_job_is_reported():
+    assert "No job with ID #999" in job_stop(999).content
+
+
+@pytest.mark.parametrize("command", ["job-kill 1", "job-kill 999"])
+def test_job_kill_text_is_never_run_as_bash(command):
+    messages, bash = _run_shell(command)
+    assert "`jobs` tool" in messages[-1].content
+    bash.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("command", "use"),
+    [
+        ("kill 1", "job_stop(1)"),
+        ("wait 1", "job_wait(1)"),
+        ("output 1", "job_output(1)"),
+        ("jobs", "jobs_list()"),
+    ],
+)
+def test_legacy_control_naming_a_managed_job_gets_one_pointer_then_runs(
+    monkeypatch, command, use
+):
+    # PID 1 is guarded by the self-kill check; this test is about the pointer.
+    monkeypatch.setattr("gptme.tools.shell_selfkill.protected_pids", lambda: {999999})
+    start_background_job("sleep 30")
+
+    messages, bash = _run_shell(command)
+    assert use in messages[-1].content
+    bash.assert_not_called()
+
+    # The same command again is Bash's, not a silent state-dependent switch.
+    _, bash = _run_shell(command)
+    bash.assert_called_once()
+    assert bash.call_args.args[0] == command
+
+
+@pytest.mark.parametrize("command", ["kill 7", "wait 7", "output 7", "jobs"])
+def test_legacy_control_without_a_matching_job_is_plain_bash(command):
+    messages, bash = _run_shell(command)
+    bash.assert_called_once()
+    assert messages == []
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "kill 2 2>/dev/null || true; true",  # the incident command
+        "kill 2",
+        "kill -9 2",
+        "kill -s KILL -- 2",
+        "kill -TERM 2 99999",
+        "touch ran; kill 2",
+        "touch ran\nkill 2",
+        "if true; then kill 2; fi",
+        "echo $(kill 2)",
+        "f() { kill 2; }; f",
+        "kill -- -2",
+        "kill '2'",
+        "kill 1",
+        "kill -9 -1",
+    ],
+)
+def test_bash_kill_of_gptme_itself_is_refused(script):
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        messages, bash = _run_shell(script)
+    assert "would signal" in messages[-1].content
+    assert "`job_stop(N)`" in messages[-1].content
+    bash.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "kill 3",
+        "kill -9 424242",
+        "kill -2",  # signal 2, no target
+        "kill %1",
+        "echo kill 2",
+        "echo 'kill 2'",
+        "cat <<EOF\nkill 2\nEOF",
+        "echo hi # kill 2",
+        "kill -l 2",
+    ],
+)
+def test_other_kill_commands_run(script):
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        messages, bash = _run_shell(script)
+    assert messages == []
+    bash.assert_called_once()
+
+
+def test_protected_pids_cover_self_ancestors_and_init():
+    import os
+
+    from gptme.tools.shell_selfkill import protected_pids
+
+    pids = protected_pids()
+    assert {1, os.getpid(), os.getppid()} <= pids

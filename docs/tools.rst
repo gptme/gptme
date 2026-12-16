@@ -57,6 +57,7 @@ Each tool has its own reference page, listed here by category.
 
 - :doc:`tools/tmux` - Manage long-running processes in terminal sessions
 - :doc:`tools/subagent` - Delegate subtasks to specialized agent instances
+- :doc:`tools/jobs` - Control background jobs started by the shell tool with typed calls
 - :doc:`tools/complete` - Signal that the autonomous session is finished
 - :doc:`tools/restart` - Restart the gptme process after configuration changes
 - :doc:`tools/vent` - Emit in-the-moment friction signals to a durable ledger
@@ -105,6 +106,7 @@ Each tool has its own reference page, listed here by category.
    tools/feedback
    tools/tmux
    tools/subagent
+   tools/jobs
    tools/complete
    tools/restart
    tools/vent

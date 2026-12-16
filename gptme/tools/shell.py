@@ -14,8 +14,7 @@ Configuration:
         Set to 0 to disable promotion. GPTME_SHELL_TIMEOUT remains the hard limit.
         A command that starts with ``timeout DURATION`` is not promoted before
         that duration (plus a short grace) has passed. Promoted jobs are managed
-        with the ``output N``, ``wait N [timeout]``, ``job-kill N`` and ``jobs``
-        control commands, each given as the entire shell command.
+        with the ``jobs`` tool (``job_output``, ``job_wait``, ``job_stop``, ``jobs_list``).
         POSIX only — Windows has no process-group promotion path, so this setting
         is ignored there and long commands wait for GPTME_SHELL_TIMEOUT.
 
@@ -138,10 +137,6 @@ from .shell_background import (
     complete_adopted_job,
     complete_background_job,
     control_commands_help,
-    execute_jobs_command,
-    execute_kill_command,
-    execute_output_command,
-    execute_wait_command,
     format_job_output,
     get_background_job,
     register_background_job,
@@ -168,6 +163,7 @@ from .shell_process import (  # noqa: F401 (re-exported for callers and tests)
     _process_start_marker,
     _snapshot_descendants,
 )
+from .shell_selfkill import find_self_kill
 from .shell_syntax import (  # noqa: F401 (re-exported for callers and tests)
     _bash_syntax_error,
     _heredoc_swallows_trailer,
@@ -298,10 +294,9 @@ its checkout.
 Soft-timeout automatic promotion preserves the running command/state.
 Bash `&` inherits shell state. Managed jobs report exit/output automatically.
 `timeout DURATION` keeps work foreground that long.
-Job controls: `output N`, `wait N [timeout]`, `job-kill N`, `jobs`.
-Send each as an entire tool call, never in Bash pipelines/scripts.
-N is a managed job ID, not a PID or Bash job number. Do not use Bash `kill N`
-or `kill %N` to stop a managed job; use `job-kill N` on its own.
+Control a background job with the `jobs` tool (`job_output`, `job_wait`,
+`job_stop`, `jobs_list`), not shell text. Everything here runs as Bash: `kill N`,
+`jobs`, `wait N` and `output N` are Bash's own, and `N` is a PID there.
 """.strip()
 
 instructions_format: dict[str, str] = {}
@@ -371,15 +366,15 @@ def examples(tool_format):
 >
 > The command is still running. Its exit code and output will be reported automatically when it finishes.
 >
-> Manage it with these gptme job-control commands. Each must be the *entire* shell command (they are not bash commands, so they cannot be piped, chained, or used inside a script):
-> - `output 1` - show recent output (`output 1 --new` for output since the last check)
-> - `wait 1 [timeout]` - block until it finishes, e.g. `wait 1 10m`, then show its output
-> - `job-kill 1` - terminate the managed job (the job ID is not a PID)
-> - `jobs` - list background jobs
+> Control it with the `jobs` tool (typed calls, not shell commands):
+> - `job_output(1)` - show recent output (`job_output(1, new=True)` for output since the last check)
+> - `job_wait(1, timeout="10m")` - block until it finishes, then show its output
+> - `job_stop(1)` - terminate it
+> - `jobs_list()` - list background jobs
 
 > User: how is it going?
 > Assistant: Let me check the output from the background job:
-{ToolUse("shell", [], "output 1").to_output(tool_format)}
+{ToolUse("ipython", [], "job_output(1)").to_output(tool_format)}
 > System: **Job #1** - Running (185.2s)
 > Command: `python train.py`
 >
@@ -389,7 +384,7 @@ def examples(tool_format):
 
 > User: wait for it to finish
 > Assistant: I'll block on the job for up to 20 minutes:
-{ToolUse("shell", [], "wait 1 20m").to_output(tool_format)}
+{ToolUse("ipython", [], 'job_wait(1, timeout="20m")').to_output(tool_format)}
 > System: **Job #1** - Finished (exit code: 0) (912.4s)
 > Command: `python train.py`
 >
@@ -3603,7 +3598,7 @@ def execute_shell_impl(
                     terminal_display_content=(
                         f"Promoted to background shell job #{job.id} after "
                         f"{foreground_timeout:g}s; completion will be reported automatically. "
-                        f"Stop with a separate shell call: job-kill {job.id} (not a PID)."
+                        f"Stop it with job_stop({job.id}) from the jobs tool (not a PID)."
                     ),
                 )
                 return
@@ -3998,35 +3993,6 @@ def _explicit_timeout_seconds(cmd: str) -> float | None:
     return duration + kill_after
 
 
-def _find_job_control_command(cmd: str, control: str) -> int | None:
-    """Return the job ID of a misplaced job-control command.
-
-    Only commands in the parsed script count, so quoted strings, heredoc
-    bodies, comments and arguments (``echo output 1``) are left alone.
-    """
-    if control not in cmd or (control == "output" and shutil.which(control)):
-        return None  # A real `output` executable: bash owns the name.
-    stack = [_parse_bash(cmd.encode())]
-    while stack:
-        node = stack.pop()
-        if node.type == "command":
-            name = node.child_by_field_name("name")
-            args = [c for c in node.named_children if c.type != "command_name"]
-            if (
-                name is not None
-                and name.text == control.encode()
-                and args
-                and args[0].text is not None
-                and args[0].text.isdigit()
-            ):
-                return int(args[0].text)
-        # Deliberately includes function bodies and every branch: whether they
-        # run is not statically known, and harness controls cannot run in bash,
-        # so explaining up front beats a partial run ending in "not found".
-        stack.extend(reversed(node.children))
-    return None
-
-
 def _has_descendant(node: "Node", types: tuple[str, ...]) -> bool:
     stack = list(node.children)
     while stack:
@@ -4037,25 +4003,51 @@ def _has_descendant(node: "Node", types: tuple[str, ...]) -> bool:
     return False
 
 
-def _misplaced_output_message(cmd: str, job_id: int) -> str:
-    jobs = list_background_jobs()
-    if cmd in (f"output {job_id}", f"output {job_id} --new"):
-        known = ", ".join(f"#{job.id}" for job in jobs) or "none"
-        return (
-            f"No background job #{job_id} in this conversation "
-            f"(known jobs: {known}). Background jobs do not survive a gptme "
-            "restart."
-        )
-    msg = (
-        f"Not run: `output {job_id}` is a gptme job-control command, not a bash "
-        "command, so it only works as the *entire* shell command. It cannot be "
-        "piped, chained, or used inside a script.\n\n"
-        f"Call `output {job_id}` on its own to see recent output, or "
-        f"`wait {job_id} [timeout]` to block until the job finishes."
+_LEGACY_CONTROL_RE = re.compile(
+    r"(?P<verb>output|wait|kill|job-kill) (?P<id>\d+)(?: [^\s]+)?"
+)
+# (conversation, command) pairs already answered with the jobs-tool pointer.
+_legacy_pointer_shown: set[tuple[str | None, str]] = set()
+
+
+def _legacy_job_control_pointer(cmd: str) -> str | None:
+    """Point a bare legacy job control at the jobs tool, once per command text.
+
+    ``job-kill N`` is not a Bash command, so it is always answered. ``jobs``,
+    ``output N``, ``wait N`` and ``kill N`` are Bash's own: they are answered
+    once when they name this conversation's managed jobs, then run as Bash.
+    """
+    always = False
+    if cmd == "jobs":
+        if not list_background_jobs():
+            return None
+        use = "jobs_list()"
+    else:
+        match = _LEGACY_CONTROL_RE.fullmatch(cmd)
+        if match is None:
+            return None
+        verb, job_id = match.group("verb"), int(match.group("id"))
+        always = verb == "job-kill"
+        if not always and get_background_job(job_id) is None:
+            return None
+        use = {
+            "output": f"job_output({job_id})",
+            "wait": f"job_wait({job_id})",
+            "kill": f"job_stop({job_id})",
+            "job-kill": f"job_stop({job_id})",
+        }[verb]
+    from .shell_background import _current_conversation_id
+
+    key = (_current_conversation_id(), cmd)
+    if not always and key in _legacy_pointer_shown:
+        return None
+    _legacy_pointer_shown.add(key)
+    tail = "" if always else " Send the same command again to run it as Bash."
+    return (
+        f"Not run: `{cmd}` is no longer a gptme job control. Managed background jobs "
+        f"are controlled with the `jobs` tool: `{use}`. In the shell this is plain "
+        f"Bash, where a number is a PID or Bash job number.{tail}"
     )
-    if not any(job.id == job_id for job in jobs):
-        msg += f"\n\nNote: there is no background job #{job_id} in this conversation."
-    return msg
 
 
 def _get_timeout() -> float | None:
@@ -4089,43 +4081,14 @@ def execute_shell(
         and background_value.lower() in {"1", "true", "yes", "on"}
     )
 
-    # A standalone stop control never falls through to Bash, even for an
-    # unknown job. Retain the old standalone ``kill N`` form for compatibility.
-    if match := re.fullmatch(r"job-kill (\d+)", cmd_stripped):
-        yield from execute_kill_command(match.group(1))
+    # Job control lives in the typed `jobs` tool. The shell runs everything as
+    # Bash, except that a bare legacy control naming a managed job gets one
+    # pointer before it runs, so `kill 2` never silently means PID 2.
+    if (pointer := _legacy_job_control_pointer(cmd_stripped)) is not None:
+        yield Message("system", pointer)
         return
-
-    # Management commands remain available, but only as complete tool calls and
-    # only when they refer to this conversation's harness-owned jobs. Otherwise
-    # Bash owns the command (notably its ``jobs``, ``wait``, and ``kill`` builtins).
-    if cmd_stripped == "jobs" and list_background_jobs():
-        yield from execute_jobs_command()
-        return
-    if match := re.fullmatch(r"output (\d+)( --new)?", cmd_stripped):
-        if get_background_job(int(match.group(1))) is not None:
-            suffix = " --new" if match.group(2) else ""
-            yield from execute_output_command(f"{match.group(1)}{suffix}")
-            return
-    if match := re.fullmatch(r"wait (\d+)(?: ([^\s]+))?", cmd_stripped):
-        if get_background_job(int(match.group(1))) is not None:
-            yield from execute_wait_command(match.group(1), match.group(2))
-            return
-    if match := re.fullmatch(r"kill (\d+)", cmd_stripped):
-        if get_background_job(int(match.group(1))) is not None:
-            yield from execute_kill_command(match.group(1))
-            return
-    if (stop_job_id := _find_job_control_command(cmd, "job-kill")) is not None:
-        yield Message(
-            "system",
-            f"Not run: `job-kill {stop_job_id}` is a gptme job-control command, "
-            "not a bash command, so it only works as the *entire* shell command. "
-            "It cannot be piped, chained, or used inside a script. "
-            "No job was stopped and no part of this script was run.\n\n"
-            f"Call `job-kill {stop_job_id}` on its own to stop the managed job.",
-        )
-        return
-    if (output_job_id := _find_job_control_command(cmd, "output")) is not None:
-        yield Message("system", _misplaced_output_message(cmd_stripped, output_job_id))
+    if (self_kill := find_self_kill(cmd)) is not None:
+        yield Message("system", self_kill)
         return
 
     timeout = _get_timeout()

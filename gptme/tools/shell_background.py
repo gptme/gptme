@@ -79,7 +79,7 @@ _conversation_spool_bytes: dict[str | None, int] = {}
 _conversation_spool_seeded: set[str | None] = set()
 _conversation_spool_lock = threading.Lock()
 
-# Tail of each stream shown in `output N`, promotion and completion messages.
+# Tail of each stream shown in `job_output`, promotion and completion messages.
 # Longer output is saved to a per-job log file (when the conversation has a
 # logdir) and the message names that file.
 _STDOUT_DISPLAY_CHARS = 8000
@@ -1005,7 +1005,7 @@ class BackgroundJob:
 
         Returns ``None`` when the spool file can no longer be read (deleted,
         permissions changed), so the caller can report the gap instead of
-        failing ``output N --new``.
+        failing ``job_output(N, new=True)``.
         """
         length = end - start
         if length <= 0:
@@ -1364,20 +1364,18 @@ def _current_log_dir() -> Path | None:
 
 
 def control_commands_help(job_id: int) -> str:
-    """Describe the job-control calls for ``job_id`` exactly as they must be made."""
+    """Describe the typed job controls for ``job_id``."""
     return (
-        "Manage it with these gptme job-control commands. Each must be the "
-        "*entire* shell command (they are not bash commands, so they cannot be "
-        "piped, chained, or used inside a script):\n"
-        f"- `output {job_id}` - show recent output (`output {job_id} --new` for "
-        "output since the last check)\n"
-        f"- `wait {job_id} [timeout]` - block until it finishes, e.g. "
-        f"`wait {job_id} 10m`, then show its output\n"
-        f"- `job-kill {job_id}` - terminate it\n"
-        "- `jobs` - list background jobs\n\n"
+        "Control it with the `jobs` tool (typed calls, not shell commands):\n"
+        f"- `job_output({job_id})` - show recent output (`job_output({job_id}, new=True)` "
+        "for output since the last check)\n"
+        f'- `job_wait({job_id}, timeout="10m")` - block until it finishes, then show '
+        "its output\n"
+        f"- `job_stop({job_id})` - terminate it\n"
+        "- `jobs_list()` - list background jobs\n\n"
         f"#{job_id} is a managed job ID, not a PID or Bash job number. "
-        f"Do not use Bash `kill {job_id}` or `kill %{job_id}`: those target "
-        "a PID or a job in Bash's own job table, not this managed job."
+        f"Bash `kill {job_id}` or `kill %{job_id}` target a PID or a job in Bash's own "
+        "job table, not this managed job."
     )
 
 
@@ -2375,8 +2373,8 @@ def background_job_wait_hook(
                             "system",
                             f"Background wait timed out after {limit:g}s; {len(pending)} job(s) still pending. "
                             "Automatic waiting is disabled for these jobs; late completions will still be reported. "
-                            "Use `output <id>`, `wait <id> [timeout]`, or `job-kill <id>` "
-                            "(each as the entire shell command) as needed.",
+                            "Use `job_output(id)`, `job_wait(id, timeout)`, or `job_stop(id)` "
+                            "from the jobs tool as needed.",
                         )
                     ]
                     break
@@ -2460,21 +2458,23 @@ def execute_output_command(job_id_str: str) -> Generator[Message, None, None]:
     if len(parts) == 2 and parts[1] == "--new":
         incremental = True
     elif len(parts) != 1:
-        yield Message("system", "Usage: `output <job-id> [--new]`")
+        yield Message("system", "Usage: `job_output(job_id, new=False)`")
         return
 
     try:
         job_id = int(parts[0])
     except ValueError:
         yield Message(
-            "system", f"Invalid job ID: `{job_id_str}`. Use `jobs` to list active jobs."
+            "system",
+            f"Invalid job ID: `{job_id_str}`. Use `jobs_list()` to list active jobs.",
         )
         return
 
     job = get_background_job(job_id)
     if not job:
         yield Message(
-            "system", f"No job with ID #{job_id}. Use `jobs` to list active jobs."
+            "system",
+            f"No job with ID #{job_id}. Use `jobs_list()` to list active jobs.",
         )
         return
 
@@ -2507,7 +2507,7 @@ def execute_output_command(job_id_str: str) -> Generator[Message, None, None]:
     if not job.is_running() and not job.is_output_complete():
         msg += (
             "The command exited, but a descendant still holds an output pipe. "
-            f"Use `wait {job_id}` again or `output {job_id} --new` to collect "
+            f"Use `job_wait({job_id})` again or `job_output({job_id}, new=True)` to collect "
             "the remaining output.\n\n"
         )
 
@@ -2538,7 +2538,8 @@ def execute_wait_command(
         job_id = int(job_id_str)
     except ValueError:
         yield Message(
-            "system", f"Invalid job ID: `{job_id_str}`. Use `jobs` to list active jobs."
+            "system",
+            f"Invalid job ID: `{job_id_str}`. Use `jobs_list()` to list active jobs.",
         )
         return
 
@@ -2558,7 +2559,8 @@ def execute_wait_command(
     job = get_background_job(job_id)
     if not job:
         yield Message(
-            "system", f"No job with ID #{job_id}. Use `jobs` to list active jobs."
+            "system",
+            f"No job with ID #{job_id}. Use `jobs_list()` to list active jobs.",
         )
         return
 
@@ -2568,7 +2570,7 @@ def execute_wait_command(
         yield Message(
             "system",
             f"Job #{job_id} is still running after {timeout_str}. "
-            f"Use `wait {job_id}` to keep waiting or `output {job_id} --new` to poll output.",
+            f"Use `job_wait({job_id})` to keep waiting or `job_output({job_id}, new=True)` to poll output.",
         )
         return
 
@@ -2583,14 +2585,16 @@ def execute_kill_command(job_id_str: str) -> Generator[Message, None, None]:
         job_id = int(job_id_str)
     except ValueError:
         yield Message(
-            "system", f"Invalid job ID: `{job_id_str}`. Use `jobs` to list active jobs."
+            "system",
+            f"Invalid job ID: `{job_id_str}`. Use `jobs_list()` to list active jobs.",
         )
         return
 
     job = get_background_job(job_id)
     if not job:
         yield Message(
-            "system", f"No job with ID #{job_id}. Use `jobs` to list active jobs."
+            "system",
+            f"No job with ID #{job_id}. Use `jobs_list()` to list active jobs.",
         )
         return
 

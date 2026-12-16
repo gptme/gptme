@@ -1,0 +1,114 @@
+"""Refuse a Bash ``kill`` aimed at gptme itself.
+
+In a PID namespace gptme can be PID 2 (or any small number), so a model that
+means "stop job 2" and types ``kill 2`` signals its own harness. Naming the job
+controls differently does not prevent that whole class, so the shell tool
+refuses a ``kill`` that statically targets gptme, one of its ancestors, or PID 1.
+
+Only literal PIDs are checked: ``kill $PID``, ``xargs kill`` and indirect forms
+are not resolved. ``pkill`` and ``killall`` are already denylisted by
+``shell_validation``.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from pathlib import Path
+
+# kill options that take a value, so the value is not mistaken for a target.
+_KILL_VALUE_OPTS = frozenset({"-s", "-n", "-l", "-L"})
+
+
+def _proc_ppid(pid: int) -> int | None:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    # comm may contain spaces/parens; the ppid is the 2nd field after the last ')'.
+    try:
+        return int(stat.rsplit(")", 1)[1].split()[1])
+    except (IndexError, ValueError):
+        return None
+
+
+def protected_pids() -> set[int]:
+    """gptme's own PID, its ancestors, and PID 1."""
+    pids = {1, os.getpid()}
+    pid = os.getppid()
+    while pid > 1 and pid not in pids:
+        pids.add(pid)
+        parent = _proc_ppid(pid) if sys.platform.startswith("linux") else None
+        if parent is None:
+            break
+        pid = parent
+    return pids
+
+
+def _kill_targets(args: list[str]) -> list[str]:
+    targets: list[str] = []
+    skip = False
+    in_targets = False
+    have_signal = False
+    for arg in args:
+        if in_targets:
+            targets.append(arg)
+        elif skip:
+            skip = False
+        elif arg == "--":
+            in_targets = True
+        elif arg.startswith("-") and len(arg) > 1:
+            if have_signal and re.fullmatch(r"-\d+", arg):
+                # `kill -9 -1`: the signal is already given, so this is a group.
+                in_targets = True
+                targets.append(arg)
+                continue
+            have_signal = True
+            skip = arg in _KILL_VALUE_OPTS
+        else:
+            in_targets = True
+            targets.append(arg)
+    return targets
+
+
+def _unquote(text: str) -> str:
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
+        return text[1:-1]
+    return text
+
+
+def find_self_kill(cmd: str) -> str | None:
+    """Return a refusal message if ``cmd`` runs a ``kill`` that hits gptme."""
+    if "kill" not in cmd:
+        return None
+    from .shell import _parse_bash
+
+    protected = protected_pids()
+    stack = [_parse_bash(cmd.encode())]
+    while stack:
+        node = stack.pop()
+        if node.type == "command":
+            name_node = node.child_by_field_name("name")
+            if name_node is not None and name_node.text == b"kill":
+                args = [
+                    _unquote(c.text.decode())
+                    for c in node.named_children
+                    if c.type != "command_name" and c.text is not None
+                ]
+                for target in _kill_targets(args):
+                    if re.fullmatch(r"-?\d+", target) and abs(int(target)) in protected:
+                        pid = abs(int(target))
+                        what = (
+                            "PID 1"
+                            if pid == 1
+                            else f"PID {pid} (gptme or an ancestor of it)"
+                        )
+                        return (
+                            f"Not run: `kill {' '.join(args)}` would signal {what}, "
+                            "which would kill gptme itself. No part of this script was "
+                            "run.\n\nTo stop a managed background job use `job_stop(N)` "
+                            "from the jobs tool: job IDs are not PIDs."
+                        )
+        stack.extend(reversed(node.children))
+    return None
