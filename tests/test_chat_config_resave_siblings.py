@@ -6,6 +6,7 @@ real save site, then asserts every seeded value survives except the key(s) the
 operation intentionally changes. No LLM calls (naming and step threads mocked).
 """
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -518,6 +519,32 @@ def test_fallback_write_keeps_unowned_and_dropped_values(seed, logs, ws, monkeyp
     cfg.save()
     assert tomllib.loads((d / "config.toml").read_text())["chat"]["name"] == "renamed"
     assert_survives(d / "config.toml", raw, {("chat", "name")})
+
+
+def test_save_aborts_when_existing_file_cannot_be_reread(logs, ws, monkeypatch):
+    """If config.toml is unreadable at save time, do not replace it with owned-only data.
+
+    Reproduces the gptme/gptme#6394 P2: save() caught OSError from
+    `_read_config_text` (EACCES while the logdir stayed writable),
+    `_restore_unowned` hit the same error and returned, and the atomic
+    write then dropped unknown sections such as `[future]`.
+    """
+    import gptme.config.chat as chat_module
+
+    raw = _seed_bytes(ws, "unknown-section")
+    d = _mkconv(logs, raw)
+    cfg = ChatConfig.from_logdir(d)
+    original = (d / "config.toml").read_bytes()
+
+    def unreadable(path):
+        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+    monkeypatch.setattr(chat_module, "_read_config_text", unreadable)
+    cfg.name = "renamed"
+    with pytest.raises(PermissionError):
+        cfg.save()
+    assert (d / "config.toml").read_bytes() == original
+    assert tomllib.loads(original.decode())["future"] == {"x": 1}
 
 
 def test_removed_mcp_section_is_still_deleted(logs, ws):
