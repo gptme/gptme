@@ -401,3 +401,111 @@ class TestHybridMatcherBm25Fallback:
         ctx = MatchContext(message="lesson about topic with details")
         results = matcher.match(corpus, ctx)
         assert len(results) <= 5
+
+    def test_short_natural_language_prompt_surfaces_topical_lesson(self):
+        """Short paraphrased prompts (no literal keywords) should match via BM25
+        when >= 3 background lessons share single query words (so the z-gate +
+        raw-floor path actually executes rather than small_corpus bypass)."""
+        corpus = [
+            make_lesson(
+                "browser-verification",
+                title="Browser Verification",
+                description="Verify web frontend CSS changes visually in Chrome before pushing a PR",
+                keywords=["push without browser check"],
+            ),
+            # Background lessons sharing one common word each so bm_n_nonzero >= 4
+            make_lesson(
+                "bg-changes",
+                title="Changelog Formatting",
+                description="Track breaking changes in release notes before tagging",
+                keywords=[],
+            ),
+            make_lesson(
+                "bg-pushing",
+                title="Remote Branch Hygiene",
+                description="Avoid force pushing shared release branches to origin",
+                keywords=[],
+            ),
+            make_lesson(
+                "bg-check",
+                title="Preflight Verification",
+                description="Always check disk quota and clean logs before running backups",
+                keywords=[],
+            ),
+            *[
+                make_lesson(
+                    f"bg-{i}",
+                    title=f"Background Topic {i}",
+                    description=f"unrelated workflow note number {i} covering storage network index",
+                    keywords=[],
+                )
+                for i in range(15)
+            ],
+        ]
+        matcher = make_matcher_no_embedder()
+        ctx = MatchContext(
+            message="How do I visually check my frontend CSS changes in Chrome before pushing?"
+        )
+        results = matcher.match(corpus, ctx)
+        slugs = [r.lesson.path.stem for r in results]
+        assert "browser-verification" in slugs
+        assert "bg-changes" not in slugs
+        assert "bg-pushing" not in slugs
+        assert "bg-check" not in slugs
+
+    def test_small_corpus_bm25_scales_raw_floor_with_idf(self):
+        """A small 3-lesson corpus must still match multi-term on-topic prompts
+        despite lower max IDF than a 100-lesson corpus."""
+        corpus = [
+            make_lesson(
+                "git-commit-format",
+                title="Git Commit Message Format",
+                description="Write conventional git commit message format with clear scopes",
+                keywords=[],
+            ),
+            make_lesson(
+                "docker-builds",
+                title="Docker Cache Layers",
+                description="Order Dockerfile instructions to maximize layer cache hits",
+                keywords=[],
+            ),
+            make_lesson(
+                "sqlite-wal",
+                title="SQLite WAL Mode",
+                description="Enable write-ahead logging for concurrent sqlite readers",
+                keywords=[],
+            ),
+        ]
+        matcher = make_matcher_no_embedder()
+        results = matcher.match(
+            corpus, MatchContext(message="git commit message format")
+        )
+        assert [r.lesson.path.stem for r in results] == ["git-commit-format"]
+
+    def test_long_repeated_offtopic_prompt_does_not_false_inject(self):
+        """Sublinear query-TF + stopword + overlap gating prevent repeated common
+        words in long off-topic prompts from triggering false BM25 injections."""
+        corpus = [
+            make_lesson(
+                "git-safety",
+                title="Shared Checkout Git Safety",
+                description="Never stash or reset in a shared git checkout edited by another session",
+                keywords=["git stash"],
+            ),
+            *[
+                make_lesson(
+                    f"bg-{i}",
+                    title=f"Agent Pattern {i}",
+                    description=f"autonomous agent task selection workflow pattern {i} with checks",
+                    keywords=[],
+                )
+                for i in range(20)
+            ],
+        ]
+        matcher = make_matcher_no_embedder()
+        long_offtopic = (
+            "Write a SQL query joining orders, customers, and shipments with window "
+            "functions for rolling 30-day revenue totals by region and product category. "
+        ) * 15
+        results = matcher.match(corpus, MatchContext(message=long_offtopic))
+        assert results == []
