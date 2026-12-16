@@ -2371,6 +2371,25 @@ def test_triple_followed_by_unrelated_wide_output(gap: str, wide: bool) -> None:
     assert Codeblock.iter_from_markdown(markdown) == [a, b, output]
 
 
+@pytest.mark.parametrize("width", range(3, 7))
+@pytest.mark.parametrize("output", ["", "\n\nOutput:\n``````\nz\n``````"])
+@pytest.mark.parametrize("wide", [False, True])
+def test_later_exec_closer_cannot_change_earlier_saves(
+    width: int, output: str, wide: bool
+) -> None:
+    a = Codeblock("save a.md", "x")
+    b = Codeblock("save b.md", "y\n```\n\ntail", fence="``````")
+    if not wide:
+        b = Codeblock("save b.md", "y")
+    middle = b.to_markdown() if wide else "```" + b.to_markdown()
+    prefix = a.to_markdown() + "\n" + middle + output
+    expected = [a, b]
+    if output:
+        expected.append(Codeblock("", "z", fence="``````"))
+    markdown = prefix + "\n\n```py\n1\n" + "`" * width + "\n"
+    assert Codeblock.iter_from_markdown(markdown) == [*expected, Codeblock("py", "1")]
+
+
 @pytest.mark.parametrize("body", ["y", "<think>\nliteral\n</think>"])
 def test_missing_closer_before_wide_save(body: str) -> None:
     a = Codeblock("save a.md", "x")

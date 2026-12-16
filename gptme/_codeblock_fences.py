@@ -63,20 +63,23 @@ def _wide_fence_openers(lines: list[str], *, streaming: bool = False) -> set[int
     the original width only with a matching six-tick closer, counting tagged
     examples inside the block. Index once, not once per ambiguous opener.
     """
-    # Reserve complete untagged output pairs from the right. After a
-    # possible triple closer, two bare sixes belong to output, whereas
-    # three leave the first one available to close the wide save.
+    # Reserve bare six-tick output pairs from the right, but only within
+    # one run of untagged fences. A tagged block of ANY width starts a
+    # separate run: its closer (or a literal six in its body) must never
+    # affect the preceding save. Two bare sixes leave a recovered triple
+    # plus output; three leave a wide closer plus output.
     output_openers: set[int] = set()
     unmatched = False
     for i in range(len(lines) - 1, -1, -1):
-        if not lines[i].startswith("``````"):
+        line = lines[i]
+        if not line.startswith("```"):
             continue
-        if lines[i].rstrip() != "``````":
-            unmatched = False
-        else:
+        if line.rstrip() == "``````":
             if unmatched:
                 output_openers.add(i)
             unmatched = not unmatched
+        elif (opener := _match_fence_opener(line)) and line[opener.end() :].strip():
+            unmatched = False
 
     stack: list[tuple[int, bool]] = []
     wide: set[int] = set()
