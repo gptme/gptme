@@ -591,10 +591,17 @@ def auth_openrouter(no_browser: bool):
         " gptme config.\n"
     )
 
+    from ..llm.llm_openrouter_subscription import OAUTH_CALLBACK_PORT
+
     def on_url_ready(url: str) -> bool:
-        console.print("Open this URL in a browser on this machine to sign in:")
+        open_browser = _should_open_browser(no_browser)
+        if open_browser:
+            console.print("Open this URL in a browser on this machine to sign in:")
+        else:
+            _print_callback_hint(OAUTH_CALLBACK_PORT)
+            console.print("Open this URL to sign in:")
         console.print(url, markup=False, highlight=False, soft_wrap=True)
-        return _should_open_browser(no_browser)
+        return open_browser
 
     try:
         api_key = oauth_get_api_key(on_url_ready=on_url_ready)

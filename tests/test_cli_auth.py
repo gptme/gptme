@@ -232,11 +232,49 @@ def test_openai_subscription_browser_choice(headless, no_browser, opens) -> None
 
 def test_device_login_skips_browser_when_headless() -> None:
     """The device flow prints its URL and code; it must not launch lynx over SSH."""
-    from gptme.cli import auth
+    token = {"access_token": "tok", "token_type": "bearer"}
+    with (
+        patch("gptme.cli.auth._is_headless", return_value=True),
+        patch(
+            "gptme.cli.auth.requests.post",
+            side_effect=[_resp(200, AUTHORIZE), _resp(200, token)],
+        ),
+        patch("gptme.cli.auth.time.sleep"),
+        patch("gptme.cli.auth.webbrowser.open") as opened,
+        patch("gptme.llm.llm_gptme._save_token"),
+    ):
+        result = CliRunner().invoke(main, ["login", "--url", "https://svc.test"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert str(AUTHORIZE["user_code"]) in result.output
+    opened.assert_not_called()
+
+
+def test_openrouter_headless_prints_port_forward_hint() -> None:
+    """Over SSH the OpenRouter flow explains how to reach its localhost callback."""
+    import io
+
+    from rich.console import Console
+
+    from gptme.llm.llm_openrouter_subscription import OAUTH_CALLBACK_PORT
+
+    output = io.StringIO()
+    seen: dict = {}
+
+    def authenticate(*, on_url_ready):
+        seen["open"] = on_url_ready("https://openrouter.ai/auth?x=1")
+        return "sk-or-test-cli"
 
     with (
-        patch.object(auth, "_is_headless", return_value=True),
-        patch("gptme.cli.auth.webbrowser.open") as opened,
+        patch("gptme.cli.auth.console", Console(file=output, width=200)),
+        patch("gptme.cli.auth._is_headless", return_value=True),
+        patch(
+            "gptme.llm.llm_openrouter_subscription.oauth_get_api_key",
+            side_effect=authenticate,
+        ),
+        patch("gptme.config.set_config_value"),
     ):
-        assert auth._should_open_browser(no_browser=False) is False
-    opened.assert_not_called()
+        result = CliRunner().invoke(main, ["openrouter"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert seen["open"] is False
+    hint = f"ssh -L {OAUTH_CALLBACK_PORT}:localhost:{OAUTH_CALLBACK_PORT}"
+    assert hint in output.getvalue()
