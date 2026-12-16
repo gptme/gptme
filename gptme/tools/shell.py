@@ -3865,14 +3865,13 @@ def _explicit_timeout_seconds(cmd: str) -> float | None:
     return duration + kill_after
 
 
-def _find_output_command(cmd: str) -> int | None:
-    """Return the job ID of an ``output N`` that bash would try to execute.
+def _find_job_control_command(cmd: str, control: str) -> int | None:
+    """Return the job ID of a misplaced job-control command.
 
-    ``output`` is a gptme job-control command, not a bash command. Only
-    commands in the parsed script count, so quoted strings, heredoc bodies,
-    comments and arguments (``echo output 1``) are left alone.
+    Only commands in the parsed script count, so quoted strings, heredoc
+    bodies, comments and arguments (``echo output 1``) are left alone.
     """
-    if "output" not in cmd or shutil.which("output"):
+    if control not in cmd or (control == "output" and shutil.which(control)):
         return None  # A real `output` executable: bash owns the name.
     stack = [_parse_bash(cmd.encode())]
     while stack:
@@ -3882,14 +3881,14 @@ def _find_output_command(cmd: str) -> int | None:
             args = [c for c in node.named_children if c.type != "command_name"]
             if (
                 name is not None
-                and name.text == b"output"
+                and name.text == control.encode()
                 and args
                 and args[0].text is not None
                 and args[0].text.isdigit()
             ):
                 return int(args[0].text)
         # Deliberately includes function bodies and every branch: whether they
-        # run is not statically known, and `output N` can never succeed in bash,
+        # run is not statically known, and harness controls cannot run in bash,
         # so explaining up front beats a partial run ending in "not found".
         stack.extend(reversed(node.children))
     return None
@@ -3982,7 +3981,17 @@ def execute_shell(
         if get_background_job(int(match.group(1))) is not None:
             yield from execute_kill_command(match.group(1))
             return
-    if (output_job_id := _find_output_command(cmd)) is not None:
+    if (stop_job_id := _find_job_control_command(cmd, "job-kill")) is not None:
+        yield Message(
+            "system",
+            f"Not run: `job-kill {stop_job_id}` is a gptme job-control command, "
+            "not a bash command, so it only works as the *entire* shell command. "
+            "It cannot be piped, chained, or used inside a script. "
+            "No job was stopped and no part of this script was run.\n\n"
+            f"Call `job-kill {stop_job_id}` on its own to stop the managed job.",
+        )
+        return
+    if (output_job_id := _find_job_control_command(cmd, "output")) is not None:
         yield Message("system", _misplaced_output_message(cmd_stripped, output_job_id))
         return
 

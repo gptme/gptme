@@ -457,6 +457,53 @@ def test_unknown_job_kill_never_reaches_bash(monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize(
+    "script",
+    [
+        "job-kill 2 2>/dev/null || true",
+        "job-kill 2 2>/dev/null || true; true",
+        "touch ran; job-kill 2",
+        "touch ran\njob-kill 2",
+        "job-kill 2 | cat",
+        "if true; then job-kill 2; fi",
+        "echo $(job-kill 2)",
+        "f() { job-kill 2; }; f",
+    ],
+)
+def test_job_kill_inside_script_is_explained_not_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, script: str
+) -> None:
+    monkeypatch.setattr("gptme.tools.shell.shutil.which", lambda _name: None)
+    set_shell(ShellSession(cwd=str(tmp_path)))
+
+    content = _confirmed_shell(script)[-1].content
+
+    assert "Not run: `job-kill 2` is a gptme job-control command" in content
+    assert "*entire* shell command" in content
+    assert "No job was stopped" in content
+    assert not (tmp_path / "ran").exists()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "script",
+    [
+        "echo 'job-kill 2'",
+        "cat <<EOF\njob-kill 2\nEOF",
+        "echo hi # job-kill 2",
+        "echo do job-kill 2",
+    ],
+)
+def test_job_kill_as_data_still_runs(tmp_path: Path, script: str) -> None:
+    set_shell(ShellSession(cwd=str(tmp_path)))
+
+    content = _confirmed_shell(script)[-1].content
+
+    assert content.startswith("Ran ")
+    assert "Not run" not in content
+
+
+@pytest.mark.slow
 def test_output_of_promoted_job_is_a_whole_tool_call(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
