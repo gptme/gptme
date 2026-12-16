@@ -2356,6 +2356,32 @@ def test_wide_save_after_triple_preserves_inner_fences(gap: str, content: str) -
     assert Codeblock.iter_from_markdown(markdown) == [a, b]
 
 
+@pytest.mark.parametrize("gap", ["\n", "\n\nOutput:\n"])
+@pytest.mark.parametrize("wide", [False, True])
+def test_triple_followed_by_unrelated_wide_output(gap: str, wide: bool) -> None:
+    a = Codeblock("save a.md", "x")
+    output = Codeblock("", "z", fence="``````")
+    if wide:
+        b = Codeblock("save b.md", "y\n```\n\ntail", fence="``````")
+        middle = b.to_markdown()
+    else:
+        b = Codeblock("save b.md", "y")
+        middle = "```" + b.to_markdown()  # duplicated closer
+    markdown = a.to_markdown() + "\n" + middle + gap + output.to_markdown()
+    assert Codeblock.iter_from_markdown(markdown) == [a, b, output]
+
+
+@pytest.mark.parametrize("body", ["y", "<think>\nliteral\n</think>"])
+def test_missing_closer_before_wide_save(body: str) -> None:
+    a = Codeblock("save a.md", "x")
+    b = Codeblock("save b.md", body, fence="``````")
+    markdown = a.to_markdown().removesuffix("```") + b.to_markdown()
+    assert [x.to_markdown() for x in Codeblock.iter_from_markdown(markdown)] == [
+        a.to_markdown(),
+        b.to_markdown(),
+    ]
+
+
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("duplicate_closer", [False, True])
 def test_adjacent_fences_preserve_triple_width(

@@ -63,8 +63,24 @@ def _paired_six_tick_openers(lines: list[str]) -> set[int]:
     the original width only with a matching six-tick closer, counting tagged
     examples inside the block. Index once, not once per ambiguous opener.
     """
+    # Reserve complete untagged output pairs from the right. After a
+    # possible triple closer, two bare sixes belong to output, whereas
+    # three leave the first one available to close the wide save.
+    output_openers: set[int] = set()
+    unmatched = False
+    for i in range(len(lines) - 1, -1, -1):
+        if not lines[i].startswith("``````"):
+            continue
+        if lines[i].rstrip() != "``````":
+            unmatched = False
+        else:
+            if unmatched:
+                output_openers.add(i)
+            unmatched = not unmatched
+
     stack: list[tuple[int, bool]] = []
     paired: set[int] = set()
+    triple_boundary: set[int] = set()
     for i, line in enumerate(lines):
         if not line.startswith("```"):
             continue
@@ -86,7 +102,14 @@ def _paired_six_tick_openers(lines: list[str]) -> set[int]:
                 # A literal bare triple (or any other width) is file content.
                 # Only a tagged example nested inside this pair can consume it.
                 if width != 6:
+                    if (
+                        width == 3
+                        and i + 1 < len(lines)
+                        and (not lines[i + 1].strip() or lines[i + 1].startswith("```"))
+                    ):
+                        triple_boundary.add(start)
                     continue
-                paired.add(start)
+                if start not in triple_boundary or i not in output_openers:
+                    paired.add(start)
             stack.pop()
     return paired

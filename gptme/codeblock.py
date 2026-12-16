@@ -844,6 +844,10 @@ def _line_fence_states(
         if depth == 1 and line.startswith("`" * fence_len):
             rest = line[fence_len:]
             if _JOINED_FENCE.match(rest):
+                # A confirmed wide block after a missing closer starts
+                # at the full width, not at the remaining three ticks.
+                if i in wide_openers:
+                    rest = line
                 rest_match = re.match(r"^(`{3,})", rest)
                 if not rest_match:
                     states.append((1, False, outer_lang))
@@ -1548,7 +1552,10 @@ def _extract_codeblocks(
                             start=start_line,
                             fence="`" * fence_len,
                         )
-                        lines[i] = rest
+                        # Keep a confirmed wide opener intact when the
+                        # preceding block is missing its own closer.
+                        if i not in wide_openers:
+                            lines[i] = rest
                         reprocess_current_line = True
                         break
 
