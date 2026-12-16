@@ -573,7 +573,7 @@ def _last_line(text: str, limit: int = 300) -> str:
 _TRANSIENT_PULL_ERROR = re.compile(
     r"toomanyrequests|rate limit|failed to authorize|unauthorized|\b401\b|\b429\b"
     r"|\b50[0-4]\b|bad gateway|service unavailable|gateway time-?out"
-    r"|timed? ?out|timeoutexpired|tls handshake|connection reset|connection refused"
+    r"|timed? ?out|timeoutexpired|context deadline exceeded|tls handshake|connection reset"
     r"|no such host|temporary failure|\bEOF\b",
     re.IGNORECASE,
 )
@@ -713,6 +713,13 @@ class TestDockerImageProblem:
     def test_daemon_not_running_is_not_transient(self):
         daemon = "Cannot connect to the Docker daemon. Is the docker daemon running?"
         with patch("subprocess.run", return_value=self._result(1, daemon)):
+            problem = _docker_image_problem("python:3.12-slim")
+        assert problem is not None
+        assert not problem[1]
+
+    def test_tcp_daemon_connection_refused_is_not_transient(self):
+        refused = "dial tcp 127.0.0.1:2375: connect: connection refused"
+        with patch("subprocess.run", return_value=self._result(1, refused)):
             problem = _docker_image_problem("python:3.12-slim")
         assert problem is not None
         assert not problem[1]
