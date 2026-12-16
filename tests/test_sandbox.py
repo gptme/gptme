@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -559,7 +560,124 @@ requires_docker = pytest.mark.skipif(
 )
 
 
+def _last_line(text: str, limit: int = 300) -> str:
+    lines = [line for line in text.strip().splitlines() if line.strip()]
+    return (lines[-1] if lines else "no output")[:limit]
+
+
+def _docker_image_problem(image: str) -> str | None:
+    """Make ``image`` available locally; return None on success, else the reason.
+
+    A registry outage or anonymous-pull rate limit is the runner's problem, not
+    the sandbox's, so it should skip these tests rather than fail them (#6414).
+    Docker Hub official images fall back to the ``mirror.gcr.io`` pull-through
+    cache, which keeps the tests running when only Docker Hub is down.
+    """
+
+    def docker(*args: str, timeout: int) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["docker", *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+
+    try:
+        if docker("image", "inspect", image, timeout=30).returncode == 0:
+            return None
+        pulled = docker("pull", "--quiet", image, timeout=300)
+        if pulled.returncode == 0:
+            return None
+        problems = [f"docker pull {image}: {_last_line(pulled.stderr + pulled.stdout)}"]
+        if "/" not in image.split(":", 1)[0]:  # Docker Hub official image
+            mirror = f"mirror.gcr.io/library/{image}"
+            mirrored = docker("pull", "--quiet", mirror, timeout=300)
+            if mirrored.returncode == 0:
+                tagged = docker("tag", mirror, image, timeout=30)
+                if tagged.returncode == 0:
+                    return None
+                problems.append(f"docker tag: {_last_line(tagged.stderr)}")
+            else:
+                problems.append(
+                    f"docker pull {mirror}: {_last_line(mirrored.stderr + mirrored.stdout)}"
+                )
+        return "; ".join(problems)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"{type(e).__name__}: {e}"
+
+
+@pytest.fixture(scope="session")
+def docker_sandbox_image() -> str:
+    """Skip Docker integration tests when the sandbox image can't be obtained."""
+    image = SandboxConfig(backend="docker", workspace=Path.cwd()).docker_image
+    problem = _docker_image_problem(image)
+    if problem:
+        pytest.skip(f"sandbox image {image} unavailable: {problem}")
+    return image
+
+
+class TestDockerImageProblem:
+    """The image probe behind ``docker_sandbox_image`` (no Docker needed)."""
+
+    @staticmethod
+    def _result(rc: int, stderr: str = "") -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess([], rc, stdout="", stderr=stderr)
+
+    def test_local_image_needs_no_pull(self):
+        with patch("subprocess.run", return_value=self._result(0)) as run:
+            assert _docker_image_problem("python:3.12-slim") is None
+        assert run.call_count == 1
+        assert run.call_args.args[0][1:3] == ["image", "inspect"]
+
+    def test_docker_hub_failure_falls_back_to_mirror(self):
+        results = [
+            self._result(1),
+            self._result(1, "failed to authorize"),
+            self._result(0),
+            self._result(0),
+        ]
+        with patch("subprocess.run", side_effect=results) as run:
+            assert _docker_image_problem("python:3.12-slim") is None
+        mirror = "mirror.gcr.io/library/python:3.12-slim"
+        assert run.call_args_list[2].args[0] == ["docker", "pull", "--quiet", mirror]
+        assert run.call_args_list[3].args[0] == [
+            "docker",
+            "tag",
+            mirror,
+            "python:3.12-slim",
+        ]
+
+    def test_all_pulls_failing_reports_both_errors(self):
+        results = [
+            self._result(1),
+            self._result(1, "Error: failed to authorize: 401 Unauthorized"),
+            self._result(1, "Error: mirror down"),
+        ]
+        with patch("subprocess.run", side_effect=results):
+            problem = _docker_image_problem("python:3.12-slim")
+        assert problem is not None
+        assert "401 Unauthorized" in problem
+        assert "mirror down" in problem
+
+    def test_non_official_image_has_no_mirror_fallback(self):
+        results = [self._result(1), self._result(1, "denied")]
+        with patch("subprocess.run", side_effect=results) as run:
+            problem = _docker_image_problem("ghcr.io/org/img:1")
+        assert problem is not None
+        assert "denied" in problem
+        assert run.call_count == 2
+
+    def test_unreachable_daemon_is_a_problem_not_a_crash(self):
+        timeout = subprocess.TimeoutExpired(["docker"], 30)
+        with patch("subprocess.run", side_effect=timeout):
+            problem = _docker_image_problem("python:3.12-slim")
+        assert problem is not None
+        assert "TimeoutExpired" in problem
+
+
 @requires_docker
+@pytest.mark.usefixtures("docker_sandbox_image")
 class TestDockerExecPythonIntegration:
     """Smoke tests that need a running Docker daemon and the python:3.12-slim image."""
 
