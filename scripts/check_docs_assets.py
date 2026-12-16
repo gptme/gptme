@@ -27,6 +27,8 @@ def main(root: Path) -> int:
         print(f"no pages under {root}")
         return 1
     errors = []
+    if not (root / "search.html").is_file():
+        errors.append("search.html was not built")
     for p in pages:
         html = p.read_text(encoding="utf-8", errors="replace")
         if (
