@@ -754,11 +754,32 @@ class Log:
             # The prefix digest does not cover later emitted rows. A different
             # writer may have replaced that suffix while retaining the prefix;
             # a byte offset alone is not evidence that we still own its row.
-            if any(
-                emitted_rows.get(start) != rebase.emitted[offset]
-                for offset, start in rebase.emitted_starts.items()
-            ):
-                raise BlockingIOError(errno.EAGAIN, "emitted row changed", target)
+            # A foreign rewrite that drops a row ahead of ours shifts its byte
+            # offset. Find a moved row again by content.
+            starts: dict[int, int] = {}
+            for offset, start in rebase.emitted_starts.items():
+                fingerprint = rebase.emitted[offset]
+                if emitted_rows.get(start) == fingerprint:
+                    starts[offset] = start
+                    continue
+                if start in emitted_rows:
+                    raise BlockingIOError(errno.EAGAIN, "emitted row changed", target)
+                moved = [
+                    found
+                    for found, row in emitted_rows.items()
+                    if row == fingerprint and row_positions[found] >= rebase.rows
+                ]
+                if len(moved) > 1:
+                    raise BlockingIOError(errno.EAGAIN, "emitted row changed", target)
+                if not moved:
+                    # Another writer removed our row. It is no longer ours to
+                    # track; retry without it rather than failing every write.
+                    del rebase.emitted[offset]
+                    del rebase.emitted_messages[offset]
+                    del rebase.emitted_starts[offset]
+                    return self._retry_undo_rebase(output, rebase)
+                starts[offset] = moved[0]
+            rebase.emitted_starts = starts
             # Local rows can straddle foreign rows (attachment migration plus
             # append), and a backup may have published further pending rows.
             # Apply the new local history to those slots, not to an assumed
@@ -766,7 +787,7 @@ class Log:
             positions = list(rebase.local_positions)
             positions.extend(
                 row_positions[start]
-                for start in sorted(rebase.emitted_starts.values())
+                for start in sorted(starts.values())
                 if start in row_positions
             )
             # Unchanged local rows anchor edits to their original slots, even

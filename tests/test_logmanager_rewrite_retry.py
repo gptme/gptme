@@ -292,3 +292,65 @@ def test_changed_retry_does_not_claim_replaced_emitted_row(
     with pytest.raises(BlockingIOError, match="emitted row changed"):
         pending.pop().write_jsonl(path, append=True)
     assert path.read_bytes() == payload
+
+
+@pytest.mark.parametrize("drop_ours", [False, True])
+def test_changed_retry_survives_foreign_rewrite_dropping_earlier_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, drop_ours: bool
+) -> None:
+    """A foreign atomic rewrite that drops a row before our emitted row shifts
+    its byte offset. Later writes must not raise EAGAIN forever."""
+    path = tmp_path / "conversation.jsonl"
+    original = _seed(path)
+    edited = original.pop()
+    original.append(Message("user", "foreign")).write_jsonl(path, append=True)
+
+    def fail_sync(directory: Path) -> None:
+        raise OSError("sync failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "sync_directory", fail_sync)
+        with pytest.raises(OSError, match="sync failed"):
+            edited.write_jsonl(path, append=True)
+    # A second foreign row lands after the retry prefix, ahead of our own row.
+    Log.read_jsonl(path).append(Message("user", "second")).write_jsonl(
+        path, append=True
+    )
+    pending = edited.append(Message("user", "pending"))
+    append = storage._append_payload_if_size
+
+    def fail_after_write(*args: object, **kwargs: object) -> None:
+        append(*args, **kwargs)  # type: ignore[arg-type]
+        raise OSError("append failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_append_payload_if_size", fail_after_write)
+        with pytest.raises(OSError, match="append failed"):
+            pending.write_jsonl(path, append=True)
+    assert [m.content for m in Log.read_jsonl(path)] == [
+        "a",
+        "b",
+        "foreign",
+        "second",
+        "pending",
+    ]
+
+    # The foreign writer atomically rewrites without its second row (and ours,
+    # in the second case), so every later row moves up.
+    kept = [
+        r for r in path.read_bytes().splitlines(keepends=True) if b'"second"' not in r
+    ]
+    if drop_ours:
+        kept = [r for r in kept if b'"pending"' not in r]
+    other = tmp_path / "foreign-rewrite.jsonl"
+    other.write_bytes(b"".join(kept))
+    other.replace(path)
+
+    saved = pending.pop().write_jsonl(path, append=True)
+    assert [m.content for m in Log.read_jsonl(path)] == [m.content for m in saved]
+    # ``pending.pop()`` removes our emitted row, and the foreign row survives.
+    assert [m.content for m in saved] == ["a", "b", "foreign"]
+    # A plain append after the recovery must also succeed.
+    after = saved.append(Message("user", "later")).write_jsonl(path, append=True)
+    assert [m.content for m in Log.read_jsonl(path)][-1] == "later"
+    assert after.messages == Log.read_jsonl(path).messages
