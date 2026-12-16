@@ -335,6 +335,8 @@ def chats_read(
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e
+    except TimeoutError as e:  # a hung harness adapter
+        raise click.ClickException(str(e)) from e
 
 
 @chats.command("rename")

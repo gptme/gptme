@@ -435,8 +435,10 @@ def fast_timeout(monkeypatch):
     monkeypatch.setattr(session_adapters, "ADAPTER_CALL_TIMEOUT", 0.05)
     monkeypatch.setattr(session_adapters, "ADAPTER_COOLDOWN", 60.0)
     session_adapters._tripped_until.clear()
+    session_adapters._inflight.clear()
     yield
     session_adapters._tripped_until.clear()
+    session_adapters._inflight.clear()
 
 
 def test_hung_adapter_times_out_and_cools_down(adapter, monkeypatch, fast_timeout):
@@ -534,3 +536,93 @@ def test_server_steer_route_is_not_workspace_gated(adapter, client, monkeypatch)
         "/api/v2/external-sessions/abc/steer", json={"message": "hi"}
     )
     assert response.status_code == 200
+
+
+def test_stuck_calls_are_bounded_after_cooldown_expires(
+    adapter, monkeypatch, fast_timeout
+):
+    """A call that never returns must not add a thread per cooldown window."""
+    import threading
+
+    monkeypatch.setattr(session_adapters, "ADAPTER_COOLDOWN", 0.0)
+    release = threading.Event()
+    calls = []
+
+    def hang(path):
+        calls.append(path)
+        release.wait(5)
+
+    monkeypatch.setattr(adapter, "session_for_transcript", hang)
+    try:
+        for i in range(session_adapters.ADAPTER_MAX_INFLIGHT * 3):
+            assert session_adapters.peer_for_transcript(f"/tmp/{i}.jsonl") is None
+        assert len(calls) == session_adapters.ADAPTER_MAX_INFLIGHT
+    finally:
+        release.set()
+
+
+def test_finished_calls_free_their_inflight_slot(adapter, fast_timeout):
+    for _ in range(session_adapters.ADAPTER_MAX_INFLIGHT * 3):
+        assert session_adapters.peer_for_transcript("/tmp/fake-session.jsonl")
+    assert session_adapters._inflight["fakeh"] == 0
+
+
+def test_agent_send_checks_the_conversations_workspace_not_the_servers(
+    adapter, monkeypatch
+):
+    """A server worker serves a conversation whose workspace differs from the
+    server process's: the fixed session workspace decides, not get_workspace()."""
+    import contextvars
+
+    from gptme.peers import send_peer_message
+    from gptme.util.workspace import start_workspace_context
+
+    monkeypatch.setattr("gptme.dirs.get_workspace", lambda: Path("/server-project"))
+
+    def send_as(workspace: str) -> str:
+        start_workspace_context(Path(workspace), Path(workspace))
+        return send_peer_message("fakeh:s1", "hi")
+
+    # The fake session lives in /work: an agent whose workspace is /work may send...
+    assert contextvars.copy_context().run(send_as, "/work") == "m-1"
+    # ...even though the server process runs elsewhere, and one in /other may not,
+    # even if the server process itself were in /work.
+    monkeypatch.setattr("gptme.dirs.get_workspace", lambda: Path("/work"))
+    with pytest.raises(PermissionError, match="not a live session"):
+        contextvars.copy_context().run(send_as, "/other")
+    assert len(adapter.sent) == 1
+
+
+def test_failing_live_listing_refuses_the_send_cleanly(adapter, monkeypatch):
+    """A flaky list_peers must surface as PermissionError (a CLI error), not a
+    traceback, and the send must not be attempted."""
+    from gptme.cli.cmd_chats import chats
+    from gptme.peers import send_peer_message
+
+    def flaky(agents):
+        raise RuntimeError("registry unreadable")
+
+    monkeypatch.setattr(adapter, "list_peers", flaky)
+    with pytest.raises(PermissionError, match="registry unreadable"):
+        send_peer_message("fakeh:s1", "hi")
+    result = CliRunner().invoke(chats, ["send", "fakeh:s1", "hi"])
+    assert result.exit_code == 1
+    assert "registry unreadable" in result.output
+    assert not isinstance(result.exception, RuntimeError)
+    assert adapter.sent == []
+
+
+def test_chats_read_hung_adapter_is_a_cli_error(adapter, monkeypatch, fast_timeout):
+    import threading
+
+    from gptme.cli.cmd_chats import chats
+
+    release = threading.Event()
+    monkeypatch.setattr(adapter, "read", lambda s, n: release.wait(5))
+    try:
+        result = CliRunner().invoke(chats, ["read", "fakeh:s1"])
+    finally:
+        release.set()
+    assert result.exit_code == 1
+    assert "timed out" in result.output
+    assert not isinstance(result.exception, TimeoutError)

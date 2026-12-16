@@ -232,7 +232,15 @@ def send_external_peer_message(
     if workspace is not None and not external.cross_workspace_send:
         from .hooks.workspace_agents import cwd_in_workspace
 
-        cwd = external.cwd()
+        try:
+            cwd = external.cwd()
+        except TimeoutError:
+            raise
+        except Exception as exc:
+            # Can't verify the target's workspace: refuse, as for an unlisted one.
+            raise PermissionError(
+                f"Could not verify the workspace of {external.peer_id}: {exc}"
+            ) from exc
         if cwd is None or not cwd_in_workspace(cwd, str(workspace)):
             raise PermissionError(
                 f"{external.peer_id} is not a live session in this workspace; "
@@ -281,14 +289,17 @@ def send_peer_message(
     if external is not None:
         # Another harness's session ("<harness>:<id>"): its adapter queues it.
         from .dirs import get_workspace
+        from .util.workspace import get_session_workspace
 
+        # A server worker serves a conversation whose workspace need not be the
+        # server process's own: prefer the conversation's fixed workspace.
         return send_external_peer_message(
             external,
             message,
             branch=branch,
             sender_logdir=sender_logdir,
             steer=steer,
-            workspace=get_workspace(),
+            workspace=get_session_workspace() or get_workspace(),
         )
 
     if sender_logdir is None:

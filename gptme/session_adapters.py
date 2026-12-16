@@ -40,7 +40,9 @@ single safe path component (no ``/``, ``\\``, ``..`` or control characters)
 before it reaches ``send``/``read``, and every adapter call runs under a
 timeout (``ADAPTER_CALL_TIMEOUT``). An adapter that times out is skipped for
 ``ADAPTER_COOLDOWN`` seconds, so one hung adapter costs one timeout per
-cooldown rather than one per call (the catalog scan makes thousands).
+cooldown rather than one per call (the catalog scan makes thousands), and at
+most ``ADAPTER_MAX_INFLIGHT`` unfinished calls per adapter exist at once, so a
+call that never returns cannot accumulate threads.
 
 Peer ids are namespaced (``claude-code:5f1c...``). Colons are legal in gptme
 conversation names, so an existing local conversation with the same name takes
@@ -70,9 +72,13 @@ ENTRY_POINT_GROUP = "gptme.session_adapters"
 ADAPTER_CALL_TIMEOUT = 5.0
 # Seconds an adapter is skipped after a timeout (bounds hung-thread build-up).
 ADAPTER_COOLDOWN = 30.0
+# Unfinished calls (running or abandoned after a timeout) allowed per adapter.
+# Threads cannot be cancelled, so this bounds what a hung adapter can hold.
+ADAPTER_MAX_INFLIGHT = 4
 
 _T = TypeVar("_T")
 _tripped_until: dict[str, float] = {}
+_inflight: dict[str, int] = {}
 _tripped_lock = threading.Lock()
 
 
@@ -91,10 +97,18 @@ def _call_adapter(
     """
     with _tripped_lock:
         remaining = _tripped_until.get(harness, 0.0) - time.monotonic()
-    if remaining > 0:
-        raise AdapterTimeoutError(
-            f"Session adapter {harness} timed out recently; retry in {remaining:.0f}s"
-        )
+        if remaining > 0:
+            raise AdapterTimeoutError(
+                f"Session adapter {harness} timed out recently; retry in "
+                f"{remaining:.0f}s"
+            )
+        # Reserved under the lock, so concurrent callers cannot all pass the check.
+        if _inflight.get(harness, 0) >= ADAPTER_MAX_INFLIGHT:
+            raise AdapterTimeoutError(
+                f"Session adapter {harness} has {ADAPTER_MAX_INFLIGHT} calls "
+                "still unfinished; not starting another"
+            )
+        _inflight[harness] = _inflight.get(harness, 0) + 1
     box: dict[str, Any] = {}
 
     def run() -> None:
@@ -102,9 +116,17 @@ def _call_adapter(
             box["value"] = fn(*args, **kw)
         except BaseException as exc:  # re-raised in the caller's thread
             box["error"] = exc
+        finally:
+            with _tripped_lock:
+                _inflight[harness] -= 1
 
     thread = threading.Thread(target=run, name=f"adapter-{harness}-{op}", daemon=True)
-    thread.start()
+    try:
+        thread.start()
+    except BaseException:
+        with _tripped_lock:
+            _inflight[harness] -= 1
+        raise
     thread.join(ADAPTER_CALL_TIMEOUT)
     if thread.is_alive():
         with _tripped_lock:
