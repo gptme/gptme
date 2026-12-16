@@ -15,7 +15,9 @@ from gptme.logmanager import Log, LogManager
 from gptme.message import Message
 
 
-def _lost_race(monkeypatch: pytest.MonkeyPatch, losses: int) -> list[Path]:
+def _lost_race(
+    monkeypatch: pytest.MonkeyPatch, losses: int, err: int = errno.EAGAIN
+) -> list[Path]:
     real = Log._write_jsonl
     calls: list[Path] = []
 
@@ -23,9 +25,7 @@ def _lost_race(monkeypatch: pytest.MonkeyPatch, losses: int) -> list[Path]:
         if Path(output).name == "conversation.jsonl":
             calls.append(Path(output))
             if len(calls) <= losses:
-                raise BlockingIOError(
-                    errno.EAGAIN, "transcript changed during rewrite", output
-                )
+                raise BlockingIOError(err, "transcript changed during rewrite", output)
         return real(self, output, *args, **kwargs)
 
     monkeypatch.setattr(Log, "_write_jsonl", flaky)
@@ -69,3 +69,16 @@ def test_write_raises_when_the_retry_also_loses(
 
     assert exc.value.errno == errno.EAGAIN
     assert len(calls) == 2  # one retry, not a loop
+
+
+def test_write_propagates_other_errnos_without_retrying(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    manager = _manager(tmp_path)
+    calls = _lost_race(monkeypatch, losses=1, err=errno.EIO)
+
+    with pytest.raises(BlockingIOError) as exc:
+        manager.write()
+
+    assert exc.value.errno == errno.EIO
+    assert len(calls) == 1  # only EAGAIN is retried
