@@ -632,3 +632,26 @@ def test_chats_read_hung_adapter_is_a_cli_error(adapter, monkeypatch, fast_timeo
     assert result.exit_code == 1
     assert "timed out" in result.output
     assert not isinstance(result.exception, TimeoutError)
+
+
+def test_adapter_calls_see_the_callers_workspace_context(adapter, monkeypatch):
+    """The timeout thread must run in the caller's contextvars, as adapters did
+    before: a server worker's workspace is a context variable."""
+    import contextvars
+
+    from gptme.util.workspace import get_workspace_cwd, start_workspace_context
+
+    seen: list[str | None] = []
+
+    def listing(agents):
+        seen.append(get_workspace_cwd())
+        return []
+
+    monkeypatch.setattr(adapter, "list_peers", listing)
+
+    def call() -> None:
+        start_workspace_context(Path("/work"), Path("/work"))
+        session_adapters.external_peers([])
+
+    contextvars.copy_context().run(call)
+    assert seen == ["/work"]

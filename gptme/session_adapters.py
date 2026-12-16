@@ -51,6 +51,7 @@ precedence over an adapter id. Receipts mean queued, not read or acted on.
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import threading
 import time
@@ -110,10 +111,13 @@ def _call_adapter(
             )
         _inflight[harness] = _inflight.get(harness, 0) + 1
     box: dict[str, Any] = {}
+    # Adapters ran in the caller's context before the thread hop; keep that, so
+    # workspace-aware plugins (get_workspace_cwd() etc.) see the session's.
+    ctx = contextvars.copy_context()
 
     def run() -> None:
         try:
-            box["value"] = fn(*args, **kw)
+            box["value"] = ctx.run(fn, *args, **kw)
         except BaseException as exc:  # re-raised in the caller's thread
             box["error"] = exc
         finally:
