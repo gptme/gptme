@@ -107,7 +107,29 @@ def list_peers(workspace: str | None = None) -> list[dict[str, object]]:
             peer = asdict(agent)
             peer["addressable"] = False
             peers.append(peer)
-    return peers
+    return _with_external_peers(peers, agents)
+
+
+def _with_external_peers(
+    peers: list[dict[str, object]], agents: list
+) -> list[dict[str, object]]:
+    """Add sessions from installed harness adapters (``session_adapters``).
+
+    An adapter's sessions replace the non-addressable process entries for the
+    same PIDs; other processes of that runtime stay listed as before.
+    """
+    from .session_adapters import external_peers
+
+    external = external_peers(agents)
+    if not external:
+        return peers
+    covered = {(p.get("runtime"), p.get("pid")) for p in external}
+    kept = [
+        p
+        for p in peers
+        if p.get("addressable") or (p.get("runtime"), p.get("pid")) not in covered
+    ]
+    return kept + external
 
 
 def _resolve_peer_target(conversation_id: str) -> Path:
@@ -177,6 +199,18 @@ def send_peer_message(
         raise ValueError("Peer message cannot be empty")
     if len(message.encode("utf-8")) > MAX_PEER_MESSAGE_BYTES:
         raise ValueError("Peer message exceeds 16 KiB UTF-8 limit")
+
+    from .session_adapters import send as send_external
+    from .session_adapters import split_peer_id
+
+    if split_peer_id(conversation_id) is not None:
+        # Another harness's session ("<harness>:<id>"): its adapter queues it.
+        if sender_logdir is None:
+            current = LogManager.get_current_log()
+            sender_logdir = current.logdir if current else None
+        sender_name = Path(sender_logdir).name if sender_logdir else None
+        receipt = send_external(conversation_id, message, sender=sender_name)
+        return str(receipt.get("message_id") or receipt.get("receipt") or "")
 
     if sender_logdir is None:
         sender = LogManager.get_current_log()

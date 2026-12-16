@@ -51,7 +51,9 @@ class ExternalSessionCatalogItem:
             model=transcript.get("model"),
             started_at=transcript.get("started_at"),
             last_activity=transcript.get("last_activity"),
-            capabilities=list(transcript.get("capabilities") or []),
+            capabilities=_with_adapter_capabilities(
+                list(transcript.get("capabilities") or []), path
+            ),
             trajectory_path=path,
         )
 
@@ -82,6 +84,18 @@ class ExternalSessionCatalogItem:
             "capabilities": self.capabilities,
             "trajectory_path": self.trajectory_path,
         }
+
+
+def _with_adapter_capabilities(capabilities: list[str], path: str) -> list[str]:
+    """Add ``steer_inject`` when an installed session adapter has a live
+    session that owns this transcript (see ``gptme.session_adapters``)."""
+    if "steer_inject" in capabilities:
+        return capabilities
+    from ..session_adapters import peer_for_transcript
+
+    return (
+        capabilities + ["steer_inject"] if peer_for_transcript(path) else capabilities
+    )
 
 
 def _make_external_session_id(path: str) -> str:
@@ -320,6 +334,9 @@ class ExternalSessionProvider:
             # Keep trajectory_path consistent with the catalog listing (the ID
             # is derived from this string in both places).
             transcript["trajectory_path"] = path_str
+            transcript["capabilities"] = _with_adapter_capabilities(
+                list(transcript.get("capabilities") or []), path_str
+            )
             return {
                 "id": _make_external_session_id(path_str),
                 "transcript": transcript,
@@ -550,6 +567,9 @@ class CLIExternalSessionProvider:
             # Keep trajectory_path consistent with the catalog listing (the ID
             # is derived from this string in both places).
             transcript["trajectory_path"] = str(path)
+            transcript["capabilities"] = _with_adapter_capabilities(
+                list(transcript.get("capabilities") or []), str(path)
+            )
             return {
                 "id": _make_external_session_id(path),
                 "transcript": transcript,

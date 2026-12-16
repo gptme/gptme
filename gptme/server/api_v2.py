@@ -2183,11 +2183,26 @@ def api_steer_external_session(external_session_id: str):
             {"error": f"External session not found: {external_session_id}"}
         ), 404
 
+    trajectory_path = session.get("transcript", {}).get("trajectory_path")
+    if trajectory_path:
+        # A live session of another harness, through its installed adapter
+        # (gptme.session_adapters): the same path as `chats send` and the tool.
+        from ..session_adapters import peer_for_transcript
+        from ..session_adapters import send as send_external
+
+        peer = peer_for_transcript(str(trajectory_path))
+        if peer:
+            try:
+                send_external(peer, message, sender=None)  # queued, not acted on
+            except Exception as exc:
+                logger.exception("adapter steer failed for %s", external_session_id)
+                return flask.jsonify({"error": f"steer_session error: {exc}"}), 500
+            return flask.jsonify({"status": "ok"})
+
     capabilities = session.get("transcript", {}).get("capabilities") or []
     if "steer_inject" not in capabilities:
         return flask.jsonify({"error": "session does not support steer_inject"}), 422
 
-    trajectory_path = session.get("transcript", {}).get("trajectory_path")
     if not trajectory_path:
         return flask.jsonify({"error": "session has no trajectory_path"}), 500
 

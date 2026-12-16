@@ -1,0 +1,175 @@
+"""Harness adapter registry behind chats peers/read/send and the external steer route."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from click.testing import CliRunner
+
+from gptme import session_adapters
+from gptme.hooks.workspace_agents import AgentInfo
+
+if TYPE_CHECKING:
+    from flask.testing import FlaskClient
+
+
+class FakeAdapter:
+    harness = "fakeh"
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str, str | None]] = []
+
+    def list_peers(self, agents: list[Any]) -> list[dict[str, Any]]:
+        return [
+            {
+                "conversation_id": "fakeh:s1",
+                "runtime": "fakeh",
+                "pid": a.pid,
+                "cwd": a.cwd,
+                "addressable": True,
+            }
+            for a in agents
+            if a.runtime == "fakeh"
+        ]
+
+    def send(
+        self, session_id: str, message: str, *, sender: str | None
+    ) -> dict[str, Any]:
+        self.sent.append((session_id, message, sender))
+        return {"status": "queued", "message_id": f"m-{len(self.sent)}"}
+
+    def read(self, session_id: str, limit: int) -> list[dict[str, Any]]:
+        return [
+            {
+                "role": "assistant",
+                "content": f"hello from {session_id}\nsecond line",
+                "timestamp": "t1",
+            }
+        ][:limit]
+
+    def session_for_transcript(self, path: str) -> str | None:
+        return "s1" if path == "/tmp/fake-session.jsonl" else None
+
+
+@pytest.fixture
+def adapter(monkeypatch: pytest.MonkeyPatch) -> FakeAdapter:
+    fake = FakeAdapter()
+    monkeypatch.setattr(session_adapters, "get_adapters", lambda: {"fakeh": fake})
+    return fake
+
+
+def _agent(pid: int, runtime: str) -> AgentInfo:
+    return AgentInfo(pid=pid, runtime=runtime, cwd="/work")
+
+
+def test_list_peers_adds_adapter_sessions(adapter, monkeypatch):
+    from gptme.peers import list_peers
+
+    agents = [_agent(4242, "fakeh"), _agent(99, "other")]
+    monkeypatch.setattr("gptme.hooks.workspace_agents.scan_agents", lambda **kw: agents)
+    peers = list_peers()
+    by_pid = {(p["runtime"], p["pid"]): p for p in peers}
+    assert by_pid[("fakeh", 4242)]["conversation_id"] == "fakeh:s1"
+    assert by_pid[("fakeh", 4242)]["addressable"] is True
+    assert by_pid[("other", 99)]["addressable"] is False
+    assert len(peers) == 2  # the adapter's session replaces the bare process entry
+
+
+def test_send_peer_message_dispatches_namespaced_ids(adapter):
+    from gptme.peers import send_peer_message
+
+    assert send_peer_message("fakeh:s1", "please rerun the tests") == "m-1"
+    assert adapter.sent == [("s1", "please rerun the tests", None)]
+    with pytest.raises(ValueError, match="empty"):
+        send_peer_message("fakeh:s1", "  ")
+
+
+def test_unknown_harness_prefix_is_not_external(adapter):
+    assert session_adapters.split_peer_id("nope:s1") is None
+    assert session_adapters.split_peer_id("plain-conversation") is None
+    assert session_adapters.split_peer_id("fakeh:") is None
+
+
+def test_chats_cli_send_and_read(adapter):
+    from gptme.cli.cmd_chats import chats
+
+    runner = CliRunner()
+    result = runner.invoke(chats, ["send", "fakeh:s1", "hello", "there"])
+    assert result.exit_code == 0, result.output
+    assert adapter.sent == [("s1", "hello there", None)]
+    result = runner.invoke(chats, ["read", "fakeh:s1"])
+    assert result.exit_code == 0, result.output
+    assert "hello from s1" in result.output and "second line" not in result.output
+
+
+def test_adapter_capabilities():
+    from gptme.server.external_sessions import _with_adapter_capabilities
+
+    assert _with_adapter_capabilities(["view_transcript"], "/tmp/other.jsonl") == [
+        "view_transcript"
+    ]
+
+
+def test_adapter_capabilities_live(adapter):
+    from gptme.server.external_sessions import _with_adapter_capabilities
+
+    assert _with_adapter_capabilities([], "/tmp/fake-session.jsonl") == ["steer_inject"]
+
+
+def test_steer_route_uses_adapter(adapter, client: FlaskClient, monkeypatch):
+    class Provider:
+        def get_session(
+            self, external_id: str, days: int = 30
+        ) -> dict[str, Any] | None:
+            return {
+                "id": external_id,
+                "transcript": {
+                    "session_id": "s1",
+                    "harness": "fakeh",
+                    "capabilities": ["view_transcript"],
+                    "trajectory_path": "/tmp/fake-session.jsonl",
+                },
+            }
+
+        def steer_session(self, trajectory_path: str, message: str) -> bool:
+            raise AssertionError("the adapter should handle this session")
+
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_external_session_provider", lambda: Provider()
+    )
+    response = client.post(
+        "/api/v2/external-sessions/abc/steer", json={"message": "from the webui"}
+    )
+    assert response.status_code == 200
+    assert response.get_json() == {"status": "ok"}
+    assert adapter.sent == [("s1", "from the webui", None)]
+
+
+def test_get_adapters_loads_entry_points(monkeypatch):
+    class EP:
+        def __init__(self, name: str, obj: Any) -> None:
+            self.name, self._obj = name, obj
+
+        def load(self) -> Any:
+            if isinstance(self._obj, Exception):
+                raise self._obj
+            return self._obj
+
+    class GptmeImpostor:
+        harness = "gptme"
+
+    eps = [
+        EP("fake", FakeAdapter),
+        EP("broken", ImportError("missing dep")),
+        EP("gptme", GptmeImpostor()),
+    ]
+    monkeypatch.setattr(session_adapters, "entry_points", lambda group: eps)
+    session_adapters.get_adapters.cache_clear()
+    try:
+        adapters = session_adapters.get_adapters()
+        assert list(adapters) == ["fakeh"] and isinstance(
+            adapters["fakeh"], FakeAdapter
+        )
+    finally:
+        session_adapters.get_adapters.cache_clear()
