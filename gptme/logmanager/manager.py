@@ -321,11 +321,21 @@ class _MergedSnapshot:
 def _snapshot_id(
     file_id: tuple[int, int] | None, size: int | None, messages: Sequence[Message]
 ) -> str:
-    """Identify an exact persisted snapshot, before attachment migration."""
+    """Identify an exact persisted snapshot, before attachment migration.
+
+    Timestamps are excluded: a row written before transcripts carried a
+    ``timestamp`` field gets the file mtime at read time, so two readers of the
+    same bytes derive different timestamps for it. Including them made a stale
+    writer's cursor unmatchable on legacy transcripts, and its next append
+    reverted the edit. The byte size, inode and every other row field still
+    pin the snapshot.
+    """
     digest = hashlib.sha256()
     digest.update(str((file_id, size)).encode())
     for msg in messages:
-        digest.update(json.dumps(msg.to_dict(), sort_keys=True).encode())
+        row = msg.to_dict()
+        row.pop("timestamp", None)
+        digest.update(json.dumps(row, sort_keys=True).encode())
     return digest.hexdigest()
 
 
@@ -643,6 +653,15 @@ class Log:
             parents.insert(
                 0, _snapshot_id(merged.file_id, merged.size, merged.messages).encode()
             )
+        if len(parents) > _LINEAGE_MAX_PARENTS:
+            # Keep the merged snapshot first and our own persisted snapshot
+            # last. A very long tail otherwise serializes past
+            # `_LINEAGE_MARKER_READ`, truncating the last parents when the
+            # marker is read back, so a writer holding one of them would miss
+            # the edit.
+            middle = parents[1:-1]
+            half = max(0, _LINEAGE_MAX_PARENTS - 2) // 2
+            parents = [parents[0], *middle[:half], *middle[-half:], parents[-1]]
         path: Path | None = None
         try:
             with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:

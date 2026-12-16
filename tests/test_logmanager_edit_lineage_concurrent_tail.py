@@ -2,6 +2,7 @@
 writer's next stale append (gptme/gptme#6138, finding r4933858477 on #6273)."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -185,6 +186,71 @@ def test_merged_parent_matches_disk_after_attachment_resnapshot(
     ).write_jsonl(path)
     editor = LogManager.load(logdir, lock=False)
     writer = LogManager.load(logdir, lock=False)
+    writer.append(Message("user", "c"))
+    assert _contents(path) == ["a", "b", "c"]
+
+    rows = list(editor.log)
+    rows[0] = rows[0].replace(content="a longer edit")
+    editor.edit(rows)
+    assert _contents(path) == ["a longer edit", "b", "c"]
+
+    writer.append(Message("assistant", "d"))
+    assert _contents(path) == ["a longer edit", "b", "c", "d"]
+
+
+def test_marker_stays_within_the_read_budget_for_a_huge_tail(tmp_path: Path):
+    """The marker must fit `_LINEAGE_MARKER_READ` (gptme/gptme#6373 P2
+    0c4ee621e4b6): the tail cursors plus the merged id plus our own persisted id
+    used to exceed the read budget, so the trailing parents were truncated on
+    read and a writer holding one of them reverted the edit."""
+    logdir = tmp_path / "conv"
+    path = logdir / "conversation.jsonl"
+    LogManager(
+        [Message("user", "a"), Message("assistant", "b")], logdir=logdir, lock=False
+    ).write()
+    editor = LogManager.load(logdir, lock=False)
+    stale = LogManager.load(logdir, lock=False)
+    tail = [f"x{i}" for i in range(1005)]
+    with path.open("a", encoding="utf-8") as stream:
+        for content in tail:
+            stream.write(json.dumps(Message("user", content).to_dict()) + "\n")
+    before = _contents(path)
+    assert len(before) == 2 + len(tail)
+
+    rows = list(editor.log)
+    rows[0] = rows[0].replace(content="a longer edit")
+    editor.edit(rows)
+    assert _contents(path) == ["a longer edit", *before[1:]]
+
+    marker = path.with_name(path.name + ".lineage")
+    assert len(marker.read_bytes()) <= 65 * 1000 + 128
+
+    stale.append(Message("assistant", "d"))
+    assert _contents(path) == ["a longer edit", *before[1:], "d"]
+
+
+def test_edit_merged_with_legacy_rows_keeps_edit_for_the_writer(tmp_path: Path):
+    """Rows written before transcripts carried timestamps fall back to the file
+    mtime, which differs per reader (gptme/gptme#6373 P2 5aadfce36069). The
+    writer's cursor must still match the published parents."""
+    logdir = tmp_path / "conv"
+    logdir.mkdir()
+    path = logdir / "conversation.jsonl"
+    path.write_text(
+        "".join(
+            json.dumps(row) + "\n"
+            for row in [
+                {"role": "user", "content": "a"},
+                {"role": "assistant", "content": "b"},
+            ]
+        )
+    )
+    loaded_at = 1_600_000_000
+    os.utime(path, (loaded_at, loaded_at))
+    editor = LogManager.load(logdir, lock=False)
+    writer = LogManager.load(logdir, lock=False)
+    # The writer's append advances the mtime a timestamp-less row falls back to.
+    os.utime(path, (loaded_at + 3600, loaded_at + 3600))
     writer.append(Message("user", "c"))
     assert _contents(path) == ["a", "b", "c"]
 
