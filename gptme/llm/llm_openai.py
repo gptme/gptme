@@ -1406,8 +1406,8 @@ def chat(
         # Match the streaming path: an incomplete response (e.g. it hit the
         # output token limit) still counts usage but is not a success.
         incomplete = _obj_get(response, "status", None) == "incomplete"
+        details = _obj_get(response, "incomplete_details", None)
         if incomplete:
-            details = _obj_get(response, "incomplete_details", None)
             logger.warning(
                 "Responses API response ended incomplete (reason=%s); "
                 "output may be truncated",
@@ -1462,6 +1462,9 @@ def chat(
                     )
 
         if not output_chunks:
+            if incomplete and _obj_get(details, "reason", None) == "max_output_tokens":
+                # A reasoning model spent the whole budget on thinking.
+                raise EmptyResponseError("length")
             raise ValueError("Responses API returned no usable output items")
         separator = "\n"
         content = separator.join(
@@ -1600,10 +1603,20 @@ def chat(
         metadata["thought_signatures"] = thought_signatures
 
     if not result:
-        raise ValueError(
-            f"LLM returned empty response (finish_reason={choice.finish_reason})"
-        )
+        raise EmptyResponseError(choice.finish_reason)
     return "\n".join(result), metadata
+
+
+class EmptyResponseError(ValueError):
+    """The provider returned no content, reasoning or tool calls.
+
+    ``finish_reason == "length"`` usually means a reasoning model spent the whole
+    ``max_tokens`` budget on thinking before writing an answer.
+    """
+
+    def __init__(self, finish_reason: str | None) -> None:
+        self.finish_reason = finish_reason
+        super().__init__(f"LLM returned empty response (finish_reason={finish_reason})")
 
 
 def _gemini_thought_signature(tool_call: Any) -> str | None:

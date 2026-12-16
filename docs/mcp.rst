@@ -700,6 +700,11 @@ the default set would only add a second shell that bypasses the host's permissio
   Bounded: prompt up to 100,000 characters, ``max_tokens`` up to 8,000 (default 2,000),
   ``timeout`` up to 600 s (default 120 s), answer truncated at 20,000 characters with the model's
   reasoning left out, and at most 4 timed-out calls still running in the background.
+  A reasoning model spends ``max_tokens`` on thinking too, so keep the default even when you want
+  a one-word answer; a small cap can leave no room for the answer. Asking costs a round trip, so it
+  pays off when the other model is the point (a different family, a local or custom model), not for
+  a decision the calling agent can make itself. The prompt must carry everything the model needs,
+  so for decisions that need files, tools or follow-up, use your client's own subagent instead.
 - ``search_chats``: search past gptme conversation logs and return the matching excerpts. Bounded:
   up to 20 conversations, output truncated at 20,000 characters. The scan goes newest first and stops
   after 30 s, returning what it found and saying that older conversations were not searched.
