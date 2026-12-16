@@ -583,7 +583,7 @@ def auth_openrouter(no_browser: bool):
         sys.exit(1)
 
     console.print("\n[bold]OpenRouter Authentication[/bold]\n")
-    if not no_browser:
+    if _should_open_browser(no_browser):
         console.print("This will open your browser to sign in to openrouter.ai.")
     console.print(
         "After sign-in, a permanent API key will be created and saved to your"
