@@ -1378,7 +1378,28 @@ class Log:
                         else:
                             os.chmod(temp_path, existing_mode)
                     os.fsync(temp.fileno())
-                if edit_digest is not None:
+
+                def drifted() -> bool:
+                    if not guard:
+                        return False
+                    try:
+                        now = target.stat()
+                    except FileNotFoundError:
+                        now = None
+                    return (before is None) != (now is None) or (
+                        before is not None
+                        and now is not None
+                        and (
+                            not os.path.samestat(before, now)
+                            or before.st_size != now.st_size
+                        )
+                    )
+
+                # Check before the marker too: it is shared, and a drifted
+                # attempt cannot inherit the new transcript's ancestry, so its
+                # marker would overwrite the other writer's (gptme#6364).
+                drift = drifted()
+                if edit_digest is not None and not drift:
                     try:
                         self._record_edit(target, edit_digest.digest(), merged)
                     except OSError as exc:
@@ -1386,28 +1407,15 @@ class Log:
                         logger.warning(
                             "Could not record edit lineage for %s: %s", target, exc
                         )
-                if guard:
-                    try:
-                        now = target.stat()
-                    except FileNotFoundError:
-                        now = None
-                    if (before is None) != (now is None) or (
-                        before is not None
-                        and now is not None
-                        and (
-                            not os.path.samestat(before, now)
-                            or before.st_size != now.st_size
+                    drift = drifted()
+                if drift:
+                    if not retries:
+                        raise BlockingIOError(
+                            errno.EAGAIN,
+                            "transcript changed during rewrite",
+                            target,
                         )
-                    ):
-                        if not retries:
-                            raise BlockingIOError(
-                                errno.EAGAIN,
-                                "transcript changed during rewrite",
-                                target,
-                            )
-                        return self._write_jsonl(
-                            output, append=True, retries=retries - 1
-                        )
+                    return self._write_jsonl(output, append=True, retries=retries - 1)
                 os.replace(temp_path, target)
                 # Direct rewrite callers (fork, undo, edit) acknowledge here
                 # without a later write(sync=True). No-op on Windows.
