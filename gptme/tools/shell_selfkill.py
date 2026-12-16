@@ -72,8 +72,21 @@ def _kill_targets(args: list[str]) -> list[str]:
     return targets
 
 
-# Words that run the next word as a command without changing which program it is.
-_WRAPPERS = frozenset({"command", "builtin", "exec", "sudo", "nohup", "env", "time"})
+# Words that run the next word as a command without changing which program it is,
+# mapped to the options that take a separate value (`sudo -u root kill 2`).
+_WRAPPERS: dict[str, frozenset[str]] = {
+    "command": frozenset(),
+    "builtin": frozenset(),
+    "exec": frozenset({"-a"}),
+    "sudo": frozenset({"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"}),
+    "nohup": frozenset(),
+    "env": frozenset({"-u", "-C", "-S"}),
+    "time": frozenset({"-f", "-o"}),
+    "nice": frozenset({"-n"}),
+    "timeout": frozenset({"-s", "-k"}),
+}
+# Wrappers whose first non-option word is a value (`timeout 5 kill 2`).
+_WRAPPER_POSITIONAL = frozenset({"timeout"})
 
 
 def _is_kill_word(word: str) -> bool:
@@ -82,10 +95,17 @@ def _is_kill_word(word: str) -> bool:
 
 
 def _strip_wrappers(words: list[str]) -> list[str]:
-    """Drop leading ``command``/``builtin``/``sudo``... and their options."""
+    """Drop leading ``command``/``sudo``/``timeout``... with their options and values."""
     while words and os.path.basename(words[0]) in _WRAPPERS:
+        wrapper = os.path.basename(words[0])
+        valued = _WRAPPERS[wrapper]
         words = words[1:]
         while words and (words[0].startswith("-") or "=" in words[0]):
+            takes_value = words[0] in valued
+            words = words[1:]
+            if takes_value and words:
+                words = words[1:]
+        if wrapper in _WRAPPER_POSITIONAL and words:
             words = words[1:]
     return words
 

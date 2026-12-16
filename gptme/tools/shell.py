@@ -3602,7 +3602,11 @@ def execute_shell_impl(
                     terminal_display_content=(
                         f"Promoted to background shell job #{job.id} after "
                         f"{foreground_timeout:g}s; completion will be reported automatically. "
-                        f"Stop it with job_stop({job.id}) from the jobs tool (not a PID)."
+                        + (
+                            f"Stop it with job_stop({job.id}) from the jobs tool (not a PID)."
+                            if _jobs_tool_loaded()
+                            else f"No job controls are loaded; #{job.id} is not a PID."
+                        )
                     ),
                 )
                 return
@@ -4008,8 +4012,14 @@ def _has_descendant(node: "Node", types: tuple[str, ...]) -> bool:
 
 
 _LEGACY_CONTROL_RE = re.compile(
-    r"(?P<verb>output|wait|kill|job-kill) (?P<id>\d+)(?: [^\s]+)?"
+    r"(?P<verb>output|wait|kill|job-kill) (?P<id>\d+)(?: (?P<arg>[^\s]+))?"
 )
+
+
+def _jobs_tool_loaded() -> bool:
+    from . import has_tool  # fmt: skip
+
+    return has_tool("jobs")
 
 
 def _legacy_job_control_pointer(cmd: str) -> str | None:
@@ -4036,9 +4046,14 @@ def _legacy_job_control_pointer(cmd: str) -> str | None:
         always = verb == "job-kill"
         if not always and get_background_job(job_id) is None:
             return None
+        arg = match.group("arg")
+        if arg and verb == "kill":
+            return None  # `kill N SIG-or-PID`: not a job control, runs as Bash.
+        output_call = f"job_output({job_id}, new=True)" if arg == "--new" else None
+        wait_call = f"job_wait({job_id}, timeout={arg!r})" if arg else None
         use = {
-            "output": f"job_output({job_id})",
-            "wait": f"job_wait({job_id})",
+            "output": output_call or f"job_output({job_id})",
+            "wait": wait_call or f"job_wait({job_id})",
             "kill": f"job_stop({job_id})",
             "job-kill": f"job_stop({job_id})",
         }[verb]

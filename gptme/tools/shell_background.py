@@ -1367,6 +1367,15 @@ def _current_log_dir() -> Path | None:
 
 def control_commands_help(job_id: int) -> str:
     """Describe the typed job controls for ``job_id``."""
+    from . import has_tool  # fmt: skip
+
+    if not has_tool("jobs"):
+        return (
+            f"No job controls are loaded (the `jobs` tool is not in the tool allowlist), "
+            f"so #{job_id} cannot be inspected or stopped before it finishes. "
+            f"#{job_id} is a managed job ID, not a PID or Bash job number: Bash "
+            f"`kill {job_id}` or `kill %{job_id}` do not reach it."
+        )
     return (
         "Control it with the `jobs` tool (typed calls, not shell commands):\n"
         f"- `job_output({job_id})` - show recent output (`job_output({job_id}, new=True)` "
@@ -2331,6 +2340,8 @@ def background_job_wait_hook(
         limit = 1800.0
     deadline = time.monotonic() + limit
     unsubscribe = None
+    from . import has_tool  # fmt: skip
+
     logdir = getattr(manager, "logdir", None)
     if callable(subagent_notifications) and logdir is not None:
         from ..util.notification_ready import subscribe
@@ -2379,8 +2390,13 @@ def background_job_wait_hook(
                             "system",
                             f"Background wait timed out after {limit:g}s; {len(pending)} job(s) still pending. "
                             "Automatic waiting is disabled for these jobs; late completions will still be reported. "
-                            "Use `job_output(id)`, `job_wait(id, timeout)`, or `job_stop(id)` "
-                            "from the jobs tool as needed.",
+                            + (
+                                "Use `job_output(id)`, `job_wait(id, timeout)`, or "
+                                "`job_stop(id)` from the jobs tool as needed."
+                                if has_tool("jobs")
+                                else "No job controls are loaded (the `jobs` tool is "
+                                "not in the tool allowlist)."
+                            ),
                         )
                     ]
                     break

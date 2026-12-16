@@ -69,7 +69,9 @@ def test_job_kill_text_is_never_run_as_bash(command):
     [
         ("kill 1", "job_stop(1)"),
         ("wait 1", "job_wait(1)"),
+        ("wait 1 20m", "job_wait(1, timeout='20m')"),
         ("output 1", "job_output(1)"),
+        ("output 1 --new", "job_output(1, new=True)"),
         ("jobs", "jobs_list()"),
     ],
 )
@@ -120,6 +122,13 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(command):
         "builtin kill 2",
         "sudo -n kill 2",
         "env FOO=1 kill 2",
+        "sudo -u root kill 2",  # wrapper options that take a separate value
+        "sudo -g wheel kill 2",
+        "env -u FOO kill 2",
+        "exec -a name kill 2",
+        "timeout 5 kill 2",
+        "timeout -s KILL 5 kill 2",
+        "nice -n 5 kill 2",
     ],
 )
 def test_bash_kill_of_gptme_itself_is_refused(script):
@@ -209,12 +218,27 @@ def test_no_pointer_when_the_jobs_tool_is_not_loaded(monkeypatch):
     bash.assert_called_once()
 
 
+def test_promotion_and_background_messages_do_not_name_a_missing_jobs_tool(
+    monkeypatch,
+):
+    """With `jobs` outside the allowlist, `job_stop` would be a NameError."""
+    from gptme.tools.shell_background import control_commands_help
+
+    with patch("gptme.tools.has_tool", return_value=False):
+        text = control_commands_help(3)
+    assert "job_stop" not in text
+    assert "No job controls are loaded" in text
+    with patch("gptme.tools.has_tool", return_value=True):
+        assert "job_stop(3)" in control_commands_help(3)
+
+
 def test_pointer_memory_is_dropped_with_the_conversation(monkeypatch):
     monkeypatch.setattr("gptme.tools.shell_selfkill.protected_pids", lambda: {999999})
     start_background_job("sleep 30")
     _run_shell("wait 1")
     assert _legacy_pointer_shown
-    reset_background_jobs(None, all_conversations=False)
+    ((conversation_id, _),) = _legacy_pointer_shown  # the id the shell tool keyed on
+    reset_background_jobs(conversation_id, all_conversations=False)
     assert not _legacy_pointer_shown
 
 
