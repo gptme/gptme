@@ -51,6 +51,7 @@ interface Session {
   // Draft IDs are single-use across all connections carrying this call.
   seenDrafts: Set<string>;
   awaitingApprovalReceipt: boolean;
+  receiptTimer?: ReturnType<typeof setTimeout>;
   deferredDraft: SessionReview | null;
   review: SessionReview | null;
   ws: WebSocket;
@@ -103,6 +104,9 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
   const [level, setLevel] = useState(0);
   const [review, setReview] = useState<SessionReview | null>(null);
 
+  // Once a call ends its warning is display-only: even a matching ID
+  // on a different call cannot resolve it or replace it with a new draft.
+  const [previousWarning, setPreviousWarning] = useState<SessionReview | null>(null);
   const sessionRef = useRef<Session | null>(null);
   // Incremented on each start/stop call to cancel in-flight async setup.
   const setupGenRef = useRef(0);
@@ -121,6 +125,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
   // A click can reach the server just before a disconnect. Never invite a
   // retry by dropping that decision. Keep its id for a late receipt on rejoin.
   const loseReview = useCallback((session: Session) => {
+    clearTimeout(session.receiptTimer);
     session.deferredDraft = null;
     session.review =
       session.review && (session.awaitingApprovalReceipt || session.review.status === 'unknown')
@@ -134,6 +139,11 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
     if (!s) return;
     sessionRef.current = null;
     loseReview(s);
+    if (s.review?.status === 'unknown') {
+      const warning = s.review;
+      setPreviousWarning((current) => current ?? warning);
+      setReview(null);
+    }
 
     cancelAnimationFrame(s.rafId);
     s.stream.getTracks().forEach((t) => t.stop());
@@ -364,11 +374,6 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
                   setReview(session.review);
                 } else if (carriesCall && msg.type === 'session_receipt') {
                   const { id, status } = msg;
-                  if (session.deferredDraft && session.deferredDraft.id === id) {
-                    if (status === 'expired') session.deferredDraft = null;
-                    return;
-                  }
-                  if (!session.review || session.review.id !== id) return;
                   if (
                     status !== 'queued' &&
                     status !== 'discarded' &&
@@ -376,6 +381,12 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
                     status !== 'unknown'
                   )
                     return;
+                  if (session.deferredDraft && session.deferredDraft.id === id) {
+                    session.deferredDraft = null;
+                    return;
+                  }
+                  if (!session.review || session.review.id !== id) return;
+                  clearTimeout(session.receiptTimer);
                   const receipt: SessionReview = { ...session.review, status };
                   setReview(receipt);
                   session.awaitingApprovalReceipt = false;
@@ -463,12 +474,25 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
     // synchronously: a second click can arrive before React re-renders.
     if (!isLive(session) || session.review !== draft || draft.status !== 'draft') return;
     session.awaitingApprovalReceipt = approve;
-    session.review = { ...draft, status: 'waiting' };
-    setReview(session.review);
+    const waiting: SessionReview = { ...draft, status: 'waiting' };
+    session.review = waiting;
+    setReview(waiting);
+    clearTimeout(session.receiptTimer);
+    session.receiptTimer = setTimeout(() => {
+      if (sessionRef.current !== session || session.review !== waiting) return;
+      // A discarded draft cannot send. An approval may have queued the
+      // message: show uncertainty, never retry, and accept a late receipt.
+      session.review = approve ? { ...draft, status: 'unknown' } : null;
+      setReview(session.review);
+    }, 15_000);
     session.ws.send(JSON.stringify({ type: 'session_decision', id: draft.id, approve }));
   }, []);
 
   const dismissReceipt = useCallback(() => {
+    if (previousWarning) {
+      setPreviousWarning((current) => (current === previousWarning ? null : current));
+      return;
+    }
     const session = sessionRef.current;
     if (
       session &&
@@ -484,7 +508,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
       return;
     }
     setReview((current) => (current === review ? null : current));
-  }, [review]);
+  }, [review, previousWarning]);
 
   const commit = useCallback(() => {
     const session = sessionRef.current;
@@ -509,5 +533,16 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
   // which cancels any in-flight async setup that is still awaiting getUserMedia/addModule.
   useEffect(() => () => stop(), [stop]);
 
-  return { state, error, level, start, stop, commit, sendText, review, decide, dismissReceipt };
+  return {
+    state,
+    error,
+    level,
+    start,
+    stop,
+    commit,
+    sendText,
+    review: previousWarning ?? review,
+    decide,
+    dismissReceipt,
+  };
 }

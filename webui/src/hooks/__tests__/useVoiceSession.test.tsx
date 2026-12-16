@@ -874,6 +874,55 @@ describe('useVoiceSession', () => {
       expect(sockets[1].sentMessages).toEqual([]);
     });
 
+    it.each([true, false])('bounds waiting on a silent socket (approve=%s)', async (approve) => {
+      const { result } = await liveCall();
+      act(() => sockets[0].emit(draft));
+      act(() => result.current.decide(result.current.review!, approve));
+      await advance(15_000);
+      if (approve) {
+        expect(result.current.review?.status).toBe('unknown');
+        act(() => result.current.dismissReceipt());
+      }
+      expect(result.current.review).toBeNull();
+      expect(sockets[0].sentMessages).toHaveLength(1);
+    });
+
+    it('keeps an ended call warning separate even if a new call reuses its draft ID', async () => {
+      const { result } = await liveCall();
+      act(() => sockets[0].emit(draft));
+      act(() => {
+        result.current.decide(result.current.review!, true);
+        result.current.stop();
+        result.current.start();
+      });
+      await advance(10);
+      act(() => {
+        sockets[1].emit(ready('new'));
+        sockets[1].emit({ ...draft, target: 'New call' });
+      });
+      expect(result.current.review).toMatchObject({ status: 'unknown', target: draft.target });
+      act(() => result.current.dismissReceipt());
+      expect(result.current.review).toMatchObject({ status: 'draft', target: 'New call' });
+      expect(sockets[1].sentMessages).toHaveLength(0);
+    });
+
+    it.each(['queued', 'discarded', 'expired', 'unknown'])(
+      'never promotes a resolved deferred draft (%s)',
+      async (status) => {
+        const { result } = await liveCall();
+        act(() => sockets[0].emit(draft));
+        act(() => {
+          result.current.decide(result.current.review!, true);
+          sockets[0].emit({ ...draft, id: 'later' });
+          sockets[0].emit({ type: 'session_receipt', id: draft.id, status: 'queued' });
+          sockets[0].emit({ type: 'session_receipt', id: 'later', status });
+        });
+        act(() => result.current.dismissReceipt());
+        expect(result.current.review).toBeNull();
+        expect(sockets[0].sentMessages).toHaveLength(1);
+      }
+    );
+
     it('uses the next token for the next loss', async () => {
       const { result } = await liveCall();
       act(() => sockets[0].emitLost());
