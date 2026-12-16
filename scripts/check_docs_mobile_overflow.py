@@ -92,8 +92,7 @@ def load(page: Page, url: str) -> str | None:
     if response is None or not response.ok:
         return f"HTTP {response.status if response else 'none'}, not measured"
     # sphinxcontrib-mermaid renders after `load` (from a CDN): measure the SVG, not the
-    # <pre class="mermaid"> placeholder. Offline, nothing renders; the diagram is then
-    # measured as its placeholder text, which only wraps.
+    # <pre class="mermaid"> placeholder. A diagram that never renders (offline) fails the page.
     try:
         page.wait_for_function(
             "() => [...document.querySelectorAll('pre.mermaid')].every("
@@ -101,7 +100,7 @@ def load(page: Page, url: str) -> str | None:
             timeout=MERMAID_WAIT_MS,
         )
     except PlaywrightError:
-        pass
+        return f"a mermaid diagram did not render in {MERMAID_WAIT_MS} ms (offline?), not measured"
     return None
 
 
