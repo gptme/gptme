@@ -68,3 +68,35 @@ def test_ok_when_search_as_you_type_page_loads_search_scripts(tmp_path):
     )
     root = _build(tmp_path, {"index.html": page, "search.html": SEARCH})
     assert cda.main(root) == 0
+
+
+_FONTS_SCRIPT = Path(__file__).parent.parent / "scripts" / "subset_docs_fonts.py"
+_fspec = importlib.util.spec_from_file_location("subset_docs_fonts", _FONTS_SCRIPT)
+assert _fspec and _fspec.loader
+sdf = importlib.util.module_from_spec(_fspec)
+_fspec.loader.exec_module(sdf)
+
+
+def _css_page(tmp_path: Path, css: str) -> Path:
+    (tmp_path / "x.css").write_text(css)
+    (tmp_path / "index.html").write_text(
+        '<html><head><link href="x.css" rel="stylesheet"></head>'
+        '<body><i class="icon"></i></body></html>'
+    )
+    return tmp_path
+
+
+def test_reachable_reads_double_and_single_quoted_content(tmp_path):
+    root = _css_page(
+        tmp_path,
+        ".icon::before { content: \"\\f013\"; }\n.icon::after { content: '\\f015'; }\n",
+    )
+    assert {0xF013, 0xF015} <= set(sdf.reachable(root))
+
+
+def test_reachable_single_quoted_custom_property_used_by_content(tmp_path):
+    root = _css_page(
+        tmp_path,
+        ".icon { --fa: '\\f1e0'; }\n.icon::before { content: var(--fa); }\n",
+    )
+    assert 0xF1E0 in sdf.reachable(root)

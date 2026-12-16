@@ -23,9 +23,6 @@ import re
 import sys
 from pathlib import Path
 
-from fontTools import subset
-from fontTools.ttLib import TTFont
-
 FONTTOOLS = "fonttools==4.66.1 brotli==1.2.1"  # output bytes depend on these; Makefile pins the same
 ROOT = Path(__file__).resolve().parent.parent
 REL = "vendor/fontawesome/webfonts"
@@ -88,6 +85,8 @@ def unicodes(name: str) -> str:
 
 def build() -> int:
     import pydata_sphinx_theme
+    from fontTools import subset
+    from fontTools.ttLib import TTFont
 
     OUT.mkdir(parents=True, exist_ok=True)
     manifest: dict = {
@@ -179,10 +178,11 @@ def reachable(html_dir: Path) -> dict[int, str]:
 
     def cps(val: str) -> list[int]:
         val = (
-            val.split("/")[0] if val.startswith(("var(", '"')) else val
+            val.split("/")[0] if val.startswith(("var(", '"', "'")) else val
         )  # drop CSS alt text: "x" / "alt"
         out = []
-        for q in re.findall(r'"((?:[^"\\]|\\.)*)"', val):
+        for dq, sq in re.findall(r"\"((?:[^\"\\]|\\.)*)\"|'((?:[^'\\]|\\.)*)'", val):
+            q = dq or sq
             q = re.sub(r"\\([0-9a-fA-F]{1,6}) ?", lambda m: chr(int(m.group(1), 16)), q)
             out += [ord(c) for c in q.replace("\\", "")]
         return out
@@ -246,6 +246,7 @@ def reachable(html_dir: Path) -> dict[int, str]:
 
 def check(html_dir: Path) -> int:
     import pydata_sphinx_theme
+    from fontTools.ttLib import TTFont
 
     errors = []
     manifest = json.loads(MANIFEST.read_text())
