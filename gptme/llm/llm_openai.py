@@ -1106,8 +1106,8 @@ def _handle_openai_transient_error(
                     logger.warning(
                         "OpenAI/OpenRouter 402 insufficient credits — the request "
                         "reservation exceeds available key budget. Lower the "
-                        "reservation by setting --max-tokens (or GPTME_MAX_TOKENS) "
-                        "to a value such as 16000, or top up / switch the key. "
+                        "reservation by setting --max-tokens (or GPTME_MAX_TOKENS), "
+                        "or top up / switch the key. "
                         "Detail: %s",
                         combined_error[:500],
                     )
@@ -1179,6 +1179,54 @@ def _handle_openai_transient_error(
         raise e
 
 
+# OpenRouter 402 body for a key that cannot cover the reservation:
+# "... You requested up to 65536 tokens, but can only afford 21845. ..."
+_AFFORDABLE_RE = re.compile(r"can only afford (\d+)")
+# Below this, a retry would only produce a reply that is cut off again.
+_MIN_AFFORDABLE_MAX_TOKENS = 1024
+
+
+def affordable_max_tokens(e: Exception, current: int | None) -> int | None:
+    """Return the affordable output size from an OpenRouter 402, if retrying helps.
+
+    OpenRouter reserves credits for the full ``max_tokens``. A partially spent
+    key rejects the request and names the size it can afford. Returns that
+    size when it is usable and smaller than ``current``; otherwise ``None``.
+    """
+    from openai import APIStatusError
+
+    if not isinstance(e, APIStatusError) or e.status_code != 402:
+        return None
+    match = _AFFORDABLE_RE.search(f"{e.body} {e}")
+    if not match:
+        return None
+    affordable = int(match.group(1))
+    if affordable < _MIN_AFFORDABLE_MAX_TOKENS:
+        return None
+    if current is not None and affordable >= current:
+        return None
+    return affordable
+
+
+def _retry_at_affordable_size(
+    e: Exception, kwargs: dict[str, Any], already_retried: bool
+) -> bool:
+    """Lower ``kwargs["max_tokens"]`` to the affordable size; True to retry."""
+    if already_retried or "max_tokens" not in kwargs:
+        return False
+    affordable = affordable_max_tokens(e, kwargs["max_tokens"])
+    if affordable is None:
+        return False
+    logger.warning(
+        "Key cannot afford max_tokens=%s; retrying once with max_tokens=%d. "
+        "Set GPTME_MAX_TOKENS to choose the size.",
+        kwargs["max_tokens"],
+        affordable,
+    )
+    kwargs["max_tokens"] = affordable
+    return True
+
+
 def retry_on_openai_error(
     max_retries: int | None = None, base_delay: float = DEFAULT_BASE_DELAY
 ):
@@ -1203,13 +1251,21 @@ def retry_on_openai_error(
             # interrupts pending retries after this point, every backoff wait
             # for this call aborts immediately (even attempts started later).
             generation = current_generation()
-            for attempt in range(attempts):
+            # The affordable-size retry is a corrected request, not a transient
+            # retry, so it does not use up an attempt.
+            attempt = 0
+            affordable_retried = False
+            while attempt < attempts:
                 try:
                     return func(*args, **kwargs)
                 except Exception as e:
+                    if _retry_at_affordable_size(e, kwargs, affordable_retried):
+                        affordable_retried = True
+                        continue
                     _handle_openai_transient_error(
                         e, attempt, attempts, base_delay, generation=generation
                     )
+                    attempt += 1
             # _handle_openai_transient_error raises on last attempt,
             # but guard against silent None return if logic changes
             raise RuntimeError("retry exhausted without raising")  # pragma: no cover
@@ -1242,7 +1298,10 @@ def retry_generator_on_openai_error(
             )
             # Capture the retry generation once per call (see retry_abort.py).
             generation = current_generation()
-            for attempt in range(attempts):
+            # See retry_on_openai_error: the affordable-size retry is free.
+            attempt = 0
+            affordable_retried = False
+            while attempt < attempts:
                 has_yielded = False
                 try:
                     gen = func(*args, **kwargs)
@@ -1260,9 +1319,13 @@ def retry_generator_on_openai_error(
                     if has_yielded:
                         # Can't retry after streaming has started - would cause duplicates
                         raise
+                    if _retry_at_affordable_size(e, kwargs, affordable_retried):
+                        affordable_retried = True
+                        continue
                     _handle_openai_transient_error(
                         e, attempt, attempts, base_delay, generation=generation
                     )
+                    attempt += 1
             # _handle_openai_transient_error raises on last attempt,
             # but guard against silent None return if logic changes
             raise RuntimeError("retry exhausted without raising")  # pragma: no cover

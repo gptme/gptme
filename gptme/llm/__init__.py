@@ -236,26 +236,43 @@ def _get_agent_name(config: Config) -> str | None:
     return agent_config.name if agent_config and agent_config.name else None
 
 
-# OpenRouter default: 16k is enough headroom for most coding/eval responses
-# while still reducing the credit reservation from model.max_output (up to
-# 64k) to a value that works with partially-spent daily-budget keys.
-# Override with GPTME_MAX_TOKENS for larger responses.
+# OpenRouter fallback when the model's output limit is unknown, and the floor
+# for the metadata-derived default. A partially-spent key that cannot afford
+# the reservation is retried once at the affordable size (see
+# ``llm_openai.affordable_max_tokens``). Override with GPTME_MAX_TOKENS.
 _OPENROUTER_DEFAULT_MAX_TOKENS = 16000
+
+
+def _openrouter_default_max_tokens(model: str) -> int:
+    """Output limit to request on OpenRouter: the model's own, bounded.
+
+    Some models advertise an output limit close to the whole context window
+    (DeepSeek V4.1: 384k of 1M; xai/moonshot: all of it). Requesting that
+    would leave little room for input, so cap at 1/8 of the window, the same
+    bound ``get_context_budget`` uses, without going below the 16k floor.
+    """
+    from .models import get_model  # fmt: skip
+
+    meta = get_model(model)
+    if not meta.max_output:
+        return _OPENROUTER_DEFAULT_MAX_TOKENS
+    return min(
+        meta.max_output,
+        max(_OPENROUTER_DEFAULT_MAX_TOKENS, meta.context // 8),
+    )
 
 
 def _resolve_max_tokens(model: str, max_tokens: int | None) -> int | None:
     """Apply the GPTME_MAX_TOKENS env override or a sane default for providers that require it.
 
-    When max_tokens is omitted, OpenRouter reserves model.max_output +
-    reasoning_budget credits per request. For large models like Sonnet 4.6
-    that is ~65k tokens. A partially-spent daily-budget key rejects this
-    with HTTP 402 even when the actual response would fit comfortably.
+    OpenRouter gets the model's own output limit, bounded to leave room for
+    input (see ``_openrouter_default_max_tokens``). A fixed 16k cap used to
+    cut off long replies mid tool call (gptme/gptme#6382). A partially-spent
+    key that cannot afford the reservation answers HTTP 402 with the
+    affordable size, and the request is retried once at that size.
 
     The gptme cloud provider (Supabase messages function) requires max_tokens
     explicitly — omitting it returns HTTP 400 Field required.
-
-    Setting a default max_tokens reduces the reservation so partial-budget
-    keys still work.
     """
 
     if max_tokens is not None:
@@ -287,7 +304,7 @@ def _resolve_max_tokens(model: str, max_tokens: int | None) -> int | None:
                 _max_tokens_env_warned = True
 
     if provider == "openrouter":
-        return _OPENROUTER_DEFAULT_MAX_TOKENS
+        return _openrouter_default_max_tokens(model)
 
     # provider == "gptme": use max_output from model metadata, with 4096 fallback
     from .models import get_model  # fmt: skip
