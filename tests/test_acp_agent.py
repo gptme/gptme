@@ -3564,6 +3564,39 @@ class TestSessionOpenNotifications:
         )
         assert text.startswith("ℹ️ Resumed session")
 
+    @pytest.mark.parametrize(
+        ("loads", "init_error"),
+        [(2, None), (1, "No API key configured")],
+        ids=["two-loads-in-one-tick", "init-error"],
+    )
+    def test_load_session_separates_agent_chunks(self, loads, init_error):
+        """Each load's banner uses its own replay; an init error stays off the banner."""
+        if not _import_acp():
+            pytest.skip("acp not installed")
+        from gptme.message import Message
+
+        agent = _make_agent_with_conn()
+        agent._init_error = init_error
+        log = MagicMock()
+        log.log = [Message("user", "hi"), Message("assistant", "answer")]
+
+        async def run():
+            agent._registry.create("session_1", log=log, cwd="/tmp")
+            for _ in range(loads):
+                assert await agent._load_session("session_1", "/tmp", None) is not None
+            await asyncio.wait(list(agent._background_tasks), timeout=5)
+
+        _run(run())
+        text = "".join(
+            c.kwargs["update"].content.text
+            for c in agent._conn.session_update.await_args_list
+            if getattr(c.kwargs.get("update"), "session_update", None)
+            == "agent_message_chunk"
+        )
+        assert text.count("\n\nℹ️ Resumed session") == loads, text
+        if init_error:
+            assert f"/tmp\n\n⚠️ {init_error}" in text, text
+
 
 class TestPromptToolCallOutcomes:
     """Each ACP tool call is reported, and settled from its own result.

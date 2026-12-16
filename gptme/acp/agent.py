@@ -365,6 +365,9 @@ def _mcp_server_configs(descriptors: list[Any]) -> list[MCPServerConfig]:
     return configs
 
 
+_ROLE_UNSET = object()
+
+
 class GptmeAgent:
     """ACP-compatible agent wrapping gptme functionality.
 
@@ -1227,6 +1230,7 @@ class GptmeAgent:
         cwd: str,
         *,
         resumed: bool = False,
+        last_replayed_role: str | None | object = _ROLE_UNSET,
     ) -> None:
         """Send session-open notifications after NewSessionResponse is returned.
 
@@ -1256,7 +1260,8 @@ class GptmeAgent:
         info_text = (
             f"ℹ️ {status}\nUsing model: {model_info}\nUsing workspace: {workspace_info}"
         )
-        last_replayed_role = self._last_replayed_role.pop(session_id, None)
+        if last_replayed_role is _ROLE_UNSET:
+            last_replayed_role = self._last_replayed_role.pop(session_id, None)
         if resumed and last_replayed_role == "assistant":
             # Clients concatenate chunks: keep the banner off the replayed answer.
             info_text = f"\n\n{info_text}"
@@ -1273,7 +1278,8 @@ class GptmeAgent:
         # Surface initialization errors immediately so the user sees them
         # without having to send a prompt.
         if self._init_error:
-            error_chunk = update_agent_message(text_block(f"⚠️ {self._init_error}"))
+            # Clients concatenate it onto the banner chunk sent just before.
+            error_chunk = update_agent_message(text_block(f"\n\n⚠️ {self._init_error}"))
             try:
                 await self._conn.session_update(
                     session_id=session_id,
@@ -2358,7 +2364,13 @@ class GptmeAgent:
         if self._conn:
             self._create_background_task(
                 self._send_session_open_notifications(
-                    session_id, session_model, cwd, resumed=True
+                    session_id,
+                    session_model,
+                    cwd,
+                    resumed=True,
+                    # Bind this load's replay to its own banner: a second load of
+                    # the session may replay before this deferred task runs.
+                    last_replayed_role=self._last_replayed_role.pop(session_id, None),
                 )
             )
 
