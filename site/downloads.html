@@ -201,6 +201,44 @@
 <script>
 const REPO = 'gptme/gptme';
 const API = `https://api.github.com/repos/${REPO}/releases`;
+// Generated at build time by scripts/build_releases_json.py (same shape as the
+// API response, trimmed to the fields used below). Same-origin, so no GitHub
+// rate limit; the live API is only a fallback when it is missing.
+const RELEASES_JSON = 'releases.json';
+
+// Desktop installers are uploaded hours after the release itself (one platform
+// at a time), while the snapshot is taken as soon as the version-bump commit
+// triggers a build. A snapshot whose newest stable lacks any platform's
+// installer is stale; use the live API.
+const INSTALLER_RES = [/\.dmg$/i, /\.(exe|msi)$/i, /\.(appimage|deb|rpm)$/i];
+function snapshotIsFresh(releases) {
+  const stable = releases.find(r => !r.prerelease && !r.draft);
+  return !stable || INSTALLER_RES.every(re => stable.assets.some(a => re.test(a.name)));
+}
+
+async function fetchReleases() {
+  let snapshot = null;
+  try {
+    const res = await fetch(RELEASES_JSON);
+    if (res.ok) {
+      const releases = await res.json();
+      if (Array.isArray(releases) && releases.length) {
+        if (snapshotIsFresh(releases)) return releases;
+        snapshot = releases;
+      }
+    }
+  } catch (err) {
+    // missing or invalid: fall back to the live API
+  }
+  try {
+    const res = await fetch(`${API}?per_page=30`);
+    if (!res.ok) throw new Error(`GitHub API returned ${res.status}`);
+    return await res.json();
+  } catch (err) {
+    if (snapshot) return snapshot; // stale beats nothing
+    throw err;
+  }
+}
 
 // Classify assets into platforms
 function classifyAsset(name) {
@@ -312,9 +350,7 @@ function renderRelease(release, isStable) {
 async function loadReleases() {
   const container = document.getElementById('releases');
   try {
-    const res = await fetch(`${API}?per_page=30`);
-    if (!res.ok) throw new Error(`GitHub API returned ${res.status}`);
-    const releases = await res.json();
+    const releases = await fetchReleases();
 
     // Find latest stable (not prerelease, not draft)
     const stable = releases.find(r => !r.prerelease && !r.draft);

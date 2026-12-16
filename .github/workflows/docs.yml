@@ -85,6 +85,10 @@ jobs:
 
       - name: Build site
         run: make site
+        env:
+          # scripts/build_releases_json.py: authenticated API calls aren't
+          # subject to the shared runner IP's 60/h unauthenticated limit.
+          GITHUB_TOKEN: ${{ github.token }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
