@@ -148,7 +148,7 @@ test("snapshot whose newest stable has no installers yet falls back to the live 
   const stale = trimWithScript(snapshot);
   const { html, calls } = await render({ [JSON_URL]: { status: 200, body: stale }, [API_URL]: { status: 200, body: apiBody } });
   assert.deepEqual(calls, [JSON_URL, API_URL]);
-  assert.ok(links(html).some((u) => u.endsWith(".dmg")), "installer links come from the live API");
+  assert.ok(links(html).some((u) => u.endsWith("/v0.39.0/gptme_0.39.0_aarch64.dmg")), "stable installer links come from the live API");
 });
 
 test("stale snapshot is still rendered when the live API fails", { skip: !python && "python3/python not on PATH" }, async () => {
@@ -158,4 +158,16 @@ test("stale snapshot is still rendered when the live API fails", { skip: !python
   assert.deepEqual(calls, [JSON_URL, API_URL]);
   assert.deepEqual(tags(html), ["v0.39.0", "v0.39.1.dev20261215"]);
   assert.ok(!/Failed to load/.test(html));
+});
+
+test("snapshot with only some platforms' installers is still stale", { skip: !python && "python3/python not on PATH" }, async () => {
+  const apiBody = readFileSync(join(here, "downloads.fixture.json"), "utf8");
+  const releases = JSON.parse(apiBody);
+  const stable = releases.find((r) => !r.prerelease && !r.draft);
+  stable.assets = stable.assets.filter((a) => !/\.(dmg|exe|msi)$/i.test(a.name));
+  stable.assets.push({ name: "gptme_0.39.0_amd64.deb", browser_download_url: "https://example.invalid/gptme_0.39.0_amd64.deb", size: 1, created_at: stable.published_at });
+  const partial = trimWithScript(JSON.stringify(releases));
+  const { html, calls } = await render({ [JSON_URL]: { status: 200, body: partial }, [API_URL]: { status: 200, body: apiBody } });
+  assert.deepEqual(calls, [JSON_URL, API_URL]);
+  assert.ok(links(html).some((u) => u.endsWith("/v0.39.0/gptme_0.39.0_aarch64.dmg")));
 });
