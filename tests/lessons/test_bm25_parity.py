@@ -509,28 +509,3 @@ class TestHybridMatcherBm25Fallback:
         ) * 15
         results = matcher.match(corpus, MatchContext(message=long_offtopic))
         assert results == []
-
-    def test_keyword_score_preserves_full_match_and_bounds_synonym_dilution(self):
-        """Full 1-of-1 matches stay 1.0 (no embedder-path regression) while extra
-        synonym keywords never dilute a matched lesson below 1 - exp(-matches)."""
-        matcher = make_matcher_no_embedder()
-        narrow = make_lesson("narrow", keywords=["git stash"])
-        rich = make_lesson(
-            "rich",
-            keywords=[
-                "git stash",
-                "autostash",
-                "shared checkout",
-                "dirty tree",
-                "worktree",
-                "branch switch",
-                "checkout conflict",
-                "stash pop",
-                "uncommitted changes",
-                "stash drop",
-            ],
-        )
-        ctx = MatchContext(message="never run git stash here")
-        assert matcher._keyword_score(narrow, ctx) == pytest.approx(1.0)
-        assert matcher._keyword_score(rich, ctx) == pytest.approx(1.0 - math.exp(-1))
-        assert matcher._keyword_score(rich, ctx) > 0.6

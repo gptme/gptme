@@ -710,20 +710,17 @@ class HybridLessonMatcher(LessonMatcher):
     def _keyword_score(self, lesson: Lesson, context: MatchContext) -> float:
         """Normalized keyword relevance score (0.0-1.0).
 
-        Uses wildcard-aware matching via _match_keyword for consistency with
-        the main matcher. Takes the max of exact match fraction and saturating
-        ``1 - exp(-matches)`` so full 1-of-1/2-of-2 matches preserve 1.0 while
-        adding extra synonym keywords never dilutes a lesson below 0.632.
+        Uses wildcard-aware matching via _match_keyword for consistency
+        with the main matcher.
         """
-        if not lesson.metadata.keywords:
-            return 0.0
         message_lower = context.message.lower()
         matches = sum(
             1 for kw in lesson.metadata.keywords if _match_keyword(kw, message_lower)
         )
-        if matches <= 0:
-            return 0.0
-        return max(matches / len(lesson.metadata.keywords), 1.0 - math.exp(-matches))
+        total_keywords = (
+            len(lesson.metadata.keywords) if lesson.metadata.keywords else 1
+        )
+        return matches / total_keywords
 
     def _semantic_score(
         self, query_embed: Any, lesson: Lesson, context: MatchContext
