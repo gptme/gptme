@@ -457,6 +457,33 @@ test.describe('Tool Confirmation Flow (InlineToolConfirmation)', () => {
   });
 });
 
+test('native save path exposes invisible Unicode characters in the confirmation card', async ({
+  page,
+}) => {
+  // Synthetic tool_pending payload; no file is written and Execute is never clicked.
+  const path = `/tmp/${'long-directory/'.repeat(8)}notes\u{e0068}\ufe0f\u180e\ufff9\n\u202e.txt`;
+  const escaped = `/tmp/${'long-directory/'.repeat(8)}notes\\u{e0068}\\u{fe0f}\\u{180e}\\u{fff9}\\n\\u{202e}.txt`;
+  await setupMocks(page, CONV_ID, {
+    tool: 'save',
+    args: null,
+    content: 'Synthetic preview only; no file will be written.',
+    kwargs: { path, content: 'Synthetic preview only; no file will be written.' },
+  });
+  await page.goto(`/chat/${CONV_ID}`);
+  await expect(page.getByRole('heading', { name: /Run save/ })).toBeVisible({
+    timeout: TOOL_CONFIRM_TIMEOUT,
+  });
+  const argumentsPreview = page
+    .getByText('Arguments:', { exact: true })
+    .locator('..')
+    .locator('pre');
+  await expect(argumentsPreview).toHaveText(escaped);
+  await expect(argumentsPreview).toHaveCSS('white-space', 'pre-wrap');
+  if (process.env.TOOL_PATH_SCREENSHOT) {
+    await page.screenshot({ path: process.env.TOOL_PATH_SCREENSHOT, fullPage: true });
+  }
+});
+
 test('native shell preview preserves heredocs, wraps long lines, and exposes raw arguments', async ({
   page,
 }) => {
