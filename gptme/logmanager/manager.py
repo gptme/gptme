@@ -28,7 +28,7 @@ if os.name == "nt":
     except ImportError:
         pass
 from collections import Counter
-from collections.abc import Callable, Generator, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
@@ -281,6 +281,68 @@ class _UndoRebase:
     emitted_starts: dict[int, int] = field(default_factory=dict)
 
 
+#: A `.lineage` sidecar names the snapshots an edit is derived from: each entry
+#: is a 64-char hex id plus a separator, so the read budget below covers
+#: `_LINEAGE_MAX_PARENTS` entries (~65 KiB). Bounding the file bounds the cost of
+#: an edit on a transcript with a very long concurrent tail.
+_LINEAGE_MAX_PARENTS = 1000
+_LINEAGE_MARKER_READ = 65 * _LINEAGE_MAX_PARENTS + 128
+
+
+def _disk_snapshot(
+    merged: "_MergedSnapshot", raw: bytes, target: Path
+) -> "_MergedSnapshot":
+    """The merged snapshot as the file actually holds it.
+
+    ``merged.messages`` mixes our in-memory prefix, taken before load-time
+    attachment migration, with rows read from disk. A writer that appended
+    publishes the migrated rows and fingerprints those, so naming our copy would
+    miss its cursor. Re-parse the bytes instead.
+    """
+    try:
+        mtime = datetime.fromtimestamp(target.stat().st_mtime, tz=timezone.utc)
+    except OSError:
+        return merged
+    disk = [
+        msg
+        for line in raw.decode("utf-8", "replace").splitlines()
+        if (msg := _parse_jsonl_message(line, target, mtime)) is not None
+    ]
+    if len(disk) != len(merged.messages):
+        return merged
+    return _MergedSnapshot(merged.file_id, merged.size, tuple(disk))
+
+
+@dataclass(frozen=True)
+class _MergedSnapshot:
+    """The on-disk transcript a local edit was merged with (persisted + tail)."""
+
+    file_id: tuple[int, int] | None
+    size: int | None
+    messages: tuple[Message, ...]
+
+
+def _snapshot_id(
+    file_id: tuple[int, int] | None, size: int | None, messages: Sequence[Message]
+) -> str:
+    """Identify an exact persisted snapshot, before attachment migration.
+
+    Timestamps are excluded: a row written before transcripts carried a
+    ``timestamp`` field gets the file mtime at read time, so two readers of the
+    same bytes derive different timestamps for it. Including them made a stale
+    writer's cursor unmatchable on legacy transcripts, and its next append
+    reverted the edit. The byte size, inode and every other row field still
+    pin the snapshot.
+    """
+    digest = hashlib.sha256()
+    digest.update(str((file_id, size)).encode())
+    for msg in messages:
+        row = msg.to_dict()
+        row.pop("timestamp", None)
+        digest.update(json.dumps(row, sort_keys=True).encode())
+    return digest.hexdigest()
+
+
 @dataclass
 class _TranscriptRetry:
     """Shared by pending messages until the next persisted cursor is created."""
@@ -508,18 +570,14 @@ class Log:
 
     def _edit_parent(self) -> str:
         """Identify the exact persisted snapshot, before attachment migration."""
-        digest = hashlib.sha256()
-        digest.update(str((self.persisted_file_id, self.persisted_size)).encode())
-        for msg in self.persisted:
-            digest.update(json.dumps(msg.to_dict(), sort_keys=True).encode())
-        return digest.hexdigest()
+        return _snapshot_id(self.persisted_file_id, self.persisted_size, self.persisted)
 
     @staticmethod
     def _edit_ancestors(marker: Path, raw: bytes) -> list[bytes]:
         """Accept ancestry only for the exact published prefix, allowing later appends."""
         try:
             with marker.open("rb") as stream:
-                count, digest, *parents = stream.read(4096).split(b":")
+                count, digest, *parents = stream.read(_LINEAGE_MARKER_READ).split(b":")
             rows = int(count)
         except (OSError, ValueError):
             return []
@@ -530,18 +588,86 @@ class Log:
             return []
         return [p for p in parents if len(p) == 64]
 
-    def _record_edit(self, target: Path, child: bytes) -> None:
+    def _tail_cursors(self, merged: "_MergedSnapshot", raw: bytes) -> list[bytes]:
+        """Snapshot ids at each row boundary strictly inside the foreign tail."""
+        # Blank lines count toward the byte offset but are not rows. A line
+        # holding only a BOM is blank to `_parse_jsonl_message`, which strips
+        # it first, so strip it here too or the row counts disagree.
+        ends: list[int] = []
+        offset = 0
+        for line in raw.splitlines(keepends=True):
+            offset += len(line)
+            if line.removeprefix(b"\xef\xbb\xbf").strip():
+                ends.append(offset)
+        if len(ends) != len(merged.messages):
+            return []
+        ids = [
+            _snapshot_id(merged.file_id, ends[end - 1], merged.messages[:end]).encode()
+            for end in range(len(self.persisted) + 1, len(ends))
+        ]
+        # Every writer that contributed to the tail holds one of these boundaries
+        # as its cursor, so dropping one can let that writer's stale append win.
+        # Keep the first and last halves if a tail somehow exceeds the cap: the
+        # earliest writer is the stalest and the most likely to append next.
+        if len(ids) > _LINEAGE_MAX_PARENTS:
+            half = _LINEAGE_MAX_PARENTS // 2
+            ids = ids[:half] + ids[-half:]
+        return ids
+
+    def _record_edit(
+        self, target: Path, child: bytes, merged: "_MergedSnapshot | None" = None
+    ) -> None:
         # Publish before the transcript. A failed replace leaves a harmless
         # marker: readers require both the original snapshot and the new bytes.
         marker = target.with_name(target.name + ".lineage")
+        rows = len(self.persisted)
         parents = [self._edit_parent().encode()]
+        file_id, size = self.persisted_file_id, self.persisted_size
+        raw: bytes | None = None
+        if merged is not None:
+            # The edit was merged with another writer's tail. That writer holds
+            # the merged snapshot as its cursor, so name it as a parent too.
+            rows = len(merged.messages)
+            file_id, size = merged.file_id, merged.size
         # Bound the sidecar to the last 32 edits. Only inherit from the
         # transcript we actually loaded, never from an unrelated replacement.
-        if marker.is_file():
+        if merged is not None or marker.is_file():
             with target.open("rb") as stream:
                 info = os.fstat(stream.fileno())
-                if not self._replaced(info) and info.st_size == self.persisted_size:
-                    parents.extend(self._edit_ancestors(marker, stream.read())[:31])
+                if (info.st_dev, info.st_ino) == file_id and info.st_size == size:
+                    raw = stream.read()
+        if raw is not None:
+            if merged is not None:
+                # Fingerprint the merged snapshot exactly as the file holds it:
+                # our in-memory prefix predates load-time attachment migration,
+                # while the other writer's cursor covers the migrated rows.
+                merged = _disk_snapshot(merged, raw, target)
+                parents.insert(
+                    0,
+                    _snapshot_id(merged.file_id, merged.size, merged.messages).encode(),
+                )
+                # Several writers may have produced the tail. Each one holds the
+                # file up to its own last row as a cursor, so name every row
+                # boundary inside the tail, not only the end of the file.
+                parents[1:1] = self._tail_cursors(merged, raw)
+            if marker.is_file():
+                room = max(0, _LINEAGE_MAX_PARENTS - len(parents))
+                parents.extend(self._edit_ancestors(marker, raw)[:room])
+        elif merged is not None:
+            # The file changed between the merge and the marker write; the
+            # snapshot we merged with is still a legitimate ancestor.
+            parents.insert(
+                0, _snapshot_id(merged.file_id, merged.size, merged.messages).encode()
+            )
+        if len(parents) > _LINEAGE_MAX_PARENTS:
+            # Keep the merged snapshot first and our own persisted snapshot
+            # last. A very long tail otherwise serializes past
+            # `_LINEAGE_MARKER_READ`, truncating the last parents when the
+            # marker is read back, so a writer holding one of them would miss
+            # the edit.
+            middle = parents[1:-1]
+            half = max(0, _LINEAGE_MAX_PARENTS - 2) // 2
+            parents = [parents[0], *middle[:half], *middle[-half:], parents[-1]]
         path: Path | None = None
         try:
             with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
@@ -549,7 +675,7 @@ class Log:
                 tmp.write(
                     b":".join(
                         [
-                            str(len(self.persisted)).encode(),
+                            str(rows).encode(),
                             child.hex().encode(),
                             *parents,
                         ]
@@ -1013,6 +1139,7 @@ class Log:
         acked_size = 0
         acked_file_id: tuple[int, int] | None = None
         resume_cursor: tuple[int, int | None, tuple[int, int] | None] | None = None
+        merged: _MergedSnapshot | None = None
         # Observe before reading the tail, including a currently empty tail.
         guard = append and not append_safe and self.persisted_path == output.resolve()
         before = output.stat() if guard and output.exists() else None
@@ -1045,6 +1172,15 @@ class Log:
                     pivot = self._local_suffix_start() + skipped
                     unsaved = own[pivot:]
                     messages = [*own[:pivot], *tail, *unsaved]
+                    # An edit keeps no own suffix (pivot covers it), so the
+                    # file it merged with is exactly persisted + tail.
+                    merged = (
+                        None
+                        if prefix_intact or skipped
+                        else _MergedSnapshot(
+                            read_file_id, read_size, (*self.persisted, *tail)
+                        )
+                    )
                     if (
                         not prefix_intact
                         or read_size is None
@@ -1076,6 +1212,7 @@ class Log:
                     )
                     if not tail:
                         messages = own
+                        merged = None
                         break
         if written_directly:
             info = output.stat()
@@ -1130,11 +1267,15 @@ class Log:
             digest = hashlib.sha256() if undone is not None or guard else None
 
             baseline = self.loaded if self.loaded is not None else self.persisted
+            # A same-count edit, possibly merged ahead of another writer's
+            # tail. That writer's next stale append needs the marker too.
+            foreign = len(merged.messages) - len(self.persisted) if merged else 0
+            edited_rows = messages[: len(messages) - foreign]
             edit = (
                 self.persisted_path == target
                 and self.persisted_file_id is not None
-                and len(messages) == len(self.persisted)
-                and any(a is not b for a, b in zip(baseline, messages))
+                and len(edited_rows) == len(self.persisted)
+                and any(a is not b for a, b in zip(baseline, edited_rows))
                 and undone is None
             )
             edit_digest = hashlib.sha256() if edit else None
@@ -1168,7 +1309,7 @@ class Log:
                     os.fsync(temp.fileno())
                 if edit_digest is not None:
                     try:
-                        self._record_edit(target, edit_digest.digest())
+                        self._record_edit(target, edit_digest.digest(), merged)
                     except OSError as exc:
                         # Lineage only helps stale writers recognize an edit.
                         logger.warning(
