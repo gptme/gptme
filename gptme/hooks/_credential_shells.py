@@ -202,6 +202,11 @@ def _csh_may_name_echo(name: str) -> bool:
     return "$" in name.partition("[")[0] or _may_name_trace_variable(name, "echo")
 
 
+def _csh_expr_prefix(word: str) -> bool:
+    # A prefix operator or file inquiry (`-e`) leaves the operand still owed.
+    return word in _CSH_EXPR_PREFIX or bool(re.fullmatch(r"-[a-zA-Z]+", word))
+
+
 def csh_let_targets(args: list[str]) -> list[str]:
     """Return every variable a csh/tcsh `@` assigns.
 
@@ -231,7 +236,7 @@ def csh_let_targets(args: list[str]) -> list[str]:
                 continue
             state = "target"
         if state == "operand":
-            if word in _CSH_EXPR_PREFIX or re.fullmatch(r"-[a-zA-Z]+", word):
+            if _csh_expr_prefix(word):
                 continue
             state = "after_operand"
             continue
@@ -247,10 +252,17 @@ def csh_let_targets(args: list[str]) -> list[str]:
             rest = word
         if rest.startswith(("++", "--")):
             state = "target"
-        else:
-            # `=`, `+=`, ... either alone or with the value glued on.
-            value = rest.partition("=")[2]
-            state = "after_operand" if value else "operand"
+            continue
+        # `=`, `+=`, ... either alone or with the value glued on. dolet puts a
+        # glued value back as the first expression word, so a glued prefix
+        # operator (`x=-e /etc`, `x=! 0`, `x={ true }`) still needs an operand.
+        value = rest.partition("=")[2]
+        if value == "{":
+            braces = 1
+        elif value and not _csh_expr_prefix(value):
+            state = "after_operand"
+            continue
+        state = "operand"
     return targets
 
 
@@ -312,6 +324,18 @@ def csh_statement_args(text: str) -> list[str] | None:
     word: str | None = None
     depth = 0
     quote = ""
+    # A redirect outside parentheses takes only its filename (`set x = (a)
+    # > /dev/null echo` still sets echo): drop the next word, keep the rest.
+    redirect = False
+
+    def flush() -> None:
+        nonlocal word, redirect
+        if word is not None:
+            if not redirect:
+                words.append(word)
+            redirect = False
+            word = None
+
     i = 0
     while i < len(text):
         char = text[i]
@@ -324,9 +348,7 @@ def csh_statement_args(text: str) -> list[str] | None:
         elif char == "\\" and text[i : i + 1] == "\n":
             # A backslash-newline is a blank, not part of a word.
             i += 1
-            if word is not None:
-                words.append(word)
-                word = None
+            flush()
         elif char == "\\":
             word = (word or "") + text[i : i + 1]
             i += 1
@@ -337,21 +359,25 @@ def csh_statement_args(text: str) -> list[str] | None:
             quote = char
             word = (word or "") + ("`" if char == "`" else "")
         elif char in " \t\r" or char in "()" or char in ";&|<>\n":
-            if word is not None:
-                words.append(word)
-                word = None
+            flush()
             if char in "()":
                 depth = max(depth + (1 if char == "(" else -1), 0)
                 words.append(char)
             elif char not in " \t\r":
-                if not depth:
-                    return words
                 operator = _CSH_OPERATOR.match(text, i - 1)
                 assert operator  # it matches at least `char`
-                words.append(operator.group())
                 i = operator.end()
+                if depth:
+                    words.append(operator.group())
+                elif char in "<>":
+                    # `>!` and `>>&!` override noclobber; `!` is not a word.
+                    i += text[i : i + 1] == "!"
+                    redirect = True
+                else:
+                    return words
         else:
             word = (word or "") + char
     if quote:
         return None
-    return words if word is None else [*words, word]
+    flush()
+    return words
