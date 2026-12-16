@@ -9,6 +9,19 @@ table.genindextable td,
 table.genindextable td a {
   overflow-wrap: anywhere;
 }
+/* Ordinary tables sit in pydata's .pst-scrollable-table-container (overflow-x: auto). A long inline
+   literal (Sphinx's span.pre is white-space: nowrap) sets the table's min width, so columns slide under
+   a scrollbar that can be thousands of pixels below the table's top. Let those literals wrap. */
+.bd-article table:not(.chat-example):not(.genindextable) span.pre {
+  white-space: normal;
+}
+.bd-article table:not(.chat-example):not(.genindextable) code {
+  overflow-wrap: anywhere;
+}
+/* Many-column comparison tables (alternatives.rst): slightly smaller text so the last column fits */
+.bd-article table.wide-comparison {
+  font-size: 0.9em;
+}
 /* Below pydata-sphinx-theme's lg breakpoint only, so desktop rendering is unchanged: break long
    URLs, hashes and identifiers. Sphinx's `span.pre { white-space: nowrap }` makes inline literals
    and autodoc signatures unbreakable, heading literals are inline-block, and field-list grid
