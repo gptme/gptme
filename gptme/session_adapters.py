@@ -27,8 +27,20 @@ An adapter is any object with:
 - ``session_for_transcript(path) -> str | None`` (optional): the live session
   that owns a transcript file (used by the server's steer route).
 
+- ``cross_workspace_send`` (optional, default ``False``): sends from an agent
+  (``chats send``, the ``chats`` tool) are refused unless the target session's
+  ``cwd`` is inside the sender's workspace, matching how ``list_peers``
+  filters. Set it to ``True`` only if the harness has its own authorisation.
+
 Callers resolve a target once, with ``resolve(peer_id)`` or
 ``peer_for_transcript(path)``, and use the returned ``ExternalPeer``.
+
+Hardening done by core, so adapters need not repeat it: a session id must be a
+single safe path component (no ``/``, ``\\``, ``..`` or control characters)
+before it reaches ``send``/``read``, and every adapter call runs under a
+timeout (``ADAPTER_CALL_TIMEOUT``). An adapter that times out is skipped for
+``ADAPTER_COOLDOWN`` seconds, so one hung adapter costs one timeout per
+cooldown rather than one per call (the catalog scan makes thousands).
 
 Peer ids are namespaced (``claude-code:5f1c...``). Colons are legal in gptme
 conversation names, so an existing local conversation with the same name takes
@@ -38,14 +50,82 @@ precedence over an adapter id. Receipts mean queued, not read or acted on.
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib.metadata import entry_points
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
+
+from .util.conversation_ids import conversation_id_error
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
 ENTRY_POINT_GROUP = "gptme.session_adapters"
+
+# Seconds one adapter call may take before core gives up on it.
+ADAPTER_CALL_TIMEOUT = 5.0
+# Seconds an adapter is skipped after a timeout (bounds hung-thread build-up).
+ADAPTER_COOLDOWN = 30.0
+
+_T = TypeVar("_T")
+_tripped_until: dict[str, float] = {}
+_tripped_lock = threading.Lock()
+
+
+class AdapterTimeoutError(TimeoutError):
+    """An adapter call did not return in time, or the adapter is cooling down."""
+
+
+def _call_adapter(
+    harness: str, op: str, fn: Callable[..., _T], *args: Any, **kw: Any
+) -> _T:
+    """Run an adapter method with a timeout; trip a cooldown when it expires.
+
+    The call runs in a daemon thread: Python cannot cancel it, but a hung
+    adapter then neither blocks the caller nor interpreter exit. A timed-out
+    ``send`` may or may not have queued the message.
+    """
+    with _tripped_lock:
+        remaining = _tripped_until.get(harness, 0.0) - time.monotonic()
+    if remaining > 0:
+        raise AdapterTimeoutError(
+            f"Session adapter {harness} timed out recently; retry in {remaining:.0f}s"
+        )
+    box: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            box["value"] = fn(*args, **kw)
+        except BaseException as exc:  # re-raised in the caller's thread
+            box["error"] = exc
+
+    thread = threading.Thread(target=run, name=f"adapter-{harness}-{op}", daemon=True)
+    thread.start()
+    thread.join(ADAPTER_CALL_TIMEOUT)
+    if thread.is_alive():
+        with _tripped_lock:
+            _tripped_until[harness] = time.monotonic() + ADAPTER_COOLDOWN
+        raise AdapterTimeoutError(
+            f"Session adapter {harness} {op} timed out after {ADAPTER_CALL_TIMEOUT:g}s"
+        )
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+def validate_session_id(session_id: str) -> None:
+    """Reject ids that are not a single safe path component (``../x``, NUL...).
+
+    Adapters often map a session id to a file or registry key; core checks the
+    charset once so every adapter gets the same guarantee.
+    """
+    error = conversation_id_error(session_id)
+    if error:
+        raise ValueError(f"Invalid session id {session_id!r}: {error}")
 
 
 class SessionAdapter(Protocol):
@@ -93,13 +173,37 @@ class ExternalPeer:
         return f"{self.adapter.harness}:{self.session_id}"
 
     def send(self, message: str, *, sender: str | None) -> dict[str, Any]:
-        return self.adapter.send(self.session_id, message, sender=sender)
+        return _call_adapter(
+            self.adapter.harness,
+            "send",
+            self.adapter.send,
+            self.session_id,
+            message,
+            sender=sender,
+        )
+
+    def cwd(self) -> str | None:
+        """The session's working directory from the adapter's live listing, or
+        ``None`` if it is not listed live or reports no ``cwd``."""
+        for peer in _call_adapter(
+            self.adapter.harness, "list_peers", self.adapter.list_peers, []
+        ):
+            if peer.get("conversation_id") == self.peer_id:
+                cwd = peer.get("cwd")
+                return cwd if isinstance(cwd, str) and cwd else None
+        return None
+
+    @property
+    def cross_workspace_send(self) -> bool:
+        return getattr(self.adapter, "cross_workspace_send", False) is True
 
     def read(self, limit: int) -> list[dict[str, Any]]:
         reader = getattr(self.adapter, "read", None)
         if reader is None:
             raise ValueError(f"The {self.adapter.harness} adapter cannot read sessions")
-        messages: list[dict[str, Any]] = reader(self.session_id, limit)
+        messages: list[dict[str, Any]] = _call_adapter(
+            self.adapter.harness, "read", reader, self.session_id, limit
+        )
         return messages
 
 
@@ -112,7 +216,10 @@ def resolve(peer_id: str) -> ExternalPeer | None:
     if not sep or not session_id or _is_local_conversation(peer_id):
         return None
     adapter = get_adapters().get(harness)
-    return ExternalPeer(adapter, session_id) if adapter else None
+    if adapter is None:
+        return None
+    validate_session_id(session_id)
+    return ExternalPeer(adapter, session_id)
 
 
 def _is_local_conversation(name: str) -> bool:
@@ -127,7 +234,9 @@ def external_peers(agents: list[Any]) -> list[dict[str, Any]]:
     peers: list[dict[str, Any]] = []
     for harness, adapter in get_adapters().items():
         try:
-            peers.extend(adapter.list_peers(agents))
+            peers.extend(
+                _call_adapter(harness, "list_peers", adapter.list_peers, agents)
+            )
         except Exception as exc:
             logger.warning("Session adapter %s failed to list peers: %s", harness, exc)
     return peers
@@ -140,10 +249,15 @@ def peer_for_transcript(path: str) -> ExternalPeer | None:
         if finder is None:
             continue
         try:
-            session_id = finder(path)
+            session_id = _call_adapter(harness, "session_for_transcript", finder, path)
         except Exception as exc:
             logger.warning("Session adapter %s failed on %s: %s", harness, path, exc)
             continue
         if session_id:
+            try:
+                validate_session_id(session_id)
+            except ValueError as exc:
+                logger.warning("Session adapter %s returned a bad id: %s", harness, exc)
+                continue
             return ExternalPeer(adapter, session_id)
     return None

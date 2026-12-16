@@ -309,7 +309,11 @@ def chats_read(
 
     from ..session_adapters import resolve
 
-    external = resolve(id) is not None  # another harness's session
+    try:
+        external = resolve(id) is not None  # another harness's session
+    except ValueError as exc:
+        click.echo(str(exc))
+        raise SystemExit(1) from exc
     if not external and (
         not _is_valid_id(id)
         or not (get_logs_dir() / id / "conversation.jsonl").exists()
@@ -389,7 +393,10 @@ def chats_send(
     from ..session_adapters import resolve
 
     # Another harness's session ("<harness>:<id>") is always a peer send.
-    peer = peer or resolve(id) is not None
+    try:
+        peer = peer or resolve(id) is not None
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     if peer:
         from ..peers import send_peer_message
 
@@ -400,7 +407,7 @@ def chats_send(
             receipt = send_peer_message(
                 id, content, branch=branch, sender_logdir=sender_logdir
             )
-        except (ValueError, FileNotFoundError) as exc:
+        except (ValueError, FileNotFoundError, PermissionError, TimeoutError) as exc:
             raise click.ClickException(str(exc)) from exc
         click.echo(json.dumps(receipt, indent=2))
         return

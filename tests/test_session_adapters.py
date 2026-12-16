@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -61,6 +62,8 @@ def adapter(monkeypatch: pytest.MonkeyPatch) -> FakeAdapter:
     monkeypatch.setattr(
         "gptme.logmanager.LogManager.get_current_log", lambda *args, **kwargs: None
     )
+    # The fake session lives in /work; agent sends need it in the sender's workspace.
+    monkeypatch.setattr("gptme.dirs.get_workspace", lambda: Path("/work"))
     return fake
 
 
@@ -229,6 +232,7 @@ def test_local_conversation_with_same_name_wins(adapter, tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="sender"):
         send_peer_message("fakeh:s1", "for the local conversation")
     assert adapter.sent == []
+    monkeypatch.setattr(adapter, "cross_workspace_send", True, raising=False)
     send_peer_message("fakeh:s2", "for the external session")
     assert adapter.sent == [("s2", "for the external session", None)]
 
@@ -399,3 +403,134 @@ def test_external_read_rejects_citation(adapter):
 
     with pytest.raises(ValueError, match="citation"):
         read_chat("fakeh:s1", citation="abc:1")
+
+
+# ------------------------------------------------------------------ hardening
+
+
+@pytest.mark.parametrize("bad", ["../../x", "a/b", "a\\b", "a..b", "x\x00y", "a\nb"])
+def test_resolve_rejects_unsafe_session_ids(adapter, bad):
+    with pytest.raises(ValueError, match="Invalid session id"):
+        session_adapters.resolve(f"fakeh:{bad}")
+    # An unknown harness is still just "not external"; nothing is dispatched.
+    assert session_adapters.resolve(f"nope:{bad}") is None
+    assert adapter.sent == []
+
+
+def test_send_peer_message_rejects_traversal_id(adapter):
+    from gptme.peers import send_peer_message
+
+    with pytest.raises(ValueError, match="Invalid session id"):
+        send_peer_message("fakeh:../../x", "hi")
+    assert adapter.sent == []
+
+
+def test_peer_for_transcript_drops_unsafe_adapter_id(adapter, monkeypatch):
+    monkeypatch.setattr(adapter, "session_for_transcript", lambda path: "../evil")
+    assert session_adapters.peer_for_transcript("/tmp/x.jsonl") is None
+
+
+@pytest.fixture
+def fast_timeout(monkeypatch):
+    monkeypatch.setattr(session_adapters, "ADAPTER_CALL_TIMEOUT", 0.05)
+    monkeypatch.setattr(session_adapters, "ADAPTER_COOLDOWN", 60.0)
+    session_adapters._tripped_until.clear()
+    yield
+    session_adapters._tripped_until.clear()
+
+
+def test_hung_adapter_times_out_and_cools_down(adapter, monkeypatch, fast_timeout):
+    import threading
+    import time
+
+    release = threading.Event()
+    calls = []
+
+    def hang(path):
+        calls.append(path)
+        release.wait(5)
+        return "s1"
+
+    monkeypatch.setattr(adapter, "session_for_transcript", hang)
+    try:
+        start = time.monotonic()
+        assert session_adapters.peer_for_transcript("/tmp/a.jsonl") is None
+        # The adapter is skipped while cooling down: no thread per scanned path.
+        for i in range(50):
+            assert session_adapters.peer_for_transcript(f"/tmp/{i}.jsonl") is None
+        assert time.monotonic() - start < 2
+        assert calls == ["/tmp/a.jsonl"]
+    finally:
+        release.set()
+
+
+def test_hung_send_and_read_raise_timeout(adapter, monkeypatch, fast_timeout):
+    import threading
+
+    release = threading.Event()
+    monkeypatch.setattr(adapter, "read", lambda s, n: release.wait(5))
+    try:
+        peer = session_adapters.resolve("fakeh:s1")
+        assert peer is not None
+        with pytest.raises(TimeoutError, match="timed out"):
+            peer.read(3)
+        with pytest.raises(TimeoutError, match="timed out recently"):
+            peer.send("hi", sender=None)
+    finally:
+        release.set()
+
+
+def test_adapter_errors_still_propagate(adapter, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("adapter exploded")
+
+    monkeypatch.setattr(adapter, "send", boom)
+    peer = session_adapters.resolve("fakeh:s1")
+    assert peer is not None
+    with pytest.raises(RuntimeError, match="adapter exploded"):
+        peer.send("hi", sender=None)
+
+
+def test_send_refused_outside_sender_workspace(adapter, monkeypatch):
+    from gptme.peers import send_peer_message
+
+    monkeypatch.setattr("gptme.dirs.get_workspace", lambda: Path("/elsewhere"))
+    with pytest.raises(PermissionError, match="not a live session in this workspace"):
+        send_peer_message("fakeh:s1", "steer another project")
+    assert adapter.sent == []
+
+
+def test_send_refused_for_session_not_listed_live(adapter):
+    from gptme.peers import send_peer_message
+
+    with pytest.raises(PermissionError, match="not a live session"):
+        send_peer_message("fakeh:ghost", "hello?")
+    assert adapter.sent == []
+
+
+def test_cross_workspace_send_adapter_opt_in(adapter, monkeypatch):
+    from gptme.peers import send_peer_message
+
+    monkeypatch.setattr("gptme.dirs.get_workspace", lambda: Path("/elsewhere"))
+    monkeypatch.setattr(adapter, "cross_workspace_send", True, raising=False)
+    assert send_peer_message("fakeh:ghost", "ok") == "m-1"
+
+
+def test_server_steer_route_is_not_workspace_gated(adapter, client, monkeypatch):
+    """The steer route acts for a human, who picked the session in the WebUI."""
+    monkeypatch.setattr("gptme.dirs.get_workspace", lambda: Path("/elsewhere"))
+
+    class Provider:
+        def get_session(self, external_id: str, days: int = 30):
+            return {
+                "id": external_id,
+                "transcript": {"trajectory_path": "/tmp/fake-session.jsonl"},
+            }
+
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_external_session_provider", lambda: Provider()
+    )
+    response = client.post(
+        "/api/v2/external-sessions/abc/steer", json={"message": "hi"}
+    )
+    assert response.status_code == 200

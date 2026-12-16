@@ -205,6 +205,7 @@ def send_external_peer_message(
     branch: str = "main",
     sender_logdir: str | Path | None = None,
     steer: bool = True,
+    workspace: str | Path | None = None,
 ) -> str:
     """Queue a message for another harness's session through its adapter.
 
@@ -213,6 +214,12 @@ def send_external_peer_message(
     existing conversation, as for local peers. Adapters have no conversation
     branches and queue for the session's next tool boundary or turn, so a
     non-main ``branch`` or ``steer=False`` is refused rather than ignored.
+
+    With a ``workspace`` (the sending agent's), the target must be a live
+    session whose ``cwd`` is inside it, as ``list_peers(workspace)`` shows: a
+    prompt-injected agent must not steer another project's session. An adapter
+    that sets ``cross_workspace_send = True`` opts out. Callers that act for a
+    human (the server's steer route) pass no workspace.
     """
     validate_peer_message(message)
     if branch != "main":
@@ -222,6 +229,15 @@ def send_external_peer_message(
             "Another harness's session takes queued messages at its next tool "
             "boundary or turn; steer=False is not supported"
         )
+    if workspace is not None and not external.cross_workspace_send:
+        from .hooks.workspace_agents import cwd_in_workspace
+
+        cwd = external.cwd()
+        if cwd is None or not cwd_in_workspace(cwd, str(workspace)):
+            raise PermissionError(
+                f"{external.peer_id} is not a live session in this workspace; "
+                "sending to another workspace's session is not allowed"
+            )
     if sender_logdir is None:
         current = LogManager.get_current_log()
         sender_name = current.logdir.name if current else None
@@ -264,8 +280,15 @@ def send_peer_message(
     external = resolve(conversation_id)
     if external is not None:
         # Another harness's session ("<harness>:<id>"): its adapter queues it.
+        from .dirs import get_workspace
+
         return send_external_peer_message(
-            external, message, branch=branch, sender_logdir=sender_logdir, steer=steer
+            external,
+            message,
+            branch=branch,
+            sender_logdir=sender_logdir,
+            steer=steer,
+            workspace=get_workspace(),
         )
 
     if sender_logdir is None:
