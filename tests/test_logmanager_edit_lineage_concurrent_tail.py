@@ -155,3 +155,43 @@ def test_edit_merged_with_a_tail_longer_than_the_cursor_cap(tmp_path: Path):
 
     first.append(Message("assistant", "d"))
     assert _contents(path) == ["a longer edit", *before[1:], "d"]
+
+
+@pytest.mark.parametrize("stored_hash", [None, "missing-store-entry"])
+def test_merged_parent_matches_disk_after_attachment_resnapshot(
+    tmp_path: Path, stored_hash: str | None
+) -> None:
+    """The merged parent must fingerprint the rows as they are on disk, not the
+    pre-migration copy we loaded (gptme/gptme#6373 P1 714594ec9109).
+
+    A legacy attachment row without hashes is re-snapshotted on load; the other
+    writer's append publishes the hashed row and its cursor fingerprints that.
+    """
+    attachment = tmp_path / "attached.txt"
+    attachment.write_text("attached content")
+    logdir = tmp_path / "conv"
+    logdir.mkdir()
+    path = logdir / "conversation.jsonl"
+    Log(
+        [
+            Message("user", "a"),
+            Message(
+                "assistant",
+                "b",
+                files=[attachment],
+                file_hashes={str(attachment): stored_hash} if stored_hash else {},
+            ),
+        ]
+    ).write_jsonl(path)
+    editor = LogManager.load(logdir, lock=False)
+    writer = LogManager.load(logdir, lock=False)
+    writer.append(Message("user", "c"))
+    assert _contents(path) == ["a", "b", "c"]
+
+    rows = list(editor.log)
+    rows[0] = rows[0].replace(content="a longer edit")
+    editor.edit(rows)
+    assert _contents(path) == ["a longer edit", "b", "c"]
+
+    writer.append(Message("assistant", "d"))
+    assert _contents(path) == ["a longer edit", "b", "c", "d"]

@@ -285,6 +285,30 @@ _LINEAGE_MAX_PARENTS = 1000
 _LINEAGE_MARKER_READ = 65 * _LINEAGE_MAX_PARENTS + 128
 
 
+def _disk_snapshot(
+    merged: "_MergedSnapshot", raw: bytes, target: Path
+) -> "_MergedSnapshot":
+    """The merged snapshot as the file actually holds it.
+
+    ``merged.messages`` mixes our in-memory prefix, taken before load-time
+    attachment migration, with rows read from disk. A writer that appended
+    publishes the migrated rows and fingerprints those, so naming our copy would
+    miss its cursor. Re-parse the bytes instead.
+    """
+    try:
+        mtime = datetime.fromtimestamp(target.stat().st_mtime, tz=timezone.utc)
+    except OSError:
+        return merged
+    disk = [
+        msg
+        for line in raw.decode("utf-8", "replace").splitlines()
+        if (msg := _parse_jsonl_message(line, target, mtime)) is not None
+    ]
+    if len(disk) != len(merged.messages):
+        return merged
+    return _MergedSnapshot(merged.file_id, merged.size, tuple(disk))
+
+
 @dataclass(frozen=True)
 class _MergedSnapshot:
     """The on-disk transcript a local edit was merged with (persisted + tail)."""
@@ -588,9 +612,6 @@ class Log:
             # The edit was merged with another writer's tail. That writer holds
             # the merged snapshot as its cursor, so name it as a parent too.
             rows = len(merged.messages)
-            parents.insert(
-                0, _snapshot_id(merged.file_id, merged.size, merged.messages).encode()
-            )
             file_id, size = merged.file_id, merged.size
         # Bound the sidecar to the last 32 edits. Only inherit from the
         # transcript we actually loaded, never from an unrelated replacement.
@@ -601,6 +622,14 @@ class Log:
                     raw = stream.read()
         if raw is not None:
             if merged is not None:
+                # Fingerprint the merged snapshot exactly as the file holds it:
+                # our in-memory prefix predates load-time attachment migration,
+                # while the other writer's cursor covers the migrated rows.
+                merged = _disk_snapshot(merged, raw, target)
+                parents.insert(
+                    0,
+                    _snapshot_id(merged.file_id, merged.size, merged.messages).encode(),
+                )
                 # Several writers may have produced the tail. Each one holds the
                 # file up to its own last row as a cursor, so name every row
                 # boundary inside the tail, not only the end of the file.
@@ -608,6 +637,12 @@ class Log:
             if marker.is_file():
                 room = max(0, _LINEAGE_MAX_PARENTS - len(parents))
                 parents.extend(self._edit_ancestors(marker, raw)[:room])
+        elif merged is not None:
+            # The file changed between the merge and the marker write; the
+            # snapshot we merged with is still a legitimate ancestor.
+            parents.insert(
+                0, _snapshot_id(merged.file_id, merged.size, merged.messages).encode()
+            )
         path: Path | None = None
         try:
             with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
