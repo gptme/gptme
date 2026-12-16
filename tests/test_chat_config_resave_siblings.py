@@ -155,13 +155,14 @@ def saves(monkeypatch):
 
 def assert_reached(reached: bool, d: Path):
     """A site may skip its write only when the seeded config is unreadable here
-    (the lenient-retry seeds until gptme/gptme#6307 lands). Any other skipped
+    (the lenient-retry seeds: a degraded read refuses to save). Any other skipped
     write would let the survival check pass without exercising the save."""
     if reached:
         return
-    # ValueError: legacy type / newer enum; RuntimeError: unresolvable "~user".
-    with pytest.raises((ValueError, RuntimeError)):
-        ChatConfig.from_logdir(d)
+    # The lenient retry (gptme/gptme#6307) reads these seeds as degraded configs,
+    # and a degraded config refuses to save rather than rewrite the file; the
+    # survival check below still proves the bytes were left intact.
+    assert ChatConfig.from_logdir(d)._degraded
 
 
 def assert_saved(saves: list[Path], d: Path):
