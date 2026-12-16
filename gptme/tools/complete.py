@@ -562,6 +562,18 @@ def _complete_hook(
     tool_uses = list(ToolUse.iter_from_content(last_assistant_msg.content))
     for tool_use in tool_uses:
         if tool_use.tool == "complete":
+            # Persistence budget (--persist): push back while budget remains.
+            episode = current_episode(messages)
+            if episode:
+                from ..util.persist import early_complete_pushback
+
+                anchor_idx = len(messages) - len(episode) - 1
+                anchor = messages[max(anchor_idx, 0)].timestamp
+                pushback = early_complete_pushback(episode, anchor, _TASK_COMPLETE_MSG)
+                if pushback is not None:
+                    logger.info("Persistence budget remains; pushing back on complete")
+                    yield pushback
+                    return
             # Run completion verification if configured or safely inferred.
             verify_cfg = _select_verify_command(messages, workspace)
             if verify_cfg:
