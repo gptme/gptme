@@ -1,6 +1,7 @@
 """Tests for gptme.sandbox — sandbox wrapper module (Idea #834)."""
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -565,55 +566,79 @@ def _last_line(text: str, limit: int = 300) -> str:
     return (lines[-1] if lines else "no output")[:limit]
 
 
-def _docker_image_problem(image: str) -> str | None:
-    """Make ``image`` available locally; return None on success, else the reason.
+# Registry-side trouble that says nothing about the sandbox: rate limits, auth
+# hiccups, 5xx responses, timeouts and dropped connections. Anything else
+# (``manifest unknown``, a daemon that isn't running) is a real misconfiguration
+# and must fail the tests rather than silently drop their coverage.
+_TRANSIENT_PULL_ERROR = re.compile(
+    r"toomanyrequests|rate limit|failed to authorize|unauthorized|\b401\b|\b429\b"
+    r"|\b50[0-4]\b|bad gateway|service unavailable|gateway time-?out"
+    r"|timed? ?out|timeoutexpired|tls handshake|connection reset|connection refused"
+    r"|no such host|temporary failure|\bEOF\b",
+    re.IGNORECASE,
+)
 
-    A registry outage or anonymous-pull rate limit is the runner's problem, not
-    the sandbox's, so it should skip these tests rather than fail them (#6414).
+
+def _docker_image_problem(image: str) -> tuple[str, bool] | None:
+    """Make ``image`` available locally.
+
+    Returns None on success, else ``(reason, transient)``. ``transient`` means a
+    registry outage or anonymous-pull rate limit, which is the runner's problem,
+    not the sandbox's, so the tests skip (#6414). Anything else must fail.
     Docker Hub official images fall back to the ``mirror.gcr.io`` pull-through
     cache, which keeps the tests running when only Docker Hub is down.
     """
 
     def docker(*args: str, timeout: int) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["docker", *args],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
+        try:
+            return subprocess.run(
+                ["docker", *args],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return subprocess.CompletedProcess(
+                ["docker", *args], 1, stdout="", stderr=f"{type(e).__name__}: {e}"
+            )
 
-    try:
-        if docker("image", "inspect", image, timeout=30).returncode == 0:
-            return None
-        pulled = docker("pull", "--quiet", image, timeout=300)
-        if pulled.returncode == 0:
-            return None
-        problems = [f"docker pull {image}: {_last_line(pulled.stderr + pulled.stdout)}"]
-        if "/" not in image.split(":", 1)[0]:  # Docker Hub official image
-            mirror = f"mirror.gcr.io/library/{image}"
-            mirrored = docker("pull", "--quiet", mirror, timeout=300)
-            if mirrored.returncode == 0:
-                tagged = docker("tag", mirror, image, timeout=30)
-                if tagged.returncode == 0:
-                    return None
-                problems.append(f"docker tag: {_last_line(tagged.stderr)}")
-            else:
-                problems.append(
-                    f"docker pull {mirror}: {_last_line(mirrored.stderr + mirrored.stdout)}"
-                )
-        return "; ".join(problems)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return f"{type(e).__name__}: {e}"
+    def failure(label: str, result: subprocess.CompletedProcess[str]) -> str:
+        return f"{label}: {_last_line(result.stderr + result.stdout)}"
+
+    if docker("image", "inspect", image, timeout=30).returncode == 0:
+        return None
+    pulled = docker("pull", "--quiet", image, timeout=300)
+    if pulled.returncode == 0:
+        return None
+    problems = [failure(f"docker pull {image}", pulled)]
+    if "/" not in image.split(":", 1)[0]:  # Docker Hub official image
+        mirror = f"mirror.gcr.io/library/{image}"
+        mirrored = docker("pull", "--quiet", mirror, timeout=300)
+        if mirrored.returncode == 0:
+            tagged = docker("tag", mirror, image, timeout=30)
+            if tagged.returncode == 0:
+                return None
+            problems.append(failure("docker tag", tagged))
+        else:
+            problems.append(failure(f"docker pull {mirror}", mirrored))
+    reason = "; ".join(problems)
+    # Skip only if every failed attempt looks transient: a permanent error on
+    # either leg (e.g. manifest unknown) is not masked by a flaky other leg.
+    return reason, all(_TRANSIENT_PULL_ERROR.search(p) for p in problems)
 
 
 @pytest.fixture(scope="session")
 def docker_sandbox_image() -> str:
-    """Skip Docker integration tests when the sandbox image can't be obtained."""
+    """Skip on registry trouble; fail if the sandbox image is misconfigured."""
     image = SandboxConfig(backend="docker", workspace=Path.cwd()).docker_image
     problem = _docker_image_problem(image)
     if problem:
-        pytest.skip(f"sandbox image {image} unavailable: {problem}")
+        reason, transient = problem
+        message = f"sandbox image {image} unavailable: {reason}"
+        if transient:
+            pytest.skip(message)
+        pytest.fail(message, pytrace=False)
     return image
 
 
@@ -652,20 +677,63 @@ class TestDockerImageProblem:
         results = [
             self._result(1),
             self._result(1, "Error: failed to authorize: 401 Unauthorized"),
-            self._result(1, "Error: mirror down"),
+            self._result(1, "Error: 503 mirror down"),
         ]
         with patch("subprocess.run", side_effect=results):
             problem = _docker_image_problem("python:3.12-slim")
         assert problem is not None
-        assert "401 Unauthorized" in problem
-        assert "mirror down" in problem
+        reason, transient = problem
+        assert "401 Unauthorized" in reason
+        assert "mirror down" in reason
+        assert transient
+
+    def test_hub_timeout_still_tries_the_mirror(self):
+        results = [
+            self._result(1),
+            subprocess.TimeoutExpired(["docker", "pull"], 300),
+            self._result(0),
+            self._result(0),
+        ]
+        with patch("subprocess.run", side_effect=results) as run:
+            assert _docker_image_problem("python:3.12-slim") is None
+        assert run.call_args_list[2].args[0][:2] == ["docker", "pull"]
+
+    def test_missing_tag_is_not_transient(self):
+        manifest = "manifest for python:3.21-slim not found: manifest unknown"
+        results = [
+            self._result(1),
+            self._result(1, manifest),
+            self._result(1, manifest),
+        ]
+        with patch("subprocess.run", side_effect=results):
+            problem = _docker_image_problem("python:3.21-slim")
+        assert problem is not None
+        assert not problem[1]
+
+    def test_daemon_not_running_is_not_transient(self):
+        daemon = "Cannot connect to the Docker daemon. Is the docker daemon running?"
+        with patch("subprocess.run", return_value=self._result(1, daemon)):
+            problem = _docker_image_problem("python:3.12-slim")
+        assert problem is not None
+        assert not problem[1]
+
+    def test_permanent_error_on_one_leg_is_not_masked_by_a_flaky_other(self):
+        results = [
+            self._result(1),
+            self._result(1, "toomanyrequests: rate limit"),
+            self._result(1, "manifest unknown"),
+        ]
+        with patch("subprocess.run", side_effect=results):
+            problem = _docker_image_problem("python:3.12-slim")
+        assert problem is not None
+        assert not problem[1]
 
     def test_non_official_image_has_no_mirror_fallback(self):
         results = [self._result(1), self._result(1, "denied")]
         with patch("subprocess.run", side_effect=results) as run:
             problem = _docker_image_problem("ghcr.io/org/img:1")
         assert problem is not None
-        assert "denied" in problem
+        assert "denied" in problem[0]
         assert run.call_count == 2
 
     def test_unreachable_daemon_is_a_problem_not_a_crash(self):
@@ -673,7 +741,8 @@ class TestDockerImageProblem:
         with patch("subprocess.run", side_effect=timeout):
             problem = _docker_image_problem("python:3.12-slim")
         assert problem is not None
-        assert "TimeoutExpired" in problem
+        assert "TimeoutExpired" in problem[0]
+        assert problem[1]  # a hung daemon/registry is runner trouble: skip
 
 
 @requires_docker
