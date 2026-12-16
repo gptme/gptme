@@ -1630,7 +1630,7 @@ def test_v2_steer_external_session_ok(client: FlaskClient, fake_steerable_provid
     assert fake_steerable_provider.steered_messages == ["hello from user"]
 
 
-@pytest.mark.parametrize("failure", ["scan_failed", "missing_path", "steer_exception"])
+@pytest.mark.parametrize("failure", ["scan_failed", "steer_exception"])
 def test_v2_steer_external_session_500_matches_openapi(
     client: FlaskClient, fake_steerable_provider, monkeypatch, failure: str
 ):
@@ -1653,12 +1653,6 @@ def test_v2_steer_external_session_500_matches_openapi(
             "message": "discovery failed",
             "hint": "Check the server logs for gptme-sessions errors, then retry.",
         }
-    elif failure == "missing_path":
-        del session["transcript"]["trajectory_path"]
-        monkeypatch.setattr(
-            fake_steerable_provider, "get_session", lambda *args, **kwargs: session
-        )
-        expected_error = "session has no trajectory_path"
     else:
 
         def fail_steer(*args, **kwargs) -> None:
@@ -1769,6 +1763,23 @@ def test_v2_steer_external_session_no_capability(
     data = response.get_json()
     assert data is not None
     assert "steer_inject" in data["error"]
+
+
+def test_v2_steer_external_session_without_transcript_path(
+    client: FlaskClient, fake_steerable_provider, monkeypatch
+):
+    """A session with no transcript cannot be owned by an adapter: 422."""
+    session = fake_steerable_provider.get_session("abc123")
+    assert session is not None
+    del session["transcript"]["trajectory_path"]
+    monkeypatch.setattr(
+        fake_steerable_provider, "get_session", lambda *args, **kwargs: session
+    )
+    response = client.post(
+        "/api/v2/external-sessions/abc123/steer", json={"message": "hi"}
+    )
+    assert response.status_code == 422
+    assert fake_steerable_provider.steered_messages == []
 
 
 def test_v2_steer_external_session_unavailable(client: FlaskClient, monkeypatch):

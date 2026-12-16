@@ -21,16 +21,16 @@ class FakeAdapter:
         self.sent: list[tuple[str, str, str | None]] = []
 
     def list_peers(self, agents: list[Any]) -> list[dict[str, Any]]:
+        # Per the contract, liveness comes from the harness itself, not `agents`.
         return [
             {
                 "conversation_id": "fakeh:s1",
                 "runtime": "fakeh",
-                "pid": a.pid,
-                "cwd": a.cwd,
+                "pid": 4242,
+                "cwd": "/work",
+                "status": "busy",
                 "addressable": True,
             }
-            for a in agents
-            if a.runtime == "fakeh"
         ]
 
     def send(
@@ -105,9 +105,9 @@ def test_sender_defaults_to_current_conversation(adapter, tmp_path, monkeypatch)
 
 
 def test_unknown_harness_prefix_is_not_external(adapter):
-    assert session_adapters.split_peer_id("nope:s1") is None
-    assert session_adapters.split_peer_id("plain-conversation") is None
-    assert session_adapters.split_peer_id("fakeh:") is None
+    assert session_adapters.resolve("nope:s1") is None
+    assert session_adapters.resolve("plain-conversation") is None
+    assert session_adapters.resolve("fakeh:") is None
 
 
 def test_chats_cli_send_and_read(adapter):
@@ -128,6 +128,10 @@ def test_adapter_capabilities():
     assert _with_adapter_capabilities(["view_transcript"], "/tmp/other.jsonl") == [
         "view_transcript"
     ]
+    # A native steer_inject claim without a live adapter session is not advertised.
+    assert _with_adapter_capabilities(
+        ["view_transcript", "steer_inject"], "/tmp/other.jsonl"
+    ) == ["view_transcript"]
 
 
 def test_adapter_capabilities_live(adapter):
@@ -217,8 +221,8 @@ def test_local_conversation_with_same_name_wins(adapter, tmp_path, monkeypatch):
     logs = tmp_path / "logs"
     (logs / "fakeh:s1").mkdir(parents=True)
     monkeypatch.setattr("gptme.dirs.get_logs_dir", lambda: logs)
-    assert session_adapters.split_peer_id("fakeh:s1") is None
-    assert session_adapters.split_peer_id("fakeh:s2") is not None  # no local one
+    assert session_adapters.resolve("fakeh:s1") is None
+    assert session_adapters.resolve("fakeh:s2") is not None  # no local one
     # The local path is taken (it needs a sender), never the adapter.
     with pytest.raises(ValueError, match="sender"):
         send_peer_message("fakeh:s1", "for the local conversation")
@@ -249,3 +253,35 @@ def test_external_read_cli_reports_unsupported_option(adapter):
     result = CliRunner().invoke(chats, ["read", "fakeh:s1", "--start", "2"])
     assert result.exit_code == 2
     assert "start_message not supported" in result.output
+
+
+def test_catalog_liveness_without_agent_scan(adapter):
+    """The catalog asks adapters without a process scan; contract-following
+    adapters still report their live sessions."""
+    from gptme.server.api_v2 import _adapter_live_states
+
+    assert _adapter_live_states() == {"fakeh:s1": "running"}
+
+
+def test_steer_route_with_shadowing_local_name(adapter, client, monkeypatch, tmp_path):
+    """The route resolves by transcript, once: a local conversation that happens
+    to share the peer id does not turn a steer into an error."""
+    logs = tmp_path / "logs"
+    (logs / "fakeh:s1").mkdir(parents=True)
+    monkeypatch.setattr("gptme.dirs.get_logs_dir", lambda: logs)
+
+    class Provider:
+        def get_session(self, external_id: str, days: int = 30):
+            return {
+                "id": external_id,
+                "transcript": {"trajectory_path": "/tmp/fake-session.jsonl"},
+            }
+
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_external_session_provider", lambda: Provider()
+    )
+    response = client.post(
+        "/api/v2/external-sessions/abc/steer", json={"message": "hi"}
+    )
+    assert response.status_code == 200
+    assert adapter.sent == [("s1", "hi", None)]

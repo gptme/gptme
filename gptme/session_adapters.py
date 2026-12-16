@@ -11,11 +11,14 @@ a zero-argument callable returning one.
 An adapter is any object with:
 
 - ``harness``: the runtime key used by ``workspace_agents`` (e.g. ``"claude-code"``).
-- ``list_peers(agents) -> list[dict]``: live, addressable sessions. ``agents``
-  are the processes ``scan_agents`` found, for liveness; an adapter may also
-  find sessions on its own. Each dict needs ``conversation_id`` (the peer id,
-  ``"<harness>:<session id>"``), ``runtime``, ``pid`` and ``addressable``, and
-  may add ``name``, ``cwd``, ``status``, ``transcript_path``, ``tmux_pane``...
+- ``list_peers(agents) -> list[dict]``: the harness's **live** sessions. The
+  adapter checks liveness itself (e.g. against the harness's own registry and
+  running PIDs). ``agents`` is an optional hint, the processes ``scan_agents``
+  found when the caller already has them; it may be empty, and an adapter must
+  not treat an empty list as "nothing running". Each dict needs
+  ``conversation_id`` (the peer id, ``"<harness>:<session id>"``),
+  ``runtime``, ``pid`` and ``addressable``, and may add ``name``, ``cwd``,
+  ``status`` (``"busy"``/``"idle"``), ``transcript_path``, ``tmux_pane``...
 - ``send(session_id, message, *, sender) -> dict``: queue a message. Returns a
   receipt with ``status`` ("queued") and ``message_id``. Must not interrupt a
   turn or answer an approval prompt.
@@ -23,6 +26,9 @@ An adapter is any object with:
   ``{"role", "content", "timestamp"}``.
 - ``session_for_transcript(path) -> str | None`` (optional): the live session
   that owns a transcript file (used by the server's steer route).
+
+Callers resolve a target once, with ``resolve(peer_id)`` or
+``peer_for_transcript(path)``, and use the returned ``ExternalPeer``.
 
 Peer ids are namespaced (``claude-code:5f1c...``). Colons are legal in gptme
 conversation names, so an existing local conversation with the same name takes
@@ -32,6 +38,7 @@ precedence over an adapter id. Receipts mean queued, not read or acted on.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from functools import lru_cache
 from importlib.metadata import entry_points
 from typing import Any, Protocol
@@ -74,18 +81,38 @@ def get_adapters() -> dict[str, SessionAdapter]:
     return adapters
 
 
-def split_peer_id(peer_id: str) -> tuple[SessionAdapter, str] | None:
-    """``"<harness>:<session id>"`` -> (adapter, session id), if one is installed.
+@dataclass(frozen=True)
+class ExternalPeer:
+    """A resolved session of another harness: the adapter and its session id."""
 
-    A local gptme conversation with exactly this name wins: colons are legal in
-    conversation names, and installing an adapter must never redirect reads or
-    sends meant for an existing conversation.
-    """
+    adapter: SessionAdapter
+    session_id: str
+
+    @property
+    def peer_id(self) -> str:
+        return f"{self.adapter.harness}:{self.session_id}"
+
+    def send(self, message: str, *, sender: str | None) -> dict[str, Any]:
+        return self.adapter.send(self.session_id, message, sender=sender)
+
+    def read(self, limit: int) -> list[dict[str, Any]]:
+        reader = getattr(self.adapter, "read", None)
+        if reader is None:
+            raise ValueError(f"The {self.adapter.harness} adapter cannot read sessions")
+        messages: list[dict[str, Any]] = reader(self.session_id, limit)
+        return messages
+
+
+def resolve(peer_id: str) -> ExternalPeer | None:
+    """The one place a peer id is resolved: ``"<harness>:<session id>"`` with an
+    installed adapter for that harness, unless a local gptme conversation has
+    exactly this name. Colons are legal in conversation names, and installing an
+    adapter must never redirect reads or sends meant for an existing one."""
     harness, sep, session_id = peer_id.partition(":")
     if not sep or not session_id or _is_local_conversation(peer_id):
         return None
     adapter = get_adapters().get(harness)
-    return (adapter, session_id) if adapter else None
+    return ExternalPeer(adapter, session_id) if adapter else None
 
 
 def _is_local_conversation(name: str) -> bool:
@@ -96,7 +123,7 @@ def _is_local_conversation(name: str) -> bool:
 
 
 def external_peers(agents: list[Any]) -> list[dict[str, Any]]:
-    """Addressable sessions from every installed adapter."""
+    """Live sessions from every installed adapter (``agents`` is only a hint)."""
     peers: list[dict[str, Any]] = []
     for harness, adapter in get_adapters().items():
         try:
@@ -106,28 +133,8 @@ def external_peers(agents: list[Any]) -> list[dict[str, Any]]:
     return peers
 
 
-def send(peer_id: str, message: str, *, sender: str | None) -> dict[str, Any]:
-    found = split_peer_id(peer_id)
-    if found is None:
-        raise ValueError(f"No session adapter for {peer_id!r}")
-    adapter, session_id = found
-    return adapter.send(session_id, message, sender=sender)
-
-
-def read(peer_id: str, limit: int) -> list[dict[str, Any]]:
-    found = split_peer_id(peer_id)
-    if found is None:
-        raise ValueError(f"No session adapter for {peer_id!r}")
-    adapter, session_id = found
-    reader = getattr(adapter, "read", None)
-    if reader is None:
-        raise ValueError(f"The {adapter.harness} adapter cannot read sessions")
-    messages: list[dict[str, Any]] = reader(session_id, limit)
-    return messages
-
-
-def peer_for_transcript(path: str) -> str | None:
-    """The peer id of the live session that owns this transcript, if any."""
+def peer_for_transcript(path: str) -> ExternalPeer | None:
+    """The live session of an installed adapter that owns this transcript."""
     for harness, adapter in get_adapters().items():
         finder = getattr(adapter, "session_for_transcript", None)
         if finder is None:
@@ -138,5 +145,5 @@ def peer_for_transcript(path: str) -> str | None:
             logger.warning("Session adapter %s failed on %s: %s", harness, path, exc)
             continue
         if session_id:
-            return f"{harness}:{session_id}"
+            return ExternalPeer(adapter, session_id)
     return None

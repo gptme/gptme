@@ -307,9 +307,9 @@ def chats_read(
             args += f" --max-chars {max_chars}"
         return args + (" --system" if system else "")
 
-    from ..session_adapters import split_peer_id
+    from ..session_adapters import resolve
 
-    external = split_peer_id(id) is not None  # another harness's session
+    external = resolve(id) is not None  # another harness's session
     if not external and (
         not _is_valid_id(id)
         or not (get_logs_dir() / id / "conversation.jsonl").exists()
@@ -386,10 +386,10 @@ def chats_send(
     Use --peer for attributed agent input and idle wake on supported surfaces.
     """
     content = " ".join(message).strip()
-    from ..session_adapters import split_peer_id
+    from ..session_adapters import resolve
 
     # Another harness's session ("<harness>:<id>") is always a peer send.
-    peer = peer or split_peer_id(id) is not None
+    peer = peer or resolve(id) is not None
     if peer:
         from ..peers import send_peer_message
 

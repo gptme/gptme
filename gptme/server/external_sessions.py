@@ -93,15 +93,14 @@ def _adapters_can_steer() -> bool:
 
 
 def _with_adapter_capabilities(capabilities: list[str], path: str) -> list[str]:
-    """Add ``steer_inject`` when an installed session adapter has a live
-    session that owns this transcript (see ``gptme.session_adapters``)."""
-    if "steer_inject" in capabilities:
-        return capabilities
+    """``steer_inject`` comes only from the adapter lookup the steer route uses:
+    present when an installed session adapter has a live session that owns this
+    transcript, and stripped otherwise (whatever the transcript reader claimed),
+    so the catalog, detail view and WebUI steer box match what the route accepts."""
     from ..session_adapters import peer_for_transcript
 
-    return (
-        capabilities + ["steer_inject"] if peer_for_transcript(path) else capabilities
-    )
+    caps = [c for c in capabilities if c != "steer_inject"]
+    return caps + ["steer_inject"] if peer_for_transcript(path) else caps
 
 
 def _make_external_session_id(path: str) -> str:

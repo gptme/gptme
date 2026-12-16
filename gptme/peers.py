@@ -200,16 +200,16 @@ def send_peer_message(
     if len(message.encode("utf-8")) > MAX_PEER_MESSAGE_BYTES:
         raise ValueError("Peer message exceeds 16 KiB UTF-8 limit")
 
-    from .session_adapters import send as send_external
-    from .session_adapters import split_peer_id
+    from .session_adapters import resolve
 
-    if split_peer_id(conversation_id) is not None:
+    external = resolve(conversation_id)
+    if external is not None:
         # Another harness's session ("<harness>:<id>"): its adapter queues it.
         if sender_logdir is None:
             current = LogManager.get_current_log()
             sender_logdir = current.logdir if current else None
         sender_name = Path(sender_logdir).name if sender_logdir else None
-        receipt = send_external(conversation_id, message, sender=sender_name)
+        receipt = external.send(message, sender=sender_name)
         return str(receipt.get("message_id") or receipt.get("receipt") or "")
 
     if sender_logdir is None:

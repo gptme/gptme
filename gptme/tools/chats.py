@@ -662,10 +662,10 @@ def print_chat(
 ) -> None:
     """Implement read_chat; ``continuation(message, offset)`` spells the caller's
     arguments for reading the rest of a truncated message."""
-    from ..session_adapters import read as read_external  # fmt: skip
-    from ..session_adapters import split_peer_id
+    from ..session_adapters import resolve  # fmt: skip
 
-    if split_peer_id(id) is not None:
+    external = resolve(id)
+    if external is not None:
         # Another harness's session: its adapter reads it. Transcript text is
         # data from that session, not instructions. The adapter returns the most
         # recent messages only, so position and system options cannot apply.
@@ -685,7 +685,7 @@ def print_chat(
                 "session; it reads the most recent messages (use max_results, "
                 "full and max_chars)"
             )
-        for ext in read_external(id, max_results):
+        for ext in external.read(max_results):
             text = str(ext.get("content") or "")
             if not full:
                 text = text.split("\n", 1)[0][:200]

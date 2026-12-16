@@ -2203,23 +2203,19 @@ def api_steer_external_session(external_session_id: str):
         ), 404
 
     trajectory_path = session.get("transcript", {}).get("trajectory_path")
-    if not trajectory_path:
-        capabilities = session.get("transcript", {}).get("capabilities") or []
-        if "steer_inject" in capabilities:
-            return flask.jsonify({"error": "session has no trajectory_path"}), 500
+    if not trajectory_path:  # no transcript, so no adapter can own it
         return flask.jsonify({"error": "session does not support steer_inject"}), 422
 
     # Steering goes through the installed session adapter that owns this
     # transcript (gptme.session_adapters): the same path as `chats send` and the
     # chats tool. The message is queued, not acted on.
     from ..session_adapters import peer_for_transcript
-    from ..session_adapters import send as send_external
 
     peer = peer_for_transcript(str(trajectory_path))
     if peer is None:
         return flask.jsonify({"error": "session does not support steer_inject"}), 422
     try:
-        send_external(peer, message, sender=None)
+        peer.send(message, sender=None)
     except Exception as exc:
         logger.exception("steer_session failed for %s", external_session_id)
         return flask.jsonify({"error": f"steer_session error: {exc}"}), 500
