@@ -1331,6 +1331,12 @@ def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None
         "fish -c 'function f -a \\\nfish_trace; true $API_KEY; end; f 1'",
         "fish -c 'for \\\nfish_trace in 1; end'",
         "fish -c 'function f -a fish_trace \"; end'",
+        # fish unquotes keywords; a quote inside a comment is not a quote.
+        "fish -c \"'for' fish_trace in 1; true \\$API_KEY; end\"",
+        "fish -c 'f\\or fish_trace in 1; true $API_KEY; end'",
+        "fish -c '\"for\" fish_trace in 1; true $API_KEY; end'",
+        "fish -c \"'function' f -a fish_trace; true \\$API_KEY; end; f 1\"",
+        "fish -c '# function \"\nfunction f -a fish_trace; true $API_KEY; end; f 1\n# \"'",
     ],
 )
 def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:

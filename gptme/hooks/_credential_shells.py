@@ -201,9 +201,21 @@ def fish_binds_trace(source: str) -> bool:
     (`for fish_trace in 1; ...; end`, `function f -a fish_trace; ...; end; f
     1`), and `export` followed by a computed name is lost by the parser. Scan
     the text: a mention inside an argument only adds a refusal.
+
+    The scan is a regex, not a fish parser, so it fails closed over variants:
+    fish unquotes keywords (`'for'`, `f\\or`, `"function"`), and a quote inside
+    a comment (`# function "`) must not swallow a later header. Each variant
+    can only add a refusal.
     """
     # fish joins a backslash-newline continuation into one line.
     source = re.sub(r"\\\n", " ", source)
+    uncommented = re.sub(r"#[^\n]*", "", source)
+    variants = {source, uncommented}
+    variants |= {re.sub(r"[\"'\\]", "", text) for text in variants}
+    return any(map(_fish_binds_trace_scan, variants))
+
+
+def _fish_binds_trace_scan(source: str) -> bool:
     for match in _FISH_FOR.finditer(source):
         raw_name = match.group(1)
         # Unlike command words, these regex captures still contain quotes.
