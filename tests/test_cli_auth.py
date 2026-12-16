@@ -177,7 +177,20 @@ def test_openrouter_prints_url_before_browser_launch(no_browser: bool) -> None:
     ("env", "platform", "expected"),
     [
         ({"SSH_CONNECTION": "1.2.3.4 5 6.7.8.9 22"}, "darwin", True),
-        ({"SSH_TTY": "/dev/pts/3", "DISPLAY": ":0"}, "linux", True),
+        ({"SSH_CONNECTION": "1.2.3.4 5 6.7.8.9 22"}, "linux", True),
+        # ssh -X: a forwarded display can reach the remote callback
+        (
+            {"SSH_CONNECTION": "1.2.3.4 5 6.7.8.9 22", "DISPLAY": "localhost:10.0"},
+            "linux",
+            False,
+        ),
+        # VS Code Remote-SSH sets BROWSER to a helper that opens URLs locally
+        (
+            {"SSH_CONNECTION": "1.2.3.4 5 6.7.8.9 22", "BROWSER": "/x/browser.sh"},
+            "linux",
+            False,
+        ),
+        ({"CI": "true", "DISPLAY": ":0"}, "linux", True),
         ({}, "linux", True),
         ({"DISPLAY": ":0"}, "linux", False),
         ({"WAYLAND_DISPLAY": "wayland-0"}, "linux", False),
@@ -185,14 +198,25 @@ def test_openrouter_prints_url_before_browser_launch(no_browser: bool) -> None:
     ],
 )
 def test_is_headless(monkeypatch, env, platform, expected) -> None:
-    """SSH sessions and display-less Linux must not launch a (terminal) browser."""
+    """SSH without a display and display-less Linux must not launch a (terminal) browser."""
+    import sys
+
     from gptme.cli import auth
 
-    for var in ("SSH_CONNECTION", "SSH_TTY", "DISPLAY", "WAYLAND_DISPLAY"):
+    for var in (
+        "SSH_CONNECTION",
+        "SSH_CLIENT",
+        "SSH_TTY",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "BROWSER",
+        "CI",
+        "GPTME_HEADLESS",
+    ):
         monkeypatch.delenv(var, raising=False)
     for var, value in env.items():
         monkeypatch.setenv(var, value)
-    monkeypatch.setattr(auth.sys, "platform", platform)
+    monkeypatch.setattr(sys, "platform", platform)
     assert auth._is_headless() is expected
 
 

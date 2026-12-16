@@ -12,7 +12,6 @@ Usage:
 
 import json
 import logging
-import os
 import sys
 import time
 import webbrowser
@@ -36,15 +35,14 @@ _NO_BROWSER_HELP = (
 def _is_headless() -> bool:
     """True when a browser launched here wouldn't reach the user.
 
-    Over SSH a browser would open on the remote host (or, with no display,
-    Python's ``webbrowser`` falls through to a terminal browser such as lynx,
-    which takes over the session). Linux without X11/Wayland has no GUI browser.
+    Over SSH without a display, Python's ``webbrowser`` falls through to a
+    terminal browser such as lynx, which takes over the session. Same rules as
+    the server's subscription sign-in (see ``gptme.util.headless``): an explicit
+    ``BROWSER`` wins, and SSH with a forwarded display is not headless.
     """
-    if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
-        return True
-    return sys.platform.startswith("linux") and not (
-        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
-    )
+    from ..util.headless import is_headless
+
+    return is_headless()
 
 
 def _should_open_browser(no_browser: bool) -> bool:
@@ -421,7 +419,8 @@ def auth_grok_subscription(no_browser: bool):
     from urllib.parse import parse_qs, urlencode, urlparse
 
     console.print("\n[bold]Grok Subscription Authentication[/bold]\n")
-    console.print("This will open your browser to log in with your xAI account.")
+    if _should_open_browser(no_browser):
+        console.print("This will open your browser to log in with your xAI account.")
     console.print("Your SuperGrok subscription will be used for API access.\n")
 
     # PKCE
