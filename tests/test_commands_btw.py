@@ -159,3 +159,95 @@ def test_btw_streams_through_real_reply_without_saving(
     assert not target.exists()
     assert len(manager.log.messages) == before_len
     assert manager.logfile.read_bytes() == before_file
+
+
+@pytest.fixture()
+def restore_output_format():
+    from gptme.message import get_output_format, set_output_format
+
+    prev = get_output_format()
+    yield set_output_format
+    set_output_format(prev)
+
+
+def _run_real_reply(manager: LogManager, answer: str) -> None:
+    """Run /btw through the real reply() path, faking only the provider stream."""
+    from gptme.llm import _StreamWithMetadata
+
+    def fake_stream(messages, model, tools, **kwargs):
+        def gen():
+            yield answer
+            return {"model": model}
+
+        return _StreamWithMetadata(gen(), model)
+
+    with (
+        patch(
+            "gptme.llm.models.get_default_model",
+            return_value=get_model("openai/gpt-4o"),
+        ),
+        patch("gptme.llm.init_llm"),
+        patch("gptme.llm._stream", side_effect=fake_stream),
+    ):
+        assert _run_btw(manager, "/btw what pattern are we using?")
+
+
+def test_btw_shows_answer_in_quiet_mode_without_saving(
+    manager: LogManager,
+    capsys: pytest.CaptureFixture[str],
+    restore_output_format,
+):
+    """The TUI runs in quiet mode and captures stdout during commands."""
+    restore_output_format("quiet")
+    before_len = len(manager.log.messages)
+    before_file = manager.logfile.read_bytes()
+
+    _run_real_reply(manager, "It is a state machine.")
+
+    assert "It is a state machine." in capsys.readouterr().out
+    assert len(manager.log.messages) == before_len
+    assert manager.logfile.read_bytes() == before_file
+
+
+def test_btw_shows_answer_in_json_mode_without_saving(
+    manager: LogManager,
+    capsys: pytest.CaptureFixture[str],
+    restore_output_format,
+):
+    import json
+
+    restore_output_format("json")
+    before_len = len(manager.log.messages)
+
+    _run_real_reply(manager, "It is a state machine.")
+
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert any(
+        e.get("role") == "assistant" and "state machine" in e.get("content", "")
+        for e in events
+    )
+    assert len(manager.log.messages) == before_len
+
+
+def test_btw_disables_anthropic_native_web_search(
+    manager: LogManager, monkeypatch: pytest.MonkeyPatch
+):
+    """The Anthropic adapter adds web search from this env var even with tools=None."""
+    import os
+
+    monkeypatch.setenv("GPTME_ANTHROPIC_WEB_SEARCH", "true")
+    seen: list[str | None] = []
+
+    def fake_reply(*args, **kwargs):
+        seen.append(os.environ.get("GPTME_ANTHROPIC_WEB_SEARCH"))
+        return Message("assistant", "ok")
+
+    model = get_model("openai/gpt-4o")
+    with (
+        patch("gptme.llm.models.get_default_model", return_value=model),
+        patch("gptme.llm.reply", side_effect=fake_reply),
+    ):
+        assert _run_btw(manager, "/btw what pattern are we using?")
+
+    assert seen == [""]
+    assert os.environ["GPTME_ANTHROPIC_WEB_SEARCH"] == "true"

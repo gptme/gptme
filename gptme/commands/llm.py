@@ -2,9 +2,11 @@
 LLM-related commands: model, tools, context, tokens, btw.
 """
 
+import os
 from collections import defaultdict
 from dataclasses import replace
 from typing import TYPE_CHECKING
+from unittest import mock
 from uuid import uuid4
 
 from .base import CommandContext, command
@@ -446,7 +448,7 @@ def cmd_btw(ctx: CommandContext) -> None:
     from ..llm import reply  # fmt: skip
     from ..llm.models import get_default_model  # fmt: skip
     from ..logmanager import prepare_messages  # fmt: skip
-    from ..message import Message  # fmt: skip
+    from ..message import Message, is_output_json, is_output_quiet  # fmt: skip
 
     question = ctx.full_args.strip()
     if not question:
@@ -464,10 +466,22 @@ def cmd_btw(ctx: CommandContext) -> None:
     )
     msgs.append(Message("user", f"{_BTW_INSTRUCTION}\n\nSide question: {question}"))
 
-    # tools=None: no tool schemas are offered. The reply is printed by reply()
-    # and then discarded: it is never appended to the log or passed to
-    # execute_msg, so any tool block in it is ignored.
-    reply(msgs, model.full, stream=True, tools=None, workspace=ctx.manager.workspace)
+    # tools=None: no tool schemas are offered. The answer is never appended to
+    # the log or passed to execute_msg, so any tool block in it is ignored.
+    # The Anthropic adapter adds its native search tool from this env var even
+    # when tools=None, so switch it off for this call.
+    with mock.patch.dict(os.environ, {"GPTME_ANTHROPIC_WEB_SEARCH": ""}):
+        answer = reply(
+            msgs, model.full, stream=True, tools=None, workspace=ctx.manager.workspace
+        )
+
+    # reply() streams the answer itself only in text mode. In quiet mode (the
+    # TUI captures stdout during commands) and JSON mode it prints nothing, so
+    # show the returned answer through the mode-aware path, still unsaved.
+    if is_output_json():
+        answer.print()
+    elif is_output_quiet():
+        print(answer.content)
 
 
 def _print_available_models() -> None:
