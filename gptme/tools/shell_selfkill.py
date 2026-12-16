@@ -89,6 +89,26 @@ _WRAPPERS: dict[str, frozenset[str]] = {
 _WRAPPER_POSITIONAL = frozenset({"timeout"})
 
 
+# Argument node types. Expansions are kept (as their unresolved source text) so
+# they still occupy an argument position: dropping `$(printf TERM)` from
+# `kill -s $(printf TERM) 2` would make `2` look like the signal.
+_WORD_NODE_TYPES = frozenset(
+    {
+        "command_name",
+        "word",
+        "string",
+        "raw_string",
+        "number",
+        "concatenation",
+        "simple_expansion",
+        "expansion",
+        "command_substitution",
+        "arithmetic_expansion",
+        "process_substitution",
+    }
+)
+
+
 def _is_kill_word(word: str) -> bool:
     """``kill``, ``/bin/kill`` and ``/usr/bin/kill`` all run kill."""
     return word == "kill" or word.endswith("/kill")
@@ -113,6 +133,9 @@ def _strip_wrappers(words: list[str]) -> list[str]:
 def _signal_zero(args: list[str]) -> bool:
     """``kill -0`` and ``kill -s 0`` only test whether a process exists."""
     for i, arg in enumerate(args):
+        if arg == "--":
+            # After `--` everything is a target: `kill -- -0 2` signals group 0 and PID 2.
+            return False
         if arg == "-0":
             return True
         if arg in ("-s", "-n", "--signal") and args[i + 1 : i + 2] == ["0"]:
@@ -142,8 +165,7 @@ def find_self_kill(cmd: str) -> str | None:
             words = [
                 _unquote(c.text.decode())
                 for c in node.named_children
-                if c.text is not None
-                and c.type in ("command_name", "word", "string", "raw_string", "number")
+                if c.text is not None and c.type in _WORD_NODE_TYPES
             ]
             words = _strip_wrappers(words)
             if words and _is_kill_word(words[0]):
