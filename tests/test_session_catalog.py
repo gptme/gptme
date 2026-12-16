@@ -160,6 +160,20 @@ def test_runtime_state_requires_live_evidence():
     }
 
 
+def test_external_runtime_state_from_session_adapters():
+    rows = {
+        r.source_key: r
+        for r in build_catalog(
+            NATIVE,
+            EXTERNAL,
+            external_live_states={"claude-code:cc-1": "running", "codex:other": "idle"},
+        )
+    }
+    # Only sessions an adapter reports as live get a state; the rest stay unknown.
+    assert rows["claude-code:cc-1"].runtime_state == "running"
+    assert rows["codex:cx-1"].runtime_state == "unknown"
+
+
 def test_filters_counts_and_pagination_cover_inventory_not_page():
     attribution = AttributionConfig(workspace_overrides={"/work/beta": "/work/beta"})
     rows = build_catalog(NATIVE, EXTERNAL, attribution=attribution)

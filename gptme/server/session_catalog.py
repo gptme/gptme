@@ -238,15 +238,20 @@ def build_catalog(
     *,
     attribution: AttributionConfig | None = None,
     live_states: Mapping[str, RuntimeState] | None = None,
+    external_live_states: Mapping[str, RuntimeState] | None = None,
 ) -> list[SessionSummary]:
     """Project native and external sessions into one list, newest first.
 
     ``live_states`` maps native conversation ids to evidence-backed runtime
-    states from the server's session manager. External sessions are always
-    ``unknown``: a recently-written transcript is not proof the run is alive.
+    states from the server's session manager. ``external_live_states`` maps
+    ``"<harness>:<session id>"`` to states reported by installed session
+    adapters (``gptme.session_adapters``), which check the harness's own process
+    registry. Other external sessions are ``unknown``: a recently-written
+    transcript is not proof the run is alive.
     """
     attribution = attribution or AttributionConfig()
     live_states = live_states or {}
+    external_live_states = external_live_states or {}
     rows: list[SessionSummary] = []
     native_ids: set[str] = set()
 
@@ -305,7 +310,7 @@ def build_catalog(
                 agent_name=agent_name,
                 agent_path=None,
                 agent_source="default" if agent_name else "unknown",
-                runtime_state="unknown",
+                runtime_state=external_live_states.get(key, "unknown"),
             )
         )
 

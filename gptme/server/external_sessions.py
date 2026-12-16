@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import json
 import logging
@@ -86,6 +85,13 @@ class ExternalSessionCatalogItem:
         }
 
 
+def _adapters_can_steer() -> bool:
+    """Steering goes through installed session adapters (``gptme.session_adapters``)."""
+    from ..session_adapters import get_adapters
+
+    return bool(get_adapters())
+
+
 def _with_adapter_capabilities(capabilities: list[str], path: str) -> list[str]:
     """Add ``steer_inject`` when an installed session adapter has a live
     session that owns this transcript (see ``gptme.session_adapters``)."""
@@ -159,7 +165,16 @@ def _raise_if_no_transcript_readable(
 
 
 class ExternalSessionProvider:
-    """Optional provider backed by ``gptme-sessions`` discovery/transcript APIs."""
+    """Optional provider backed by ``gptme-sessions`` discovery/transcript APIs.
+
+    It lists transcript *history*; which sessions are running, and steering
+    them, come from installed session adapters (``gptme.session_adapters``):
+    see ``_with_adapter_capabilities`` and the steer route.
+
+    TODO(follow-up): discovery is still hard-coded to gptme-sessions' per-harness
+    discover_* functions. Move it behind the adapter registry (an optional
+    adapter ``discover(start, end)``) so a harness is added in one place.
+    """
 
     def __init__(self) -> None:
         from gptme_sessions.discovery import (  # type: ignore[import-not-found]
@@ -195,31 +210,9 @@ class ExternalSessionProvider:
             "external_session_catalog": True,
             "external_session_transcript": True,
         }
-        try:
-            from gptme_sessions.steer import (
-                inject_message,  # type: ignore[import-not-found]
-            )
-
-            _ = inject_message  # verify importable
+        if _adapters_can_steer():
             caps["external_session_steer"] = True
-        except ImportError:
-            pass
         return caps
-
-    def steer_session(self, trajectory_path: str, message: str) -> bool:
-        """Inject a user message into a running session via gptme_sessions.steer.
-
-        Returns True on success, False if the steer module is unavailable.
-        Raises on other errors (session not found, harness not supported, etc.).
-        """
-        try:
-            from gptme_sessions.steer import (
-                inject_message,  # type: ignore[import-not-found]
-            )
-        except ImportError:
-            return False
-        inject_message(trajectory_path, message)
-        return True
 
     def _discover_paths(self, days: int) -> list[Path]:
         end = datetime.now(timezone.utc).date()
@@ -368,22 +361,9 @@ class CLIExternalSessionProvider:
             "external_session_catalog": True,
             "external_session_transcript": True,
         }
-        if _cli_has_steer_command():
+        if _adapters_can_steer():
             caps["external_session_steer"] = True
         return caps
-
-    def steer_session(self, trajectory_path: str, message: str) -> bool:
-        """Inject a user message into a running session via the gptme-sessions CLI.
-
-        Returns True on success, False if the steer subcommand is unavailable.
-        Raises on other errors (non-zero exit after args are validated, timeout).
-        """
-        if not _cli_has_steer_command():
-            return False
-        output = self._run_cli(
-            ["steer", trajectory_path, "--message", message, "--json"], timeout=30
-        )
-        return output is not None
 
     def _run_cli(self, args: list[str], timeout: int = 60) -> str | None:
         """Run a gptme-sessions CLI command and return stdout, or None on failure."""
@@ -629,22 +609,6 @@ def _cli_has_transcript_command() -> bool:
     return _probe_cli_transcript_command()[0]
 
 
-@functools.lru_cache(maxsize=1)
-def _cli_has_steer_command() -> bool:
-    """Check if the installed gptme-sessions CLI has the ``steer`` subcommand."""
-    try:
-        result = subprocess.run(
-            ["gptme-sessions", "steer", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        return result.returncode == 0
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return False
-
-
 #: gptme-sessions ships from gptme-contrib and is not published on PyPI, so
 #: hints must name the git source; a bare ``gptme-sessions`` spec cannot resolve.
 GPTME_SESSIONS_SOURCE = (
@@ -789,7 +753,6 @@ def reset_external_session_provider_cache() -> None:
     with _status_lock:
         _status_cache = None
         _reset_gen += 1
-    _cli_has_steer_command.cache_clear()
 
 
 def get_external_session_provider_status(
@@ -823,8 +786,6 @@ def get_external_session_provider_status(
     else:
         _probe_lock.acquire()
     try:
-        if refresh:
-            _cli_has_steer_command.cache_clear()
         with _status_lock:
             current = _status_cache
             # Reuse what another caller probed while we waited: any fresh

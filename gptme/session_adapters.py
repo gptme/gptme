@@ -24,8 +24,9 @@ An adapter is any object with:
 - ``session_for_transcript(path) -> str | None`` (optional): the live session
   that owns a transcript file (used by the server's steer route).
 
-Peer ids are namespaced (``claude-code:5f1c...``) so they never collide with
-gptme conversation names. Receipts mean queued, not read or acted on.
+Peer ids are namespaced (``claude-code:5f1c...``). Colons are legal in gptme
+conversation names, so an existing local conversation with the same name takes
+precedence over an adapter id. Receipts mean queued, not read or acted on.
 """
 
 from __future__ import annotations
@@ -74,12 +75,24 @@ def get_adapters() -> dict[str, SessionAdapter]:
 
 
 def split_peer_id(peer_id: str) -> tuple[SessionAdapter, str] | None:
-    """``"<harness>:<session id>"`` -> (adapter, session id), if one is installed."""
+    """``"<harness>:<session id>"`` -> (adapter, session id), if one is installed.
+
+    A local gptme conversation with exactly this name wins: colons are legal in
+    conversation names, and installing an adapter must never redirect reads or
+    sends meant for an existing conversation.
+    """
     harness, sep, session_id = peer_id.partition(":")
-    if not sep or not session_id:
+    if not sep or not session_id or _is_local_conversation(peer_id):
         return None
     adapter = get_adapters().get(harness)
     return (adapter, session_id) if adapter else None
+
+
+def _is_local_conversation(name: str) -> bool:
+    from .dirs import get_logs_dir
+    from .util.conversation_ids import is_valid_conversation_lookup
+
+    return is_valid_conversation_lookup(name) and (get_logs_dir() / name).is_dir()
 
 
 def external_peers(agents: list[Any]) -> list[dict[str, Any]]:

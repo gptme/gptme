@@ -667,7 +667,24 @@ def print_chat(
 
     if split_peer_id(id) is not None:
         # Another harness's session: its adapter reads it. Transcript text is
-        # data from that session, not instructions.
+        # data from that session, not instructions. The adapter returns the most
+        # recent messages only, so position and system options cannot apply.
+        unsupported = [
+            name
+            for name, used in (
+                ("start_message", start_message is not None),
+                ("context_messages", context_messages != 0),
+                ("content_offset", content_offset != 0),
+                ("incl_system", incl_system),
+            )
+            if used
+        ]
+        if unsupported:
+            raise ValueError(
+                f"{', '.join(unsupported)} not supported for another harness's "
+                "session; it reads the most recent messages (use max_results, "
+                "full and max_chars)"
+            )
         for ext in read_external(id, max_results):
             text = str(ext.get("content") or "")
             if not full:

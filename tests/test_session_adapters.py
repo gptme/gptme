@@ -56,6 +56,11 @@ class FakeAdapter:
 def adapter(monkeypatch: pytest.MonkeyPatch) -> FakeAdapter:
     fake = FakeAdapter()
     monkeypatch.setattr(session_adapters, "get_adapters", lambda: {"fakeh": fake})
+    # The sender defaults to the current conversation (see the test below); pin
+    # "none" so a conversation another test left current cannot leak in.
+    monkeypatch.setattr(
+        "gptme.logmanager.LogManager.get_current_log", lambda *args, **kwargs: None
+    )
     return fake
 
 
@@ -83,6 +88,20 @@ def test_send_peer_message_dispatches_namespaced_ids(adapter):
     assert adapter.sent == [("s1", "please rerun the tests", None)]
     with pytest.raises(ValueError, match="empty"):
         send_peer_message("fakeh:s1", "  ")
+
+
+def test_sender_defaults_to_current_conversation(adapter, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from gptme.peers import send_peer_message
+
+    current = SimpleNamespace(logdir=tmp_path / "my-conversation")
+    monkeypatch.setattr(
+        "gptme.logmanager.LogManager.get_current_log", lambda *args, **kwargs: current
+    )
+    send_peer_message("fakeh:s1", "hi")
+    send_peer_message("fakeh:s1", "hi again", sender_logdir=tmp_path / "explicit")
+    assert [sender for _, _, sender in adapter.sent] == ["my-conversation", "explicit"]
 
 
 def test_unknown_harness_prefix_is_not_external(adapter):
@@ -132,9 +151,6 @@ def test_steer_route_uses_adapter(adapter, client: FlaskClient, monkeypatch):
                 },
             }
 
-        def steer_session(self, trajectory_path: str, message: str) -> bool:
-            raise AssertionError("the adapter should handle this session")
-
     monkeypatch.setattr(
         "gptme.server.api_v2.get_external_session_provider", lambda: Provider()
     )
@@ -173,3 +189,63 @@ def test_get_adapters_loads_entry_points(monkeypatch):
         )
     finally:
         session_adapters.get_adapters.cache_clear()
+
+
+def test_catalog_liveness_from_adapters(adapter, monkeypatch):
+    from gptme.server.api_v2 import _adapter_live_states
+
+    monkeypatch.setattr(
+        adapter,
+        "list_peers",
+        lambda agents: [
+            {"conversation_id": "fakeh:a", "status": "busy"},
+            {"conversation_id": "fakeh:b", "status": "idle"},
+            {"conversation_id": "fakeh:c", "status": "waiting"},
+        ],
+    )
+    assert _adapter_live_states() == {
+        "fakeh:a": "running",
+        "fakeh:b": "idle",
+        "fakeh:c": "unknown",
+    }
+
+
+def test_local_conversation_with_same_name_wins(adapter, tmp_path, monkeypatch):
+    """Installing an adapter must not redirect an existing local conversation."""
+    from gptme.peers import send_peer_message
+
+    logs = tmp_path / "logs"
+    (logs / "fakeh:s1").mkdir(parents=True)
+    monkeypatch.setattr("gptme.dirs.get_logs_dir", lambda: logs)
+    assert session_adapters.split_peer_id("fakeh:s1") is None
+    assert session_adapters.split_peer_id("fakeh:s2") is not None  # no local one
+    # The local path is taken (it needs a sender), never the adapter.
+    with pytest.raises(ValueError, match="sender"):
+        send_peer_message("fakeh:s1", "for the local conversation")
+    assert adapter.sent == []
+    send_peer_message("fakeh:s2", "for the external session")
+    assert adapter.sent == [("s2", "for the external session", None)]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"start_message": 2},
+        {"context_messages": 1},
+        {"content_offset": 5},
+        {"incl_system": True},
+    ],
+)
+def test_external_read_rejects_unsupported_options(adapter, kwargs):
+    from gptme.tools.chats import read_chat
+
+    with pytest.raises(ValueError, match=next(iter(kwargs))):
+        read_chat("fakeh:s1", **kwargs)
+
+
+def test_external_read_cli_reports_unsupported_option(adapter):
+    from gptme.cli.cmd_chats import chats
+
+    result = CliRunner().invoke(chats, ["read", "fakeh:s1", "--start", "2"])
+    assert result.exit_code == 2
+    assert "start_message not supported" in result.output
