@@ -242,6 +242,13 @@ def _get_agent_name(config: Config) -> str | None:
 # ``llm_openai.affordable_max_tokens``). Override with GPTME_MAX_TOKENS.
 _OPENROUTER_DEFAULT_MAX_TOKENS = 16000
 
+# Ceiling for the metadata-derived default. Fixed, not a function of the
+# window: OpenRouter sizes the reasoning budget as a fraction of max_tokens
+# when GPTME_THINKING_EFFORT is set, and thinking tokens are billed, so a
+# default that grows with the context window would raise the cost of ordinary
+# calls. Raise it per user with GPTME_MAX_TOKENS.
+_OPENROUTER_MAX_TOKENS_CEILING = 32000
+
 
 def _openrouter_default_max_tokens(model: str) -> int:
     """Output limit to request on OpenRouter: the model's own, bounded.
@@ -249,17 +256,20 @@ def _openrouter_default_max_tokens(model: str) -> int:
     Some models advertise an output limit close to the whole context window
     (DeepSeek V4.1: 384k of 1M; xai/moonshot: all of it). Requesting that
     would leave little room for input, so cap at 1/8 of the window, the same
-    bound ``get_context_budget`` uses, without going below the 16k floor.
+    bound ``get_context_budget`` uses, without going below the 16k floor, and
+    never above ``_OPENROUTER_MAX_TOKENS_CEILING``.
     """
     from .models import get_model  # fmt: skip
 
-    meta = get_model(model)
+    try:
+        meta = get_model(model)
+    except Exception:
+        logger.debug("No metadata for %s; using the default output limit", model)
+        return _OPENROUTER_DEFAULT_MAX_TOKENS
     if not meta.max_output:
         return _OPENROUTER_DEFAULT_MAX_TOKENS
-    return min(
-        meta.max_output,
-        max(_OPENROUTER_DEFAULT_MAX_TOKENS, meta.context // 8),
-    )
+    window_cap = max(_OPENROUTER_DEFAULT_MAX_TOKENS, (meta.context or 0) // 8)
+    return min(meta.max_output, window_cap, _OPENROUTER_MAX_TOKENS_CEILING)
 
 
 def _resolve_max_tokens(model: str, max_tokens: int | None) -> int | None:

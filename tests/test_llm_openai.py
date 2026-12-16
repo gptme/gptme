@@ -4436,10 +4436,17 @@ class TestResolveMaxTokens:
     @pytest.mark.parametrize(
         ("context", "max_output", "expected"),
         [
-            # Model's own limit when it leaves room for input (Sonnet 4.6).
-            (1_000_000, 64_000, 64_000),
-            # Near-window limits are capped at 1/8 of the window (DeepSeek V4.1).
-            (1_048_576, 384_000, 131_072),
+            # Model's own limit when it leaves room for input and is under the
+            # fixed ceiling.
+            (1_000_000, 24_000, 24_000),
+            # Large limits stop at the 32k ceiling, not 1/8 of the window
+            # (Sonnet 4.6; DeepSeek V4.1 near-window limit).
+            (1_000_000, 64_000, 32_000),
+            (1_048_576, 384_000, 32_000),
+            # Window cap still applies below the ceiling.
+            (200_000, 64_000, 25_000),
+            # Unknown context window falls back to the 16k floor.
+            (None, 64_000, 16_000),
             # max_output == context (xai/moonshot) on a small window: 16k floor.
             (100_000, 100_000, 16_000),
             # A limit below the floor is the model's real maximum.
@@ -4460,6 +4467,17 @@ class TestResolveMaxTokens:
             "openrouter", "vendor/model", context=context, max_output=max_output
         )
         assert _resolve_max_tokens("openrouter/vendor/model", None) == expected
+
+    def test_openrouter_default_survives_metadata_lookup_error(self, monkeypatch):
+        """A failing model lookup falls back to 16000 instead of raising."""
+        from gptme.llm import _resolve_max_tokens, models
+
+        def _boom(_model):
+            raise RuntimeError("no metadata")
+
+        monkeypatch.delenv("GPTME_MAX_TOKENS", raising=False)
+        monkeypatch.setattr(models, "get_model", _boom)
+        assert _resolve_max_tokens("openrouter/vendor/model", None) == 16_000
 
     def test_explicit_max_tokens_passthrough(self, monkeypatch):
         """Explicit max_tokens is passed through unchanged."""
