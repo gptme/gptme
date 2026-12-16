@@ -36,6 +36,12 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Read-only: checkout and the eval-results fetch only read the repo, and
+    # caching/artifact upload use the Actions runtime token, not GITHUB_TOKEN.
+    # npm dependency scripts in `make site` must not get a writable token.
+    # Only the deploy job below needs contents: write.
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout
