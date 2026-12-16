@@ -22456,7 +22456,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 342,095 source lines · 509,104 test lines · generated 2026-12-16T09:56:39+00:00
+Profile: **monorepo** · 342,157 source lines · 509,592 test lines · generated 2026-12-16T11:59:19+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22466,7 +22466,7 @@ Counts exclude prose and configuration files.
 |---:|---|---|---:|
 | 6,046 | `gptme/server/api_v2.py` | Server | 52 |
 | 5,925 | `gptme/tui/app.py` | Core | 68 |
-| 4,556 | `gptme/tools/shell.py` | Tools | 37 |
+| 4,556 | `gptme/tools/shell.py` | Tools | 36 |
 | 3,972 | `gptme/server/session_step.py` | Server | 70 |
 | 3,702 | `gptme/logmanager/manager.py` | Core | 58 |
 | 3,558 | `gptme/llm/llm_openai.py` | LLM | 45 |
@@ -22493,7 +22493,7 @@ Counts exclude prose and configuration files.
 | 44016 | 6,046 | 52 | `gptme/server/api_v2.py` |
 | 33469 | 3,972 | 70 | `gptme/server/session_step.py` |
 | 28436 | 3,702 | 58 | `gptme/logmanager/manager.py` |
-| 28085 | 4,556 | 37 | `gptme/tools/shell.py` |
+| 27713 | 4,556 | 36 | `gptme/tools/shell.py` |
 | 24132 | 3,558 | 45 | `gptme/llm/llm_openai.py` |
 | 19043 | 3,315 | 32 | `webui/src/utils/api.ts` |
 | 18917 | 3,110 | 36 | `gptme/tools/subagent/api.py` |
@@ -22509,7 +22509,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 123,936 | 11,536 | 8% | 2026-12-16 |
+| Core | 123,998 | 11,536 | 8% | 2026-12-16 |
 | Tools | 65,110 | 0 | 0% | 2026-12-16 |
 | Web UI | 56,486 | 56,400 | 50% | 2026-12-16 |
 | Eval | 33,105 | 153 | 0% | 2026-12-14 |
@@ -22520,7 +22520,7 @@ Counts exclude prose and configuration files.
 | site | 3,238 | 130 | 4% | 2026-12-01 |
 | docs | 478 | 0 | 0% | 2026-12-16 |
 | .github | 88 | 0 | 0% | 2026-12-16 |
-| Tests | 0 | 440,618 | 100% | 2026-12-16 |
+| Tests | 0 | 441,106 | 100% | 2026-12-16 |
 
 # Trend (weekly git samples)
 
@@ -22533,7 +22533,7 @@ Counts exclude prose and configuration files.
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
-| 2026-W51 | e8d81a0b58 | 342,095 | 509,104 | `gptme/server/api_v2.py` (6,046) |
+| 2026-W51 | 50f83625b9 | 342,157 | 509,592 | `gptme/server/api_v2.py` (6,046) |
 
 
    :parser: myst_parser.parsers.docutils_
