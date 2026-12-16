@@ -1600,10 +1600,20 @@ def chat(
         metadata["thought_signatures"] = thought_signatures
 
     if not result:
-        raise ValueError(
-            f"LLM returned empty response (finish_reason={choice.finish_reason})"
-        )
+        raise EmptyResponseError(choice.finish_reason)
     return "\n".join(result), metadata
+
+
+class EmptyResponseError(ValueError):
+    """The provider returned no content, reasoning or tool calls.
+
+    ``finish_reason == "length"`` usually means a reasoning model spent the whole
+    ``max_tokens`` budget on thinking before writing an answer.
+    """
+
+    def __init__(self, finish_reason: str | None) -> None:
+        self.finish_reason = finish_reason
+        super().__init__(f"LLM returned empty response (finish_reason={finish_reason})")
 
 
 def _gemini_thought_signature(tool_call: Any) -> str | None:
