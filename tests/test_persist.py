@@ -1,20 +1,27 @@
 """Tests for the ``--persist`` budget: pushback on early ``complete``."""
 
 import os
+import subprocess
 from datetime import datetime, timedelta
-from unittest.mock import patch
 
 import pytest
 
 from gptme.cli.main import main as gptme_main
+from gptme.hooks import StopPropagation
 from gptme.message import Message
 from gptme.tools.complete import (
     _TASK_COMPLETE_MSG,
     SessionCompleteException,
     complete_hook,
+    current_episode,
 )
 from gptme.util import clock
-from gptme.util.persist import early_complete_pushback, parse_duration
+from gptme.util.persist import (
+    count_pushbacks,
+    early_complete_pushback,
+    parse_duration,
+    pushback_marker,
+)
 
 T0 = datetime(2026, 12, 16, 9, 0).astimezone()
 COMPLETE = "Done.\n```complete\n```"
@@ -45,9 +52,17 @@ def _complete_turn(minutes: float) -> list[Message]:
     ]
 
 
-def _run_hook(messages: list[Message], minutes: float, monkeypatch) -> list[Message]:
+def _pushed_back_turn(minutes: float) -> list[Message]:
+    """A complete the hook pushed back: its ack plus the hidden pushback marker."""
+    return [*_complete_turn(minutes), pushback_marker()]
+
+
+def _run_hook(
+    messages: list[Message], minutes: float, monkeypatch, **kwargs
+) -> list[Message | StopPropagation]:
     monkeypatch.setattr(clock, "now", lambda: _at(minutes))
-    return list(complete_hook(messages, workspace=None))
+    kwargs.setdefault("workspace", None)
+    return list(complete_hook(messages, **kwargs))
 
 
 def test_parse_duration():
@@ -71,6 +86,7 @@ def test_early_complete_is_pushed_back(monkeypatch):
     messages = [_m("user", "task"), *_complete_turn(10)]
     out = _run_hook(messages, 10, monkeypatch)
     assert len(out) == 1
+    assert isinstance(out[0], Message)
     assert "1h 50min of 2h" in out[0].content
 
 
@@ -84,7 +100,7 @@ def test_complete_after_budget_expires(monkeypatch):
 def test_insisting_without_other_work_completes(monkeypatch):
     """Complete -> pushback -> complete again with no tool call between: stop."""
     monkeypatch.setenv("GPTME_PERSIST", "2h")
-    messages = [_m("user", "task"), *_complete_turn(10), *_complete_turn(11)]
+    messages = [_m("user", "task"), *_pushed_back_turn(10), *_complete_turn(11)]
     with pytest.raises(SessionCompleteException):
         _run_hook(messages, 11, monkeypatch)
 
@@ -93,7 +109,7 @@ def test_other_work_between_completes_is_pushed_back_again(monkeypatch):
     monkeypatch.setenv("GPTME_PERSIST", "2h")
     messages = [
         _m("user", "task"),
-        *_complete_turn(10),
+        *_pushed_back_turn(10),
         _m("assistant", WORK, 20),
         _m("system", "Saved", 20),
         *_complete_turn(30),
@@ -107,7 +123,7 @@ def _busy_loop(attempts: int) -> list[Message]:
     for i in range(attempts):
         minute = 10 * i
         messages += [
-            *_complete_turn(minute + 1),
+            *_pushed_back_turn(minute + 1),
             _m("assistant", WORK, minute + 2),
             _m("system", "Saved", minute + 2),
         ]
@@ -129,7 +145,7 @@ def test_new_user_message_renews_the_budget(monkeypatch):
     monkeypatch.setenv("GPTME_PERSIST", "1h")
     messages = [
         _m("user", "first"),
-        *_complete_turn(5),
+        *_pushed_back_turn(5),
         _m("user", "second", 100),
         *_complete_turn(110),
     ]
@@ -139,23 +155,107 @@ def test_new_user_message_renews_the_budget(monkeypatch):
 def test_early_complete_pushback_ignores_invalid_budget(monkeypatch):
     monkeypatch.setenv("GPTME_PERSIST", "soon")
     episode = _complete_turn(1)
-    assert early_complete_pushback(episode, T0, _TASK_COMPLETE_MSG, _at(1)) is None
+    assert early_complete_pushback(episode, T0, _at(1)) is None
 
 
-def test_cli_option_rejects_bad_duration_and_sets_deadline():
+def test_cli_option_rejects_bad_duration_and_leaves_deadline_alone(monkeypatch):
     from click.testing import CliRunner
+
+    from gptme.cli.persist_option import _apply_persist
 
     result = CliRunner().invoke(gptme_main, ["--persist", "forever"])
     assert result.exit_code == 2
     assert "invalid duration" in result.output
 
-    from gptme.cli.persist_option import _apply_persist
+    for var in ("GPTME_SESSION_START", "GPTME_SESSION_DEADLINE"):
+        monkeypatch.delenv(var, raising=False)
+    # Registers GPTME_PERSIST for restore: the callback writes os.environ directly.
+    monkeypatch.setenv("GPTME_PERSIST", "unset-by-test")
+    _apply_persist(None, None, "90m")  # type: ignore[arg-type]
+    assert os.environ["GPTME_PERSIST"] == "90m"
+    # Reminders count from process start, persistence from the last human
+    # message; setting a deadline here made the two disagree.
+    assert "GPTME_SESSION_START" not in os.environ
+    assert "GPTME_SESSION_DEADLINE" not in os.environ
 
-    with patch.dict(os.environ):
-        for var in ("GPTME_PERSIST", "GPTME_SESSION_START", "GPTME_SESSION_DEADLINE"):
-            os.environ.pop(var, None)
-        _apply_persist(None, None, "90m")  # type: ignore[arg-type]
-        assert os.environ["GPTME_PERSIST"] == "90m"
-        start = datetime.fromisoformat(os.environ["GPTME_SESSION_START"])
-        deadline = datetime.fromisoformat(os.environ["GPTME_SESSION_DEADLINE"])
-        assert deadline - start == timedelta(minutes=90)
+
+def _manager(tmp_path, messages: list[Message]):
+    from gptme.logmanager import LogManager
+
+    manager = LogManager(logdir=tmp_path / "session", lock=False)
+    for m in messages:
+        manager.append(m)
+    return manager
+
+
+def test_pushed_back_completes_do_not_spend_verification_retries(tmp_path, monkeypatch):
+    """Pushed-back completes never ran the check, so they are not retries.
+
+    Defaults: 5 pushbacks, 3 verification retries. The sixth complete is
+    accepted by persistence; verification must still run (it passes here) and
+    not report ``verification_failed`` for retries it never made.
+    """
+    monkeypatch.setenv("GPTME_PERSIST", "10h")
+    monkeypatch.setenv("GPTME_VERIFY_COMPLETION", "exit 0")
+    monkeypatch.setenv("GPTME_VERIFY_COMPLETION_MAX_RETRIES", "1")
+    monkeypatch.setenv("GPTME_PERSIST_MAX_PUSHBACKS", "5")
+    messages = [_m("user", "task")]
+    for i in range(5):
+        messages += [
+            *_pushed_back_turn(10 * i + 1),
+            _m("assistant", WORK, 10 * i + 2),
+            _m("system", "Saved", 10 * i + 2),
+        ]
+    messages += [_m("assistant", COMPLETE, 60), _m("system", _TASK_COMPLETE_MSG, 60)]
+    manager = _manager(tmp_path, messages)
+    ran: list[str] = []
+
+    def fake_verify(cmd, *args, **kwargs):
+        ran.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("gptme.tools.complete._run_verify_cmd", fake_verify)
+    with pytest.raises(SessionCompleteException) as stopped:
+        _run_hook(manager.log.messages, 60, monkeypatch, workspace=tmp_path)
+    assert ran, "verification never ran: pushbacks were counted as retries"
+    assert stopped.value.outcome != "verification_failed"
+
+
+def test_compaction_does_not_reset_persistence_state(tmp_path, monkeypatch):
+    """State lives in the full history, not in a compacted prepared view."""
+    monkeypatch.setenv("GPTME_PERSIST", "1h")
+    monkeypatch.setenv("GPTME_PERSIST_MAX_PUSHBACKS", "1")
+    history = [
+        _m("user", "task", 0),
+        *_pushed_back_turn(5),
+        _m("assistant", WORK, 6),
+        _m("system", "Saved", 6),
+        _m("assistant", COMPLETE, 70),
+        _m("system", _TASK_COMPLETE_MSG, 70),
+    ]
+    manager = _manager(tmp_path, history)
+    # The model sees a summary plus the tail: no human anchor, no earlier marker.
+    compacted = [_m("system", "Summary of earlier work", 6), *history[-2:]]
+    # The anchor is 70 minutes old (budget spent) and the cap is reached: stop.
+    with pytest.raises(SessionCompleteException):
+        _run_hook(compacted, 70, monkeypatch, manager=manager)
+    # Within the budget the compacted view alone would look like a fresh
+    # episode with budget left; the one earlier pushback must still hit the cap.
+    monkeypatch.setenv("GPTME_PERSIST", "10h")
+    with pytest.raises(SessionCompleteException):
+        _run_hook(compacted, 70, monkeypatch, manager=manager)
+
+
+def test_pushback_is_recorded_in_the_owning_log(tmp_path, monkeypatch):
+    monkeypatch.setenv("GPTME_PERSIST", "2h")
+    manager = _manager(
+        tmp_path,
+        [
+            _m("user", "task"),
+            _m("assistant", COMPLETE, 1),
+            _m("system", _TASK_COMPLETE_MSG, 1),
+        ],
+    )
+    out = _run_hook(manager.log.messages, 1, monkeypatch, manager=manager)
+    assert len(out) == 1
+    assert count_pushbacks(current_episode(manager.history_log.messages)) == 1

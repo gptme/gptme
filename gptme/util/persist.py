@@ -16,6 +16,12 @@ Persistence stops pushing back when any of these holds:
 
 The budget runs from the start of the current episode (the last human
 message), so it survives resume and a new user message renews it.
+
+Each pushback leaves a hidden marker message in the conversation log. The
+markers, not the ``complete`` acknowledgements, are what persistence counts:
+completion verification counts the acknowledgements as retries, and a pushed
+back ``complete`` never reached verification. The caller must read the markers
+and the anchor from the full history, because a compacted view drops both.
 """
 
 from __future__ import annotations
@@ -77,6 +83,28 @@ def _max_pushbacks() -> int:
         return DEFAULT_MAX_PUSHBACKS
 
 
+def pushback_marker() -> Message:
+    """The hidden log entry recorded each time a ``complete`` is pushed back."""
+    from ..message import Message
+
+    return Message(
+        "system",
+        "Persistence pushback recorded.",
+        ui_only=True,
+        hide=True,
+        metadata={"persist_pushback": True},
+    )
+
+
+def _is_pushback_marker(m: Message) -> bool:
+    return m.role == "system" and bool((m.metadata or {}).get("persist_pushback"))
+
+
+def count_pushbacks(episode: list[Message]) -> int:
+    """How many ``complete`` calls in this episode were pushed back."""
+    return sum(1 for m in episode if _is_pushback_marker(m))
+
+
 def _did_other_work(messages: list[Message]) -> bool:
     """Whether the assistant ran any tool other than ``complete``."""
     # Imported here: tools.base imports hooks, which import this package.
@@ -93,17 +121,14 @@ def _did_other_work(messages: list[Message]) -> bool:
 def early_complete_pushback(
     episode: list[Message],
     anchor: datetime,
-    complete_marker: str,
     now: datetime | None = None,
 ) -> Message | None:
     """Return a pushback message if this ``complete`` should not end the session.
 
     Args:
-        episode: messages of the current episode, including the current
-            ``complete`` call and its result message.
+        episode: messages of the current episode from the full history,
+            including the current ``complete`` call and its result message.
         anchor: when the episode started (the budget clock's zero).
-        complete_marker: text of the system message ``complete`` leaves in the
-            log; counts earlier ``complete`` calls in the episode.
         now: injectable clock for tests.
     """
     budget = configured_budget()
@@ -114,20 +139,11 @@ def early_complete_pushback(
     if remaining <= timedelta(0):
         return None
 
-    # Messages up to and including each complete result; the last one is the
-    # current attempt's own marker.
-    marker_idx = [
-        i
-        for i, m in enumerate(episode)
-        if m.role == "system" and complete_marker in (m.content or "")
-    ]
-    prior = max(0, len(marker_idx) - 1)
-    if prior >= _max_pushbacks():
+    marker_idx = [i for i, m in enumerate(episode) if _is_pushback_marker(m)]
+    if len(marker_idx) >= _max_pushbacks():
         return None
-    if prior > 0:
-        between = episode[marker_idx[-2] + 1 : marker_idx[-1]]
-        if not _did_other_work(between):
-            return None  # The model insisted: nothing left to do.
+    if marker_idx and not _did_other_work(episode[marker_idx[-1] + 1 :]):
+        return None  # The model insisted: nothing left to do.
 
     from ..message import Message
 

@@ -250,6 +250,8 @@ class MessageMetadata(TypedDict, total=False):
     startup_agent_instructions: dict[str, str]
     # Provider-visible context, not a conversational turn or retrieval query.
     context_only: bool
+    # Marks the hidden log entry --persist records for each pushed-back complete.
+    persist_pushback: bool
     model: str
     # Parser active when the assistant message was generated. Replay must not
     # infer executable syntax from examples in another tool format.

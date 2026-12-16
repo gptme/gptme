@@ -705,9 +705,11 @@ Pushback stops, and ``complete`` is accepted, when the budget is spent, when the
 agent calls ``complete`` again without running any other tool in between (it
 checked and nothing is left), or after ``GPTME_PERSIST_MAX_PUSHBACKS`` earlier
 attempts (default 5). The budget runs from the last human message, so a new
-message renews it. The CLI flag also enables the deadline reminders described
-above, unless the runner already set ``GPTME_SESSION_DEADLINE``. The budget is
-not enforced as a hard limit: a run that never calls ``complete`` is unaffected.
+message renews it. It does not set the deadline reminders described above,
+because those count from process start and the persistence budget counts from
+the last human message; a runner that wants both sets ``GPTME_SESSION_DEADLINE``
+itself. The budget is not enforced as a hard limit: a run that never calls
+``complete`` is unaffected.
 
 .. rubric:: CLI Options via Environment Variables
 

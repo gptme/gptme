@@ -493,6 +493,36 @@ def complete_hook(
         raise
 
 
+def _owning_manager(
+    messages: "list[Message]", kwargs: "dict[str, Any]"
+) -> "LogManager | None":
+    """The LogManager that owns *messages*, or None for a bare message list.
+
+    Prepared provider messages can be copies, and the current-log contextvar can
+    be stale, so confirm the last assistant message is in the manager's history.
+    """
+    from ..logmanager import LogManager
+
+    manager = kwargs.get("manager") or LogManager.get_current_log()
+    last_assistant = next(
+        (m for m in reversed(messages) if m.role == "assistant"), None
+    )
+    if manager is None or last_assistant is None:
+        return None
+    if any(
+        m.role == "assistant" and m.timestamp == last_assistant.timestamp
+        for m in manager.history_log.messages
+    ):
+        return manager
+    return None
+
+
+def _history_messages(
+    messages: "list[Message]", owner: "LogManager | None"
+) -> "list[Message]":
+    return owner.history_log.messages if owner is not None else messages
+
+
 def _complete_hook(
     messages: list[Message],
     workspace: Path | None = None,
@@ -563,15 +593,24 @@ def _complete_hook(
     for tool_use in tool_uses:
         if tool_use.tool == "complete":
             # Persistence budget (--persist): push back while budget remains.
-            episode = current_episode(messages)
-            if episode:
-                from ..util.persist import early_complete_pushback
+            # State is read from the full history: the prepared messages can be a
+            # compacted view that lost the anchor and earlier pushbacks.
+            owner = _owning_manager(messages, kwargs)
+            history = _history_messages(messages, owner)
+            episode = current_episode(history)
+            from ..util.persist import (
+                count_pushbacks,
+                early_complete_pushback,
+                pushback_marker,
+            )
 
-                anchor_idx = len(messages) - len(episode) - 1
-                anchor = messages[max(anchor_idx, 0)].timestamp
-                pushback = early_complete_pushback(episode, anchor, _TASK_COMPLETE_MSG)
+            if episode:
+                anchor = history[max(len(history) - len(episode) - 1, 0)].timestamp
+                pushback = early_complete_pushback(episode, anchor)
                 if pushback is not None:
                     logger.info("Persistence budget remains; pushing back on complete")
+                    if owner is not None:
+                        owner.append(pushback_marker())
                     yield pushback
                     return
             # Run completion verification if configured or safely inferred.
@@ -713,14 +752,18 @@ def _complete_hook(
                 # NOTE: _VERIFY_FAILED_MARKER is NOT suitable here — GENERATION_PRE
                 # hook messages are only added to a generation-time copy of the
                 # message list, never persisted to the log.
+                _verify_episode = current_episode(history)
                 _episode_count = sum(
                     1
-                    for _m in current_episode(messages)
+                    for _m in _verify_episode
                     if _m.role == "system" and _TASK_COMPLETE_MSG in (_m.content or "")
                 )
                 # Subtract 1 to exclude the current attempt's own marker
-                # (already present before GENERATION_PRE fires).
-                prior_attempts = max(0, _episode_count - 1)
+                # (already present before GENERATION_PRE fires), and every
+                # complete that --persist pushed back: it never ran verification.
+                prior_attempts = max(
+                    0, _episode_count - 1 - count_pushbacks(_verify_episode)
+                )
                 if prior_attempts < max_retries:
                     try:
                         result = _run_verify_cmd(
