@@ -177,6 +177,7 @@ site-assemble: site-next docs
 	cp -a site/next/dist/. site/dist/
 	cp -a docs/_build/html site/dist/docs
 	cp site/downloads.html site/dist/downloads/index.html
+	python3 scripts/build_releases_json.py site/dist/downloads/releases.json
 	cp site/badge.svg site/dist/badge.svg
 	mkdir -p site/dist/media
 	cp -a media/. site/dist/media/

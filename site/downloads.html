@@ -201,6 +201,25 @@
 <script>
 const REPO = 'gptme/gptme';
 const API = `https://api.github.com/repos/${REPO}/releases`;
+// Generated at build time by scripts/build_releases_json.py (same shape as the
+// API response, trimmed to the fields used below). Same-origin, so no GitHub
+// rate limit; the live API is only a fallback when it is missing.
+const RELEASES_JSON = 'releases.json';
+
+async function fetchReleases() {
+  try {
+    const res = await fetch(RELEASES_JSON);
+    if (res.ok) {
+      const releases = await res.json();
+      if (Array.isArray(releases) && releases.length) return releases;
+    }
+  } catch (err) {
+    // missing or invalid: fall back to the live API
+  }
+  const res = await fetch(`${API}?per_page=30`);
+  if (!res.ok) throw new Error(`GitHub API returned ${res.status}`);
+  return res.json();
+}
 
 // Classify assets into platforms
 function classifyAsset(name) {
@@ -312,9 +331,7 @@ function renderRelease(release, isStable) {
 async function loadReleases() {
   const container = document.getElementById('releases');
   try {
-    const res = await fetch(`${API}?per_page=30`);
-    if (!res.ok) throw new Error(`GitHub API returned ${res.status}`);
-    const releases = await res.json();
+    const releases = await fetchReleases();
 
     // Find latest stable (not prerelease, not draft)
     const stable = releases.find(r => !r.prerelease && !r.draft);
