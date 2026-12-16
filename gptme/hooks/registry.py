@@ -44,13 +44,15 @@ from .types import (
 
 logger = logging.getLogger(__name__)
 
+_REMOVED_HOOK_NAMES = ("message.transform", "tool.transform", "generation.interrupt")
+
 
 def registration_hook_type(value: str | HookType) -> HookType:
     """Give plugins a migration path for the three retired hook names."""
     try:
         return HookType(value)
     except ValueError:
-        if value in ("message.transform", "tool.transform", "generation.interrupt"):
+        if value in _REMOVED_HOOK_NAMES:
             raise ValueError(
                 f"hook type {value!r} was removed. See "
                 "https://gptme.org/docs/hooks.html#unfired-hook-types"
