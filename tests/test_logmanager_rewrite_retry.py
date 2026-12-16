@@ -289,9 +289,9 @@ def test_changed_retry_does_not_claim_replaced_emitted_row(
         other.replace(path)
     else:
         path.write_bytes(payload)
-    with pytest.raises(BlockingIOError, match="emitted row changed"):
-        pending.pop().write_jsonl(path, append=True)
-    assert path.read_bytes() == payload
+    # The replaced slot is not ours: we stop tracking our row without raising (no
+    # EAGAIN loop) and keep the foreign rows, so the next write succeeds.
+    _assert_recovers(path, pending.pop(), ("foreign", "replacement"))
 
 
 @pytest.mark.parametrize("drop_ours", [False, True])
@@ -420,3 +420,99 @@ def test_changed_retry_survives_offset_coincidence_after_foreign_drop(
     after = saved.append(Message("user", "later")).write_jsonl(path, append=True)
     assert [m.content for m in Log.read_jsonl(path)][-1] == "later"
     assert after.messages == Log.read_jsonl(path).messages
+
+
+def _emitted_rows_on_disk(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pending_msgs: list[Message],
+    foreign_after_sync: list[str],
+) -> tuple[Path, Log, list[bytes]]:
+    """Leave ``pending_msgs`` emitted (appended, then the call failed) after a
+    failed directory sync, with ``foreign_after_sync`` rows ahead of them."""
+    path = tmp_path / "conversation.jsonl"
+    original = _seed(path)
+    edited = original.pop()
+    original.append(Message("user", "foreign")).write_jsonl(path, append=True)
+
+    def fail_sync(directory: Path) -> None:
+        raise OSError("sync failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "sync_directory", fail_sync)
+        with pytest.raises(OSError, match="sync failed"):
+            edited.write_jsonl(path, append=True)
+    for content in foreign_after_sync:
+        Log.read_jsonl(path).append(Message("user", content)).write_jsonl(
+            path, append=True
+        )
+    pending = edited
+    for msg in pending_msgs:
+        pending = pending.append(msg)
+    append = storage._append_payload_if_size
+
+    def fail_after_write(*args: object, **kwargs: object) -> None:
+        append(*args, **kwargs)  # type: ignore[arg-type]
+        raise OSError("append failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_append_payload_if_size", fail_after_write)
+        with pytest.raises(OSError, match="append failed"):
+            pending.write_jsonl(path, append=True)
+    return path, pending, path.read_bytes().splitlines(keepends=True)
+
+
+def _rewrite(tmp_path: Path, path: Path, rows: list[bytes]) -> None:
+    other = tmp_path / "foreign-rewrite.jsonl"
+    other.write_bytes(b"".join(rows))
+    other.replace(path)
+
+
+def _assert_recovers(path: Path, log: Log, keep: tuple[str, ...]) -> None:
+    """The failed path must not raise, must keep the foreign rows ``keep``, and
+    the next write must succeed too."""
+    first = log.write_jsonl(path, append=True)
+    assert all(c in [m.content for m in Log.read_jsonl(path)] for c in keep)
+    assert [m.content for m in Log.read_jsonl(path)] == [m.content for m in first]
+    second = first.append(Message("user", "later")).write_jsonl(path, append=True)
+    assert [m.content for m in Log.read_jsonl(path)][-1] == "later"
+    assert second.messages == Log.read_jsonl(path).messages
+
+
+def test_changed_retry_our_row_removed_with_a_row_after_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Our emitted row is the only one dropped and another row follows it, so
+    that row starts at exactly our old offset and matches no fingerprint."""
+    path, pending, rows = _emitted_rows_on_disk(
+        tmp_path, monkeypatch, [Message("user", "pending")], []
+    )
+    a, b, foreign, ours = rows
+    tail = ours.replace(b'"pending"', b'"tailxxx"')
+    _rewrite(tmp_path, path, [a, b, foreign, tail])
+    _assert_recovers(path, pending.pop(), ("foreign", "tailxxx"))
+
+
+def test_changed_retry_does_not_claim_foreign_copy_of_our_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A byte-identical foreign copy past our slot is not our row."""
+    path, pending, rows = _emitted_rows_on_disk(
+        tmp_path, monkeypatch, [Message("user", "pending")], []
+    )
+    a, b, foreign, ours = rows
+    replacement = json.dumps(Message("user", "replacement").to_dict()).encode() + b"\n"
+    _rewrite(tmp_path, path, [a, b, foreign, replacement, ours])
+    _assert_recovers(path, pending.pop(), ("foreign", "replacement", "pending"))
+
+
+def test_changed_retry_two_identical_emitted_rows_that_both_shift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    twin = Message("user", "twin")
+    path, pending, rows = _emitted_rows_on_disk(
+        tmp_path, monkeypatch, [twin, twin], ["s" * 400]
+    )
+    a, b, foreign, _long, ours, ours2 = rows
+    _rewrite(tmp_path, path, [a, b, foreign, ours, ours2])
+    _assert_recovers(path, pending.pop(), ("foreign", "twin"))

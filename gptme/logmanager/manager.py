@@ -775,25 +775,27 @@ class Log:
                 # lengths are common (same role, same-length content, fixed
                 # width timestamps), so an occupied offset is not proof that
                 # our row is gone.
+                # A drop only shifts rows towards the start of the file, so
+                # only an earlier match can be ours; a later byte-identical
+                # row is a foreign copy. Identical rows are interchangeable,
+                # so take the earliest unused one. If there is none, our row
+                # is gone from disk (removed, or its slot now holds another
+                # row): stop tracking it and let the retry re-emit it. Never
+                # raise here, because the rebase would survive and every later
+                # append would raise again; never drop the whole rebase,
+                # because the fallback rewrite would discard foreign rows.
                 moved = [
                     found
                     for found, row in emitted_rows.items()
                     if row == fingerprint
+                    and found < start
                     and found not in used
                     and row_positions[found] >= rebase.rows
                 ]
-                if len(moved) > 1:
-                    raise BlockingIOError(errno.EAGAIN, "emitted row changed", target)
                 if moved:
                     starts[offset] = moved[0]
                     used.add(moved[0])
                     continue
-                if start in emitted_rows:
-                    # A different row now owns our slot and ours is nowhere
-                    # past the retry prefix, so it was replaced.
-                    raise BlockingIOError(errno.EAGAIN, "emitted row changed", target)
-                # Another writer removed our row. It is no longer ours to
-                # track; retry without it rather than failing every write.
                 del rebase.emitted[offset]
                 del rebase.emitted_messages[offset]
                 del rebase.emitted_starts[offset]
