@@ -24,7 +24,7 @@ from ..constants import (
     CONTENT_SIZE_WARN_THRESHOLD,
     INCLUDE_PATHS_MAX_CONTENT,
 )
-from ..message import Message
+from ..message import Message, attachment_hash_key
 from ..tools import has_tool
 from ..util.workspace import current_workspace
 from .gh import (
@@ -403,8 +403,20 @@ def embed_attached_file_content(
         # Try to read from content-addressed storage first (if available)
         stored_content = None
         if logdir and msg.file_hashes:
-            # Use original path for hash lookup (matches how files were stored)
-            file_hash = msg.file_hashes.get(str(orig_f))
+            # Hashes are keyed by the resolved path (as persisted); fall back
+            # to the path as typed for messages snapshotted before #5991.
+            file_hash = next(
+                (
+                    msg.file_hashes[k]
+                    for k in (
+                        attachment_hash_key(orig_f),
+                        attachment_hash_key(read_path),
+                        str(orig_f),
+                    )
+                    if k in msg.file_hashes
+                ),
+                None,
+            )
             if file_hash:
                 stored_content = _read_stored_content_capped(
                     logdir, file_hash, f.suffix
@@ -417,7 +429,7 @@ def embed_attached_file_content(
             # Fall back to reading from original path
             try:
                 stat = read_path.stat()
-            except FileNotFoundError:
+            except OSError:  # missing, or a symlink loop
                 stat = None
             if not check_modified or (
                 stat and stat.st_mtime <= datetime.timestamp(msg.timestamp)

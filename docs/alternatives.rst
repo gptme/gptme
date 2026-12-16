@@ -60,6 +60,7 @@ Coding agents
 Interactive tools you drive from a terminal or an editor.
 
 .. list-table:: Coding agents
+   :class: wide-comparison
    :widths: 20 10 10 10 10 10 10 10 10
    :header-rows: 1
 

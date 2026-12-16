@@ -103,7 +103,8 @@ def get_manifest() -> SkillManifest:
 
 def _parse_skill_frontmatter(skill_md: Path) -> dict:
     """Parse SKILL.md frontmatter to extract metadata."""
-    content = skill_md.read_text(encoding="utf-8")
+    # Match the lesson parser: a UTF-8 BOM must not hide the frontmatter fence.
+    content = skill_md.read_text(encoding="utf-8").removeprefix("\ufeff")
     if not content.startswith("---"):
         return {}
 

@@ -38,17 +38,21 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, NamedTuple, cast
+from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 
 import click
 
 from ..util.git_cmd import GIT_CMD
 
 if TYPE_CHECKING:
+    from click.shell_completion import CompletionItem
     from rich.tree import Tree as RichTree
+
+_T = TypeVar("_T")
 
 _LAZY_COMMANDS: dict[str, tuple[str, str]] = {
     "agents": (".cmd_agents", "agents"),
@@ -73,6 +77,31 @@ _LAZY_COMMANDS: dict[str, tuple[str, str]] = {
     "stats": (".cmd_stats", "stats"),
     "status": (".cmd_status", "status"),
     "dataset": (".cmd_dataset", "dataset"),
+}
+
+# Short help for lazy commands, so --help and shell completion do not import every
+# cmd_* module. Kept in sync with the real commands by tests/test_console_script_imports.py.
+_LAZY_HELP: dict[str, str] = {
+    "agents": "Inspect live agent processes on this host.",
+    "attest": "Generate and verify output attestations.",
+    "batch": "Run stdin prompts as fresh non-interactive gptme sessions.",
+    "capabilities": "Export a session-resolved snapshot of tools, skills, plugins, and MCP servers.",
+    "chats": "Commands for managing chat logs and queued follow-ups.",
+    "computer": "Computer-use tooling: audit, diagnostics.",
+    "dataset": "Build fine-tuning datasets from gptme session trajectories.",
+    "explain": "Explain a gptme concept, offline.",
+    "hooks": "Integrate gptme lessons with Claude Code via hooks.",
+    "mcp": "Commands for managing MCP servers.",
+    "memory": "Cross-harness memory store: CC-compatible entries, layered roots.",
+    "resume": "Rehydrate a <<RESUMED SESSION>> prompt from a prior session trajectory.",
+    "review": "Unified review pipeline: AI reviewer + AI author fix loop.",
+    "review-watch": "Watch a PR for new review comments and iterate automatically.",
+    "skills": "Browse and inspect skills and lessons.",
+    "slop": "Detect LLM-generated slop in text (hedging, tics, em-dash abuse, …).",
+    "snapshot": "Commands for managing workspace snapshots.",
+    "sound": "Play gptme notification sounds from other harnesses' hooks.",
+    "stats": "Show global LLM usage and cost statistics across all conversation logs.",
+    "status": "Generate a portable operator handoff / session-status document.",
 }
 
 # Inline groups defined via @main.group() in this file
@@ -126,10 +155,47 @@ def get_config(*args, **kwargs):
 class LazyGroup(click.Group):
     """Click group that imports heavyweight subcommands on demand."""
 
+    _describing = False
+
+    def invoke(self, ctx: click.Context) -> object:
+        """Report a broken config file as a one-line error, not a traceback."""
+        try:
+            return super().invoke(ctx)
+        except ValueError as e:
+            # Imported only on failure: this module stays free of tomlkit at
+            # import time (see the per-script --help import budget).
+            from ..config.user import InvalidConfigError
+
+            if isinstance(e, InvalidConfigError):
+                raise click.ClickException(str(e)) from e
+            raise
+
     def list_commands(self, ctx: click.Context) -> list[str]:
         commands = set(super().list_commands(ctx))
         commands.update(_LAZY_COMMANDS)
         return sorted(commands)
+
+    def _describe(self, fn: Callable[..., _T], *args: object) -> _T:
+        """Run fn with lazy commands replaced by help-only stubs.
+
+        Listing subcommands (--help, shell completion) only needs names and a
+        short help line, so it must not import every cmd_* module.
+        """
+        self._describing = True
+        try:
+            return fn(*args)
+        finally:
+            self._describing = False
+
+    def format_commands(
+        self, ctx: click.Context, formatter: click.HelpFormatter
+    ) -> None:
+        self._describe(super().format_commands, ctx, formatter)
+
+    def shell_complete(
+        self, ctx: click.Context, incomplete: str
+    ) -> "list[CompletionItem]":
+        return self._describe(super().shell_complete, ctx, incomplete)
 
     def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
         command = super().get_command(ctx, cmd_name)
@@ -139,6 +205,9 @@ class LazyGroup(click.Group):
         target = _LAZY_COMMANDS.get(cmd_name)
         if target is None:
             return None
+
+        if self._describing and cmd_name in _LAZY_HELP:
+            return click.Command(cmd_name, help=_LAZY_HELP[cmd_name])
 
         module_name, attr_name = target
         module = importlib.import_module(module_name, package=__package__)
@@ -1085,8 +1154,12 @@ def context_files(config: str | None):
         click.echo("No gptme.toml found. Use --config to specify path.", err=True)
         raise SystemExit(1)
 
-    with open(toml_path, "rb") as f:
-        cfg = tomllib.load(f)
+    # The same reader the project-config loader uses: a gptme.toml left behind
+    # by an older install in the platform's preferred encoding stays readable,
+    # so this command cannot crash on a file the rest of gptme accepts.
+    from ..config.user import _read_config_text
+
+    cfg = tomllib.loads(_read_config_text(toml_path))
 
     workspace = toml_path.parent.resolve()
     project = ProjectConfig.from_dict(copy.deepcopy(cfg), workspace=workspace)
@@ -1719,6 +1792,11 @@ def _is_slash_command_token(word: str) -> bool:
 @main.group()
 def models():
     """Model-related utilities."""
+
+
+def _init_model_plugins() -> None:
+    # Click runs group callbacks before leaf --help; initialize only in command
+    # bodies so help does not load gptme.init, the LLM stack, or the tools package.
     # Provider plugins registered via the ``gptme.plugins`` entry-point group are
     # only visible once the plugin registry is initialised (``gptme`` does this
     # in ``init()``); without it, listing sees just the legacy ``gptme.providers``
@@ -1775,6 +1853,7 @@ def models_list(
     as_json: bool,
 ):
     """List available models."""
+    _init_model_plugins()
 
     def validate_provider() -> None:
         if not provider:
@@ -1855,6 +1934,7 @@ def models_recommended(fmt: str):
     This is what ``gptme -m <provider>`` resolves to when no model is given,
     and what the docs advertise (docs/evals.rst renders this at build time).
     """
+    _init_model_plugins()
     from ..llm.models import format_recommended_models  # fmt: skip
     from ..llm.models.recommended import RecommendedFormat  # fmt: skip
 
@@ -1866,6 +1946,7 @@ def models_recommended(fmt: str):
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 def models_info(model_name: str, as_json: bool):
     """Show detailed information about a specific model."""
+    _init_model_plugins()
     from ..llm.models import get_model  # fmt: skip
 
     # Model resolution can log fallback warnings. Keep JSON stdout machine-readable
@@ -1972,6 +2053,7 @@ def models_test(model_name: str | None, as_json: bool):
         gptme-util models test anthropic/claude-opus-4-7  # specific model
         gptme-util models test --json anthropic   # machine-readable output
     """
+    _init_model_plugins()
     from ..llm import (
         PROVIDER_API_KEYS,
         get_provider_from_model,

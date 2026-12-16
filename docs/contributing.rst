@@ -391,13 +391,23 @@ After a stable release, open a docs PR with the tagged
 ``docs/changelog.rst`` in newest-first order. The website builds from master
 and needs both the page and its index entry. In the same PR, prepend a dated
 entry to the ``README.md`` News section with a release link and a short,
-user-facing summary. Bob owns this release-docs follow-up, including News.
+user-facing summary. Also in the same PR, set ``version`` in ``pyproject.toml``
+and ``packages/gptme-acp/pyproject.toml`` (and the ``gptme`` entry in
+``uv.lock``) to ``X.Y.Z``: the tag-only publish never puts the version bump on
+master, so this PR is how master learns it. Bob owns this release-docs
+follow-up, including News and the version bump.
 
 ``tests/test_readme_news.py`` checks that the first News entry links to a
 stable release at least as recent as the newest stable release notes in
 ``docs/releases/``. It runs in the existing no-API test suite, without network
 access; adding release notes without refreshing News fails CI. Release notes
 remain the detailed source of truth, so no separate NEWS file is needed.
+
+``tests/test_release_version_on_master.py`` checks the same way that both
+``pyproject.toml`` versions and the locked ``gptme`` version equal the newest
+stable release notes. Without it, master said 0.35.1 from v0.36.0 to v0.39.0,
+and every build from master (server images, ``pip install git+…``) reported
+that stale version.
 
 Android release signing
 ~~~~~~~~~~~~~~~~~~~~~~~

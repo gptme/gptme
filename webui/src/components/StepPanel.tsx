@@ -15,6 +15,16 @@ import { ChatMessage } from './ChatMessage';
 import { CodeDisplay } from './CodeDisplay';
 import { ToolPreview } from './ToolPreview';
 
+/**
+ * Logical line count for the panel footer. A single terminal newline ends the
+ * last line rather than starting an empty one (shell previews keep it so Copy
+ * returns the exact bytes); further trailing blank lines still count.
+ */
+export function countLines(text: string | undefined): number {
+  if (!text) return 0;
+  return text.replace(/\n$/, '').split('\n').length;
+}
+
 interface Props {
   conversationId: string;
   serverId?: string;
@@ -61,7 +71,7 @@ export const StepPanel: FC<Props> = () => {
   );
 
   if (toolBlock) {
-    const lineCount = toolBlock.text ? toolBlock.text.split('\n').length : 0;
+    const lineCount = countLines(toolBlock.text);
     return (
       <div className="flex h-full min-h-0 flex-col" data-testid="step-panel">
         {header(toolBlock.lang ? `Tool output — ${toolBlock.lang}` : 'Tool output')}

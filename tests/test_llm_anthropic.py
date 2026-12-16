@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import assert_type, cast
 
@@ -12,6 +13,7 @@ from anthropic import Anthropic
 from pydantic import TypeAdapter
 
 import gptme.llm.llm_anthropic as llm_anthropic
+from gptme.config import get_config, set_config
 from gptme.llm.llm_anthropic import (
     _HAS_OUTPUT_CONFIG,
     _adjust_thinking_budget,
@@ -44,6 +46,88 @@ EXPECTED_SAVE_TOOL_DESCRIPTION = (
 def test_reinit_requires_non_empty_api_key():
     with pytest.raises(ValueError, match="api_key must be non-empty"):
         llm_anthropic.reinit("")
+
+
+class _EnvConfig:
+    def __init__(self, env: dict[str, str]):
+        self.env = env
+
+    def get_env(self, key: str, default: str | None = None) -> str | None:
+        return self.env.get(key, default)
+
+
+def _restore_anthropic_globals():
+    return (
+        llm_anthropic._anthropic,
+        llm_anthropic._is_proxy,
+        llm_anthropic._anthropic_gptme,
+        llm_anthropic._anthropic_gptme_key,
+    )
+
+
+def test_anthropic_base_url_from_config_not_os_environ(monkeypatch):
+    """config.toml [env] ANTHROPIC_BASE_URL must reach the client.
+
+    The SDK only reads os.environ. gptme's [env] contract is get_env(), so
+    passing base_url=None made a config-only value hit api.anthropic.com.
+    """
+    saved = _restore_anthropic_globals()
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    monkeypatch.delenv("LLM_PROXY_URL", raising=False)
+    cfg = _EnvConfig({"ANTHROPIC_BASE_URL": "http://127.0.0.1:9992"})
+    monkeypatch.setattr("gptme.config.get_config", lambda: cfg)
+    try:
+        llm_anthropic._init_anthropic("sk-ant-x")
+        client = llm_anthropic.get_client()
+        assert client is not None
+        assert str(client.base_url).rstrip("/") == "http://127.0.0.1:9992"
+        assert llm_anthropic._is_proxy is False
+    finally:
+        (
+            llm_anthropic._anthropic,
+            llm_anthropic._is_proxy,
+            llm_anthropic._anthropic_gptme,
+            llm_anthropic._anthropic_gptme_key,
+        ) = saved
+
+
+def test_llm_proxy_url_wins_over_anthropic_base_url(monkeypatch):
+    saved = _restore_anthropic_globals()
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    cfg = _EnvConfig({"ANTHROPIC_BASE_URL": "http://127.0.0.1:9992"})
+    monkeypatch.setattr("gptme.config.get_config", lambda: cfg)
+    try:
+        llm_anthropic._init_anthropic("sk-ant-x", proxy_url="http://127.0.0.1:9993")
+        client = llm_anthropic.get_client()
+        assert client is not None
+        assert str(client.base_url).rstrip("/") == "http://127.0.0.1:9993"
+        assert llm_anthropic._is_proxy is True
+    finally:
+        (
+            llm_anthropic._anthropic,
+            llm_anthropic._is_proxy,
+            llm_anthropic._anthropic_gptme,
+            llm_anthropic._anthropic_gptme_key,
+        ) = saved
+
+
+def test_process_env_anthropic_base_url_still_reaches_sdk(monkeypatch):
+    saved = _restore_anthropic_globals()
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:9991")
+    monkeypatch.setattr("gptme.config.get_config", lambda: _EnvConfig({}))
+    try:
+        llm_anthropic._init_anthropic("sk-ant-x")
+        client = llm_anthropic.get_client()
+        assert client is not None
+        assert str(client.base_url).rstrip("/") == "http://127.0.0.1:9991"
+        assert llm_anthropic._is_proxy is False
+    finally:
+        (
+            llm_anthropic._anthropic,
+            llm_anthropic._is_proxy,
+            llm_anthropic._anthropic_gptme,
+            llm_anthropic._anthropic_gptme_key,
+        ) = saved
 
 
 def test_message_conversion():
@@ -2117,6 +2201,22 @@ def test_haiku_short_output_budget_disables_default_thinking(
     assert "output_config" not in payloads[0]
 
 
+def test_thread_local_reasoning_off_disables_thinking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A subagent's context config, not just os.environ, turns thinking off."""
+    monkeypatch.delenv("GPTME_REASONING", raising=False)
+    model = llm_anthropic.get_model("anthropic/claude-haiku-5-5")
+    assert llm_anthropic._should_use_thinking(model, None)
+
+    previous = get_config()
+    set_config(replace(previous, env_overrides={"REASONING": "0"}))
+    try:
+        assert not llm_anthropic._should_use_thinking(model, None)
+    finally:
+        set_config(previous)
+
+
 def test_haiku_reasoning_off_is_explicit(monkeypatch: pytest.MonkeyPatch) -> None:
     """Omitting thinking enables it on Haiku 5.5, so off needs a wire value."""
     monkeypatch.setenv("GPTME_REASONING", "0")
@@ -2145,3 +2245,35 @@ def test_short_thinking_budget_model_boundaries(
 ) -> None:
     _, enabled = _adjust_thinking_budget(limit, 16000, True, model=model)
     assert enabled is expected
+
+
+def test_chat_marks_max_tokens_response_incomplete(monkeypatch):
+    """Non-streaming chat must expose a max_tokens cut-off in metadata."""
+
+    def serve(request):
+        return httpx2.Response(
+            200,
+            json={
+                "id": "msg_cut",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-test",
+                "content": [{"type": "text", "text": "partial answer"}],
+                "stop_reason": "max_tokens",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            },
+        )
+
+    with httpx2.Client(transport=httpx2.MockTransport(serve)) as http_client:
+        client = Anthropic(api_key="test-key", http_client=http_client, timeout=600)
+        monkeypatch.setattr(llm_anthropic, "_anthropic", client)
+        answer, metadata = llm_anthropic.chat(
+            [Message("system", "Be helpful."), Message("user", "Write a lot")],
+            "claude-test",
+            tools=None,
+        )
+
+    assert answer == "partial answer"
+    assert metadata is not None
+    assert metadata.get("incomplete") is True

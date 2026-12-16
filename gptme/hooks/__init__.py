@@ -171,7 +171,7 @@ def init_hooks(
             "stuck_detect",
             HookType.STEP_PRE,
             __import__(
-                "gptme.tools.complete", fromlist=["stuck_detect_hook"]
+                "gptme.tools._stuck_detect", fromlist=["stuck_detect_hook"]
             ).stuck_detect_hook,
             # Below the subagent-control steer (0) and peer_messages (10)
             # drains: a steer arriving on the escalation step must reach the
@@ -183,6 +183,11 @@ def init_hooks(
         ).register(),
         "cwd_awareness": lambda: __import__(
             "gptme.hooks.cwd_awareness", fromlist=["register"]
+        ).register(),
+        # Interactive cut-off replies (#6382): `complete`, which handles them
+        # in non-interactive runs, is not loaded in interactive sessions.
+        "cut_off_reply": lambda: __import__(
+            "gptme.hooks.cut_off_reply", fromlist=["register"]
         ).register(),
         "markdown_validation": lambda: __import__(
             "gptme.hooks.markdown_validation", fromlist=["register"]

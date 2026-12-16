@@ -1567,7 +1567,6 @@ class _FakeSteerableSessionProvider(_FakeExternalSessionProvider):
 
     def __init__(self) -> None:
         self.steered_messages: list[str] = []
-        self._steer_ok = True
 
     def get_session(self, external_id: str, days: int = 30) -> dict[str, Any] | None:
         if external_id != "abc123":
@@ -1583,11 +1582,26 @@ class _FakeSteerableSessionProvider(_FakeExternalSessionProvider):
             },
         }
 
-    def steer_session(self, trajectory_path: str, message: str) -> bool:
-        if not self._steer_ok:
-            return False
+    def send(self, session_id: str, message: str, *, sender: str | None) -> dict:
+        # Session adapter side: the registry routes /tmp/session.jsonl here.
         self.steered_messages.append(message)
-        return True
+        return {"status": "queued", "message_id": "m1"}
+
+
+class _FakeSessionAdapter:
+    harness = "claude-code"
+
+    def __init__(self, provider: _FakeSteerableSessionProvider) -> None:
+        self.provider = provider
+
+    def list_peers(self, agents: list) -> list:
+        return []
+
+    def send(self, session_id: str, message: str, *, sender: str | None) -> dict:
+        return self.provider.send(session_id, message, sender=sender)
+
+    def session_for_transcript(self, path: str) -> str | None:
+        return "session-1" if path == "/tmp/session.jsonl" else None
 
 
 @pytest.fixture
@@ -1595,6 +1609,10 @@ def fake_steerable_provider(monkeypatch):
     provider = _FakeSteerableSessionProvider()
     monkeypatch.setattr(
         "gptme.server.api_v2.get_external_session_provider", lambda: provider
+    )
+    adapter = _FakeSessionAdapter(provider)
+    monkeypatch.setattr(
+        "gptme.session_adapters.get_adapters", lambda: {"claude-code": adapter}
     )
     return provider
 
@@ -1612,7 +1630,7 @@ def test_v2_steer_external_session_ok(client: FlaskClient, fake_steerable_provid
     assert fake_steerable_provider.steered_messages == ["hello from user"]
 
 
-@pytest.mark.parametrize("failure", ["scan_failed", "missing_path", "steer_exception"])
+@pytest.mark.parametrize("failure", ["scan_failed", "steer_exception"])
 def test_v2_steer_external_session_500_matches_openapi(
     client: FlaskClient, fake_steerable_provider, monkeypatch, failure: str
 ):
@@ -1635,18 +1653,12 @@ def test_v2_steer_external_session_500_matches_openapi(
             "message": "discovery failed",
             "hint": "Check the server logs for gptme-sessions errors, then retry.",
         }
-    elif failure == "missing_path":
-        del session["transcript"]["trajectory_path"]
-        monkeypatch.setattr(
-            fake_steerable_provider, "get_session", lambda *args, **kwargs: session
-        )
-        expected_error = "session has no trajectory_path"
     else:
 
         def fail_steer(*args, **kwargs) -> None:
             raise RuntimeError("injection failed")
 
-        monkeypatch.setattr(fake_steerable_provider, "steer_session", fail_steer)
+        monkeypatch.setattr(fake_steerable_provider, "send", fail_steer)
         expected_error = "steer_session error: injection failed"
 
     response = client.post(
@@ -1753,6 +1765,23 @@ def test_v2_steer_external_session_no_capability(
     assert "steer_inject" in data["error"]
 
 
+def test_v2_steer_external_session_without_transcript_path(
+    client: FlaskClient, fake_steerable_provider, monkeypatch
+):
+    """A session with no transcript cannot be owned by an adapter: 422."""
+    session = fake_steerable_provider.get_session("abc123")
+    assert session is not None
+    del session["transcript"]["trajectory_path"]
+    monkeypatch.setattr(
+        fake_steerable_provider, "get_session", lambda *args, **kwargs: session
+    )
+    response = client.post(
+        "/api/v2/external-sessions/abc123/steer", json={"message": "hi"}
+    )
+    assert response.status_code == 422
+    assert fake_steerable_provider.steered_messages == []
+
+
 def test_v2_steer_external_session_unavailable(client: FlaskClient, monkeypatch):
     """Steer endpoint returns 503 when provider is not configured."""
     monkeypatch.setattr(
@@ -1763,21 +1792,6 @@ def test_v2_steer_external_session_unavailable(client: FlaskClient, monkeypatch)
         json={"message": "hi"},
     )
     assert response.status_code == 503
-
-
-def test_v2_steer_external_session_not_implemented(
-    client: FlaskClient, fake_steerable_provider
-):
-    """Steer endpoint returns 501 when provider.steer_session returns False."""
-    fake_steerable_provider._steer_ok = False
-    response = client.post(
-        "/api/v2/external-sessions/abc123/steer",
-        json={"message": "hi"},
-    )
-    assert response.status_code == 501
-    data = response.get_json()
-    assert data is not None
-    assert "501" in str(response.status_code)
 
 
 def test_external_session_provider_get_session_searches_beyond_list_limit():
@@ -3278,6 +3292,23 @@ def test_v2_conversation_post(v2_conv, client: FlaskClient):
     assert data["log"][-1]["content"] == "Hello, this is a test message."
 
 
+@pytest.mark.parametrize("content", ["x" * 300_000, "hello world\n" * 25_000])
+@pytest.mark.timeout(5)
+def test_v2_conversation_post_large_echo_keeps_full_content(
+    v2_conv, client: FlaskClient, content: str
+):
+    """The synchronous echo must not stall POST or truncate persisted content."""
+    cid = v2_conv["conversation_id"]
+    response = client.post(
+        f"/api/v2/conversations/{cid}",
+        json={"role": "user", "content": content},
+    )
+    assert response.status_code == 200
+    response = client.get(f"/api/v2/conversations/{cid}")
+    assert response.status_code == 200
+    assert response.get_json()["log"][-1]["content"] == content
+
+
 def test_v2_conversation_post_nonexistent_branch_returns_404(
     v2_conv, client: FlaskClient
 ):
@@ -3298,6 +3329,84 @@ def test_v2_conversation_post_nonexistent_branch_returns_404(
     # Must say "Branch not found", not "Conversation not found"
     assert "branch" in data["error"].lower()
     assert "no-such-branch" in data["error"]
+
+
+def test_v2_conversation_post_unreadable_transcript_returns_409(
+    v2_conv, client: FlaskClient
+):
+    """A transcript with bytes but no readable rows is refused, not a 500, and
+    is left byte-for-byte untouched."""
+    conversation_id = v2_conv["conversation_id"]
+    from gptme.dirs import get_logs_dir
+
+    logfile = get_logs_dir() / conversation_id / "conversation.jsonl"
+    unreadable = b'{"role": "user", "content": '  # torn first line
+    logfile.write_bytes(unreadable)
+
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}",
+        json={"role": "user", "content": "hello"},
+    )
+
+    assert response.status_code == 409
+    data = response.get_json()
+    assert data is not None
+    assert "No valid messages" in data["error"]
+    assert str(logfile) in data["error"]
+    assert logfile.read_bytes() == unreadable
+
+
+def test_v2_config_patch_unreadable_transcript_has_no_side_effects(
+    v2_conv, client: FlaskClient
+) -> None:
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = v2_conv["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    logfile = logdir / "conversation.jsonl"
+    unreadable = b'{"role": "user", "content": '
+    logfile.write_bytes(unreadable)
+    configfile = logdir / "config.toml"
+    original_config = configfile.read_bytes()
+
+    with (
+        unittest.mock.patch("gptme.server.api_v2.set_config") as set_config,
+        unittest.mock.patch("gptme.server.api_v2.init_tools") as init_tools,
+    ):
+        response = client.patch(
+            f"/api/v2/conversations/{conversation_id}/config",
+            json={"chat": {"system_prompt": "must not be saved"}},
+        )
+        assert response.status_code == 409
+        assert "No valid messages" in response.get_json()["error"]
+        set_config.assert_not_called()
+        init_tools.assert_not_called()
+
+    assert configfile.read_bytes() == original_config
+    assert logfile.read_bytes() == unreadable
+
+
+@pytest.mark.parametrize("method", ["patch", "delete"])
+def test_v2_message_mutation_unreadable_transcript_rejects_index(
+    v2_conv, client: FlaskClient, method: str
+) -> None:
+    """Skipped rows leave no addressable message; edit/delete must not write."""
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = v2_conv["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    logfile = logdir / "conversation.jsonl"
+    unreadable = b'{"role": "user", "content": '
+    logfile.write_bytes(unreadable)
+    response = client.open(
+        f"/api/v2/conversations/{conversation_id}/messages/0",
+        method=method.upper(),
+        json={"content": "replacement"},
+    )
+    assert response.status_code == 404
+    assert "out of range" in response.get_json()["error"]
+    assert logfile.read_bytes() == unreadable
+    assert not list((logdir / "branches").glob("main-edit-*.jsonl"))
 
 
 @pytest.mark.parametrize(
@@ -6780,6 +6889,8 @@ def test_v2_user_settings_returns_providers_and_model(client: FlaskClient, monke
 
 def test_v2_user_settings_no_providers_no_model(client: FlaskClient, monkeypatch):
     """GET /api/v2/user/settings with no config returns empty lists and null model."""
+    monkeypatch.delenv("LLM_PROXY_URL", raising=False)
+    monkeypatch.delenv("LLM_PROXY_API_KEY", raising=False)
     monkeypatch.setattr(
         "gptme.server.api_v2.list_available_providers",
         lambda: [],
@@ -6808,6 +6919,28 @@ def test_v2_user_settings_no_providers_no_model(client: FlaskClient, monkeypatch
     assert data["default_model"] is None
     assert data["default_model_source"] is None
     assert data["config_files"]["local_config_exists"] is False
+    assert data["llm_proxy_configured"] is False
+
+
+@pytest.mark.parametrize(
+    ("proxy_env", "expected"),
+    [
+        ({"LLM_PROXY_URL": "https://proxy.example", "LLM_PROXY_API_KEY": "k"}, True),
+        ({"LLM_PROXY_URL": "https://proxy.example"}, False),
+    ],
+)
+def test_v2_user_settings_reports_llm_proxy(
+    client: FlaskClient, monkeypatch, proxy_env, expected
+):
+    """Managed instances report the LLM proxy so the webui can hide the key form."""
+    monkeypatch.delenv("LLM_PROXY_URL", raising=False)
+    monkeypatch.delenv("LLM_PROXY_API_KEY", raising=False)
+    for key, value in proxy_env.items():
+        monkeypatch.setenv(key, value)
+
+    response = client.get("/api/v2/user/settings")
+    assert response.status_code == 200
+    assert response.get_json()["llm_proxy_configured"] is expected
 
 
 def test_v2_audio_transcriptions_success(client: FlaskClient, monkeypatch):
@@ -7591,6 +7724,27 @@ def test_v2_user_mcp_config_put_round_trip_keeps_secret_and_rest_of_file(
     from gptme.config.user import _parse_mcp_config
 
     assert len(_parse_mcp_config(saved["mcp"], strict=True).servers) == 2
+
+
+def test_v2_user_mcp_config_put_keeps_original_bytes_after_guessed_decode(
+    client: FlaskClient, mcp_config_file
+):
+    """A PUT after a guessed-codec read backs up the original bytes as .orig."""
+    legacy = b'[env]\nMODEL = "anthropic/caf\xe9"\n\n[mcp]\nenabled = true\n'
+    mcp_config_file.write_bytes(legacy)
+
+    response = client.put(
+        "/api/v2/user/config/mcp",
+        json={
+            "enabled": True,
+            "servers": [{"name": "remote", "url": "https://mcp.example/sse"}],
+        },
+    )
+
+    assert response.status_code == 200, response.get_json()
+    backup = mcp_config_file.with_name(mcp_config_file.name + ".orig")
+    assert backup.read_bytes() == legacy
+    assert mcp_config_file.read_bytes().startswith(b"[env]")
 
 
 @pytest.mark.parametrize(
@@ -8688,6 +8842,55 @@ def test_v2_conversation_step_config_changed_event_redacts_mcp_secrets(
     [event] = [e for e in events if e["type"] == "config_changed"]
     assert event["changed_fields"] == ["model"]
     _assert_conv_mcp_redacted(event["config"])
+
+
+def test_v2_step_startup_poll_does_not_clear_event_flag(client: FlaskClient):
+    """The /step startup poll must not clear the event_flag SSE streams wait on.
+
+    Clearing it can swallow a stream's wake-up and delay its next event by up to
+    15 s (gptme/gptme#5148, item 5).
+    """
+    import threading
+
+    from gptme.server.api_v2_sessions import SessionManager
+
+    conv = create_conversation(client)
+    session = SessionManager.get_session(conv["session_id"])
+    assert session is not None
+    clears: list[int] = []
+
+    class RecordingEvent(threading.Event):
+        def clear(self) -> None:
+            clears.append(1)
+            super().clear()
+
+    session.event_flag = RecordingEvent()
+
+    def start_late(**kwargs) -> bool:
+        # Report progress after a few poll intervals, like a slow first token.
+        def emit() -> None:
+            time.sleep(0.35)
+            SessionManager.add_event(
+                kwargs["conversation_id"],
+                {"type": "generation_progress", "token": "t"},
+            )
+
+        threading.Thread(target=emit, daemon=True).start()
+        return True
+
+    with unittest.mock.patch(
+        "gptme.server.api_v2_sessions._start_step_thread", side_effect=start_late
+    ):
+        started = time.monotonic()
+        response = client.post(
+            f"/api/v2/conversations/{conv['conversation_id']}/step",
+            json={"session_id": conv["session_id"], "stream": False},
+        )
+        elapsed = time.monotonic() - started
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["message"] == "Step started"
+    assert elapsed < 3, "startup poll did not wake on generation_progress"
+    assert clears == []
 
 
 def test_auto_name_config_changed_event_redacts_mcp_secrets(

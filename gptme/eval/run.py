@@ -1,3 +1,4 @@
+import contextvars
 import hashlib
 import importlib
 import io
@@ -39,26 +40,73 @@ from .types import (
 
 if TYPE_CHECKING:
     from ..message import Message
+    from ..tools import ToolFormat
 
 logger = logging.getLogger(__name__)
 
 
-def count_tool_calls(messages: list["Message"]) -> int:
+def _configure_worker_logging(cli_logging: bool) -> None:
+    """Restore CLI-owned logging in spawn/forkserver workers, never library calls.
+
+    The explicit opt-in travels through both process boundaries, since being a
+    multiprocessing child alone does not mean the caller owns logging policy.
+    """
+    if not cli_logging:
+        return
+
+    from .main import configure_logging
+
+    configure_logging()
+
+
+def count_tool_calls(
+    messages: list["Message"],
+    *,
+    tool_format: "ToolFormat | None" = None,
+    tools: list[str] | None = None,
+) -> int:
     """Count runnable tool calls in a conversation log.
 
     Mirrors ``execute_msg`` semantics: only assistant messages can run tools,
     and only runnable tool-uses are counted. This is the per-task tool-efficiency
     signal — for equal completion, fewer tool calls is a cheaper, faster session.
-    """
-    from ..tools import ToolUse
 
-    return sum(
-        1
-        for msg in messages
-        if msg.role == "assistant"
-        for tu in ToolUse.iter_from_content(msg.content)
-        if tu.is_runnable
-    )
+    Parsing depends on the loaded tools and the tool format. ``execute()`` runs
+    in a worker that never loads tools, so it passes the agent's ``tool_format``
+    and ``tools`` (``None`` = default set); they are loaded in an isolated
+    context that does not leak into the caller. MCP servers are not started,
+    so MCP tool calls are not counted. Without ``tool_format`` the caller's
+    context is used as-is.
+    """
+    from ..tools import ToolUse, clear_tools, init_tools
+    from ..tools.base import set_tool_format
+
+    def count() -> int:
+        return sum(
+            1
+            for msg in messages
+            if msg.role == "assistant"
+            for tu in ToolUse.iter_from_content(msg.content)
+            if tu.is_runnable
+        )
+
+    if tool_format is None:
+        return count()
+
+    def count_isolated() -> int:
+        try:
+            clear_tools()
+            set_tool_format(tool_format)
+            init_tools(tools, include_mcp=False)
+        except Exception as e:
+            # Best-effort metric: a tools list the worker cannot load must not
+            # fail the eval after its checks already ran. Fall back to parsing
+            # with whatever loaded (possibly nothing), still in this isolated
+            # context so the caller's tool state is untouched.
+            print(f"Warning: tool loading failed while counting tool calls: {e}")
+        return count()
+
+    return contextvars.copy_context().run(count_isolated)
 
 
 class ProcessSuccess(TypedDict):
@@ -140,6 +188,7 @@ def run_evals(
     adversarial: bool = False,
     no_lessons: bool = False,
     system_prompt: str | None = None,
+    cli_logging: bool = False,
 ) -> dict[ModelConfig, list[EvalResult]]:
     """
     Run evals for a list of tests.
@@ -157,6 +206,8 @@ def run_evals(
         system_prompt: Base system prompt for gptme agents (e.g.
             "full-noexamples"); None keeps the default "full". Ignored by
             Claude Code agents, which own their system prompt.
+        cli_logging: Restore gptme-eval's logging in workers. Leave False for
+            library callers and when an embedding application owns logging.
     """
     # For coverage to work with multiprocessing
     # https://pytest-cov.readthedocs.io/en/latest/subprocess-support.html
@@ -252,6 +303,7 @@ def run_evals(
                     use_docker,
                     adversarial=adversarial,
                     no_lessons=eval_no_lessons,
+                    cli_logging=cli_logging,
                 )
                 futures.append(future)
                 future_to_model_test[future] = (config, test, agent)
@@ -312,11 +364,19 @@ def run_evals(
                 "cancelling remaining futures..."
             )
 
-            # Cancel any remaining futures
+            # Cancel any remaining futures. Queued futures cancel immediately;
+            # running ones cannot be cancelled. The executor waits for those on
+            # shutdown, so collect their real results below instead of
+            # synthesizing a timeout before they finish.
             for future in futures:
                 if future not in completed:
                     future.cancel()
-                    _handle_future(future)
+
+    # Record futures left over from a drain timeout now that executor shutdown
+    # has waited for running work to finish (or cancelled the queued work).
+    for future in futures:
+        if future not in completed:
+            _handle_future(future)
 
     # Ensure all processes are terminated
     for process in multiprocessing.active_children():
@@ -344,10 +404,12 @@ def execute(
     suppress_output: bool = False,
     adversarial: bool = False,
     no_lessons: bool = False,
+    cli_logging: bool = False,
 ) -> EvalResult:
     """
     Executes the code for a specific model with a timeout.
     """
+    _configure_worker_logging(cli_logging and not suppress_output)
     logger.info(f'Running "{test["name"]}" for {agent.model}')
     time_gen = 0.0
     time_run = 0.0
@@ -383,6 +445,7 @@ def execute(
                 sync_dict,
                 parallel,
                 suppress_output,
+                cli_logging,
             ),
         )
 
@@ -567,7 +630,9 @@ def execute(
             except Exception as e:
                 print(f"Error while loading conversation log: {e}")
                 messages = []
-            tool_calls = count_tool_calls(messages)
+            tool_calls = count_tool_calls(
+                messages, tool_format=agent.tool_format, tools=agent.tools
+            )
 
             check_log = test.get("check_log", {})
             if check_log and not download_failed:
@@ -668,8 +733,10 @@ def act_process(
     sync_dict: SyncedDict,
     parallel: bool,
     suppress_output: bool = False,
+    cli_logging: bool = False,
 ):
-    # Configure logging for this subprocess
+    # Only the CLI may opt in; library children must not acquire root handlers.
+    _configure_worker_logging(cli_logging and not suppress_output)
     subprocess_logger = logging.getLogger(f"gptme.eval:{agent.model}@{test_name}")
     subprocess_logger.setLevel(logging.INFO)
 

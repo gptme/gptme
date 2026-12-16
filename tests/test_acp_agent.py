@@ -29,6 +29,7 @@ from gptme.acp.types import (
 from gptme.constants import INTERRUPT_CONTENT
 from gptme.hooks.confirm import ConfirmAction
 from gptme.hooks.types import TurnBlockedData
+from gptme.llm.models import ModelMeta
 from gptme.tools import ToolUse
 
 
@@ -790,6 +791,23 @@ class TestInitializeWithoutAcp:
         assert result.agentInfo.title == "gptme ACP Agent"
         assert result.agentInfo.version  # non-empty version string
 
+    @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+    def test_initialize_keeps_custom_provider_model_name(self):
+        """A custom provider's model must not be rewritten to "unknown/...".
+
+        Custom providers resolve to provider="unknown" with the qualified name
+        in ``model``; later handlers pass ``_model`` to set_default_model().
+        """
+        resolved = ModelMeta(provider="unknown", model="myprovider/model", context=1)
+        agent = GptmeAgent()
+        with (
+            patch("gptme.acp.agent.init"),
+            patch("gptme.acp.agent.register_hook"),
+            patch("gptme.acp.agent.get_default_model", return_value=resolved),
+        ):
+            _run(agent.initialize(protocol_version=1))
+        assert agent._model == "myprovider/model"
+
     def test_load_session_returns_none_for_missing(self):
         """load_session returns None for sessions not on disk.
 
@@ -1374,8 +1392,8 @@ class TestSessionPersistence:
         agent = GptmeAgent()
         agent._registry.create("in-memory-session")
 
-        # Patch list_conversations to return empty (no on-disk sessions)
-        with patch("gptme.acp.agent.list_conversations", return_value=[]):
+        # Patch get_conversations to return empty (no on-disk sessions)
+        with patch("gptme.acp.agent.get_conversations", return_value=[]):
             result = _run(agent.list_sessions())
 
         session_ids = [s.session_id for s in result.sessions]
@@ -1403,7 +1421,7 @@ class TestSessionPersistence:
         agent = GptmeAgent()
 
         with patch(
-            "gptme.acp.agent.list_conversations",
+            "gptme.acp.agent.get_conversations",
             return_value=[FakeConv()],
         ):
             result = _run(agent.list_sessions())
@@ -1439,7 +1457,7 @@ class TestSessionPersistence:
         agent._registry.create("shared-session")
 
         with patch(
-            "gptme.acp.agent.list_conversations",
+            "gptme.acp.agent.get_conversations",
             return_value=[FakeConv()],
         ):
             result = _run(agent.list_sessions())
@@ -1665,63 +1683,6 @@ class TestAutoModePermission:
         result = _run(agent._request_tool_permission("s1", tool_call))
         assert result is True
         agent._conn.request_permission.assert_called_once()
-
-
-class TestCwdSessionId:
-    """Tests for _cwd_session_id deterministic session ID derivation."""
-
-    def test_imports(self):
-        """_cwd_session_id should be importable from acp.agent."""
-        from gptme.acp.agent import _cwd_session_id
-
-        assert callable(_cwd_session_id)
-
-    def test_returns_acp_prefix(self, tmp_path):
-        """Session ID should start with 'acp-'."""
-        from gptme.acp.agent import _cwd_session_id
-
-        sid = _cwd_session_id(str(tmp_path))
-        assert sid.startswith("acp-")
-
-    def test_deterministic(self, tmp_path):
-        """Same path should always produce the same session ID."""
-        from gptme.acp.agent import _cwd_session_id
-
-        sid1 = _cwd_session_id(str(tmp_path))
-        sid2 = _cwd_session_id(str(tmp_path))
-        assert sid1 == sid2
-
-    def test_different_paths_different_ids(self, tmp_path):
-        """Different paths should produce different session IDs."""
-        from gptme.acp.agent import _cwd_session_id
-
-        path_a = tmp_path / "project-a"
-        path_a.mkdir()
-        path_b = tmp_path / "project-b"
-        path_b.mkdir()
-
-        sid_a = _cwd_session_id(str(path_a))
-        sid_b = _cwd_session_id(str(path_b))
-        assert sid_a != sid_b
-
-    def test_resolves_path(self, tmp_path):
-        """Should resolve path before hashing (handles trailing slashes, symlinks)."""
-        from gptme.acp.agent import _cwd_session_id
-
-        # Path with trailing slash should resolve to same as without
-        sid_plain = _cwd_session_id(str(tmp_path))
-        sid_slash = _cwd_session_id(str(tmp_path) + "/")
-        assert sid_plain == sid_slash
-
-    def test_hash_length(self, tmp_path):
-        """Hash portion should be exactly 8 hex characters."""
-        from gptme.acp.agent import _cwd_session_id
-
-        sid = _cwd_session_id(str(tmp_path))
-        # Format: "acp-<hash8>"
-        assert len(sid) == len("acp-") + 8
-        hash_part = sid[len("acp-") :]
-        assert all(c in "0123456789abcdef" for c in hash_part)
 
 
 class TestPromptTurnLoop:
@@ -2169,7 +2130,6 @@ class TestPromptCancel:
         agent._registry.remove("s1")
         agent._registry.create("s1", log=log)
         monkeypatch.setattr("gptme.acp.agent.get_logs_dir", lambda: tmp_path)
-        monkeypatch.setattr("gptme.acp.agent._cwd_session_id", lambda cwd: "s1")
         monkeypatch.setattr("gptme.acp.agent._CANCEL_GRACE_S", 0.05)
         entered = threading.Event()
         release = threading.Event()
@@ -2204,8 +2164,6 @@ class TestPromptCancel:
                     release.set()
                 assert (await asyncio.wait_for(task, 2.0)).stop_reason == "cancelled"
                 assert await agent.load_session(session_id="s1") is None
-                with pytest.raises(RuntimeError, match="still finishing"):
-                    await agent.new_session(cwd=str(tmp_path), mcp_servers=[])
                 assert agent._registry.get("s1") is None
                 release.set()
                 release_close.set()
@@ -3032,68 +2990,6 @@ class TestPromptCancel:
         _run(scenario())
         assert ran == []
 
-    def test_new_session_rechecks_cancel_after_old_clients_close(
-        self, monkeypatch, tmp_path
-    ):
-        """Stop during session/new's MCP close cannot register a second writer."""
-        if not _import_acp():
-            pytest.skip("acp not installed")
-        import importlib
-
-        from gptme.message import Message
-
-        agent, _ = _make_prompt_agent()
-        monkeypatch.setattr("gptme.acp.agent.get_logs_dir", lambda: tmp_path)
-        monkeypatch.setattr("gptme.acp.agent._cwd_session_id", lambda cwd: "s1")
-        monkeypatch.setattr("gptme.acp.agent._CANCEL_GRACE_S", 0.05)
-        entered = threading.Event()
-        release = threading.Event()
-        closing = threading.Event()
-        release_close = threading.Event()
-        old_client = MagicMock()
-
-        def close():
-            closing.set()
-            assert release_close.wait(5.0)
-
-        old_client.close.side_effect = close
-        agent._session_mcp_clients["s1"] = {"old": old_client}
-        # No _session_tools entry: force the client-replacement path.
-
-        def fake_step(log, **kwargs):
-            entered.set()
-            assert release.wait(5.0)
-            yield Message("assistant", "old result")
-
-        monkeypatch.setattr(importlib.import_module("gptme.chat"), "step", fake_step)
-
-        async def scenario():
-            task = asyncio.create_task(
-                agent.prompt(prompt=[{"type": "text", "text": "go"}], session_id="s1")
-            )
-            reopen = None
-            try:
-                await _wait_until(entered.is_set, task)
-                reopen = asyncio.create_task(
-                    agent.new_session(cwd=str(tmp_path), mcp_servers=[])
-                )
-                await _wait_until(closing.is_set, reopen)
-                await agent.cancel(session_id="s1")
-                assert (await asyncio.wait_for(task, 1.0)).stop_reason == "cancelled"
-                release_close.set()
-                with pytest.raises(RuntimeError, match="still finishing"):
-                    await asyncio.wait_for(reopen, 1.0)
-                assert agent._registry.get("s1") is None
-                assert "s1" not in agent._session_mcp_clients
-            finally:
-                release.set()
-                release_close.set()
-                if reopen is not None:
-                    await asyncio.gather(reopen, return_exceptions=True)
-                await asyncio.gather(task, return_exceptions=True)
-
-        _run(scenario())
-
     def test_confirm_after_cancel_skips_the_call(self):
         """A call reaching confirmation after cancel must not run."""
         agent = GptmeAgent()
@@ -3254,6 +3150,7 @@ class TestHostSuppliedMcpServers:
             clients["notebook"] = host_client
             return [host_tool]
 
+        (tmp_path / "logs").mkdir()
         with (
             patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path / "logs"),
             patch("gptme.acp.agent.get_prompt", return_value=[]) as get_prompt,
@@ -3386,6 +3283,7 @@ class TestHostSuppliedMcpServers:
         second = tmp_path / "second"
         first.mkdir()
         second.mkdir()
+        (tmp_path / "logs").mkdir()
         with (
             patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path / "logs"),
             patch("gptme.acp.agent.get_prompt", return_value=[]),
@@ -3428,21 +3326,26 @@ class TestHostSuppliedMcpServers:
         )
 
 
-class TestNewSessionResume:
-    """Tests for session resume logic in new_session()."""
+def _session_log(agent, session_id):
+    session = agent._registry.get(session_id)
+    assert session is not None and session.log is not None
+    return session.log
 
-    def test_session_id_deterministic_from_cwd(self, tmp_path):
-        """new_session with cwd produces the expected deterministic session ID."""
+
+class TestNewSessionIsolation:
+    """session/new always starts a fresh conversation; resume is session/load."""
+
+    def test_two_new_sessions_in_one_cwd_do_not_share_history(self, tmp_path):
+        """A second session/new in the same cwd gets its own ID and empty history."""
         if not _import_acp():
             pytest.skip("acp not installed")
 
         from unittest.mock import patch
 
-        from gptme.acp.agent import _cwd_session_id
+        from gptme.message import Message
 
-        cwd = str(tmp_path)
-        expected_sid = _cwd_session_id(cwd)
-
+        cwd = tmp_path / "project"
+        cwd.mkdir()
         agent = GptmeAgent()
 
         with (
@@ -3451,91 +3354,122 @@ class TestNewSessionResume:
             patch("gptme.acp.agent.get_tools", return_value=[]),
             patch("gptme.acp.agent.ChatConfig"),
         ):
-            result = _run(agent.new_session(cwd=cwd, mcp_servers=[]))
+            first = _run(agent.new_session(cwd=str(cwd), mcp_servers=[]))
+            first_log = _session_log(agent, first.session_id)
+            first_log.append(Message("user", "secret from chat A"))
+            second = _run(agent.new_session(cwd=str(cwd), mcp_servers=[]))
 
-        assert result.session_id == expected_sid
+        assert first.session_id != second.session_id
+        second_log = _session_log(agent, second.session_id)
+        assert all("secret from chat A" not in m.content for m in second_log.log)
 
-    def test_session_id_reused_in_memory(self, tmp_path):
-        """When same CWD is passed twice, the same in-memory session is reused."""
+    def test_new_session_after_restart_does_not_resume_from_disk(self, tmp_path):
+        """A fresh process does not pick up an earlier conversation for the cwd."""
         if not _import_acp():
             pytest.skip("acp not installed")
 
-        import json
         from unittest.mock import patch
 
-        from gptme.acp.agent import _cwd_session_id
+        from gptme.message import Message
 
-        cwd = str(tmp_path / "my-project")
-        (tmp_path / "my-project").mkdir()
-        expected_sid = _cwd_session_id(cwd)
-
-        # Create a minimal log dir so new_session can resume from disk
-        logdir = tmp_path / expected_sid
-        logdir.mkdir()
-        logfile = logdir / "conversation.jsonl"
-        entry = {
-            "role": "system",
-            "content": "hello",
-            "timestamp": "2025-01-01T00:00:00+00:00",
-        }
-        logfile.write_text(json.dumps(entry) + "\n")
-
-        agent = GptmeAgent()
-
-        with (
+        cwd = tmp_path / "project"
+        cwd.mkdir()
+        patches = (
             patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
             patch("gptme.acp.agent.get_prompt", return_value=[]),
             patch("gptme.acp.agent.get_tools", return_value=[]),
             patch("gptme.acp.agent.ChatConfig"),
-        ):
-            result1 = _run(agent.new_session(cwd=cwd, mcp_servers=[]))
-            result2 = _run(agent.new_session(cwd=cwd, mcp_servers=[]))
+        )
+        with patches[0], patches[1], patches[2], patches[3]:
+            old_agent = GptmeAgent()
+            old = _run(old_agent.new_session(cwd=str(cwd), mcp_servers=[]))
+            _session_log(old_agent, old.session_id).append(
+                Message("user", "earlier conversation")
+            )
+            new_agent = GptmeAgent()
+            new = _run(new_agent.new_session(cwd=str(cwd), mcp_servers=[]))
+            assert new.session_id != old.session_id
+            new_log = _session_log(new_agent, new.session_id)
+            assert all("earlier conversation" not in m.content for m in new_log.log)
+            # The earlier conversation is still reachable explicitly.
+            assert _run(new_agent.load_session(session_id=old.session_id)) is not None
 
-        # Both calls should return the same session ID
-        assert result1.session_id == result2.session_id == expected_sid
 
-    def test_registry_log_updated_when_resumed_from_disk_with_null_log(self, tmp_path):
-        """When session exists in registry with log=None but file exists on disk,
-        new_session() should update the registry's log reference (resumed=True path)."""
+class TestSessionListingDiscovery:
+    """The resume discovery path must survive restarts and unrelated chats."""
+
+    @pytest.mark.parametrize("path_form", ["trailing_slash", "symlink"])
+    def test_workspace_filter_survives_restart(self, tmp_path, path_form):
         if not _import_acp():
             pytest.skip("acp not installed")
 
-        import json
-        from unittest.mock import patch
+        from gptme.message import Message
 
-        from gptme.acp.agent import _cwd_session_id
-
-        cwd = str(tmp_path / "project")
-        (tmp_path / "project").mkdir()
-        sid = _cwd_session_id(cwd)
-
-        # Create log on disk
-        logdir = tmp_path / sid
-        logdir.mkdir()
-        logfile = logdir / "conversation.jsonl"
-        entry = {
-            "role": "system",
-            "content": "hello",
-            "timestamp": "2025-01-01T00:00:00+00:00",
-        }
-        logfile.write_text(json.dumps(entry) + "\n")
-
-        agent = GptmeAgent()
-        # Pre-populate registry with log=None (simulates race/partial init)
-        agent._registry.create(sid, log=None, cwd=cwd)
-
+        workspace = tmp_path / "project"
+        workspace.mkdir()
+        cwd = str(workspace) + "/"
+        if path_form == "symlink":
+            alias = tmp_path / "alias"
+            alias.symlink_to(workspace, target_is_directory=True)
+            cwd = str(alias)
+        logs = tmp_path / "logs"
+        logs.mkdir()
         with (
-            patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
-            patch("gptme.acp.agent.get_prompt", return_value=[]),
+            patch("gptme.acp.agent.get_logs_dir", return_value=logs),
+            patch("gptme.logmanager.conversations.get_logs_dir", return_value=logs),
+            patch(
+                "gptme.acp.agent.get_prompt", return_value=[Message("system", "test")]
+            ),
             patch("gptme.acp.agent.get_tools", return_value=[]),
-            patch("gptme.acp.agent.ChatConfig"),
         ):
-            _run(agent.new_session(cwd=cwd, mcp_servers=[]))
+            agent = GptmeAgent()
+            created = _run(agent.new_session(cwd=cwd, mcp_servers=[]))
+            for current in (agent, GptmeAgent()):
+                for query in (cwd, str(workspace)):
+                    listed = _run(current.list_sessions(cwd=query))
+                    assert [s.session_id for s in listed.sessions] == [
+                        created.session_id
+                    ]
 
-        # Registry entry should now have a valid log reference
-        session = agent._registry.get(sid)
-        assert session is not None
-        assert session.log is not None
+    def test_workspace_sessions_older_than_global_limit_are_discoverable(
+        self, tmp_path
+    ):
+        if not _import_acp():
+            pytest.skip("acp not installed")
+
+        import os
+
+        from gptme.config import ChatConfig
+        from gptme.logmanager import LogManager
+        from gptme.message import Message
+
+        workspace = tmp_path / "project"
+        other = tmp_path / "other"
+        workspace.mkdir()
+        other.mkdir()
+        logs = tmp_path / "logs"
+        logs.mkdir()
+        for i in range(51):
+            logdir = logs / f"chat-{i:03d}"
+            LogManager.load(
+                logdir,
+                initial_msgs=[Message("system", "test")],
+                create=True,
+                lock=False,
+            )
+            ChatConfig(_logdir=logdir, workspace=workspace if i == 0 else other).save()
+            os.utime(logdir / "conversation.jsonl", (1000 + i, 1000 + i))
+
+        with patch("gptme.logmanager.conversations.get_logs_dir", return_value=logs):
+            listed = _run(GptmeAgent().list_sessions(cwd=str(workspace)))
+            unfiltered = _run(GptmeAgent().list_sessions())
+        assert [s.session_id for s in listed.sessions] == ["chat-000"]
+        assert len(unfiltered.sessions) == 50
+        assert "chat-000" not in {s.session_id for s in unfiltered.sessions}
+
+
+class TestSessionOpenNotifications:
+    """Tests for session-open notifications."""
 
     def test_send_session_open_notifications_resumed_flag(self):
         """_send_session_open_notifications includes 'Resumed session' when resumed=True."""
@@ -4171,3 +4105,778 @@ class TestPromptToolPermission:
 
         assert ran == []
         assert agent._conn.request_permission.call_count == 1
+
+
+def test_prompt_binds_session_workspace_for_mcp_discovery(tmp_path, monkeypatch):
+    """#5506: /mcp discovery in a prompt sees the session cwd, not the launch cwd.
+
+    The process cwd is left alone, so shell ``cd`` semantics are unchanged.
+    """
+    if not _import_acp():
+        pytest.skip("acp not installed")
+
+    from pathlib import Path
+
+    from gptme.config import Config
+    from gptme.mcp.imports import _session_workspace
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    launch = tmp_path / "launch"
+    launch.mkdir()
+    monkeypatch.chdir(launch)
+
+    agent = GptmeAgent()
+    agent._conn = MagicMock()
+    agent._conn.session_update = AsyncMock()
+    agent._session_commands_advertised.update({"s1", "s2", "s3"})
+    seen: list[tuple[Path, Path]] = []
+
+    async def record(*args, **kwargs):
+        seen.append((_session_workspace(Config()), Path.cwd()))
+
+    monkeypatch.setattr(agent, "_handle_slash_command", record)
+    # s3 is a load_session()-first session: no registry cwd, but its log knows
+    # the workspace.
+    for session_id, cwd, log_workspace in (
+        ("s1", str(repo), None),
+        ("s2", None, None),
+        ("s3", None, repo),
+    ):
+        log = _make_mock_log()
+        log.log = []
+        log.workspace = log_workspace
+        agent._registry.create(session_id, log=log, cwd=cwd)
+
+    async def prompt_both() -> None:
+        # One event loop, so one shared context: a binding that leaked from
+        # s1 would still be set when s2 starts. Separate asyncio.run() calls
+        # would each get a fresh context and could not detect the leak.
+        for session_id in ("s1", "s2", "s3"):
+            await agent.prompt(
+                prompt=[{"type": "text", "text": "/mcp list"}],
+                session_id=session_id,
+            )
+
+    _run(prompt_both())
+
+    assert seen == [(repo, launch), (launch, launch), (repo, launch)]
+
+
+def test_prompt_survives_unreadable_session_workspace(tmp_path, monkeypatch):
+    """A cwd behind an unreadable parent must not make prompt() raise.
+
+    ``Path.is_dir`` raises PermissionError on EACCES on Python 3.11-3.13, so a
+    discovery-only lookup would have failed the whole prompt. The session falls
+    back to the launch cwd instead.
+    """
+    import os
+
+    if not _import_acp():
+        pytest.skip("acp not installed")
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        pytest.skip("permission bits are not enforced here")
+
+    from gptme.config import Config
+    from gptme.mcp.imports import _session_workspace
+
+    blocked = tmp_path / "blocked"
+    (blocked / "repo").mkdir(parents=True)
+    launch = tmp_path / "launch"
+    launch.mkdir()
+    monkeypatch.chdir(launch)
+
+    agent = GptmeAgent()
+    agent._conn = MagicMock()
+    agent._conn.session_update = AsyncMock()
+    agent._session_commands_advertised.add("s1")
+    seen: list = []
+
+    async def record(*args, **kwargs):
+        seen.append(_session_workspace(Config()))
+
+    monkeypatch.setattr(agent, "_handle_slash_command", record)
+    log = _make_mock_log()
+    log.log = []
+    log.workspace = None
+    agent._registry.create("s1", log=log, cwd=str(blocked / "repo"))
+
+    blocked.chmod(0)
+    try:
+        _run(
+            agent.prompt(
+                prompt=[{"type": "text", "text": "/mcp list"}], session_id="s1"
+            )
+        )
+    finally:
+        blocked.chmod(0o700)
+
+    assert seen == [launch]
+
+
+def _write_conversation(logdir, messages):
+    """Write a conversation.jsonl with the given (role, content, hide) rows."""
+    import json
+
+    logdir.mkdir(parents=True)
+    rows = [
+        {
+            "role": role,
+            "content": content,
+            "hide": hide,
+            "timestamp": "2025-01-01T00:00:00+00:00",
+        }
+        for role, content, hide in messages
+    ]
+    (logdir / "conversation.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in rows)
+    )
+
+
+def _session_cwd(agent, session_id):
+    session = agent._registry.get(session_id)
+    assert session is not None
+    return session.cwd
+
+
+class TestLoadSessionResume:
+    """session/load is advertised and replays the conversation (ACP spec)."""
+
+    @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+    @pytest.mark.parametrize("init_fails", [False, True])
+    def test_initialize_advertises_load_session(self, init_fails):
+        """Both initialize return paths advertise agentCapabilities.loadSession."""
+        agent = GptmeAgent()
+        side_effect = RuntimeError("no api key") if init_fails else None
+        with patch("gptme.acp.agent.init", side_effect=side_effect):
+            result = _run(agent.initialize(protocol_version=1))
+        wire = result.model_dump(by_alias=True, exclude_none=True)
+        assert wire["agentCapabilities"]["loadSession"] is True
+        assert "list" in wire["agentCapabilities"]["sessionCapabilities"]
+
+    @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+    def test_load_from_disk_replays_visible_messages_before_responding(self, tmp_path):
+        """User/assistant messages replay in order; system and hidden ones do not."""
+        _write_conversation(
+            tmp_path / "resume-me",
+            [
+                ("system", "system prompt", False),
+                ("user", "first question", False),
+                ("assistant", "first answer", False),
+                ("system", "hidden hook context", True),
+                ("user", "second question", False),
+                ("assistant", "second answer", False),
+            ],
+        )
+        agent = GptmeAgent()
+        events: list = []
+        conn = MagicMock()
+
+        async def record(session_id, update, **kwargs):
+            events.append((session_id, update))
+
+        conn.session_update = AsyncMock(side_effect=record)
+        agent._conn = conn
+
+        async def load():
+            result = await agent.load_session(
+                session_id="resume-me", cwd=str(tmp_path), mcp_servers=[]
+            )
+            # Snapshot before the deferred session-open notifications run.
+            return result, list(events)
+
+        with patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path):
+            result, replayed = _run(load())
+
+        assert result is not None
+        wire = [u.model_dump(by_alias=True) for _, u in replayed]
+        assert [(w["sessionUpdate"], w["content"]["text"]) for w in wire] == [
+            ("user_message_chunk", "first question"),
+            ("agent_message_chunk", "first answer"),
+            ("user_message_chunk", "second question"),
+            ("agent_message_chunk", "second answer"),
+        ]
+        assert {sid for sid, _ in replayed} == {"resume-me"}
+        assert _session_cwd(agent, "resume-me") == str(tmp_path.resolve())
+
+    @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+    def test_load_of_in_memory_session_replays_history(self):
+        """A session still in memory is replayed too: the client asked to load it."""
+        from gptme.message import Message
+
+        agent = GptmeAgent()
+        log = MagicMock()
+        log.log = [Message("user", "hi"), Message("assistant", "hello")]
+        agent._registry.create("live", log=log)
+        conn = MagicMock()
+        conn.session_update = AsyncMock()
+        agent._conn = conn
+
+        async def load():
+            await agent.load_session(session_id="live")
+            return conn.session_update.await_count
+
+        assert _run(load()) == 2
+
+    @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+    def test_load_from_disk_hosts_requested_mcp_servers(self, tmp_path):
+        """mcp_servers on session/load become this session's tools, as in new.
+
+        The saved system prompt predates them, so a hidden system message
+        describes them to the model for this live session only.
+        """
+        from gptme.message import Message
+        from gptme.tools.base import ToolSpec
+
+        _write_conversation(tmp_path / "with-mcp", [("user", "hi", False)])
+        base = MagicMock()
+        tool = ToolSpec(
+            name="notebook_search",
+            desc="[notebook] Search the notebook",
+            execute=MagicMock(),
+            block_types=["notebook_search"],
+        )
+        client = MagicMock()
+
+        def load(agent):
+            agent._tools = [base]
+            create = AsyncMock(return_value=([tool], {"srv": client}))
+            conn = MagicMock()
+            conn.session_update = AsyncMock()
+            agent._conn = conn
+            with (
+                patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+                patch.object(agent, "_create_session_mcp_tools", create),
+            ):
+                result = _run(
+                    agent.load_session(
+                        session_id="with-mcp", cwd=str(tmp_path), mcp_servers=["srv"]
+                    )
+                )
+            create.assert_awaited_once_with(["srv"])
+            return result, conn
+
+        agent = GptmeAgent()
+        result, conn = load(agent)
+        assert result is not None
+        assert agent._session_tools["with-mcp"] == [base, tool]
+        assert agent._session_mcp_clients["with-mcp"] == {"srv": client}
+        described = [
+            m
+            for m in agent._session_tool_prompts["with-mcp"]
+            if "notebook_search" in m.content
+        ]
+        assert len(described) == 1
+        assert described[0].role == "system" and described[0].hide
+        # Replay shows the client only the user message, not the description.
+        assert conn.session_update.await_count == 1
+
+        seen = []
+
+        def step(log, **kwargs):
+            seen.extend(log)
+            return iter([Message("assistant", "ok")])
+
+        agent._session_models["with-mcp"] = "openai/gpt-4o-mini"
+        agent._session_commands_advertised.add("with-mcp")
+        with patch("gptme.chat.step", side_effect=step):
+            _run(
+                agent.prompt(
+                    session_id="with-mcp", prompt=[{"type": "text", "text": "hello"}]
+                )
+            )
+        assert any("notebook_search" in m.content for m in seen)
+
+        # Host tool documentation must never outlive the host configuration.
+        log = _session_log(agent, "with-mcp")
+        assert all("notebook_search" not in m.content for m in log.log)
+        log.append(Message("assistant", "saved"))
+        again = GptmeAgent()
+        with patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path):
+            _run(again.load_session("with-mcp"))
+        assert all(
+            "notebook_search" not in m.content
+            for m in _session_log(again, "with-mcp").log
+        )
+
+    @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+    def test_load_from_disk_falls_back_to_saved_workspace(self, tmp_path):
+        """Without a cwd, the conversation's saved workspace is the session cwd."""
+        _write_conversation(tmp_path / "saved-ws", [("user", "hi", False)])
+        workspace = tmp_path / "project"
+        workspace.mkdir()
+        saved = MagicMock(workspace=workspace)
+        agent = GptmeAgent()
+
+        with (
+            patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+            patch("gptme.acp.agent.ChatConfig.from_logdir", return_value=saved),
+        ):
+            _run(agent.load_session(session_id="saved-ws"))
+
+        assert _session_cwd(agent, "saved-ws") == str(workspace.resolve())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_replay_preserves_same_role_message_boundaries():
+    """ACP concatenates chunks: skipped tool output must not join Markdown fences."""
+    from gptme.message import Message
+
+    agent = GptmeAgent()
+    log = MagicMock()
+    log.log = [
+        Message("user", "first"),
+        Message("user", "second"),
+        Message("assistant", "```shell\nls\n```"),
+        Message("system", "tool output"),
+        Message("assistant", "hidden", hide=True),
+        Message("assistant", "Done"),
+    ]
+    agent._conn = MagicMock(session_update=AsyncMock())
+    _run(agent._replay_history("resume", log))
+    chunks = [c.kwargs["update"] for c in agent._conn.session_update.await_args_list]
+    assert (
+        "".join(
+            c.content.text for c in chunks if c.session_update == "user_message_chunk"
+        )
+        == "first\n\nsecond"
+    )
+    assert (
+        "".join(
+            c.content.text for c in chunks if c.session_update == "agent_message_chunk"
+        )
+        == "```shell\nls\n```\n\nDone"
+    )
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_overlapping_loads_connect_mcp_once(tmp_path):
+    """Two loads racing an MCP connection must share one registered session."""
+    from gptme.logmanager import LogManager
+
+    _write_conversation(tmp_path / "overlap", [("user", "hi", False)])
+    agent = GptmeAgent()
+    client = MagicMock()
+
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def connect(servers):
+            started.set()
+            await release.wait()
+            return [], {"srv": client}
+
+        create = AsyncMock(side_effect=connect)
+        with (
+            patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+            patch.object(agent, "_create_session_mcp_tools", create),
+            patch("gptme.acp.agent.LogManager.load", wraps=LogManager.load) as load,
+        ):
+            first = asyncio.create_task(
+                agent.load_session("overlap", cwd=str(tmp_path), mcp_servers=["srv"])
+            )
+            await started.wait()
+            second = asyncio.create_task(
+                agent.load_session("overlap", cwd=str(tmp_path), mcp_servers=["srv"])
+            )
+            await asyncio.sleep(0)
+            release.set()
+            results = await asyncio.gather(first, second)
+            assert all(result is not None for result in results)
+            assert create.await_count == 1
+            assert load.call_count == 1
+            assert agent._session_mcp_clients["overlap"] == {"srv": client}
+
+    _run(run())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+@pytest.mark.parametrize("in_memory", [False, True])
+def test_resumed_prompt_uses_selected_workspace(tmp_path, monkeypatch, in_memory):
+    """The chat step must use the client's cwd, not the saved log workspace."""
+    import importlib
+
+    from gptme.message import Message
+
+    _write_conversation(tmp_path / "workspace-resume", [("user", "hi", False)])
+    selected = tmp_path / "selected"
+    selected.mkdir()
+    agent = GptmeAgent()
+    with patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path):
+        if in_memory:
+            _run(agent.load_session("workspace-resume", cwd=str(tmp_path)))
+        _run(agent.load_session("workspace-resume", cwd=str(selected)))
+    agent._conn = MagicMock(session_update=AsyncMock())
+    agent._session_commands_advertised.add("workspace-resume")
+    agent._session_models["workspace-resume"] = "openai/gpt-4o-mini"
+    seen = []
+
+    def step(log, **kwargs):
+        seen.append(kwargs["workspace"])
+        return iter([Message("assistant", "ok")])
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "step", step)
+    result = _run(
+        agent.prompt(
+            session_id="workspace-resume", prompt=[{"type": "text", "text": "hello"}]
+        )
+    )
+    assert result.stop_reason == "end_turn"
+    assert seen == [selected]
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_cancel_during_load_closes_late_mcp_clients(tmp_path):
+    """Cancellation cannot finish before a pending load relinquishes its clients."""
+    _write_conversation(tmp_path / "cancel-load", [("user", "hi", False)])
+    agent = GptmeAgent()
+    client = MagicMock()
+
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def connect(servers):
+            started.set()
+            await release.wait()
+            return [], {"srv": client}
+
+        with (
+            patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+            patch.object(agent, "_create_session_mcp_tools", side_effect=connect),
+        ):
+            loading = asyncio.create_task(
+                agent.load_session("cancel-load", mcp_servers=["srv"])
+            )
+            await started.wait()
+            cancelling = asyncio.create_task(agent.cancel("cancel-load"))
+            await asyncio.sleep(0)
+            release.set()
+            await asyncio.gather(loading, cancelling)
+        assert agent._registry.get("cancel-load") is None
+        assert "cancel-load" not in agent._session_mcp_clients
+        client.close.assert_called_once()
+
+    _run(run())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+@pytest.mark.parametrize("in_memory", [False, True])
+@pytest.mark.parametrize("failure", ["timeout", "transport"])
+def test_cancel_during_stalled_replay_is_bounded(
+    tmp_path, monkeypatch, in_memory, failure
+):
+    """A blocked transport cannot hold cancellation and MCP ownership forever."""
+    from gptme.logmanager import LogManager
+
+    _write_conversation(tmp_path / "stalled", [("user", "hi", False)])
+    agent = GptmeAgent()
+    if in_memory:
+        log = LogManager.load(logdir=tmp_path / "stalled", create=False, lock=False)
+        agent._registry.create("stalled", log=log)
+    client = MagicMock()
+    if in_memory:
+        agent._session_mcp_clients["stalled"] = {"srv": client}
+    monkeypatch.setattr("gptme.acp.agent._REPLAY_SEND_TIMEOUT_S", 0.01, raising=False)
+
+    async def run():
+        sending = asyncio.Event()
+        release = asyncio.Event()
+        cancelled_send = asyncio.Event()
+
+        async def send(**kwargs):
+            sending.set()
+            try:
+                await release.wait()
+                raise OSError("transport unavailable")
+            finally:
+                cancelled_send.set()
+
+        agent._conn = MagicMock(session_update=AsyncMock(side_effect=send))
+        with (
+            patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+            patch.object(
+                agent,
+                "_create_session_mcp_tools",
+                AsyncMock(return_value=([], {"srv": client})),
+            ),
+            patch.object(
+                agent, "_build_load_session_response", return_value=MagicMock()
+            ),
+        ):
+            loading = asyncio.create_task(agent.load_session("stalled"))
+            await sending.wait()
+            await asyncio.wait_for(agent.cancel("stalled"), 0.5)
+            if failure == "transport":
+                release.set()
+            assert await asyncio.wait_for(loading, 0.5) is None
+        assert cancelled_send.is_set()
+        assert agent._registry.get("stalled") is None
+        client.close.assert_called_once()
+
+    _run(run())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_cancel_returns_while_load_startup_stalled(tmp_path):
+    """Stop returns promptly; the load retains cleanup ownership until startup ends."""
+    _write_conversation(tmp_path / "slow-start", [("user", "hi", False)])
+    agent = GptmeAgent()
+    client = MagicMock()
+
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def connect(servers):
+            started.set()
+            await release.wait()
+            return [], {"srv": client}
+
+        with (
+            patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+            patch.object(agent, "_create_session_mcp_tools", side_effect=connect),
+        ):
+            loading = asyncio.create_task(agent.load_session("slow-start"))
+            try:
+                await started.wait()
+                await asyncio.wait_for(agent.cancel("slow-start"), 0.1)
+                assert await agent.load_session("slow-start") is None
+            finally:
+                release.set()
+                await loading
+        assert agent._registry.get("slow-start") is None
+        assert "slow-start" not in agent._closing_sessions
+        client.close.assert_called_once()
+
+    _run(run())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_load_refuses_replay_during_active_prompt(tmp_path):
+    """Do not mix historical chunks into a live answer on the same connection."""
+    agent = GptmeAgent()
+    agent._registry.create("busy", log=MagicMock())
+    turn = MagicMock()
+    turn.cancelled.is_set.return_value = False
+    agent._active_turns["busy"] = turn
+    with patch.object(agent, "_replay_history", AsyncMock()) as replay:
+        assert _run(agent.load_session("busy")) is None
+        replay.assert_not_awaited()
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_prompt_rechecks_load_after_commands_advertisement():
+    """A load may acquire its lock while command advertisement yields."""
+    agent = GptmeAgent()
+    log = MagicMock()
+    agent._registry.create("race", log=log)
+
+    async def run():
+        lock = asyncio.Lock()
+        agent._session_load_locks["race"] = lock
+
+        async def advertise(session_id):
+            await lock.acquire()
+
+        with patch.object(agent, "_send_available_commands", side_effect=advertise):
+            try:
+                result = await agent.prompt(
+                    session_id="race", prompt=[{"type": "text", "text": "hi"}]
+                )
+                assert result.stop_reason == "cancelled"
+                log.append.assert_not_called()
+            finally:
+                lock.release()
+
+    _run(run())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_load_locks_do_not_accumulate(tmp_path):
+    """Unknown and cancelled session IDs must not leave permanent lock entries."""
+    agent = GptmeAgent()
+
+    async def run():
+        with patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path):
+            for i in range(20):
+                assert await agent.load_session(f"missing-{i}") is None
+                await agent.cancel(f"missing-{i}")
+        assert len(agent._session_load_locks) == 0
+
+    _run(run())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_cancelled_load_task_closes_executor_clients(tmp_path):
+    """RPC task cancellation cannot abandon clients created later in a thread."""
+    import threading
+
+    from acp.schema import McpServerStdio
+
+    _write_conversation(tmp_path / "rpc-cancel", [("user", "hi", False)])
+    agent = GptmeAgent()
+    client = MagicMock()
+    release = threading.Event()
+
+    async def run():
+        started = asyncio.Event()
+        closed = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        client.close.side_effect = lambda: loop.call_soon_threadsafe(closed.set)
+
+        def connect(config, *, servers, clients, strict):
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+            clients["srv"] = client
+            return []
+
+        with (
+            patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+            patch("gptme.acp.agent.create_mcp_tools", side_effect=connect),
+        ):
+            loading = asyncio.create_task(
+                agent.load_session(
+                    "rpc-cancel",
+                    mcp_servers=[
+                        McpServerStdio(
+                            name="srv", command="/bin/false", args=[], env=[]
+                        )
+                    ],
+                )
+            )
+            try:
+                await asyncio.wait_for(started.wait(), 1)
+                loading.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await loading
+                release.set()
+                await asyncio.wait_for(closed.wait(), 1)
+                await asyncio.gather(*agent._background_tasks)
+            finally:
+                release.set()
+        client.close.assert_called_once()
+        assert agent._registry.get("rpc-cancel") is None
+        assert not agent._session_mcp_clients
+
+    _run(run())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+def test_load_refuses_replay_during_slash_command():
+    """Slash-command output is live output too; replay must not interleave it."""
+    from gptme.message import Message
+
+    agent = GptmeAgent()
+    log = MagicMock()
+    log.log = [Message("user", "old")]
+    agent._registry.create("command", log=log)
+    agent._session_commands_advertised.add("command")
+
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def command(*args):
+            started.set()
+            await release.wait()
+
+        with (
+            patch.object(agent, "_handle_slash_command", side_effect=command),
+            patch.object(agent, "_replay_history", AsyncMock()) as replay,
+        ):
+            prompting = asyncio.create_task(
+                agent.prompt(
+                    session_id="command", prompt=[{"type": "text", "text": "/help"}]
+                )
+            )
+            try:
+                await asyncio.wait_for(started.wait(), 1)
+                assert await agent.load_session("command") is None
+                replay.assert_not_awaited()
+            finally:
+                release.set()
+                await prompting
+
+    _run(run())
+
+
+@pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+@pytest.mark.parametrize("in_memory", [False, True])
+@pytest.mark.parametrize("failure", ["transport", "timeout", "cancelled"])
+def test_load_session_propagates_incomplete_replay(
+    tmp_path, monkeypatch, in_memory, failure
+):
+    """Neither load path may acknowledge a truncated history as restored."""
+    from gptme.message import Message
+
+    agent = GptmeAgent()
+    session_id = "failed-replay"
+    messages = [("user", "question", False), ("assistant", "answer", False)]
+    if in_memory:
+        log = MagicMock()
+        log.log = [Message("user", "question"), Message("assistant", "answer")]
+        agent._registry.create(session_id, log=log, cwd=str(tmp_path))
+    else:
+        _write_conversation(tmp_path / session_id, messages)
+    selected = tmp_path / "selected"
+    selected.mkdir()
+    monkeypatch.setattr("gptme.acp.agent._REPLAY_SEND_TIMEOUT_S", 0.01)
+    client = MagicMock()
+    create_clients = AsyncMock(return_value=([], {"srv": client}))
+    if in_memory:
+        agent._session_mcp_clients[session_id] = {"srv": client}
+
+    calls = 0
+
+    async def send(**kwargs):
+        nonlocal calls
+        calls += 1
+        # Deliver one message before failing: this is a partial replay.
+        if calls == 1:
+            return
+        if failure == "timeout":
+            await asyncio.Event().wait()
+        if failure == "cancelled":
+            raise asyncio.CancelledError
+        raise OSError("transport unavailable")
+
+    agent._conn = MagicMock(session_update=AsyncMock(side_effect=send))
+    with (
+        patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+        patch.object(agent, "_build_load_session_response") as response,
+        patch.object(agent, "_create_session_mcp_tools", create_clients),
+    ):
+        error = {
+            "timeout": TimeoutError,
+            "transport": OSError,
+            "cancelled": asyncio.CancelledError,
+        }[failure]
+        with pytest.raises(error):
+            _run(agent.load_session(session_id, cwd=str(selected), mcp_servers=["srv"]))
+        response.assert_not_called()
+        assert agent._conn.session_update.await_count == 2
+        # Idle locks may already have been reclaimed by the weak dictionary.
+        lock = agent._session_load_locks.get(session_id)
+        assert lock is None or not lock.locked()
+        if in_memory:
+            session = agent._registry.get(session_id)
+            assert session is not None
+            assert session.cwd == str(tmp_path)
+            client.close.assert_not_called()
+            assert session_id in agent._session_mcp_clients
+        else:
+            assert agent._registry.get(session_id) is None
+            client.close.assert_called_once()
+            assert session_id not in agent._session_mcp_clients
+            assert session_id not in agent._session_tools
+
+        # Recovery retries the full history, reconnecting failed disk loads.
+        agent._conn.session_update = AsyncMock()
+        _run(agent.load_session(session_id, cwd=str(selected), mcp_servers=["srv"]))
+        assert agent._conn.session_update.await_count == 2
+        response.assert_called_once_with(session_id)
+        session = agent._registry.get(session_id)
+        assert session is not None
+        assert session.cwd == str(selected)

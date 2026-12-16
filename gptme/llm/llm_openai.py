@@ -101,6 +101,21 @@ class _UnsetTimeout:
 _UNSET_TIMEOUT = _UnsetTimeout()
 
 
+def settle_httpx2_import() -> None:
+    """Wait for any in-flight ``httpx2`` import before the OpenAI SDK reads it.
+
+    openai's ``_loaded_httpx2()`` takes ``sys.modules["httpx2"]`` without
+    waiting. While another thread (the Anthropic SDK, auto-naming) is still
+    importing httpx2, the SDK sees a partially initialized module and raises
+    ``AttributeError: ... has no attribute 'Client'``. A real import blocks on
+    the module lock until initialization finishes.
+    """
+    try:
+        import httpx2  # noqa: F401
+    except ImportError:
+        pass
+
+
 class _LazyClient:
     """Records client parameters; constructs the real SDK client on first use.
 
@@ -117,6 +132,7 @@ class _LazyClient:
 
     def _materialize(self) -> Any:
         if self._client is None:
+            settle_httpx2_import()
             import openai
 
             kwargs = dict(self._kwargs)
@@ -347,6 +363,11 @@ def _record_usage(
             provider = parts[1]
     elif detect.startswith("anthropic/"):
         provider = "anthropic"
+    elif "/" in model and (
+        is_custom_provider(prefix := model.split("/", 1)[0])
+        or is_plugin_provider(prefix)
+    ):
+        provider = prefix
 
     # OpenRouter returns the billed amount when usage accounting is requested.
     # Prefer it over a catalog estimate, which cannot see the serving host's
@@ -744,10 +765,23 @@ def init(provider: Provider, config: Config):
             timeout=timeout,
         )
     elif provider == "gptme":
-        from .llm_gptme import get_api_key, get_base_url
+        from .llm_gptme import get_api_key, get_base_url, is_gptme_proxy_url
 
-        api_key = proxy_key or get_api_key(config)
-        base_url = proxy_url or get_base_url(config)
+        instance_id = (config.get_env("GPTME_INSTANCE_ID") or "").strip()
+        if proxy_url and (proxy_key or is_gptme_proxy_url(proxy_url, instance_id)):
+            base_url = proxy_url
+            api_key = proxy_key or get_api_key(config)
+        else:
+            # LLM_PROXY_URL is process-wide and may name a proxy for another
+            # provider. Without its own key, keep the gptme.ai credential off
+            # it and talk to gptme.ai directly (#6006).
+            if proxy_url:
+                logger.debug(
+                    "LLM_PROXY_URL is not the gptme.ai proxy and LLM_PROXY_API_KEY "
+                    "is unset; sending gptme models to gptme.ai directly"
+                )
+            base_url = get_base_url(config)
+            api_key = get_api_key(config)
         _init_openai_client(
             provider, api_key=api_key, base_url=base_url, timeout=timeout
         )
@@ -1372,8 +1406,8 @@ def chat(
         # Match the streaming path: an incomplete response (e.g. it hit the
         # output token limit) still counts usage but is not a success.
         incomplete = _obj_get(response, "status", None) == "incomplete"
+        details = _obj_get(response, "incomplete_details", None)
         if incomplete:
-            details = _obj_get(response, "incomplete_details", None)
             logger.warning(
                 "Responses API response ended incomplete (reason=%s); "
                 "output may be truncated",
@@ -1386,6 +1420,9 @@ def chat(
             served_model=served_model_from(response),
             success=not incomplete,
         )
+        if incomplete:
+            metadata = metadata or {"model": model}
+            metadata["incomplete"] = True
 
         output_chunks: list[tuple[str, bool]] = []
         phases = ResponsesPhaseCapture()
@@ -1404,7 +1441,7 @@ def chat(
                         (f"<think>\n{reasoning_text}\n</think>", False)
                     )
             elif item_type == "function_call":
-                name = _obj_get(item, "name", "").strip()
+                name = canonical_tool_name(_obj_get(item, "name", "").strip())
                 call_id = _obj_get(item, "call_id", "").strip()
                 arguments = _obj_get(item, "arguments", "")
                 output_chunks.append((f"@{name}({call_id}): {arguments}", True))
@@ -1425,6 +1462,9 @@ def chat(
                     )
 
         if not output_chunks:
+            if incomplete and _obj_get(details, "reason", None) == "max_output_tokens":
+                # A reasoning model spent the whole budget on thinking.
+                raise EmptyResponseError("length")
             raise ValueError("Responses API returned no usable output items")
         separator = "\n"
         content = separator.join(
@@ -1531,6 +1571,13 @@ def chat(
     if not response.choices:
         raise ValueError("OpenAI API returned empty choices list")
     choice = response.choices[0]
+    if choice.finish_reason in _CUTOFF_FINISH_REASONS:
+        logger.warning(
+            "OpenAI chat response ended with finish_reason=%s; output may be truncated",
+            choice.finish_reason,
+        )
+        metadata = metadata or {"model": model}
+        metadata["incomplete"] = True
     result = []
     # Don't gate on finish_reason: some OpenAI-compatible backends return tool
     # calls with finish_reason="stop", and a "tool_calls" response can carry
@@ -1556,10 +1603,20 @@ def chat(
         metadata["thought_signatures"] = thought_signatures
 
     if not result:
-        raise ValueError(
-            f"LLM returned empty response (finish_reason={choice.finish_reason})"
-        )
+        raise EmptyResponseError(choice.finish_reason)
     return "\n".join(result), metadata
+
+
+class EmptyResponseError(ValueError):
+    """The provider returned no content, reasoning or tool calls.
+
+    ``finish_reason == "length"`` usually means a reasoning model spent the whole
+    ``max_tokens`` budget on thinking before writing an answer.
+    """
+
+    def __init__(self, finish_reason: str | None) -> None:
+        self.finish_reason = finish_reason
+        super().__init__(f"LLM returned empty response (finish_reason={finish_reason})")
 
 
 def _gemini_thought_signature(tool_call: Any) -> str | None:
@@ -2414,6 +2471,15 @@ def _stream_with_client(
                 if not chunk.choices:
                     continue
 
+                # The relaxed fallback produced a usable chunk: remember it now,
+                # not at normal completion. A consumer that stops reading early
+                # (gptme-server breaks once a tool call is complete) would
+                # otherwise never write the memo, and the next turn would repeat
+                # the strict 404.
+                if _used_relaxed_fallback:
+                    _remember_openrouter_relaxed(f"{provider}:{model_meta.model}")
+                    _used_relaxed_fallback = False
+
                 choice = chunk.choices[0]
                 if choice.finish_reason is not None:
                     stop_reason = choice.finish_reason
@@ -2562,8 +2628,6 @@ def _stream_with_client(
             # not the model choosing to say nothing. Applied after the
             # request-metadata fallback below so it cannot pre-empt it.
             cutoff_finish = stop_reason in _CUTOFF_FINISH_REASONS
-            if _used_relaxed_fallback:
-                _remember_openrouter_relaxed(f"{provider}:{model_meta.model}")
             break  # Normal completion — no retry needed.
 
         # Degeneration detected.  Close the abandoned stream before deciding
@@ -3406,10 +3470,7 @@ def openrouter_model_to_modelmeta(model_data: dict) -> ModelMeta:
         modality = architecture.get("modality", "")
         input_side = modality.split("->")[0] if "->" in modality else ""
         vision = "image" in input_side
-    reasoning = "reasoning" in model_data.get("supported_parameters", [])
-    include_reasoning = "include_reasoning" in model_data.get(
-        "supported_parameters", []
-    )
+    parameters = model_data.get("supported_parameters") or []
 
     # Strip redundant "openrouter/" prefix — the Supabase models proxy pre-prefixes
     # IDs (e.g. "openrouter/anthropic/claude-3-5-sonnet"), but ModelMeta.full adds
@@ -3424,7 +3485,9 @@ def openrouter_model_to_modelmeta(model_data: dict) -> ModelMeta:
         or (model_data.get("top_provider") or {}).get("max_completion_tokens"),
         supports_streaming=True,  # Most OpenRouter models support streaming
         supports_vision=vision,
-        supports_reasoning=reasoning and include_reasoning,
+        supports_reasoning="reasoning" in parameters
+        and "include_reasoning" in parameters,
+        supports_parallel_tool_calls="parallel_tool_calls" in parameters,
         price_input=price_input,
         price_output=price_output,
         price_cache_read=price_cache_read,

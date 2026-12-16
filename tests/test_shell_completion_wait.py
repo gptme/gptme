@@ -81,6 +81,8 @@ def test_timeout_reports_once_but_preserves_late_completion(
     results = list(bg.background_job_wait_hook(manager, False, []))
     assert isinstance(results[0], Message)
     assert "timed out" in results[0].content
+    assert "`job-kill <id>`" in results[0].content
+    assert "`kill <id>`" not in results[0].content
     assert isinstance(results[1], StopPropagation)
     assert job.is_running()
     assert list(bg.background_job_wait_hook(manager, False, [])) == []

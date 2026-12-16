@@ -33,7 +33,7 @@ RECOMMENDED_MODELS: dict[str, str] = {
     # flash became the default once those hosts appeared (recheck done
     # 2026-09-17). See docs/providers-supported.rst "Choosing a subprovider".
     "openrouter": "deepseek/deepseek-v4.1-flash",
-    "gemini": "gemini-3.8-flash",
+    "gemini": "gemini-4-hydrogen",
     "xai": "grok-4.6",
     "grok-subscription": "grok-4.6",
     # Billing verified 2026-10-26: production messages v141 charges $2/$10 per

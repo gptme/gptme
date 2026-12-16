@@ -1,6 +1,6 @@
 [project]
 name = "gptme"
-version = "0.35.1"
+version = "0.39.0"
 description = "Powerful AI agent for coding and general tasks. Terminal-first with shell, code execution, file editing, web browsing, vision, computer use. Unconstrained."
 authors = [
     { name = "Erik Bjäreholt", email = "erik@bjareho.lt" },
@@ -63,7 +63,7 @@ dependencies = [
 
 [project.optional-dependencies]
 server = [
-    "flask>=3.0,<4",
+    "flask>=3.1,<4",
     "flask-cors>=6.0.5,<7",
     "flask-compress>=1.14",
     "pydantic>=2.13.4,<3",
@@ -121,7 +121,7 @@ eval = [
     "terminal-bench>=0.1; python_version >= '3.12' and python_version < '3.15'",
 ]
 all = [
-    "flask>=3.0,<4",
+    "flask>=3.1,<4",
     "flask-cors>=6.0.5,<7",
     "flask-compress>=1.14",
     "pydantic>=2.13.4,<3",

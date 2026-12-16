@@ -532,7 +532,21 @@ def serve_conversation_file(conversation_id: str, filepath: str):
         try:
             path = safe_workspace_path(logdir, filepath)
         except ValueError:
-            return flask.jsonify({"error": "Path escapes conversation directory"}), 400
+            # `<logdir>/workspace` is normally a symlink to the real workspace,
+            # so resolving `workspace/x` through it lands outside the logdir.
+            # Retry against the workspace itself with the prefix stripped; a
+            # path that also escapes the workspace is a real traversal.
+            prefix = "workspace/"
+            if not filepath.startswith(prefix):
+                return flask.jsonify(
+                    {"error": "Path escapes conversation directory"}
+                ), 400
+            try:
+                path = safe_workspace_path(workspace, filepath[len(prefix) :])
+            except ValueError:
+                return flask.jsonify(
+                    {"error": "Path escapes conversation directory"}
+                ), 400
 
         if not path.exists():
             # Fallback: try workspace-relative (for backwards compat)

@@ -52,6 +52,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..config import Config
+from ..credentials import get_credentials_dir
+from ..util.file_write import fsync_directory
 
 logger = logging.getLogger(__name__)
 
@@ -90,9 +92,9 @@ DEFAULT_SERVICE_URL = _SUPABASE_URL
 DEFAULT_DEVICE_AUTH_URL = f"{_SUPABASE_FUNCTIONS_V1}/device-auth"
 
 # Token storage directory
-_TOKEN_DIR = (
-    Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "gptme" / "auth"
-)
+# get_credentials_dir() rejects an empty or relative XDG_CONFIG_HOME, which
+# would otherwise put tokens under the current directory.
+_TOKEN_DIR = get_credentials_dir() / "auth"
 
 # Raw Supabase project URL that auth.gptme.ai fronts. Still served by Supabase;
 # tokens created before the custom domain are keyed by it and carry it as base_url.
@@ -518,7 +520,8 @@ def _save_token(token_data: dict, service_url: str | None = None) -> None:
     """Publish private JSON without truncating a previous usable login on failure.
 
     Refuse destination aliases rather than replacing only one hard-link name or
-    following a symlink. This is not a concurrent-writer or power-loss guarantee.
+    following a symlink. This is not a concurrent-writer guarantee; on POSIX the
+    staged file and then the directory are fsynced for power-loss durability.
     POSIX mode 0600 does not establish native Windows ACL protection.
     """
     content = json.dumps(token_data, indent=2)
@@ -543,6 +546,12 @@ def _save_token(token_data: dict, service_url: str | None = None) -> None:
             raise
         with stream:
             stream.write(content)
+            # Sync before the rename publishes it, and the directory after, so
+            # neither a crash nor power loss leaves a truncated or reverted
+            # token file (gptme/gptme#6084).
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(temporary, token_path)
+        fsync_directory(token_path.parent)
     finally:
         temporary.unlink(missing_ok=True)

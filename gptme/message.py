@@ -9,7 +9,8 @@ from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal, TypedDict
+from pathlib import Path
+from typing import Any, Literal, TypedDict
 from xml.sax.saxutils import escape as xml_escape
 from xml.sax.saxutils import quoteattr
 
@@ -19,6 +20,7 @@ from rich.markup import escape as escape_markup
 from rich.syntax import Syntax
 from rich.text import Text
 from tomlkit._utils import escape_string
+from tomlkit.items import Item
 from typing_extensions import NotRequired, Self
 
 from .codeblock import Codeblock
@@ -66,6 +68,19 @@ def is_output_json() -> bool:
 def is_output_quiet() -> bool:
     """Return True if output is suppressed (quiet mode, used by subagent threads)."""
     return _output_format.get() == "quiet"
+
+
+def attachment_hash_key(path: Path) -> str:
+    """Key for ``Message.file_hashes``: the path exactly as ``to_dict`` persists it.
+
+    ``files`` are saved resolved, so a hash keyed by the path as typed (a
+    symlinked or ``..`` path) would not be found after a reload. A path that
+    cannot be resolved (a symlink loop raises on Python < 3.13) keys as given.
+    """
+    try:
+        return str(path.resolve())
+    except (OSError, RuntimeError):
+        return str(path)
 
 
 class UsageData(TypedDict, total=False):
@@ -386,6 +401,31 @@ _TOKEN_KEYS = (
 )
 
 
+def _native_toml(value: object) -> object:
+    """Convert tomlkit items to native Python values.
+
+    tomlkit cannot subclass ``bool``, so a TOML ``true`` inside an array stays
+    a ``tomlkit.items.Bool``. Those are not JSON-serializable, and ``str()``
+    emits invalid TOML ``True``. Nested tables already unwrap scalars; arrays
+    do not. Recurse through plain dicts/lists so a shallow ``dict(table)`` is
+    covered too.
+    """
+    if isinstance(value, Item):
+        return value.unwrap()
+    if isinstance(value, dict):
+        return {str(k): _native_toml(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_native_toml(v) for v in value]
+    return value
+
+
+def _plain_metadata_dict(meta: object) -> dict:
+    native = _native_toml(meta)
+    if not isinstance(native, dict):
+        raise TypeError(f"metadata must be a mapping, got {type(native).__name__}")
+    return native
+
+
 def _migrate_metadata(meta: dict) -> MessageMetadata:
     """Migrate flat token format to nested ``usage`` format.
 
@@ -393,6 +433,7 @@ def _migrate_metadata(meta: dict) -> MessageMetadata:
     New format nests them under ``usage``.  This function detects the old format
     and converts it, allowing transparent deserialization of old logs.
     """
+    meta = _plain_metadata_dict(meta)
     # Already migrated (or new format)
     if "usage" in meta or not any(k in meta for k in _TOKEN_KEYS):
         return MessageMetadata(**meta)
@@ -411,11 +452,14 @@ def _migrate_metadata(meta: dict) -> MessageMetadata:
 
 def _format_toml_value(value: object) -> str:
     """Format a value for TOML inline table, properly escaping strings."""
+    if isinstance(value, Item):
+        value = value.unwrap()
     if isinstance(value, str):
         return f'"{escape_string(value)}"'
     if isinstance(value, bool):
         # Not str(value): Python renders booleans as "True"/"False", TOML wants
-        # the lowercase literals.
+        # the lowercase literals. tomlkit.Bool is not a bool subclass, so unwrap
+        # above first.
         return "true" if value else "false"
     if isinstance(value, float):
         # repr() is the shortest exact form and valid TOML (incl. inf/nan);
@@ -489,7 +533,8 @@ class Message:
     content: str
     timestamp: datetime = field(default_factory=datetime.now)
     files: list[FilePath] = field(default_factory=list)
-    file_hashes: dict[str, str] = field(default_factory=dict)  # {filepath: hash}
+    # {attachment_hash_key(filepath): hash}
+    file_hashes: dict[str, str] = field(default_factory=dict)
     call_id: str | None = None
 
     pinned: bool = False
@@ -509,6 +554,13 @@ class Message:
     # Content shown only by the immediate text-terminal render. It is deliberately
     # not persisted, so resumed logs render the complete message content.
     terminal_display_content: str | None = None
+    # Row keys this version does not know (e.g. written by a newer gptme).
+    # Kept so a full transcript rewrite (undo, edit, fork, ...) writes them back
+    # instead of deleting them from rows the operation did not touch. They are
+    # bound to the content they were read with: once the content is edited
+    # they may describe stale data, so to_dict stops writing them.
+    unknown_fields: dict[str, Any] = field(default_factory=dict, repr=False)
+    _unknown_fields_content: str | None = field(default=None, repr=False)
 
     def __post_init__(self):
         assert isinstance(self.timestamp, datetime)
@@ -583,7 +635,8 @@ class Message:
         if self.files:
             # Resolve Paths to absolute paths, keep URIs as-is
             d["files"] = [
-                str(f) if isinstance(f, URI) else str(f.resolve()) for f in self.files
+                str(f) if isinstance(f, URI) else attachment_hash_key(f)
+                for f in self.files
             ]
         if self.file_hashes:
             d["file_hashes"] = self.file_hashes
@@ -599,12 +652,15 @@ class Message:
             d["call_id"] = self.call_id
         # Only serialize metadata if it has content (compact storage)
         if self.metadata:
-            meta_dict = dict(self.metadata)
+            meta_dict = _plain_metadata_dict(self.metadata)
             # Ensure nested usage dict is also a plain dict (not tomlkit types)
             usage = meta_dict.get("usage")
             if isinstance(usage, dict):
                 meta_dict["usage"] = dict(usage)
             d["metadata"] = meta_dict
+        if self.unknown_fields and self._unknown_fields_content == self.content:
+            for key, value in self.unknown_fields.items():
+                d.setdefault(key, value)
         if keys:
             return {k: d[k] for k in keys if k in d}
         return d
@@ -790,12 +846,15 @@ def format_msgs(
     highlight: bool = False,
     indent: int = 0,
     terminal_projection: bool = True,
+    echo_limits: bool = False,
 ) -> list[str]:
     """Formats messages for printing to the console.
 
     terminal_projection: use `terminal_display_content` in place of `content`
         when set (the default, matching terminal rendering). Callers that need
         complete content (e.g. summarization or a full log view) must pass False.
+    echo_limits: bound display text after signature stripping and native-call
+        projection, before Rich rendering.
     """
     # Import here to avoid circular import
     from .config import get_config
@@ -822,7 +881,9 @@ def format_msgs(
         stripped_content = _strip_think_sig(content)
         output = ""
         if oneline:
-            content = stripped_content.replace("\n", "\\n")
+            content = (
+                _clip_for_echo(stripped_content) if echo_limits else stripped_content
+            ).replace("\n", "\\n")
             if highlight:
                 content = escape_markup(content)
             output += textwrap.shorten(content, width=max_len, placeholder="...")
@@ -830,13 +891,61 @@ def format_msgs(
                 # shorten() collapsed to (almost) nothing, e.g. one very long word
                 output = content[:max_len] + "..."
         else:
-            multiline = len(stripped_content.split("\n")) > 1
+            multiline = "\n" in stripped_content
             output += "\n" + indent * " " if multiline else ""
             parts: list[str | Text | ToolCodeDisplay] = [stripped_content]
             if terminal_projection and msg.role == "assistant":
                 display = ToolCallDisplay()
                 parts = [*display.feed(stripped_content), Text(display.finish())]
-            for part in parts:
+            budget = _ECHO_MAX_CHARS
+            for part_index, part in enumerate(parts):
+                if echo_limits:
+                    if budget <= 0:
+                        # The previous part already consumed the display budget;
+                        # even a notice must not extend it (nor an empty tail).
+                        break
+                    # Keep room for a truncation notice while later parts remain,
+                    # so a part dropped for lack of budget is never silent.
+                    part_budget = budget - (
+                        len(_ECHO_TRUNCATED)
+                        if any(_has_echo_content(p) for p in parts[part_index + 1 :])
+                        else 0
+                    )
+                    if isinstance(part, ToolCodeDisplay):
+                        # Parse complete native JSON before clipping its display body.
+                        # Large arguments use bounded plain text instead of
+                        # passing unbounded strings to Rich.
+                        arguments = json.dumps(
+                            part.fallback
+                            if part.fallback is not None
+                            else part.arguments,
+                            ensure_ascii=False,
+                        )
+                        if len(arguments) + len(part.header) > min(
+                            _ECHO_MAX_LINE, part_budget
+                        ):
+                            part = Text(
+                                part.header + "\n" + arguments + "\n" + part.code
+                            )
+                        else:
+                            part = dataclasses.replace(
+                                part,
+                                code=_clip_or_notice(
+                                    part.code,
+                                    max_chars=part_budget
+                                    - len(arguments)
+                                    - len(part.header),
+                                    room=budget - len(arguments) - len(part.header),
+                                ),
+                            )
+                            budget -= len(part.code) + len(arguments) + len(part.header)
+                    if isinstance(part, (str, Text)):
+                        plain = part.plain if isinstance(part, Text) else part
+                        clipped = _clip_or_notice(
+                            plain, max_chars=part_budget, room=budget
+                        )
+                        budget -= len(clipped)
+                        part = Text(clipped) if isinstance(part, Text) else clipped
                 if isinstance(part, ToolCodeDisplay):
                     rendered = rich_to_str(
                         part.render(highlight), force_terminal=highlight
@@ -894,6 +1003,65 @@ def format_msgs(
     return outputs
 
 
+# Bound input before terminal formatting: Rich's repr highlighter is quadratic
+# on long whitespace-free lines. These limits affect the echo, not stored data.
+_ECHO_MAX_LINE = 4096
+_ECHO_MAX_CHARS = 200_000
+_ECHO_TRUNCATED = "\n... [output truncated for display]"
+
+
+def _has_echo_content(part: object) -> bool:
+    # Tool-call displays always render a header; only str/Text can be empty.
+    if isinstance(part, Text):
+        return bool(part.plain)
+    if isinstance(part, str):
+        return bool(part)
+    return True
+
+
+def _clip_for_echo(text: str, *, max_chars: int = _ECHO_MAX_CHARS) -> str:
+    if len(text) <= min(_ECHO_MAX_LINE, max_chars):
+        return text
+    # Slice before splitting so even enormous messages need only bounded work.
+    prefix = text[:max_chars]
+    lines = []
+    prefix_lines = prefix.split("\n")
+    for index, line in enumerate(prefix_lines):
+        if len(line) > _ECHO_MAX_LINE:
+            # The last prefix line may continue past the total display limit.
+            qualifier = (
+                "at least "
+                if len(text) > len(prefix) and index == len(prefix_lines) - 1
+                else ""
+            )
+            line = (
+                f"{line[:_ECHO_MAX_LINE]}... "
+                f"[{qualifier}{len(line) - _ECHO_MAX_LINE} more chars]"
+            )
+        lines.append(line)
+    clipped = "\n".join(lines)
+    if len(text) > len(prefix) or len(clipped) > max_chars:
+        if max_chars < len(_ECHO_TRUNCATED):
+            # Skip this part rather than displaying a fragment of the notice.
+            return ""
+        clipped = clipped[: max_chars - len(_ECHO_TRUNCATED)] + _ECHO_TRUNCATED
+    return clipped
+
+
+def _clip_or_notice(text: str, *, max_chars: int, room: int) -> str:
+    """Clip `text`, but never let a non-empty part vanish without a notice.
+
+    `_clip_for_echo` returns "" when `max_chars` is too small for a notice.
+    When the real remaining `room` can hold one, show that instead of an empty
+    part (e.g. a tool call with a blank command).
+    """
+    clipped = _clip_for_echo(text, max_chars=max_chars)
+    notice = _ECHO_TRUNCATED.lstrip("\n")
+    if text and not clipped and len(notice) <= room:
+        return notice
+    return clipped
+
+
 def print_msg(
     msg: Message | list[Message],
     oneline: bool = False,
@@ -932,7 +1100,7 @@ def print_msg(
             if m.call_id:
                 event["call_id"] = m.call_id
             if m.metadata:
-                meta_dict = dict(m.metadata)
+                meta_dict = _plain_metadata_dict(m.metadata)
                 # Ensure nested usage dict is also a plain dict (not tomlkit types),
                 # same as to_dict() — avoids default=str garbling structured data.
                 usage = meta_dict.get("usage")
@@ -943,7 +1111,7 @@ def print_msg(
         sys.stdout.flush()
         return shown
 
-    msgstrs = format_msgs(msgs, highlight=highlight, oneline=oneline)
+    msgstrs = format_msgs(msgs, highlight=highlight, oneline=oneline, echo_limits=True)
     skipped_hidden = 0
     shown = 0
     for m, s in zip(msgs, msgstrs):

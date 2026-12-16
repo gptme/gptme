@@ -32,12 +32,15 @@ env:
 
 permissions:
   contents: read      # Required to checkout repository
-  issues: write       # Required to create issues on failure
   actions: read       # Required to read workflow run information
 
 jobs:
   optimize:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write   # Required to create issues on failure
+      actions: read
     timeout-minutes: 120
 
     steps:
@@ -51,9 +54,9 @@ jobs:
           cache: 'pip'
 
       - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y git
+        uses: ./.github/actions/apt-install
+        with:
+          packages: git
 
       - name: Install Python dependencies
         run: |

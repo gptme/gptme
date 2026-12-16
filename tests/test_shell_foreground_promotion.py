@@ -409,9 +409,98 @@ def test_promotion_message_names_job_control_commands(
     content = _confirmed_shell("sleep 1")[-1].content
 
     assert "Promoted to background shell job #1" in content
-    for call in ("`output 1`", "`wait 1 [timeout]`", "`kill 1`", "`jobs`"):
+    for call in ("`output 1`", "`wait 1 [timeout]`", "`job-kill 1`", "`jobs`"):
         assert call in content
     assert "*entire* shell command" in content
+    assert "not a PID" in content
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("background", [False, True])
+def test_advertised_stop_terminates_only_the_managed_job(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, background: bool
+) -> None:
+    from gptme.tools.shell import execute_shell
+
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0.05")
+    set_shell(ShellSession(cwd=str(tmp_path)))
+    if background:
+        # Use the real public entry point, including its confirmation hook.
+        from unittest.mock import patch
+
+        from gptme.hooks.confirm import ConfirmationResult
+
+        with patch(
+            "gptme.hooks.get_confirmation", return_value=ConfirmationResult.confirm()
+        ):
+            content = list(execute_shell("sleep 60", [], {"background": "true"}))[
+                -1
+            ].content
+    else:
+        content = _confirmed_shell("sleep 60")[-1].content
+
+    assert "`job-kill 1`" in content
+    job = list_background_jobs()[0]
+    result = _confirmed_shell("job-kill 1")[-1].content
+    assert "Terminated job #1" in result
+    job.process.wait(timeout=5)
+    assert not job.is_running()
+    assert "still-alive" in _confirmed_shell("printf still-alive")[-1].content
+
+
+def test_unknown_job_kill_never_reaches_bash(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected_bash(*args: object, **kwargs: object) -> None:
+        pytest.fail("job-kill must not be interpreted as a Bash command")
+
+    monkeypatch.setattr("gptme.tools.shell.execute_shell_impl", unexpected_bash)
+    assert "No job with ID #999" in _confirmed_shell("job-kill 999")[-1].content
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "script",
+    [
+        "job-kill 2 2>/dev/null || true",
+        "job-kill 2 2>/dev/null || true; true",
+        "touch ran; job-kill 2",
+        "touch ran\njob-kill 2",
+        "job-kill 2 | cat",
+        "if true; then job-kill 2; fi",
+        "echo $(job-kill 2)",
+        "f() { job-kill 2; }; f",
+    ],
+)
+def test_job_kill_inside_script_is_explained_not_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, script: str
+) -> None:
+    monkeypatch.setattr("gptme.tools.shell.shutil.which", lambda _name: None)
+    set_shell(ShellSession(cwd=str(tmp_path)))
+
+    content = _confirmed_shell(script)[-1].content
+
+    assert "Not run: `job-kill 2` is a gptme job-control command" in content
+    assert "*entire* shell command" in content
+    assert "No job was stopped" in content
+    assert not (tmp_path / "ran").exists()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "script",
+    [
+        "echo 'job-kill 2'",
+        "cat <<EOF\njob-kill 2\nEOF",
+        "echo hi # job-kill 2",
+        "echo do job-kill 2",
+    ],
+)
+def test_job_kill_as_data_still_runs(tmp_path: Path, script: str) -> None:
+    set_shell(ShellSession(cwd=str(tmp_path)))
+
+    content = _confirmed_shell(script)[-1].content
+
+    assert content.startswith("Ran ")
+    assert "Not run" not in content
 
 
 @pytest.mark.slow

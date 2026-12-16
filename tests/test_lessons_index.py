@@ -2,11 +2,21 @@
 
 import json
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
 
 from gptme.lessons.index import LessonIndex, clear_cache, get_cache_stats
+
+
+@pytest.fixture(autouse=True)
+def _disable_racy_window(monkeypatch):
+    """These tests write lessons and expect them cached at once; the racy-window
+    rule (files written within 2 s are not cached) has its own tests."""
+    from gptme.lessons import index as _index
+
+    monkeypatch.setattr(_index, "_RACY_WINDOW_NS", 0)
 
 
 @pytest.fixture
@@ -1202,3 +1212,47 @@ def test_explicit_block_scalar_keeps_malformed_warning(
     index = LessonIndex([tmp_path])
     assert len(index.lessons) == 1
     assert "Malformed lesson frontmatter" in caplog.text
+
+
+class TestRacyCacheWindow:
+    """A lesson written within the racy window is parsed again, never cached."""
+
+    TPL = "---\nmatch:\n  keywords: [%s]\n---\n# Foo\n\nbody\n"
+
+    @pytest.fixture(autouse=True)
+    def _enable_racy_window(self, monkeypatch):
+        from gptme.lessons import index as index_mod
+
+        # One hour instead of the 2 s default, so a slow CI runner cannot age a
+        # just-written file out of the window between the write and the check.
+        monkeypatch.setattr(index_mod, "_RACY_WINDOW_NS", 3600 * 10**9)
+
+    def test_same_size_same_tick_edit_is_seen(self, tmp_path, monkeypatch):
+        import os
+
+        from gptme.lessons import index as index_mod
+
+        monkeypatch.setenv("GPTME_LESSON_CACHE", "0")
+        clear_cache()
+        path = tmp_path / "foo.md"
+        ts = time.time_ns()
+        path.write_text(self.TPL % "old-keyword")
+        os.utime(path, ns=(ts, ts))
+        first = LessonIndex([tmp_path]).lessons[0]
+        assert first.metadata.keywords == ["old-keyword"]
+        path.write_text(self.TPL % "new-keyword")  # same size
+        os.utime(path, ns=(ts, ts))  # same timestamp
+        assert index_mod._get_cached_lesson(path) is None
+        assert LessonIndex([tmp_path]).lessons[0].metadata.keywords == ["new-keyword"]
+
+    def test_old_file_is_cached(self, tmp_path, monkeypatch):
+        import os
+
+        monkeypatch.setenv("GPTME_LESSON_CACHE", "0")
+        clear_cache()
+        path = tmp_path / "foo.md"
+        path.write_text(self.TPL % "kw")
+        old = time.time_ns() - 2 * 3600 * 10**9
+        os.utime(path, ns=(old, old))
+        LessonIndex([tmp_path])
+        assert get_cache_stats()["cached_lessons"] == 1

@@ -462,7 +462,7 @@ def _workspace_arg() -> str | None:
     # Only reject blank input: a path may legitimately end in whitespace, and
     # stripping it would resolve to a different (unspaced) directory.
     workspace = flask.request.args.get("workspace", "")
-    if not workspace.strip():
+    if not workspace.strip() or "\x00" in workspace:
         return None
     try:
         if not Path(workspace).expanduser().is_absolute():

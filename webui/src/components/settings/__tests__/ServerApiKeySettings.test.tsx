@@ -7,6 +7,10 @@ const mockError = jest.fn();
 const mockFetch = jest.fn();
 const mockRefetch = jest.fn();
 let mockProviderSource = 'config.local.toml';
+let mockLlmProxyConfigured = false;
+let mockSettingsLoading = false;
+let mockSettingsError: string | null = null;
+let mockSettingsUnavailable = false;
 
 jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
@@ -39,26 +43,29 @@ jest.mock('@/hooks/useModels', () => ({
 
 jest.mock('@/hooks/useUserSettings', () => ({
   useUserSettings: () => ({
-    settings: {
-      providers_configured: ['anthropic'],
-      provider_sources: {
-        anthropic: {
-          auth_source: 'ANTHROPIC_API_KEY',
-          effective_source: mockProviderSource,
+    settings: mockSettingsUnavailable
+      ? null
+      : {
+          providers_configured: ['anthropic'],
+          provider_sources: {
+            anthropic: {
+              auth_source: 'ANTHROPIC_API_KEY',
+              effective_source: mockProviderSource,
+            },
+          },
+          llm_proxy_configured: mockLlmProxyConfigured,
+          default_model: 'anthropic/claude-sonnet-4-7',
+          default_model_source: 'config.toml',
+          config_files: {
+            config_path: '~/.config/gptme/config.toml',
+            local_config_path: '~/.config/gptme/config.local.toml',
+            local_config_exists: true,
+            write_target: '~/.config/gptme/config.toml',
+            local_overrides_main: true,
+          },
         },
-      },
-      default_model: 'anthropic/claude-sonnet-4-7',
-      default_model_source: 'config.toml',
-      config_files: {
-        config_path: '~/.config/gptme/config.toml',
-        local_config_path: '~/.config/gptme/config.local.toml',
-        local_config_exists: true,
-        write_target: '~/.config/gptme/config.toml',
-        local_overrides_main: true,
-      },
-    },
-    isLoading: false,
-    error: null,
+    isLoading: mockSettingsLoading,
+    error: mockSettingsError,
     refetch: mockRefetch,
   }),
 }));
@@ -96,6 +103,10 @@ describe('ServerApiKeySettings', () => {
     mockError.mockReset();
     mockRefetch.mockReset();
     mockProviderSource = 'config.local.toml';
+    mockLlmProxyConfigured = false;
+    mockSettingsLoading = false;
+    mockSettingsError = null;
+    mockSettingsUnavailable = false;
     Object.defineProperty(window, 'fetch', {
       writable: true,
       value: mockFetch,
@@ -156,6 +167,55 @@ describe('ServerApiKeySettings', () => {
     expect(
       screen.getByText('Configured via config.runtime.toml (ANTHROPIC_API_KEY)')
     ).toBeInTheDocument();
+  });
+
+  it('hides the key form on managed instances that use the LLM proxy', () => {
+    mockLlmProxyConfigured = true;
+
+    render(<ServerApiKeySettings />);
+
+    expect(screen.getByText(/managed by the platform/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /save api key/i })).not.toBeInTheDocument();
+  });
+
+  it('keeps the form hidden while settings load, then shows the managed note', () => {
+    mockSettingsUnavailable = true;
+    mockSettingsLoading = true;
+    const { rerender } = render(<ServerApiKeySettings />);
+
+    expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /save api key/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/loading provider settings/i)).toBeInTheDocument();
+
+    mockSettingsUnavailable = false;
+    mockSettingsLoading = false;
+    mockLlmProxyConfigured = true;
+    rerender(<ServerApiKeySettings />);
+
+    expect(screen.getByText(/managed by the platform/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
+  });
+
+  it('keeps the form hidden on settings failure and offers a retry', () => {
+    mockSettingsUnavailable = true;
+    mockSettingsError = 'Failed to fetch user settings';
+    render(<ServerApiKeySettings />);
+
+    expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /save api key/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/could not load provider settings/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('does not offer key entry without a settings response', () => {
+    mockSettingsUnavailable = true;
+    render(<ServerApiKeySettings />);
+
+    expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /save api key/i })).not.toBeInTheDocument();
   });
 
   it('toasts nested API error objects instead of [object Object]', async () => {

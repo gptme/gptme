@@ -10,12 +10,16 @@ import errno
 import os
 from dataclasses import asdict
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from .dirs import get_logs_dir
 from .logmanager import LogManager
 from .prompt_queue import queue_prompt
 from .util.conversation_ids import is_valid_conversation_id, validate_conversation_id
+
+if TYPE_CHECKING:
+    from .session_adapters import ExternalPeer
 
 MAX_PEER_MESSAGE_BYTES = 16 * 1024
 
@@ -107,7 +111,39 @@ def list_peers(workspace: str | None = None) -> list[dict[str, object]]:
             peer = asdict(agent)
             peer["addressable"] = False
             peers.append(peer)
-    return peers
+    return _with_external_peers(peers, agents, workspace)
+
+
+def _with_external_peers(
+    peers: list[dict[str, object]], agents: list, workspace: str | None = None
+) -> list[dict[str, object]]:
+    """Add sessions from installed harness adapters (``session_adapters``).
+
+    An adapter's sessions replace the non-addressable process entries for the
+    same PIDs; other processes of that runtime stay listed as before. With a
+    ``workspace``, adapter sessions are filtered like local peers: only those
+    whose ``cwd`` is in it (a session that reports no cwd is left out).
+    """
+    from .hooks.workspace_agents import cwd_in_workspace
+    from .session_adapters import external_peers
+
+    external = external_peers(agents)
+    if workspace:
+        external = [
+            p
+            for p in external
+            if isinstance(p.get("cwd"), str)
+            and cwd_in_workspace(str(p["cwd"]), workspace)
+        ]
+    if not external:
+        return peers
+    covered = {(p.get("runtime"), p.get("pid")) for p in external}
+    kept = [
+        p
+        for p in peers
+        if p.get("addressable") or (p.get("runtime"), p.get("pid")) not in covered
+    ]
+    return kept + external
 
 
 def _resolve_peer_target(conversation_id: str) -> Path:
@@ -148,6 +184,59 @@ def _resolve_peer_target(conversation_id: str) -> Path:
     return target.resolve()
 
 
+def validate_peer_message(message: str) -> None:
+    """Checks every peer send makes, to any target and from any surface (CLI,
+    chats tool, gptme-server's external steer route)."""
+    from .tools import is_read_only_session  # fmt: skip
+
+    if is_read_only_session():
+        # A peer may hold every tool; a read-only agent must not steer it.
+        raise PermissionError("Peer messages are not allowed under a read-only profile")
+    if not message.strip():
+        raise ValueError("Peer message cannot be empty")
+    if len(message.encode("utf-8")) > MAX_PEER_MESSAGE_BYTES:
+        raise ValueError("Peer message exceeds 16 KiB UTF-8 limit")
+
+
+def send_external_peer_message(
+    external: ExternalPeer,
+    message: str,
+    *,
+    branch: str = "main",
+    sender_logdir: str | Path | None = None,
+    steer: bool = True,
+) -> str:
+    """Queue a message for another harness's session through its adapter.
+
+    The shared path for ``send_peer_message`` and the server's steer route: the
+    same message checks as local peers, and an explicit sender must be an
+    existing conversation, as for local peers. Adapters have no conversation
+    branches and queue for the session's next tool boundary or turn, so a
+    non-main ``branch`` or ``steer=False`` is refused rather than ignored.
+    """
+    validate_peer_message(message)
+    if branch != "main":
+        raise ValueError("Another harness's session has no branches; use branch='main'")
+    if not steer:
+        raise ValueError(
+            "Another harness's session takes queued messages at its next tool "
+            "boundary or turn; steer=False is not supported"
+        )
+    if sender_logdir is None:
+        current = LogManager.get_current_log()
+        sender_name = current.logdir.name if current else None
+    else:
+        sender_path = Path(sender_logdir).resolve()
+        validate_conversation_id(sender_path.name)
+        if not sender_path.is_dir():
+            raise FileNotFoundError(
+                f"Sender conversation does not exist: {sender_path}"
+            )
+        sender_name = sender_path.name
+    receipt = external.send(message, sender=sender_name)
+    return str(receipt.get("message_id") or receipt.get("receipt") or "")
+
+
 def send_peer_message(
     conversation_id: str,
     message: str,
@@ -167,16 +256,17 @@ def send_peer_message(
     promised. A caller retry queues a new message with a new correlation ID.
     The 16 KiB limit measures UTF-8 bytes of the supplied message text.
     """
-    from .tools import is_read_only_session  # fmt: skip
-
-    if is_read_only_session():
-        # A peer may hold every tool; a read-only agent must not steer it.
-        raise PermissionError("Peer messages are not allowed under a read-only profile")
+    validate_peer_message(message)
     validate_conversation_id(branch)
-    if not message.strip():
-        raise ValueError("Peer message cannot be empty")
-    if len(message.encode("utf-8")) > MAX_PEER_MESSAGE_BYTES:
-        raise ValueError("Peer message exceeds 16 KiB UTF-8 limit")
+
+    from .session_adapters import resolve
+
+    external = resolve(conversation_id)
+    if external is not None:
+        # Another harness's session ("<harness>:<id>"): its adapter queues it.
+        return send_external_peer_message(
+            external, message, branch=branch, sender_logdir=sender_logdir, steer=steer
+        )
 
     if sender_logdir is None:
         sender = LogManager.get_current_log()

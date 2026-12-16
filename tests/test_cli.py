@@ -900,6 +900,91 @@ def test_get_logdir_resume_named_conversation_skips_conversation_scan(
     assert cli.get_logdir_resume(conv_id) == conv_dir
 
 
+@pytest.mark.parametrize(
+    "prefix",
+    [b"not json\n", b"\xff\n", b"[]\n", b'{"role":"system"}\n'],
+)
+def test_resume_turn_scan_skips_invalid_or_non_turn_rows(
+    tmp_path: Path, prefix: bytes
+) -> None:
+    log_file = tmp_path / "conversation.jsonl"
+    content = prefix + b'{"role":"user","content":"hello"}\n'
+    log_file.write_bytes(content)
+
+    assert cli._has_conversation_turn(log_file)
+    assert log_file.read_bytes() == content
+
+
+@pytest.mark.parametrize("path_kind", ["missing", "directory"])
+def test_resume_turn_scan_handles_unreadable_log(
+    tmp_path: Path, path_kind: str
+) -> None:
+    log_file = tmp_path / "conversation.jsonl"
+    if path_kind == "directory":
+        log_file.mkdir()
+
+    assert not cli._has_conversation_turn(log_file)
+    assert log_file.is_dir() if path_kind == "directory" else not log_file.exists()
+
+
+@pytest.mark.parametrize("workspace_scoped", [False, True])
+def test_get_logdir_resume_skips_startup_stubs(
+    tmp_path: Path, runid: int, workspace_scoped: bool
+) -> None:
+    workspace = tmp_path / "workspace"
+    real = _write_conversation(f"resume-real-{runid}", workspace=workspace)
+    stub = _write_conversation(f"resume-stub-{runid}", workspace=workspace)
+    stub_file = stub / "conversation.jsonl"
+    stub_file.write_text(
+        json.dumps({"role": "system", "content": "You are an assistant."})
+        + "\n"
+        + json.dumps({"role": "system", "content": "error: missing API key"})
+        + "\n"
+    )
+    os.utime(real / "conversation.jsonl", (1, 1))
+    os.utime(stub_file, (2, 2))
+    before = stub_file.read_bytes()
+
+    assert (
+        cli.get_logdir_resume(workspace=workspace if workspace_scoped else None) == real
+    )
+    # Keep diagnostic evidence and explicit recovery of failed startups.
+    assert cli.get_logdir_resume(stub.name) == stub
+    assert stub_file.read_bytes() == before
+
+
+@pytest.mark.parametrize("role", ["user", "assistant"])
+def test_get_logdir_resume_keeps_turn_before_large_system_message(
+    runid: int, role: str
+) -> None:
+    real = _write_conversation(f"resume-large-{runid}")
+    log_file = real / "conversation.jsonl"
+    log_file.write_text(
+        json.dumps({"role": role, "content": ""})
+        + "\n"
+        + json.dumps({"role": "system", "content": "context " * 2000})
+        + "\n"
+    )
+
+    assert cli.get_logdir_resume() == real
+
+
+@pytest.mark.parametrize("workspace_scoped", [False, True])
+def test_get_logdir_resume_only_startup_stubs_errors(
+    tmp_path: Path, runid: int, workspace_scoped: bool
+) -> None:
+    workspace = tmp_path / "workspace"
+    stub = _write_conversation(f"resume-only-stub-{runid}", workspace=workspace)
+    (stub / "conversation.jsonl").write_text(
+        json.dumps({"role": "system", "content": 'Quoted roles: "user", "assistant"'})
+        + "\n"
+    )
+
+    with pytest.raises(ValueError, match="No previous conversations to resume"):
+        cli.get_logdir_resume(workspace=workspace if workspace_scoped else None)
+    assert cli.get_logdir_resume(stub.name) == stub
+
+
 def test_get_logdir_resume_random_filters_by_workspace(tmp_path: Path, runid: int):
     workspace_a = tmp_path / "workspace-a"
     workspace_b = tmp_path / "workspace-b"
@@ -2675,3 +2760,40 @@ def test_resume_reapplies_agent_profile(
     assert seen["initial_msgs"] == []
     assert seen["resume_msgs"] is not None
     assert seen["resume_msgs"][0].content.startswith("# Agent Profile: explorer")
+
+
+def test_stop_on_answer_requires_non_interactive(runner: CliRunner) -> None:
+    result = runner.invoke(
+        cli.main,
+        ["--stop-on-answer", "hello"],
+        input="context",
+        env={"PYTEST_CURRENT_TEST": None},
+    )
+    assert result.exit_code == 2
+    assert "--stop-on-answer requires --non-interactive" in result.output
+
+
+def test_stop_on_answer_env_allows_version(runner: CliRunner) -> None:
+    result = runner.invoke(cli.main, ["--version"], env={"GPTME_STOP_ON_ANSWER": "1"})
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_stop_on_answer_auto_noninteractive(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, explicit: bool
+) -> None:
+    seen = []
+
+    def fake_chat(*args: Any, **kwargs: Any) -> None:
+        seen.append(kwargs["stop_on_answer"])
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", fake_chat)
+    monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **kwargs: None)
+    result = runner.invoke(
+        cli.main,
+        [*(["--stop-on-answer"] if explicit else []), "hello"],
+        env={"PYTEST_CURRENT_TEST": None, "GPTME_STOP_ON_ANSWER": "1"},
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 0, result.output
+    assert seen == [explicit]

@@ -8,13 +8,18 @@ Most tests are unit tests that mock Docker to avoid requiring actual Docker runt
 
 import os
 import shlex
+import signal
 import subprocess
+import sys
 import tempfile
+import time
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, call, patch
 
 import pytest
 
+from gptme.eval import execenv
 from gptme.eval.execenv import (
     CLAUDE_CODE_ENV_PASSTHROUGH,
     DOCKER_ENV_PASSTHROUGH,
@@ -36,6 +41,246 @@ class TestSimpleExecutionEnv:
             stdout, stderr, exit_code = env.run("echo 'hello world'", silent=True)
             assert "hello world" in stdout
             assert exit_code == 0
+
+    @pytest.mark.parametrize(
+        ("platform_name", "group_missing"),
+        [
+            pytest.param("posix", False, id="process-group"),
+            pytest.param("posix", True, id="missing-process-group"),
+            pytest.param("nt", False, id="non-posix"),
+        ],
+    )
+    def test_run_timeout_cleanup(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        platform_name: str,
+        group_missing: bool,
+    ) -> None:
+        """A timeout kills the right processes before draining both pipes."""
+        command = "timed-out check"
+        process = Mock(pid=123, returncode=-9)
+        process.communicate.side_effect = [
+            subprocess.TimeoutExpired(command, timeout=30),
+            ("partial stdout", "partial stderr"),
+        ]
+        popen = Mock(return_value=process)
+        killpg = Mock(side_effect=ProcessLookupError if group_missing else None)
+        calls = Mock()
+        calls.attach_mock(process, "process")
+        calls.attach_mock(killpg, "killpg")
+
+        # Replace only execenv's module references, without spawning or signaling.
+        monkeypatch.setattr(
+            execenv,
+            "os",
+            SimpleNamespace(
+                name=platform_name,
+                environ=os.environ,
+                pathsep=os.pathsep,
+                killpg=killpg,
+            ),
+        )
+        monkeypatch.setattr(
+            execenv,
+            "subprocess",
+            SimpleNamespace(
+                Popen=popen,
+                PIPE=subprocess.PIPE,
+                TimeoutExpired=subprocess.TimeoutExpired,
+            ),
+        )
+        sigkill = 9
+        monkeypatch.setattr(
+            execenv, "signal", SimpleNamespace(SIGKILL=sigkill), raising=False
+        )
+
+        env = SimpleExecutionEnv(working_dir=tmp_path)
+        assert env.run(command) == ("partial stdout", "partial stderr", -9)
+
+        expected = [call.process.communicate(timeout=30)]
+        if platform_name == "posix":
+            expected.append(call.killpg(process.pid, sigkill))
+        if platform_name != "posix" or group_missing:
+            expected.append(call.process.kill())
+        assert calls.mock_calls == [
+            *expected,
+            call.process.communicate(timeout=execenv._DRAIN_TIMEOUT),
+        ]
+        popen.assert_called_once()
+        assert popen.call_args.kwargs.get("start_new_session", False) == (
+            platform_name == "posix"
+        )
+
+    @pytest.mark.slow
+    def test_run_timeout_kills_child_processes(self):
+        """A timed-out command must not leave a child holding its pipes open.
+
+        ``sleep 50`` is a child of the ``bash -c`` shell. Killing only the
+        shell leaves the child alive with stdout/stderr still connected, so
+        the follow-up ``communicate()`` blocks until the child exits and the
+        timeout is effectively ignored.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env = SimpleExecutionEnv(working_dir=Path(tmpdir))
+            start = time.monotonic()
+            stdout, stderr, exit_code = env.run("sleep 50; echo done", silent=True)
+            elapsed = time.monotonic() - start
+
+        assert elapsed < 45, (
+            f"run() took {elapsed:.1f}s despite the 30s timeout; "
+            "a child process kept the pipes open"
+        )
+        assert "done" not in stdout
+        assert exit_code != 0
+
+    @pytest.mark.parametrize("platform_name", ["posix", "nt"])
+    def test_run_timeout_drain_is_bounded(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        platform_name: str,
+    ) -> None:
+        """A leaked pipe after the kill yields partial output instead of hanging.
+
+        POSIX close() unblocks the parent. Windows close() can block on the
+        communicate() reader-thread lock, so that platform must skip it.
+        """
+        process = Mock(pid=123, returncode=-9)
+        process.communicate.side_effect = [
+            subprocess.TimeoutExpired("cmd", timeout=30),
+            subprocess.TimeoutExpired(
+                "cmd", timeout=execenv._DRAIN_TIMEOUT, output=b"out", stderr=b"err"
+            ),
+        ]
+        killpg = Mock()
+        monkeypatch.setattr(
+            execenv,
+            "os",
+            SimpleNamespace(
+                name=platform_name,
+                environ=os.environ,
+                pathsep=os.pathsep,
+                killpg=killpg,
+            ),
+        )
+        monkeypatch.setattr(execenv.subprocess, "Popen", Mock(return_value=process))
+        monkeypatch.setattr(
+            execenv, "signal", SimpleNamespace(SIGKILL=9), raising=False
+        )
+
+        env = SimpleExecutionEnv(working_dir=tmp_path)
+        assert env.run("cmd") == ("out", "err", -9)
+        if platform_name == "posix":
+            process.stdout.close.assert_called_once()
+            process.stderr.close.assert_called_once()
+            killpg.assert_called_once()
+        else:
+            process.stdout.close.assert_not_called()
+            process.stderr.close.assert_not_called()
+            process.kill.assert_called_once()
+        process.wait.assert_called_once()
+
+    def test_run_timeout_drain_unreaped_process_returns_nonzero(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A wait that also times out still returns a failure status, not None."""
+        process = Mock(pid=123, returncode=None)
+        process.communicate.side_effect = [
+            subprocess.TimeoutExpired("cmd", timeout=30),
+            subprocess.TimeoutExpired(
+                "cmd", timeout=execenv._DRAIN_TIMEOUT, output=b"", stderr=b""
+            ),
+        ]
+        process.wait.side_effect = subprocess.TimeoutExpired(
+            "cmd", timeout=execenv._DRAIN_TIMEOUT
+        )
+        monkeypatch.setattr(
+            execenv,
+            "os",
+            SimpleNamespace(
+                name="posix",
+                environ=os.environ,
+                pathsep=os.pathsep,
+                killpg=Mock(),
+            ),
+        )
+        monkeypatch.setattr(execenv.subprocess, "Popen", Mock(return_value=process))
+        monkeypatch.setattr(
+            execenv, "signal", SimpleNamespace(SIGKILL=9), raising=False
+        )
+
+        env = SimpleExecutionEnv(working_dir=tmp_path)
+        assert env.run("cmd") == ("", "", -9)
+
+    def test_run_keyboard_interrupt_kills_process_group(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Ctrl-C kills the check's own session, which the terminal can't reach."""
+        process = Mock(pid=123, returncode=-9)
+        process.communicate.side_effect = [KeyboardInterrupt, ("", "")]
+        killpg = Mock()
+        monkeypatch.setattr(
+            execenv,
+            "os",
+            SimpleNamespace(
+                name="posix",
+                environ=os.environ,
+                pathsep=os.pathsep,
+                killpg=killpg,
+            ),
+        )
+        monkeypatch.setattr(execenv.subprocess, "Popen", Mock(return_value=process))
+        monkeypatch.setattr(
+            execenv, "signal", SimpleNamespace(SIGKILL=9), raising=False
+        )
+
+        env = SimpleExecutionEnv(working_dir=tmp_path)
+        with pytest.raises(KeyboardInterrupt):
+            env.run("cmd")
+        killpg.assert_called_once_with(process.pid, 9)
+        assert process.communicate.call_count == 2
+        process.communicate.assert_called_with(timeout=execenv._DRAIN_TIMEOUT)
+
+    @pytest.mark.slow
+    @pytest.mark.skipif(os.name != "posix", reason="requires setsid/process groups")
+    def test_run_timeout_survives_setsid_child_holding_pipes(self):
+        """A child that escapes the process group must not hang run().
+
+        The background Python calls setsid(), so the group kill cannot reach
+        it, yet it keeps the inherited stdout/stderr pipes open. The drain
+        after the timeout must give up and return what was read.
+        """
+        # The child must outlive the threshold below, otherwise an unbounded
+        # communicate() would also return in time (once the child exits and
+        # closes the pipes) and the test could not tell the two apart.
+        threshold = 30 + execenv._DRAIN_TIMEOUT * 2 + 5
+        child = f"import os, time; os.setsid(); time.sleep({threshold * 2})"
+        command = (
+            f"{shlex.quote(sys.executable)} -c {shlex.quote(child)} & "
+            "echo started $!; sleep 100"
+        )
+        child_pid = None
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                env = SimpleExecutionEnv(working_dir=Path(tmpdir))
+                start = time.monotonic()
+                stdout, _stderr, exit_code = env.run(command, silent=True)
+                elapsed = time.monotonic() - start
+            if stdout.startswith("started "):
+                child_pid = int(stdout.split()[1])
+            assert elapsed < threshold, (
+                f"run() took {elapsed:.1f}s; a setsid child held the pipes open"
+            )
+            assert "started" in stdout
+            assert exit_code != 0
+        finally:
+            # The child escaped the group kill by design; reap it ourselves.
+            if child_pid is not None:
+                try:
+                    os.kill(child_pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
 
 class TestDockerExecutionEnv:

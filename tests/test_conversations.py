@@ -618,3 +618,65 @@ def test_unknown_chat_config_key_does_not_hide_other_conversations(logs_dir):
     assert set(found) == {"good", "bad"}
     assert found["bad"].name == "Bad"
     assert (bad / "config.toml").read_text() == config
+
+
+def test_count_messages_cache_sees_same_tick_writes(tmp_path):
+    """Appends and rewrites within one mtime tick must not return a cached count."""
+    import os
+
+    conv = tmp_path / "conversation.jsonl"
+    line = b'{"role": "user", "content": "' + b"x" * 200 + b'"}\n'
+    other = b'{"role": "user", "content": "' + b"y" * 200 + b'"}\n'
+    conv.write_bytes(line * 3)
+    ts = 1_800_000_000_000_000_000
+    os.utime(conv, ns=(ts, ts))
+    conversations_mod._count_messages.cache_clear()
+
+    def count() -> int:
+        st = conv.stat()
+        return conversations_mod._count_messages(
+            str(conv), st.st_mtime_ns, st.st_size, st.st_ino
+        )
+
+    assert count() == 3
+    with open(conv, "ab") as f:
+        f.write(line)
+    os.utime(conv, ns=(ts, ts))  # append landed in the same timestamp tick
+    assert count() == 4
+
+    # A rewrite (undo/edit) replaces the file through a temporary file. Here
+    # the replacement has the same size and timestamp but one message fewer.
+    tmp = tmp_path / "conversation.jsonl.tmp"
+    tmp.write_bytes(line * 2 + other[:-1] + b" " * len(line) + b"\n")
+    assert tmp.stat().st_size == conv.stat().st_size
+    os.utime(tmp, ns=(ts, ts))
+    os.replace(tmp, conv)
+    assert count() == 3
+
+
+def test_count_messages_cache_survives_large_listing(logs_dir: Path) -> None:
+    """Repeated scans of more than 256 large logs must not recount every file."""
+    messages: list[dict[str, object]] = [
+        {
+            "role": "user",
+            "content": "x" * 600,
+            "timestamp": "2026-01-01T00:00:00Z",
+        }
+    ] * 20
+    count = 300
+    for i in range(count):
+        conv_dir = _make_conversation(logs_dir, f"conv-{i:04d}", messages)
+        assert (conv_dir / "conversation.jsonl").stat().st_size > 8192
+
+    conversations_mod._count_messages.cache_clear()
+    try:
+        first = [meta.messages for meta in get_conversations(detail=False)]
+        after_first = conversations_mod._count_messages.cache_info()
+        second = [meta.messages for meta in get_conversations(detail=False)]
+        after_second = conversations_mod._count_messages.cache_info()
+        assert first == second == [20] * count
+        assert after_first.misses == count
+        assert after_second.misses == count, "second listing recounted unchanged logs"
+        assert after_second.hits == count
+    finally:
+        conversations_mod._count_messages.cache_clear()

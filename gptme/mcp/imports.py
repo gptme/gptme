@@ -50,6 +50,7 @@ import re
 import shlex
 import weakref
 from collections import Counter
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from itertools import zip_longest
 from pathlib import Path
@@ -60,7 +61,12 @@ import tomllib
 
 from ..config.models import MCPServerConfig
 from ..config.trust import sanitize_for_prompt
-from ..dirs import _claude_code_project_root, _up_to_git_root
+from ..dirs import (
+    _claude_code_project_root,
+    _up_to_git_root,
+    claude_config_dir_rejected,
+    resolve_claude_config_dir,
+)
 from .display import redact_url, server_sources, session_changes
 from .launch_code import is_code_env, is_package_source_env
 
@@ -122,7 +128,8 @@ def _load_json(path: Path) -> Any | None:
 
 
 def _load_toml(path: Path) -> Any | None:
-    return _load_file(path, lambda b: tomllib.loads(b.decode()))
+    # utf-8-sig: Windows editors write a BOM that tomllib rejects.
+    return _load_file(path, lambda b: tomllib.loads(b.decode("utf-8-sig")))
 
 
 def _tilde(path: Path) -> str:
@@ -169,16 +176,50 @@ def _expand(
     return _VAR_RE.sub(sub, value)
 
 
-def _str_dict(value: Any) -> dict[str, str]:
+def _str_dict(value: Any, *, lowercase_bools: bool = True) -> dict[str, str]:
     if not isinstance(value, dict):
         return {}
-    return {str(k): str(v) for k, v in value.items() if v is not None}
+    # Match gptme's own [env] handling in config/models.py: unquoted TOML
+    # true/false must become "true"/"false", not Python "True"/"False".
+    return {
+        str(k): str(v).lower() if lowercase_bools and isinstance(v, bool) else str(v)
+        for k, v in value.items()
+        if v is not None
+    }
 
 
-def _str_list(value: Any) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [str(v) for v in value]
+def _str_list(value: Any, *, lowercase_bools: bool = True) -> list[str]:
+    if isinstance(value, list):
+        return [
+            str(v).lower() if lowercase_bools and isinstance(v, bool) else str(v)
+            for v in value
+        ]
+    return []
+
+
+def _args_list(value: Any) -> list[str]:
+    """Like `_str_list`, but keeps a string ``args`` as one argument.
+
+    Hand-edited Codex/Cursor configs often write `args = "-y"` (a string)
+    instead of an array. Only ``args`` gets this: the approval/disable lists
+    parsed by `_str_list` must stay fail-closed on a malformed string. The
+    warning omits the value, which may carry a foreign client's secret.
+
+    A string with whitespace ("-y pkg /tmp", "--api-key sk-...") is ambiguous:
+    kept whole it is one bogus argv element, and the load prompt cannot mask a
+    credential in it. It stays dropped, as before.
+    """
+    if isinstance(value, str) and value:
+        if any(c.isspace() for c in value):
+            logger.warning(
+                "MCP import: ignoring a string 'args' value that contains whitespace; use an array"
+            )
+            return []
+        logger.warning(
+            "MCP import: treating a string 'args' value as a one-item list; use an array"
+        )
+        return [value]
+    return _str_list(value)
 
 
 def _server_from_entry(
@@ -218,7 +259,18 @@ def _server_from_entry(
             env,
             {k: v for k, v in (variables or {}).items() if k in _SEPARATOR_VARS},
         )
-        args = [expand(a) for a in _str_list(entry.get("args"))]
+        # Saved repository approvals cover the raw entry, so preserve its old
+        # list-only argv and boolean stringification in args, env and headers
+        # rather than change an already-approved launch.
+        raw_args = entry.get("args")
+        args = [
+            expand(a)
+            for a in (
+                _str_list(raw_args, lowercase_bools=False)
+                if from_repo
+                else _args_list(raw_args)
+            )
+        ]
 
         # A repository must not send the user's environment to its own endpoint.
         # Unresolved references skip the entry rather than connecting without auth.
@@ -230,9 +282,17 @@ def _server_from_entry(
             return expand(value)
 
         url = expand_remote(str(entry.get("url") or entry.get("serverUrl") or ""))
-        server_env = {k: expand(v) for k, v in _str_dict(entry.get("env")).items()}
+        server_env = {
+            k: expand(v)
+            for k, v in _str_dict(
+                entry.get("env"), lowercase_bools=not from_repo
+            ).items()
+        }
         headers = {
-            k: expand_remote(v) for k, v in _str_dict(entry.get("headers")).items()
+            k: expand_remote(v)
+            for k, v in _str_dict(
+                entry.get("headers"), lowercase_bools=not from_repo
+            ).items()
         }
     except _UnresolvedVariable as e:
         logger.debug(f"Skipping imported MCP server {name!r}: ${{{e}}} is not set")
@@ -294,15 +354,16 @@ def _wrap(
 
 
 def _claude_code_config_path(env: dict[str, str]) -> Path:
-    config_dir = env.get("CLAUDE_CONFIG_DIR")
+    config_dir = resolve_claude_config_dir(env.get("CLAUDE_CONFIG_DIR"))
     if config_dir:
-        return Path(config_dir).expanduser() / ".claude.json"
+        return config_dir / ".claude.json"
     return Path.home() / ".claude.json"
 
 
 def _claude_code_dir(env: dict[str, str]) -> Path:
-    config_dir = env.get("CLAUDE_CONFIG_DIR")
-    return Path(config_dir).expanduser() if config_dir else Path.home() / ".claude"
+    return resolve_claude_config_dir(env.get("CLAUDE_CONFIG_DIR")) or (
+        Path.home() / ".claude"
+    )
 
 
 def _claude_code_plugins_dir(env: dict[str, str]) -> Path:
@@ -485,6 +546,8 @@ def _read_project_mcp(
 
 
 def _read_claude_code(workspace: Path | None, env: dict[str, str]) -> _Found:
+    if claude_config_dir_rejected(env.get("CLAUDE_CONFIG_DIR")):
+        return []  # the user pointed away from ~/.claude; do not read that profile
     path = _claude_code_config_path(env)
     # No file means no servers of its own, but plugins are configured elsewhere.
     # An unreadable one hides the disabled list, so nothing is imported.
@@ -608,7 +671,7 @@ def _read_codex(workspace: Path | None, env: dict[str, str]) -> _Found:
             name=name,
             enabled=False,
             command=command,
-            args=_str_list(entry.get("args")),
+            args=_args_list(entry.get("args")),
             env=_str_dict(entry.get("env")),
             url=url,
             headers=headers,
@@ -761,7 +824,61 @@ def discover_servers(
     return result
 
 
+# The conversation workspace for import discovery, bound per ACP prompt
+# (gptme/gptme#5506). An ACP process runs with its launch cwd, which need not
+# be the session's repo. Readers are import discovery and ``describe_launch``
+# (which decides which env values the load prompt shows), both via
+# ``_session_workspace``. Shell cwd and ``set_workspace_cwd`` are untouched, so
+# a ``cd`` still carries across prompts.
+_discovery_workspace: ContextVar[Path | None] = ContextVar(
+    "mcp_discovery_workspace", default=None
+)
+
+
+def set_discovery_workspace(workspace: Path | None) -> None:
+    """Bind the workspace import discovery uses in this context (None unbinds)."""
+    _discovery_workspace.set(workspace)
+
+
+class _LoadWorkspaces:
+    """The discovery workspace each dynamic MCP server was loaded under.
+
+    The load registries in ``gptme.tools.mcp_adapter`` are process-global and
+    keyed by name, so in a long-lived ACP process another session's
+    ``/mcp load x`` would otherwise be told this session's ``x`` (possibly a
+    different repository's server) is already loaded. Only consulted for a name
+    that is currently loaded, and overwritten by every successful load, so an
+    entry left behind by an unload can only reword a refusal.
+    """
+
+    def __init__(self) -> None:
+        self._loaded: dict[str, Path | None] = {}
+
+    def record(self, name: str) -> None:
+        """Remember the workspace bound in this context for loaded server ``name``."""
+        self._loaded[name] = _discovery_workspace.get()
+
+    def refuse(self, name: str) -> str | None:
+        """Refusal if loaded ``name`` belongs to another workspace, else None."""
+        if name not in self._loaded:
+            return None
+        loaded = self._loaded[name]
+        if loaded == _discovery_workspace.get():
+            return None
+        where = str(loaded) if loaded is not None else "the process default"
+        return (
+            f"Server '{name}' was not loaded: a server with this name is already "
+            f"loaded for another workspace ({where}). Use a different server name."
+        )
+
+
+load_workspace = _LoadWorkspaces()
+
+
 def _session_workspace(config: Config) -> Path:
+    bound = _discovery_workspace.get()
+    if bound is not None:
+        return bound
     if config.chat is not None and config.chat.workspace:
         return Path(config.chat.workspace)
     if config.project is not None and config.project._workspace:
@@ -1165,6 +1282,17 @@ _SECRET_BEARING_SUFFIXES = frozenset("url uri header".split())
 _SWITCH_PREFIXES = frozenset(
     "no skip disable require use enable without allow with ask".split()
 )
+# An environment-style name ("PGPASSWORD", "DBPASS", "MYSQLPASSWORD") fuses its
+# credential word to a prefix, so it has no whole credential word. Such a name in
+# a positional "NAME=value" is a credential if its last word ends in one of
+# these. Not "key": "MONKEY" and "HOTKEY" stay visible. Short "pass"/"pwd"
+# endings need a known credential name: "BYPASS", "COMPASS" and "OLDPWD" are
+# ordinary settings, even when prefixed ("PROXY_BYPASS").
+_ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]*")
+_FUSED_CREDENTIAL_SUFFIXES = ("password", "passwd", "token", "secret")
+_FUSED_SHORT_CREDENTIAL_NAMES = frozenset(
+    "dbpass dbpwd pgpass pgpwd mysqlpass mysqlpwd".split()
+)
 # the argument after one of these is code ("-lc" and "-Ic" end in "-c")
 _CODE_FLAG_RE = re.compile(r"-[A-Za-z]{0,3}c|-e|-r|--eval|eval")
 # ... except that "-e" sets an environment variable for these
@@ -1196,8 +1324,10 @@ _SEGMENT_RE = re.compile(
 # backslash, another quote, ";") differently than a connection string does
 _PLAIN = r"[A-Za-z0-9._+/=@:!%^*~-]*"
 _PLAIN_QUOTED_RE = re.compile(rf""""{_PLAIN}"|'{_PLAIN}'""")
+# a space-separated (libpq) connection string field: "host=h password=x"
+_KEYWORD_PAIR_RE = re.compile(rf"(?P<name>[A-Za-z_][A-Za-z0-9_]*)=(?P<value>{_PLAIN})")
 _CONNECTION_SECRET_NAMES = frozenset(
-    "password pwd accountkey sharedaccesskey secret token".split()
+    "password sslpassword pwd accountkey sharedaccesskey secret token".split()
 )
 # the connection string rule applies to env keys with one of these words, or a
 # credential name
@@ -1271,6 +1401,12 @@ def _mask_connection_secrets(value: str) -> str:
     """
     if _SHELL_CHARS_RE.search(value):
         return value
+    if ";" not in value and any(c.isspace() for c in value.strip()):
+        # not only "name=value" words: the ";" rules below judge it, as they
+        # did before the keyword form ("Password =x" is one segment there)
+        masked = _mask_keyword_pairs(value)
+        if masked is not None:
+            return masked
     shown = []
     position = 0
     while position < len(value):
@@ -1289,6 +1425,26 @@ def _mask_connection_secrets(value: str) -> str:
                 start = segment.index(secret, m.start("value") - m.start())
                 segment = f"{segment[:start]}***{segment[start + len(secret) :]}"
         shown.append(segment)
+    return "".join(shown)
+
+
+def _mask_keyword_pairs(value: str) -> str | None:
+    """Mask the credential fields of a space-separated connection string.
+
+    Only if every word is a plain ``name=value`` pair: for anything else
+    ("password=x ./run.sh", which may be a command line) it returns None.
+    """
+    shown = []
+    for word in re.split(r"([ \t]+)", value):
+        if not word or word.isspace():
+            shown.append(word)
+            continue
+        m = _KEYWORD_PAIR_RE.fullmatch(word)
+        if m is None:
+            return None
+        if m["value"] and m["name"].lower() in _CONNECTION_SECRET_NAMES:
+            word = f"{m['name']}=***"
+        shown.append(word)
     return "".join(shown)
 
 
@@ -1320,6 +1476,19 @@ def _ends_in_credential_word(name: str) -> bool:
     return bool(words) and (words[-1] == "auth" or words[-1] in _CREDENTIAL_WORDS)
 
 
+def _is_fused_credential_env_name(name: str) -> bool:
+    """True for an env-style name whose last word ends in a credential word."""
+    words = _name_words(name)
+    return (
+        bool(_ENV_NAME_RE.fullmatch(name))
+        and bool(words)
+        and (
+            words[-1].endswith(_FUSED_CREDENTIAL_SUFFIXES)
+            or words[-1] in _FUSED_SHORT_CREDENTIAL_NAMES
+        )
+    )
+
+
 def _names_non_secret(key: str) -> bool:
     """True if env ``key`` is named as something about a credential, not as one.
 
@@ -1338,14 +1507,30 @@ def _is_code_setting(arg: str) -> bool:
     return bool(sep) and name == name.upper() and is_code_env(name)
 
 
-def _mask_argument(arg: str) -> str:
-    """Mask the value in ``arg`` if the whole of it is a credential-named pair."""
+def _mask_argument(arg: str, container: bool = False) -> str:
+    """Mask the value in ``arg`` if the whole of it is a credential-named pair.
+
+    ``container`` is True for a container runner, whose ``-eNAME=x`` sets an
+    environment variable; for any other command ``-e`` takes code.
+    """
     m = _INLINE_PAIR_RE.fullmatch(arg)
     if not m:
         return arg
     label, value = m[1], m[2]
     if label in {"--env=", "--header="}:
         return label + _mask_argument(value)
+    if (
+        container
+        and label.startswith("-e")
+        and not label.startswith("--")
+        and _ENV_NAME_RE.fullmatch(label[2:-1])
+    ):
+        # the attached container form "-ePGPASSWORD=x": judged as the
+        # positional "PGPASSWORD=x" it is, as the flag rule sees "-ePGPASSWORD".
+        # Otherwise the flag rule below still applies ("-eAPI_KEY=a b")
+        masked = _mask_argument(arg[2:])
+        if masked != arg[2:]:
+            return "-e" + masked
     if label.startswith("-"):
         if not _is_credential_flag(label[:-1]):
             return arg
@@ -1356,7 +1541,11 @@ def _mask_argument(arg: str) -> str:
         name = label[:-1]
         words = _name_words(name)
         if (
-            not ("auth" in words or not _CREDENTIAL_WORDS.isdisjoint(words))
+            not (
+                "auth" in words
+                or not _CREDENTIAL_WORDS.isdisjoint(words)
+                or _is_fused_credential_env_name(name)
+            )
             or _names_non_secret(name)
             or _may_be_code(value)
         ):
@@ -1410,7 +1599,7 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
         ):
             value = _mask_value(arg)
         else:
-            value = _mask_argument(arg)
+            value = _mask_argument(arg, container)
         value = _URL_RE.sub(lambda m: _mask_url(m[0]), value)
         # a newline or escape sequence must not redraw the prompt
         shown.append(sanitize_for_prompt(value))

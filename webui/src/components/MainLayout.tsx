@@ -23,7 +23,6 @@ import { AgentsView } from '@/components/AgentsView';
 import { AgentOverview } from '@/components/AgentOverview';
 import { appRoutes } from '@/appRoutes';
 import { WorkspacesView } from '@/components/WorkspacesView';
-import { useToast } from '@/components/ui/use-toast';
 import {
   APP_TITLE,
   applyWindowTitle,
@@ -31,7 +30,6 @@ import {
   type WindowSessionDescriptor,
 } from '@/utils/title';
 import { useSettings } from '@/contexts/SettingsContext';
-import { toastStepStartError } from '@/utils/stepErrorHandling';
 import { agentRoute, chatRoute } from '@/utils/routes';
 import { useQueryClient } from '@tanstack/react-query';
 import { useConversationsInfiniteQuery } from '@/hooks/useConversationsInfiniteQuery';
@@ -70,7 +68,6 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const stepParam = searchParams.get('step');
   const serverParam = searchParams.get('server');
   const splitParam = searchParams.get('split');
   const externalParam = searchParams.get('external');
@@ -79,10 +76,8 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     const ids = splitParam.split(',').filter(Boolean).slice(0, 2);
     return ids.length === 2 ? (ids as [string, string]) : null;
   }, [splitParam]);
-  const { api, isConnected$ } = useApi();
-  const { toast } = useToast();
+  const { api } = useApi();
   const queryClient = useQueryClient();
-  const isConnected = use$(isConnected$);
   const connectionStatus = useConnectionStatus();
   const conversation$ = useObservable<ConversationSummary | undefined>(undefined);
   const selectedTaskId = taskId;
@@ -162,39 +157,6 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   // practice the next conversation-list refetch, seconds later).
   const currentConversation = use$(conversation$);
 
-  // Handle step parameter for auto-generation
-  useEffect(() => {
-    if (stepParam === 'true' && conversationId && isConnected) {
-      console.log(`[MainLayout] Step parameter detected for ${conversationId}`);
-
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const checkAndStart = () => {
-        const conversation = conversations$.get(conversationId);
-        if (conversation?.isConnected.get()) {
-          console.log(
-            `[MainLayout] Conversation ${conversationId} is connected, starting generation`
-          );
-
-          api.step(conversationId).catch((error) => {
-            console.error('[MainLayout] Failed to start generation:', error);
-            toastStepStartError(toast, error);
-          });
-
-          const newSearchParams = new URLSearchParams(searchParams);
-          newSearchParams.delete('step');
-          const queryString = newSearchParams.toString();
-          const url = chatRoute(conversationId, queryString);
-          navigate(url, { replace: true });
-        } else {
-          timer = setTimeout(checkAndStart, 100);
-        }
-      };
-
-      checkAndStart();
-      return () => clearTimeout(timer);
-    }
-  }, [stepParam, conversationId, isConnected, api, navigate, searchParams, toast]);
-
   // Fetch conversations from primary server
   const { data, isError, error, isLoading, isFetching, fetchNextPage, hasNextPage, refetch } =
     useConversationsInfiniteQuery();
@@ -206,8 +168,6 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   // Bare deep links can resolve to a secondary server once its list loads.
   // Wait for the primary list before making a provisional secondary match
   // authoritative, then pin the same owner used by ConversationContent.
-  // Let auto-generation consume step=true first: two replace navigations from
-  // the same render would otherwise restore the already-consumed step flag.
   useEffect(() => {
     if (
       !conversationId ||
@@ -221,7 +181,6 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
           ))) ||
       currentConversation?.id !== conversationId ||
       !currentConversation.serverId ||
-      stepParam === 'true' ||
       serverParam ||
       externalParam ||
       splitParam
@@ -238,7 +197,6 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     hasNextPage,
     registry.activeServerId,
     currentConversation,
-    stepParam,
     serverParam,
     externalParam,
     splitParam,

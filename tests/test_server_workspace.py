@@ -1107,6 +1107,20 @@ class TestRawFileIsolation:
         assert response.mimetype == expected_mimetype
         assert response.data == body.encode()
 
+    def test_files_workspace_prefix_resolves_through_symlink(
+        self, client: FlaskClient, workspace_conv
+    ):
+        """`<logdir>/workspace` is a symlink out of the logdir, so `workspace/x`
+        must fall back to the workspace instead of returning 400."""
+        conv_id = workspace_conv["conversation_id"]
+        base = f"/api/v2/conversations/{conv_id}/files"
+        response = client.get(f"{base}/workspace/readme.txt")
+        assert response.status_code == 200
+        assert response.data == b"Hello World"
+        # A prefixed path that escapes the workspace is still refused.
+        response = client.get(f"{base}/workspace/..%2Foutside.txt")
+        assert response.status_code == 400
+
     def test_pdf_served_inline_without_sandbox(
         self, client: FlaskClient, workspace_conv
     ):

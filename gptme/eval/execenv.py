@@ -4,6 +4,7 @@ import logging
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,9 @@ from .claude_code_cli import claude_code_tool_args
 from .filestore import Files, FileStore
 
 logger = logging.getLogger(__name__)
+
+# Seconds to wait for output pipes to close after killing a timed-out check.
+_DRAIN_TIMEOUT = 5
 
 
 def _decode(data: str | bytes | None) -> str:
@@ -78,6 +82,57 @@ class SimpleExecutionEnv(FileStore, ExecutionEnv):
         if self._bin_dir and self._bin_dir.exists():
             shutil.rmtree(self._bin_dir, ignore_errors=True)
 
+    @staticmethod
+    def _kill_process_group(p: "subprocess.Popen") -> None:
+        """SIGKILL the check's process group (or just the shell off POSIX)."""
+        if os.name == "posix":
+            try:
+                # start_new_session makes the shell the group leader, so
+                # its pid is also the process-group id. Killing the group
+                # reaches children even if the shell itself already exited.
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                p.kill()
+        else:
+            p.kill()
+
+    @staticmethod
+    def _drain_after_kill(p: "subprocess.Popen") -> tuple[str, str]:
+        """Collect output after a kill without blocking on leaked pipes.
+
+        A descendant that called setsid() escapes the process-group kill and
+        may keep stdout/stderr open indefinitely, so an unbounded
+        communicate() would hang. Give up after a short grace period and
+        return whatever was read.
+        """
+        try:
+            stdout, stderr = p.communicate(timeout=_DRAIN_TIMEOUT)
+        except subprocess.TimeoutExpired as e:
+            logger.warning(
+                "Check output pipes still open %ss after kill; "
+                "returning partial output",
+                _DRAIN_TIMEOUT,
+            )
+            stdout, stderr = _decode(e.output), _decode(e.stderr)
+            # communicate() on Windows reads pipes on background threads.
+            # After TimeoutExpired those threads still hold the stream lock,
+            # so close() waits for them — and they wait for the descendant
+            # to drop the pipe. That hang is the bug this drain exists to
+            # prevent. POSIX close() does not take that lock; it is what
+            # releases the parent from a leaked fd.
+            if os.name == "posix":
+                for pipe in (p.stdout, p.stderr):
+                    if pipe is not None:
+                        try:
+                            pipe.close()
+                        except OSError:
+                            pass
+            try:
+                p.wait(timeout=_DRAIN_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                pass
+        return stdout, stderr
+
     def run(self, command, silent=True) -> tuple[str, str, int]:
         if not silent:
             print("\n--- Start of run ---")
@@ -95,6 +150,7 @@ class SimpleExecutionEnv(FileStore, ExecutionEnv):
             cwd=self.working_dir,
             env=env,
             text=True,
+            start_new_session=os.name == "posix",
         )
         if not silent:
             print("$", command)
@@ -106,8 +162,17 @@ class SimpleExecutionEnv(FileStore, ExecutionEnv):
         except subprocess.TimeoutExpired:
             if not silent:
                 print("Timeout!")
-            p.kill()
-            stdout_full, stderr_full = p.communicate()
+            # The shell's child processes inherit the stdout/stderr pipes, so
+            # killing only the shell leaves communicate() blocked until they
+            # exit. Kill the whole process group instead.
+            self._kill_process_group(p)
+            stdout_full, stderr_full = self._drain_after_kill(p)
+        except KeyboardInterrupt:
+            # start_new_session puts the check outside the terminal's
+            # foreground process group, so Ctrl-C no longer reaches it.
+            self._kill_process_group(p)
+            self._drain_after_kill(p)
+            raise
 
         if not silent:
             if stdout_full:
@@ -115,8 +180,15 @@ class SimpleExecutionEnv(FileStore, ExecutionEnv):
             if stderr_full:
                 print(stderr_full, end="")
             print("--- Finished run ---\n")
-        assert p.returncode is not None
-        return stdout_full, stderr_full, p.returncode
+        if p.returncode is None:
+            # Drain gave up while the shell was still unreaped (stuck in
+            # uninterruptible I/O, or the non-POSIX kill only targeting the
+            # shell). A defined failure status beats AssertionError, and
+            # under python -O the old assert would have returned None.
+            returncode = -signal.SIGKILL if os.name == "posix" else 1
+        else:
+            returncode = p.returncode
+        return stdout_full, stderr_full, returncode
 
 
 class DockerExecutionEnv(ExecutionEnv):

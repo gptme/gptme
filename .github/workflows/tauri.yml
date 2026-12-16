@@ -712,8 +712,9 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_INPUT: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="$TAG_INPUT"
           if ! RELEASE_ID=$(gh api "repos/${{ github.repository }}/releases/tags/${TAG}" --jq '.id'); then
             echo "::error::No GitHub release found for tag ${TAG}. The release must be created first (release.yml does this before triggering builds)."
             exit 1
@@ -821,6 +822,15 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+          # Serve Gradle/Kotlin deps from cache: cold resolution against Maven
+          # Central has hit HTTP 429 (Too Many Requests) and failed the build.
+          # Cargo.lock is in the key because tauri/tauri-plugin Android library
+          # gradle files live in ~/.cargo/registry, not gen/android.
+          cache: 'gradle'
+          cache-dependency-path: |
+            tauri/src-tauri/gen/android/**/*.gradle*
+            tauri/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties
+            tauri/src-tauri/Cargo.lock
 
       - name: Install Android NDK 27
         run: |

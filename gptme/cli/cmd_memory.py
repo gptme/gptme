@@ -237,6 +237,8 @@ def memory_save(
 ):
     """Save an entry. The body is read from --body-file or from stdin when piped.
 
+    Updating an entry without supplying a body keeps its existing body.
+
     Example:
 
     \b
@@ -257,13 +259,15 @@ def memory_save(
             raise click.BadParameter(
                 "type is reserved; use --type", param_hint="--metadata"
             )
+    # None means "no body supplied": an update keeps the existing one.
+    body = None
     if body_file:
         with open(body_file, encoding="utf-8") as f:
             body = f.read()
     elif not sys.stdin.isatty():
         body = sys.stdin.read()
-    else:
-        body = ""
+        if not body.strip():
+            body = None
     from ..memory.schema import MemoryParseError, parse_entry  # fmt: skip
 
     store = _store()

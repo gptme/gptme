@@ -41,11 +41,14 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAu
 from pydantic import AnyUrl, ValidationError
 
 from ..dirs import get_config_dir
+from ..util.file_write import fsync_directory
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Iterator
 
     import httpx
+
+    from ..config import MCPServerConfig
 
 logger = logging.getLogger(__name__)
 
@@ -138,23 +141,50 @@ def _token_write_lock(path: Path) -> Iterator[None]:
 class FileTokenStorage(TokenStorage):
     """Persist client registration and tokens as one private JSON file.
 
-    A read error is treated as "no credentials yet" rather than a hard failure:
-    a truncated file should cost one extra authorization, not a broken config.
-    Writes go through a private temporary file and ``os.replace`` so a crash
-    cannot leave half a token file behind.
+    A corrupt or undecodable file is treated as "no credentials yet" rather
+    than a hard failure: a truncated file should cost one extra authorization,
+    not a broken config. A transient read error (EIO) fails a write instead, so
+    a flaky disk cannot wipe or silently drop a valid token. An unreadable file
+    (EACCES) is persistent, so a write replaces it.
+
+    An unreadable file also hides which registration it holds, so the write
+    that replaces it cannot check for a newer one. It publishes this session's
+    registration together with the tokens issued under it, a pair the provider
+    has just accepted. If another session had registered a newer client in the
+    meantime, that pair overwrites it, and the other session's later token
+    writes are refused as a registration change: it keeps its tokens in memory,
+    and the next start uses the published pair. Refusing the write instead
+    would leave the file unreadable and drop a refresh token the provider may
+    already have rotated.
+    Writes are fsynced to a private temporary file, then published with
+    ``os.replace`` so a crash cannot leave half a token file behind. The
+    directory is synced best effort after the replace for power-loss durability
+    on filesystems where directory fsync is supported and succeeds.
     """
 
     def __init__(self, path: Path) -> None:
         self.path = path
         # The client this session's tokens belong to.
         self._client_id: str | None = None
+        # The registration this session's tokens belong to, kept so a file that
+        # becomes unreadable can be rebuilt with it instead of orphaning tokens.
+        self._client_info: dict | None = None
 
-    def _read(self) -> dict:
+    def _read(self, *, strict: bool = False) -> dict:
         try:
             raw = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return {}
         except OSError as e:
+            if strict:
+                # Writers merge into the stored data, so "unreadable" must not
+                # become "empty": that would drop tokens the file still holds.
+                # A PermissionError propagates unchanged: _write treats it as
+                # persistent and replaces the file. Anything else names the
+                # file, since the caller may only ever see this message.
+                if isinstance(e, PermissionError):
+                    raise
+                raise OSError(e.errno, f"{e.strerror} reading {self.path}") from e
             logger.warning(f"MCP OAuth: cannot read {self.path}: {e}")
             return {}
         except UnicodeDecodeError:
@@ -171,10 +201,25 @@ class FileTokenStorage(TokenStorage):
 
     def _write(self, key: str, value: dict) -> None:
         with _token_write_lock(self.path):
-            data = self._read()
+            unreadable = False
+            try:
+                data = self._read(strict=True)
+            except PermissionError as e:
+                # Persistent: nothing stored can be lost, so replace the file.
+                logger.warning(f"MCP OAuth: cannot read {self.path}: {e}")
+                data, unreadable = {}, True
+                if self._client_info:
+                    data["client_info"] = self._client_info
             stored = data.get("client_info")
             stored_id = stored.get("client_id") if isinstance(stored, dict) else None
-            if key == "tokens" and self._client_id and stored_id != self._client_id:
+            # An unreadable file says nothing about the registration, so it must
+            # not discard a token this session's client was just issued.
+            if (
+                key == "tokens"
+                and self._client_id
+                and not unreadable
+                and stored_id != self._client_id
+            ):
                 # Validate and save under the same cross-process lock.
                 logger.debug(
                     "MCP OAuth: registration changed, not caching these tokens"
@@ -192,10 +237,15 @@ class FileTokenStorage(TokenStorage):
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump(data, fh, indent=2)
+                # The provider may already have spent the old refresh token, so
+                # the new one must be on disk before it replaces the old file.
+                fh.flush()
+                os.fsync(fh.fileno())
             os.replace(tmp_name, self.path)
         except BaseException:
             Path(tmp_name).unlink(missing_ok=True)
             raise
+        fsync_directory(self.path.parent)
         # mkstemp already creates 0600; chmod keeps it after replacement on
         # platforms where the mode survives the rename differently.
         try:
@@ -223,6 +273,7 @@ class FileTokenStorage(TokenStorage):
         try:
             info = OAuthClientInformationFull.model_validate(raw)
             self._client_id = info.client_id
+            self._client_info = raw
             return info
         except ValidationError:
             logger.warning(f"MCP OAuth: ignoring malformed client info in {self.path}")
@@ -230,9 +281,9 @@ class FileTokenStorage(TokenStorage):
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
         self._client_id = client_info.client_id
-        self._write(
-            "client_info", client_info.model_dump(mode="json", exclude_none=True)
-        )
+        dumped = client_info.model_dump(mode="json", exclude_none=True)
+        self._client_info = dumped
+        self._write("client_info", dumped)
 
     def registered_port(self) -> int | None:
         """Port of the loopback redirect URI in the stored registration, if any."""
@@ -243,6 +294,86 @@ class FileTokenStorage(TokenStorage):
             if match and 1024 <= int(match["port"]) <= 65535:
                 return int(match["port"])
         return None
+
+
+@dataclass(frozen=True)
+class StaticOAuthClient:
+    """An OAuth client registered by the user with the server's provider.
+
+    Used for servers that do not support dynamic client registration. The
+    registration names a fixed loopback redirect URI, so the port is fixed too.
+    """
+
+    client_id: str
+    redirect_port: int
+    client_secret: str | None = None
+
+    def redirect_uri(self) -> str:
+        return f"http://127.0.0.1:{self.redirect_port}{_CALLBACK_PATH}"
+
+    def client_info(self) -> OAuthClientInformationFull:
+        return OAuthClientInformationFull(
+            client_id=self.client_id,
+            client_secret=self.client_secret,
+            redirect_uris=[AnyUrl(self.redirect_uri())],
+            grant_types=["authorization_code", "refresh_token"],
+            response_types=["code"],
+            token_endpoint_auth_method=(
+                "client_secret_post" if self.client_secret else "none"
+            ),
+        )
+
+
+class StaticClientTokenStorage(FileTokenStorage):
+    """Token storage whose client is the configured one, never a registration.
+
+    The SDK registers a client whenever storage has none, so returning the
+    configured client here is what keeps it from registering. The client is
+    recorded in the file (without its secret) so tokens issued to another
+    client, such as one from an earlier config, are discarded rather than sent.
+    """
+
+    def __init__(self, path: Path, client: StaticOAuthClient) -> None:
+        super().__init__(path)
+        self._static = client
+
+    async def get_tokens(self) -> OAuthToken | None:
+        # The SDK reads tokens before client info. Check both from one snapshot
+        # so a changed configured client cannot receive the old client's tokens.
+        data = self._read()
+        info = data.get("client_info")
+        if (
+            not isinstance(info, dict)
+            or info.get("client_id") != self._static.client_id
+        ):
+            return None
+        raw = data.get("tokens")
+        if not isinstance(raw, dict):
+            return None
+        try:
+            return OAuthToken.model_validate(raw)
+        except ValidationError:
+            logger.warning(f"MCP OAuth: ignoring malformed tokens in {self.path}")
+            return None
+
+    async def get_client_info(self) -> OAuthClientInformationFull | None:
+        info = self._static.client_info()
+        dumped = info.model_dump(
+            mode="json", exclude_none=True, exclude={"client_secret"}
+        )
+        stored = self._read().get("client_info")
+        self._client_id = info.client_id
+        self._client_info = dumped
+        if not isinstance(stored, dict) or stored != dumped:
+            self._write("client_info", dumped)
+        return info
+
+    async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
+        # Never replace the configured client with a registration.
+        return None
+
+    def registered_port(self) -> int | None:
+        return self._static.redirect_port
 
 
 class _CallbackServer(ThreadingHTTPServer):
@@ -433,7 +564,8 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                 next_request = await flow.asend(response)
         except StopAsyncIteration:
             return
-        except OAuthFlowError as e:
+        except (OAuthFlowError, OSError) as e:
+            # OSError: token storage failed (e.g. EIO while saving a refresh).
             self._errors.append(e)
             raise
         finally:
@@ -472,6 +604,7 @@ def build_oauth_provider(
     timeout: float = DEFAULT_FLOW_TIMEOUT_S,
     config_dir: Path | None = None,
     can_prompt: bool | None = None,
+    static_client: StaticOAuthClient | None = None,
 ) -> OAuthHandler | None:
     """Build the ``httpx`` auth handler for one MCP HTTP server.
 
@@ -481,13 +614,25 @@ def build_oauth_provider(
     if not oauth_enabled():
         return None
 
-    storage = FileTokenStorage(
-        token_storage_path(server_name, url, config_dir=config_dir)
+    path = token_storage_path(server_name, url, config_dir=config_dir)
+    if static_client:
+        # Never mistake a configured client (whose secret is intentionally not
+        # persisted) for a reusable DCR registration after removing the config.
+        path = path.with_name(f"{path.stem}-static{path.suffix}")
+    storage = (
+        StaticClientTokenStorage(path, static_client)
+        if static_client
+        else FileTokenStorage(path)
     )
     # Servers may match the redirect URI exactly, port included.
     receiver = LoopbackReceiver(port=storage.registered_port())
+    # Cached access/refresh tokens need no listener at the registered port.
+    # Keep the configured URI in metadata, even if another session holds it.
+    redirect_uri = (
+        static_client.redirect_uri() if static_client else receiver.redirect_uri
+    )
     metadata = OAuthClientMetadata(
-        redirect_uris=[AnyUrl(receiver.redirect_uri)],
+        redirect_uris=[AnyUrl(redirect_uri)],
         client_name="gptme",
         grant_types=["authorization_code", "refresh_token"],
         response_types=["code"],
@@ -497,6 +642,21 @@ def build_oauth_provider(
     errors: list[Exception] = []
 
     async def redirect_handler(authorization_url: str) -> None:
+        nonlocal receiver
+        if static_client and receiver.redirect_uri != static_client.redirect_uri():
+            # The other session may have exited since we loaded cached tokens.
+            receiver.close()
+            receiver = LoopbackReceiver(port=static_client.redirect_port)
+            handler.receiver = receiver
+        if static_client and receiver.redirect_uri != static_client.redirect_uri():
+            receiver.close()
+            error = OAuthLoginUnavailable(
+                f"MCP server '{server_name}': port {static_client.redirect_port} "
+                "(oauth_redirect_port) is in use; close the other authorizing "
+                "session before signing in again"
+            )
+            errors.append(error)
+            raise error
         if not interactive:
             receiver.close()
             error = OAuthLoginUnavailable(
@@ -536,7 +696,53 @@ def build_oauth_provider(
         errors=errors,
         can_reauthorize=interactive,
     )
-    return OAuthHandler(provider=provider, receiver=receiver, errors=errors)
+    handler = OAuthHandler(provider=provider, receiver=receiver, errors=errors)
+    return handler
+
+
+def static_oauth_client(server: MCPServerConfig) -> StaticOAuthClient | None:
+    """The pre-registered client; secret references require a matching user entry."""
+    if not oauth_enabled() or not server.oauth_client_id:
+        return None
+    port = server.oauth_redirect_port
+    if not isinstance(port, int) or not 1024 <= port <= 65535:
+        raise MCPOAuthError(
+            f"MCP server '{server.name}': oauth_client_id needs oauth_redirect_port "
+            "(1024-65535), the port of the redirect URI registered for the client"
+        )
+    secret = None
+    if server.oauth_client_secret_env:
+        from ..config.models import mcp_server_destination
+        from ..config.user import load_user_config
+
+        # Read the durable user layer, not the merged/in-memory user config:
+        # project and imported definitions must not select arbitrary process secrets.
+        user_mcp = load_user_config().mcp
+        approved = (
+            next((s for s in user_mcp.servers if s.name == server.name), None)
+            if user_mcp
+            else None
+        )
+        if (
+            approved is None
+            or mcp_server_destination(approved) != mcp_server_destination(server)
+            or approved.oauth_client_id != server.oauth_client_id
+            or approved.oauth_redirect_port != server.oauth_redirect_port
+            or approved.oauth_client_secret_env != server.oauth_client_secret_env
+        ):
+            raise MCPOAuthError(
+                f"MCP server '{server.name}': oauth_client_secret_env requires a "
+                "matching server and OAuth client in your user config"
+            )
+        secret = os.environ.get(server.oauth_client_secret_env)
+        if not secret:
+            raise MCPOAuthError(
+                f"MCP server '{server.name}': environment variable "
+                f"{server.oauth_client_secret_env} (oauth_client_secret_env) is not set"
+            )
+    return StaticOAuthClient(
+        client_id=server.oauth_client_id, redirect_port=port, client_secret=secret
+    )
 
 
 def close_oauth_provider(handler: OAuthHandler | None) -> None:

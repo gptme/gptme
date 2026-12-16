@@ -197,7 +197,9 @@ def agent_card() -> flask.Response:
     try:
         return _json_response(_agent_card())
     except ValueError:
-        return _json_response({"error": "Invalid trusted mount prefix"}, status=400)
+        return _json_response(
+            {"error": "Invalid A2A endpoint configuration"}, status=400
+        )
 
 
 def _request_jsonrpc() -> dict[str, Any] | A2AError:
@@ -554,8 +556,8 @@ def _run_task_blocking(
                     session.step_lock.release()
                 handle(events)
                 return
-            session.event_flag.clear()
-            session.event_flag.wait(timeout=0.1)
+            # Leave event_flag to the SSE streams that share it (gptme/gptme#5148).
+            session.wait_for_events(event_index, timeout=0.1)
     except Exception as exc:
         # Persist the failure so a later GetTask (after the session is GC'd)
         # can still report TASK_STATE_FAILED instead of WORKING/COMPLETED.

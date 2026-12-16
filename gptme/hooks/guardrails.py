@@ -367,6 +367,9 @@ def _substitution_read_secret(cmd: str, workspace: Path | None) -> str | None:
     return None
 
 
+_SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
+
+
 def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | None:
     """Return the first token in ``cmd`` that looks like a secret path, or None."""
     import shlex
@@ -411,15 +414,15 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
                 if _links_to_secret(linked, workspace):
                     return linked
             # A short option can carry a dash-named value without a separator
-            # (`ssh -F-notes`, `xargs -a-notes`). Do not split ordinary flag
-            # clusters such as `-la` into an unrelated file name `a`.
-            elif (
-                not is_operand
-                and len(token) > 3
-                and token[1].isalpha()
-                and token[2] == "-"
-            ):
-                linked = operand[2:]
+            # (`ssh -F-notes`, `xargs -a-notes`), including after other
+            # switches in a cluster (`xargs -ra-notes`, `tar -xf-notes`).
+            # Each dash after the leading alphanumerics starts a candidate;
+            # `-la` has none, so it never becomes an unrelated file name `a`.
+            # Consecutive switches (`-ab-c`) still check `-c`: fail closed.
+            # Checked even after the '=' split above: the file name itself can
+            # contain '=' (`xargs -ra-notes=backup`).
+            if not is_operand and (cluster := _SHORT_CLUSTER.match(operand)):
+                linked = cluster.group(1)
                 if _links_to_secret(linked, workspace):
                     return linked
             # After `--` or a redirect, a leading dash is part of a file name.

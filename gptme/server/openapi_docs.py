@@ -454,6 +454,14 @@ class UserSettingsResponse(BaseModel):
             "(`env`, `config.local.toml`, `config.toml`, or `oauth`)."
         ),
     )
+    llm_proxy_configured: bool = Field(
+        False,
+        description=(
+            "True when model calls go through a hosted LLM proxy "
+            "(`LLM_PROXY_URL` and `LLM_PROXY_API_KEY` set), as on managed "
+            "gptme.ai instances. Provider API keys are then platform-managed."
+        ),
+    )
     default_model: str | None = Field(
         None,
         description="Fully qualified default model from config, or null if unset",

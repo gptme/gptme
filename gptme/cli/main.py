@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import atexit
+import gc
 import importlib
 import importlib.metadata as _ilm
 import logging
@@ -18,7 +19,7 @@ from datetime import datetime, timezone
 from difflib import get_close_matches
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import click
 from click.core import ParameterSource
@@ -47,6 +48,7 @@ from .fatal_error import (
 from .fatal_error import (
     _is_conversation_lock_error as _is_conversation_lock_error,
 )
+from .named_resume import ensure_new_conversation, warn_named_resume
 
 # NOTE: keep module-level imports of the wider gptme package out of this file.
 # Importing gptme.cli.main should stay cheap: `gptme --help`, `--version`, and
@@ -120,6 +122,24 @@ class _DynamicHelpCommand(click.Command):
     """
 
     _help_expanded = False
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        """Console-script/``python -m gptme`` path: this run owns the process.
+
+        Both call the command object, and in standalone mode it ends with
+        ``sys.exit``. CliRunner calls ``.main()`` instead; embedders may also
+        call this object with ``standalone_mode=False``. Neither owns GC.
+        """
+        global _owns_process_gc
+        previous_owner = _owns_process_gc
+        # Click also accepts standalone_mode as its fourth positional argument.
+        _owns_process_gc = (
+            args[3] if len(args) > 3 else kwargs.get("standalone_mode", True)
+        )
+        try:
+            return super().__call__(*args, **kwargs)
+        finally:
+            _owns_process_gc = previous_owner
 
     def shell_complete(
         self, ctx: click.Context, incomplete: str
@@ -715,6 +735,34 @@ def _same_env_executable(name: str) -> str | None:
     return shutil.which(name)
 
 
+# Scoped to a standalone call of the command object (console script, ``python
+# -m gptme``). CliRunner and embedders keep their own GC state.
+_owns_process_gc = False
+_startup_heap_frozen = False
+
+
+def _freeze_startup_heap(*, interactive: bool = False) -> None:
+    """Move the startup heap into the permanent generation before chatting.
+
+    Startup imports and initialization leave ~60k long-lived objects that every
+    later full collection rescans. Freezing them after a successful startup cut
+    ~100 ms from ``gptme -n`` wall time in an isolated A/B.
+    Collect first so cyclic garbage from startup (e.g. plugin initializers) is
+    freed instead of becoming uncollectable. No-op unless this process is the
+    non-interactive CLI entrypoint and GC is enabled. Interactive sessions keep
+    normal collection: their long-lived retention trade-off is not measured.
+    Never unfreezes: objects the interpreter or a caller already froze stay frozen.
+    """
+    global _startup_heap_frozen
+    if interactive or not _owns_process_gc or _startup_heap_frozen:
+        return
+    if not gc.isenabled():
+        return
+    _startup_heap_frozen = True
+    gc.collect()
+    gc.freeze()
+
+
 @click.command(
     help=docstring,
     context_settings={
@@ -768,6 +816,7 @@ def _same_env_executable(name: str) -> str | None:
     is_flag=True,
     help="Load the most recent conversation in this workspace. Use --name ID to select one.",
 )
+@click.option("--new", is_flag=True, help="Fail if the --name conversation exists.")
 @click.option(
     "-y",
     "--no-confirm",
@@ -780,6 +829,12 @@ def _same_env_executable(name: str) -> str | None:
     "non_interactive",
     is_flag=True,
     help="Non-interactive mode. Implies --no-confirm.",
+)
+@click.option(
+    "--stop-on-answer",
+    is_flag=True,
+    allow_from_autoenv=False,
+    help="With -n, accept a final text answer without asking for a separate complete call.",
 )
 @click.option(
     "--output-format",
@@ -939,12 +994,14 @@ def main(
     verbose: bool,
     no_confirm: bool,
     non_interactive: bool,
+    stop_on_answer: bool,
     output_format: str,
     show_hidden: bool,
     show_prompt_stats: bool,
     version: bool,
     version_json: bool,
     resume: bool,
+    new: bool,
     workspace: str | None,
     agent_path: str | None,
     profile: bool,
@@ -1179,6 +1236,7 @@ def main(
     from ..init import init_logging
     from ..llm import get_provider_from_model, is_custom_provider
     from ..llm.models import PROVIDERS, get_model
+    from ..logmanager.manager import UnreadableConversationError
     from ..message import Message
     from ..profiles import get_profile
     from ..prompts import (
@@ -1241,6 +1299,9 @@ def main(
                 # subsequent logger.info calls (e.g. from init_telemetry) don't
                 # contaminate JSON stdout.
                 init_logging(verbose, stderr=True)
+
+    if stop_on_answer and interactive:
+        raise click.UsageError("--stop-on-answer requires --non-interactive (-n)")
 
     # add prompts to prompt-toolkit history (only useful, and only safe: it
     # creates a PromptSession that warns on non-TTY input, when interactive)
@@ -1393,6 +1454,9 @@ def main(
 
     logdir_preexisting = True
 
+    if resume and new:
+        raise click.UsageError("--new cannot be combined with --resume.")
+
     if resume:
         if workspace == "@log":
             resume_workspace_filter: Path | None = None
@@ -1415,7 +1479,7 @@ def main(
     ):
         logdir = pick_log()
     else:
-        logdir_preexisting = name != "random" and (get_logs_dir() / name).exists()
+        logdir_preexisting = ensure_new_conversation(get_logs_dir() / name, new=new)
         logdir = get_logdir(name)
         prompt_msgs = inject_stdin(prompt_msgs, piped_input)
 
@@ -1510,6 +1574,8 @@ def main(
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e
+    if is_existing_conversation and name != "random" and not resume:
+        warn_named_resume(logdir, config.chat.workspace, prompt_given=bool(prompt_msgs))
 
     # init telemetry with agent name and interactive mode
     agent_config = config.chat.agent_config
@@ -1651,6 +1717,8 @@ def main(
     if previous_sigterm == signal.SIG_DFL:
         signal.signal(signal.SIGTERM, handle_sigterm)
 
+    _freeze_startup_heap(interactive=config.chat.interactive)
+
     try:
         chat(
             prompt_msgs,
@@ -1669,10 +1737,15 @@ def main(
             output_schema_type,
             output_format,
             resume_msgs=resume_msgs,
+            stop_on_answer=stop_on_answer,
         )
         show_resume_hint_on_exit = True
     except click.ClickException:
         raise  # let Click handle proper exit code (2 for UsageError)
+    except UnreadableConversationError as e:
+        # Do not append a terminal-error row to a transcript we cannot read.
+        # That row would make it appear resumable on the next attempt.
+        raise click.ClickException(str(e)) from e
     except (RuntimeError, Exception) as e:
         logger.error("Fatal error occurred")
         if verbose:
@@ -1818,14 +1891,34 @@ def get_logdir_resume(name: str = "random", workspace: Path | None = None) -> Pa
             if Path(conv.workspace).resolve() == workspace
         )
 
-    if conv := next(conversations, None):
-        return Path(conv.path).parent
+    for conv in conversations:
+        if _has_conversation_turn(Path(conv.path)):
+            return Path(conv.path).parent
 
     if workspace is not None:
         raise ValueError(
             f"No previous conversations to resume for workspace '{workspace}'"
         )
     raise ValueError("No previous conversations to resume")
+
+
+def _has_conversation_turn(log_file: Path) -> bool:
+    """Keep startup-only logs out of automatic resume without deleting them."""
+    import json
+
+    try:
+        with log_file.open("rb") as f:
+            for line in f:
+                try:
+                    row = json.loads(line)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if isinstance(row, dict) and row.get("role") in ("user", "assistant"):
+                    return True
+    except OSError:
+        # A conversation may disappear or become unreadable during the scan.
+        pass
+    return False
 
 
 def _should_print_resume_hint(logdir: Path, output_format: str) -> bool:

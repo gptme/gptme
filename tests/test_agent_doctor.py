@@ -445,3 +445,17 @@ class TestDoctorCLI:
         # Should create missing directories
         assert (tmp_path / "tasks").is_dir()
         assert (tmp_path / "journal").is_dir()
+
+    def test_legacy_encoded_gptme_toml_is_readable(self, workspace: Path):
+        """One file must not get contradictory diagnostics.
+
+        check_gptme_toml parses gptme.toml through _read_config_text, so a
+        legacy code-page file is fine there; core_files used to report it as
+        unreadable in the same run.
+        """
+        (workspace / "gptme.toml").write_bytes(b'# caf\xe9\n[agent]\nname = "x"\n')
+        report = DoctorReport()
+        check_core_files(workspace, report)
+        assert not any("could not be read" in r.message for r in report.results), [
+            r.message for r in report.results
+        ]
