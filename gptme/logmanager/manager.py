@@ -762,6 +762,12 @@ class Log:
             # be handed to two offsets (duplicate positions would collapse one
             # slot in ``local_slots`` below).
             used: set[int] = set()
+            # Rows the caller still wants on disk. A byte-identical row that
+            # moved later is only adopted as ours when one of these is still
+            # pending; otherwise it may be a foreign copy we must not consume.
+            wanted = {
+                _jsonl_row_fingerprint(json.dumps(msg.to_dict())) for msg in pending
+            }
             for offset, start in rebase.emitted_starts.items():
                 fingerprint = rebase.emitted[offset]
                 if emitted_rows.get(start) == fingerprint and start not in used:
@@ -776,25 +782,39 @@ class Log:
                 # width timestamps), so an occupied offset is not proof that
                 # our row is gone.
                 # A drop only shifts rows towards the start of the file, so
-                # only an earlier match can be ours; a later byte-identical
-                # row is a foreign copy. Identical rows are interchangeable,
-                # so take the earliest unused one. If there is none, our row
-                # is gone from disk (removed, or its slot now holds another
-                # row): stop tracking it and let the retry re-emit it. Never
-                # raise here, because the rebase would survive and every later
-                # append would raise again; never drop the whole rebase,
-                # because the fallback rewrite would discard foreign rows.
-                moved = [
+                # an earlier match can be ours; take the earliest unused one
+                # (identical rows are interchangeable). If there is none, our
+                # row is either gone from disk (removed, or its slot now holds
+                # another row) or was shifted later. Never raise here, because
+                # the rebase would survive and every later append would raise
+                # again; never drop the whole rebase, because the fallback
+                # rewrite would discard foreign rows.
+                candidates = [
                     found
                     for found, row in emitted_rows.items()
                     if row == fingerprint
-                    and found < start
                     and found not in used
                     and row_positions[found] >= rebase.rows
                 ]
-                if moved:
-                    starts[offset] = moved[0]
-                    used.add(moved[0])
+                earlier = [found for found in candidates if found < start]
+                if earlier:
+                    starts[offset] = earlier[0]
+                    used.add(earlier[0])
+                    continue
+                # A later match is ambiguous: a foreign copy, or our row
+                # shifted later by a row ahead being rewritten longer or
+                # inserted ahead. Adopt it only when the caller still wants
+                # the row (it is in ``pending``); otherwise re-emitting would
+                # duplicate a byte-identical row. When the caller dropped it,
+                # leave the possibly-foreign row alone rather than delete it.
+                later = (
+                    [found for found in candidates if found > start]
+                    if fingerprint in wanted
+                    else []
+                )
+                if later:
+                    starts[offset] = later[0]
+                    used.add(later[0])
                     continue
                 del rebase.emitted[offset]
                 del rebase.emitted_messages[offset]

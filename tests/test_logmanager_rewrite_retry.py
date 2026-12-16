@@ -506,6 +506,28 @@ def test_changed_retry_does_not_claim_foreign_copy_of_our_row(
     _assert_recovers(path, pending.pop(), ("foreign", "replacement", "pending"))
 
 
+def test_changed_retry_adopts_later_row_when_caller_keeps_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row inserted ahead shifts our row later; keeping it must not
+    duplicate it. The later byte-identical row is adopted as ours because the
+    caller still wants it, even though a foreign copy is indistinguishable."""
+    path, pending, rows = _emitted_rows_on_disk(
+        tmp_path, monkeypatch, [Message("user", "pending")], []
+    )
+    a, b, foreign, ours = rows
+    inserted = json.dumps(Message("user", "inserted").to_dict()).encode() + b"\n"
+    _rewrite(tmp_path, path, [a, b, foreign, inserted, ours])
+    edited = pending.replace(
+        messages=[Message("user", "edited"), pending[1], pending[-1]]
+    )
+    first = edited.write_jsonl(path, append=True)
+    contents = [m.content for m in Log.read_jsonl(path)]
+    assert contents.count("pending") == 1
+    assert "inserted" in contents
+    assert [m.content for m in first] == contents
+
+
 def test_changed_retry_two_identical_emitted_rows_that_both_shift(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
