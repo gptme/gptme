@@ -1217,9 +1217,10 @@ def _retry_at_affordable_size(
     The resend is a real provider request, so it counts against the reply's
     recovery budget and any strict ``request_limits`` allowance, like other
     corrected resends. When neither has a request left, the original 402 and
-    its diagnostic are raised instead of a budget-exceeded error.
+    its diagnostic are raised instead of a budget-exceeded error. A bound
+    generation gate (Stop) aborts the resend by raising.
     """
-    from .recovery import recovery_request_available
+    from .recovery import check_generation_gate, recovery_request_available
 
     if already_retried or "max_tokens" not in kwargs:
         return False
@@ -1228,6 +1229,9 @@ def _retry_at_affordable_size(
     affordable = affordable_max_tokens(e, kwargs["max_tokens"])
     if affordable is None:
         return False
+    # A Stop that landed while the first request was pending must not start
+    # another provider request (raises to abort, like the backoff waits).
+    check_generation_gate()
     logger.warning(
         "Key cannot afford max_tokens=%s; retrying once with max_tokens=%d. "
         "Set GPTME_MAX_TOKENS to choose the size.",

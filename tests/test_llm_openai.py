@@ -6219,6 +6219,33 @@ class TestAffordableMaxTokensRetry:
             list(gen(max_tokens=65536))
         assert seen == [65536]
 
+    def test_stop_during_first_request_blocks_resend(self, monkeypatch):
+        """A Stop that lands while the first send is pending sends nothing more."""
+        from gptme.llm.llm_openai import retry_on_openai_error
+        from gptme.llm.recovery import generation_gate
+
+        class _Stopped(Exception):
+            pass
+
+        monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+        stopped = False
+        seen: list[int | None] = []
+
+        def gate() -> None:
+            if stopped:
+                raise _Stopped
+
+        @retry_on_openai_error(base_delay=0)
+        def call(*, max_tokens=None):
+            nonlocal stopped
+            seen.append(max_tokens)
+            stopped = True  # Stop pressed while this request is in flight
+            raise _affordable_402(21845)
+
+        with generation_gate(gate), pytest.raises(_Stopped):
+            call(max_tokens=65536)
+        assert seen == [65536]
+
     def test_strict_request_limit_is_preserved(self, monkeypatch):
         """An explicit max_provider_requests bound is never exceeded by the resend."""
         from gptme.llm import request_limits as rl
