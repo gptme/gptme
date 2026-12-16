@@ -365,9 +365,6 @@ def _mcp_server_configs(descriptors: list[Any]) -> list[MCPServerConfig]:
     return configs
 
 
-_ROLE_UNSET = object()
-
-
 class GptmeAgent:
     """ACP-compatible agent wrapping gptme functionality.
 
@@ -385,7 +382,7 @@ class GptmeAgent:
         self._tools: list[Any] | None = None
         # Per-session model overrides (populated from per-project gptme.toml)
         self._session_models: dict[str, str | None] = {}
-        self._last_replayed_role: dict[str, str | None] = {}
+        self._last_chunk_role: dict[str, str] = {}
         # ACP host-supplied tools and their owned MCP clients. Host definitions
         # never enter persistent config or the process-global MCP registries.
         self._session_tools: dict[str, list[Any]] = {}
@@ -1230,7 +1227,6 @@ class GptmeAgent:
         cwd: str,
         *,
         resumed: bool = False,
-        last_replayed_role: str | None | object = _ROLE_UNSET,
     ) -> None:
         """Send session-open notifications after NewSessionResponse is returned.
 
@@ -1260,11 +1256,12 @@ class GptmeAgent:
         info_text = (
             f"ℹ️ {status}\nUsing model: {model_info}\nUsing workspace: {workspace_info}"
         )
-        if last_replayed_role is _ROLE_UNSET:
-            last_replayed_role = self._last_replayed_role.pop(session_id, None)
-        if resumed and last_replayed_role == "assistant":
-            # Clients concatenate chunks: keep the banner off the replayed answer.
+        # Clients concatenate chunks: keep the banner off a preceding agent chunk,
+        # be it the replayed answer or the banner of an overlapping load. Read
+        # and updated with no await in between, so deferred tasks see each other.
+        if resumed and self._last_chunk_role.get(session_id) == "assistant":
             info_text = f"\n\n{info_text}"
+        self._last_chunk_role[session_id] = "assistant"
         info_chunk = update_agent_message(text_block(info_text))
         try:
             await self._conn.session_update(
@@ -2303,7 +2300,7 @@ class GptmeAgent:
         ``agent_message_chunk``. System messages (the system prompt, tool
         output) and hidden messages are not part of the visible thread.
         """
-        self._last_replayed_role.pop(session_id, None)
+        self._last_chunk_role.pop(session_id, None)
         if not self._conn:
             return
         from acp.schema import UserMessageChunk
@@ -2318,6 +2315,7 @@ class GptmeAgent:
             # boundary even when skipped tool output separated the log entries.
             content = ("\n\n" if msg.role == previous_role else "") + msg.content
             previous_role = msg.role
+            self._last_chunk_role[session_id] = msg.role
             if msg.role == "user":
                 update: Any = UserMessageChunk(
                     session_update="user_message_chunk",
@@ -2340,7 +2338,6 @@ class GptmeAgent:
                 # Do not acknowledge restoration of a truncated visible history.
                 # The registered log remains available for a full replay on retry.
                 raise
-        self._last_replayed_role[session_id] = previous_role
 
     def _build_load_session_response(self, session_id: str) -> Any:
         """Build a LoadSessionResponse for a loaded session with modes and models.
@@ -2368,9 +2365,6 @@ class GptmeAgent:
                     session_model,
                     cwd,
                     resumed=True,
-                    # Bind this load's replay to its own banner: a second load of
-                    # the session may replay before this deferred task runs.
-                    last_replayed_role=self._last_replayed_role.pop(session_id, None),
                 )
             )
 
@@ -2389,7 +2383,7 @@ class GptmeAgent:
         accumulated sessions.
         """
         self._session_models.pop(session_id, None)
-        self._last_replayed_role.pop(session_id, None)
+        self._last_chunk_role.pop(session_id, None)
         self._session_tools.pop(session_id, None)
         self._session_tool_prompts.pop(session_id, None)
         clients = list(self._session_mcp_clients.pop(session_id, {}).values())
