@@ -44,3 +44,27 @@ def test_fails_when_normal_page_loads_search_scripts(tmp_path):
 def test_fails_when_search_page_misses_scripts(tmp_path):
     root = _build(tmp_path, {"index.html": PLAIN, "search.html": PLAIN})
     assert cda.main(root) == 1
+
+
+def test_fails_when_search_as_you_type_page_loads_fontawesome(tmp_path, capsys):
+    # search_as_you_type needs the search scripts, but never fontawesome.js
+    page = (
+        "<html><head>"
+        "<script>DOCUMENTATION_OPTIONS.search_as_you_type = true;</script>"
+        '<script src="_static/scripts/fontawesome.js"></script>'
+        "</head></html>"
+    )
+    root = _build(tmp_path, {"index.html": page, "search.html": SEARCH})
+    assert cda.main(root) == 1
+    assert "index.html loads _static/scripts/fontawesome.js" in capsys.readouterr().out
+
+
+def test_ok_when_search_as_you_type_page_loads_search_scripts(tmp_path):
+    page = (
+        "<html><head>"
+        "<script>DOCUMENTATION_OPTIONS.search_as_you_type = true;</script>"
+        '<script src="_static/searchtools.js"></script>'
+        "</head></html>"
+    )
+    root = _build(tmp_path, {"index.html": page, "search.html": SEARCH})
+    assert cda.main(root) == 0

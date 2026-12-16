@@ -33,14 +33,13 @@ def main(root: Path) -> int:
         errors.append("search.html was not built")
     for p in pages:
         html = p.read_text(encoding="utf-8", errors="replace")
-        if (
-            "<head" not in html
-            or "DOCUMENTATION_OPTIONS.search_as_you_type = true" in html
-        ):
-            continue  # redirect stubs; or search-as-you-type on, where the theme needs the scripts
+        if "<head" not in html:
+            continue  # redirect stubs
         rel = p.relative_to(root).as_posix()
         if FONTAWESOME_JS in scripts(html):
             errors.append(f"{rel} loads {FONTAWESOME_JS}")
+        if "DOCUMENTATION_OPTIONS.search_as_you_type = true" in html:
+            continue  # search-as-you-type on: the theme needs the search scripts everywhere
         found = scripts(html) & set(SEARCH)
         if rel == "search.html":
             if found != set(SEARCH):
