@@ -715,6 +715,7 @@ class ShellSession:
                 env=sandbox_env,  # None → inherit; dict → sanitized env
                 **popen_kwargs,
             )
+            self._draining_pipes = False
         _record_shell_pgid(self.process.pid)
         # The running command shares the shell's process group. On low memory
         # the guard kills the whole group, shell included: killing only the
@@ -1940,6 +1941,8 @@ class ShellSession:
         # restart() rechecks _closed and releases the lock before running
         # setup commands. SESSION_END must be able to interrupt those commands.
         self.restart(preserve_jobs=True)
+        if self._closed:
+            return
         self._queue_restart_notice(
             "The command list timed out. Bash restarted without running "
             "the remaining statements. Functions, aliases and unexported "
@@ -2515,6 +2518,11 @@ class ShellSession:
 
     def _close_process(self, *, process_group: bool = True) -> None:
         """Clean up the current process without authorizing or cancelling recovery."""
+        # SESSION_END can arrive after restart hands the old pipes to drain
+        # threads but before _init installs a new process. Only those threads
+        # may close the old descriptors, even between fileno() and read().
+        if getattr(self, "_draining_pipes", False):
+            return
         # Close stdin to signal no more input
         if self.process.stdin:
             self.process.stdin.close()
@@ -2526,6 +2534,7 @@ class ShellSession:
         # Drain without retaining output until EOF, rather than delivering
         # SIGPIPE/BrokenPipeError to a job normal worker cleanup must preserve.
         if not process_group and not _is_windows:
+            self._draining_pipes = True
 
             def drain(stream: IO[bytes]) -> None:
                 try:

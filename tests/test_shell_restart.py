@@ -195,6 +195,54 @@ def test_close_during_restart_is_terminal(
     assert errors == ["Shell session is closed"]
 
 
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+@pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
+def test_close_during_restart_with_live_writer(
+    shell: ShellSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pause a drain between reads while SESSION_END closes the old shell."""
+    status, out, _ = shell.run(
+        "(while [ ! -e start ]; do sleep 0.05; done; "
+        "while :; do echo writing; sleep 0.05; done) & echo $!",
+        output=False,
+    )
+    assert status == 0
+    pid = int(out)
+    protected = shell_module._snapshot_descendants(shell.process.pid)
+    assert pid in protected
+    pipe = shell.process.stdout
+    assert pipe is not None
+    fd = pipe.fileno()
+    reading, release = threading.Event(), threading.Event()
+    reader: list[threading.Thread] = []
+    read = os.read
+
+    def pause_read(number: int, size: int) -> bytes:
+        data = read(number, size)
+        if number == fd and data and not reading.is_set():
+            reader.append(threading.current_thread())
+            reading.set()
+            assert release.wait(5)
+        return data
+
+    def close_during_setup() -> None:
+        (tmp_path / "start").touch()
+        assert reading.wait(5)
+        shell.close()
+        assert not pipe.closed
+
+    monkeypatch.setattr(os, "read", pause_read)
+    monkeypatch.setattr(shell, "_init", close_during_setup)
+    try:
+        shell._abort_timed_out_list(protected)
+    finally:
+        release.set()
+        for thread in reader:
+            thread.join(5)
+    assert pipe.closed
+    assert shell.consume_restart_notice() is None
+
+
 @pytest.mark.slow
 def test_command_that_kills_shell_is_not_rerun(shell, tmp_path):
     marker = tmp_path / "ran"
