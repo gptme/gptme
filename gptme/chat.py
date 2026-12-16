@@ -58,6 +58,7 @@ from .tools.base import unanswered_call_ids
 from .tools.complete import SessionCompleteException
 from .util import console, path_with_tilde
 from .util.auto_naming import MAX_ASSISTANT_MSGS_FOR_NAMING, try_auto_name
+from .util.content import is_message_command
 from .util.context import include_paths
 from .util.context_measurement import anchor_context_usage, input_log_digest
 from .util.cost import log_costs
@@ -608,6 +609,10 @@ def _run_chat_loop_inner(
                         # delivered, not dropped, and nothing generates until
                         # the user's next message.
                         _flush_queued_prompts(manager, prompt_queue)
+                        if not interactive:
+                            # No user will speak again: stop before the exit
+                            # drain re-consumes a late prompt.
+                            break
                         hold_queued_prompts = True
                         parked_waiting = True
             else:
@@ -835,6 +840,10 @@ def _run_chat_loop_inner(
             _idle_autowake_blocked.set(True)
             # Signals end the closing window; teardown stays bounded.
             drain_window.closed = True
+            if not interactive:
+                # A headless run has no next user message: stop now, or the
+                # exit drain generates again for a late prompt.
+                break
             hold_queued_prompts = True
             parked_waiting = True
             continue
@@ -933,15 +942,31 @@ def _flush_queued_prompts(manager: LogManager, prompt_queue: list[Message]) -> i
     Durable prompts are where steering and messages from other sessions land, so
     an interrupt must not drop them (#6370). They become ordinary user messages
     that the next turn sees; the caller holds generation until the user speaks.
+
+    Slash commands are not prompts: appending one would feed the model the
+    literal ``/commit`` as conversation text. They stay queued (durably when a
+    logdir exists) and run through the normal consume path on the next turn.
     """
     _drain_external_prompt_queue(manager, prompt_queue)
     flushed = 0
+    held: list[Message] = []
     for msg in prompt_queue:
-        if msg is None:
+        if msg is None or not str(msg.content).strip():
+            continue
+        if msg.role == "user" and is_message_command(msg.content):
+            held.append(msg)
             continue
         manager.append(include_paths(msg, manager.workspace))
         flushed += 1
     prompt_queue.clear()
+    if held:
+        if manager.logdir is not None:
+            requeued = requeue_prompts(manager.logdir, held, prepend=True)
+            if requeued != len(held):
+                logger.warning("Held only %d of %d commands", requeued, len(held))
+        else:
+            # No durable home: keep them in memory so the next consume runs them.
+            prompt_queue.extend(held)
     if flushed:
         # The flushed user messages mask the original interrupt on reload.
         # Persist the stop after them too, so resume waits for real user input

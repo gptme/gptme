@@ -165,3 +165,103 @@ def test_interrupt_hold_survives_exit_and_resume(
     monkeypatch.setattr(chat, "_process_message_conversation", resumed_turn)
     chat._run_chat_loop(reloaded, [], False, interactive=True, logdir=reloaded.logdir)
     assert seen == ["first", "continue"]
+
+
+def test_interrupt_holds_slash_commands_instead_of_flushing_them(tmp_path, monkeypatch):
+    """A queued slash command must not reach the model as literal prompt text."""
+    from gptme.prompt_queue import drain_prompt_queue
+
+    clear_hooks()
+    manager = LogManager([], logdir=tmp_path / "log", lock=False)
+
+    def interrupted_turn(mgr, *_a, **_kw):
+        mgr.append(Message("system", INTERRUPT_CONTENT))
+        return True
+
+    monkeypatch.setattr(chat, "_process_message_conversation", interrupted_turn)
+    chat._run_chat_loop(
+        manager,
+        [Message("user", "first"), Message("user", "/commit -m x")],
+        False,
+        interactive=False,
+        logdir=manager.logdir,
+    )
+    assert [m.content for m in manager.log.messages if m.role == "user"] == ["first"]
+    assert "/commit -m x" not in [m.content for m in manager.log.messages]
+    # Held durably, in order, for the normal consume path.
+    held = drain_prompt_queue(manager.logdir, max_items=10)
+    assert [m.content for m in held] == ["/commit -m x"]
+
+
+def test_held_command_runs_on_the_next_turn(tmp_path, monkeypatch):
+    """The held command is executed by the normal path, not sent to the model."""
+    from gptme.prompt_queue import queue_prompt
+
+    clear_hooks()
+    manager = LogManager([], logdir=tmp_path / "log", lock=False)
+    queue_prompt(manager.logdir, "/commit -m x")
+    executed: list[str] = []
+    generated: list[str] = []
+
+    def fake_execute_cmd(msg, _mgr, **_kwargs):
+        executed.append(msg.content)
+        return True
+
+    def unexpected_generation(mgr, *_a, **_kw):
+        generated.append(mgr.log.messages[-1].content)
+        return False
+
+    monkeypatch.setattr(chat, "execute_cmd", fake_execute_cmd)
+    monkeypatch.setattr(chat, "_process_message_conversation", unexpected_generation)
+    chat._run_chat_loop(manager, [], False, interactive=False, logdir=manager.logdir)
+    assert executed == ["/commit -m x"]
+    assert generated == []
+
+
+@pytest.mark.parametrize("interrupt_path", ["marker", "keyboard"])
+def test_noninteractive_interrupt_ignores_a_prompt_arriving_after_flush(
+    tmp_path, monkeypatch, interrupt_path
+):
+    """A headless run must stop after Ctrl-C, even if a prompt lands late.
+
+    The exit drain used to refill the queue after the hold was cleared, so the
+    next iteration generated again — contradicting "nothing generates until the
+    user's next message", which for a headless run means "stop".
+    """
+    from gptme.prompt_queue import drain_prompt_queue, queue_prompt
+
+    clear_hooks()
+    manager = LogManager([], logdir=tmp_path / "log", lock=False)
+    seen: list[str] = []
+    queued: list[bool] = []
+    real_flush = chat._flush_queued_prompts
+
+    def flush_then_late_prompt(mgr, prompt_queue):
+        flushed = real_flush(mgr, prompt_queue)
+        # Arrives in the window between the flush and the exit drain. Queue it
+        # once: a regressed loop would generate for it and flush again.
+        if not queued:
+            queue_prompt(mgr.logdir, "late steer")
+            queued.append(True)
+        return flushed
+
+    def interrupted_turn(mgr, *_a, **_kw):
+        seen.append(mgr.log.messages[-1].content)
+        if interrupt_path == "keyboard":
+            raise KeyboardInterrupt
+        mgr.append(Message("system", INTERRUPT_CONTENT))
+        return True
+
+    monkeypatch.setattr(chat, "_flush_queued_prompts", flush_then_late_prompt)
+    monkeypatch.setattr(chat, "_process_message_conversation", interrupted_turn)
+    chat._run_chat_loop(
+        manager,
+        [Message("user", "first")],
+        False,
+        interactive=False,
+        logdir=manager.logdir,
+    )
+    assert seen == ["first"]
+    # Still queued for a resume; this run did not generate for it.
+    held = drain_prompt_queue(manager.logdir, max_items=10)
+    assert [m.content for m in held] == ["late steer"]
