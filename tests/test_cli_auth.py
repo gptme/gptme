@@ -159,6 +159,7 @@ def test_openrouter_prints_url_before_browser_launch(no_browser: bool) -> None:
 
     with (
         patch("gptme.cli.auth.console", Console(file=output, width=200)),
+        patch("gptme.cli.auth._is_headless", return_value=False),
         patch(
             "gptme.llm.llm_openrouter_subscription.oauth_get_api_key",
             side_effect=authenticate,
@@ -170,3 +171,72 @@ def test_openrouter_prints_url_before_browser_launch(no_browser: bool) -> None:
         )
     assert result.exit_code == 0, (result.output, result.exception)
     save.assert_called_once_with("env.OPENROUTER_API_KEY", "sk-or-test-cli", local=True)
+
+
+@pytest.mark.parametrize(
+    ("env", "platform", "expected"),
+    [
+        ({"SSH_CONNECTION": "1.2.3.4 5 6.7.8.9 22"}, "darwin", True),
+        ({"SSH_TTY": "/dev/pts/3", "DISPLAY": ":0"}, "linux", True),
+        ({}, "linux", True),
+        ({"DISPLAY": ":0"}, "linux", False),
+        ({"WAYLAND_DISPLAY": "wayland-0"}, "linux", False),
+        ({}, "darwin", False),
+    ],
+)
+def test_is_headless(monkeypatch, env, platform, expected) -> None:
+    """SSH sessions and display-less Linux must not launch a (terminal) browser."""
+    from gptme.cli import auth
+
+    for var in ("SSH_CONNECTION", "SSH_TTY", "DISPLAY", "WAYLAND_DISPLAY"):
+        monkeypatch.delenv(var, raising=False)
+    for var, value in env.items():
+        monkeypatch.setenv(var, value)
+    monkeypatch.setattr(auth.sys, "platform", platform)
+    assert auth._is_headless() is expected
+
+
+@pytest.mark.parametrize(
+    ("headless", "no_browser", "opens"),
+    [(False, False, True), (False, True, False), (True, False, False)],
+)
+def test_openai_subscription_browser_choice(headless, no_browser, opens) -> None:
+    """Over SSH the URL is printed with a port-forward hint instead of opening lynx."""
+    import io
+
+    from rich.console import Console
+
+    output = io.StringIO()
+    seen: dict = {}
+    auth_result = MagicMock(account_id="acct-1234567890abcdefghij")
+
+    def authenticate(*, on_url_ready):
+        seen["open"] = on_url_ready("https://auth.openai.com/oauth/authorize?x=1")
+        return auth_result
+
+    with (
+        patch("gptme.cli.auth.console", Console(file=output, width=200)),
+        patch("gptme.cli.auth._is_headless", return_value=headless),
+        patch(
+            "gptme.llm.llm_openai_subscription.oauth_authenticate",
+            side_effect=authenticate,
+        ),
+    ):
+        result = CliRunner().invoke(
+            main, ["openai-subscription"] + (["--no-browser"] if no_browser else [])
+        )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert seen["open"] is opens
+    assert ("ssh -L 1455:localhost:1455" in output.getvalue()) is (not opens)
+
+
+def test_device_login_skips_browser_when_headless() -> None:
+    """The device flow prints its URL and code; it must not launch lynx over SSH."""
+    from gptme.cli import auth
+
+    with (
+        patch.object(auth, "_is_headless", return_value=True),
+        patch("gptme.cli.auth.webbrowser.open") as opened,
+    ):
+        assert auth._should_open_browser(no_browser=False) is False
+    opened.assert_not_called()
