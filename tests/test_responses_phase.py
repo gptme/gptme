@@ -256,6 +256,69 @@ def test_edits_and_reasoning_strip(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "responses_output" not in json.dumps(chat_dicts)
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            "Use the `<think>` tag. Then ship it.",
+            "Use the `<think>` tag. Then ship it.",
+            id="literal-tag",
+        ),
+        pytest.param(
+            "Use the ``<thinking>`` tag. Then ship it.",
+            "Use the ``<thinking>`` tag. Then ship it.",
+            id="double-backticks",
+        ),
+        pytest.param(
+            "Visible answer. <think>interrupted reasoning",
+            "Visible answer.",
+            id="interrupted-reasoning",
+        ),
+        pytest.param(
+            "Use the `<think>` tag. Then ship it. <think>interrupted reasoning",
+            "Use the `<think>` tag. Then ship it.",
+            id="literal-and-interrupted",
+        ),
+    ],
+)
+def test_unclosed_think_tag_in_next_request(text: str, expected: str) -> None:
+    from gptme.llm.responses_phase import ResponsesPhaseCapture
+
+    capture = ResponsesPhaseCapture()
+    capture.output_item(0, _message(text, "final_answer"))
+    msg = Message("assistant", text, metadata=capture.metadata(None, text))
+    _, items = _messages_to_responses_input([msg])
+    assert items == [
+        {"role": "assistant", "content": expected, "phase": "final_answer"}
+    ]
+
+
+@pytest.mark.parametrize("leading", ["", "  ", "\t"])
+def test_legacy_truncated_inline_tag_replays_only_visible_text(leading: str) -> None:
+    from gptme.llm.responses_phase import _digest
+
+    visible = leading + "Use the `<think>` tag. Then ship it."
+    content = visible + " <think>interrupted reasoning"
+    msg = Message(
+        "assistant",
+        content,
+        metadata={
+            "responses_output": {
+                "content_digest": _digest(content),
+                "items": [
+                    {
+                        "type": "message",
+                        "text": leading + "Use the `",
+                        "phase": "final_answer",
+                    }
+                ],
+            }
+        },
+    )
+    _, items = _messages_to_responses_input([msg])
+    assert items == [{"role": "assistant", "content": visible, "phase": "final_answer"}]
+
+
 def test_prose_keeps_fenced_reasoning_example() -> None:
     """A complete fenced reasoning example is code; prose after it survives."""
     from gptme.llm.responses_phase import _prose
@@ -735,20 +798,48 @@ def test_replay_rejects_preexisting_truncated_multi_item_anchor() -> None:
     assert replay_responses_output(content, old_anchor) is None
 
 
+@pytest.mark.parametrize("reasoning", ["", "<think>private plan</think>"])
 def test_opt_in_compaction_keeps_unmatched_tag_and_following_prose(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, reasoning: str
 ) -> None:
     from gptme.tools.autocompact.engine import auto_compact_log
 
-    text = "Use the `<think>` tag for reasoning. Then run the tests."
+    before = "Use the `<think>` tag for reasoning."
+    after = " Then run the tests."
     msg = _generate(
-        monkeypatch, "sdk_nonstream", [_message(text, "final_answer")], "terminal"
+        monkeypatch,
+        "sdk_nonstream",
+        [_message(before + reasoning + after, "final_answer")],
+        "terminal",
     )
     assert (msg.metadata or {}).get("responses_output") is not None
     compacted = list(
         auto_compact_log([msg], limit=10_000, reasoning_strip_age_threshold=0)
     )[0]
-    assert compacted.content == text
+    assert compacted.content == before + after
+
+
+def test_opt_in_compaction_matches_multi_item_replay_with_quoted_tag() -> None:
+    from gptme.llm.responses_phase import ResponsesPhaseCapture
+    from gptme.tools.autocompact.engine import auto_compact_log
+
+    first = "Use `<think>` tags.<think>private plan</think>Before\n"
+    last = "After"
+    content = first + last
+    capture = ResponsesPhaseCapture()
+    capture.output_item(0, _message(first, "commentary"))
+    capture.output_item(1, _message(last, "final_answer"))
+    msg = Message("assistant", content, metadata=capture.metadata(None, content))
+
+    compacted = list(
+        auto_compact_log([msg], limit=10_000, reasoning_strip_age_threshold=0)
+    )[0]
+    assert compacted.content == "Use `Before\nAfter"
+    for provider in ("subscription", "sdk"):
+        assert _prepare(compacted, provider, with_call=False) == [
+            {"role": "assistant", "content": "Use `Before\n", "phase": "commentary"},
+            {"role": "assistant", "content": last, "phase": "final_answer"},
+        ]
 
 
 def test_rejected_call_not_reinstated_and_no_opaque_data() -> None:
