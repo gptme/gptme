@@ -2,6 +2,7 @@
 LLM-related commands: model, tools, context, tokens, btw.
 """
 
+import re
 from collections import defaultdict
 from dataclasses import replace
 from typing import TYPE_CHECKING
@@ -436,6 +437,13 @@ _BTW_INSTRUCTION = (
 )
 
 
+# Anthropic thinking blocks are streamed into the content as
+# "<think>...<!-- think-sig: ... -->\n</think>"; none of it belongs in the answer.
+_THINK_BLOCK_RE = re.compile(
+    r"<think(?: redacted)?>.*?</think(?: redacted)?>\s*", re.DOTALL
+)
+
+
 @command("btw")
 def cmd_btw(ctx: CommandContext) -> None:
     """Ask a side question about the conversation without saving it.
@@ -478,8 +486,10 @@ def cmd_btw(ctx: CommandContext) -> None:
     # TUI captures stdout during commands) and JSON mode it prints nothing, so
     # show the returned answer through the mode-aware path, still unsaved.
     # JSON mode: the command wrapper captures stdout and wraps it in one event.
+    # Reasoning models embed <think> blocks (with signature comments) in the
+    # content; drop them so only the answer is shown.
     if is_output_json() or is_output_quiet():
-        print(answer.content)
+        print(_THINK_BLOCK_RE.sub("", answer.content).strip())
 
 
 def _print_available_models() -> None:

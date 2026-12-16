@@ -230,6 +230,30 @@ def test_btw_shows_answer_in_json_mode_without_saving(
     assert len(manager.log.messages) == before_len
 
 
+@pytest.mark.parametrize("fmt", ["quiet", "json"])
+def test_btw_hides_thinking_block_and_signature(
+    manager: LogManager,
+    capsys: pytest.CaptureFixture[str],
+    restore_output_format,
+    fmt: str,
+):
+    """Exact shape the Anthropic adapter streams for a reasoning model."""
+    from gptme.llm.llm_anthropic import _thinking_footer
+
+    thinking = "Hmm, the log says parser.py."
+    footer = _thinking_footer("c2lnbmF0dXJl" * 20, thinking)
+    streamed = f"<think>\n{thinking}\n{footer}\n</think>\n\nIt is a state machine."
+    restore_output_format(fmt)
+
+    _run_real_reply(manager, streamed)
+
+    out = capsys.readouterr().out
+    assert "It is a state machine." in out
+    assert "think-sig" not in out
+    assert "<think>" not in out
+    assert thinking not in out
+
+
 def test_btw_disables_anthropic_native_web_search(
     manager: LogManager, monkeypatch: pytest.MonkeyPatch
 ):
