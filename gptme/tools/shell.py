@@ -1937,13 +1937,15 @@ class ShellSession:
             for pid, ticks in (protected or {}).items():
                 if ticks is not None:
                     self._prior_jobs[pid] = ticks
-            self.restart(preserve_jobs=True)
-            self._queue_restart_notice(
-                "The command list timed out. Bash restarted without running "
-                "the remaining statements. Functions, aliases and unexported "
-                "variables, shell options, traps and umask settings were lost. Earlier jobs may still be running but "
-                "the new shell cannot list or wait for them."
-            )
+        # restart() rechecks _closed and releases the lock before running
+        # setup commands. SESSION_END must be able to interrupt those commands.
+        self.restart(preserve_jobs=True)
+        self._queue_restart_notice(
+            "The command list timed out. Bash restarted without running "
+            "the remaining statements. Functions, aliases and unexported "
+            "variables, shell options, traps and umask settings were lost. Earlier jobs may still be running but "
+            "the new shell cannot list or wait for them."
+        )
 
     def _read_output_unix(
         self,

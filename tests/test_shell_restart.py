@@ -150,8 +150,12 @@ def test_close_racing_with_eof_does_not_restart_shell(shell):
     assert shell.process.poll() is not None
 
 
+@pytest.mark.parametrize("list_timeout", [False, True])
 def test_close_during_restart_is_terminal(
-    shell: ShellSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    list_timeout: bool,
+    shell: ShellSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A cancellation between recovery cleanup and spawn must prevent revival."""
     entered, release = threading.Event(), threading.Event()
@@ -166,6 +170,9 @@ def test_close_during_restart_is_terminal(
 
     def run_commands() -> None:
         try:
+            if list_timeout:
+                shell._abort_timed_out_list(None)
+                return
             shell.run(
                 f"exit 0\nprintf revived > {shlex.quote(str(marker))}", output=False
             )
