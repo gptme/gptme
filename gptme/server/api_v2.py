@@ -76,7 +76,9 @@ from ..config.models import (
     mcp_servers_by_name,
 )
 from ..config.user import (
+    _back_up_before_reencoding,
     _parse_mcp_config,
+    _read_config_text,
     _write_config_text,
     get_default_model_source,
     get_user_config_env_source,
@@ -121,7 +123,13 @@ from .api_v2_common import (
     _validate_conversation_id,
     msg2dict,
 )
-from .api_v2_sessions import SessionManager, sessions_api
+from .api_v2_sessions import (
+    SessionManager,
+    _discard_pending_approvals,
+    _has_queued_execution,
+    _publish_tool_state,
+    sessions_api,
+)
 from .approval_policy import clear_approval_policy
 from .auth import require_auth
 from .external_sessions import (
@@ -222,6 +230,35 @@ def _encode_conversation_cursor(conv: ConversationMeta) -> str:
 _TRUTHY_ENV_VALUES = {"1", "true", "yes", "on"}
 _DEFAULT_OPENROUTER_STT_MODEL = "openai/whisper-1"
 _MAX_TRANSCRIPTION_AUDIO_BYTES = 25 * 1024 * 1024
+# Attachment references per request, counted across every message in it.
+_DEFAULT_MAX_ATTACHMENTS = 1000
+
+
+def _max_attachments() -> int:
+    raw = os.environ.get("GPTME_SERVER_MAX_ATTACHMENTS", "").strip()
+    try:
+        value = int(raw) if raw else _DEFAULT_MAX_ATTACHMENTS
+    except ValueError:
+        value = 0
+    if value <= 0:
+        logger.warning("Ignoring invalid GPTME_SERVER_MAX_ATTACHMENTS=%r", raw)
+        return _DEFAULT_MAX_ATTACHMENTS
+    return value
+
+
+def _too_many_attachments(
+    count: int, limit: int | None = None
+) -> tuple[flask.Response, int] | None:
+    """413 when a request references more files than allowed (duplicates count)."""
+    if limit is None:
+        limit = _max_attachments()
+    if count <= limit:
+        return None
+    return flask.jsonify(
+        {"error": f"Too many file attachments: {count} (limit {limit} per request)"}
+    ), 413
+
+
 _SUPPORTED_TRANSCRIPTION_FORMATS = {"wav", "mp3", "flac", "m4a", "ogg", "webm", "aac"}
 
 
@@ -643,64 +680,200 @@ def _redact_secrets(content: str) -> str:
     return content
 
 
+_NAME_LINE_RE = re.compile(r"""^\s*name\s*=\s*(["'])(.*?)\1""")
+_INLINE_NAME_RE = re.compile(r"""\bname\s*=\s*(["'])(.*?)\1""")
+# `env = {`: the key an inline table is assigned to; tells unnamed siblings apart.
+_INLINE_OWNER_RE = re.compile(r"""([\w.-]+)\s*=\s*$""")
+# `env.` in `env.X_TOKEN = ...`: the dotted prefix of a secret key.
+_DOTTED_PREFIX_RE = re.compile(r"""((?:[\w-]+\.)+)$""")
+
+
+def _inline_entries(line: str) -> tuple[list[tuple[int, int, str | None]], int]:
+    """Return inline tables and the unquoted comment's start (or EOF).
+
+    Each table is (start, end, identity), outermost first.
+
+    An outermost table's identity is its own ``name``: the ``name = ...`` key
+    directly inside it (not in a nested table), wherever it appears, since
+    inline-table keys have no order. A nested table, and an unnamed outermost
+    one, is identified by the key it is assigned to (``=env``), so ``env`` and
+    ``headers`` inside one named entry stay apart.
+    """
+    depth_at: list[int] = []
+    in_string: list[bool] = []  # a `name = ...` inside a string is not a key
+    spans: list[list] = []  # [start, end, depth], in order of appearance
+    open_spans: list[list] = []
+    depth, quote = 0, ""
+    escaped = False
+    comment_start = len(line)
+    for i, ch in enumerate(line):
+        depth_at.append(depth)
+        in_string.append(bool(quote))
+        if quote:
+            if escaped:
+                escaped = False
+            elif quote == '"' and ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "#":
+            comment_start = i
+            break
+        elif ch == "{":
+            depth += 1
+            spans.append([i, len(line), depth])
+            open_spans.append(spans[-1])
+        elif ch == "}" and depth:
+            depth -= 1
+            open_spans.pop()[1] = i
+    entries: list[tuple[int, int, str | None]] = []
+    for start, end, span_depth in spans:
+        name = None
+        if span_depth == 1:
+            name = next(
+                (
+                    n.group(2)
+                    for n in _INLINE_NAME_RE.finditer(
+                        line, start, min(end, comment_start)
+                    )
+                    if depth_at[n.start()] == 1 and not in_string[n.start()]
+                ),
+                None,
+            )
+        if name is None and (owner := _INLINE_OWNER_RE.search(line[:start])):
+            name = f"={owner.group(1)}"
+        entries.append((start, end, name))
+    return entries, comment_start
+
+
+def _secret_slots(text: str) -> list[list[tuple[tuple, re.Match]]]:
+    """For each line, the secret values on it with a stable identity ("slot").
+
+    A slot is (table, inline entry name, key, occurrence). The table is its
+    header path plus, for ``[[array]]`` entries and their sub-tables, the
+    entry's ``name`` when it has one, so deleting or reordering named entries
+    (e.g. ``[[providers]]``) does not shift secrets onto another entry.
+    Unnamed entries fall back to their position. Every secret on a line gets
+    its own slot, including several in one inline table.
+    """
+    lines = text.splitlines(keepends=True)
+    # Pass 1: split into tables, and find each table's own `name = ...` line.
+    tables: list[list] = [["", None]]
+    table_of_line: list[int] = []
+    for line in lines:
+        sm = _SECTION_HEADER_RE.match(line)
+        if sm:
+            tables.append([sm.group(1).strip(), None])
+        elif tables[-1][1] is None and (nm := _NAME_LINE_RE.match(line)):
+            tables[-1][1] = nm.group(2)
+        table_of_line.append(len(tables) - 1)
+    # Pass 2: a stable identity per table.
+    ids: list[tuple] = []
+    seen: dict[tuple, int] = {}
+    current_entry: dict[str, tuple] = {}  # [[path]] -> identity of its open entry
+    for header, name in tables:
+        is_aot = header.startswith("[")
+        path = header.strip("[] ")
+        parent = next(
+            (
+                current_entry[p]
+                for p in sorted(current_entry, key=len, reverse=True)
+                if path.startswith(p + ".")
+            ),
+            None,
+        )
+        base = (path, is_aot, parent, name if is_aot else None)
+        ids.append((*base, seen.get(base, 0)))
+        seen[base] = seen.get(base, 0) + 1
+        if is_aot:
+            current_entry[path] = ids[-1]
+    # Pass 3: slots for every secret value on every non-header line.
+    result: list[list[tuple[tuple, re.Match]]] = []
+    occurrences: dict[tuple, int] = {}
+    for i, line in enumerate(lines):
+        slots: list[tuple[tuple, re.Match]] = []
+        if not _SECTION_HEADER_RE.match(line):
+            # Commented-out secrets get their own slots, so adding or deleting
+            # a comment does not shift the occurrence of a live key.
+            entries, comment_start = _inline_entries(line)
+            matches = sorted(
+                (m for pat in _SECRET_KEY_PATTERNS for m in pat.finditer(line)),
+                key=lambda m: m.start(),
+            )
+            end = 0
+            for m in matches:
+                if m.start() < end:
+                    # e.g. `token='x'` inside a double-quoted secret value
+                    continue
+                end = m.end()
+                key = m.group(1).split("=")[0].strip().strip("\"'").lower()
+                if prefix := _DOTTED_PREFIX_RE.search(line[: m.start()]):
+                    key = prefix.group(1).lower() + key
+                # The inline tables the secret sits in, outermost first, by
+                # name or owner key (several entries can share a line, and
+                # one entry can hold `env` and `headers`).
+                entry = tuple(n for a, b, n in entries if a < m.start() < b)
+                comment = m.start() >= comment_start
+                where = (ids[table_of_line[i]], entry, "#" * comment + key)
+                slots.append(((*where, occurrences.get(where, 0)), m))
+                occurrences[where] = occurrences.get(where, 0) + 1
+        result.append(slots)
+    return result
+
+
 def _restore_redacted_secrets(incoming: str, original: str) -> str:
     """Restore sentinel placeholders with the real values from the on-disk file.
 
     When the webui reads a redacted config and then submits it back via PUT,
     any field that still holds the sentinel should preserve the real on-disk
-    value rather than writing the placeholder.
+    value rather than writing the placeholder. Each sentinel is matched to the
+    on-disk secret with the same slot (see ``_secret_slots``): same table
+    (array entries by ``name``), same key, same position on its line.
 
-    Uses (section, occurrence_index, key_name) as the lookup key so that
-    repeated TOML array-of-tables (e.g. [[providers]]) restore each entry
-    to its own correct secret rather than the last-seen value.
+    Raises ValueError for a sentinel with no saved secret in its slot (e.g. a
+    renamed entry), rather than writing a literal ``***`` over the secret.
     """
-    # Build section-scoped map of real secret values from the on-disk file.
-    # Key: (section_header, occurrence_index, key_name)
-    originals: dict[tuple[str, int, str], str] = {}
-    section_counts: dict[str, int] = {}
-    current_section = ""
-    current_section_idx = 0
-    for line in original.splitlines():
-        sm = _SECTION_HEADER_RE.match(line)
-        if sm:
-            current_section = sm.group(1)
-            current_section_idx = section_counts.get(current_section, 0)
-            section_counts[current_section] = current_section_idx + 1
-            continue
-        for pat in _SECRET_KEY_PATTERNS:
-            km = pat.search(line)
-            if km:
-                key = km.group(1).split("=")[0].strip().lower()
-                originals[(current_section, current_section_idx, key)] = km.group(2)
-                break
-
-    def _make_restore(section: str, section_idx: int):
-        def _restore(m: re.Match) -> str:
-            key = m.group(1).split("=")[0].strip().lower()
-            if m.group(2) == _REDACT_SENTINEL:
-                real = originals.get((section, section_idx, key))
-                if real is not None:
-                    return m.group(1) + real + m.group(3)
-            return m.group(0)
-
-        return _restore
-
+    originals = {
+        slot: m.group(2)
+        for line_slots in _secret_slots(original)
+        for slot, m in line_slots
+    }
+    incoming_slots = _secret_slots(incoming)
+    # Live secrets still in the text; a live key the user commented out is not.
+    kept = {slot for line_slots in incoming_slots for slot, _ in line_slots}
+    lines = incoming.splitlines(keepends=True)
     result_lines: list[str] = []
-    current_section = ""
-    current_section_idx = 0
-    section_counts = {}
-    for line in incoming.splitlines(keepends=True):
-        sm = _SECTION_HEADER_RE.match(line)
-        if sm:
-            current_section = sm.group(1)
-            current_section_idx = section_counts.get(current_section, 0)
-            section_counts[current_section] = current_section_idx + 1
-            result_lines.append(line)
-            continue
-        for pat in _SECRET_KEY_PATTERNS:
-            line = pat.sub(_make_restore(current_section, current_section_idx), line)
-        result_lines.append(line)
-
+    for line, line_slots in zip(lines, incoming_slots):
+        out, pos = [], 0
+        for slot, m in line_slots:
+            if m.group(2) != _REDACT_SENTINEL:
+                continue
+            if slot not in originals and slot[2].startswith("#"):
+                # A live key commented out in the editor: keep its value in
+                # the comment so re-enabling it does not lose the secret.
+                live = next(
+                    (
+                        s
+                        for s in originals
+                        if s[:3] == (*slot[:2], slot[2][1:]) and s not in kept
+                    ),
+                    None,
+                )
+                if live is None:
+                    continue  # a stray comment: leave its `***` as written
+                kept.add(live)
+                slot = live
+            if slot not in originals:
+                table = slot[0][0] or "top level"
+                raise ValueError(
+                    f"[{table}] {slot[2]} is redacted but has no saved value "
+                    "to keep; enter the real value"
+                )
+            out.append(line[pos : m.start(2)] + originals[slot])
+            pos = m.end(2)
+        result_lines.append("".join(out) + line[pos:])
     return "".join(result_lines)
 
 
@@ -724,12 +897,27 @@ def _get_user_config_file_response(content: str) -> dict[str, str | bool]:
     }
 
 
+def _keep_user_config_if_loadable(config_file: Path, original: bytes | None) -> None:
+    """Restore ``original`` and raise ValueError if the strict loader rejects
+    the config just written; a rejected write must not stay on disk, where it
+    would fail every later config load (gptme/gptme#6190)."""
+    try:
+        load_user_config()
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        if original is None:
+            config_file.unlink(missing_ok=True)
+        else:
+            # Verbatim bytes: the original may not be valid UTF-8.
+            config_file.write_bytes(original)
+        raise ValueError(f"Invalid config: {exc}") from exc
+
+
 def _read_user_config_file_text() -> str:
     """Read config.toml, creating the default file first if it is missing."""
     config_file, _local_path = get_user_config_paths()
     if not config_file.exists():
         load_user_config()
-    return config_file.read_text()
+    return _read_config_text(config_file)
 
 
 # Serialises atomic read-modify-write of the user config file.
@@ -1063,6 +1251,13 @@ def _parse_mcp_request(body: dict, current: MCPConfig) -> MCPConfig:
             raise ValueError(f"{srv.name}: enabled must be a boolean")
         if not isinstance(srv.command, str) or not isinstance(srv.url, str):
             raise ValueError(f"{srv.name}: command and url must be strings")
+        for field_name in ("oauth_client_id", "oauth_client_secret_env"):
+            if not isinstance(getattr(srv, field_name), str):
+                raise ValueError(f"{srv.name}: {field_name} must be a string")
+        if not isinstance(srv.oauth_redirect_port, int) or isinstance(
+            srv.oauth_redirect_port, bool
+        ):
+            raise ValueError(f"{srv.name}: oauth_redirect_port must be an integer")
         if not srv.command and not srv.url:
             raise ValueError(f"{srv.name}: set either command or url")
         if not isinstance(srv.args, list) or not all(
@@ -1104,7 +1299,17 @@ def _mcp_config_to_toml(mcp: MCPConfig) -> "tomlkit.items.Table":
         entry = tomlkit.table()
         entry["name"] = srv.name
         entry["enabled"] = srv.enabled
-        for key in ("command", "args", "url", "env", "headers", "transport"):
+        for key in (
+            "command",
+            "args",
+            "url",
+            "env",
+            "headers",
+            "transport",
+            "oauth_client_id",
+            "oauth_client_secret_env",
+            "oauth_redirect_port",
+        ):
             value = getattr(srv, key)
             if value:
                 entry[key] = value
@@ -1681,6 +1886,13 @@ def _get_session_catalog_scan_cache() -> "ExternalScanCache[ExternalSessionInput
         {"name": "offset", "in": "query", "schema": {"type": "integer", "default": 0}},
         {"name": "days", "in": "query", "schema": {"type": "integer", "default": 30}},
         {
+            "name": "background",
+            "in": "query",
+            "schema": {"type": "boolean", "default": False},
+            "description": "Return partial results while discovering external sessions. "
+            "Refetch from offset zero while providers[].scan.loading is true.",
+        },
+        {
             "name": "refresh",
             "in": "query",
             "schema": {"type": "boolean", "default": False},
@@ -1803,7 +2015,11 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
             # The scan is the slow part (minutes on busy hosts): serve it from
             # a single-flight stale-while-revalidate cache, and say how fresh.
             scanned, freshness = _get_session_catalog_scan_cache().get(
-                provider, days, scan
+                provider,
+                days,
+                scan,
+                background=request.args.get("background", "").lower()
+                in ("1", "true", "yes"),
             )
             external.extend(scanned)
             provider_info["scan"] = freshness
@@ -2392,6 +2608,28 @@ def api_conversation(conversation_id: str):
     return resp
 
 
+def _validate_chat_config_types(chat: dict) -> str | None:
+    """Reject wrongly typed config.chat fields that would otherwise 500.
+
+    ChatConfig.from_dict does not type-check these, so a bad type surfaces
+    later as a TypeError/OSError inside model or tool resolution.
+    """
+    model = chat.get("model")
+    if model is not None and not isinstance(model, str):
+        return "'config.chat.model' must be a string"
+    tools = chat.get("tools")
+    if tools is not None and not (
+        isinstance(tools, list) and all(isinstance(t, str) for t in tools)
+    ):
+        return "'config.chat.tools' must be a list of strings"
+    workspace = chat.get("workspace")
+    if workspace is not None and (
+        not isinstance(workspace, str) or "\x00" in workspace or len(workspace) > 4096
+    ):
+        return "'config.chat.workspace' must be a path string (max 4096 chars)"
+    return None
+
+
 @v2_api.route("/api/v2/conversations/<string:conversation_id>", methods=["PUT"])
 @require_auth
 @api_doc(
@@ -2487,6 +2725,8 @@ def api_conversation_put(conversation_id: str):
         validated_msgs.append(
             (cast(_RoleType, msg["role"]), msg["content"], ts, files_raw)
         )
+    if error := _too_many_attachments(sum(len(m[3]) for m in validated_msgs)):
+        return error
 
     config_raw = req_json.get("config", {})
     if not isinstance(config_raw, dict):
@@ -2514,6 +2754,8 @@ def api_conversation_put(conversation_id: str):
     if not isinstance(config_dict["chat"], dict):
         return flask.jsonify({"error": "'config.chat' must be an object"}), 400
     config_dict["chat"].setdefault("workspace", "@log")
+    if type_error := _validate_chat_config_types(config_dict["chat"]):
+        return flask.jsonify({"error": type_error}), 400
     # A new conversation starts at Ask: session approval is granted per
     # conversation through the approval-policy endpoint, never copied in.
     config_dict["chat"].pop("approval_policy", None)
@@ -2707,6 +2949,16 @@ def api_conversation_post(conversation_id: str):
     if isinstance(tool_allowlist, tuple):
         return tool_allowlist
 
+    # Count attachments before any side effect: LogManager.load and init_tools
+    # mutate process-wide tool state, so an over-limit POST must be rejected
+    # before them. Path resolution still needs the log's workspace and stays
+    # below.
+    files_result = _get_optional_string_list_field(req_json, "files")
+    if isinstance(files_result, tuple):
+        return files_result
+    if files_result is not None and (error := _too_many_attachments(len(files_result))):
+        return error
+
     # Check conversation existence before branch to return accurate error messages.
     logdir = get_logs_dir() / conversation_id
     if not logdir.exists():
@@ -2757,9 +3009,6 @@ def api_conversation_post(conversation_id: str):
             return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
 
         # Validate and convert file paths from JSON strings to Path objects
-        files_result = _get_optional_string_list_field(req_json, "files")
-        if isinstance(files_result, tuple):
-            return files_result
         file_paths: list[FilePath] = []
         if files_result is not None:
             validated_files = _validate_message_file_references(
@@ -3014,6 +3263,15 @@ def api_conversation_edit_message(conversation_id: str, index: int):
         files_changed = (
             files is not None and [str(f) for f in msgs[index].files] != files
         )
+        # Bound the references this request asks the server to resolve. A
+        # message written before the limit existed (or under a higher one)
+        # keeps its allowance, so editing its text does not force the client to
+        # strip attachments; only growth past that allowance is refused.
+        if files is not None:
+            allowance = max(_max_attachments(), len(msgs[index].files))
+            if error := _too_many_attachments(len(files), limit=allowance):
+                return error
+
         if (content_changed or files_changed) and msgs[index].role != "user":
             return flask.jsonify({"error": "Can only edit user messages"}), 400
 
@@ -3045,7 +3303,20 @@ def api_conversation_edit_message(conversation_id: str, index: int):
         else:
             return flask.jsonify({"error": "No changes requested"}), 400
 
+        if _has_queued_execution(conversation_id):
+            return (
+                flask.jsonify({"error": "Cannot edit while tools are waiting to run"}),
+                409,
+            )
+
         manager.edit(Log(new_msgs))
+
+        # The edited history supersedes any approval tied to the old messages.
+        # Drop it under the lock and publish the empty batch so every viewer
+        # clears its approval card, just as /step and /rerun do.
+        superseded = _discard_pending_approvals(
+            conversation_id, clear_reply_timestamps=True
+        )
 
         # Build response with updated conversation
         log_dict = manager.to_dict(branches=True)
@@ -3061,6 +3332,9 @@ def api_conversation_edit_message(conversation_id: str, index: int):
                 "branches": log_dict.get("branches", {}),
             },
         )
+
+        if superseded:
+            _publish_tool_state(conversation_id)
 
         _invalidate_conversations_cache()
         return flask.jsonify(log_dict)
@@ -3171,7 +3445,22 @@ def api_conversation_delete_message(conversation_id: str, index: int):
                 400,
             )
 
+        if _has_queued_execution(conversation_id):
+            return (
+                flask.jsonify(
+                    {"error": "Cannot delete while tools are waiting to run"}
+                ),
+                409,
+            )
+
         manager.edit(Log(new_msgs))
+
+        # The deleted history supersedes any approval tied to the old messages.
+        # Drop it under the lock and publish the empty batch so every viewer
+        # clears its approval card, just as /step and /rerun do.
+        superseded = _discard_pending_approvals(
+            conversation_id, clear_reply_timestamps=True
+        )
 
         # Build response with updated conversation
         log_dict = manager.to_dict(branches=True)
@@ -3187,6 +3476,9 @@ def api_conversation_delete_message(conversation_id: str, index: int):
                 "branches": log_dict.get("branches", {}),
             },
         )
+
+        if superseded:
+            _publish_tool_state(conversation_id)
 
         _invalidate_conversations_cache()
         return flask.jsonify(log_dict)
@@ -4374,6 +4666,8 @@ def api_agent_avatar():
     agent_path = request.args.get("path")
     if not agent_path:
         return flask.jsonify({"error": "path parameter required"}), 400
+    if "\x00" in agent_path:
+        return flask.jsonify({"error": "Invalid path parameter"}), 400
     return _serve_agent_avatar(agent_path)
 
 
@@ -4990,16 +5284,32 @@ def api_user_config_file_put():
     except Exception as exc:
         return flask.jsonify({"error": f"Invalid TOML: {exc}"}), 400
 
-    with _config_write_lock:
+    from ..config import user as user_config
+
+    with (
+        _config_write_lock,
+        user_config._config_write_lock(user_config.config_path),
+    ):
         config_file, _local_path = get_user_config_paths()
         config_file.parent.mkdir(parents=True, exist_ok=True)
 
         # If the submitted content contains redaction sentinels, restore the real
         # values from the on-disk file so the webui round-trip doesn't wipe secrets.
-        original = config_file.read_text() if config_file.exists() else ""
-        write_content = _restore_redacted_secrets(content, original)
+        original = _read_config_text(config_file) if config_file.exists() else ""
+        try:
+            write_content = _restore_redacted_secrets(content, original)
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
 
+        original_bytes = config_file.read_bytes() if config_file.exists() else None
+        # _read_config_text above may have guessed a legacy codec for these bytes.
+        if config_file.exists():
+            _back_up_before_reencoding(config_file)
         _write_config_text(config_file, write_content)
+        try:
+            _keep_user_config_if_loadable(config_file, original_bytes)
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
         from gptme.config.core import reload_config
 
         reload_config()
@@ -5047,9 +5357,21 @@ def api_user_config_file_patch():
     except ValueError as exc:
         return flask.jsonify({"error": str(exc)}), 400
 
+    from ..config import user as user_config
+
     try:
-        with _config_write_lock:
-            set_config_value(key, value, reload=reload_config)
+        with (
+            _config_write_lock,
+            user_config._config_write_lock(user_config.config_path),
+        ):
+            config_file, _local_path = get_user_config_paths()
+            original_bytes = config_file.read_bytes() if config_file.exists() else None
+            set_config_value(key, value, reload=False)
+            _keep_user_config_if_loadable(config_file, original_bytes)
+            if reload_config:
+                from gptme.config.core import reload_config as _reload
+
+                _reload()
     except ValueError as exc:
         return flask.jsonify({"error": str(exc)}), 400
     content = _read_user_config_file_text()
@@ -5160,9 +5482,21 @@ def api_user_mcp_config_put():
                         "error": "Rename servers with stored secrets by removing and re-adding them with their credentials."
                     }
                 ), 400
-        doc["mcp"] = _mcp_config_to_toml(mcp)
+        table = _mcp_config_to_toml(mcp)
+        # Keep [mcp] keys this version does not model (e.g. written by a newer
+        # gptme); the structured editor only replaces the keys it owns.
+        if "mcp" in doc:
+            for key, value in doc["mcp"].items():
+                if key not in ("enabled", "auto_start", "servers"):
+                    table[key] = value
+        doc["mcp"] = table
         config_file, _local_path = get_user_config_paths()
         config_file.parent.mkdir(parents=True, exist_ok=True)
+        # _read_user_mcp_config above read through _read_config_text, which may
+        # have guessed a legacy codec for these bytes. Keep the original before
+        # re-encoding the document as UTF-8.
+        if config_file.exists():
+            _back_up_before_reencoding(config_file)
         _write_config_text(config_file, tomlkit.dumps(doc))
         from gptme.config.core import reload_config
 

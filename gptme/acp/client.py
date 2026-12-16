@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import locale
 import logging
 import shutil
 from contextlib import asynccontextmanager
@@ -155,7 +156,7 @@ class _MinimalClient:
 
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content)
+        target.write_text(content, encoding="utf-8")
         return WriteTextFileResponse()
 
     async def read_text_file(
@@ -172,7 +173,12 @@ class _MinimalClient:
         target = Path(path)
         if not target.exists():
             return ReadTextFileResponse(content="")
-        text = target.read_text()
+        # UTF-8 first, whatever the machine locale; fall back to the locale
+        # for a workspace file that really is in that encoding (as #5679).
+        try:
+            text = target.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            text = target.read_text(encoding=locale.getpreferredencoding(False))
         if line is not None:
             lines = text.splitlines()
             start = line - 1

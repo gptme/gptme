@@ -124,6 +124,7 @@ export interface SessionCatalogResponse {
 }
 
 export interface SessionCatalogQuery {
+  background?: boolean;
   workspace?: string;
   agent?: string;
   harness?: string;

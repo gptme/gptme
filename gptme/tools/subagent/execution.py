@@ -51,9 +51,10 @@ from ..base import (
     ToolFormat,
     ToolSpec,
 )
+from ..shell_process import _proc_start_ticks, _process_start_marker
 from .concurrency import get_slot_sem
 from .hooks import _remember_progress, notify_completion, notify_progress
-from .persistence import persist_subagent_meta
+from .persistence import load_subagent_meta, persist_subagent_meta
 from .types import (
     ReturnType,
     _subagents,
@@ -1241,8 +1242,14 @@ def _run_subagent_subprocess(
     # Pass prompt via stdin (piped from a temp file) instead of as a CLI argument.
     # This avoids ARG_MAX limits for large prompts and keeps argv clean.
     # gptme reads stdin when it's not a TTY and uses the content as the prompt.
+    # Write UTF-8, not the locale codec: the child decodes stdin bytes as UTF-8
+    # (cli.main._read_stdin), and a legacy code page cannot encode most prompts.
     with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".txt", delete=False, prefix="gptme-prompt-"
+        mode="w",
+        suffix=".txt",
+        delete=False,
+        prefix="gptme-prompt-",
+        encoding="utf-8",
     ) as tmpf:
         tmpf.write(prompt)
         tmpfile_path = Path(tmpf.name)
@@ -1558,50 +1565,6 @@ def _stderr_failure_tail(stderr_path: Path | None) -> str:
     return "\nChild stderr tail:\n" + "\n".join(tail)
 
 
-def _proc_start_ticks(pid: int) -> int | None:
-    """Return a process's start time (clock ticks since boot), or None.
-
-    Field 22 of ``/proc/<pid>/stat``. ``None`` when procfs is unavailable
-    (macOS) or the process is already gone.
-    """
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return None
-    try:
-        # comm (field 2) may contain spaces/parens, so split after the last ')'.
-        return int(stat.rsplit(")", 1)[1].split()[19])
-    except (IndexError, ValueError):
-        return None
-
-
-def _process_start_marker(pid: int) -> str | None:
-    """A stable identity string for a live process, or None.
-
-    Prefers the procfs start time (clock ticks); falls back to ``ps`` so the
-    same identity can be checked on platforms without procfs (macOS). Two
-    reads of the same live process compare equal, while a recycled pid yields
-    a different value. ``None`` when the process is gone or cannot be read.
-    """
-    ticks = _proc_start_ticks(pid)
-    if ticks is not None:
-        return str(ticks)
-    try:
-        result = subprocess.run(
-            ["ps", "-o", "lstart=", "-p", str(pid)],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        return None
-    marker = result.stdout.strip()
-    return marker or None
-
-
 def _killable_group(pgid: int) -> bool:
     """True if ``pgid`` is a live group we may safely SIGKILL.
 
@@ -1705,7 +1668,10 @@ def _kill_recorded_shell_groups(
 
 
 def _terminate_subprocess(
-    process: subprocess.Popen, shell_pgid_file: Path | None = None
+    process: subprocess.Popen,
+    shell_pgid_file: Path | None = None,
+    *,
+    final_wait_timeout: float | None = None,
 ) -> None:
     """Give CLI cleanup a grace period before forcing termination, then reap.
 
@@ -1720,9 +1686,64 @@ def _terminate_subprocess(
         process.wait(timeout=5)
     except subprocess.TimeoutExpired:
         process.kill()
-        process.wait()
+        if final_wait_timeout is None:
+            process.wait()
+        else:
+            process.wait(timeout=final_wait_timeout)
     if shell_pgid_file is not None:
         _kill_recorded_shell_groups(shell_pgid_file, after_ticks=cli_start)
+
+
+def _reap_pipeline_subprocess(sa: "Subagent", process: subprocess.Popen) -> None:
+    try:
+        _terminate_pipeline_subprocess(sa, process)
+    finally:
+        sa._pipeline_reap_done.set()
+
+
+def _terminate_pipeline_subprocess(sa: "Subagent", process: subprocess.Popen) -> None:
+    """Reap the captured CLI without passing a reusable log directory to it."""
+    from .control import append_control_op
+
+    def owns_logdir() -> bool:
+        current = load_subagent_meta(sa.logdir)
+        return current is not None and current.started_at == sa.started_at
+
+    # A live CLI already holds the writer lease. The gate prevents a new
+    # writer from acquiring the lease between the liveness check and enqueue.
+    # Where no cross-process gate exists, the registry fences local continuations.
+    try:
+        registry_guard = (
+            _subagents_lock if _import_fcntl() is None else contextlib.nullcontext()
+        )
+        with registry_guard, _writer_gate(sa.logdir):
+            if process.poll() is None and owns_logdir():
+                append_control_op(sa.logdir, "cancel", agent_id=sa.agent_id)
+    except OSError:
+        logger.debug("Could not queue cancel for '%s'", sa.agent_id)
+
+    # Wait for the exact handle without holding either shared lock. The
+    # persistent shells need separate cleanup because they have their own sid.
+    cli_start = _proc_start_ticks(process.pid)
+    try:
+        _terminate_subprocess(process, final_wait_timeout=1)
+    except subprocess.TimeoutExpired:
+        logger.warning(
+            "Could not reap pipeline subprocess '%s' after SIGKILL", sa.agent_id
+        )
+
+    # Reclaim the sidecar only while holding the writer lease and only if its
+    # generation still matches. A continuation can replace the file after reap.
+    try:
+        lease = acquire_writer_lease(sa.logdir)
+    except OSError:
+        return
+    if lease is not None:
+        with lease:
+            if owns_logdir():
+                _kill_recorded_shell_groups(
+                    sa.logdir / _SHELL_PGIDS_FILENAME, after_ticks=cli_start
+                )
 
 
 def _checkpoint_notice(logdir: Path, started_at: float) -> str:

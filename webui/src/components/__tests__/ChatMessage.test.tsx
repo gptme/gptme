@@ -12,6 +12,7 @@ import type { Message, MessageRole, StreamingMessage } from '@/types/conversatio
 import { observable } from '@legendapp/state';
 import { SettingsProvider } from '@/contexts/SettingsContext';
 import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
+import { TooltipProvider } from '@/components/ui/tooltip';
 
 jest.mock('../ChatInput', () => ({
   ChatInput: ({ value, onChange, onEditSave, onEditCancel }: any) => (
@@ -68,6 +69,77 @@ describe('ChatMessage', () => {
   const renderWithProviders = (component: React.ReactElement) => {
     return render(<SettingsProvider>{component}</SettingsProvider>);
   };
+
+  it.each([
+    ['attachments/notes#2.png', 'attachments/notes%232.png'],
+    ['attachments/report?.pdf', 'attachments/report%3F.pdf'],
+    ['attachments/a #?/résumé%20.txt', 'attachments/a%20%23%3F/r%C3%A9sum%C3%A9%2520.txt'],
+  ])('encodes attachment URL segments for %s', (filename, encodedPath) => {
+    const message$ = observable<Message>({ role: 'user', content: '', files: [filename] });
+    renderWithProviders(
+      <TooltipProvider>
+        <ChatMessage message$={message$} conversationId="notes #2?" />
+      </TooltipProvider>
+    );
+    const expectedUrl = `http://localhost:5700/api/v2/conversations/notes%20%232%3F/files/${encodedPath}`;
+    const displayName = filename.split('/').pop()!;
+
+    if (filename.endsWith('.png')) {
+      expect(screen.getByRole('img', { name: displayName })).toHaveAttribute('src', expectedUrl);
+    } else {
+      expect(screen.getByRole('link', { name: 'Download' })).toHaveAttribute('href', expectedUrl);
+      expect(screen.getByRole('link', { name: 'Download' })).toHaveAttribute(
+        'download',
+        displayName
+      );
+      expect(screen.getByRole('link', { name: 'Open in new tab' })).toHaveAttribute(
+        'href',
+        expectedUrl
+      );
+    }
+  });
+
+  // gptme#6260: the browser URL parser treats %2e%2e as '..' and '\' as '/',
+  // so a literal-'..' filter alone let these forms escape the files route.
+  it.each([
+    ['plain ..', '../../../health'],
+    ['percent-encoded dot segments', '%2e%2e/%2e%2e/%2e%2e/health'],
+    ['mixed-case percent-encoded dot segments', '.%2E/%2e./.%2e/health'],
+    ['backslash separators', '..\\..\\..\\health'],
+    ['mixed separators', '..\\../%2e%2e\\health'],
+  ])('keeps %s under the conversation files route', (_name, stem) => {
+    const prefix = '/api/v2/conversations/conv1/files/';
+    const pathnameOf = (url: string | null) => new URL(url!).pathname;
+
+    const imageMessage$ = observable<Message>({
+      role: 'assistant',
+      content: '',
+      files: [`${stem}.png`],
+    });
+    const fileMessage$ = observable<Message>({
+      role: 'assistant',
+      content: '',
+      files: [`${stem}.txt`],
+    });
+    const { container } = renderWithProviders(
+      <TooltipProvider>
+        <ChatMessage message$={imageMessage$} conversationId="conv1" />
+        <ChatMessage message$={fileMessage$} conversationId="conv1" />
+      </TooltipProvider>
+    );
+
+    const img = container.querySelector('img[src*="/files/"]');
+    expect(pathnameOf(img!.getAttribute('src')).startsWith(prefix)).toBe(true);
+    for (const name of ['Download', 'Open in new tab']) {
+      const href = screen.getByRole('link', { name }).getAttribute('href');
+      expect(pathnameOf(href).startsWith(prefix)).toBe(true);
+    }
+
+    // The lightbox reuses the same URL.
+    fireEvent.click(img!.closest('button')!);
+    const original = screen.getByRole('link', { name: /Open original/ }).getAttribute('href');
+    expect(pathnameOf(original).startsWith(prefix)).toBe(true);
+  });
 
   it('renders nothing once its row leaves the log (gptme#5743)', () => {
     const log$ = observable<Message[]>([{ role: 'user', content: 'queued', timestamp: 'a' }]);

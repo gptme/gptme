@@ -4346,6 +4346,18 @@ class TestOpenrouterModelToModelmeta:
             "supported_parameters": [],
         }
 
+    @pytest.mark.parametrize(
+        ("parameters", "expected"),
+        [(["tools", "parallel_tool_calls"], True), (["tools"], False), ([], False)],
+    )
+    def test_parallel_tool_calls(self, parameters: list[str], expected: bool) -> None:
+        from gptme.llm.llm_openai import openrouter_model_to_modelmeta
+
+        data = self._model_data("deepseek/deepseek-v4.1-flash-1214")
+        data["supported_parameters"] = parameters
+        meta = openrouter_model_to_modelmeta(data)
+        assert meta.supports_parallel_tool_calls is expected
+
     def test_native_id_no_change(self):
         """Direct OpenRouter API returns bare IDs — full should be openrouter/..."""
         from gptme.llm.llm_openai import openrouter_model_to_modelmeta

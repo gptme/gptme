@@ -437,6 +437,33 @@ describe('useVoiceSession', () => {
     expect(reset).not.toHaveBeenCalled();
   });
 
+  it('decodes sound cues at the advertised rate and ignores malformed clips', async () => {
+    const feed = jest.spyOn(PCMPlayer.prototype, 'feed').mockImplementation(() => {});
+    const { result } = renderHook(() => useVoiceSession('ws://test.local/voice'));
+    act(() => result.current.start());
+    await flushMicrotasks();
+    const cue = {
+      type: 'sound_cue',
+      cue: 'read',
+      sample_rate: 8000,
+      audio: btoa('\x01\x00\xff\xff'),
+    };
+    const speech = pcm16Buffer([2, 3]);
+    act(() => {
+      mockWs.emitReady();
+      mockWs.emit({ ...cue, audio: '!' });
+      mockWs.emit({ ...cue, audio: btoa('x') });
+      mockWs.emit({ ...cue, sample_rate: -1 });
+      mockWs.emit(cue);
+      mockWs.emitAudio(speech);
+    });
+
+    expect(feed).toHaveBeenCalledTimes(2);
+    expect(feed).toHaveBeenNthCalledWith(1, pcm16Buffer([1, -1]), 8000);
+    expect(feed).toHaveBeenNthCalledWith(2, speech);
+    expect(result.current.state).toBe('recording');
+  });
+
   it('drops queued audio when the server signals a barge-in (clear)', async () => {
     const reset = jest.spyOn(PCMPlayer.prototype, 'reset');
     const { result } = renderHook(() => useVoiceSession('ws://test.local/voice'));

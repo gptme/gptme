@@ -1085,6 +1085,15 @@ class TestTaskIdPathTraversal:
         assert resp.status_code == 400
         assert resp.json == {"error": "Invalid task_id"}
 
+    @pytest.mark.parametrize("length", [129, 4090, 5000])
+    def test_api_overlong_task_id_is_400_not_500(self, client, length):
+        task_id = "a" * length
+        assert client.get(f"/api/v2/tasks/{task_id}").status_code == 400
+        resp = client.put(f"/api/v2/tasks/{task_id}", json={"content": "x"})
+        assert resp.status_code == 400
+        assert client.post(f"/api/v2/tasks/{task_id}/archive").status_code == 400
+        assert client.post(f"/api/v2/tasks/{task_id}/unarchive").status_code == 400
+
 
 class TestTaskSaveAtomicity:
     """A failed save must not truncate or delete the previous task file."""
@@ -1116,22 +1125,22 @@ class TestTaskSaveAtomicity:
         self._assert_existing_task_survives(client, sample_task.id, task_file, previous)
         assert not list(tmp_path.glob(".tmp-*"))
 
-    def test_failed_update_keeps_previous_task_deep_metadata(
-        self, client, sample_task, tmp_path
+    def test_failed_update_keeps_previous_task_after_serialization_error(
+        self, client, sample_task, tmp_path, monkeypatch
     ):
-        """Nested metadata parses, but serializing it hits the recursion limit."""
         task_file = tmp_path / f"{sample_task.id}.json"
         previous = task_file.read_text()
 
-        deep: object = "x"
-        for _ in range(1200):
-            deep = {"a": deep}
-        resp = client.put(
-            f"/api/v2/tasks/{sample_task.id}",
-            data=json.dumps({"metadata": {"deep": deep}}),
-            content_type="application/json",
-        )
+        def dump(obj, fp, *args, **kwargs):
+            fp.write('{\n  "id": ')
+            raise RecursionError("simulated recursion error during serialization")
+
+        with monkeypatch.context() as m:
+            m.setattr("gptme.server.tasks_api.json.dump", dump)
+            resp = client.put(
+                f"/api/v2/tasks/{sample_task.id}", json={"metadata": {"nested": {}}}
+            )
 
         assert resp.status_code == 500
-        assert task_file.stat().st_size > 0, "task file truncated"
         self._assert_existing_task_survives(client, sample_task.id, task_file, previous)
+        assert not list(tmp_path.glob(".tmp-*"))

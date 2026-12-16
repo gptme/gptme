@@ -653,7 +653,11 @@ def cleanup_shell_after():
     This is critical for CI where orphaned bash processes can cause
     the test runner to hang during cleanup (Issue #910).
     """
-    from gptme.util.workspace import _sandbox_root
+    from gptme.util.workspace import (
+        _promoted_next_cwd,
+        _promoted_next_state,
+        _sandbox_root,
+    )
 
     sandbox_token = _sandbox_root.set(None)
     yield
@@ -673,6 +677,11 @@ def cleanup_shell_after():
     # synchronously in one thread/context, so a bare `ContextVar.set()` with
     # no matching `.reset()` persists past the test that made it.
     shell_module._workspace_cwd.set(None)
+    # Foreground promotion seeds the next shell's cwd/state here; a leaked
+    # seed makes `get_workspace_cwd()` resolve later tests' relative paths
+    # into the promoting test's tmp_path.
+    _promoted_next_cwd.set(None)
+    _promoted_next_state.set(None)
     _sandbox_root.reset(sandbox_token)
 
 

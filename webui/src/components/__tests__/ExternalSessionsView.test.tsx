@@ -538,6 +538,50 @@ describe('ExternalSessionsView', () => {
     });
   });
 
+  it('shows native rows and polls only until external discovery completes', async () => {
+    const partial = catalogResponse({
+      sessions: [nativeRow],
+      providers: [{ ...catalogResponse().providers[0], scan: { loading: true } }],
+    });
+    useCatalog(partial);
+    renderInRouter();
+    expect(screen.getByRole('status')).toHaveTextContent(/Loading external sessions/);
+    expect(screen.getByRole('button', { name: /Native chat/i })).toBeInTheDocument();
+    const options = lastCatalogOptions();
+    expect(options.refetchInterval({ state: { data: { pages: [partial] } } })).toBe(3000);
+    expect(
+      options.refetchInterval({ state: { status: 'error', data: { pages: [partial] } } })
+    ).toBe(30000);
+    expect(options.refetchInterval({ state: { status: 'error' } })).toBe(false);
+    expect(options.getNextPageParam(partial)).toBeUndefined();
+    const complete = catalogResponse();
+    expect(options.refetchInterval({ state: { data: { pages: [complete] } } })).toBe(false);
+    mockGetSessionCatalog.mockResolvedValue(complete);
+    await options.queryFn({ pageParam: 0 });
+    expect(mockGetSessionCatalog).toHaveBeenCalledWith(
+      expect.objectContaining({ background: true })
+    );
+  });
+
+  it('polls slowly after a scan failure and stops after recovery', () => {
+    const failed = catalogResponse({
+      providers: [
+        {
+          ...catalogResponse().providers[0],
+          status: 'error',
+          scan: { loading: false, refresh_error: 'OSError' },
+        },
+      ],
+    });
+    useCatalog(failed);
+    renderInRouter();
+    const { refetchInterval } = lastCatalogOptions();
+    const data = { pages: [failed] };
+    expect(refetchInterval({ state: { data } })).toBe(30000);
+    expect(refetchInterval({ state: { data, status: 'error' } })).toBe(30000);
+    expect(refetchInterval({ state: { data: { pages: [catalogResponse()] } } })).toBe(false);
+  });
+
   it('shows a broken provider as a notice while still listing native rows', () => {
     useCatalog(
       catalogResponse({

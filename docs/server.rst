@@ -412,6 +412,32 @@ still opt into Host-header validation with
 ``gptme-server serve --allowed-hosts gptme.local`` (comma-separated, or via
 ``GPTME_SERVER_ALLOWED_HOSTS``).
 
+Request size limits
+~~~~~~~~~~~~~~~~~~~
+
+Request bodies are capped at 32 MiB (``GPTME_SERVER_MAX_JSON_BYTES``) unless
+the route reads a multipart body, enforced while the body is read, so a chunked
+request without ``Content-Length`` is cut off too, with a 413 before any
+parsing. The
+cap is keyed on the route, not on a ``Content-Type`` header a client chooses: a
+JSON route reached with ``text/plain``, no ``Content-Type``, or a multipart one
+is still capped, because those routes read the body to report malformed JSON.
+The two routes that read a multipart body (workspace upload and audio
+transcription) keep the 256 MiB request limit, as does the preview proxy, which
+forwards arbitrary bodies to a local dev server.
+
+A request may reference at most 1,000 attachment ``files``
+(``GPTME_SERVER_MAX_ATTACHMENTS``), counted across all messages in it,
+duplicates included; this covers creating a conversation with initial
+messages, and posting a message. Editing a message bounds only the ``files``
+list it actually changes: echoing a message's existing files while editing its
+text stays allowed, even if that message predates the current limit. Over the
+limit the request is rejected with 413 before anything is written or any
+process-wide tool state is re-initialised.
+
+These bound a single request body. They are not a limit on total server
+memory: existing conversation logs and concurrent requests are not covered.
+
 Threat Model
 ~~~~~~~~~~~~
 

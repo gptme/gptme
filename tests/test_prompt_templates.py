@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from gptme.message import Message
+from gptme.tools import ToolFormat
 
 # ---------------------------------------------------------------------------
 # _truncate_context_output
@@ -1334,3 +1335,37 @@ class TestPromptGptmeEditingGuidance:
         assert "patch tool" not in content
         assert "save tool" not in content
         assert "Code Editing Strategy" not in content
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize(
+    ("fmt", "parallel", "read_only", "expected"),
+    [
+        ("tool", True, True, True),
+        ("tool", False, True, False),
+        ("tool", True, False, False),
+        ("markdown", True, True, False),
+        ("xml", True, True, False),
+    ],
+)
+def test_independent_read_guidance(
+    compact: bool, fmt: ToolFormat, parallel: bool, read_only: bool, expected: bool
+) -> None:
+    from gptme.llm.models import ModelMeta
+    from gptme.prompts import prompt_gptme
+    from gptme.tools import ToolSpec
+
+    model = ModelMeta(
+        provider="openrouter",
+        model="example",
+        context=8192,
+        supports_parallel_tool_calls=parallel,
+    )
+    tools = [ToolSpec(name="example", desc="Example tool", read_only=read_only)]
+    with patch("gptme.prompts.templates.get_model", return_value=model):
+        message = next(
+            prompt_gptme(
+                False, model.full, tool_format=fmt, compact=compact, tools=tools
+            )
+        )
+    assert ("independent read-only tool calls" in message.content) is expected

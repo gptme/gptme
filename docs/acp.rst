@@ -123,6 +123,21 @@ The agent implements the following ACP methods:
     - Working directory context
     - Initial system prompts and tool configuration
 
+    Every call starts a fresh conversation, even in a workspace that already
+    has sessions, so several chats can share one workspace. Resuming an
+    earlier conversation goes through ``load_session``.
+
+**load_session**
+    Resumes an earlier conversation by its ID. ``initialize`` advertises the
+    ``loadSession`` capability, so clients such as Zed can offer to reopen a
+    thread. Before responding, the agent replays the conversation's user and
+    assistant messages as ``session/update`` notifications. System messages,
+    including tool output, are not replayed. ``cwd`` sets the session's
+    workspace and defaults to the conversation's saved workspace.
+    ``mcp_servers`` connects host MCP servers, as in ``new_session``.
+    ``list_sessions`` lists the conversations available to load, and is
+    advertised through ``sessionCapabilities.list``.
+
 **prompt**
     Handles user prompts by:
 

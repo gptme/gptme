@@ -452,6 +452,25 @@ class SessionManager:
         return previous
 
     @classmethod
+    def clear_interrupted(
+        cls, conversation_id: str
+    ) -> list[tuple["ConversationSession", bool]]:
+        """Clear the stale interrupt marker on every session (#6179).
+
+        ``/interrupt`` sets ``interrupted`` on the generating session, but a
+        resume from any tab is a conversation-wide decision.  Leaving the
+        sibling marker set makes a later peer wake refuse to dispatch when it
+        happens to pick that session as the most recently active one.  Caller
+        holds ``conversation_lock``.  Returns the previous values so a failed
+        dispatch can restore them.
+        """
+        previous = []
+        for sess in cls.get_sessions_for_conversation(conversation_id):
+            previous.append((sess, sess.interrupted))
+            sess.interrupted = False
+        return previous
+
+    @classmethod
     def conversation_lock(cls, conversation_id: str) -> threading.RLock:
         """Return the lock serializing generation-sensitive conversation work."""
         with cls._lock:
@@ -903,7 +922,12 @@ class SessionManager:
                 session.generating = True
                 session.generating_branch = branch
                 session.generating_since = datetime.now(tz=timezone.utc)
-                session.interrupted = False
+                if shell_session_id is None:
+                    cls.clear_interrupted(conversation_id)
+                else:
+                    # Shell wakes are origin-scoped: a sibling's stop still
+                    # suppresses that sibling's own job completions.
+                    session.interrupted = False
                 # A watch wake restarts the conversation, so jobs launched by
                 # the resumed turn must be able to wake it again.
                 cls.release_shell_wake_hold(conversation_id)
@@ -923,6 +947,7 @@ class SessionManager:
         from ..dirs import get_logs_dir
         from ..tools.subagent.hooks import (
             _completion_message,
+            _play_completion_cue,
             take_queued_completions,
         )
         from ..tools.subagent.types import _completion_queue
@@ -961,7 +986,8 @@ class SessionManager:
                 requeue_watch_event(
                     logdir, watch_id, text, branch=branch, status=status
                 )
-        queued = take_queued_completions(logdir)
+        # Only one result can be accepted here. Requeued items stay silent.
+        queued = take_queued_completions(logdir, play_cues=False)
         if not queued:
             # Background shell jobs that finished while busy stay queued for
             # STEP_PRE; retry their idle wake now. Subagent completions keep
@@ -984,13 +1010,18 @@ class SessionManager:
         for agent_id, status, summary, parent_branch in rest:
             _completion_queue.put((logdir, agent_id, status, summary, parent_branch))
         agent_id, status, summary, parent_branch = first
-        delivered = cls.request_watch_wake(
-            conversation_id,
-            _completion_message(agent_id, status, summary),
-            branch=parent_branch,
-        )
-        if not delivered:
-            _completion_queue.put((logdir, agent_id, status, summary, parent_branch))
+        delivered = False
+        try:
+            delivered = cls.request_watch_wake(
+                conversation_id,
+                _completion_message(agent_id, status, summary),
+                branch=parent_branch,
+            )
+        finally:
+            if delivered:
+                _play_completion_cue(status)
+            else:
+                _completion_queue.put((logdir, *first))
 
     @classmethod
     def request_peer_wake(cls, conversation_id: str, *, branch: str = "main") -> bool:

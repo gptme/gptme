@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, get_args
 
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
@@ -122,6 +122,12 @@ def require_workspace_exists(workspace: Path) -> None:
         )
 
 
+# Stand-in marking a saved value from_logdir removed (see ChatConfig._preserved).
+_DROPPED = object()
+# Top-level config.toml sections ChatConfig serializes (and may delete).
+_OWNED_SECTIONS = frozenset({"chat", "env", "mcp"})
+
+
 @dataclass
 class ChatConfig:
     """Configuration for a chat session."""
@@ -172,6 +178,12 @@ class ChatConfig:
     # Wildcard subdomains: "*.github.com" matches "api.github.com".
     # Set via --allow-hosts or GPTME_ALLOW_HOSTS env var.
     allow_hosts: list[str] | None = None
+
+    # Saved values from_logdir dropped or normalised on read, keyed by
+    # (section, key) -> the in-memory value that stands in for them (_DROPPED when
+    # removed). save() leaves those raw values on disk unless the caller changed
+    # the stand-in, so a read-then-save never deletes what it could not parse.
+    _preserved: dict = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def agent_config(self) -> AgentConfig | None:
@@ -273,6 +285,17 @@ class ChatConfig:
             raise ValueError(
                 "chat.reasoning_effort must be a supported effort level or empty to inherit"
             )
+        tool_format = chat_data.get("tool_format")
+        if tool_format is not None:
+            # Runtime import avoids a circular import through gptme.config.
+            from ..tools.base import ToolFormat
+
+            if not isinstance(tool_format, str) or tool_format not in get_args(
+                ToolFormat
+            ):
+                raise ValueError(
+                    "chat.tool_format must be one of 'markdown', 'xml', 'tool', or null"
+                )
         context_budget = chat_data.get("context_budget")
         if context_budget is not None:
             chat_data["context_budget"] = parse_context_budget(
@@ -314,6 +337,7 @@ class ChatConfig:
         chat_data.pop("gear", None)
         _known_chat_fields = {f.name for f in fields(cls)} - {
             "_logdir",
+            "_preserved",
             "agent",
             "env",
             "mcp",
@@ -364,6 +388,13 @@ class ChatConfig:
             else:
                 config_data = tomlkit.loads(text).unwrap()
             config_data["_logdir"] = path
+            preserved: dict[tuple[str, str], object] = {}
+            env_data = config_data.get("env")
+            if isinstance(env_data, dict):
+                # Mirrors _drop_malformed_env_entries (tolerate_malformed_env).
+                for key, value in env_data.items():
+                    if isinstance(value, dict | list):
+                        preserved[("env", key)] = _DROPPED
             # Saved consent with an unknown value must fail closed without
             # making the conversation unreadable. Keep from_dict strict for
             # API inputs, but normalize unrecognized on-disk policy values.
@@ -378,11 +409,22 @@ class ChatConfig:
                 if chat.get("approval_policy") not in (None, "ask", "session"):
                     logger.warning("Unknown saved approval policy in %s; asking", path)
                     chat["approval_policy"] = "ask"
-            return cls.from_dict(
+                    preserved[("chat", "approval_policy")] = "ask"
+                from ..tools.base import ToolFormat
+
+                if chat.get("tool_format") not in (None, *get_args(ToolFormat)):
+                    logger.warning(
+                        "Unknown saved tool format in %s; inheriting default", path
+                    )
+                    chat.pop("tool_format", None)
+                    preserved[("chat", "tool_format")] = _DROPPED
+            config = cls.from_dict(
                 config_data,
                 create_workspace=create_workspace,
                 tolerate_malformed_env=True,
             )
+            config._preserved = preserved
+            return config
         except _CHAT_CONFIG_LOAD_ERRORS as e:
             logger.warning(f"Failed to load chat config from {chat_config_path}: {e}")
             # Keep _logdir unset so save() cannot overwrite an unreadable config
@@ -539,6 +581,21 @@ class ChatConfig:
                     mcp_dict, global_by_name
                 )
 
+        # Values the read dropped (or replaced by a stand-in) stay as saved on
+        # disk unless the caller changed them since the read.
+        keep_raw: dict[str, set[str]] = {}
+        for (section, k), stand_in in self._preserved.items():
+            section_value = config_dict.get(section)
+            current = (
+                section_value.get(k, _DROPPED)
+                if isinstance(section_value, dict)
+                else _DROPPED
+            )
+            if current == stand_in:
+                keep_raw.setdefault(section, set()).add(k)
+                if isinstance(section_value, dict):
+                    section_value.pop(k, None)
+
         # Load existing config as TOMLDocument to preserve formatting/comments
         if chat_config_path.exists():
             try:
@@ -563,8 +620,9 @@ class ChatConfig:
                             if key == "chat"
                             else table.keys()
                         )
+                        kept = keep_raw.get(key, set())
                         for k in list(table):
-                            if k not in value and k in owned_keys:
+                            if k not in value and k in owned_keys and k not in kept:
                                 del table[k]
                     elif isinstance(value, dict):
                         # New section not yet in doc: use tomlkit.table() so it
@@ -572,9 +630,11 @@ class ChatConfig:
                         t = tomlkit.table()
                         t.update(value)
                         doc[key] = t
-                # Remove top-level keys no longer present
+                # Remove owned top-level sections no longer present. Leave
+                # sections this version does not know (e.g. from a newer gptme),
+                # like unknown [chat] keys above.
                 for key in list(doc):
-                    if key not in config_dict:
+                    if key in _OWNED_SECTIONS and key not in config_dict:
                         del doc[key]
             except (OSError, TOMLKitError, AssertionError):
                 # If loading fails, fall back to fresh document
@@ -618,6 +678,13 @@ class ChatConfig:
                         "Could not remove config staging file %s: %s", temp_path, error
                     )
 
+        # A key just written with a changed value no longer holds a read-time
+        # stand-in, so a later revert to the stand-in value must be written too.
+        self._preserved = {
+            (section, k): stand_in
+            for (section, k), stand_in in self._preserved.items()
+            if k in keep_raw.get(section, set())
+        }
         return self
 
     def to_dict(self) -> dict:

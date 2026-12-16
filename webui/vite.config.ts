@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defineConfig, searchForWorkspaceRoot } from 'vite';
 import react from '@vitejs/plugin-react-swc';
 import { fileURLToPath } from 'url';
 import { componentTagger } from 'lovable-tagger';
@@ -33,6 +33,13 @@ export default defineConfig(({ mode }) => ({
       ? {
           host: '::',
           port: 5701,
+          // audio.ts imports the canonical chime from the repo's media/ dir.
+          fs: {
+            allow: [
+              searchForWorkspaceRoot(process.cwd()),
+              fileURLToPath(new URL('../media', import.meta.url)),
+            ],
+          },
         }
       : undefined,
   plugins: [react(), mode === 'development' && componentTagger()].filter(Boolean),

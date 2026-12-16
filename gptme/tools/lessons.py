@@ -44,6 +44,7 @@ from ..message import Message
 from ..util.workspace import current_workspace
 from .base import (
     ToolSpec,
+    ToolUse,
 )
 
 if TYPE_CHECKING:
@@ -278,6 +279,18 @@ def _extract_recent_tools(log: list[Message], limit: int = 10) -> list[str]:
                     # e.g., "patch file.py" -> "patch"
                     tool_name = block.lang.split()[0]
                     tools.append(tool_name)
+            # Tool-format (function-calling) calls are stored as
+            # ``@tool(call_id): {...}`` lines, not code blocks; without this a
+            # --tool-format tool session never matched a lesson's ``tools:``.
+            content = getattr(msg, "content", None)
+            if isinstance(content, str) and "@" in content:
+                tools.extend(
+                    call.tool
+                    for call in ToolUse.iter_from_content(
+                        content, tool_format_override="tool"
+                    )
+                    if call._format == "tool"
+                )
 
     # Return unique tools, preserving order
     seen = set()
@@ -302,7 +315,8 @@ def _invoked_skill_names(log: list[Message]) -> set[str]:
     for msg in log:
         parsed = parse_skill_prompt(msg)
         if parsed:
-            names.add(parsed[0].lower())
+            # Skill commands register case-sensitively, so compare exact names.
+            names.add(parsed[0])
     return names
 
 
@@ -670,7 +684,7 @@ def _auto_include_lessons(
         for match in eligible_matches
         if str(match.lesson.path) not in included_lessons
         and str(match.lesson.path) not in stats.unique_lessons
-        and (match.lesson.metadata.name or "").strip().lower() not in invoked_skills
+        and (match.lesson.metadata.name or "").strip() not in invoked_skills
     ]
     # Drop inactive manifest stubs before the budgets, so they take no slot.
     new_matches = active_matches(index, new_matches)

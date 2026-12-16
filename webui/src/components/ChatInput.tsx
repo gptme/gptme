@@ -937,14 +937,15 @@ export const ChatInput: FC<Props> = ({
     ]);
   }, []);
 
-  // Clean up object URLs on unmount
+  // Revoke preview URLs on unmount via a ref; a []-deps cleanup would see only the first list.
+  const attachedFilesRef = useRef(attachedFiles);
+  attachedFilesRef.current = attachedFiles;
   useEffect(() => {
     return () => {
-      attachedFiles.forEach((f) => {
+      attachedFilesRef.current.forEach((f) => {
         if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
       });
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []); // Only on unmount
 
   const handleDragOver = useCallback((e: DragEvent) => {
