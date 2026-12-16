@@ -1454,6 +1454,9 @@ def main(
 
     logdir_preexisting = True
 
+    if resume and new:
+        raise click.UsageError("--new cannot be combined with --resume.")
+
     if resume:
         if workspace == "@log":
             resume_workspace_filter: Path | None = None
@@ -1476,10 +1479,7 @@ def main(
     ):
         logdir = pick_log()
     else:
-        logdir_preexisting = name != "random" and (get_logs_dir() / name).exists()
-        ensure_new_conversation(
-            get_logs_dir() / name, preexisting=logdir_preexisting, new=new
-        )
+        logdir_preexisting = ensure_new_conversation(get_logs_dir() / name, new=new)
         logdir = get_logdir(name)
         prompt_msgs = inject_stdin(prompt_msgs, piped_input)
 

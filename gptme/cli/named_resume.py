@@ -24,13 +24,33 @@ _CREATING_TOOLS = ("save", "append")
 _FORMATS: "tuple[ToolFormat, ...]" = ("tool", "xml")
 
 
-def ensure_new_conversation(logdir: Path, *, preexisting: bool, new: bool) -> None:
-    """Refuse to open an existing conversation when ``--new`` was given."""
-    if new and preexisting:
-        raise click.UsageError(
-            f"Conversation {logdir.name!r} already exists and --new was given. "
-            "Use a different --name, or drop --new to resume it."
-        )
+def _already_exists(logdir: Path) -> click.UsageError:
+    return click.UsageError(
+        f"Conversation {logdir.name!r} already exists and --new was given. "
+        "Use a different --name, or drop --new to resume it."
+    )
+
+
+def ensure_new_conversation(logdir: Path, *, new: bool) -> bool:
+    """Refuse to open an existing conversation when ``--new`` was given.
+
+    Returns whether the logdir already existed, so the caller can clean up an
+    aborted run without re-checking (and without racing a concurrent one).
+
+    The check alone is a race: two concurrent scripted runs could both see the
+    logdir as absent and then share it. So ``--new`` also claims the directory
+    atomically here, before anything opens it.
+    """
+    preexisting = logdir.name != "random" and logdir.exists()
+    if not new:
+        return preexisting
+    if preexisting:
+        raise _already_exists(logdir)
+    try:
+        logdir.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        raise _already_exists(logdir) from None
+    return False
 
 
 def _format_age(seconds: float) -> str:
@@ -65,7 +85,19 @@ def _saved_paths(messages: "list[Message]", workspace: Path) -> set[Path]:
 
 
 def warn_named_resume(logdir: Path, workspace: Path, *, prompt_given: bool) -> None:
-    """Report that ``--name`` opened an existing conversation, and check its workspace."""
+    """Report that ``--name`` opened an existing conversation, and check its workspace.
+
+    Best effort: this is purely diagnostic and runs before the normal
+    conversation-loading error handling, so it must never abort resumption of a
+    conversation that would otherwise open (or reach its own clean error path).
+    """
+    try:
+        _report_named_resume(logdir, workspace, prompt_given=prompt_given)
+    except Exception as e:
+        logger.debug("Could not inspect existing conversation %s: %s", logdir.name, e)
+
+
+def _report_named_resume(logdir: Path, workspace: Path, *, prompt_given: bool) -> None:
     from ..logmanager import Log
 
     log_file = logdir / "conversation.jsonl"
