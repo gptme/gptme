@@ -230,7 +230,18 @@ class ChatConfig:
 
         name = chat_data.get("name")
         if name is not None and not isinstance(name, str):
-            raise ValueError("chat.name must be a string")
+            if tolerate_malformed_env:
+                # Saved configs are user-editable; a non-string name must not
+                # make the conversation unloadable. Degrade to the default (None)
+                # so the chat can still be opened and repaired via the API.
+                logger.warning(
+                    "chat.name in %s is not a string (%s); ignoring and using default",
+                    path_with_tilde(_logdir / "config.toml") if _logdir else "chat config",
+                    type(name).__name__,
+                )
+                chat_data["name"] = None
+            else:
+                raise ValueError("chat.name must be a string")
 
         env = config_data.pop("env", {})
         if not isinstance(env, dict):

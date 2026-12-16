@@ -358,3 +358,19 @@ def test_chat_config_name_from_dict_validation(tmp_path: Path):
     data["chat"]["name"] = None
     cfg = ChatConfig.from_dict(data)
     assert cfg.name is None
+
+
+def test_chat_config_name_load_degrades_non_string(tmp_path: Path):
+    """Non-string name in a saved config is degraded on load so the conversation remains readable.
+
+    from_logdir uses tolerate_malformed_env=True; a poisoned name must not raise,
+    allowing the chat to be opened and then repaired.
+    """
+    logdir = tmp_path / "conv"
+    logdir.mkdir()
+    # Write a config with a non-string name (TOML can represent integers)
+    (logdir / "config.toml").write_text("[chat]\nname = 123\n")
+    cfg = ChatConfig.from_logdir(logdir)
+    assert cfg.name is None  # degraded to default
+    # And the conversation is still loadable
+    assert cfg.workspace is not None
