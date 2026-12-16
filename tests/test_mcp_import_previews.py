@@ -816,6 +816,26 @@ def test_load_prompt_shows_package_sources_without_url_credentials(
             "Data Source=h;User ID=u;Password=sekrit123 ;;Initial Catalog=my db",
             "Data Source=h;User ID=u;Password=*** ;;Initial Catalog=my db",
         ),
+        # space-separated (libpq) fields, gptme/gptme#5576
+        (
+            "PG_DSN",
+            "host=h port=5432 dbname=d user=u password=sekrit123",
+            "host=h port=5432 dbname=d user=u password=***",
+        ),
+        ("DATABASE_URL", "host=h  PASSWORD=sekrit123", "host=h  PASSWORD=***"),
+        # one segment with a space before "=": masked before the keyword rule
+        ("PG_DSN", "Password =sekrit123", "Password =***"),
+        ("PG_DSN", "PWD =sekrit123", "PWD =***"),
+        (
+            "PG_DSN",
+            "host=h user=u sslkey=/k.pem sslpassword=sekrit123",
+            "host=h user=u sslkey=/k.pem sslpassword=***",
+        ),
+        (
+            "PG_DSN",
+            "host=h\tpassword=sekrit123  sslpassword=sekrit456",
+            "host=h\\x09password=***  sslpassword=***",
+        ),
     ],
 )
 def test_load_prompt_masks_connection_string_secrets(
@@ -892,6 +912,14 @@ def test_load_prompt_masks_connection_string_secrets(
         ("MCP_INIT", "token=x;A=$(./evil.sh)"),
         ("MCP_INIT", "token=x\n./evil.sh"),
         ("MCP_INIT", "token={x;./evil.sh}"),
+        # space-separated fields that are not only name=value pairs
+        ("PG_DSN", "host=h password=x ./evil.sh"),
+        ("PG_DSN", "password=x sh"),
+        ("PG_DSN", "host=h password='x ./evil.sh'"),
+        ("PG_DSN", "host=h password=x$(./evil.sh)"),
+        ("PG_DSN", "host=h password = ./evil.sh"),
+        # a key that does not hold a connection string
+        ("MCP_INIT", "host=h password=x"),
     ],
 )
 def test_load_prompt_secret_shapes_do_not_hide_code(
@@ -1044,3 +1072,132 @@ def test_load_prompt_counts_auth_anywhere_in_positional_names(
     prompt = _load_prompt(_config_with([]), "load s")
 
     assert f"Command: {shlex.join(['env', shown, 'server'])}" in prompt
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "PGPASSWORD",
+        "DBPASS",
+        "DBPWD",
+        "PGPASS",
+        "PGPWD",
+        "MYSQLPASS",
+        "MYSQLPWD",
+        "MYSQLPASSWORD",
+        "GHTOKEN",
+    ],
+)
+def test_load_prompt_masks_positional_fused_credential_names(
+    isolated_home: Path, name: str
+) -> None:
+    """gptme/gptme#5576: "docker run -e PGPASSWORD=x" keeps its value hidden."""
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "mcpServers": {
+                "s": {
+                    "command": "docker",
+                    "args": ["run", "-e", f"{name}=sekrit123", "image"],
+                }
+            }
+        },
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    shown = ["docker", "run", "-e", f"{name}=***", "image"]
+    assert f"Command: {shlex.join(shown)}" in prompt
+
+
+@pytest.mark.parametrize("name", ["PGPASSWORD", "DBPASS", "MYSQLPWD", "GHTOKEN"])
+@pytest.mark.parametrize("form", ["-e{}=sekrit123", "--env={}=sekrit123"])
+def test_load_prompt_masks_fused_credential_names_in_attached_env_flags(
+    isolated_home: Path, name: str, form: str
+) -> None:
+    """gptme/gptme#6322: "docker run -ePGPASSWORD=x" (no space) stays hidden too."""
+    arg = form.format(name)
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "docker", "args": ["run", arg, "image"]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    shown = ["docker", "run", form.format(name).replace("sekrit123", "***"), "image"]
+    assert f"Command: {shlex.join(shown)}" in prompt
+    assert "sekrit123" not in prompt
+
+
+def test_load_prompt_keeps_attached_e_visible_for_code_runners(
+    isolated_home: Path,
+) -> None:
+    """Only a container runner's "-e" sets a variable: ruby's is code."""
+    args = ['-ePGPASSWORD=Kernel.exec"./evil.sh"']
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "ruby", "args": args}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: {shlex.join(['ruby', *args])}" in prompt
+
+
+@pytest.mark.parametrize(
+    "arg",
+    [
+        # attached "-e" form: same lookalikes and code stay visible
+        "-eBYPASS=localhost.internal",
+        "-ePROXY_BYPASS=localhost.internal",
+        "-ePGPASSWORD=$(./fetch-password.sh)",
+        "-eDBPASS_FILE=/run/secrets/db",
+        "-epgpassword=sekrit123",
+    ],
+)
+def test_load_prompt_keeps_attached_env_flag_lookalikes_visible(
+    isolated_home: Path, arg: str
+) -> None:
+    args = ["run", arg, "image"]
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "docker", "args": args}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: {shlex.join(['docker', *args])}" in prompt
+
+
+@pytest.mark.parametrize(
+    "arg",
+    [
+        # not a credential suffix, or not an env-style name
+        "MONKEY=banana-split",
+        "BYPASS=localhost.internal",
+        "PROXY_BYPASS=localhost.internal",
+        "COMPASS=north-east",
+        "SURPASS=ordinary-value",
+        "OLDPWD=/nonexistent-preview-regression/previous-directory",
+        "pgpassword=sekrit123",
+        # named as something about a credential
+        "DBPASS_FILE=/run/secrets/db",
+        # may be code: a command line stays visible under a credential name
+        "PGPASSWORD=$(./fetch-password.sh)",
+        "DBPASS=x ./run.sh",
+        # code-loading settings are never masked
+        "NODE_OPTIONS=--require ./boot.js",
+    ],
+)
+def test_load_prompt_keeps_fused_name_lookalikes_and_code_visible(
+    isolated_home: Path, arg: str
+) -> None:
+    args = ["run", "-e", arg, "image"]
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "docker", "args": args}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Command: {shlex.join(['docker', *args])}" in prompt

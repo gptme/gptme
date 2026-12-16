@@ -1282,6 +1282,17 @@ _SECRET_BEARING_SUFFIXES = frozenset("url uri header".split())
 _SWITCH_PREFIXES = frozenset(
     "no skip disable require use enable without allow with ask".split()
 )
+# An environment-style name ("PGPASSWORD", "DBPASS", "MYSQLPASSWORD") fuses its
+# credential word to a prefix, so it has no whole credential word. Such a name in
+# a positional "NAME=value" is a credential if its last word ends in one of
+# these. Not "key": "MONKEY" and "HOTKEY" stay visible. Short "pass"/"pwd"
+# endings need a known credential name: "BYPASS", "COMPASS" and "OLDPWD" are
+# ordinary settings, even when prefixed ("PROXY_BYPASS").
+_ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]*")
+_FUSED_CREDENTIAL_SUFFIXES = ("password", "passwd", "token", "secret")
+_FUSED_SHORT_CREDENTIAL_NAMES = frozenset(
+    "dbpass dbpwd pgpass pgpwd mysqlpass mysqlpwd".split()
+)
 # the argument after one of these is code ("-lc" and "-Ic" end in "-c")
 _CODE_FLAG_RE = re.compile(r"-[A-Za-z]{0,3}c|-e|-r|--eval|eval")
 # ... except that "-e" sets an environment variable for these
@@ -1313,8 +1324,10 @@ _SEGMENT_RE = re.compile(
 # backslash, another quote, ";") differently than a connection string does
 _PLAIN = r"[A-Za-z0-9._+/=@:!%^*~-]*"
 _PLAIN_QUOTED_RE = re.compile(rf""""{_PLAIN}"|'{_PLAIN}'""")
+# a space-separated (libpq) connection string field: "host=h password=x"
+_KEYWORD_PAIR_RE = re.compile(rf"(?P<name>[A-Za-z_][A-Za-z0-9_]*)=(?P<value>{_PLAIN})")
 _CONNECTION_SECRET_NAMES = frozenset(
-    "password pwd accountkey sharedaccesskey secret token".split()
+    "password sslpassword pwd accountkey sharedaccesskey secret token".split()
 )
 # the connection string rule applies to env keys with one of these words, or a
 # credential name
@@ -1388,6 +1401,12 @@ def _mask_connection_secrets(value: str) -> str:
     """
     if _SHELL_CHARS_RE.search(value):
         return value
+    if ";" not in value and any(c.isspace() for c in value.strip()):
+        # not only "name=value" words: the ";" rules below judge it, as they
+        # did before the keyword form ("Password =x" is one segment there)
+        masked = _mask_keyword_pairs(value)
+        if masked is not None:
+            return masked
     shown = []
     position = 0
     while position < len(value):
@@ -1406,6 +1425,26 @@ def _mask_connection_secrets(value: str) -> str:
                 start = segment.index(secret, m.start("value") - m.start())
                 segment = f"{segment[:start]}***{segment[start + len(secret) :]}"
         shown.append(segment)
+    return "".join(shown)
+
+
+def _mask_keyword_pairs(value: str) -> str | None:
+    """Mask the credential fields of a space-separated connection string.
+
+    Only if every word is a plain ``name=value`` pair: for anything else
+    ("password=x ./run.sh", which may be a command line) it returns None.
+    """
+    shown = []
+    for word in re.split(r"([ \t]+)", value):
+        if not word or word.isspace():
+            shown.append(word)
+            continue
+        m = _KEYWORD_PAIR_RE.fullmatch(word)
+        if m is None:
+            return None
+        if m["value"] and m["name"].lower() in _CONNECTION_SECRET_NAMES:
+            word = f"{m['name']}=***"
+        shown.append(word)
     return "".join(shown)
 
 
@@ -1437,6 +1476,19 @@ def _ends_in_credential_word(name: str) -> bool:
     return bool(words) and (words[-1] == "auth" or words[-1] in _CREDENTIAL_WORDS)
 
 
+def _is_fused_credential_env_name(name: str) -> bool:
+    """True for an env-style name whose last word ends in a credential word."""
+    words = _name_words(name)
+    return (
+        bool(_ENV_NAME_RE.fullmatch(name))
+        and bool(words)
+        and (
+            words[-1].endswith(_FUSED_CREDENTIAL_SUFFIXES)
+            or words[-1] in _FUSED_SHORT_CREDENTIAL_NAMES
+        )
+    )
+
+
 def _names_non_secret(key: str) -> bool:
     """True if env ``key`` is named as something about a credential, not as one.
 
@@ -1455,14 +1507,30 @@ def _is_code_setting(arg: str) -> bool:
     return bool(sep) and name == name.upper() and is_code_env(name)
 
 
-def _mask_argument(arg: str) -> str:
-    """Mask the value in ``arg`` if the whole of it is a credential-named pair."""
+def _mask_argument(arg: str, container: bool = False) -> str:
+    """Mask the value in ``arg`` if the whole of it is a credential-named pair.
+
+    ``container`` is True for a container runner, whose ``-eNAME=x`` sets an
+    environment variable; for any other command ``-e`` takes code.
+    """
     m = _INLINE_PAIR_RE.fullmatch(arg)
     if not m:
         return arg
     label, value = m[1], m[2]
     if label in {"--env=", "--header="}:
         return label + _mask_argument(value)
+    if (
+        container
+        and label.startswith("-e")
+        and not label.startswith("--")
+        and _ENV_NAME_RE.fullmatch(label[2:-1])
+    ):
+        # the attached container form "-ePGPASSWORD=x": judged as the
+        # positional "PGPASSWORD=x" it is, as the flag rule sees "-ePGPASSWORD".
+        # Otherwise the flag rule below still applies ("-eAPI_KEY=a b")
+        masked = _mask_argument(arg[2:])
+        if masked != arg[2:]:
+            return "-e" + masked
     if label.startswith("-"):
         if not _is_credential_flag(label[:-1]):
             return arg
@@ -1473,7 +1541,11 @@ def _mask_argument(arg: str) -> str:
         name = label[:-1]
         words = _name_words(name)
         if (
-            not ("auth" in words or not _CREDENTIAL_WORDS.isdisjoint(words))
+            not (
+                "auth" in words
+                or not _CREDENTIAL_WORDS.isdisjoint(words)
+                or _is_fused_credential_env_name(name)
+            )
             or _names_non_secret(name)
             or _may_be_code(value)
         ):
@@ -1527,7 +1599,7 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
         ):
             value = _mask_value(arg)
         else:
-            value = _mask_argument(arg)
+            value = _mask_argument(arg, container)
         value = _URL_RE.sub(lambda m: _mask_url(m[0]), value)
         # a newline or escape sequence must not redraw the prompt
         shown.append(sanitize_for_prompt(value))
