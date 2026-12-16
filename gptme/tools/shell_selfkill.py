@@ -72,6 +72,36 @@ def _kill_targets(args: list[str]) -> list[str]:
     return targets
 
 
+# Words that run the next word as a command without changing which program it is.
+_WRAPPERS = frozenset({"command", "builtin", "exec", "sudo", "nohup", "env", "time"})
+
+
+def _is_kill_word(word: str) -> bool:
+    """``kill``, ``/bin/kill`` and ``/usr/bin/kill`` all run kill."""
+    return word == "kill" or word.endswith("/kill")
+
+
+def _strip_wrappers(words: list[str]) -> list[str]:
+    """Drop leading ``command``/``builtin``/``sudo``... and their options."""
+    while words and os.path.basename(words[0]) in _WRAPPERS:
+        words = words[1:]
+        while words and (words[0].startswith("-") or "=" in words[0]):
+            words = words[1:]
+    return words
+
+
+def _signal_zero(args: list[str]) -> bool:
+    """``kill -0`` and ``kill -s 0`` only test whether a process exists."""
+    for i, arg in enumerate(args):
+        if arg == "-0":
+            return True
+        if arg in ("-s", "-n", "--signal") and args[i + 1 : i + 2] == ["0"]:
+            return True
+        if not arg.startswith("-"):
+            return False
+    return False
+
+
 def _unquote(text: str) -> str:
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
         return text[1:-1]
@@ -89,14 +119,16 @@ def find_self_kill(cmd: str) -> str | None:
     while stack:
         node = stack.pop()
         if node.type == "command":
-            name_node = node.child_by_field_name("name")
-            if name_node is not None and name_node.text == b"kill":
-                args = [
-                    _unquote(c.text.decode())
-                    for c in node.named_children
-                    if c.type != "command_name" and c.text is not None
-                ]
-                for target in _kill_targets(args):
+            words = [
+                _unquote(c.text.decode())
+                for c in node.named_children
+                if c.text is not None
+                and c.type in ("command_name", "word", "string", "raw_string", "number")
+            ]
+            words = _strip_wrappers(words)
+            if words and _is_kill_word(words[0]):
+                args = words[1:]
+                for target in [] if _signal_zero(args) else _kill_targets(args):
                     if re.fullmatch(r"-?\d+", target) and abs(int(target)) in protected:
                         pid = abs(int(target))
                         what = (

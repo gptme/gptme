@@ -131,6 +131,7 @@ from .pruner import plan_tool_output_prune
 from .shell_background import (
     BackgroundJob,
     _current_conversation_id,
+    _legacy_pointer_shown,
     adopt_foreground_capture,
     background_job_completion_hook,
     background_job_wait_hook,
@@ -294,9 +295,12 @@ its checkout.
 Soft-timeout automatic promotion preserves the running command/state.
 Bash `&` inherits shell state. Managed jobs report exit/output automatically.
 `timeout DURATION` keeps work foreground that long.
-Control a background job with the `jobs` tool (`job_output`, `job_wait`,
-`job_stop`, `jobs_list`), not shell text. Everything here runs as Bash: `kill N`,
-`jobs`, `wait N` and `output N` are Bash's own, and `N` is a PID there.
+{{% if tools: jobs %}}
+Control background jobs with the `jobs` tool, not shell text: `kill N`, `jobs`
+and `wait N` here are plain Bash, and `N` is a PID.
+{{% else %}}
+No job controls are loaded: Bash `kill N`, `jobs` and `wait N` cannot reach managed jobs.
+{{% endif %}}
 """.strip()
 
 instructions_format: dict[str, str] = {}
@@ -4006,8 +4010,6 @@ def _has_descendant(node: "Node", types: tuple[str, ...]) -> bool:
 _LEGACY_CONTROL_RE = re.compile(
     r"(?P<verb>output|wait|kill|job-kill) (?P<id>\d+)(?: [^\s]+)?"
 )
-# (conversation, command) pairs already answered with the jobs-tool pointer.
-_legacy_pointer_shown: set[tuple[str | None, str]] = set()
 
 
 def _legacy_job_control_pointer(cmd: str) -> str | None:
@@ -4017,6 +4019,10 @@ def _legacy_job_control_pointer(cmd: str) -> str | None:
     ``output N``, ``wait N`` and ``kill N`` are Bash's own: they are answered
     once when they name this conversation's managed jobs, then run as Bash.
     """
+    from . import has_tool  # fmt: skip
+
+    if not has_tool("jobs"):
+        return None  # Nothing to point at: the command runs as Bash.
     always = False
     if cmd == "jobs":
         if not list_background_jobs():
@@ -4119,6 +4125,10 @@ def execute_shell(
                 "denylist",
                 format_denylist_denial(edited_matched_cmd, edited_deny_reason),
             )
+            return
+        # The user may have edited the command at the confirmation prompt.
+        if command != cmd and (edited_self_kill := find_self_kill(command)):
+            yield Message("system", edited_self_kill)
             return
         if background:
             try:

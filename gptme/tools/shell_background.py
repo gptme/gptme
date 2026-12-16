@@ -1315,6 +1315,8 @@ class BackgroundJob:
 # library/tests calls that have no conversation context.
 _background_jobs: dict[str | None, dict[int, BackgroundJob]] = {}
 _next_job_ids: dict[str | None, int] = {}
+# (conversation, command) pairs already answered with the jobs-tool pointer.
+_legacy_pointer_shown: set[tuple[str | None, str]] = set()
 _completion_queue: queue.Queue[BackgroundJob] = queue.Queue()
 _job_lock: threading.RLock = threading.RLock()
 _job_conditions: dict[str | None, threading.Condition] = {}
@@ -2075,6 +2077,7 @@ def reset_background_jobs(
             groups = list(_background_jobs.values())
             _background_jobs.clear()
             _next_job_ids.clear()
+            _legacy_pointer_shown.clear()
             # Clear all pending completions: filtering by currently-tracked
             # conversation IDs would leave entries from jobs created outside
             # start_background_job (e.g. via _make_job in tests).
@@ -2089,6 +2092,9 @@ def reset_background_jobs(
             conversation_ids = {conversation_id}
             groups = [_background_jobs.pop(conversation_id, {})]
             _next_job_ids.pop(conversation_id, None)
+            _legacy_pointer_shown.difference_update(
+                {k for k in _legacy_pointer_shown if k[0] == conversation_id}
+            )
             _purge_completion_queue(conversation_ids)
             condition = _job_conditions.pop(conversation_id, None)
             conditions = [condition] if condition is not None else []

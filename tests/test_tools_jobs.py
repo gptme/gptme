@@ -114,6 +114,12 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(command):
         "kill '2'",
         "kill 1",
         "kill -9 -1",
+        "/bin/kill 2",  # greptile-apps on gptme/gptme#6413: path spellings
+        "/usr/bin/kill -9 2",
+        "command kill 2",
+        "builtin kill 2",
+        "sudo -n kill 2",
+        "env FOO=1 kill 2",
     ],
 )
 def test_bash_kill_of_gptme_itself_is_refused(script):
@@ -136,6 +142,10 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "cat <<EOF\nkill 2\nEOF",
         "echo hi # kill 2",
         "kill -l 2",
+        "kill -0 2",  # signal 0 only tests that the process exists
+        "kill -s 0 2",
+        "/bin/kill -0 2",
+        "echo /bin/kill 2",
     ],
 )
 def test_other_kill_commands_run(script):
@@ -152,3 +162,67 @@ def test_protected_pids_cover_self_ancestors_and_init():
 
     pids = protected_pids()
     assert {1, os.getpid(), os.getppid()} <= pids
+
+
+def test_edited_command_is_checked_for_self_kill():
+    """The user edits a harmless command into `kill 2` at the confirmation prompt."""
+    with (
+        patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}),
+        patch(
+            "gptme.hooks.get_confirmation",
+            side_effect=[
+                ConfirmationResult.edit("kill 2 2>/dev/null || true; true"),
+                ConfirmationResult.confirm(),
+            ],
+        ),
+        patch("gptme.tools.shell.execute_shell_impl", return_value=iter([])) as bash,
+    ):
+        messages = list(execute_shell("sleep 1", [], None))
+    assert any("would signal" in m.content for m in messages)
+    bash.assert_not_called()
+
+
+def test_edited_command_is_checked_before_a_background_job_starts():
+    with (
+        patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}),
+        patch(
+            "gptme.hooks.get_confirmation",
+            side_effect=[
+                ConfirmationResult.edit("kill 2"),
+                ConfirmationResult.confirm(),
+            ],
+        ),
+        patch("gptme.tools.shell.start_background_job") as start,
+    ):
+        messages = list(execute_shell("sleep 1", [], {"background": "true"}))
+    assert any("would signal" in m.content for m in messages)
+    start.assert_not_called()
+
+
+def test_no_pointer_when_the_jobs_tool_is_not_loaded(monkeypatch):
+    """With nothing to point at (an allowlist without `jobs`), `kill N` is Bash's."""
+    monkeypatch.setattr("gptme.tools.shell_selfkill.protected_pids", lambda: {999999})
+    start_background_job("sleep 30")
+    with patch("gptme.tools.has_tool", return_value=False):
+        messages, bash = _run_shell("kill 1")
+    assert messages == []
+    bash.assert_called_once()
+
+
+def test_pointer_memory_is_dropped_with_the_conversation(monkeypatch):
+    monkeypatch.setattr("gptme.tools.shell_selfkill.protected_pids", lambda: {999999})
+    start_background_job("sleep 30")
+    _run_shell("wait 1")
+    assert _legacy_pointer_shown
+    reset_background_jobs(None, all_conversations=False)
+    assert not _legacy_pointer_shown
+
+
+@pytest.mark.parametrize("name", ["computer-use", "browser-use"])
+def test_profiles_with_shell_also_load_jobs(name):
+    """Profiles allowlist their tools, so `shell` without `jobs` loses job control."""
+    from gptme.profiles import BUILTIN_PROFILES
+
+    tools = BUILTIN_PROFILES[name].tools or []
+    assert "shell" in tools
+    assert "jobs" in tools

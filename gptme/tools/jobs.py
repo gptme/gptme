@@ -26,14 +26,14 @@ def _joined(messages: Iterable[Message]) -> Message:
 
 
 def jobs_list() -> Message:
-    """List this conversation's background jobs and whether each is running."""
+    """List background jobs."""
     from .shell_background import execute_jobs_command
 
     return _joined(execute_jobs_command())
 
 
 def job_output(job_id: int, new: bool = False) -> Message:
-    """Show a background job's output; ``new=True`` shows only output since the last check.
+    """Show a job's output (``new=True``: only since the last check).
 
     Args:
         job_id: The managed job ID (not a PID).
@@ -45,7 +45,7 @@ def job_output(job_id: int, new: bool = False) -> Message:
 
 
 def job_wait(job_id: int, timeout: str | float | None = None) -> Message:
-    """Block until a background job finishes, then show its output.
+    """Wait for a job to finish, then show its output.
 
     Args:
         job_id: The managed job ID (not a PID).
@@ -62,7 +62,7 @@ def job_wait(job_id: int, timeout: str | float | None = None) -> Message:
 
 
 def job_stop(job_id: int) -> Message:
-    """Terminate a background job.
+    """Terminate a job.
 
     Args:
         job_id: The managed job ID (not a PID).
@@ -78,25 +78,12 @@ def examples(tool_format):
 > Assistant: The shell reported it as job 1. I'll stop it with the jobs tool, not Bash `kill`:
 {ToolUse("ipython", [], "job_stop(1)").to_output(tool_format)}
 > System: Terminated job #1: `python train.py`
-
-> User: how is it going?
-> Assistant:
-{ToolUse("ipython", [], "job_output(1, new=True)").to_output(tool_format)}
-> System: **Job #1** - Running (185.2s)
-> Command: `python train.py`
->
-> ```stdout
-> epoch 3/10 loss=0.412
-> ```
 """
 
 
 instructions = """
-Start long work with the shell tool's `background: true`; it returns a job ID.
-Control it here: `jobs_list()`, `job_output(id, new=False)`,
-`job_wait(id, timeout=None)`, `job_stop(id)`. The ID is a managed job ID, not a PID
-or a Bash job number. Bash `kill`, `jobs`, `wait` and `output` are plain Bash and do
-not touch managed jobs. Exit and output are also reported automatically.
+Control jobs started by the shell tool's `background: true`. IDs are managed job
+IDs, not PIDs; Bash `kill`, `jobs` and `wait` do not touch them.
 """.strip()
 
 tool = ToolSpec(
@@ -104,8 +91,7 @@ tool = ToolSpec(
     desc="Control background jobs started by the shell tool",
     instructions=instructions,
     instructions_format={
-        "tool": "Control shell background jobs: jobs_list(), job_output(job_id, new), "
-        "job_wait(job_id, timeout), job_stop(job_id). IDs are managed job IDs, not PIDs.",
+        "tool": "Control shell background jobs by managed job ID (not PID).",
     },
     examples=examples,
     functions=[jobs_list, job_output, job_wait, job_stop],
