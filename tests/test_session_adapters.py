@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -61,6 +63,8 @@ def adapter(monkeypatch: pytest.MonkeyPatch) -> FakeAdapter:
     monkeypatch.setattr(
         "gptme.logmanager.LogManager.get_current_log", lambda *args, **kwargs: None
     )
+    # The fake session lives in /work; agent sends need it in the sender's workspace.
+    monkeypatch.setattr("gptme.dirs.get_workspace", lambda: Path("/work"))
     return fake
 
 
@@ -229,6 +233,7 @@ def test_local_conversation_with_same_name_wins(adapter, tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="sender"):
         send_peer_message("fakeh:s1", "for the local conversation")
     assert adapter.sent == []
+    monkeypatch.setattr(adapter, "cross_workspace_send", True, raising=False)
     send_peer_message("fakeh:s2", "for the external session")
     assert adapter.sent == [("s2", "for the external session", None)]
 
@@ -399,3 +404,254 @@ def test_external_read_rejects_citation(adapter):
 
     with pytest.raises(ValueError, match="citation"):
         read_chat("fakeh:s1", citation="abc:1")
+
+
+# ------------------------------------------------------------------ hardening
+
+
+@pytest.mark.parametrize("bad", ["../../x", "a/b", "a\\b", "a..b", "x\x00y", "a\nb"])
+def test_resolve_rejects_unsafe_session_ids(adapter, bad):
+    with pytest.raises(ValueError, match="Invalid session id"):
+        session_adapters.resolve(f"fakeh:{bad}")
+    # An unknown harness is still just "not external"; nothing is dispatched.
+    assert session_adapters.resolve(f"nope:{bad}") is None
+    assert adapter.sent == []
+
+
+def test_send_peer_message_rejects_traversal_id(adapter):
+    from gptme.peers import send_peer_message
+
+    with pytest.raises(ValueError, match="Invalid session id"):
+        send_peer_message("fakeh:../../x", "hi")
+    assert adapter.sent == []
+
+
+def test_peer_for_transcript_drops_unsafe_adapter_id(adapter, monkeypatch):
+    monkeypatch.setattr(adapter, "session_for_transcript", lambda path: "../evil")
+    assert session_adapters.peer_for_transcript("/tmp/x.jsonl") is None
+
+
+@pytest.fixture
+def fast_timeout(monkeypatch):
+    monkeypatch.setattr(session_adapters, "ADAPTER_CALL_TIMEOUT", 0.05)
+    monkeypatch.setattr(session_adapters, "ADAPTER_COOLDOWN", 60.0)
+    session_adapters._tripped_until.clear()
+    session_adapters._inflight.clear()
+    yield
+    # Tests release their hung workers first; wait for them to give back their
+    # slots so a late decrement cannot hit the next test's counters.
+    deadline = time.monotonic() + 2
+    while any(session_adapters._inflight.values()) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    session_adapters._tripped_until.clear()
+    session_adapters._inflight.clear()
+
+
+def test_hung_adapter_times_out_and_cools_down(adapter, monkeypatch, fast_timeout):
+    import threading
+    import time
+
+    release = threading.Event()
+    calls = []
+
+    def hang(path):
+        calls.append(path)
+        release.wait(5)
+        return "s1"
+
+    monkeypatch.setattr(adapter, "session_for_transcript", hang)
+    try:
+        start = time.monotonic()
+        assert session_adapters.peer_for_transcript("/tmp/a.jsonl") is None
+        # The adapter is skipped while cooling down: no thread per scanned path.
+        for i in range(50):
+            assert session_adapters.peer_for_transcript(f"/tmp/{i}.jsonl") is None
+        assert time.monotonic() - start < 2
+        assert calls == ["/tmp/a.jsonl"]
+    finally:
+        release.set()
+
+
+def test_hung_send_and_read_raise_timeout(adapter, monkeypatch, fast_timeout):
+    import threading
+
+    release = threading.Event()
+    monkeypatch.setattr(adapter, "read", lambda s, n: release.wait(5))
+    try:
+        peer = session_adapters.resolve("fakeh:s1")
+        assert peer is not None
+        with pytest.raises(TimeoutError, match="timed out"):
+            peer.read(3)
+        with pytest.raises(TimeoutError, match="timed out recently"):
+            peer.send("hi", sender=None)
+    finally:
+        release.set()
+
+
+def test_adapter_errors_still_propagate(adapter, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("adapter exploded")
+
+    monkeypatch.setattr(adapter, "send", boom)
+    peer = session_adapters.resolve("fakeh:s1")
+    assert peer is not None
+    with pytest.raises(RuntimeError, match="adapter exploded"):
+        peer.send("hi", sender=None)
+
+
+def test_send_refused_outside_sender_workspace(adapter, monkeypatch):
+    from gptme.peers import send_peer_message
+
+    monkeypatch.setattr("gptme.dirs.get_workspace", lambda: Path("/elsewhere"))
+    with pytest.raises(PermissionError, match="not a live session in this workspace"):
+        send_peer_message("fakeh:s1", "steer another project")
+    assert adapter.sent == []
+
+
+def test_send_refused_for_session_not_listed_live(adapter):
+    from gptme.peers import send_peer_message
+
+    with pytest.raises(PermissionError, match="not a live session"):
+        send_peer_message("fakeh:ghost", "hello?")
+    assert adapter.sent == []
+
+
+def test_cross_workspace_send_adapter_opt_in(adapter, monkeypatch):
+    from gptme.peers import send_peer_message
+
+    monkeypatch.setattr("gptme.dirs.get_workspace", lambda: Path("/elsewhere"))
+    monkeypatch.setattr(adapter, "cross_workspace_send", True, raising=False)
+    assert send_peer_message("fakeh:ghost", "ok") == "m-1"
+
+
+def test_server_steer_route_is_not_workspace_gated(adapter, client, monkeypatch):
+    """The steer route acts for a human, who picked the session in the WebUI."""
+    monkeypatch.setattr("gptme.dirs.get_workspace", lambda: Path("/elsewhere"))
+
+    class Provider:
+        def get_session(self, external_id: str, days: int = 30):
+            return {
+                "id": external_id,
+                "transcript": {"trajectory_path": "/tmp/fake-session.jsonl"},
+            }
+
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_external_session_provider", lambda: Provider()
+    )
+    response = client.post(
+        "/api/v2/external-sessions/abc/steer", json={"message": "hi"}
+    )
+    assert response.status_code == 200
+
+
+def test_stuck_calls_are_bounded_after_cooldown_expires(
+    adapter, monkeypatch, fast_timeout
+):
+    """A call that never returns must not add a thread per cooldown window."""
+    import threading
+
+    monkeypatch.setattr(session_adapters, "ADAPTER_COOLDOWN", 0.0)
+    release = threading.Event()
+    calls = []
+
+    def hang(path):
+        calls.append(path)
+        release.wait(5)
+
+    monkeypatch.setattr(adapter, "session_for_transcript", hang)
+    try:
+        for i in range(session_adapters.ADAPTER_MAX_INFLIGHT * 3):
+            assert session_adapters.peer_for_transcript(f"/tmp/{i}.jsonl") is None
+        assert len(calls) == session_adapters.ADAPTER_MAX_INFLIGHT
+    finally:
+        release.set()
+
+
+def test_finished_calls_free_their_inflight_slot(adapter, fast_timeout):
+    for _ in range(session_adapters.ADAPTER_MAX_INFLIGHT * 3):
+        assert session_adapters.peer_for_transcript("/tmp/fake-session.jsonl")
+    assert session_adapters._inflight["fakeh"] == 0
+
+
+def test_agent_send_checks_the_conversations_workspace_not_the_servers(
+    adapter, monkeypatch
+):
+    """A server worker serves a conversation whose workspace differs from the
+    server process's: the fixed session workspace decides, not get_workspace()."""
+    import contextvars
+
+    from gptme.peers import send_peer_message
+    from gptme.util.workspace import start_workspace_context
+
+    monkeypatch.setattr("gptme.dirs.get_workspace", lambda: Path("/server-project"))
+
+    def send_as(workspace: str) -> str:
+        start_workspace_context(Path(workspace), Path(workspace))
+        return send_peer_message("fakeh:s1", "hi")
+
+    # The fake session lives in /work: an agent whose workspace is /work may send...
+    assert contextvars.copy_context().run(send_as, "/work") == "m-1"
+    # ...even though the server process runs elsewhere, and one in /other may not,
+    # even if the server process itself were in /work.
+    monkeypatch.setattr("gptme.dirs.get_workspace", lambda: Path("/work"))
+    with pytest.raises(PermissionError, match="not a live session"):
+        contextvars.copy_context().run(send_as, "/other")
+    assert len(adapter.sent) == 1
+
+
+def test_failing_live_listing_refuses_the_send_cleanly(adapter, monkeypatch):
+    """A flaky list_peers must surface as PermissionError (a CLI error), not a
+    traceback, and the send must not be attempted."""
+    from gptme.cli.cmd_chats import chats
+    from gptme.peers import send_peer_message
+
+    def flaky(agents):
+        raise RuntimeError("registry unreadable")
+
+    monkeypatch.setattr(adapter, "list_peers", flaky)
+    with pytest.raises(PermissionError, match="registry unreadable"):
+        send_peer_message("fakeh:s1", "hi")
+    result = CliRunner().invoke(chats, ["send", "fakeh:s1", "hi"])
+    assert result.exit_code == 1
+    assert "registry unreadable" in result.output
+    assert not isinstance(result.exception, RuntimeError)
+    assert adapter.sent == []
+
+
+def test_chats_read_hung_adapter_is_a_cli_error(adapter, monkeypatch, fast_timeout):
+    import threading
+
+    from gptme.cli.cmd_chats import chats
+
+    release = threading.Event()
+    monkeypatch.setattr(adapter, "read", lambda s, n: release.wait(5))
+    try:
+        result = CliRunner().invoke(chats, ["read", "fakeh:s1"])
+    finally:
+        release.set()
+    assert result.exit_code == 1
+    assert "timed out" in result.output
+    assert not isinstance(result.exception, TimeoutError)
+
+
+def test_adapter_calls_see_the_callers_workspace_context(adapter, monkeypatch):
+    """The timeout thread must run in the caller's contextvars, as adapters did
+    before: a server worker's workspace is a context variable."""
+    import contextvars
+
+    from gptme.util.workspace import get_workspace_cwd, start_workspace_context
+
+    seen: list[str | None] = []
+
+    def listing(agents):
+        seen.append(get_workspace_cwd())
+        return []
+
+    monkeypatch.setattr(adapter, "list_peers", listing)
+
+    def call() -> None:
+        start_workspace_context(Path("/work"), Path("/work"))
+        session_adapters.external_peers([])
+
+    contextvars.copy_context().run(call)
+    assert seen == ["/work"]
