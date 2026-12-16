@@ -459,6 +459,15 @@ def setup_config_from_cli(
     if config.chat.tools is None or tool_allowlist is not None:
         config.chat.tools = _normalize_tool_allowlist(resolved_tool_allowlist)
 
+    if tool_format is None and ("chat", "tool_format") in config.chat._preserved:
+        # The saved format is unknown to this version. The resolved runtime
+        # default is its new stand-in, not an intentional change. Keep that
+        # distinction on the live config too: auto-naming can save it later.
+        config.chat._preserved = {
+            **config.chat._preserved,
+            ("chat", "tool_format"): config.chat.tool_format,
+        }
+
     # Persist the user's tool boundary, not this run's completion mechanism.
     # On resume, write the conversation's own run modes back: this run's modes
     # are already applied in memory and were not requested as a change to the
@@ -472,6 +481,10 @@ def setup_config_from_cli(
             no_confirm=saved_run_modes[2],
         )
     persist_chat.save()
+    # save() retires preservation for concrete replacements. Resume writes a
+    # run-mode copy, so carry that successful-write metadata back to the live
+    # object as well (otherwise clearing an explicit format keeps the old one).
+    config.chat._preserved = dict(persist_chat._preserved)
     # Leave unrestricted defaults as None: tool initialization adds 'complete'
     # without turning that default into an operator boundary (which would
     # incorrectly disable ACP delegation). Only an explicit boundary is extended.
