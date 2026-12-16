@@ -3,7 +3,7 @@
 Custom and Local Providers
 ==========================
 
-This page covers **Ollama**, **LM Studio**, **Rapid-MLX**, **vLLM**, and any other
+This page covers **Ollama**, **LM Studio**, **vLLM**, and any other
 OpenAI-compatible server — plus how to declare a reusable
 ``[[providers]]`` block in your config so gptme can find them by name.
 
@@ -135,44 +135,6 @@ Tool use fails or loops
   **Cause:** Model too small for tool format
   **Fix:** Use a 7B+ instruction-tuned model; or try a different tool format (``gptme --tool-format xml``)
 
-Rapid-MLX (local, Apple Silicon)
---------------------------------
-
-`Rapid-MLX <https://github.com/raullenchai/Rapid-MLX>`_ is a local inference
-server for Apple Silicon Macs, built on MLX. It exposes an OpenAI-compatible
-server that gptme connects to directly.
-
-**Quick start:**
-
-.. code-block:: sh
-
-    pip install rapid-mlx
-    rapid-mlx serve qwen3.5-4b-4bit   # listens on http://localhost:8000
-
-    # No API key required
-    OPENAI_BASE_URL="http://localhost:8000/v1" gptme 'hello' -m local/qwen3.5-4b-4bit
-
-**Named provider config** (``~/.config/gptme/config.toml``):
-
-.. code-block:: toml
-
-    [[providers]]
-    name = "rapid-mlx"
-    base_url = "http://localhost:8000/v1"
-    default_model = "qwen3.5-4b-4bit"
-
-Then: ``gptme 'hello' -m rapid-mlx``
-
-**Common errors:**
-
-Connection refused :8000
-  **Cause:** Server not started
-  **Fix:** Run ``rapid-mlx serve <model>``
-
-Tool use fails or loops
-  **Cause:** Model too small for tool format
-  **Fix:** Serve a larger instruction-tuned model; or try a different tool format (``gptme --tool-format xml``)
-
 Auto-discovery
 ---------------
 
@@ -229,6 +191,9 @@ vLLM and OpenAI-compatible servers
 
 Any server exposing ``/v1/chat/completions`` works with the ``local/`` prefix or a
 named ``[[providers]]`` entry.
+On Apple Silicon, MLX-based servers such as
+`Rapid-MLX <https://github.com/raullenchai/Rapid-MLX>`_ expose the same interface
+(``rapid-mlx serve <model>`` listens on ``http://localhost:8000/v1``).
 
 **Example (vLLM):**
 
