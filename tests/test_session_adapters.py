@@ -196,6 +196,7 @@ def test_get_adapters_loads_entry_points(monkeypatch):
 
 
 def test_catalog_liveness_from_adapters(adapter, monkeypatch):
+    pytest.importorskip("flask", reason="flask not installed; install -E server")
     from gptme.server.api_v2 import _adapter_live_states
 
     monkeypatch.setattr(
@@ -258,6 +259,7 @@ def test_external_read_cli_reports_unsupported_option(adapter):
 def test_catalog_liveness_without_agent_scan(adapter):
     """The catalog asks adapters without a process scan; contract-following
     adapters still report their live sessions."""
+    pytest.importorskip("flask", reason="flask not installed; install -E server")
     from gptme.server.api_v2 import _adapter_live_states
 
     assert _adapter_live_states() == {"fakeh:s1": "running"}
