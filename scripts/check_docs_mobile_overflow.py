@@ -23,6 +23,12 @@ import http.server
 import sys
 import threading
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from playwright.sync_api import Page
+
+MERMAID_WAIT_MS = 5000
 
 # Runs in the page: page-level overflow plus outermost culprits not clipped by a scroll box.
 MEASURE_JS = """() => {
@@ -75,6 +81,29 @@ def serve(root: Path) -> http.server.ThreadingHTTPServer:
     return server
 
 
+def load(page: Page, url: str) -> str | None:
+    """Open url and wait for diagrams; return why it cannot be measured, else None."""
+    from playwright.sync_api import Error as PlaywrightError
+
+    try:
+        response = page.goto(url, wait_until="load")
+    except PlaywrightError as e:
+        return f"could not load: {str(e).splitlines()[0]}"
+    if response is None or not response.ok:
+        return f"HTTP {response.status if response else 'none'}, not measured"
+    # sphinxcontrib-mermaid renders after `load` (from a CDN): measure the SVG, not the
+    # <pre class="mermaid"> placeholder. Offline, nothing renders; the diagram is then
+    # measured as its placeholder text, which only wraps.
+    try:
+        page.wait_for_function(
+            "() => !document.querySelector('pre.mermaid:not([data-processed])')",
+            timeout=MERMAID_WAIT_MS,
+        )
+    except PlaywrightError:
+        pass
+    return None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("html_dir", type=Path, nargs="?", default=Path("docs/_build/html"))
@@ -118,7 +147,12 @@ def main() -> int:
             page = browser.new_page(viewport={"width": width, "height": 844})
             bad = []
             for path in pages:
-                page.goto(base + path, wait_until="load")
+                problem = load(page, base + path)
+                if problem:
+                    # a page we could not load is not a page that passed
+                    bad.append(path)
+                    print(f"{width}px {path}: {problem}")
+                    continue
                 r = page.evaluate(MEASURE_JS)
                 if r["scrollWidth"] > r["width"]:
                     bad.append(path)
@@ -126,7 +160,9 @@ def main() -> int:
                     for c in r["culprits"][:5]:
                         print(f"    {c}")
             page.close()
-            print(f"{width}px: {len(bad)}/{len(pages)} pages scroll sideways")
+            print(
+                f"{width}px: {len(bad)}/{len(pages)} pages scroll sideways or could not be measured"
+            )
             failures += len(bad)
         browser.close()
     server.shutdown()
