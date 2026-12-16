@@ -191,7 +191,7 @@ from .openapi_docs import (
 )
 
 if TYPE_CHECKING:
-    from .session_catalog import ExternalScanCache, ExternalSessionInput
+    from .session_catalog import ExternalScanCache, ExternalSessionInput, RuntimeState
 
 logger = logging.getLogger(__name__)
 
@@ -1840,6 +1840,25 @@ def api_external_sessions():
     return flask.jsonify({"sessions": [item.to_dict() for item in items]})
 
 
+def _adapter_live_states() -> "dict[str, RuntimeState]":
+    """Runtime states of other harnesses' live sessions, from installed session
+    adapters (``gptme.session_adapters``); empty when none are installed."""
+    from ..session_adapters import external_peers
+
+    states: dict[str, RuntimeState] = {}
+    try:
+        peers = external_peers([])
+    except Exception:
+        logger.warning("Session adapters failed to list live sessions", exc_info=True)
+        return states
+    for peer in peers:
+        status = peer.get("status")
+        states[str(peer.get("conversation_id"))] = (
+            "running" if status == "busy" else "idle" if status == "idle" else "unknown"
+        )
+    return states
+
+
 def _external_scan_failed_response(message: str):
     return flask.jsonify(
         {
@@ -2044,6 +2063,7 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
         external,
         attribution=AttributionConfig.from_config(),
         live_states=live_states,
+        external_live_states=_adapter_live_states(),
     )
     filters = CatalogFilters(
         workspace=request.args.get("workspace") or None,
@@ -2118,10 +2138,11 @@ def api_external_session(external_session_id: str):
     responses={
         200: ExternalSessionSteerResponse,
         400: ErrorResponse,
+        403: ErrorResponse,
         404: ErrorResponse,
+        413: ErrorResponse,
         422: ErrorResponse,
         500: ExternalSessionSteerErrorResponse,
-        501: ErrorResponse,
         503: ErrorResponse,
     },
     tags=["external-sessions"],
@@ -2142,11 +2163,11 @@ def api_external_session(external_session_id: str):
     ],
 )
 def api_steer_external_session(external_session_id: str):
-    """Inject a user message into a running external session (steer_inject).
+    """Queue a user message into a running external session (steer_inject).
 
-    Only works for sessions that advertise ``steer_inject`` in their capabilities.
-    Returns 422 if the session does not support steering, 501 if the server-side
-    steer implementation (gptme-sessions steer) is not available.
+    Works for live sessions owned by an installed session adapter
+    (``gptme.session_adapters``); those advertise ``steer_inject``. Returns 422
+    when no adapter has a live session for this transcript.
     """
     body = request.get_json(silent=True)
     if body is None:
@@ -2183,30 +2204,34 @@ def api_steer_external_session(external_session_id: str):
             {"error": f"External session not found: {external_session_id}"}
         ), 404
 
-    capabilities = session.get("transcript", {}).get("capabilities") or []
-    if "steer_inject" not in capabilities:
+    trajectory_path = session.get("transcript", {}).get("trajectory_path")
+    if not trajectory_path:  # no transcript, so no adapter can own it
         return flask.jsonify({"error": "session does not support steer_inject"}), 422
 
-    trajectory_path = session.get("transcript", {}).get("trajectory_path")
-    if not trajectory_path:
-        return flask.jsonify({"error": "session has no trajectory_path"}), 500
+    # Steering goes through the installed session adapter that owns this
+    # transcript (gptme.session_adapters): the same path as `chats send` and the
+    # chats tool. The message is queued, not acted on.
+    from ..session_adapters import peer_for_transcript
 
+    peer = peer_for_transcript(str(trajectory_path))
+    if peer is None:
+        return flask.jsonify({"error": "session does not support steer_inject"}), 422
+    # The same send path and checks as `chats send` and the chats tool
+    # (read-only profile, empty, 16 KiB), with the same error messages.
+    from ..peers import MAX_PEER_MESSAGE_BYTES, send_external_peer_message
+
+    if len(raw_message.encode("utf-8")) > MAX_PEER_MESSAGE_BYTES:
+        return flask.jsonify({"error": "Peer message exceeds 16 KiB UTF-8 limit"}), 413
     try:
-        ok = provider.steer_session(str(trajectory_path), message)
+        send_external_peer_message(peer, message)
+    except PermissionError as exc:
+        return flask.jsonify({"error": str(exc)}), 403
+    except ValueError as exc:
+        status = 413 if "exceeds" in str(exc) else 422
+        return flask.jsonify({"error": str(exc)}), status
     except Exception as exc:
         logger.exception("steer_session failed for %s", external_session_id)
         return flask.jsonify({"error": f"steer_session error: {exc}"}), 500
-
-    if not ok:
-        return flask.jsonify(
-            {
-                "error": (
-                    "steer_inject not available — upgrade gptme-sessions "
-                    "to a version that includes the 'steer' subcommand"
-                )
-            }
-        ), 501
-
     return flask.jsonify({"status": "ok"})
 
 
