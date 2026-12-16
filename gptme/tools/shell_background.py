@@ -1373,8 +1373,11 @@ def control_commands_help(job_id: int) -> str:
         "output since the last check)\n"
         f"- `wait {job_id} [timeout]` - block until it finishes, e.g. "
         f"`wait {job_id} 10m`, then show its output\n"
-        f"- `kill {job_id}` - terminate it\n"
-        "- `jobs` - list background jobs"
+        f"- `job-kill {job_id}` - terminate it\n"
+        "- `jobs` - list background jobs\n\n"
+        f"#{job_id} is a managed job ID, not a PID or Bash job number. "
+        f"Do not use Bash `kill {job_id}` or `kill %{job_id}`: those target "
+        "a PID or a job in Bash's own job table, not this managed job."
     )
 
 
@@ -2372,7 +2375,8 @@ def background_job_wait_hook(
                             "system",
                             f"Background wait timed out after {limit:g}s; {len(pending)} job(s) still pending. "
                             "Automatic waiting is disabled for these jobs; late completions will still be reported. "
-                            "Use `output <id>`, `wait <id> [timeout]`, or `kill <id>` as needed.",
+                            "Use `output <id>`, `wait <id> [timeout]`, or `job-kill <id>` "
+                            "(each as the entire shell command) as needed.",
                         )
                     ]
                     break
