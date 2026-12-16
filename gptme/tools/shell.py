@@ -194,26 +194,28 @@ def _parse_bash(source: bytes) -> "Node":
     return Parser(Language(tree_sitter_bash.language())).parse(source).root_node
 
 
-def _has_semicolon_list(command: str) -> bool:
-    """A killed child can release Bash to execute another list element."""
-    if ";" not in command:
-        return False
+def _restart_on_timeout(command: str) -> bool:
+    """Keep Bash only for simple commands and ordinary pipelines."""
     root = _parse_bash(command.encode("utf-8"))
-    if root.has_error:
+    statements = [n for n in root.named_children if n.type != "comment"]
+    if root.has_error or len(statements) != 1:
         return True
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        if node.type == ";":
-            following = node.next_sibling
-            if (
-                following is not None
-                and following.is_named
-                and following.type not in {"comment", "do_group"}
-            ):
-                return True
-        stack.extend(node.children)
-    return False
+
+    def simple(node: "Node") -> bool:
+        if node.type == "redirected_statement":
+            body = node.child_by_field_name("body")
+            return body is not None and simple(body)
+        if node.type == "pipeline":
+            return all(
+                simple(child)
+                for child in node.named_children
+                if child.type != "comment"
+            )
+        return node.type == "command" and not _has_descendant(
+            node, ("command_substitution", "process_substitution")
+        )
+
+    return not simple(statements[0])
 
 
 def strip_ansi_codes(text: str) -> str:
@@ -626,6 +628,7 @@ class ShellSession:
         self._restart_notice = None
         self._restarting = False
         self._closed = False
+        self._prior_jobs: dict[int, int] = {}
         # Serialize process replacement with external close, not command execution.
         self._lifecycle_lock = threading.RLock()
         self._active_output = None
@@ -1930,11 +1933,15 @@ class ShellSession:
                 pass
             # Let restart close the old pipes without signalling the group.
             # Existing background writers still need their pipes drained.
-            self.restart(preserve_jobs=bool(protected))
+            # Only keep PIDs whose identity we can verify at teardown.
+            for pid, ticks in (protected or {}).items():
+                if ticks is not None:
+                    self._prior_jobs[pid] = ticks
+            self.restart(preserve_jobs=True)
             self._queue_restart_notice(
                 "The command list timed out. Bash restarted without running "
                 "the remaining statements. Functions, aliases and unexported "
-                "variables were lost. Earlier jobs may still be running but "
+                "variables, shell options, traps and umask settings were lost. Earlier jobs may still be running but "
                 "the new shell cannot list or wait for them."
             )
 
@@ -1971,7 +1978,7 @@ class ShellSession:
                         # Bash and jobs from earlier commands alone. Bash
                         # then reports completion via the delimiter line.
                         logger.info(f"Command timed out after {timeout} seconds")
-                        if _has_semicolon_list(command):
+                        if _restart_on_timeout(command):
                             # Stop Bash *before* terminating the child it is
                             # waiting on. Otherwise the next statement can run
                             # while descendant cleanup is still in progress.
@@ -2464,12 +2471,36 @@ class ShellSession:
         except Exception as e:
             logger.warning(f"Error terminating process: {e}")
 
+    def _live_prior_jobs(self) -> list[int]:
+        """Check identity and ignore zombies reparented to a slow reaper."""
+        with self._lifecycle_lock:
+            live = []
+            for pid, ticks in self._prior_jobs.items():
+                try:
+                    stat = Path(f"/proc/{pid}/stat").read_text()
+                except OSError:
+                    continue
+                if (
+                    not stat.rsplit(")", 1)[-1].strip().startswith("Z")
+                    and _proc_start_ticks(pid) == ticks
+                ):
+                    live.append(pid)
+            return live
+
     def close(self, *, process_group: bool = True) -> None:
         with self._lifecycle_lock:
             if self._closed:
                 return
             self._closed = True
             atexit.unregister(self.close)
+            if process_group and getattr(self, "_prior_jobs", None):
+                for pid in self._live_prior_jobs():
+                    _kill_descendants(pid)
+                    if _proc_start_ticks(pid) == self._prior_jobs[pid]:
+                        try:
+                            os.kill(pid, signal.SIGKILL)
+                        except (PermissionError, ProcessLookupError):
+                            pass
             self._close_process(process_group=process_group)
 
         state_path = getattr(self, "_state_path", None)
@@ -2594,7 +2625,8 @@ def _finish_worker_shell(shell: ShellSession) -> None:
         running = None
         prefix_stderr += f"Background job enumeration failed: {exc}\n"
         logger.warning("%s", prefix_stderr)
-    if running == "":
+    prior_jobs = bool(shell._live_prior_jobs())
+    if running == "" and not prior_jobs:
         # `disown` removes jobs from Bash's table, not its process group.
         # Normal worker completion must leave these explicitly detached
         # descendants alive; interruption and job cancellation still kill groups.
@@ -2631,8 +2663,16 @@ def _finish_worker_shell(shell: ShellSession) -> None:
                 if running is not None
                 else "builtin wait; (exit 1)"
             )
-            returncode, stdout, stderr = shell.run(wait_command, output=False)
-            if running is None:
+            if running == "":
+                returncode, stdout, stderr = -1, "", ""
+            else:
+                returncode, stdout, stderr = shell.run(wait_command, output=False)
+            if prior_jobs:
+                # Only the old Bash could wait for their exit status.
+                while not shell._closed and shell._live_prior_jobs():
+                    time.sleep(0.2)
+                stderr += "Background job status unavailable after Bash restart.\n"
+            if running is None or prior_jobs:
                 returncode = -1
             process.finish(returncode if returncode is not None else -1)
             complete_background_job(job, prefix_stdout + stdout, prefix_stderr + stderr)

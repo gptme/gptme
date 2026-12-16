@@ -10,7 +10,7 @@ must:
 * queue a note that the tool response shows the model,
 * never re-run the command that killed the shell (it may have executed).
 
-A command timeout must kill the command's processes, not bash itself.
+Simple command timeouts retain Bash. Compound timeouts discard pending control flow.
 """
 
 import os
@@ -301,13 +301,34 @@ def test_broken_pipe_partial_write_is_not_retried(shell, tmp_path, monkeypatch, 
         "echo 'a;b'",
         "echo a\\;b",
         "echo ok; # comment",
-        "for i in 1 2; do sleep 30; done",
+        "sleep 30 | cat",
         "cat <<EOF\na;b\nEOF",
         "bash -c 'sleep 30; echo later'",
     ],
 )
 def test_non_list_semicolons(command: str) -> None:
-    assert not shell_module._has_semicolon_list(command)
+    assert not shell_module._restart_on_timeout(command)
+
+
+def test_close_checks_old_job_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    shell = ShellSession.__new__(ShellSession)
+    shell._lifecycle_lock = threading.RLock()
+    shell._closed = False
+    shell._prior_jobs = {200: 1, 201: 2, 202: 3, 203: 4}
+    monkeypatch.setattr(
+        Path,
+        "read_text",
+        Mock(side_effect=["(job) S", "(job) S", "(job) Z", FileNotFoundError()]),
+    )
+    monkeypatch.setattr(shell_module, "_proc_start_ticks", Mock(side_effect=[1, 99, 1]))
+    cleanup = Mock()
+    kill = Mock()
+    monkeypatch.setattr(shell_module, "_kill_descendants", cleanup)
+    monkeypatch.setattr(shell_module.os, "kill", kill)
+    monkeypatch.setattr(shell, "_close_process", Mock())
+    shell.close()
+    cleanup.assert_called_once_with(200)
+    kill.assert_called_once_with(200, signal.SIGKILL)
 
 
 @pytest.mark.parametrize("gone", [False, True])
@@ -317,6 +338,7 @@ def test_list_timeout_stops_interpreter_before_child_cleanup(
     shell = ShellSession.__new__(ShellSession)
     shell._lifecycle_lock = threading.RLock()
     shell._closed = False
+    shell._prior_jobs = {}
     shell.process = Mock(pid=100)
     events = Mock()
     if gone:
@@ -345,7 +367,8 @@ def test_list_timeout_stops_interpreter_before_child_cleanup(
             [call.cleanup(100, keep={200: 123}), call.signal(100, signal.SIGKILL)]
         )
     assert events.mock_calls == [*expected, call.restart(preserve_jobs=True)]
-    assert "list timed out" in (shell.consume_restart_notice() or "")
+    notice = shell.consume_restart_notice() or ""
+    assert "shell options, traps and umask" in notice
     shell._closed = True
     shell._abort_timed_out_list(None)
     events.restart.assert_called_once()
@@ -357,6 +380,10 @@ def test_list_timeout_stops_interpreter_before_child_cleanup(
     [
         "sleep 30; touch marker",
         "{ sleep 30; touch marker; }",
+        "sleep 30 || touch marker",
+        "{\nsleep 30\ntouch marker\n}",
+        "for i in 1; do\nsleep 30\ntouch marker\ndone",
+        "for i in 1 2; do sleep 30; done",
         "f() { sleep 30; touch marker; }; f",
         "while :; do sleep 30; touch marker; break; done",
     ],
@@ -365,6 +392,7 @@ def test_timeout_stops_list(shell: ShellSession, tmp_path: Path, command: str) -
     rc, _, _ = shell.run(command, output=False, timeout=0.5)
     assert rc == -124
     assert not (tmp_path / "marker").exists()
+    assert "list timed out" in (shell.consume_restart_notice() or "")
     assert _state(shell)[:2] == (str(tmp_path), "alive")
 
 
@@ -380,6 +408,12 @@ def test_list_timeout_preserves_previous_job(
         rc, _, _ = shell.run("sleep 30; touch marker", output=False, timeout=0.5)
         assert rc == -124
         assert _process_is_running(job)
+        shell.close()
+        for _ in range(100):
+            if not _process_is_running(job):
+                break
+            time.sleep(0.01)
+        assert not _process_is_running(job)
         assert not (tmp_path / "marker").exists()
     finally:
         if _process_is_running(job):
@@ -810,7 +844,7 @@ def test_timeout_preserves_earlier_background_job(
 @pytest.mark.slow
 @pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
 @pytest.mark.timeout(30)
-def test_timeout_retries_advancing_command_without_killing_earlier_job(
+def test_timeout_stops_advancing_command_without_killing_earlier_job(
     shell: ShellSession, tmp_path: Path
 ) -> None:
     bash_pid = shell.process.pid
@@ -821,8 +855,7 @@ def test_timeout_retries_advancing_command_without_killing_earlier_job(
     assert rc == 0, (rc, out, err)
     earlier_pid = int(out)
 
-    # Each child ignores TERM, so the second iteration is not spawned until
-    # the first cleanup sends SIGKILL. It is still running at the grace deadline.
+    # Killing the TERM-resistant child must not start another iteration.
     rc, out, err = shell.run(
         """for iteration in first second; do
             printf '%s\\n' "$iteration"
@@ -832,10 +865,10 @@ def test_timeout_retries_advancing_command_without_killing_earlier_job(
         timeout=1,
     )
 
-    assert (rc, out) == (-124, "first\nsecond"), err
+    assert (rc, out) == (-124, "first"), err
     assert _process_is_running(earlier_pid)
-    assert _state(shell) == (str(tmp_path), "alive", bash_pid)
-    assert shell.consume_restart_notice() is None
+    assert shell.process.pid != bash_pid
+    assert "list timed out" in (shell.consume_restart_notice() or "")
 
 
 @pytest.mark.slow
