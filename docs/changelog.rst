@@ -5,6 +5,16 @@ Changelog
 
 The changelog is also available in the repository releases <https://github.com/gptme/gptme/releases>
 
+Unreleased
+----------
+
+Hook registration now warns and skips arbitrary strings that do not match a
+hook type. Plugins using the three removed hooks should follow the
+`migration guide <https://gptme.org/docs/hooks.html#unfired-hook-types>`_.
+
+Releases
+--------
+
 .. toctree::
    :maxdepth: 1
 

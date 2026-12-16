@@ -767,11 +767,12 @@ class ToolSpec:
     def register_hooks(self) -> None:
         """Register all hooks defined in this tool with the global hook registry."""
         # Avoid circular import
-        from ..hooks import HookType, register_hook
+        from ..hooks import register_hook
+        from ..hooks.registry import registration_hook_type
 
         for hook_name, (hook_type_str, func, priority) in self.hooks.items():
             try:
-                hook_type = HookType(hook_type_str)
+                hook_type = registration_hook_type(hook_type_str)
                 full_hook_name = f"{self.name}.{hook_name}"
                 register_hook(full_hook_name, hook_type, func, priority)
             except (ValueError, KeyError) as e:
