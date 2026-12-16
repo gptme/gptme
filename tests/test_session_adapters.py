@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -437,6 +438,11 @@ def fast_timeout(monkeypatch):
     session_adapters._tripped_until.clear()
     session_adapters._inflight.clear()
     yield
+    # Tests release their hung workers first; wait for them to give back their
+    # slots so a late decrement cannot hit the next test's counters.
+    deadline = time.monotonic() + 2
+    while any(session_adapters._inflight.values()) and time.monotonic() < deadline:
+        time.sleep(0.01)
     session_adapters._tripped_until.clear()
     session_adapters._inflight.clear()
 
