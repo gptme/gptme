@@ -764,7 +764,7 @@ class Log:
             used: set[int] = set()
             for offset, start in rebase.emitted_starts.items():
                 fingerprint = rebase.emitted[offset]
-                if emitted_rows.get(start) == fingerprint:
+                if emitted_rows.get(start) == fingerprint and start not in used:
                     starts[offset] = start
                     used.add(start)
                     continue
