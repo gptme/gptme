@@ -371,7 +371,7 @@ def run(workspace: Path | None = None) -> None:
 
     # Load lessons
     try:
-        from ..lessons.index import LessonIndex
+        from ..lessons.index import LessonIndex, active_matches
         from ..lessons.matcher import LessonMatcher, MatchContext
 
         index = LessonIndex(lesson_dirs=lesson_dirs) if lesson_dirs else None
@@ -396,11 +396,15 @@ def run(workspace: Path | None = None) -> None:
         _output_empty()
         return
 
+    # Drop inactive manifest stubs before truncation so they take no slot.
+    if index is not None:
+        new_results = active_matches(index, new_results)
+    if not new_results:
+        _output_empty()
+        return
+
     # Take top N
     new_results = new_results[:max_lessons]
-    for result in new_results:
-        if result.lesson.is_stub and index is not None:
-            result.lesson = index.materialize_lesson(result.lesson)
 
     # Build context text
     parts = []
@@ -537,8 +541,13 @@ def _load_lesson_dirs(workspace: Path) -> list[Path]:
             import tomllib
         else:
             import tomli as tomllib
-        with open(toml_path, "rb") as f:
-            cfg = tomllib.load(f)
+        # Read through the shared config reader so a legacy-encoded or BOM-prefixed
+        # gptme.toml parses here exactly as it does in doctor and `context files`.
+        # A strict decode here would raise UnicodeDecodeError and silently fall
+        # back to workspace/lessons, ignoring the configured dirs.
+        from ..config.user import _read_config_text
+
+        cfg = tomllib.loads(_read_config_text(toml_path))
         raw_dirs = cfg.get("lessons", {}).get("dirs", ["lessons"])
         return [workspace / d for d in raw_dirs if isinstance(d, str)]
     except Exception:
@@ -595,7 +604,7 @@ def _user_lesson_dirs() -> list[Path]:
     for name in ("config.runtime.toml", "config.toml", "config.local.toml"):
         try:
             with open(config_dir / name, "rb") as f:
-                cfg = tomllib.load(f)
+                cfg = tomllib.loads(f.read().decode("utf-8-sig"))
         except Exception:
             continue
         lessons = cfg.get("lessons")

@@ -57,6 +57,30 @@ def _skill_name_pattern(name: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![\w-])(?:{alternation})(?![\w-])")
 
 
+class _RealpathResolver:
+    """os.path.realpath for many files, resolving each directory once.
+
+    Deduplicating a corpus calls realpath per lesson, and each call lstats every
+    path component (~8 per file), which was ~60% of a match over ~1,100 lessons.
+    A file that is not itself a symlink resolves to its parent's real path plus
+    its name, so only links and distinct parent directories need a full resolve.
+    Instances are per-call, so a re-pointed directory symlink is never stale.
+    """
+
+    def __init__(self) -> None:
+        self._dirs: dict[str, str] = {}
+
+    def __call__(self, path: str | os.PathLike[str]) -> str:
+        path = os.fspath(path)
+        if os.path.islink(path):
+            return os.path.realpath(path)
+        head, tail = os.path.split(path)
+        resolved = self._dirs.get(head)
+        if resolved is None:
+            resolved = self._dirs[head] = os.path.realpath(head)
+        return os.path.join(resolved, tail)
+
+
 @dataclass
 class MatchContext:
     """Context for lesson matching."""
@@ -104,10 +128,11 @@ class LessonMatcher:
         message_lower = context.message.lower()
         # Track seen lesson paths for deduplication (handles symlinks and duplicate dirs)
         seen_paths: set[str] = set()
+        realpath = _RealpathResolver()
 
         for lesson in lessons:
             # Deduplicate by resolved path to handle symlinks and duplicate directories
-            resolved_path = os.path.realpath(lesson.path)
+            resolved_path = realpath(lesson.path)
             if resolved_path in seen_paths:
                 logger.debug(
                     f"Skipping duplicate lesson in matcher: {lesson.title} "
@@ -179,10 +204,11 @@ class LessonMatcher:
         results = []
         # Track seen lesson paths for deduplication (consistent with match())
         seen_paths: set[str] = set()
+        realpath = _RealpathResolver()
 
         for lesson in lessons:
             # Deduplicate by resolved path to handle symlinks and duplicate directories
-            resolved_path = os.path.realpath(lesson.path)
+            resolved_path = realpath(lesson.path)
             if resolved_path in seen_paths:
                 logger.debug(
                     f"Skipping duplicate lesson in match_keywords: {lesson.title}"

@@ -398,12 +398,13 @@ class ExternalScanCache(Generic[T]):
     thousands of recent sessions, so the catalog cannot rescan per request.
 
     - The first request for a ``days`` window scans; concurrent requests for
-      the same window wait for that one scan instead of starting their own.
+      the same window share that scan. Background callers get a loading
+      response until a slot and then the results are available.
     - Within ``ttl`` seconds the stored scan is returned as-is.
     - After ``ttl`` the stale scan is returned immediately and one background
       refresh starts. A failed refresh keeps the previous scan, reports the
-      error and is retried after another ``ttl``; failed first scans are not
-      cached.
+      error and is retried after another ``ttl``; background first scans report failures
+      for one ttl before allowing another background attempt.
     - An entry belongs to the provider object that produced it, so swapping the
       provider never serves another provider's results.
     """
@@ -426,16 +427,26 @@ class ExternalScanCache(Generic[T]):
         self._entries: dict[int, _ScanEntry[T]] = {}
         self._scan_locks: dict[int, threading.Lock] = {}
 
+        # A different days value must not create an unbounded set of workers.
+        self._cold_slots = threading.BoundedSemaphore(2)
+        self._failures: dict[int, tuple[object, float, str]] = {}
+
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+            self._failures.clear()
 
     def _current(self, owner: object, days: int) -> _ScanEntry[T] | None:
         entry = self._entries.get(days)
         return entry if entry is not None and entry.owner is owner else None
 
     def get(
-        self, owner: object, days: int, scan: Callable[[], list[T]]
+        self,
+        owner: object,
+        days: int,
+        scan: Callable[[], list[T]],
+        *,
+        background: bool = False,
     ) -> tuple[list[T], dict[str, Any]]:
         """Return ``(items, meta)``; ``meta`` says how fresh the items are."""
         start_refresh = False
@@ -459,16 +470,71 @@ class ExternalScanCache(Generic[T]):
                 self._spawn(lambda: self._refresh(owner, days, scan))
             return result
 
-        with scan_lock:
-            with self._lock:
-                entry = self._current(owner, days)
-                if entry is not None:
-                    return entry.items, self._meta(entry, cached=True)
-            items = scan()
-            entry = _ScanEntry(owner=owner, items=items, scanned_at=self._clock())
-            with self._lock:
-                self._entries[days] = entry
-            return items, self._meta(entry, cached=False)
+        if not background:
+            with scan_lock:
+                return self._populate(owner, days, scan)
+
+        if not scan_lock.acquire(blocking=False):
+            return self._pending()
+        # Recheck after taking the window lock: another scan may have finished.
+        with self._lock:
+            entry = self._current(owner, days)
+            failure = self._failures.get(days)
+        if entry is not None:
+            scan_lock.release()
+            return entry.items, self._meta(entry, cached=True)
+        if failure and failure[0] is owner and self._clock() < failure[1]:
+            scan_lock.release()
+            return self._pending(error=failure[2])
+        if not self._cold_slots.acquire(blocking=False):
+            scan_lock.release()
+            return self._pending()
+
+        def populate() -> None:
+            try:
+                self._populate(owner, days, scan)
+            except Exception as exc:
+                logger.warning("Initial external scan failed", exc_info=True)
+                retry_at = self._clock() + self.ttl
+                with self._lock:
+                    self._failures[days] = (owner, retry_at, type(exc).__name__)
+            finally:
+                self._cold_slots.release()
+                scan_lock.release()
+
+        try:
+            self._spawn(populate)
+        except Exception:
+            self._cold_slots.release()
+            scan_lock.release()
+            raise
+        return self._pending()
+
+    def _pending(self, error: str | None = None) -> tuple[list[T], dict[str, Any]]:
+        return [], {
+            "cached": False,
+            "age_seconds": None,
+            "stale": False,
+            "loading": error is None,
+            "refreshing": error is None,
+            "refresh_error": error,
+            "errors": [],
+            "truncated": False,
+        }
+
+    def _populate(
+        self, owner: object, days: int, scan: Callable[[], list[T]]
+    ) -> tuple[list[T], dict[str, Any]]:
+        with self._lock:
+            entry = self._current(owner, days)
+            if entry is not None:
+                return entry.items, self._meta(entry, cached=True)
+        items = scan()
+        entry = _ScanEntry(owner=owner, items=items, scanned_at=self._clock())
+        with self._lock:
+            self._entries[days] = entry
+            self._failures.pop(days, None)
+        return items, self._meta(entry, cached=False)
 
     def _refresh(self, owner: object, days: int, scan: Callable[[], list[T]]) -> None:
         try:

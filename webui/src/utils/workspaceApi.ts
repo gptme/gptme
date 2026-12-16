@@ -16,7 +16,7 @@ export function useWorkspaceApi() {
       const params = new URLSearchParams({ show_hidden: String(showHidden) });
       if (root !== 'workspace') params.set('root', root);
       const pathSegment = path ? '/' + path.split('/').map(encodeURIComponent).join('/') : '';
-      const url = `${api.baseUrl}/api/v2/conversations/${conversationId}/workspace${pathSegment}?${params}`;
+      const url = `${api.baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/workspace${pathSegment}?${params}`;
 
       const response = await fetch(url, {
         headers: api.authHeader ? { Authorization: api.authHeader } : undefined,
@@ -40,7 +40,7 @@ export function useWorkspaceApi() {
       if (root !== 'workspace') params.set('root', root);
       const query = params.toString() ? `?${params}` : '';
       const pathSegment = path.split('/').map(encodeURIComponent).join('/');
-      const url = `${api.baseUrl}/api/v2/conversations/${conversationId}/workspace/${pathSegment}/preview${query}`;
+      const url = `${api.baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/workspace/${pathSegment}/preview${query}`;
 
       const response = await fetch(url, {
         headers: api.authHeader ? { Authorization: api.authHeader } : undefined,
@@ -75,7 +75,7 @@ export function useWorkspaceApi() {
         // glTF sibling buffers/textures resolve relative to the model URL and
         // discard its query. Keep the selected root in the path. These browser
         // subrequests use the existing auth cookie established by ApiClient.
-        const workspaceUrl = `${api.baseUrl}/api/v2/conversations/${conversationId}/${root}/${pathSegment}`;
+        const workspaceUrl = `${api.baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/${root}/${pathSegment}`;
         return { type: 'model3d', content: workspaceUrl, mime_type: contentType };
       }
 
@@ -91,7 +91,7 @@ export function useWorkspaceApi() {
       if (root !== 'workspace') params.set('root', root);
       const query = params.toString() ? `?${params}` : '';
       const pathSegment = path.split('/').map(encodeURIComponent).join('/');
-      const url = `${api.baseUrl}/api/v2/conversations/${conversationId}/workspace/${pathSegment}/download${query}`;
+      const url = `${api.baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/workspace/${pathSegment}/download${query}`;
 
       const response = await fetch(url, {
         headers: api.authHeader ? { Authorization: api.authHeader } : undefined,

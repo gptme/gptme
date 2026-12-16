@@ -99,7 +99,7 @@ _LAZY_HELP: dict[str, str] = {
     "skills": "Browse and inspect skills and lessons.",
     "slop": "Detect LLM-generated slop in text (hedging, tics, em-dash abuse, …).",
     "snapshot": "Commands for managing workspace snapshots.",
-    "sound": "Play gptme notification sounds (e.g. from other harnesses' hooks).",
+    "sound": "Play gptme notification sounds from other harnesses' hooks.",
     "stats": "Show global LLM usage and cost statistics across all conversation logs.",
     "status": "Generate a portable operator handoff / session-status document.",
 }
@@ -156,6 +156,19 @@ class LazyGroup(click.Group):
     """Click group that imports heavyweight subcommands on demand."""
 
     _describing = False
+
+    def invoke(self, ctx: click.Context) -> object:
+        """Report a broken config file as a one-line error, not a traceback."""
+        try:
+            return super().invoke(ctx)
+        except ValueError as e:
+            # Imported only on failure: this module stays free of tomlkit at
+            # import time (see the per-script --help import budget).
+            from ..config.user import InvalidConfigError
+
+            if isinstance(e, InvalidConfigError):
+                raise click.ClickException(str(e)) from e
+            raise
 
     def list_commands(self, ctx: click.Context) -> list[str]:
         commands = set(super().list_commands(ctx))
@@ -1141,8 +1154,12 @@ def context_files(config: str | None):
         click.echo("No gptme.toml found. Use --config to specify path.", err=True)
         raise SystemExit(1)
 
-    with open(toml_path, "rb") as f:
-        cfg = tomllib.load(f)
+    # The same reader the project-config loader uses: a gptme.toml left behind
+    # by an older install in the platform's preferred encoding stays readable,
+    # so this command cannot crash on a file the rest of gptme accepts.
+    from ..config.user import _read_config_text
+
+    cfg = tomllib.loads(_read_config_text(toml_path))
 
     workspace = toml_path.parent.resolve()
     project = ProjectConfig.from_dict(copy.deepcopy(cfg), workspace=workspace)
@@ -1775,6 +1792,11 @@ def _is_slash_command_token(word: str) -> bool:
 @main.group()
 def models():
     """Model-related utilities."""
+
+
+def _init_model_plugins() -> None:
+    # Click runs group callbacks before leaf --help; initialize only in command
+    # bodies so help does not load gptme.init, the LLM stack, or the tools package.
     # Provider plugins registered via the ``gptme.plugins`` entry-point group are
     # only visible once the plugin registry is initialised (``gptme`` does this
     # in ``init()``); without it, listing sees just the legacy ``gptme.providers``
@@ -1831,6 +1853,7 @@ def models_list(
     as_json: bool,
 ):
     """List available models."""
+    _init_model_plugins()
 
     def validate_provider() -> None:
         if not provider:
@@ -1911,6 +1934,7 @@ def models_recommended(fmt: str):
     This is what ``gptme -m <provider>`` resolves to when no model is given,
     and what the docs advertise (docs/evals.rst renders this at build time).
     """
+    _init_model_plugins()
     from ..llm.models import format_recommended_models  # fmt: skip
     from ..llm.models.recommended import RecommendedFormat  # fmt: skip
 
@@ -1922,6 +1946,7 @@ def models_recommended(fmt: str):
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 def models_info(model_name: str, as_json: bool):
     """Show detailed information about a specific model."""
+    _init_model_plugins()
     from ..llm.models import get_model  # fmt: skip
 
     # Model resolution can log fallback warnings. Keep JSON stdout machine-readable
@@ -2028,6 +2053,7 @@ def models_test(model_name: str | None, as_json: bool):
         gptme-util models test anthropic/claude-opus-4-7  # specific model
         gptme-util models test --json anthropic   # machine-readable output
     """
+    _init_model_plugins()
     from ..llm import (
         PROVIDER_API_KEYS,
         get_provider_from_model,

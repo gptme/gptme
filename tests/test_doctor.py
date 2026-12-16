@@ -2416,7 +2416,7 @@ class TestCheckMCP:
     @patch("shutil.which", return_value="/usr/bin/npx")
     @patch("gptme.cli.doctor.get_config")
     def test_mcp_verbose_shows_details(self, mock_config, mock_which):
-        """Test that verbose mode shows command args."""
+        """Verbose mode shows the resolved binary, never args (credentials)."""
         server = MCPServerConfig(
             name="test-mcp", command="npx", args=["-y", "some-server@1.0.0"]
         )
@@ -2426,7 +2426,7 @@ class TestCheckMCP:
         server_result = [r for r in results if "test-mcp" in r.name][0]
         assert server_result.details is not None
         assert "npx" in server_result.details
-        assert "-y" in server_result.details
+        assert "some-server" not in server_result.details
 
 
 class TestCheckComputer:

@@ -12,6 +12,7 @@ import type { Message, MessageRole, StreamingMessage } from '@/types/conversatio
 import { observable } from '@legendapp/state';
 import { SettingsProvider } from '@/contexts/SettingsContext';
 import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
+import { TooltipProvider } from '@/components/ui/tooltip';
 
 jest.mock('../ChatInput', () => ({
   ChatInput: ({ value, onChange, onEditSave, onEditCancel }: any) => (
@@ -68,6 +69,77 @@ describe('ChatMessage', () => {
   const renderWithProviders = (component: React.ReactElement) => {
     return render(<SettingsProvider>{component}</SettingsProvider>);
   };
+
+  it.each([
+    ['attachments/notes#2.png', 'attachments/notes%232.png'],
+    ['attachments/report?.pdf', 'attachments/report%3F.pdf'],
+    ['attachments/a #?/résumé%20.txt', 'attachments/a%20%23%3F/r%C3%A9sum%C3%A9%2520.txt'],
+  ])('encodes attachment URL segments for %s', (filename, encodedPath) => {
+    const message$ = observable<Message>({ role: 'user', content: '', files: [filename] });
+    renderWithProviders(
+      <TooltipProvider>
+        <ChatMessage message$={message$} conversationId="notes #2?" />
+      </TooltipProvider>
+    );
+    const expectedUrl = `http://localhost:5700/api/v2/conversations/notes%20%232%3F/files/${encodedPath}`;
+    const displayName = filename.split('/').pop()!;
+
+    if (filename.endsWith('.png')) {
+      expect(screen.getByRole('img', { name: displayName })).toHaveAttribute('src', expectedUrl);
+    } else {
+      expect(screen.getByRole('link', { name: 'Download' })).toHaveAttribute('href', expectedUrl);
+      expect(screen.getByRole('link', { name: 'Download' })).toHaveAttribute(
+        'download',
+        displayName
+      );
+      expect(screen.getByRole('link', { name: 'Open in new tab' })).toHaveAttribute(
+        'href',
+        expectedUrl
+      );
+    }
+  });
+
+  // gptme#6260: the browser URL parser treats %2e%2e as '..' and '\' as '/',
+  // so a literal-'..' filter alone let these forms escape the files route.
+  it.each([
+    ['plain ..', '../../../health'],
+    ['percent-encoded dot segments', '%2e%2e/%2e%2e/%2e%2e/health'],
+    ['mixed-case percent-encoded dot segments', '.%2E/%2e./.%2e/health'],
+    ['backslash separators', '..\\..\\..\\health'],
+    ['mixed separators', '..\\../%2e%2e\\health'],
+  ])('keeps %s under the conversation files route', (_name, stem) => {
+    const prefix = '/api/v2/conversations/conv1/files/';
+    const pathnameOf = (url: string | null) => new URL(url!).pathname;
+
+    const imageMessage$ = observable<Message>({
+      role: 'assistant',
+      content: '',
+      files: [`${stem}.png`],
+    });
+    const fileMessage$ = observable<Message>({
+      role: 'assistant',
+      content: '',
+      files: [`${stem}.txt`],
+    });
+    const { container } = renderWithProviders(
+      <TooltipProvider>
+        <ChatMessage message$={imageMessage$} conversationId="conv1" />
+        <ChatMessage message$={fileMessage$} conversationId="conv1" />
+      </TooltipProvider>
+    );
+
+    const img = container.querySelector('img[src*="/files/"]');
+    expect(pathnameOf(img!.getAttribute('src')).startsWith(prefix)).toBe(true);
+    for (const name of ['Download', 'Open in new tab']) {
+      const href = screen.getByRole('link', { name }).getAttribute('href');
+      expect(pathnameOf(href).startsWith(prefix)).toBe(true);
+    }
+
+    // The lightbox reuses the same URL.
+    fireEvent.click(img!.closest('button')!);
+    const original = screen.getByRole('link', { name: /Open original/ }).getAttribute('href');
+    expect(pathnameOf(original).startsWith(prefix)).toBe(true);
+  });
 
   it('renders nothing once its row leaves the log (gptme#5743)', () => {
     const log$ = observable<Message[]>([{ role: 'user', content: 'queued', timestamp: 'a' }]);
@@ -765,6 +837,112 @@ describe('isSystemSuccessContent', () => {
       expect(screen.getByText('Out of credits')).toBeInTheDocument();
       expect(screen.queryByText(/model account has no credits/)).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+    });
+  });
+
+  describe('provider credit-limit dumps', () => {
+    const previousErrors = Array.from({ length: 5 }, (_, index) => ({
+      code: 402,
+      message:
+        'This request requires more credits, or fewer max_tokens. ' +
+        'You requested up to 65536 tokens, but can only afford ' +
+        `${9 + index}. To increase, visit https://openrouter.ai/settings/credits`,
+    }));
+    const creditDump =
+      'Error code: 402 - ' +
+      JSON.stringify({
+        message:
+          'This request requires more credits, or fewer max_tokens. ' +
+          'You requested up to 65536 tokens, but can only afford 9. ' +
+          'To increase, visit https://openrouter.ai/settings/credits',
+        code: 402,
+        metadata: { provider_name: null, previous_errors: previousErrors },
+      });
+    const description =
+      'Provider credit limit reached. Select another available model or provider, or replenish the provider balance.';
+    const systemDump: Message = {
+      role: 'system',
+      content: `Error: ${creditDump}`,
+      timestamp: '2026-11-29T07:47:46Z',
+    };
+
+    it.each([
+      ['wrapped', systemDump],
+      ['raw', { ...systemDump, content: creditDump }],
+    ])(
+      'shows the compact credit-limit cause inline after reload for a %s error',
+      (_kind, persistedError) => {
+        render(
+          <SettingsProvider>
+            <ChatMessage
+              message$={observable<Message>({
+                role: 'user',
+                content: 'say hi',
+                timestamp: '2026-11-29T07:47:45Z',
+              })}
+              nextLogMessage$={observable<Message | undefined>(persistedError)}
+              conversationId="test-conversation"
+              onRetry={jest.fn()}
+            />
+          </SettingsProvider>
+        );
+
+        expect(screen.getByText(description)).toBeInTheDocument();
+        expect(screen.queryByText(/previous_errors/)).not.toBeInTheDocument();
+      }
+    );
+
+    it('does not flag a prompt for a non-error system message containing credit JSON', () => {
+      const prompt: Message = {
+        role: 'user',
+        content: 'run it',
+        timestamp: '2026-11-29T07:47:45Z',
+      };
+      expect(
+        persistedPromptError(prompt, { ...systemDump, content: `Command output:\n${creditDump}` })
+      ).toBeUndefined();
+      expect(persistedPromptError(prompt, systemDump)).toBe(description);
+    });
+
+    it.each<Partial<Message>>([
+      { call_id: 'call_1' },
+      { metadata: { tool_call: 0 } },
+      { metadata: { tool: 'shell' } },
+      { metadata: { tool_status: 'failed' } },
+    ])('keeps a tool credit dump as plain text with provenance %j', (provenance) => {
+      const toolError = { ...systemDump, ...provenance };
+      const view = render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>(toolError)}
+            conversationId="test-conversation"
+          />
+        </SettingsProvider>
+      );
+
+      expect(screen.queryByText(description)).not.toBeInTheDocument();
+      expect(view.container.querySelector('details')).toBeNull();
+      expect(view.container).toHaveTextContent(/previous_errors/);
+      // Direct tool commands can follow a user row, not just an assistant.
+      expect(persistedPromptError({ role: 'user', content: '/shell' }, toolError)).toBeUndefined();
+    });
+
+    it('renders the persisted credit-limit dump with collapsed technical details', () => {
+      const view = render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>(systemDump)}
+            conversationId="test-conversation"
+          />
+        </SettingsProvider>
+      );
+
+      expect(screen.getByText(description)).toBeInTheDocument();
+      expect(screen.getByText('Technical details')).toBeInTheDocument();
+      const details = view.container.querySelector('details');
+      expect(details).not.toHaveAttribute('open');
+      expect(details).toHaveTextContent(/previous_errors/);
+      expect(details).toHaveTextContent(/can only afford 9/);
     });
   });
 });

@@ -21,8 +21,14 @@ _RUNTIME_ASSETS = (
     "gptme/util/export_templates/style.css",
     "media/bell.wav",
     "media/camera_shutter.wav",
+    "media/cancel.wav",
     "media/chime.wav",
+    "media/chime_clean_ring.wav",
+    "media/chime_complex_ring.wav",
+    "media/chime_improved.wav",
+    "media/dispatch.wav",
     "media/drilling.wav",
+    "media/error.wav",
     "media/file_write.wav",
     "media/icon-mono.svg",
     "media/icon.svg",
@@ -30,6 +36,8 @@ _RUNTIME_ASSETS = (
     "media/page_turn.wav",
     "media/sawing.wav",
     "media/seashell_click.wav",
+    "media/success.wav",
+    "media/timeout.wav",
 )
 
 

@@ -319,6 +319,32 @@ A session that cannot open a browser (server mode, CI) fails with an actionable
 error instead of waiting for a redirect: authorize once interactively to fill the
 cache, or keep using static headers.
 
+Some servers do not support dynamic client registration and expect an OAuth app
+you create in their developer settings. Register it with the redirect URI
+``http://127.0.0.1:<port>/callback``, then configure it on the server:
+
+.. code-block:: toml
+
+    [[mcp.servers]]
+    name = "example"
+    url = "https://mcp.example.com/mcp"
+    oauth_client_id = "your-client-id"
+    oauth_redirect_port = 33418
+    # Optional, for confidential clients (user config only):
+    oauth_client_secret_env = "EXAMPLE_OAUTH_CLIENT_SECRET"
+
+gptme then uses that client instead of registering one. Cached access and refresh
+tokens work even when another session holds the redirect port; opening the browser
+for a new authorization requires that port to be free.
+
+For confidential clients, put the server definition in your **user config**. The
+URL, command, arguments, non-secret environment/header values, client id, redirect
+port and secret variable name must match that user entry before gptme reads the
+variable. A project or conversation definition cannot independently choose a
+process environment variable to transmit. The client secret is never cached on
+disk. Static-client tokens use a separate cache from dynamically registered
+clients, so removing ``oauth_client_id`` returns to dynamic registration.
+
 Large tool results
 ~~~~~~~~~~~~~~~~~~
 

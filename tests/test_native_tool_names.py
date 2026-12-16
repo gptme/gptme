@@ -211,3 +211,47 @@ def test_returned_call_is_canonical_before_registry_changes(name: str) -> None:
 def test_native_tool_name_cannot_span_lines(newline: str) -> None:
     content = f"@not a call{newline}docs/team.search(call_1): {{}}"
     assert list(ToolUse.iter_from_content(content, "tool")) == []
+
+
+def test_non_stream_responses_chat_returns_canonical_tool_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from gptme.llm import llm_openai
+
+    spec = ToolSpec(name="wordcraft.new_document", desc="test", execute=execute)
+    set_tools([spec])
+    alias = native_tool_name(spec.name)
+    assert alias != spec.name
+
+    fake_response = SimpleNamespace(
+        output=[
+            SimpleNamespace(
+                type="function_call",
+                name=alias,
+                call_id="call_1",
+                arguments="{}",
+            )
+        ],
+        usage=None,
+    )
+    responses_create = Mock(return_value=fake_response)
+    mock_client = SimpleNamespace(
+        responses=SimpleNamespace(create=responses_create),
+        chat=SimpleNamespace(completions=SimpleNamespace(create=Mock())),
+    )
+    monkeypatch.setattr(llm_openai, "get_client", lambda provider: mock_client)
+    monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
+
+    result, metadata = llm_openai.chat(
+        [Message(role="user", content="Make a document.")],
+        "openai/gpt-5",
+        [spec],
+    )
+
+    assert result == f"@{spec.name}(call_1): {{}}"
+    assert metadata is None
+    responses_create.assert_called_once()
+    assert responses_create.call_args.kwargs["tools"][0]["name"] == alias

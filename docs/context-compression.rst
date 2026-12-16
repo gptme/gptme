@@ -88,15 +88,15 @@ successful recovery keeps the smaller view and preserves the lossless master log
 Using Compaction
 ================
 
-Compaction is **enabled by default** — the post-turn hook runs after every turn without needing ``--tool autocompact``. You can also trigger it manually:
+Compaction is **enabled by default** — the post-turn hook runs after every turn without needing ``--tools +autocompact``. You can also trigger it manually:
 
 .. code-block:: bash
 
     # Compaction fires automatically; no extra flag needed
     gptme
 
-    # Still works as an explicit opt-in (no change in behavior)
-    gptme --tool autocompact
+    # Explicit opt-in (redundant: '+' adds to the default tools)
+    gptme --tools +autocompact
 
 You can also manually compact a conversation:
 

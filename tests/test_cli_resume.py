@@ -237,6 +237,67 @@ def test_resume_list(populated_logs: tuple[Path, list[Path]], monkeypatch):
     assert "session-alpha" in result.output
 
 
+def test_resume_list_output_json(populated_logs: tuple[Path, list[Path]], monkeypatch):
+    """--list --output json emits an array of records, not the text listing."""
+    logs_dir, sessions = populated_logs
+    tools = sessions[1] / "tool-outputs" / "shell"
+    tools.mkdir(parents=True)
+    (tools / "call.txt").write_text("output")
+    monkeypatch.setattr("gptme.cli.cmd_resume._get_logs_dir", lambda: logs_dir)
+    result = CliRunner().invoke(resume, ["--list", "--output", "json"])
+    assert result.exit_code == 0, result.output
+    assert "Recent sessions" not in result.stdout
+    records = json.loads(result.stdout)
+    assert [r["index"] for r in records] == [0, 1, 2]
+    assert [r["session"] for r in records] == [str(s) for s in sessions]
+    assert [r["name"] for r in records] == [
+        "session-alpha",
+        "session-beta",
+        "session-gamma",
+    ]
+    assert [r["has_task"] for r in records] == [True, True, False]
+    assert records[1]["tools_used"] == ["shell (1 calls)"]
+    assert records[0]["last_active"].endswith(" UTC")
+
+
+def test_resume_list_json_index_matches_last(
+    populated_logs: tuple[Path, list[Path]], monkeypatch
+):
+    """Each listed record equals the single-session JSON for --last <index>."""
+    logs_dir, _ = populated_logs
+    monkeypatch.setattr("gptme.cli.cmd_resume._get_logs_dir", lambda: logs_dir)
+    runner = CliRunner()
+    records = json.loads(runner.invoke(resume, ["--list", "--output", "json"]).stdout)
+    for record in records:
+        index = record.pop("index")
+        single = runner.invoke(resume, ["--last", str(index), "--output", "json"])
+        assert single.exit_code == 0, single.output
+        assert json.loads(single.stdout) == record
+
+
+def test_resume_list_json_keeps_display_limit(
+    many_sessions: tuple[Path, list[Path]], monkeypatch
+):
+    logs_dir, sessions = many_sessions
+    monkeypatch.setattr("gptme.cli.cmd_resume._get_logs_dir", lambda: logs_dir)
+    result = CliRunner().invoke(resume, ["--list", "--output", "json"])
+    assert result.exit_code == 0, result.output
+    records = json.loads(result.stdout)
+    assert len(records) == 20
+    assert [r["session"] for r in records] == [str(s) for s in sessions[:20]]
+
+
+def test_resume_list_json_empty(tmp_path: Path, monkeypatch):
+    """No sessions yields a valid empty JSON array, not a stderr message."""
+    empty = tmp_path / "logs"
+    empty.mkdir()
+    monkeypatch.setattr("gptme.cli.cmd_resume._get_logs_dir", lambda: empty)
+    result = CliRunner().invoke(resume, ["--list", "--output", "JSON"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == []
+    assert result.stderr == ""
+
+
 def test_resume_default_most_recent(
     populated_logs: tuple[Path, list[Path]], monkeypatch
 ):

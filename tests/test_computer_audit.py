@@ -162,6 +162,27 @@ def test_multiple_actions_in_one_block_scopes_fields_per_call():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("code", "action"),
+    [
+        ("computer('screenshot')", "screenshot"),
+        ("act_and_observe('left_click')", "left_click"),
+        ("observe_web('https://example.invalid')", "observe_web"),
+    ],
+)
+def test_audit_records_honor_patched_risk_classifier(code: str, action: str) -> None:
+    from unittest.mock import patch
+
+    from gptme.cli import cmd_computer
+
+    msgs = [_msg("assistant", _ipython_block(code))]
+    original_risk = _extract_computer_calls(msgs)[0]["risk_level"]
+    with patch.object(cmd_computer, "action_risk_level", return_value="custom") as risk:
+        assert _extract_computer_calls(msgs)[0]["risk_level"] == "custom"
+        risk.assert_called_once_with(action)
+    assert _extract_computer_calls(msgs)[0]["risk_level"] == original_risk
+
+
 def test_risk_level_read_actions():
     """Observation-only actions are classified as 'read'."""
     for action in (

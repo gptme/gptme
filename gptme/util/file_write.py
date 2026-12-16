@@ -178,13 +178,48 @@ def write_text_preserving_original(path: Path, content: str, *, newline: str) ->
         temporary.unlink(missing_ok=True)
 
 
+# Windows cannot open a directory for fsync; NTFS journals the rename itself.
+_CAN_FSYNC_DIRECTORY = os.name != "nt"
+
+
+def fsync_directory(directory: Path) -> None:
+    """Make a completed rename in ``directory`` survive power loss, where possible.
+
+    ``os.replace`` is atomic against a process crash, but on POSIX the new
+    directory entry can still be lost on power loss until the directory itself
+    is fsynced. Best effort: Windows is skipped, and a filesystem that refuses
+    to open or sync a directory is ignored, because the rename has already
+    happened and the caller cannot undo it.
+    """
+    if not _CAN_FSYNC_DIRECTORY:
+        return
+    try:
+        fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 def write_private_text(path: Path, content: str) -> None:
-    """Replace ``path`` with ``content`` at mode 0600, never exposing a partial file.
+    """Publish ``content`` at mode 0600, atomically where replacement is possible.
 
     The bytes go to a sibling temp file created exclusively at 0600 (mkstemp),
     then ``os.replace`` swaps it in. A failed write leaves the previous file
     intact and is never readable by other users, unlike ``write_text`` followed
     by ``chmod``. A symlinked ``path`` stays a link and its target is replaced.
+
+    On the replacement path, the staged bytes are fsynced before the replace.
+    The parent directory is then synced best effort (``fsync_directory``) for
+    power-loss durability where directory fsync is supported and succeeds.
+    On Windows only process-crash atomicity is promised on this path.
 
     On Windows the new file takes the folder's ACL, not a custom one set on the
     old file.
@@ -192,7 +227,8 @@ def write_private_text(path: Path, content: str) -> None:
     Where replacing is impossible but the existing file is writable (a single
     file bind-mounted into a container: EBUSY; a link into a directory the user
     cannot write: EACCES), the file is overwritten in place instead, after
-    restricting it to 0600. That fallback is not atomic: ``_rewrite_in_place``
+    restricting it to 0600. That fallback is neither atomic nor fsynced; it
+    provides no crash or power-loss durability guarantee. ``_rewrite_in_place``
     tries to restore the original bytes if the write fails partway, but the
     file may be damaged if the restore also fails. Other errors, such as ENOSPC,
     raise and leave the previous file intact.
@@ -227,6 +263,8 @@ def write_private_text(path: Path, content: str) -> None:
             if exc.errno not in _NO_REPLACE_ERRNOS or not path.is_file():
                 raise
             _overwrite_private_in_place(path, content)
+        else:
+            fsync_directory(path.parent)
     finally:
         temporary.unlink(missing_ok=True)
 

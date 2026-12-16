@@ -63,7 +63,7 @@ dependencies = [
 
 [project.optional-dependencies]
 server = [
-    "flask>=3.0,<4",
+    "flask>=3.1,<4",
     "flask-cors>=6.0.5,<7",
     "flask-compress>=1.14",
     "pydantic>=2.13.4,<3",
@@ -121,7 +121,7 @@ eval = [
     "terminal-bench>=0.1; python_version >= '3.12' and python_version < '3.15'",
 ]
 all = [
-    "flask>=3.0,<4",
+    "flask>=3.1,<4",
     "flask-cors>=6.0.5,<7",
     "flask-compress>=1.14",
     "pydantic>=2.13.4,<3",

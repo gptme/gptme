@@ -86,6 +86,30 @@ describe('ServerConfiguration', () => {
     expect(urlInput).toHaveAccessibleDescription('Server URL is required');
   });
 
+  it('masks the prefilled auth token in the edit form', async () => {
+    const server = mockRegistry.servers[0] as { authToken: string | null; useAuthToken: boolean };
+    const original = { authToken: server.authToken, useAuthToken: server.useAuthToken };
+    server.authToken = 'super-secret-token';
+    server.useAuthToken = true;
+    try {
+      const user = userEvent.setup();
+      const { container } = render(
+        <TooltipProvider>
+          <ServerConfiguration />
+        </TooltipProvider>
+      );
+
+      await user.click(container.querySelector('svg.lucide-pencil')!.closest('button')!);
+
+      const input = (await screen.findByLabelText('User Token')) as HTMLInputElement;
+      expect(input.value).toBe('super-secret-token');
+      expect(input).toHaveAttribute('type', 'password');
+      expect(input).toHaveAttribute('autocomplete', 'new-password');
+    } finally {
+      Object.assign(server, original);
+    }
+  });
+
   describe('in a hosted embed', () => {
     beforeEach(() => {
       mockIsEmbedded = true;

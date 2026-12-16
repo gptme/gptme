@@ -13,10 +13,29 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import SplitResult, urlsplit
 
-import requests
 import tomlkit
 
+from .pinning import NPM_VERSION, PY_VERSION
+
 logger = logging.getLogger(__name__)
+
+
+def __getattr__(name: str) -> Any:
+    # "requests" is imported lazily (it costs ~50 ms and --help paths never use
+    # it). Keep `gptme.mcp.registry.requests` reachable so existing
+    # patch("gptme.mcp.registry.requests.get") call sites keep working.
+    if name == "requests":
+        import requests
+
+        return requests
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _get_requests() -> Any:
+    # Whole-module replacements must control calls as well as attribute patches.
+    requests = globals().get("requests")
+    return requests if requests is not None else __getattr__("requests")
+
 
 _TEMPLATE_VARIABLE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _CREDENTIAL_HEADER = re.compile(
@@ -56,12 +75,10 @@ def package_command(
         raise ValueError("Invalid package identifier")
     version = package.get("version")
     if version is not None:
-        version_pattern = (
-            r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?"
-            if registry_type == "npm"
-            else r"[0-9][a-zA-Z0-9.!+_-]*"
-        )
-        if not isinstance(version, str) or not re.fullmatch(version_pattern, version):
+        # The doctor pin check uses the same patterns, so a registry-installed
+        # pin is never reported as unpinned.
+        version_pattern = NPM_VERSION if registry_type == "npm" else PY_VERSION
+        if not isinstance(version, str) or not version_pattern.fullmatch(version):
             raise ValueError("Package needs an exact version, not a tag or range")
         identifier += ("@" if registry_type == "npm" else "==") + version
     elif require_version:
@@ -474,6 +491,8 @@ class MCPRegistry:
         Returns:
             List of MCPServerInfo objects
         """
+        requests = _get_requests()
+
         try:
             # Use the official /v0/servers endpoint
             url = f"{self.OFFICIAL_REGISTRY_URL}/{self.OFFICIAL_REGISTRY_API_VERSION}/servers"
@@ -671,6 +690,8 @@ class MCPRegistry:
             MCPServerInfo object or None if not found
         """
         # First try to get by exact name from official registry
+        requests = _get_requests()
+
         results = self.search_official_registry(name, limit=50)
 
         # Look for exact name match

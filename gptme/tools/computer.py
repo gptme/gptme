@@ -491,12 +491,11 @@ def _macos_type(text: str) -> None:
 
     Security:
         - Uses cliclick for reliable input
-        - Text is properly escaped
+        - Passes argv directly (no shell), so text needs no quoting
     """
-    safe_text = shlex.quote(text)
     try:
         subprocess.run(
-            ["cliclick", "t:" + safe_text],
+            ["cliclick", "t:" + text],
             check=True,
             capture_output=True,
             text=True,

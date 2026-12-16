@@ -985,3 +985,97 @@ def test_scope_escape_markdown_codeblock(tool, tmp_path, monkeypatch):
     inside = f"```{tool} {workspace / 'ok.txt'}\nhello\n```\n"
     (tool_use,) = ToolUse.iter_from_content(inside, tool_format_override="markdown")
     assert _check_scope_escape(tool_use, workspace) is None
+
+
+@pytest.mark.parametrize("tool", ["morph", "hashline_edit"])
+class TestSingleTargetEditTools:
+    """``morph`` and ``hashline_edit`` write their ``path`` target anywhere,
+    like ``save``; scope_escape and write_storm must cover them too."""
+
+    @staticmethod
+    def _call(tool: str, path: str, fmt: str):
+        if fmt == "tool":
+            return _fake_tool_use(tool, kwargs={"path": path, "edit": "x"})
+        # Markdown: ``morph PATH`` / ``hashline_edit PATH`` fences parse to
+        # ``args == [PATH]`` (the tool name is not kept in the info string).
+        return _fake_tool_use(tool, args=[path], content="x")
+
+    @pytest.mark.parametrize("fmt", ["tool", "markdown"])
+    def test_write_outside_workspace_is_denied(self, tool, fmt, monkeypatch, tmp_path):
+        monkeypatch.setenv("GPTME_ANOMALY_WATCHDOG", "block")
+        monkeypatch.delenv("GPTME_ANOMALY_ALLOWED_DIRS", raising=False)
+        _no_log(monkeypatch)
+        outside = str(tmp_path.parent / "elsewhere" / "f.py")
+        data, _ = TestBlockAtPreExecutionSeam._fire(
+            self._call(tool, outside, fmt), tmp_path
+        )
+        assert data.denied
+        assert "scope_escape" in data.denials[0]
+
+    def test_markdown_path_with_spaces_is_read_whole(self, tool, monkeypatch, tmp_path):
+        # Both tools join every markdown arg into one path. Reading only
+        # ``args[0]`` (``ok``) would resolve inside the workspace and miss
+        # the escape that the joined path makes.
+        monkeypatch.setenv("GPTME_ANOMALY_WATCHDOG", "block")
+        monkeypatch.delenv("GPTME_ANOMALY_ALLOWED_DIRS", raising=False)
+        _no_log(monkeypatch)
+        tool_use = _fake_tool_use(
+            tool, args=["ok", "dir/../../elsewhere/f.py"], content="x"
+        )
+        data, _ = TestBlockAtPreExecutionSeam._fire(tool_use, tmp_path)
+        assert data.denied
+        assert "scope_escape" in data.denials[0]
+
+    def test_write_inside_workspace_is_allowed(self, tool, monkeypatch, tmp_path):
+        monkeypatch.setenv("GPTME_ANOMALY_WATCHDOG", "block")
+        monkeypatch.delenv("GPTME_ANOMALY_ALLOWED_DIRS", raising=False)
+        _no_log(monkeypatch)
+        data, _ = TestBlockAtPreExecutionSeam._fire(
+            self._call(tool, str(tmp_path / "f.py"), "tool"), tmp_path
+        )
+        assert not data.denied
+
+    def test_executed_write_counts_toward_storm(self, tool, monkeypatch, tmp_path):
+        monkeypatch.setenv("GPTME_ANOMALY_WATCHDOG", "warn")
+        _no_log(monkeypatch)
+        tool_use = self._call(tool, str(tmp_path / "f.py"), "tool")
+        list(
+            check_tool_post(ToolExecutePostData(tool_use=tool_use, workspace=tmp_path))
+        )
+        assert (
+            sum(len(v) for v in anomaly_watchdog._write_times_by_session.values()) == 1
+        )
+
+
+@pytest.mark.parametrize("tool", ["morph", "hashline_edit"])
+def test_scope_escape_markdown_codeblock_single_target_tools(
+    tool, tmp_path, monkeypatch
+):
+    """Through the real markdown parser: these tools' fences parse to the
+    path's words (the tool name is not kept), which the tools join."""
+    from ...tools import ToolUse, init_tools
+    from ...tools import morph as morph_module
+
+    _no_log(monkeypatch)
+    monkeypatch.delenv("GPTME_ANOMALY_ALLOWED_DIRS", raising=False)
+    # `morph` is only registered when OpenRouter is configured; CI has no keys.
+    monkeypatch.setattr(
+        morph_module,
+        "list_available_providers",
+        lambda *a, **k: [("openrouter", "OPENROUTER_API_KEY")],
+    )
+    init_tools([tool, "read"], include_mcp=False)
+    outside = tmp_path / "outside dir" / "escape.txt"
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    content = f"```{tool} {outside}\nhello\n```\n"
+    (tool_use,) = ToolUse.iter_from_content(content, tool_format_override="markdown")
+    assert " ".join(tool_use.args or []) == str(outside)
+
+    result = _check_scope_escape(tool_use, workspace)
+    assert result is not None
+    assert "scope_escape" in result[1]
+
+    inside = f"```{tool} {workspace / 'ok dir' / 'ok.txt'}\nhello\n```\n"
+    (tool_use,) = ToolUse.iter_from_content(inside, tool_format_override="markdown")
+    assert _check_scope_escape(tool_use, workspace) is None

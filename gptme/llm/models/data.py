@@ -725,7 +725,9 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         },
         "anthropic/claude-haiku-5.5": {
             "context": 1_000_000,
-            "max_output": 64_000,
+            # OpenRouter catalog 2026-12-12: max_completion_tokens 128k and
+            # `reasoning` supported, matching native claude-haiku-5-5.
+            "max_output": 128_000,
             # OpenRouter catalog 2026-11-12: $0.10/$0.50 below 100k prompt
             # tokens, $0.50/$2.50 at that threshold. Static metadata wins in
             # get_model(), so these must match the catalog rather than Haiku 4.5.
@@ -741,6 +743,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
                 ),
             ),
             "supports_vision": True,
+            "supports_reasoning": True,
             "preferred_edit_format": "diff",
         },
         "meta-llama/llama-3.3-70b-instruct": {

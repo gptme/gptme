@@ -1083,3 +1083,12 @@ class TestTaskIdPathTraversal:
         resp = client.post("/api/v2/tasks/test%00malicious/unarchive")
         assert resp.status_code == 400
         assert resp.json == {"error": "Invalid task_id"}
+
+    @pytest.mark.parametrize("length", [129, 4090, 5000])
+    def test_api_overlong_task_id_is_400_not_500(self, client, length):
+        task_id = "a" * length
+        assert client.get(f"/api/v2/tasks/{task_id}").status_code == 400
+        resp = client.put(f"/api/v2/tasks/{task_id}", json={"content": "x"})
+        assert resp.status_code == 400
+        assert client.post(f"/api/v2/tasks/{task_id}/archive").status_code == 400
+        assert client.post(f"/api/v2/tasks/{task_id}/unarchive").status_code == 400

@@ -15,6 +15,7 @@ from .matcher import (
     MatchContext,
     MatchResult,
     _match_keyword,
+    _RealpathResolver,
     _skill_name_pattern,
 )
 from .parser import Lesson
@@ -422,11 +423,12 @@ class HybridLessonMatcher(LessonMatcher):
 
         # Score each lesson with keyword + BM25 (deduplicated by path)
         seen_paths: set[str] = set()
+        realpath = _RealpathResolver()
         results: list[MatchResult] = []
         message_lower = context.message.lower()
 
         for i, lesson in enumerate(lessons):
-            resolved = os.path.realpath(lesson.path)
+            resolved = realpath(lesson.path)
             if resolved in seen_paths:
                 continue
             seen_paths.add(resolved)

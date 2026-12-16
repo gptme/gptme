@@ -444,7 +444,7 @@ class MemoryStore:
         self,
         name: str,
         description: str,
-        body: str = "",
+        body: str | None = None,
         *,
         type: str | None = None,
         scope: str | None = None,
@@ -482,7 +482,7 @@ class MemoryStore:
             entry = replace(
                 previous,
                 description=description.strip(),
-                body=body,
+                body=body if body is not None else previous.body,
                 type=type if type is not None else previous.type,
                 title=title if title is not None else previous.title,
                 metadata={**previous.metadata, **(metadata or {})},

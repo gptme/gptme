@@ -1382,6 +1382,7 @@ def test_interrupt_retires_explicit_reply_removed_by_truncation(client):
     saved = LogManager.load(conversation_id, lock=False)
     assert saved.log.messages[-1].content == "keep this"
     assert not any(m.call_id for m in saved.log.messages)
+    assert session.shell_wake_stopped
     with patch("gptme.server.session_step.threading.Thread") as thread:
         assert _start_step_thread(
             conversation_id,
@@ -1391,3 +1392,59 @@ def test_interrupt_retires_explicit_reply_removed_by_truncation(client):
             new_user_turn=True,
         )
     thread.assert_called_once()
+    assert not session.shell_wake_stopped
+
+
+def test_idle_stop_holds_shell_wakes(client):
+    """A stop with nothing running still marks every session (#5617)."""
+    conversation_id = f"idle-stop-{uuid.uuid4().hex[:8]}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}", json={"prompt": "Test"}
+    )
+    assert response.status_code == 200
+    session = SessionManager.get_session(response.json["session_id"])
+    assert session is not None
+    other = SessionManager.create_session(conversation_id)
+    try:
+        assert not session.generating
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/interrupt",
+            json={"session_id": session.id},
+        )
+        assert response.status_code == 200
+        assert session.shell_wake_stopped is True
+        assert other.shell_wake_stopped is True
+        # Idle: nothing was revoked, so the step-scoped flag stays clear.
+        assert session.interrupted is False
+    finally:
+        SessionManager.remove_session(other.id)
+
+
+@pytest.mark.parametrize("dispatched", [True, False])
+def test_step_releases_shell_hold_only_when_dispatched(client, dispatched):
+    """A failed /step leaves the user's stop in place (#5617)."""
+    conversation_id = f"stop-step-{uuid.uuid4().hex[:8]}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}", json={"prompt": "Test"}
+    )
+    assert response.status_code == 200
+    session = SessionManager.get_session(response.json["session_id"])
+    assert session is not None
+    # Another tab launched the job: resuming from this one releases it too.
+    origin = SessionManager.create_session(conversation_id)
+    session.shell_wake_stopped = True
+    origin.shell_wake_stopped = True
+    try:
+        with patch(
+            "gptme.server.api_v2_sessions._start_step_thread",
+            side_effect=None if dispatched else RuntimeError("dispatch"),
+        ):
+            response = client.post(
+                f"/api/v2/conversations/{conversation_id}/step",
+                json={"session_id": session.id, "model": "openai/gpt-4o"},
+            )
+        assert (response.status_code == 200) is dispatched
+        assert session.shell_wake_stopped is not dispatched
+        assert origin.shell_wake_stopped is not dispatched
+    finally:
+        SessionManager.remove_session(origin.id)

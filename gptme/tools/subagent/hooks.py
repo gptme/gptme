@@ -318,16 +318,18 @@ def notify_completion(
     parent_logdir: Path | None = None,
     parent_branch: str | None = None,
 ) -> None:
-    """Queue a completion for delivery to its owning parent conversation."""
+    """Deliver to the owning server session or queue for the parent to consume."""
     parent_logdir = _notification_parent(agent_id, parent_logdir=parent_logdir)
     parent_branch = _notification_branch(agent_id, parent_logdir, parent_branch)
-    if not _notify_server(
+    if _notify_server(
         parent_logdir,
         agent_id,
         status,
         summary,
         branch=parent_branch,
     ):
+        _play_completion_cue(status)
+    else:
         _completion_queue.put((parent_logdir, agent_id, status, summary, parent_branch))
         from ...util.notification_ready import signal
 
@@ -578,6 +580,7 @@ def _subagent_completion_hook(
         _completion_queue.queue = retained_completions
 
     for agent_id, status, summary in notifications:
+        _play_completion_cue(status)
         message = _completion_message(agent_id, status, summary)
         logger.debug("Delivering subagent notification: %s", message.content)
         yield message
@@ -665,12 +668,28 @@ def _unpack_completion(
     return parent_logdir, agent_id, status, summary, parent_branch
 
 
+def _play_completion_cue(status: Status) -> None:
+    """Signal delivery to the server or local parent, outside queue locks.
+
+    Status polls and waits may observe the same result many times. Only
+    delivering its notification should make a sound. Explicit cancellation
+    is acknowledged directly in the API and may never queue a notification.
+    """
+    from ...util.sound import play_tool_sound
+
+    if status in ("success", "timeout"):
+        play_tool_sound(status)
+    elif status in ("failure", "budget_exceeded"):
+        play_tool_sound("error")
+
+
 def take_queued_completions(
     parent_logdir: Path,
     *,
     branch: str | None = None,
+    play_cues: bool = True,
 ) -> list[tuple[str, Status, str, str]]:
-    """Remove queued completions belonging to one parent conversation."""
+    """Remove one parent's completions. Server retries defer cues until acceptance."""
     parent = Path(parent_logdir).resolve()
     taken: list[tuple[str, Status, str, str]] = []
     with _completion_queue.mutex:
@@ -686,6 +705,9 @@ def take_queued_completions(
             else:
                 retained.append(item)
         _completion_queue.queue = retained
+    if play_cues:
+        for _, status, _, _ in taken:
+            _play_completion_cue(status)
     return taken
 
 

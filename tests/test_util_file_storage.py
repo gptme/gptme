@@ -310,10 +310,11 @@ class TestGetStoredPath:
         assert result is not None
 
     def test_find_with_wrong_suffix(self, logdir: Path, sample_file: Path):
-        """Wrong suffix doesn't find the file."""
-        file_hash, _ = store_file(logdir, sample_file)
+        """Wrong suffix still finds the same content (file-level symlink case)."""
+        file_hash, stored_name = store_file(logdir, sample_file)
         result = get_stored_path(logdir, file_hash, suffix=".txt")
-        assert result is None
+        assert result is not None
+        assert result.name == stored_name
 
     def test_fallback_to_no_extension(self, tmp_path: Path):
         """When suffix doesn't match, falls back to extensionless lookup."""

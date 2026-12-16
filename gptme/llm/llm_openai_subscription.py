@@ -51,6 +51,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import requests
 
+from ..credentials import get_credentials_dir
 from ..message import Message, MessageMetadata
 from ..telemetry import record_llm_request
 from ..util.file_write import write_private_text
@@ -91,8 +92,7 @@ CODEX_INSTRUCTIONS_MAX_CHARS = 1_048_576
 
 def _get_token_storage_path() -> Path:
     """Get path to store OAuth tokens."""
-    config_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    token_dir = config_dir / "gptme" / "oauth"
+    token_dir = get_credentials_dir() / "oauth"
     token_dir.mkdir(parents=True, exist_ok=True)
     return token_dir / "openai_subscription.json"
 
@@ -494,6 +494,19 @@ def get_auth(timeout: float | tuple[float, float] = 30) -> SubscriptionAuth:
                 last_refresh_error = e
 
     if last_refresh_error is not None:
+        # A transport error from the OAuth endpoint is transient, like any other
+        # provider connection failure. Re-raise it unchanged so reply() tags it
+        # as a provider error, retries it, and lets an interactive session
+        # continue; wrapping it in a bare ValueError would end the session.
+        # Non-transport failures (invalid refresh token, malformed response)
+        # stay non-retryable below.
+        if isinstance(last_refresh_error, (requests.ConnectionError, requests.Timeout)):
+            last_refresh_error.add_note(
+                "OpenAI subscription token refresh failed. "
+                "If this persists, re-authenticate with: "
+                "gptme auth openai-subscription"
+            )
+            raise last_refresh_error
         raise ValueError(
             f"OpenAI subscription token refresh failed: {last_refresh_error}\n"
             "This may be a temporary issue (network, OAuth server). "

@@ -1542,6 +1542,9 @@ def test_chat_config_to_dict():
                 "url": "",
                 "headers": {},
                 "transport": "",
+                "oauth_client_id": "",
+                "oauth_client_secret_env": "",
+                "oauth_redirect_port": 0,
             }
         ],
     }

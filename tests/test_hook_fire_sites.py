@@ -1,9 +1,4 @@
-"""Every declared hook type is either dispatched or declared unfired (gptme/gptme#5091).
-
-Several ``HookType`` members were declared without any call site, so a hook
-registered for them silently never ran. These tests keep the enum honest:
-each member must have a dispatch site in ``gptme/`` or an entry in
-``UNFIRED_HOOK_TYPES`` (which makes registration warn), never both.
+"""Every declared hook type must have a dispatch site (gptme/gptme#5091).
 
 Dispatch sites are found by parsing each module, not by scanning its text: a
 mention inside a comment, docstring or string literal must not count as a call
@@ -14,6 +9,8 @@ the guard for a type that never fires.
 import ast
 import logging
 from pathlib import Path
+
+import pytest
 
 import gptme
 from gptme.hooks import (
@@ -119,19 +116,10 @@ def _dispatched() -> set[str]:
     return found
 
 
-def test_every_hook_type_is_dispatched_or_declared_unfired():
-    dispatched = _dispatched()
-    unfired = {h.name for h in UNFIRED_HOOK_TYPES}
-    silent = {h.name for h in HookType} - dispatched - unfired
-    assert not silent, (
-        f"Hook types with no dispatch site: {sorted(silent)}. Wire a "
-        "trigger_hook() call or add them to UNFIRED_HOOK_TYPES with a reason."
-    )
-    stale = unfired & dispatched
-    assert not stale, (
-        f"UNFIRED_HOOK_TYPES lists hook types that are now dispatched: "
-        f"{sorted(stale)}. Remove them from the mapping."
-    )
+def test_every_hook_type_is_dispatched() -> None:
+    assert not UNFIRED_HOOK_TYPES
+    missing = {hook.name for hook in HookType} - _dispatched()
+    assert not missing, f"Missing hook dispatch sites: {sorted(missing)}"
 
 
 def test_dispatch_scan_accepts_real_call_shapes():
@@ -200,21 +188,53 @@ def helper():
     assert _dispatched_in_source(source) == set()
 
 
-def test_registering_unfired_hook_type_warns(caplog):
-    def noop(manager):
-        yield from ()
+@pytest.mark.parametrize(
+    "value", ["message.transform", "tool.transform", "generation.interrupt"]
+)
+def test_removed_hooks_do_not_disable_other_tool_hooks(
+    value: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    from typing import cast
+    from unittest.mock import Mock
 
-    with caplog.at_level(logging.WARNING, logger="gptme.hooks.registry"):
-        register_hook("test_unfired_warn", HookType.STEP_POST, noop)
+    from gptme.hooks import get_hooks
+    from gptme.tools.base import ToolSpec
+
+    noop = Mock()
+    with pytest.raises(ValueError, match="not a valid HookType"):
+        HookType(value)
+    register_hook("legacy.direct", cast(HookType, value), noop)
+    warning = f"hook type {value!r} was removed. See https://gptme.org/docs/hooks.html#unfired-hook-types"
+    assert "legacy.direct" in caplog.text and warning in caplog.text
+    assert all(h.name != "legacy.direct" for h in get_hooks())
+    caplog.clear()
+    tool = ToolSpec(
+        name="legacy",
+        desc="legacy tool",
+        hooks={
+            "old": (value, noop, 0),
+            "live": ("turn.post", noop, 0),
+        },
+    )
     try:
-        assert any(
-            "test_unfired_warn" in r.getMessage()
-            and "step.post" in r.getMessage()
-            and "will not run" in r.getMessage()
-            for r in caplog.records
-        )
+        tool.register_hooks()
+        assert warning in caplog.text
+        assert any(h.name == "legacy.live" for h in get_hooks(HookType.TURN_POST))
     finally:
-        unregister_hook("test_unfired_warn", HookType.STEP_POST)
+        unregister_hook("legacy.live", HookType.TURN_POST)
+
+
+def test_unknown_hook_is_not_reported_as_removed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from typing import cast
+    from unittest.mock import Mock
+
+    from gptme.hooks import get_hooks
+
+    register_hook("typo", cast(HookType, "turn.typo"), Mock())
+    assert "unknown hook type 'turn.typo'" in caplog.text
+    assert all(h.name != "typo" for h in get_hooks())
 
 
 def test_registering_fired_hook_type_does_not_warn(caplog):
@@ -224,6 +244,10 @@ def test_registering_fired_hook_type_does_not_warn(caplog):
     with caplog.at_level(logging.WARNING, logger="gptme.hooks.registry"):
         register_hook("test_fired_no_warn", HookType.TURN_POST, noop)
     try:
-        assert not any("never triggers" in r.getMessage() for r in caplog.records)
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "gptme.hooks.registry" and r.levelno >= logging.WARNING
+        ]
     finally:
         unregister_hook("test_fired_no_warn", HookType.TURN_POST)

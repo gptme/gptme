@@ -37,19 +37,30 @@ def _get_credentials_path() -> Path:
 
 
 def _load_credentials_doc(path: Path | None = None, *, strict: bool = False):
-    path = path or _get_credentials_path()
-    if not path.exists():
-        return tomlkit.document()
-    with open(path, encoding="utf-8") as f:
-        try:
-            return tomlkit.load(f)
-        except (TOMLKitError, UnicodeDecodeError) as e:
-            # Readers must not take down provider discovery (and doctor) over a
-            # hand-edited file; writers must not silently replace it.
-            if strict:
-                raise ValueError(f"Cannot parse {path}: {e}") from e
-            logger.warning(f"Ignoring unparseable credentials file {path}: {e}")
+    # Readers must not create the config directory: that made every command that
+    # merely discovers providers fail on a read-only HOME.
+    path = path or (
+        _get_credentials_path()
+        if strict
+        else get_credentials_dir() / STORED_CREDENTIALS_SOURCE
+    )
+    try:
+        if not path.exists():
             return tomlkit.document()
+        with open(path, encoding="utf-8-sig") as f:
+            return tomlkit.load(f)
+    except OSError as e:
+        if strict:
+            raise
+        logger.warning(f"Ignoring unreadable credentials file {path}: {e}")
+        return tomlkit.document()
+    except (TOMLKitError, UnicodeDecodeError) as e:
+        # Readers must not take down provider discovery (and doctor) over a
+        # hand-edited file; writers must not silently replace it.
+        if strict:
+            raise ValueError(f"Cannot parse {path}: {e}") from e
+        logger.warning(f"Ignoring unparseable credentials file {path}: {e}")
+        return tomlkit.document()
 
 
 def get_stored_api_key(provider: str) -> str | None:

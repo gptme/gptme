@@ -41,12 +41,16 @@ def conversation(client, tmp_path, monkeypatch):
     manager.append(Message("user", "Hello"))
     manager.write()
 
-    # Only the GENERATION hooks under test run for real; other hook types are
+    # Only the generation and step-post hooks under test run for real; other hook types are
     # covered by tests/test_server_v2_hooks.py.
     from gptme.hooks import trigger_hook as real_trigger_hook
 
     def selective_trigger(hook_type, *args, **kwargs):
-        if hook_type in (HookType.GENERATION_PRE, HookType.GENERATION_POST):
+        if hook_type in (
+            HookType.GENERATION_PRE,
+            HookType.GENERATION_POST,
+            HookType.STEP_POST,
+        ):
             return real_trigger_hook(hook_type, *args, **kwargs)
         return []
 
@@ -266,3 +270,232 @@ def test_cli_hook_fire_sites_have_server_counterpart():
     # An allowlist entry that is no longer true must be removed.
     stale = {h for h in _CLI_ONLY if h in server or h not in cli}
     assert not stale, f"Stale _CLI_ONLY entries: {sorted(stale)}"
+
+
+def test_step_post_stop_acknowledges_committed_reply(conversation, monkeypatch) -> None:
+    from gptme.server import session_step
+
+    name, session, _ = conversation
+    session.checkpoint_needs_continuation = True
+    order = []
+    write = LogManager.write
+
+    def record_write(self, *args, **kwargs):
+        write(self, *args, **kwargs)
+        if kwargs.get("sync"):
+            order.append("sync")
+
+    def trigger(kind, *args, **kwargs):
+        if kind == HookType.STEP_POST:
+            raise SessionCompleteException("done")
+        if kind == HookType.TURN_POST:
+            order.append("turn")
+            yield Message("system", "turn finished")
+
+    monkeypatch.setattr(
+        session_step, "_try_auto_name_and_notify", lambda *a: order.append("name")
+    )
+    monkeypatch.setattr(LogManager, "write", record_write)
+    monkeypatch.setattr(session_step, "get_hooks", lambda kind: [trigger])
+    monkeypatch.setattr(session_step, "trigger_hook", trigger)
+    monkeypatch.setattr(
+        session_step, "_chat_complete", lambda *a, **kw: ("answer", None)
+    )
+    cursor = session.events_count
+    run_step(conversation)
+    events = [e["type"] for e in session.get_events_since(cursor)]
+    assert order[-3:] == ["turn", "sync", "name"]
+    assert events.count("generation_complete") == events.count("step_complete") == 1
+    assert events.index("generation_complete") < events.index("step_complete")
+    assert "error" not in events and session.last_error is None
+    assert not session.generating and not session.checkpoint_needs_continuation
+    assert [m.content for m in LogManager.load(name, lock=False).log][-2:] == [
+        "answer",
+        "turn finished",
+    ]
+
+
+def test_server_step_post_observes_reply(conversation, monkeypatch) -> None:
+    name, _, _ = conversation
+    seen = []
+
+    def observe(manager):
+        seen.append(manager.log.messages[-1].content)
+        yield Message("system", "step observer ran")
+
+    monkeypatch.setattr(
+        "gptme.server.session_step._chat_complete", lambda *a, **kw: ("answer", None)
+    )
+    register_hook("observe_step", HookType.STEP_POST, observe)
+    try:
+        run_step(conversation)
+    finally:
+        unregister_hook("observe_step", HookType.STEP_POST)
+    assert seen == ["answer"]
+    assert "step observer ran" in [
+        m.content for m in LogManager.load(name, lock=False).log
+    ]
+
+
+@pytest.mark.parametrize("outcome", ["reply", "interrupt", "error", "stop"])
+def test_cli_step_post_only_after_completed_steps(
+    tmp_path, monkeypatch, outcome: str
+) -> None:
+    import sys
+
+    from gptme.chat import _process_message_conversation
+
+    manager = LogManager([Message("user", "hello")], logdir=tmp_path, lock=False)
+    seen = []
+
+    def observe(manager):
+        seen.append(manager.log.messages[-1].content)
+        if outcome == "stop":
+            raise SessionCompleteException("stop")
+        yield from ()
+
+    def fake_step(*args, **kwargs):
+        if outcome == "interrupt":
+            raise KeyboardInterrupt
+        if outcome == "error":
+            raise ValueError("provider failed")
+        yield Message("assistant", "answer")
+
+    chat = sys.modules["gptme.chat"]
+    monkeypatch.setattr(chat, "step", fake_step)
+    # Isolate the step boundary from end-of-turn hooks and disk sync.
+    turns = []
+    monkeypatch.setattr(
+        chat, "_trigger_turn_post", lambda manager: turns.append(manager)
+    )
+    monkeypatch.setattr(chat, "maybe_start_auto_naming", lambda *a: None)
+    register_hook("observe_cli_step", HookType.STEP_POST, observe)
+    try:
+        if outcome == "stop":
+            with pytest.raises(SessionCompleteException, match="stop"):
+                _process_message_conversation(manager, False, "markdown", None)
+            assert turns == [manager]
+        elif outcome == "error":
+            with pytest.raises(ValueError, match="provider failed"):
+                _process_message_conversation(manager, False, "markdown", None)
+        else:
+            _process_message_conversation(manager, False, "markdown", None)
+    finally:
+        unregister_hook("observe_cli_step", HookType.STEP_POST)
+    assert seen == (["answer"] if outcome in ("reply", "stop") else [])
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+@pytest.mark.parametrize("reason", ["interrupt", "replace"])
+def test_step_post_rejects_revoked_output(conversation, when: str, reason: str) -> None:
+    from gptme.server.session_step import _fire_post_hook
+
+    name, session, manager = conversation
+    seq = session.step_seq
+    calls = []
+
+    def revoke() -> None:
+        if reason == "interrupt":
+            session.interrupted = True
+        else:
+            session.step_seq += 1
+
+    def observe(manager):
+        calls.append(manager)
+        revoke()
+        yield Message("system", "stale observer output")
+
+    register_hook("revoked_step", HookType.STEP_POST, observe)
+    try:
+        if when == "before":
+            revoke()
+        _fire_post_hook(HookType.STEP_POST, name, session, seq, "main", manager)
+    finally:
+        unregister_hook("revoked_step", HookType.STEP_POST)
+    assert calls == ([] if when == "before" else [manager])
+    assert "stale observer output" not in [m.content for m in manager.log]
+
+
+@pytest.mark.parametrize("provided", [False, True])
+def test_step_post_preserves_concurrent_messages(conversation, provided: bool) -> None:
+    from gptme.server.session_step import _fire_post_hook
+
+    name, session, original = conversation
+
+    def observe(manager: LogManager):
+        for i in range(2):
+            other = LogManager.load(name, lock=False)
+            other.append(Message("user", f"concurrent {i}"))
+            other.write()
+            yield Message("system", f"hook {i}")
+
+    register_hook("concurrent_step", HookType.STEP_POST, observe)
+    try:
+        _fire_post_hook(
+            HookType.STEP_POST,
+            name,
+            session,
+            session.step_seq,
+            "main",
+            original if provided else None,
+        )
+    finally:
+        unregister_hook("concurrent_step", HookType.STEP_POST)
+    saved = LogManager.load(name, lock=False)
+    assert [m.content for m in saved.log.messages[-4:]] == [
+        "concurrent 0",
+        "hook 0",
+        "concurrent 1",
+        "hook 1",
+    ]
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_queued_step_post_precedes_dispatch(
+    conversation, monkeypatch, stop: bool
+) -> None:
+    from gptme.server.session_models import PendingToolContinuation
+    from gptme.server.session_step import _drain_pending_tool_continuations
+
+    name, session, manager = conversation
+    events = []
+
+    def observe(manager):
+        events.append("post")
+        if stop:
+            raise SessionCompleteException("done")
+        yield Message("system", "queued hook output")
+
+    def dispatch(*args, **kwargs) -> bool:
+        events.append(LogManager.load(name, lock=False).log.messages[-1].content)
+        return True
+
+    def compact(manager, *args, **kwargs):
+        events.append(manager.log.messages[-1].content)
+        manager.append(Message("user", "checkpoint request"))
+
+    monkeypatch.setattr(
+        "gptme.server.session_step._compact_after_tool_results", compact
+    )
+    monkeypatch.setattr("gptme.server.session_step._start_step_thread", dispatch)
+    SessionManager.queue_tool_continuation(
+        name,
+        PendingToolContinuation(
+            session, MODEL, manager.workspace, "main", session.step_seq
+        ),
+    )
+    register_hook("queued_step", HookType.STEP_POST, observe)
+    try:
+        cursor = session.events_count
+        assert _drain_pending_tool_continuations(name) is not stop
+    finally:
+        unregister_hook("queued_step", HookType.STEP_POST)
+        SessionManager.clear_pending_continuations(name)
+    if stop:
+        assert events == ["post"]
+        assert not session.generating and session.last_error is None
+        assert [e["type"] for e in session.get_events_since(cursor)].count(
+            "step_complete"
+        ) == 1
+    else:
+        assert events == ["post", "queued hook output", "checkpoint request"]

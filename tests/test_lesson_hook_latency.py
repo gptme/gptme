@@ -11,6 +11,15 @@ import pytest
 from gptme.util.keyword_matching import _match_keyword
 
 
+@pytest.fixture(autouse=True)
+def _disable_racy_window(monkeypatch):
+    """These tests write lessons and expect them cached at once; the racy-window
+    rule (files written within 2 s are not cached) has its own tests."""
+    from gptme.lessons import index as _index
+
+    monkeypatch.setattr(_index, "_RACY_WINDOW_NS", 0)
+
+
 def test_import_gptme_stays_light():
     """`import gptme` (and the hook CLI) must not pull in the command/LLM/tool stack."""
     code = (
@@ -270,7 +279,8 @@ def test_manifest_materialization_persists_across_processes(tmp_path, monkeypatc
 
     skill_file.write_text("---\nname: deploy\n---\n# Deployment\nUpdated skill body\n")
     st = skill_file.stat()
-    os.utime(skill_file, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    # bump into the past: a future mtime is always racy and never cached
+    os.utime(skill_file, ns=(st.st_atime_ns, st.st_mtime_ns - 1_000_000_000))
     third = materialize_fresh()
     assert "Updated skill body" in third.body
     assert calls == [skill_file]
@@ -577,3 +587,66 @@ def test_disk_cache_write_does_not_follow_planted_symlink(tmp_path, monkeypatch)
     index_mod.LessonIndex(lesson_dirs=[lessons])
     assert victim.read_text() == "precious"
     assert cache_file.exists() and not cache_file.is_symlink()
+
+
+def test_hooks_run_skips_archived_manifest_stubs_before_the_cap(tmp_path, monkeypatch):
+    """Archived stubs must not take one of the PreToolUse slots (#5998)."""
+    import json as _json
+
+    from click.testing import CliRunner
+
+    from gptme.cli import cmd_hooks
+    from gptme.cli.util import main
+    from gptme.lessons import index as index_mod
+    from gptme.message import get_output_format, set_output_format
+
+    _fresh_cache(index_mod, monkeypatch, tmp_path)
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    entries = []
+    for name, status in [
+        ("a-old", "archived"),
+        ("b-old", "archived"),
+        ("c-old", "deprecated"),
+        ("d-old", "archived"),
+        ("z-live", "active"),
+    ]:
+        (skills / name).mkdir()
+        (skills / name / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: {name}\nstatus: {status}\n"
+            f"keywords:\n  - python repl\n---\n\n# Skill {name}\n\nBody.\n"
+        )
+        entries.append(
+            {
+                "name": name,
+                "description": name,
+                "path": name,
+                "keywords": ["python repl"],
+            }
+        )
+    (skills / "index.json").write_text(
+        _json.dumps({"version": "1.0", "skills": entries})
+    )
+    config = tmp_path / "config" / "gptme"
+    config.mkdir(parents=True)
+    (config / "config.toml").write_text(f'[lessons]\ndirs = ["{skills}"]\n')
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(cmd_hooks, "_STATE_DIR", tmp_path / "state")
+    workdir = tmp_path / "no-workspace"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "session_id": "archived-stub-test",
+        "tool_name": "Bash",
+        "tool_input": {"command": "use the python repl"},
+    }
+    prev_format = get_output_format()
+    try:
+        result = CliRunner().invoke(main, ["hooks", "run"], input=_json.dumps(payload))
+    finally:
+        set_output_format(prev_format)
+    assert result.exit_code == 0, result.output
+    context = _json.loads(result.output)["hookSpecificOutput"]["additionalContext"]
+    assert "Skill z-live" in context
+    assert "-old" not in context
