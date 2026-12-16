@@ -106,7 +106,8 @@ def check(
     """Judge *command* as run from *cwd* with environment *env*.
 
     The first ``deny`` wins; otherwise the first ``ask``; otherwise ``allow``.
-    A rule that raises denies the command (fail closed).
+    A rule that raises, or returns anything but ``None`` or a ``Decision``,
+    denies the command (fail closed).
     """
     _load_plugins()
     environ = os.environ if env is None else env
@@ -123,6 +124,15 @@ def check(
             )
         if decision is None:
             continue
+        if not isinstance(decision, Decision):
+            # A bare string or True is a plugin bug; treat it like a raise.
+            _warn("Guard rule %r returned a non-Decision result", name)
+            return Decision(
+                "deny",
+                f"Blocked: guard rule {name!r} returned a non-Decision result "
+                "(fail closed).",
+                name,
+            )
         if decision.action == "deny":
             return decision
         if decision.action == "ask" and result.action == "allow":

@@ -142,6 +142,25 @@ def test_deny_beats_ask_and_a_failing_rule_denies(monkeypatch):
         guards.register_rule("a", boom)
 
 
+@pytest.mark.parametrize("bad", ["Blocked: bare string", True, 0])
+def test_a_non_decision_result_denies(monkeypatch, bad):
+    monkeypatch.setattr(guards, "_rules", {})
+    guards.register_rule("bad", lambda *_: bad)
+    decision = guards.check("ls")
+    assert (decision.action, decision.rule) == ("deny", "bad")
+
+
+def test_gptme_guardrail_blocks_ask_with_an_explicit_reason(monkeypatch):
+    from gptme.hooks.guardrails import _shell_text_block_reason
+
+    monkeypatch.setattr(guards, "_rules", {})
+    guards.register_rule("p", lambda *_: guards.Decision("ask", "sure?", "p"))
+    reason = _shell_text_block_reason("ls", "shell", Path.cwd())
+    assert reason is not None
+    assert "sure?" in reason
+    assert "asked for confirmation" in reason
+
+
 def test_plugin_rules_load_from_entry_points(monkeypatch):
     class EntryPoint:
         def __init__(self, name, load):

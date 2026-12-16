@@ -811,6 +811,13 @@ def _shell_text_block_reason(
     from ..guards import check
 
     decision = check(cmd, cwd=cwd or workspace)
+    if decision.action == "ask":
+        # Fail closed: the guardrail can't prompt, and passing ``ask`` on to
+        # gptme's confirmation chain would auto-run under auto-confirm.
+        return (
+            f"{decision.reason} [rule: {decision.rule}; the rule asked for "
+            "confirmation, which gptme's guardrail treats as a block]"
+        )
     if decision.action != "allow":
         return f"{decision.reason} [rule: {decision.rule}]"
     return None
