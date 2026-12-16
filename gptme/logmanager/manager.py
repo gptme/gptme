@@ -806,7 +806,15 @@ class Log:
                 for offset in sorted(rebase.emitted_messages)
             )
         changed = len(self.messages) < len(published_local) or any(
-            old is not new for old, new in zip(published_local, self.messages)
+            # Reconstructing an identical row is still an append-only retry.
+            # Treating it as an edit inserts new rows before the foreign tail.
+            old is not new
+            and (
+                rebase.edited is None
+                or json.dumps(old.to_dict(), sort_keys=True)
+                != json.dumps(new.to_dict(), sort_keys=True)
+            )
+            for old, new in zip(published_local, self.messages)
         )
         if (
             target != self.persisted_path
