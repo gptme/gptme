@@ -50,6 +50,7 @@ export interface UseVoiceSessionReturn {
 interface Session {
   // Draft IDs are single-use across all connections carrying this call.
   seenDrafts: Set<string>;
+  awaitingApprovalReceipt: boolean;
   review: SessionReview | null;
   ws: WebSocket;
   /** Whether *ws* carries the call: its server has said "ready". */
@@ -116,11 +117,21 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
     closeAudioContext(pending?.ctx);
   }, []);
 
+  // A click can reach the server just before a disconnect. Never invite a
+  // retry by dropping that decision. Keep its id for a late receipt on rejoin.
+  const loseReview = useCallback((session: Session) => {
+    session.review =
+      session.review && session.awaitingApprovalReceipt
+        ? { ...session.review, status: 'unknown' }
+        : null;
+    setReview(session.review);
+  }, []);
+
   const cleanup = useCallback(() => {
     const s = sessionRef.current;
     if (!s) return;
     sessionRef.current = null;
-    setReview(null);
+    loseReview(s);
 
     cancelAnimationFrame(s.rafId);
     s.stream.getTracks().forEach((t) => t.stop());
@@ -132,7 +143,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
     s.player.close();
     void s.audioCtx.close();
     setLevel(0);
-  }, []);
+  }, [loseReview]);
 
   const start = useCallback(
     (override?: VoiceTarget) => {
@@ -208,6 +219,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
           const session: Session = {
             ws: new WebSocket(url),
             seenDrafts: new Set(),
+            awaitingApprovalReceipt: false,
             review: null,
             ready: false,
             player: player!,
@@ -257,8 +269,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
             clearTimeout(session.rejoinTimer);
             detach(session.ws);
             session.ready = false;
-            session.review = null;
-            setReview(null);
+            loseReview(session);
             if (Date.now() + REJOIN_DELAY_MS >= deadline) {
               fail('Voice connection lost');
               return;
@@ -328,6 +339,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
                   )
                     return;
                   session.seenDrafts.add(id);
+                  session.awaitingApprovalReceipt = false;
                   session.review = { id, owner, host, target, message, status: 'draft' };
                   setReview(session.review);
                 } else if (carriesCall && msg.type === 'session_receipt') {
@@ -341,6 +353,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
                   )
                     return;
                   setReview({ ...session.review, status });
+                  session.awaitingApprovalReceipt = false;
                   session.review = null;
                 } else if (msg.type === 'sound_cue') {
                   // Cues are complete PCM16 clips, usually 8 kHz, sharing the speech queue.
@@ -409,7 +422,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
         }
       })();
     },
-    [target, cleanup]
+    [target, cleanup, loseReview]
   );
 
   const stop = useCallback(() => {
@@ -424,12 +437,18 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
     // The rendered object must still be the one on this socket. Consume it
     // synchronously: a second click can arrive before React re-renders.
     if (!isLive(session) || session.review !== draft || draft.status !== 'draft') return;
+    session.awaitingApprovalReceipt = approve;
     session.review = { ...draft, status: 'waiting' };
     setReview(session.review);
     session.ws.send(JSON.stringify({ type: 'session_decision', id: draft.id, approve }));
   }, []);
 
   const dismissReceipt = useCallback(() => {
+    const session = sessionRef.current;
+    if (session && session.review === review && review?.status === 'unknown') {
+      session.review = null;
+      session.awaitingApprovalReceipt = false;
+    }
     setReview((current) => (current === review ? null : current));
   }, [review]);
 

@@ -815,6 +815,41 @@ describe('useVoiceSession', () => {
       expect(sockets[1].sentMessages).toEqual([]);
     });
 
+    it('keeps an uncertain approval visible without resending and accepts a late receipt', async () => {
+      const { result } = await liveCall();
+      act(() => sockets[0].emit(draft));
+      const original = result.current.review!;
+      act(() => {
+        result.current.decide(original, true);
+        sockets[0].emitLost();
+      });
+      expect(result.current.review).toMatchObject({ status: 'unknown', target: draft.target });
+      await advance(500);
+      act(() => {
+        sockets[1].emit(ready('r2', { resumed: true }));
+        result.current.decide(original, true);
+        sockets[1].emit({ type: 'session_receipt', id: draft.id, status: 'queued' });
+      });
+      expect(result.current.review?.status).toBe('queued');
+      expect(sockets[1].sentMessages).toEqual([]);
+    });
+
+    it.each([true, false])(
+      'only warns on hangup when approval was pending (approve=%s)',
+      async (approve) => {
+        const { result } = await liveCall();
+        act(() => sockets[0].emit(draft));
+        act(() => {
+          result.current.decide(result.current.review!, approve);
+          result.current.stop();
+        });
+        if (approve) expect(result.current.review?.status).toBe('unknown');
+        else expect(result.current.review).toBeNull();
+        act(() => result.current.dismissReceipt());
+        expect(result.current.review).toBeNull();
+      }
+    );
+
     it('uses the next token for the next loss', async () => {
       const { result } = await liveCall();
       act(() => sockets[0].emitLost());
