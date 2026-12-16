@@ -6176,3 +6176,68 @@ class TestAffordableMaxTokensRetry:
 
         assert list(gen(max_tokens=65536)) == ["chunk"]
         assert seen == [65536, 21845]
+
+    def test_resend_counts_against_recovery_budget(self, monkeypatch):
+        """Inside reply recovery, the resend is debited like any provider send."""
+        from gptme.llm.llm_openai import retry_on_openai_error
+        from gptme.llm.recovery import recovery_scope, reserve_recovery_request
+
+        monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+        monkeypatch.setenv("GPTME_LLM_MAX_RETRIES", "2")
+        seen: list[int | None] = []
+
+        @retry_on_openai_error(base_delay=0)
+        def call(*, max_tokens=None):
+            reserve_recovery_request()  # what the real send path does
+            seen.append(max_tokens)
+            if max_tokens == 65536:
+                raise _affordable_402(21845)
+            return "ok"
+
+        with recovery_scope() as budget:
+            assert call(max_tokens=65536) == "ok"
+        assert seen == [65536, 21845]
+        assert budget.requests == 2
+
+    def test_exhausted_recovery_budget_raises_original_402(self, monkeypatch):
+        """With no request left, the 402 surfaces instead of a budget error."""
+        from gptme.llm.llm_openai import retry_generator_on_openai_error
+        from gptme.llm.recovery import recovery_scope, reserve_recovery_request
+
+        monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+        monkeypatch.setenv("GPTME_LLM_MAX_RETRIES", "1")
+        seen: list[int | None] = []
+
+        @retry_generator_on_openai_error(base_delay=0)
+        def gen(*, max_tokens=None):
+            reserve_recovery_request()
+            seen.append(max_tokens)
+            raise _affordable_402(21845)
+            yield "unreachable"
+
+        with recovery_scope(), pytest.raises(openai.APIStatusError):
+            list(gen(max_tokens=65536))
+        assert seen == [65536]
+
+    def test_strict_request_limit_is_preserved(self, monkeypatch):
+        """An explicit max_provider_requests bound is never exceeded by the resend."""
+        from gptme.llm import request_limits as rl
+        from gptme.llm.llm_openai import retry_on_openai_error
+
+        monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+        seen: list[int | None] = []
+
+        @retry_on_openai_error(base_delay=0)
+        def call(*, max_tokens=None):
+            limit = rl._limits.get()
+            assert limit is not None
+            limit.used += 1  # reserve_request's debit, without a real client
+            seen.append(max_tokens)
+            raise _affordable_402(21845)
+
+        with (
+            rl.request_limits("openrouter/vendor/model", 10_000, 1),
+            pytest.raises(openai.APIStatusError),
+        ):
+            call(max_tokens=65536)
+        assert seen == [65536]

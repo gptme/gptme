@@ -64,6 +64,7 @@ from .provider_plugins import is_plugin_provider
 from .request_limits import (
     bounded_attempts,
     bounded_client,
+    request_budget_exhausted,
     reserve_request,
     strict_request_bounds_active,
 )
@@ -1211,8 +1212,18 @@ def affordable_max_tokens(e: Exception, current: int | None) -> int | None:
 def _retry_at_affordable_size(
     e: Exception, kwargs: dict[str, Any], already_retried: bool
 ) -> bool:
-    """Lower ``kwargs["max_tokens"]`` to the affordable size; True to retry."""
+    """Lower ``kwargs["max_tokens"]`` to the affordable size; True to retry.
+
+    The resend is a real provider request, so it counts against the reply's
+    recovery budget and any strict ``request_limits`` allowance, like other
+    corrected resends. When neither has a request left, the original 402 and
+    its diagnostic are raised instead of a budget-exceeded error.
+    """
+    from .recovery import recovery_request_available
+
     if already_retried or "max_tokens" not in kwargs:
+        return False
+    if request_budget_exhausted() or not recovery_request_available():
         return False
     affordable = affordable_max_tokens(e, kwargs["max_tokens"])
     if affordable is None:
