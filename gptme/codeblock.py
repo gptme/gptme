@@ -12,8 +12,8 @@ from ._codeblock_fences import (
     _JOINED_FENCE,
     _is_valid_lang_tag,
     _match_fence_opener,
-    _paired_six_tick_openers,
     _recover_repeated_closer,
+    _wide_fence_openers,
 )
 from .telemetry import trace_function
 
@@ -782,7 +782,9 @@ def _line_fence_states(
     language-tagged nested openers so thinking-tag checks agree with extraction.
     """
     lines = text.split("\n")
-    wide_openers = _paired_six_tick_openers(lines) if "``````" in text else set()
+    wide_openers = (
+        _wide_fence_openers(lines, streaming=streaming) if "``````" in text else set()
+    )
     outer_closer_scans: dict[int, tuple[dict[int, bool | None], list[bool | None]]] = {}
     # Suffix queries only need to know whether a tagged fence remains. Compute
     # its last position once rather than rescanning for every literal example.
@@ -1206,7 +1208,7 @@ def _unclosed_standalone_after(
 
 def _outer_closer_index(lines: list[str]) -> dict[int, bool | None]:
     """Index outer-closer verdicts for tagged fence lines in linear time."""
-    return _outer_closer_scan(lines, 3, _paired_six_tick_openers(lines))[0]
+    return _outer_closer_scan(lines, 3, _wide_fence_openers(lines))[0]
 
 
 def _outer_closer_scan(
@@ -1489,7 +1491,11 @@ def _extract_codeblocks(
         return
 
     lines = markdown.split("\n")
-    wide_openers = _paired_six_tick_openers(lines) if "``````" in markdown else set()
+    wide_openers = (
+        _wide_fence_openers(lines, streaming=streaming)
+        if "``````" in markdown
+        else set()
+    )
     outer_closer_scans: dict[int, tuple[dict[int, bool | None], list[bool | None]]] = {}
     i = 0
     after_triple_closer = False

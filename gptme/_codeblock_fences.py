@@ -56,7 +56,7 @@ def _match_fence_opener(line: str) -> re.Match[str] | None:
     return match
 
 
-def _paired_six_tick_openers(lines: list[str]) -> set[int]:
+def _wide_fence_openers(lines: list[str], *, streaming: bool = False) -> set[int]:
     """Distinguish a complete wide block from a repeated/joined triple closer.
 
     A six-tick opener followed by a triple closer still needs recovery. Prefer
@@ -79,7 +79,7 @@ def _paired_six_tick_openers(lines: list[str]) -> set[int]:
             unmatched = not unmatched
 
     stack: list[tuple[int, bool]] = []
-    paired: set[int] = set()
+    wide: set[int] = set()
     triple_boundary: set[int] = set()
     for i, line in enumerate(lines):
         if not line.startswith("```"):
@@ -95,6 +95,15 @@ def _paired_six_tick_openers(lines: list[str]) -> set[int]:
             candidate = (
                 width == 6 and not line[width].isspace() and tag not in _EXEC_LANGS
             )
+            # A blank line after a literal triple can arrive before the
+            # six-tick closer. Never signal a completed file write from that
+            # prefix; defer duplicate-closer recovery to the final parse.
+            if (
+                streaming
+                and candidate
+                and tag.partition(" ")[0] in {"save", "append", "patch", "patch_many"}
+            ):
+                wide.add(i)
             stack.append((i, candidate))
         elif not tag and stack:
             start, candidate = stack[-1]
@@ -110,6 +119,6 @@ def _paired_six_tick_openers(lines: list[str]) -> set[int]:
                         triple_boundary.add(start)
                     continue
                 if start not in triple_boundary or i not in output_openers:
-                    paired.add(start)
+                    wide.add(start)
             stack.pop()
-    return paired
+    return wide

@@ -2382,6 +2382,26 @@ def test_missing_closer_before_wide_save(body: str) -> None:
     ]
 
 
+@pytest.mark.parametrize("separator", ["\n", ""])
+@pytest.mark.parametrize(
+    "tag", ["save b.md", "append b.md", "patch b.md", "patch_many"]
+)
+def test_streaming_wide_file_never_yields_truncated_body(
+    separator: str, tag: str
+) -> None:
+    # An exec block can close without a blank line in streaming mode.
+    first = Codeblock("py", "1")
+    second = Codeblock(tag, "y\n```\n\ntail", fence="``````")
+    prefix = first.to_markdown() + separator
+    if not separator:
+        prefix = prefix.removesuffix("```")
+    markdown = prefix + second.to_markdown() + "\n\n"
+    for end in range(len(prefix), len(markdown)):
+        blocks = Codeblock.iter_from_markdown(markdown[:end], streaming=True)
+        assert not any(block.lang == tag for block in blocks), end
+    assert Codeblock.iter_from_markdown(markdown, streaming=True) == [first, second]
+
+
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("duplicate_closer", [False, True])
 def test_adjacent_fences_preserve_triple_width(
