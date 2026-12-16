@@ -603,8 +603,12 @@ def _docker_image_problem(image: str) -> tuple[str, bool] | None:
                 ["docker", *args], 1, stdout="", stderr=f"{type(e).__name__}: {e}"
             )
 
+    full: list[str] = []  # untruncated output, for classification
+
     def failure(label: str, result: subprocess.CompletedProcess[str]) -> str:
-        return f"{label}: {_last_line(result.stderr + result.stdout)}"
+        output = result.stderr + result.stdout
+        full.append(output)
+        return f"{label}: {_last_line(output)}"
 
     if docker("image", "inspect", image, timeout=30).returncode == 0:
         return None
@@ -625,7 +629,7 @@ def _docker_image_problem(image: str) -> tuple[str, bool] | None:
     reason = "; ".join(problems)
     # Skip only if every failed attempt looks transient: a permanent error on
     # either leg (e.g. manifest unknown) is not masked by a flaky other leg.
-    return reason, all(_TRANSIENT_PULL_ERROR.search(p) for p in problems)
+    return reason, all(_TRANSIENT_PULL_ERROR.search(o) for o in full)
 
 
 @pytest.fixture(scope="session")
@@ -723,6 +727,22 @@ class TestDockerImageProblem:
             problem = _docker_image_problem("python:3.12-slim")
         assert problem is not None
         assert not problem[1]
+
+    def test_long_transport_error_is_still_classified(self):
+        long_error = (
+            'failed to do request: Get "https://x/'
+            + "a" * 400
+            + '": connection reset by peer'
+        )
+        results = [
+            self._result(1),
+            self._result(1, long_error),
+            self._result(1, long_error),
+        ]
+        with patch("subprocess.run", side_effect=results):
+            problem = _docker_image_problem("python:3.12-slim")
+        assert problem is not None
+        assert problem[1]
 
     def test_permanent_error_on_one_leg_is_not_masked_by_a_flaky_other(self):
         results = [
