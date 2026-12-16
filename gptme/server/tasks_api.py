@@ -8,8 +8,10 @@ with workspace and git information derived from the active conversation.
 
 import json
 import logging
+import os
 import re
 import subprocess
+import tempfile
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -209,10 +211,15 @@ def save_task(task: Task) -> None:
 
     task_file = tasks_dir / f"{task.id}.json"
 
+    tmp: str | None = None
     try:
-        with open(task_file, "w") as f:
+        fd, tmp = tempfile.mkstemp(dir=tasks_dir, prefix=".tmp-")
+        with os.fdopen(fd, "w") as f:
             json.dump(asdict(task), f, indent=2)
+        os.replace(tmp, task_file)
     except Exception as e:
+        if tmp is not None:
+            Path(tmp).unlink(missing_ok=True)
         logger.error(f"Error saving task {task.id}: {e}")
         raise
 
