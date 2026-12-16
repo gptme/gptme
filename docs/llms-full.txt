@@ -20801,7 +20801,7 @@ original process bytes. No generic guarantee applies across these rows.
 
 | Entry point | Capture and presentation today | Retention/retrieval limitation |
 | --- | --- | --- |
-| `util/output_storage.py:save_large_output`, `open_private_output_file` | Writes an already-materialized string; second-resolution timestamp + eight-character content hash. Since #4782: `output_type` reduced to one safe component, private `0700` directories and `0600` files, descriptor-relative `O_NOFOLLOW` traversal where supported, private temp then hard-link publish (no clobber; exclusive-create fallback where hard links fail), numeric suffix on same-second collisions, per-character surrogateescape/replace encoding. `open_private_output_file` gives the live spools the same rules for exclusive append-owned files | Whole-text publication, not streaming; the caller has already materialized the text in RAM. No inherent redaction: callers (shell, tmux, python, gh) redact before saving; read/MCP/browser/convert/autocompact save what they were given. Exclusive-create fallback is no-clobber but not atomic. |
+| `util/output_storage.py:save_large_output`, `open_private_output_file` | Writes an already-materialized string; second-resolution timestamp + eight-character content hash. Since #4782: `output_type` reduced to one safe component, private `0700` directories and `0600` files, descriptor-relative `O_NOFOLLOW` traversal where supported, private temp then hard-link publish (no clobber; exclusive-create fallback where hard links fail), numeric suffix on same-second collisions, per-character surrogateescape/replace encoding. `open_private_output_file` gives the live spools the same rules for exclusive append-owned files | Whole-text publication, not streaming; the caller has already materialized the text in RAM. No inherent redaction: callers (shell, tmux, python, gh) redact before saving; read, MCP, browser, convert and autocompact save what they were given. Exclusive-create fallback is no-clobber but not atomic. |
 | `tools/shell.py:ShellSession.run`, `_format_shell_output`, `_shorten_stdout` | Foreground collects decoded strings, normally under a 32 MiB combined raw-read cap; ANSI removal and configured credential redaction precede formatted spills. Line/token shortening and query-aware pruning save their input first when logdir exists | Full *supplied text*, not original bytes: UTF-8 replacement, shell framing/blank trimming and sanitation already occurred. Strings/tokenization still use RAM; spill is not streaming. Missing logdir means no durable spill. |
 | `tools/shell.py:execute_shell_impl` promotion | Existing foreground worker continues. Since #4880 the job adopts the foreground capture into the direct-job spool at the promotion boundary (`capture_origin: foreground_promotion`); output before and after promotion is ingested once, in order. Without a logdir, `complete_background_job` stores only a bounded RAM tail; no durable output file is written, so evicted prefixes cannot be recovered | Existing cap/termination path remains relevant. Adopted chunks were decoded upstream, so raw pipe-byte counters stay `null` for them. |
 | `tools/shell_background.py:BackgroundJob._read_output`, `get_output`, `format_job_output` | Direct jobs incrementally decode into roughly 1 Mi-character RAM tails per stream (constant counts characters, not bytes); display tails 8k stdout / 2k stderr. With a logdir, private `.stdout.live` / `.stderr.live` spools open at launch (#4826) and receive sanitized output through a bounded writer queue before RAM eviction, under 32 MiB per-stream / 128 MiB conversation quotas, with a receipt sidecar published last and independent byte cursors for `output N --new` (#4856); raw pipe-byte counters on the receipt (#5033). The preview says when its prefix was evicted from RAM (#4947) | Spool is a sanitized representation, not original bytes. Queue saturation, quota, sanitation-window omissions and write failures mark capture partial while the reader keeps draining. Without a logdir, prefixes can still be lost to RAM eviction. Promoted final writes are protected against later snapshot replacement. |
@@ -22481,7 +22481,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 343,927 source lines · 511,736 test lines · generated 2026-12-16T21:56:16+00:00
+Profile: **monorepo** · 343,933 source lines · 511,736 test lines · generated 2026-12-16T23:04:13+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22543,7 +22543,7 @@ Counts exclude prose and configuration files.
 | scripts | 10,907 | 0 | 0% | 2026-12-16 |
 | Desktop | 3,341 | 267 | 7% | 2026-12-08 |
 | site | 3,274 | 130 | 4% | 2026-12-16 |
-| docs | 521 | 0 | 0% | 2026-12-16 |
+| docs | 527 | 0 | 0% | 2026-12-16 |
 | .github | 88 | 0 | 0% | 2026-12-16 |
 | Tests | 0 | 442,912 | 100% | 2026-12-16 |
 
@@ -22558,7 +22558,7 @@ Counts exclude prose and configuration files.
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
-| 2026-W51 | 82b9ec3690 | 343,927 | 511,736 | `gptme/server/api_v2.py` (6,051) |
+| 2026-W51 | a4802bb9e2 | 343,933 | 511,736 | `gptme/server/api_v2.py` (6,051) |
 
 
    :parser: myst_parser.parsers.docutils_

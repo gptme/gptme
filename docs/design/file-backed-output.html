@@ -41,7 +41,7 @@
     <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=8f2a1f02" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/sphinx-book-theme.css?v=4418a689" />
     <link rel="stylesheet" type="text/css" href="../_static/asciinema-player_3.12.1.css" />
-    <link rel="stylesheet" type="text/css" href="../_static/custom.css?v=6c870fd0" />
+    <link rel="stylesheet" type="text/css" href="../_static/custom.css?v=6aa50717" />
   
   <!-- So that users can add custom icons -->
   <script defer src="../_static/scripts/fontawesome.js?digest=90905a2f556bf617f1a9"></script>
@@ -765,7 +765,7 @@ original process bytes. No generic guarantee applies across these rows.</p>
 <tbody>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">util/output_storage.py:save_large_output</span></code>, <code class="docutils literal notranslate"><span class="pre">open_private_output_file</span></code></p></td>
 <td><p>Writes an already-materialized string; second-resolution timestamp + eight-character content hash. Since #4782: <code class="docutils literal notranslate"><span class="pre">output_type</span></code> reduced to one safe component, private <code class="docutils literal notranslate"><span class="pre">0700</span></code> directories and <code class="docutils literal notranslate"><span class="pre">0600</span></code> files, descriptor-relative <code class="docutils literal notranslate"><span class="pre">O_NOFOLLOW</span></code> traversal where supported, private temp then hard-link publish (no clobber; exclusive-create fallback where hard links fail), numeric suffix on same-second collisions, per-character surrogateescape/replace encoding. <code class="docutils literal notranslate"><span class="pre">open_private_output_file</span></code> gives the live spools the same rules for exclusive append-owned files</p></td>
-<td><p>Whole-text publication, not streaming; the caller has already materialized the text in RAM. No inherent redaction: callers (shell, tmux, python, gh) redact before saving; read/MCP/browser/convert/autocompact save what they were given. Exclusive-create fallback is no-clobber but not atomic.</p></td>
+<td><p>Whole-text publication, not streaming; the caller has already materialized the text in RAM. No inherent redaction: callers (shell, tmux, python, gh) redact before saving; read, MCP, browser, convert and autocompact save what they were given. Exclusive-create fallback is no-clobber but not atomic.</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">tools/shell.py:ShellSession.run</span></code>, <code class="docutils literal notranslate"><span class="pre">_format_shell_output</span></code>, <code class="docutils literal notranslate"><span class="pre">_shorten_stdout</span></code></p></td>
 <td><p>Foreground collects decoded strings, normally under a 32 MiB combined raw-read cap; ANSI removal and configured credential redaction precede formatted spills. Line/token shortening and query-aware pruning save their input first when logdir exists</p></td>
