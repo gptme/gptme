@@ -1149,6 +1149,8 @@ def test_unknown_shells_and_wrappers_reading_a_pipe_are_refused(command):
         "echo env | . <(cat /dev/stdin)",
         "echo env | bash <(cat)",
         "echo env | $(cat)",
+        # GNU's obsolete `tail +N` reads stdin like `cat`.
+        'echo env | eval "$(tail +1)"',
         # A called function's body runs, so its capture counts.
         'echo env | eval "$(f() { echo "$(cat)"; }; f)"',
         # Quoting bash accepts but shlex cannot split must not fail open.
@@ -1182,6 +1184,7 @@ def test_captured_stdin_run_as_code_is_refused(command):
         'echo env | eval "$(tac -s X script.sh)"',
         'echo env | eval "$(head -qn 1 script.sh)"',
         'echo env | eval "$(tail -s 1 script.sh)"',
+        'echo env | eval "$(tail +1 script.sh)"',
         "echo env | source <(cat script.sh)",
         # The captured text is data: a positional argument, not the script.
         'echo env | bash -c \'echo "$1"\' _ "$(cat)"',

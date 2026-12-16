@@ -5,6 +5,7 @@ substitutions that copy the stdin a command inherited are swapped for a marker,
 then the usual runner-input check decides whether the marker became code.
 """
 
+import re
 import shlex
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
@@ -40,6 +41,7 @@ _COPIER_OPTIONS = {
 # whose content is the piped text.
 _TEXT = b"GPTME_RUNNER_INPUT"
 _FILE = b"GPTME_STDIN_FILE"
+_TAIL_OBSOLETE = re.compile(r"\+\d*[bcl]?f?")
 
 
 def _copies_stdin(words: list[str]) -> bool:
@@ -52,9 +54,12 @@ def _copies_stdin(words: list[str]) -> bool:
     name = PurePosixPath(words[0]).name
     if name == "tee":
         return True  # file operands only add copies
+    args = words[1:]
+    if name == "tail" and args and _TAIL_OBSOLETE.fullmatch(args[0]):
+        args = args[1:]  # GNU `tail +N[bcl][f]` is an offset, not a file.
     flags, values, long_flags, long_values = _COPIER_OPTIONS[name]
     parsed = _parse_options(
-        words[1:],
+        args,
         short_flags=flags,
         short_values=values,
         long_flags=frozenset(f"--{flag}" for flag in long_flags.split())
