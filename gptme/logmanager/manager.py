@@ -277,6 +277,14 @@ class _UndoRebase:
     edited: tuple[Message, ...] | None = None
 
 
+#: A `.lineage` sidecar names the snapshots an edit is derived from: each entry
+#: is a 64-char hex id plus a separator, so the read budget below covers
+#: `_LINEAGE_MAX_PARENTS` entries (~65 KiB). Bounding the file bounds the cost of
+#: an edit on a transcript with a very long concurrent tail.
+_LINEAGE_MAX_PARENTS = 1000
+_LINEAGE_MARKER_READ = 65 * _LINEAGE_MAX_PARENTS + 128
+
+
 @dataclass(frozen=True)
 class _MergedSnapshot:
     """The on-disk transcript a local edit was merged with (persisted + tail)."""
@@ -531,7 +539,7 @@ class Log:
         """Accept ancestry only for the exact published prefix, allowing later appends."""
         try:
             with marker.open("rb") as stream:
-                count, digest, *parents = stream.read(4096).split(b":")
+                count, digest, *parents = stream.read(_LINEAGE_MARKER_READ).split(b":")
             rows = int(count)
         except (OSError, ValueError):
             return []
@@ -557,9 +565,14 @@ class Log:
             _snapshot_id(merged.file_id, ends[end - 1], merged.messages[:end]).encode()
             for end in range(len(self.persisted) + 1, len(ends))
         ]
-        # The sidecar holds at most 32 parents. Keep the cursors nearest the end;
-        # the cap leaves room for the two snapshots above and some ancestors.
-        return ids[-24:]
+        # Every writer that contributed to the tail holds one of these boundaries
+        # as its cursor, so dropping one can let that writer's stale append win.
+        # Keep the first and last halves if a tail somehow exceeds the cap: the
+        # earliest writer is the stalest and the most likely to append next.
+        if len(ids) > _LINEAGE_MAX_PARENTS:
+            half = _LINEAGE_MAX_PARENTS // 2
+            ids = ids[:half] + ids[-half:]
+        return ids
 
     def _record_edit(
         self, target: Path, child: bytes, merged: "_MergedSnapshot | None" = None
@@ -593,7 +606,8 @@ class Log:
                 # boundary inside the tail, not only the end of the file.
                 parents[1:1] = self._tail_cursors(merged, raw)
             if marker.is_file():
-                parents.extend(self._edit_ancestors(marker, raw)[: 32 - len(parents)])
+                room = max(0, _LINEAGE_MAX_PARENTS - len(parents))
+                parents.extend(self._edit_ancestors(marker, raw)[:room])
         path: Path | None = None
         try:
             with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:

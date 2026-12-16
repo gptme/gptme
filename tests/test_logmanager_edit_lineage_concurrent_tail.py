@@ -129,3 +129,29 @@ def test_tail_cursor_offsets_count_blank_lines(tmp_path: Path):
 
     first.append(Message("assistant", "d"))
     assert [c for c in _contents(path) if c] == ["a longer edit", "b", "c", "e", "d"]
+
+
+def test_edit_merged_with_a_tail_longer_than_the_cursor_cap(tmp_path: Path):
+    """A tail with more boundaries than the old 24-cursor cap still names the
+    first writer's cursor (gptme/gptme#6373 P2: `ids[-24:]` dropped it, so a
+    stale append from the earliest writer overwrote the edit)."""
+    logdir = tmp_path / "conv"
+    path = logdir / "conversation.jsonl"
+    LogManager(
+        [Message("user", "a"), Message("assistant", "b")], logdir=logdir, lock=False
+    ).write()
+    editor = LogManager.load(logdir, lock=False)
+    first = LogManager.load(logdir, lock=False)
+    second = LogManager.load(logdir, lock=False)
+    first.append(Message("user", "c"))
+    for i in range(25):
+        second.append(Message("user", f"x{i}"))
+    before = _contents(path)
+    assert len(before) == 28
+
+    rows = list(editor.log)
+    rows[0] = rows[0].replace(content="a longer edit")
+    editor.edit(rows)
+
+    first.append(Message("assistant", "d"))
+    assert _contents(path) == ["a longer edit", *before[1:], "d"]
