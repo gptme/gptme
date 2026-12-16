@@ -418,7 +418,8 @@ def _extract_url(tool_use: Any) -> str | None:
         return tool_use.args[0]
     if tool_use.content:
         # First non-empty line may be the URL
-        first = tool_use.content.strip().splitlines()[0].strip()
+        lines = tool_use.content.strip().splitlines()
+        first = lines[0].strip() if lines else ""
         if first.startswith(("http://", "https://")):
             return first
     return None
@@ -436,10 +437,8 @@ def _check_novel_host(tool_use: Any) -> tuple[bool, str] | None:
     if not url:
         return None
 
-    try:
-        parsed = urlparse(url)
-    except Exception:
-        return None
+    # Let parse errors reach check_tool_pre's mode-aware error handler.
+    parsed = urlparse(url)
 
     scheme = (parsed.scheme or "").lower()
     if scheme and scheme not in ("http", "https"):
@@ -531,7 +530,26 @@ def check_tool_pre(
     if tool_use is None or not _enabled():
         return
 
-    findings = _detect_findings(tool_use, data.workspace)
+    try:
+        findings = _detect_findings(tool_use, data.workspace)
+    except Exception as e:
+        # The hook registry logs and skips a raising hook, which would let the
+        # call through. As in guardrails, a check that cannot evaluate a call
+        # must not allow it in block mode. The exception type and message are
+        # named so the model can correct a malformed call (a bad path, a
+        # non-str argument) instead of seeing a reasonless policy block.
+        logger.exception("anomaly_watchdog check failed")
+        blocking = _mode() == "block"
+        # Only block mode stops the call; in warn mode it still runs, so the
+        # message must not claim the call was refused.
+        outcome = "fail closed" if blocking else "reported only, call allowed"
+        findings = [
+            (
+                blocking,
+                f"[anomaly_watchdog] check failed ({outcome}): "
+                f"{type(e).__name__}: {_quote(e)}",
+            )
+        ]
     if _mode() == "block":
         blockable = [msg for can_block, msg in findings if can_block]
         if blockable:
