@@ -210,8 +210,8 @@ this fix, `_notify_completion` only queued the completion and notified a conditi
 jobs. An idle server conversation therefore waited for an unrelated step to receive
 a finished job's result. The original characterization test reproduced that gap with
 a real `printf` job; it has been replaced by
-`tests/test_wake_admission_matrix.py::test_shell_background_completion_wakes_idle_conversation`,
-which verifies the corrected behaviour below.
+`test_shell_background_completion_wakes_idle_conversation` in
+`tests/test_wake_admission_matrix.py`, which verifies the corrected behaviour below.
 
 **Fixed** (third pass, with origin scoping): `_notify_completion` queues a result
 once and requests admission for the server session and branch that launched the job.

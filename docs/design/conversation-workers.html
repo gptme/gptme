@@ -41,7 +41,7 @@
     <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=8f2a1f02" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/sphinx-book-theme.css?v=4418a689" />
     <link rel="stylesheet" type="text/css" href="../_static/asciinema-player_3.12.1.css" />
-    <link rel="stylesheet" type="text/css" href="../_static/custom.css?v=40c788bd" />
+    <link rel="stylesheet" type="text/css" href="../_static/custom.css?v=6c870fd0" />
   
   <!-- So that users can add custom icons -->
   <script defer src="../_static/scripts/fontawesome.js?digest=90905a2f556bf617f1a9"></script>
@@ -1008,8 +1008,8 @@ this fix, <code class="docutils literal notranslate"><span class="pre">_notify_c
 jobs. An idle server conversation therefore waited for an unrelated step to receive
 a finished job’s result. The original characterization test reproduced that gap with
 a real <code class="docutils literal notranslate"><span class="pre">printf</span></code> job; it has been replaced by
-<code class="docutils literal notranslate"><span class="pre">tests/test_wake_admission_matrix.py::test_shell_background_completion_wakes_idle_conversation</span></code>,
-which verifies the corrected behaviour below.</p>
+<code class="docutils literal notranslate"><span class="pre">test_shell_background_completion_wakes_idle_conversation</span></code> in
+<code class="docutils literal notranslate"><span class="pre">tests/test_wake_admission_matrix.py</span></code>, which verifies the corrected behaviour below.</p>
 <p><strong>Fixed</strong> (third pass, with origin scoping): <code class="docutils literal notranslate"><span class="pre">_notify_completion</span></code> queues a result
 once and requests admission for the server session and branch that launched the job.
 <code class="docutils literal notranslate"><span class="pre">wake_server_for_completed_jobs</span></code> claims and persists admitted results through
