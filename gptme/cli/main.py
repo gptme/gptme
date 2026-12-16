@@ -48,6 +48,7 @@ from .fatal_error import (
 from .fatal_error import (
     _is_conversation_lock_error as _is_conversation_lock_error,
 )
+from .named_resume import ensure_new_conversation, warn_named_resume
 
 # NOTE: keep module-level imports of the wider gptme package out of this file.
 # Importing gptme.cli.main should stay cheap: `gptme --help`, `--version`, and
@@ -815,6 +816,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     is_flag=True,
     help="Load the most recent conversation in this workspace. Use --name ID to select one.",
 )
+@click.option("--new", is_flag=True, help="Fail if the --name conversation exists.")
 @click.option(
     "-y",
     "--no-confirm",
@@ -999,6 +1001,7 @@ def main(
     version: bool,
     version_json: bool,
     resume: bool,
+    new: bool,
     workspace: str | None,
     agent_path: str | None,
     profile: bool,
@@ -1474,6 +1477,9 @@ def main(
         logdir = pick_log()
     else:
         logdir_preexisting = name != "random" and (get_logs_dir() / name).exists()
+        ensure_new_conversation(
+            get_logs_dir() / name, preexisting=logdir_preexisting, new=new
+        )
         logdir = get_logdir(name)
         prompt_msgs = inject_stdin(prompt_msgs, piped_input)
 
@@ -1568,6 +1574,8 @@ def main(
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e
+    if is_existing_conversation and name != "random" and not resume:
+        warn_named_resume(logdir, config.chat.workspace, prompt_given=bool(prompt_msgs))
 
     # init telemetry with agent name and interactive mode
     agent_config = config.chat.agent_config
