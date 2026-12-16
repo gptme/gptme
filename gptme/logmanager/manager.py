@@ -891,11 +891,73 @@ class Log:
             # The prefix digest does not cover later emitted rows. A different
             # writer may have replaced that suffix while retaining the prefix;
             # a byte offset alone is not evidence that we still own its row.
-            if any(
-                emitted_rows.get(start) != rebase.emitted[offset]
-                for offset, start in rebase.emitted_starts.items()
-            ):
-                raise BlockingIOError(errno.EAGAIN, "emitted row changed", target)
+            # A foreign rewrite that drops a row ahead of ours shifts its byte
+            # offset. Find a moved row again by content.
+            starts: dict[int, int] = {}
+            # One on-disk row can only back one emitted offset. Byte-identical
+            # pending rows share a fingerprint, so a relocated match must not
+            # be handed to two offsets (duplicate positions would collapse one
+            # slot in ``local_slots`` below).
+            used: set[int] = set()
+            # Rows the caller still wants on disk. A byte-identical row that
+            # moved later is only adopted as ours when one of these is still
+            # pending; otherwise it may be a foreign copy we must not consume.
+            wanted = {
+                _jsonl_row_fingerprint(json.dumps(msg.to_dict())) for msg in pending
+            }
+            for offset, start in rebase.emitted_starts.items():
+                fingerprint = rebase.emitted[offset]
+                if emitted_rows.get(start) == fingerprint and start not in used:
+                    starts[offset] = start
+                    used.add(start)
+                    continue
+                # Look for our row by content before treating the offset as
+                # replaced. A foreign rewrite that drops an earlier row shifts
+                # every later row up by that row's length, and a following row
+                # of equal length can land exactly on our old offset. Equal
+                # lengths are common (same role, same-length content, fixed
+                # width timestamps), so an occupied offset is not proof that
+                # our row is gone.
+                # A drop only shifts rows towards the start of the file, so
+                # an earlier match can be ours; take the earliest unused one
+                # (identical rows are interchangeable). If there is none, our
+                # row is either gone from disk (removed, or its slot now holds
+                # another row) or was shifted later. Never raise here, because
+                # the rebase would survive and every later append would raise
+                # again; never drop the whole rebase, because the fallback
+                # rewrite would discard foreign rows.
+                candidates = [
+                    found
+                    for found, row in emitted_rows.items()
+                    if row == fingerprint
+                    and found not in used
+                    and row_positions[found] >= rebase.rows
+                ]
+                earlier = [found for found in candidates if found < start]
+                if earlier:
+                    starts[offset] = earlier[0]
+                    used.add(earlier[0])
+                    continue
+                # A later match is ambiguous: a foreign copy, or our row
+                # shifted later by a row ahead being rewritten longer or
+                # inserted ahead. Adopt it only when the caller still wants
+                # the row (it is in ``pending``); otherwise re-emitting would
+                # duplicate a byte-identical row. When the caller dropped it,
+                # leave the possibly-foreign row alone rather than delete it.
+                later = (
+                    [found for found in candidates if found > start]
+                    if fingerprint in wanted
+                    else []
+                )
+                if later:
+                    starts[offset] = later[0]
+                    used.add(later[0])
+                    continue
+                del rebase.emitted[offset]
+                del rebase.emitted_messages[offset]
+                del rebase.emitted_starts[offset]
+                return self._retry_undo_rebase(output, rebase)
+            rebase.emitted_starts = starts
             # Local rows can straddle foreign rows (attachment migration plus
             # append), and a backup may have published further pending rows.
             # Apply the new local history to those slots, not to an assumed
@@ -903,7 +965,7 @@ class Log:
             positions = list(rebase.local_positions)
             positions.extend(
                 row_positions[start]
-                for start in sorted(rebase.emitted_starts.values())
+                for start in sorted(starts.values())
                 if start in row_positions
             )
             # Unchanged local rows anchor edits to their original slots, even
