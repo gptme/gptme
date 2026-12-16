@@ -3,6 +3,11 @@
 gptme/gptme#6364 item 1: ``Log._write_jsonl`` raises EAGAIN after its bounded
 re-reads, and nothing caught it, so the CLI chat loop crashed and the server
 POST returned 500 without saving the message.
+
+The reply is appended *after* the race is injected, so it is still unsaved when
+the first attempt loses. Asserting the transcript afterwards then proves the
+retry wrote it; appending before the patch would leave both rows on disk and the
+assertion would hold even if the retry dropped the reply.
 """
 
 import errno
@@ -33,11 +38,11 @@ def _lost_race(
 
 
 def _manager(tmp_path: Path) -> LogManager:
+    """Persist the prompt only; the reply is appended once the race is armed."""
     manager = LogManager(
         [Message("user", "prompt")], logdir=tmp_path / "conv", lock=False
     )
     manager.write()
-    manager.append(Message("assistant", "reply"))
     return manager
 
 
@@ -50,9 +55,11 @@ def test_write_retries_once_after_a_lost_race(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     manager = _manager(tmp_path)
+    assert _contents(tmp_path) == ["prompt"]
     calls = _lost_race(monkeypatch, losses=1)
 
-    manager.write()
+    # The CLI chat loop and the server both append through this method.
+    manager.append(Message("assistant", "reply"))
 
     assert len(calls) == 2
     assert _contents(tmp_path) == ["prompt", "reply"]
@@ -65,10 +72,17 @@ def test_write_raises_when_the_retry_also_loses(
     calls = _lost_race(monkeypatch, losses=2)
 
     with pytest.raises(BlockingIOError) as exc:
-        manager.write()
+        manager.append(Message("assistant", "reply"))
 
     assert exc.value.errno == errno.EAGAIN
     assert len(calls) == 2  # one retry, not a loop
+    assert _contents(tmp_path) == ["prompt"]
+    assert [message.content for message in manager.log] == ["prompt", "reply"]
+
+    # The exhausted race must not discard the pending reply: a later save works.
+    manager.write()
+    assert len(calls) == 3
+    assert _contents(tmp_path) == ["prompt", "reply"]
 
 
 def test_write_propagates_other_errnos_without_retrying(
@@ -78,7 +92,14 @@ def test_write_propagates_other_errnos_without_retrying(
     calls = _lost_race(monkeypatch, losses=1, err=errno.EIO)
 
     with pytest.raises(BlockingIOError) as exc:
-        manager.write()
+        manager.append(Message("assistant", "reply"))
 
     assert exc.value.errno == errno.EIO
     assert len(calls) == 1  # only EAGAIN is retried
+    assert _contents(tmp_path) == ["prompt"]
+    assert [message.content for message in manager.log] == ["prompt", "reply"]
+
+    # Even a non-retryable error must leave the reply available for a later save.
+    manager.write()
+    assert len(calls) == 2
+    assert _contents(tmp_path) == ["prompt", "reply"]
