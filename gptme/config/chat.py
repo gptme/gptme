@@ -128,6 +128,46 @@ _DROPPED = object()
 _OWNED_SECTIONS = frozenset({"chat", "env", "mcp"})
 
 
+def _restore_unowned(
+    doc: "tomlkit.TOMLDocument",
+    path: Path,
+    keep_raw: dict[str, set[str]],
+    config: "ChatConfig",
+) -> None:
+    """Copy kept raw values and unowned keys from the on-disk file into ``doc``.
+
+    Used when tomlkit cannot load the file for an in-place update. The file was
+    readable at load time (via tomllib), so read it the same way here.
+    """
+    if tomllib is None:
+        return
+    try:
+        raw = tomllib.loads(_read_config_text(path))
+    except _CHAT_CONFIG_LOAD_ERRORS:
+        return
+    owned_chat = {
+        f.name
+        for f in fields(config)
+        if not f.name.startswith("_") and f.name not in {"env", "mcp"}
+    }
+    for key, value in raw.items():
+        if key not in _OWNED_SECTIONS:
+            if key not in doc:
+                doc[key] = value
+            continue
+        if not isinstance(value, dict):
+            continue
+        kept = keep_raw.get(key, set())
+        for k, v in value.items():
+            unowned = key == "chat" and k not in owned_chat
+            if k in kept or unowned:
+                if key not in doc:
+                    doc[key] = tomlkit.table()
+                table = doc[key]
+                assert isinstance(table, dict)
+                table[k] = v
+
+
 @dataclass
 class ChatConfig:
     """Configuration for a chat session."""
@@ -388,13 +428,12 @@ class ChatConfig:
             else:
                 config_data = tomlkit.loads(text).unwrap()
             config_data["_logdir"] = path
+            # Non-scalar [env] entries (dropped by tolerate_malformed_env) are
+            # deliberately not preserved: no gptme can use a table or list as an
+            # environment variable, and a preserved entry is invisible to the
+            # API/UI, so it could never be removed (and may hold a secret).
+            # The next save scrubs it.
             preserved: dict[tuple[str, str], object] = {}
-            env_data = config_data.get("env")
-            if isinstance(env_data, dict):
-                # Mirrors _drop_malformed_env_entries (tolerate_malformed_env).
-                for key, value in env_data.items():
-                    if isinstance(value, dict | list):
-                        preserved[("env", key)] = _DROPPED
             # Saved consent with an unknown value must fail closed without
             # making the conversation unreadable. Keep from_dict strict for
             # API inputs, but normalize unrecognized on-disk policy values.
@@ -637,8 +676,11 @@ class ChatConfig:
                     if key in _OWNED_SECTIONS and key not in config_dict:
                         del doc[key]
             except (OSError, TOMLKitError, AssertionError):
-                # If loading fails, fall back to fresh document
+                # If loading fails, fall back to fresh document, but keep what
+                # the in-place path would have kept: values the read dropped and
+                # sections/keys this version does not own.
                 doc = tomlkit.parse(tomlkit.dumps(config_dict))
+                _restore_unowned(doc, chat_config_path, keep_raw, self)
         else:
             doc = tomlkit.parse(tomlkit.dumps(config_dict))
 

@@ -52,13 +52,20 @@ def _flatten(d: dict) -> dict:
     }
 
 
+# Non-scalar [env] entries are scrubbed on save on purpose: they are invisible
+# to the API/UI, so a preserved one could never be removed.
+SCRUBBED = {("env", "BAD")}
+
+
 def assert_survives(cfg: Path, seeded: bytes, intended: set):
     before = _flatten(tomllib.loads(seeded.decode()))
     after = _flatten(tomllib.loads(cfg.read_text()))
     lost = {
         f"{s}.{k}": (v, after.get((s, k), "<deleted>"))
         for (s, k), v in before.items()
-        if (s, k) not in intended and after.get((s, k), "<deleted>") != v
+        if (s, k) not in intended
+        and after.get((s, k), "<deleted>") != v
+        and not ((s, k) in SCRUBBED and (s, k) not in after)
     }
     assert not lost, f"save() lost/rewrote seeded values: {lost}"
 
@@ -398,6 +405,8 @@ def test_server_step_model_change(seed, client, logs, ws, saves):
     session_id = r.get_json()["session_id"]
     raw = _seed_bytes(ws, seed)
     d = _mkconv(logs, raw, cid="s")
+    # The PUT above already saved this logdir; only the step's save counts.
+    saves.clear()
     with patch("gptme.server.api_v2_sessions._start_step_thread", return_value=True):
         _run(
             lambda: client.post(
@@ -406,6 +415,9 @@ def test_server_step_model_change(seed, client, logs, ws, saves):
             )
         )
     assert_saved(saves, d)
+    if d.resolve() in saves:
+        on_disk = tomllib.loads((d / "config.toml").read_text())
+        assert on_disk["chat"]["model"] == "openai/gpt-4o-mini"
     assert_survives(d / "config.toml", raw, {("chat", "model")})
 
 
@@ -475,6 +487,37 @@ def test_explicit_env_value_replaces_malformed_entry(logs, ws):
     cfg.save()
     saved = tomllib.loads((d / "config.toml").read_text())
     assert saved["env"] == {"GOOD": "1", "BAD": "fixed"}
+
+
+def test_malformed_env_entry_is_scrubbed_on_save(logs, ws):
+    """A non-scalar [env] entry is invisible to the API, so save() must not keep it."""
+    d = _mkconv(logs, _seed_bytes(ws, "malformed-env-entry"))
+    cfg = ChatConfig.from_logdir(d)
+    assert cfg.env == {"GOOD": "1"}
+    cfg.save()
+    assert tomllib.loads((d / "config.toml").read_text())["env"] == {"GOOD": "1"}
+
+
+@pytest.mark.parametrize(
+    "seed", ["newer-tool-format", "unknown-section", "unknown-chat-key"]
+)
+def test_fallback_write_keeps_unowned_and_dropped_values(seed, logs, ws, monkeypatch):
+    """If tomlkit cannot load the file at save time, the fresh write still keeps
+    what the in-place update would have kept."""
+    import gptme.config.chat as chat_module
+
+    raw = _seed_bytes(ws, seed)
+    d = _mkconv(logs, raw)
+    cfg = ChatConfig.from_logdir(d)
+
+    def refuse(_text):
+        raise chat_module.TOMLKitError("unparseable for tomlkit")
+
+    monkeypatch.setattr(chat_module.tomlkit, "loads", refuse)
+    cfg.name = "renamed"
+    cfg.save()
+    assert tomllib.loads((d / "config.toml").read_text())["chat"]["name"] == "renamed"
+    assert_survives(d / "config.toml", raw, {("chat", "name")})
 
 
 def test_removed_mcp_section_is_still_deleted(logs, ws):
