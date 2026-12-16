@@ -829,6 +829,11 @@ def _auto_reply_nudge_interactive(
     if tool_uses:
         return  # Has tools, no need to nudge
 
+    from ..hooks.cut_off_reply import cut_off_reply_hint
+
+    if cut_off_reply_hint(last_assistant_msg):
+        return  # The core cut_off_reply hook owns cut-off replies (#6382)
+
     # Count existing nudges — only nudge once per think-only sequence
     nudge_count = 0
     for msg in reversed(manager.log.messages):
