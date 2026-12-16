@@ -132,3 +132,30 @@ test("invalid or empty releases.json falls back to the API", async () => {
     assert.deepEqual(tags(html), ["v0.39.0", "v0.39.1.dev20261215"], bad);
   }
 });
+
+// Stable releases publish whl/sdist/server-bin first and desktop installers hours
+// later; a snapshot built in that window must not hide the installers.
+function withoutInstallers(apiBody) {
+  const releases = JSON.parse(apiBody);
+  const stable = releases.find((r) => !r.prerelease && !r.draft);
+  stable.assets = stable.assets.filter((a) => !/\.(dmg|exe|msi|appimage|deb|rpm)$/i.test(a.name));
+  return { stable, snapshot: JSON.stringify(releases) };
+}
+
+test("snapshot whose newest stable has no installers yet falls back to the live API", { skip: !python && "python3/python not on PATH" }, async () => {
+  const apiBody = readFileSync(join(here, "downloads.fixture.json"), "utf8");
+  const { snapshot } = withoutInstallers(apiBody);
+  const stale = trimWithScript(snapshot);
+  const { html, calls } = await render({ [JSON_URL]: { status: 200, body: stale }, [API_URL]: { status: 200, body: apiBody } });
+  assert.deepEqual(calls, [JSON_URL, API_URL]);
+  assert.ok(links(html).some((u) => u.endsWith(".dmg")), "installer links come from the live API");
+});
+
+test("stale snapshot is still rendered when the live API fails", { skip: !python && "python3/python not on PATH" }, async () => {
+  const apiBody = readFileSync(join(here, "downloads.fixture.json"), "utf8");
+  const stale = trimWithScript(withoutInstallers(apiBody).snapshot);
+  const { html, calls } = await render({ [JSON_URL]: { status: 200, body: stale }, [API_URL]: { status: 403, body: "{}" } });
+  assert.deepEqual(calls, [JSON_URL, API_URL]);
+  assert.deepEqual(tags(html), ["v0.39.0", "v0.39.1.dev20261215"]);
+  assert.ok(!/Failed to load/.test(html));
+});

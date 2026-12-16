@@ -206,19 +206,37 @@ const API = `https://api.github.com/repos/${REPO}/releases`;
 // rate limit; the live API is only a fallback when it is missing.
 const RELEASES_JSON = 'releases.json';
 
+// Desktop installers are uploaded hours after the release itself, while the
+// snapshot is taken as soon as the version-bump commit triggers a build. A
+// snapshot whose newest stable has no installer yet is stale; use the live API.
+const INSTALLER_RE = /\.(dmg|exe|msi|appimage|deb|rpm)$/i;
+function snapshotIsFresh(releases) {
+  const stable = releases.find(r => !r.prerelease && !r.draft);
+  return !stable || stable.assets.some(a => INSTALLER_RE.test(a.name));
+}
+
 async function fetchReleases() {
+  let snapshot = null;
   try {
     const res = await fetch(RELEASES_JSON);
     if (res.ok) {
       const releases = await res.json();
-      if (Array.isArray(releases) && releases.length) return releases;
+      if (Array.isArray(releases) && releases.length) {
+        if (snapshotIsFresh(releases)) return releases;
+        snapshot = releases;
+      }
     }
   } catch (err) {
     // missing or invalid: fall back to the live API
   }
-  const res = await fetch(`${API}?per_page=30`);
-  if (!res.ok) throw new Error(`GitHub API returned ${res.status}`);
-  return res.json();
+  try {
+    const res = await fetch(`${API}?per_page=30`);
+    if (!res.ok) throw new Error(`GitHub API returned ${res.status}`);
+    return await res.json();
+  } catch (err) {
+    if (snapshot) return snapshot; // stale beats nothing
+    throw err;
+  }
 }
 
 // Classify assets into platforms
