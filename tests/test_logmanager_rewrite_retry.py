@@ -354,3 +354,69 @@ def test_changed_retry_survives_foreign_rewrite_dropping_earlier_row(
     after = saved.append(Message("user", "later")).write_jsonl(path, append=True)
     assert [m.content for m in Log.read_jsonl(path)][-1] == "later"
     assert after.messages == Log.read_jsonl(path).messages
+
+
+def test_changed_retry_survives_offset_coincidence_after_foreign_drop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dropped earlier row can shift a *different* row onto our old offset.
+
+    Rows of equal length are common (same role, same-length content, fixed
+    width timestamps). When a following row lands exactly on our emitted row's
+    old offset, the row is still present one row earlier and must be relocated
+    by content instead of raising EAGAIN forever.
+    """
+    path = tmp_path / "conversation.jsonl"
+    original = _seed(path)
+    edited = original.pop()
+    original.append(Message("user", "foreign")).write_jsonl(path, append=True)
+
+    def fail_sync(directory: Path) -> None:
+        raise OSError("sync failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "sync_directory", fail_sync)
+        with pytest.raises(OSError, match="sync failed"):
+            edited.write_jsonl(path, append=True)
+    Log.read_jsonl(path).append(Message("user", "secondx")).write_jsonl(
+        path, append=True
+    )
+    pending = edited.append(Message("user", "pending"))
+    append = storage._append_payload_if_size
+
+    def fail_after_write(*args: object, **kwargs: object) -> None:
+        append(*args, **kwargs)  # type: ignore[arg-type]
+        raise OSError("append failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_append_payload_if_size", fail_after_write)
+        with pytest.raises(OSError, match="append failed"):
+            pending.write_jsonl(path, append=True)
+    assert [m.content for m in Log.read_jsonl(path)] == [
+        "a",
+        "b",
+        "foreign",
+        "secondx",
+        "pending",
+    ]
+
+    a_row, b_row, foreign_row, _second_row, pending_row = path.read_bytes().splitlines(
+        keepends=True
+    )
+    # Same byte length as our row, so it lands exactly on our old offset once
+    # the "second" row ahead of it is dropped.
+    tail_row = pending_row.replace(b'"pending"', b'"tailxxx"')
+    assert len(tail_row) == len(pending_row)
+    payload = b"".join([a_row, b_row, foreign_row, pending_row, tail_row])
+    other = tmp_path / "foreign-rewrite.jsonl"
+    other.write_bytes(payload)
+    other.replace(path)
+
+    saved = pending.pop().write_jsonl(path, append=True)
+    # Our popped row is gone; the foreign tail row survives.
+    assert [m.content for m in saved] == ["a", "b", "foreign", "tailxxx"]
+    assert [m.content for m in Log.read_jsonl(path)] == [m.content for m in saved]
+    # A plain append after the recovery must also succeed.
+    after = saved.append(Message("user", "later")).write_jsonl(path, append=True)
+    assert [m.content for m in Log.read_jsonl(path)][-1] == "later"
+    assert after.messages == Log.read_jsonl(path).messages

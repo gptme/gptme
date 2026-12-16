@@ -757,28 +757,47 @@ class Log:
             # A foreign rewrite that drops a row ahead of ours shifts its byte
             # offset. Find a moved row again by content.
             starts: dict[int, int] = {}
+            # One on-disk row can only back one emitted offset. Byte-identical
+            # pending rows share a fingerprint, so a relocated match must not
+            # be handed to two offsets (duplicate positions would collapse one
+            # slot in ``local_slots`` below).
+            used: set[int] = set()
             for offset, start in rebase.emitted_starts.items():
                 fingerprint = rebase.emitted[offset]
                 if emitted_rows.get(start) == fingerprint:
                     starts[offset] = start
+                    used.add(start)
                     continue
-                if start in emitted_rows:
-                    raise BlockingIOError(errno.EAGAIN, "emitted row changed", target)
+                # Look for our row by content before treating the offset as
+                # replaced. A foreign rewrite that drops an earlier row shifts
+                # every later row up by that row's length, and a following row
+                # of equal length can land exactly on our old offset. Equal
+                # lengths are common (same role, same-length content, fixed
+                # width timestamps), so an occupied offset is not proof that
+                # our row is gone.
                 moved = [
                     found
                     for found, row in emitted_rows.items()
-                    if row == fingerprint and row_positions[found] >= rebase.rows
+                    if row == fingerprint
+                    and found not in used
+                    and row_positions[found] >= rebase.rows
                 ]
                 if len(moved) > 1:
                     raise BlockingIOError(errno.EAGAIN, "emitted row changed", target)
-                if not moved:
-                    # Another writer removed our row. It is no longer ours to
-                    # track; retry without it rather than failing every write.
-                    del rebase.emitted[offset]
-                    del rebase.emitted_messages[offset]
-                    del rebase.emitted_starts[offset]
-                    return self._retry_undo_rebase(output, rebase)
-                starts[offset] = moved[0]
+                if moved:
+                    starts[offset] = moved[0]
+                    used.add(moved[0])
+                    continue
+                if start in emitted_rows:
+                    # A different row now owns our slot and ours is nowhere
+                    # past the retry prefix, so it was replaced.
+                    raise BlockingIOError(errno.EAGAIN, "emitted row changed", target)
+                # Another writer removed our row. It is no longer ours to
+                # track; retry without it rather than failing every write.
+                del rebase.emitted[offset]
+                del rebase.emitted_messages[offset]
+                del rebase.emitted_starts[offset]
+                return self._retry_undo_rebase(output, rebase)
             rebase.emitted_starts = starts
             # Local rows can straddle foreign rows (attachment migration plus
             # append), and a backup may have published further pending rows.
