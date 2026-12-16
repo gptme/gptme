@@ -1587,6 +1587,38 @@ def test_literal_and_unmatched_brace_prefixes(secret_tree: Path, command: str) -
     assert _find_secret_path_in_cmd(command, secret_tree) is not None
 
 
+_JSON_OBJECTS = ", ".join(['{"a": 0, "b": 0}'] * 7)
+_FLAT_JSON = "{" + ", ".join(f'"k{i}": {i}' for i in range(70)) + "}"
+_F_STRINGS = "; ".join(["print(f'{x}{y}')"] * 33)
+_PARAMS = " ".join(["${A}"] * 65)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"curl -d '[{_JSON_OBJECTS}]' http://localhost:1",
+        f"curl -d '{_FLAT_JSON}' http://localhost:1",
+        f'python3 -c "{_F_STRINGS}"',
+        f'echo "{_PARAMS}"',
+    ],
+)
+def test_quoted_words_over_brace_budget_stay_allowed(
+    linked_workspace: Path, command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Whitespace inside one word means it was quoted, and bash does not
+    # brace-expand quoted text: exceeding the budget must not refuse it.
+    assert _find_secret_path_in_cmd(command, linked_workspace) is None
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    with workspace_scope(linked_workspace):
+        assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is None
+
+
+def test_unquoted_path_over_brace_budget_fails_closed(linked_workspace: Path) -> None:
+    alternatives = ",".join(f"d{i}" for i in range(70))
+    command = f"cat ~/.{{aws,{alternatives}}}/credentials"
+    assert _find_secret_path_in_cmd(command, linked_workspace) is not None
+
+
 @pytest.mark.parametrize("command", ["cat {readme,missing}", "cat {readme*,missing}"])
 def test_brace_expanded_safe_reader_paths(linked_workspace: Path, command: str) -> None:
     assert _find_secret_path_in_cmd(command, linked_workspace) is None

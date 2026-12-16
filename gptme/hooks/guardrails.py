@@ -467,6 +467,22 @@ def _brace_options(body: str) -> list[str] | None:
     return [str(n).zfill(width) for n in values]
 
 
+def _brace_variants(word: str) -> list[str]:
+    """``_brace_expand``, keeping an over-budget word that holds whitespace literal.
+
+    Bash brace-expands only unquoted text, so whitespace inside one word means
+    the word was quoted: a JSON body, a ``-c`` script or a ``"${A} ..."``
+    string, not a path to expand. Such a word stays one literal operand and is
+    still checked as written. A path-shaped word over budget still fails closed.
+    """
+    try:
+        return _brace_expand(word)
+    except ValueError:
+        if any(char.isspace() for char in word):
+            return [word]
+        raise
+
+
 def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | None:
     """Return the first token in ``cmd`` that looks like a secret path, or None."""
     import shlex
@@ -504,7 +520,7 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
         # `cat ~/.{aws,x}/config` reads ~/.aws/config.
         if "{" in token:
             try:
-                variants = _brace_expand(token)
+                variants = _brace_variants(token)
             except ValueError:
                 return token  # unchecked alternatives must never fail open
             for variant in variants:
@@ -580,7 +596,7 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
         _normalize_path_token,
         links_to_secret=lambda path: _spelling_links_to_secret(path, base),
         workspace=base,
-        brace_expand=_brace_expand,
+        brace_expand=_brace_variants,
     )
 
 
