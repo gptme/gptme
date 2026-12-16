@@ -608,6 +608,13 @@ def read_chat(
             Not combinable with start_message or context_messages.
     """
     if citation is not None:
+        from ..session_adapters import resolve  # fmt: skip
+
+        if resolve(id) is not None:
+            raise ValueError(
+                "citation is not supported for another harness's session; "
+                "read it without a citation"
+            )
         if start_message is not None or context_messages:
             raise ValueError(
                 "citation cannot be combined with start_message or "
@@ -662,6 +669,22 @@ def print_chat(
 ) -> None:
     """Implement read_chat; ``continuation(message, offset)`` spells the caller's
     arguments for reading the rest of a truncated message."""
+    # Argument checks shared by local conversations and other harnesses' sessions.
+    if max_results < 1 or context_messages < 0:
+        raise ValueError(
+            "max_results must be positive and context_messages nonnegative"
+        )
+    if start_message is not None and start_message < 1:
+        raise ValueError("start_message must be a positive 1-based message number")
+    if content_offset < 0 or not 1 <= max_chars <= 100000:
+        raise ValueError(
+            "content_offset must be nonnegative and max_chars in 1..100000"
+        )
+    if content_offset and (not full or max_results != 1 or context_messages):
+        raise ValueError(
+            "content_offset requires full=True, max_results=1 and no context"
+        )
+
     from ..session_adapters import resolve  # fmt: skip
 
     external = resolve(id)
@@ -694,21 +717,6 @@ def print_chat(
             )
         return
     from ..logmanager import LogManager, get_conversation_by_id  # fmt: skip
-
-    if max_results < 1 or context_messages < 0:
-        raise ValueError(
-            "max_results must be positive and context_messages nonnegative"
-        )
-    if start_message is not None and start_message < 1:
-        raise ValueError("start_message must be a positive 1-based message number")
-    if content_offset < 0 or not 1 <= max_chars <= 100000:
-        raise ValueError(
-            "content_offset must be nonnegative and max_chars in 1..100000"
-        )
-    if content_offset and (not full or max_results != 1 or context_messages):
-        raise ValueError(
-            "content_offset requires full=True, max_results=1 and no context"
-        )
 
     # Look up by id across ALL conversations. Using list_conversations() here
     # would only scan the 20 most recent, so any older conversation was reported

@@ -100,6 +100,7 @@ def test_sender_defaults_to_current_conversation(adapter, tmp_path, monkeypatch)
         "gptme.logmanager.LogManager.get_current_log", lambda *args, **kwargs: current
     )
     send_peer_message("fakeh:s1", "hi")
+    (tmp_path / "explicit").mkdir()
     send_peer_message("fakeh:s1", "hi again", sender_logdir=tmp_path / "explicit")
     assert [sender for _, _, sender in adapter.sent] == ["my-conversation", "explicit"]
 
@@ -287,3 +288,114 @@ def test_steer_route_with_shadowing_local_name(adapter, client, monkeypatch, tmp
     )
     assert response.status_code == 200
     assert adapter.sent == [("s1", "hi", None)]
+
+
+# ---------------------------------- same checks as the native path, everywhere
+
+
+def test_external_peers_filtered_by_workspace(adapter, monkeypatch):
+    from gptme.peers import list_peers
+
+    monkeypatch.setattr("gptme.hooks.workspace_agents.scan_agents", lambda **kw: [])
+    monkeypatch.setattr(
+        adapter,
+        "list_peers",
+        lambda agents: [
+            {
+                "conversation_id": "fakeh:in",
+                "runtime": "fakeh",
+                "pid": 1,
+                "cwd": "/work/proj/sub",
+                "addressable": True,
+            },
+            {
+                "conversation_id": "fakeh:out",
+                "runtime": "fakeh",
+                "pid": 2,
+                "cwd": "/work/other",
+                "addressable": True,
+            },
+            {
+                "conversation_id": "fakeh:nocwd",
+                "runtime": "fakeh",
+                "pid": 3,
+                "addressable": True,
+            },
+        ],
+    )
+    assert [p["conversation_id"] for p in list_peers("/work/proj")] == ["fakeh:in"]
+    assert len(list_peers()) == 3
+
+
+def test_external_send_has_native_checks(adapter, monkeypatch, tmp_path):
+    from gptme.peers import MAX_PEER_MESSAGE_BYTES, send_peer_message
+
+    with pytest.raises(ValueError, match="16 KiB"):
+        send_peer_message("fakeh:s1", "x" * (MAX_PEER_MESSAGE_BYTES + 1))
+    with pytest.raises(ValueError, match="branches"):
+        send_peer_message("fakeh:s1", "hi", branch="experiment")
+    with pytest.raises(ValueError, match="steer=False"):
+        send_peer_message("fakeh:s1", "hi", steer=False)
+    with pytest.raises(FileNotFoundError):
+        send_peer_message(
+            "fakeh:s1", "hi", sender_logdir=tmp_path / "no-such-conversation"
+        )
+    monkeypatch.setattr("gptme.tools.is_read_only_session", lambda: True)
+    with pytest.raises(PermissionError):
+        send_peer_message("fakeh:s1", "hi")
+    assert adapter.sent == []
+
+
+def _steer_provider(monkeypatch):
+    class Provider:
+        def get_session(self, external_id: str, days: int = 30):
+            return {
+                "id": external_id,
+                "transcript": {"trajectory_path": "/tmp/fake-session.jsonl"},
+            }
+
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_external_session_provider", lambda: Provider()
+    )
+
+
+def test_steer_route_rejects_oversized_like_cli(adapter, client, monkeypatch):
+    from click.testing import CliRunner
+
+    from gptme.cli.cmd_chats import chats
+    from gptme.peers import MAX_PEER_MESSAGE_BYTES
+
+    _steer_provider(monkeypatch)
+    big = "x" * (MAX_PEER_MESSAGE_BYTES + 1)
+    response = client.post("/api/v2/external-sessions/abc/steer", json={"message": big})
+    assert response.status_code == 413
+    cli = CliRunner().invoke(chats, ["send", "fakeh:s1", big])
+    assert cli.exit_code != 0
+    assert response.get_json()["error"] in cli.output
+    assert adapter.sent == []
+
+
+def test_steer_route_refused_under_read_only_profile(adapter, client, monkeypatch):
+    _steer_provider(monkeypatch)
+    monkeypatch.setattr("gptme.tools.is_read_only_session", lambda: True)
+    response = client.post(
+        "/api/v2/external-sessions/abc/steer", json={"message": "hi"}
+    )
+    assert response.status_code == 403
+    assert "read-only" in response.get_json()["error"]
+    assert adapter.sent == []
+
+
+@pytest.mark.parametrize("max_results", [0, -1])
+def test_external_read_validates_max_results(adapter, max_results):
+    from gptme.tools.chats import read_chat
+
+    with pytest.raises(ValueError, match="max_results must be positive"):
+        read_chat("fakeh:s1", max_results=max_results)
+
+
+def test_external_read_rejects_citation(adapter):
+    from gptme.tools.chats import read_chat
+
+    with pytest.raises(ValueError, match="citation"):
+        read_chat("fakeh:s1", citation="abc:1")

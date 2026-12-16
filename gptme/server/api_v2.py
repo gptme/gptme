@@ -2138,7 +2138,9 @@ def api_external_session(external_session_id: str):
     responses={
         200: ExternalSessionSteerResponse,
         400: ErrorResponse,
+        403: ErrorResponse,
         404: ErrorResponse,
+        413: ErrorResponse,
         422: ErrorResponse,
         500: ExternalSessionSteerErrorResponse,
         503: ErrorResponse,
@@ -2214,8 +2216,19 @@ def api_steer_external_session(external_session_id: str):
     peer = peer_for_transcript(str(trajectory_path))
     if peer is None:
         return flask.jsonify({"error": "session does not support steer_inject"}), 422
+    # The same send path and checks as `chats send` and the chats tool
+    # (read-only profile, empty, 16 KiB), with the same error messages.
+    from ..peers import MAX_PEER_MESSAGE_BYTES, send_external_peer_message
+
+    if len(raw_message.encode("utf-8")) > MAX_PEER_MESSAGE_BYTES:
+        return flask.jsonify({"error": "Peer message exceeds 16 KiB UTF-8 limit"}), 413
     try:
-        peer.send(message, sender=None)
+        send_external_peer_message(peer, message)
+    except PermissionError as exc:
+        return flask.jsonify({"error": str(exc)}), 403
+    except ValueError as exc:
+        status = 413 if "exceeds" in str(exc) else 422
+        return flask.jsonify({"error": str(exc)}), status
     except Exception as exc:
         logger.exception("steer_session failed for %s", external_session_id)
         return flask.jsonify({"error": f"steer_session error: {exc}"}), 500
