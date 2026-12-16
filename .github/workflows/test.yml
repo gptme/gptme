@@ -53,6 +53,8 @@ jobs:
       deps: ${{ steps.filter.outputs.deps }}
       # Server/shell code changed (runs their slow tests on the PR itself)
       server-shell: ${{ steps.filter.outputs.server-shell }}
+      # JSON list of test files the PR adds or modifies (their slow tests run on the PR)
+      changed-tests: ${{ steps.filter.outputs.changed-tests_files }}
     steps:
     - uses: actions/checkout@v7
       if: github.event_name == 'pull_request'
@@ -62,6 +64,7 @@ jobs:
       if: github.event_name == 'pull_request'
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
+        list-files: json
         filters: |
           code:
             - 'gptme/**'
@@ -105,6 +108,11 @@ jobs:
             - 'gptme/tools/shell.py'
             - 'tests/test_server*.py'
             - 'tests/test_shell*.py'
+          # A slow test the PR adds or edits otherwise first runs in the merge
+          # queue (gptme/gptme#6352's Ctrl-C e2e tests failed there).
+          changed-tests:
+            - added|modified: 'tests/**/test_*.py'
+            - added|modified: 'gptme/**/tests/test_*.py'
 
   # Core tests: no API keys needed, sharded across 4 runners to cut PR and
   # merge_group wall time ~3x. A lightweight aggregator job below preserves the
@@ -213,6 +221,20 @@ jobs:
         uv run pytest tests/test_server*.py tests/test_shell*.py
         -v --no-cov -n 4 -m "slow and not eval and not perf"
         --timeout 60 --retries 2 --retry-delay 5
+
+    # Same idea for the slow tests in test files the PR adds or modifies, on
+    # shard 3. Exit 5 means those files have no slow tests.
+    - name: Run slow tests in changed test files (PRs)
+      if: matrix.shard == 3 && github.event_name == 'pull_request' && needs.changes.outputs.changed-tests != '' && needs.changes.outputs.changed-tests != '[]'
+      env:
+        TERM: xterm
+        MODEL: local/test
+        CHANGED_TESTS: ${{ needs.changes.outputs.changed-tests }}
+      run: |
+        mapfile -t files < <(jq -r '.[]' <<< "$CHANGED_TESTS")
+        uv run pytest "${files[@]}" -v --no-cov -n 4 \
+          -m "slow and not eval and not perf" \
+          --timeout 60 --retries 2 --retry-delay 5 || [ $? -eq 5 ]
 
     - name: Run performance tests serially
       if: matrix.shard == 1
