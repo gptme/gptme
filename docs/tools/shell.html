@@ -680,7 +680,7 @@
 Set to 0 to disable promotion. GPTME_SHELL_TIMEOUT remains the hard limit.
 A command that starts with <code class="docutils literal notranslate"><span class="pre">timeout</span> <span class="pre">DURATION</span></code> is not promoted before
 that duration (plus a short grace) has passed. Promoted jobs are managed
-with the <code class="docutils literal notranslate"><span class="pre">output</span> <span class="pre">N</span></code>, <code class="docutils literal notranslate"><span class="pre">wait</span> <span class="pre">N</span> <span class="pre">[timeout]</span></code>, <code class="docutils literal notranslate"><span class="pre">kill</span> <span class="pre">N</span></code> and <code class="docutils literal notranslate"><span class="pre">jobs</span></code>
+with the <code class="docutils literal notranslate"><span class="pre">output</span> <span class="pre">N</span></code>, <code class="docutils literal notranslate"><span class="pre">wait</span> <span class="pre">N</span> <span class="pre">[timeout]</span></code>, <code class="docutils literal notranslate"><span class="pre">job-kill</span> <span class="pre">N</span></code> and <code class="docutils literal notranslate"><span class="pre">jobs</span></code>
 control commands, each given as the entire shell command.
 POSIX only — Windows has no process-group promotion path, so this setting
 is ignored there and long commands wait for GPTME_SHELL_TIMEOUT.</p>
@@ -744,8 +744,10 @@ its checkout.
 Soft-timeout automatic promotion preserves the running command/state.
 Bash <span class="sb">`&amp;`</span> inherits shell state. Managed jobs report exit/output automatically.
 <span class="sb">`timeout DURATION`</span> keeps work foreground that long.
-Job controls: <span class="sb">`output N`</span>, <span class="sb">`wait N [timeout]`</span>, <span class="sb">`kill N`</span>, <span class="sb">`jobs`</span>.
+Job controls: <span class="sb">`output N`</span>, <span class="sb">`wait N [timeout]`</span>, <span class="sb">`job-kill N`</span>, <span class="sb">`jobs`</span>.
 Send each as an entire tool call, never in Bash pipelines/scripts.
+N is a managed job ID, not a PID or Bash job number. Do not use Bash <span class="sb">`kill N`</span>
+or <span class="sb">`kill %N`</span> to stop a managed job; use <span class="sb">`job-kill N`</span> on its own.
 </pre></div>
 </div>
 <p class="rubric">Examples</p>
@@ -912,7 +914,7 @@ Scaffolding project in ./fancy-project...
 > Manage it with these gptme job-control commands. Each must be the *entire* shell command (they are not bash commands, so they cannot be piped, chained, or used inside a script):
 > - `output 1` - show recent output (`output 1 --new` for output since the last check)
 > - `wait 1 [timeout]` - block until it finishes, e.g. `wait 1 10m`, then show its output
-> - `kill 1` - terminate it
+> - `job-kill 1` - terminate the managed job (the job ID is not a PID)
 > - `jobs` - list background jobs</pre>
   </td>
 </tr>
@@ -1127,8 +1129,13 @@ running a build/test command. For a disposable worktree, a harmless check is:</p
 <p>Do not set a path variable in one foreground call and assume it exists in a
 later explicit background call. Files remain shared; shell process state does
 not. Managed jobs report their completion automatically. Inspect them with
-<code class="docutils literal notranslate"><span class="pre">output</span> <span class="pre">N</span></code>, <code class="docutils literal notranslate"><span class="pre">wait</span> <span class="pre">N</span> <span class="pre">[timeout]</span></code>, <code class="docutils literal notranslate"><span class="pre">kill</span> <span class="pre">N</span></code> or <code class="docutils literal notranslate"><span class="pre">jobs</span></code> as a complete shell-tool
-call, not as a Bash pipeline or part of a script.</p>
+<code class="docutils literal notranslate"><span class="pre">output</span> <span class="pre">N</span></code>, <code class="docutils literal notranslate"><span class="pre">wait</span> <span class="pre">N</span> <span class="pre">[timeout]</span></code>, <code class="docutils literal notranslate"><span class="pre">job-kill</span> <span class="pre">N</span></code> or <code class="docutils literal notranslate"><span class="pre">jobs</span></code> as a complete
+shell-tool call, not as a Bash pipeline or part of a script. <code class="docutils literal notranslate"><span class="pre">N</span></code> is a managed
+job ID, not a PID or a Bash job number: Bash <code class="docutils literal notranslate"><span class="pre">kill</span> <span class="pre">N</span></code> can signal an unrelated
+process (including gptme in a PID namespace), and <code class="docutils literal notranslate"><span class="pre">kill</span> <span class="pre">%N</span></code> refers to Bash’s
+own job table. Use <code class="docutils literal notranslate"><span class="pre">job-kill</span> <span class="pre">N</span></code> on its own to stop a managed job. The old
+standalone <code class="docutils literal notranslate"><span class="pre">kill</span> <span class="pre">N</span></code> control remains supported for known managed jobs, but is
+no longer advertised because adding shell syntax changes its meaning.</p>
 </section>
 <section id="command-confirmation">
 <h2>Command Confirmation<a class="headerlink" href="#command-confirmation" title="Link to this heading">#</a></h2>
