@@ -7,7 +7,7 @@
 // DOWNLOADS_TEST_LIVE=1 also compares against the live API.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -59,13 +59,30 @@ async function render(routes) {
   return { html: document.container.innerHTML, calls };
 }
 
+// The trim script is Python; npm run build runs this suite, so a Node-only
+// machine must skip the cross-check instead of failing the site build.
+function findPython() {
+  for (const bin of ["python3", "python"]) {
+    try {
+      execFileSync(bin, ["--version"], { stdio: "pipe" });
+      return bin;
+    } catch {}
+  }
+  return null;
+}
+const python = findPython();
+
 function trimWithScript(apiBody) {
   const dir = mkdtempSync(join(tmpdir(), "releases-json-"));
-  const input = join(dir, "api.json");
-  const out = join(dir, "releases.json");
-  writeFileSync(input, apiBody);
-  execFileSync("python3", [join(root, "scripts/build_releases_json.py"), out, "--input", input], { stdio: "pipe" });
-  return readFileSync(out, "utf8");
+  try {
+    const input = join(dir, "api.json");
+    const out = join(dir, "releases.json");
+    writeFileSync(input, apiBody);
+    execFileSync(python, [join(root, "scripts/build_releases_json.py"), out, "--input", input], { stdio: "pipe" });
+    return readFileSync(out, "utf8");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 const links = (html) => [...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
@@ -83,7 +100,7 @@ async function assertEquivalent(apiBody) {
   return { fromApi, trimmed };
 }
 
-test("releases.json renders the same picks and links as the API (fixture)", async () => {
+test("releases.json renders the same picks and links as the API (fixture)", { skip: !python && "python3/python not on PATH" }, async () => {
   const apiBody = readFileSync(join(here, "downloads.fixture.json"), "utf8");
   const { fromApi, trimmed } = await assertEquivalent(apiBody);
   // Fixture order: draft v0.40.0, prerelease without desktop assets, then the real picks.
@@ -93,7 +110,7 @@ test("releases.json renders the same picks and links as the API (fixture)", asyn
   assert.ok(trimmed.length < apiBody.length / 2);
 });
 
-test("releases.json renders the same picks and links as the API (live)", { skip: !process.env.DOWNLOADS_TEST_LIVE }, async () => {
+test("releases.json renders the same picks and links as the API (live)", { skip: !process.env.DOWNLOADS_TEST_LIVE || (!python && "python3/python not on PATH") }, async () => {
   const res = await fetch(API_URL, { headers: process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {} });
   assert.equal(res.status, 200);
   const { fromApi } = await assertEquivalent(await res.text());
