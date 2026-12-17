@@ -403,3 +403,27 @@ def test_two_worktrees_are_isolated(git_repo: Path, tmp_path: Path):
     finally:
         cleanup_worktree(wt_a, git_repo)
         cleanup_worktree(wt_b, git_repo)
+
+
+def test_cleanup_worktree_without_repo_path(git_repo: Path, tmp_path: Path):
+    """cleanup_worktree(wt) with default repo_path=None deletes the worktree and branch cleanly."""
+    branch = "cleanup-default-repo"
+    wt = create_worktree(
+        git_repo,
+        branch_name=branch,
+        worktree_base=tmp_path / "worktrees",
+    )
+
+    cleanup_worktree(wt)
+
+    assert not wt.exists(), "Worktree directory should be removed"
+    result = subprocess.run(
+        ["git", "branch", "--list", branch],
+        cwd=git_repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert branch not in result.stdout, (
+        "Worktree branch should be deleted when repo_path is omitted"
+    )

@@ -266,7 +266,21 @@ def cleanup_worktree(
 
     # Try to find repo_path if not given
     if repo_path is None:
-        repo_path = get_git_root(worktree_path)
+        try:
+            common = subprocess.run(
+                [GIT_CMD, "rev-parse", "--git-common-dir"],
+                cwd=worktree_path,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
+            ).stdout.strip()
+            common_path = (worktree_path / common).resolve()
+            repo_path = (
+                common_path.parent if common_path.name == ".git" else common_path
+            )
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+            repo_path = get_git_root(worktree_path)
 
     # Smart cleanup: preserve the branch when the worktree has local changes.
     # The working-tree directory is always removed; only the branch ref is kept.
@@ -335,7 +349,7 @@ def cleanup_worktree(
                 text=True,
                 timeout=10,
             )
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
             pass
     else:
         # No repo_path — just remove the directory
