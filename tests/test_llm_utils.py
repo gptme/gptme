@@ -1928,8 +1928,11 @@ class TestMaxTokensEnvOverride:
             max_tokens=None,
             temperature=None,
             top_p=None,
+            *,
+            max_tokens_explicit=False,
         ):
             captured["max_tokens"] = max_tokens
+            captured["max_tokens_explicit"] = max_tokens_explicit
             return "ok", {"model": model}
 
         monkeypatch.setenv("GPTME_MAX_TOKENS", "8192")
@@ -1944,6 +1947,7 @@ class TestMaxTokensEnvOverride:
         assert response == "ok"
         assert metadata == {"model": "openrouter/anthropic/claude-haiku-4-5"}
         assert captured["max_tokens"] == 8192
+        assert captured["max_tokens_explicit"] is True
 
     def test_chat_complete_prefers_explicit_max_tokens(self, monkeypatch):
         from gptme.llm import _chat_complete
@@ -1959,8 +1963,11 @@ class TestMaxTokensEnvOverride:
             max_tokens=None,
             temperature=None,
             top_p=None,
+            *,
+            max_tokens_explicit=False,
         ):
             captured["max_tokens"] = max_tokens
+            captured["max_tokens_explicit"] = max_tokens_explicit
             return "ok", {"model": model}
 
         monkeypatch.setenv("GPTME_MAX_TOKENS", "8192")
@@ -1974,6 +1981,7 @@ class TestMaxTokensEnvOverride:
         )
 
         assert captured["max_tokens"] == 2048
+        assert captured["max_tokens_explicit"] is True
 
     def test_chat_complete_ignores_env_override_for_openai(self, monkeypatch):
         from gptme.llm import _chat_complete
@@ -1989,8 +1997,11 @@ class TestMaxTokensEnvOverride:
             max_tokens=None,
             temperature=None,
             top_p=None,
+            *,
+            max_tokens_explicit=False,
         ):
             captured["max_tokens"] = max_tokens
+            captured["max_tokens_explicit"] = max_tokens_explicit
             return "ok", {"model": model}
 
         monkeypatch.setenv("GPTME_MAX_TOKENS", "8192")
@@ -2003,6 +2014,7 @@ class TestMaxTokensEnvOverride:
         )
 
         assert captured["max_tokens"] is None
+        assert captured["max_tokens_explicit"] is False
 
     def test_stream_uses_env_override(self, monkeypatch):
         from gptme.llm import _stream
@@ -2018,8 +2030,11 @@ class TestMaxTokensEnvOverride:
             max_tokens=None,
             temperature=None,
             top_p=None,
+            *,
+            max_tokens_explicit=False,
         ):
             captured["max_tokens"] = max_tokens
+            captured["max_tokens_explicit"] = max_tokens_explicit
             if False:
                 yield ""
             return {"model": model}
@@ -2036,6 +2051,7 @@ class TestMaxTokensEnvOverride:
         assert list(wrapper) == []
         assert wrapper.metadata == {"model": "openrouter/anthropic/claude-haiku-4-5"}
         assert captured["max_tokens"] == 4096
+        assert captured["max_tokens_explicit"] is True
 
     def test_stream_ignores_env_override_for_openai(self, monkeypatch):
         from gptme.llm import _stream
@@ -2051,8 +2067,11 @@ class TestMaxTokensEnvOverride:
             max_tokens=None,
             temperature=None,
             top_p=None,
+            *,
+            max_tokens_explicit=False,
         ):
             captured["max_tokens"] = max_tokens
+            captured["max_tokens_explicit"] = max_tokens_explicit
             if False:
                 yield ""
             return {"model": model}
@@ -2069,3 +2088,4 @@ class TestMaxTokensEnvOverride:
         assert list(wrapper) == []
         assert wrapper.metadata == {"model": "openai/gpt-4o-mini"}
         assert captured["max_tokens"] is None
+        assert captured["max_tokens_explicit"] is False
