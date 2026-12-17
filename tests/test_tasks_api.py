@@ -6,6 +6,7 @@ and the Flask API endpoints for task management.
 
 import errno
 import json
+import os
 from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import patch
@@ -339,6 +340,40 @@ class TestTaskPersistence:
             assert loaded is not None
             assert loaded.content == "Updated"
             assert loaded.status == "active"
+
+    def test_save_fsyncs_file_before_rename_and_directory_after(self, tmp_path: Path):
+        """Data must be durable before os.replace, and the rename itself synced."""
+        events: list[str] = []
+        real_fsync = os.fsync
+        real_replace = os.replace
+
+        def fake_fsync(fd: int) -> None:
+            events.append("fsync")
+            real_fsync(fd)
+
+        def fake_replace(src, dst) -> None:
+            events.append("replace")
+            real_replace(src, dst)
+
+        def fake_fsync_dir(directory: Path) -> None:
+            events.append(f"fsync_dir:{directory}")
+
+        task = Task(
+            id="fsync-test",
+            content="Durable",
+            created_at="2026-01-01T00:00:00Z",
+            status="pending",
+            target_type="stdout",
+        )
+        with (
+            patch("gptme.server.tasks_api.get_tasks_dir", return_value=tmp_path),
+            patch("gptme.server.tasks_api.os.fsync", fake_fsync),
+            patch("gptme.server.tasks_api.os.replace", fake_replace),
+            patch("gptme.server.tasks_api.fsync_directory", fake_fsync_dir),
+        ):
+            save_task(task)
+
+        assert events == ["fsync", "replace", f"fsync_dir:{tmp_path}"]
 
     def test_list_tasks_empty(self, tmp_path: Path):
         with patch("gptme.server.tasks_api.get_tasks_dir", return_value=tmp_path):
