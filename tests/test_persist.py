@@ -201,6 +201,33 @@ def test_cli_option_rejects_bad_duration_and_leaves_deadline_alone(monkeypatch):
     assert "GPTME_SESSION_DEADLINE" not in os.environ
 
 
+def test_cli_ignores_invalid_persist_env_on_unrelated_commands():
+    """Ambient GPTME_PERSIST=soon must not break --version (gptme/gptme#6426)."""
+    from click.testing import CliRunner
+
+    from gptme.__version__ import __version__
+
+    result = CliRunner().invoke(
+        gptme_main, ["--version"], env={"GPTME_PERSIST": "soon"}
+    )
+    assert result.exit_code == 0, result.output
+    # Click 8.2+ mixes streams in result.output; stdout stays script-usable.
+    assert result.stdout == f"{__version__}\n"
+    assert "ignoring invalid GPTME_PERSIST='soon'" in result.stderr
+
+
+def test_apply_persist_warns_and_ignores_invalid_env():
+    import click
+    from click.core import ParameterSource
+
+    from gptme.cli.persist_option import _apply_persist
+
+    ctx = click.Context(click.Command("main"))
+    param = click.Option(["--persist"])
+    ctx.set_parameter_source("persist", ParameterSource.ENVIRONMENT)
+    assert _apply_persist(ctx, param, "soon") is None
+
+
 def _manager(tmp_path, messages: list[Message]):
     from gptme.logmanager import LogManager
 
