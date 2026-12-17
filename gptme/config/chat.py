@@ -236,7 +236,9 @@ class ChatConfig:
                 # so the chat can still be opened and repaired via the API.
                 logger.warning(
                     "chat.name in %s is not a string (%s); ignoring and using default",
-                    path_with_tilde(_logdir / "config.toml") if _logdir else "chat config",
+                    path_with_tilde(_logdir / "config.toml")
+                    if _logdir
+                    else "chat config",
                     type(name).__name__,
                 )
                 chat_data["name"] = None

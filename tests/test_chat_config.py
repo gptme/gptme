@@ -334,6 +334,7 @@ def test_chat_config_name_from_dict_validation(tmp_path: Path):
     Otherwise it is saved and later causes conversation search to 500 for every
     caller when code does ``conv.name.lower()``.
     """
+
     def fresh():
         config = ChatConfig(_logdir=tmp_path)
         return config.to_dict()
