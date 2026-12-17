@@ -265,4 +265,19 @@ describe('RightSidebarContent', () => {
     );
     expect(screen.getByTestId('workspace-tab-settings')).toHaveFocus();
   });
+
+  it('keeps keyboard focus on a tab after Alt+ArrowRight moves it', () => {
+    act(() => {
+      openRightSidebarTab('settings');
+      openRightSidebarTab('artifacts');
+    });
+    render(<RightSidebarContent conversationId="conv-1" activeTab="artifacts" />);
+    const settings = screen.getByTestId('workspace-tab-settings');
+    settings.focus();
+
+    // The keyed node is re-inserted; React restores focus to it at commit.
+    fireEvent.keyDown(settings, { key: 'ArrowRight', altKey: true });
+    expect(rightSidebarOpenTabs$.get()).toEqual(['artifacts', 'settings']);
+    expect(screen.getByTestId('workspace-tab-settings')).toHaveFocus();
+  });
 });

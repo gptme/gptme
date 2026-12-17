@@ -75,6 +75,17 @@ export const closeRightSidebarTab = (panelId: RightSidebarPanelId) => {
   }
 };
 
+/**
+ * Mobile right-sheet open/close. Dismissing the Step sheet also drops its tab; otherwise a
+ * dead Step tab (empty placeholder) would sit beside the next panel the user opens.
+ */
+export const setRightSidebarSheetOpen = (open: boolean) => {
+  rightSidebarVisible$.set(open);
+  if (!open && rightSidebarActiveTab$.peek() === 'step') {
+    closeRightSidebarTab('step');
+  }
+};
+
 /** Reorder open tabs in the right workspace. */
 export const reorderRightSidebarTabs = (fromIndex: number, toIndex: number) => {
   const current = rightSidebarOpenTabs$.peek();

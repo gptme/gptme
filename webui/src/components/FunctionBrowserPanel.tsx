@@ -83,16 +83,20 @@ export function FunctionBrowserPanel({
     setSelectedToolName(null);
     setQuery('');
     startLoad();
-    window.addEventListener('focus', startLoad);
-    window.addEventListener('online', startLoad);
+    // Hidden panels stay mounted; they refetch on reactivation instead of on window events.
+    const startLoadIfActive = () => {
+      if (panelActiveRef.current) startLoad();
+    };
+    window.addEventListener('focus', startLoadIfActive);
+    window.addEventListener('online', startLoadIfActive);
     const timer = window.setInterval(() => {
       if (panelActiveRef.current && !fetchControllerRef.current) startLoad();
     }, 10_000);
     return () => {
       fetchControllerRef.current?.abort();
       window.clearInterval(timer);
-      window.removeEventListener('focus', startLoad);
-      window.removeEventListener('online', startLoad);
+      window.removeEventListener('focus', startLoadIfActive);
+      window.removeEventListener('online', startLoadIfActive);
     };
   }, [startLoad]);
 

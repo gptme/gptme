@@ -51,11 +51,10 @@ import {
   rightSidebarVisible$,
   rightSidebarActiveTab$,
   rightSidebarOpenTabs$,
-  selectedStep$,
-  selectedToolBlock$,
   leftSidebarCollapsed$,
   setLeftPanelRef,
   setRightPanelRef,
+  setRightSidebarSheetOpen,
 } from '@/stores/sidebar';
 import { useTasksQuery, useTaskQuery, useCreateTaskMutation } from '@/stores/tasks';
 import { getPrimaryClient } from '@/stores/serverClients';
@@ -810,14 +809,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         {currentSection === 'chat' && (
           <Sheet
             open={rightVisible && !!rightActiveTab && !!currentConversation}
-            onOpenChange={(open) => {
-              rightSidebarVisible$.set(open);
-              if (!open && rightSidebarActiveTab$.peek() === 'step') {
-                selectedStep$.set(null);
-                selectedToolBlock$.set(null);
-                rightSidebarActiveTab$.set(null);
-              }
-            }}
+            onOpenChange={setRightSidebarSheetOpen}
           >
             {stepOnlyWorkspace ? (
               <SheetContent

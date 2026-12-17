@@ -138,3 +138,26 @@ it('reloads the frame when the launcher re-opens the URL it is already showing',
   expect(rightSidebarBrowserUrl$.get()).toBeNull();
   expect(screen.queryByText('stale error')).not.toBeInTheDocument();
 });
+
+it('loads a launcher-opened URL once on first mount instead of reloading the fresh frame', () => {
+  rightSidebarBrowserUrl$.set('http://localhost:3000/');
+  const loads = new Set<HTMLIFrameElement>();
+  const observer = new MutationObserver(() => {});
+  observer.observe(document.body, { childList: true, subtree: true });
+  mount();
+  for (const record of observer.takeRecords()) {
+    record.addedNodes.forEach((node) => {
+      const frames =
+        node instanceof HTMLIFrameElement
+          ? [node]
+          : Array.from((node as Element).querySelectorAll('iframe'));
+      frames.forEach((frame) => loads.add(frame));
+    });
+  }
+  observer.disconnect();
+
+  // One iframe was inserted for the one navigation; the same-URL reload branch is only for
+  // a frame that was already showing the page before the launcher asked for it again.
+  expect(loads.size).toBe(1);
+  expect(rightSidebarBrowserUrl$.get()).toBeNull();
+});

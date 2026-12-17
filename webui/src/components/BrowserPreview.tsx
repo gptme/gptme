@@ -44,22 +44,27 @@ export const BrowserPreview: FC<Props> = ({ defaultUrl = 'http://localhost:8080'
   const nextMessageId = useRef(0);
 
   const currentUrlRef = useRef(currentUrl);
+  // A URL that was already requested when this component mounted is the first load, not a re-open.
+  const mountRequestRef = useRef(requestedUrl);
   useEffect(() => {
     currentUrlRef.current = currentUrl;
   }, [currentUrl]);
 
   // Sync URL when opened from the workspace `+` launcher (consume and clear so re-opening the same URL works)
   useEffect(() => {
-    if (requestedUrl) {
-      setInputValue(requestedUrl);
-      // The frame may have navigated away from `currentUrl`; an unchanged `src` would not reload it.
-      if (requestedUrl === currentUrlRef.current) {
-        setLogs([]);
-        setFrameKey((key) => key + 1);
-      }
-      setCurrentUrl(requestedUrl);
-      rightSidebarBrowserUrl$.set(null);
+    if (!requestedUrl) {
+      mountRequestRef.current = null;
+      return;
     }
+    setInputValue(requestedUrl);
+    // The frame may have navigated away from `currentUrl`; an unchanged `src` would not reload it.
+    // Skip it on the mount-time request: that frame has only just started its first load.
+    if (requestedUrl === currentUrlRef.current && requestedUrl !== mountRequestRef.current) {
+      setLogs([]);
+      setFrameKey((key) => key + 1);
+    }
+    setCurrentUrl(requestedUrl);
+    rightSidebarBrowserUrl$.set(null);
   }, [requestedUrl]);
 
   // Clear logs when URL changes
