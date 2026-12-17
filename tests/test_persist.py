@@ -389,6 +389,63 @@ def test_retry_re_yields_when_compacted_view_dropped_the_instruction(
     assert count_pushbacks(current_episode(manager.history_log.messages)) == 1
 
 
+def test_tool_output_that_mentions_the_budget_is_not_a_pushback(monkeypatch):
+    """A tool result printing the budget text is not a saved pushback.
+
+    It is a system message after the last assistant message, but it carries a
+    ``call_id`` and no ``persist_pushback`` metadata. Reading it as a pushback
+    made ``early_complete_pushback`` drop a marker that did not exist and raise
+    ``IndexError``; the hook registry swallowed that and skipped verification.
+    """
+    monkeypatch.setenv("GPTME_PERSIST", "2h")
+    episode = [
+        _m("user", "task"),
+        _m("assistant", COMPLETE, 1),
+        Message(
+            "system",
+            "Persistence budget: 2h of 2h remains",
+            timestamp=_at(1),
+            call_id="call-1",
+        ),
+    ]
+    pushback = early_complete_pushback(episode, T0, _at(1))
+    assert pushback is not None
+    assert "re-read the original request" in pushback.content
+
+
+def test_tool_output_does_not_suppress_the_pushback_yield(tmp_path, monkeypatch):
+    """The complete hook still pushes back when a tool printed the budget text.
+
+    Same reply runs a shell command that prints ``Persistence budget:`` and then
+    calls ``complete``. The prepared snapshot contains that output, but it is
+    not the persisted instruction, so the pushback must still be yielded.
+    """
+    monkeypatch.setenv("GPTME_PERSIST", "2h")
+    messages = [
+        _m("user", "task"),
+        _m(
+            "assistant",
+            "Checking.\n```shell\necho 'Persistence budget: 2h'\n```\n" + COMPLETE,
+            1,
+        ),
+        Message(
+            "system",
+            "Persistence budget: 2h of 2h remains",
+            timestamp=_at(1),
+            call_id="call-1",
+        ),
+    ]
+    out = _run_hook(
+        messages,
+        1,
+        monkeypatch,
+        manager=_manager(tmp_path / "owner", messages),
+    )
+    assert len(out) == 1
+    assert isinstance(out[0], Message)
+    assert "re-read the original request" in out[0].content
+
+
 def test_no_owning_log_means_no_pushback(monkeypatch):
     """Without a log to record markers in the cap could never fire: fail open."""
     from gptme.logmanager import LogManager
