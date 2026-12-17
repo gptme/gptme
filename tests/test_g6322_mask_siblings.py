@@ -348,6 +348,17 @@ def test_attached_env_and_uppercase_dsn_fields(args, expected):
             ["-eREGISTRY_CREDENTIALS=password=sekrit123 host=db"],
             ["-eREGISTRY_CREDENTIALS=password=*** host=db"],
         ),
+        # semicolon-delimited (ODBC-style) value under a credential name
+        (
+            "docker",
+            ["SQL_CREDENTIALS=Password=sekrit123;Server=db"],
+            ["SQL_CREDENTIALS=Password=***;Server=db"],
+        ),
+        (
+            "docker",
+            ["-eDB_CREDENTIALS=Server=db;Password=sekrit123"],
+            ["-eDB_CREDENTIALS=Server=db;Password=***"],
+        ),
         # a credential-named flag gets the masking the other flags get
         (
             "x",
