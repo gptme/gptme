@@ -1444,22 +1444,29 @@ def _is_key_material(value: str) -> bool:
         load_pem_private_key,
         load_ssh_private_key,
     )
+    from cryptography.x509 import load_pem_x509_certificate
 
     normalized = value.replace("\\r\\n", "\n").replace("\\n", "\n")
+    has_key = False
     for block in re.finditer(_PEM_BLOCK, normalized):
-        # ssh-keygen's default container is not read by load_pem_private_key
-        load = (
-            load_ssh_private_key
-            if block[1] == "OPENSSH PRIVATE KEY"
-            else load_pem_private_key
-        )
         try:
+            if block[1] == "CERTIFICATE":
+                # a key+certificate bundle: the certificate must parse too
+                load_pem_x509_certificate(block[0].encode())
+                continue
+            # ssh-keygen's default container is not read by load_pem_private_key
+            load = (
+                load_ssh_private_key
+                if block[1] == "OPENSSH PRIVATE KEY"
+                else load_pem_private_key
+            )
             load(block[0].encode(), password=None)
+            has_key = True
         except (ValueError, TypeError, UnsupportedAlgorithm):
             # Includes encrypted keys we cannot validate without a password.
             # Shape alone is never permission to hide a command operand.
             return False
-    return True
+    return has_key
 
 
 def _mask_value(value: str, *, pem_shape: bool = True) -> str:
@@ -1708,8 +1715,9 @@ def _mask_argument(arg: str, container: bool = False) -> str:
         if not secret_name:
             return _mask_labeled_secret_shapes(arg, label, value)
         if _names_non_secret(name):
-            # names a hook, plugin or credentials path: a PEM under it is a path
-            return _mask_secret_shapes_in_arg(arg)
+            # names a hook, plugin or credentials path: a PEM-shaped value under
+            # it may be a script, but a parsed private key cannot be one
+            return _mask_labeled_secret_shapes(arg, label, value)
         if _may_be_code(value):
             # "PGPASSWORD=x ./run.sh" may be a command line; a real key body is
             # still hidden

@@ -1232,6 +1232,31 @@ _ARG_PEM = (
 )
 
 
+def _real_cert_pem() -> str:
+    """A self-signed certificate that parses, for a key+certificate bundle."""
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+    from cryptography.x509.oid import NameOID
+
+    key = ed25519.Ed25519PrivateKey.generate()
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test")])
+    now = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .sign(key, None)
+    )
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+
 @pytest.mark.parametrize(
     ("args", "hidden"),
     [
@@ -1243,6 +1268,12 @@ _ARG_PEM = (
         ([_ARG_PEM.replace("IP////", "IP\n////")], True),
         (["FOO=" + _ARG_PEM], True),
         (["--data=" + _ARG_PEM], True),
+        # a parsed key is not a script path, whatever the env name says
+        (["AUTH_HOOK=" + _ARG_PEM], True),
+        (["GOOGLE_APPLICATION_CREDENTIALS=" + _ARG_PEM], True),
+        # key+certificate bundles, positional and under a credential flag
+        ([_ARG_PEM + "\n" + _real_cert_pem()], True),
+        (["--tls-key", _ARG_PEM + "\n" + _real_cert_pem()], True),
         (["host", "Password={x;./evil.sh;z}"], False),
         (["host=db password={x;./evil.sh}"], False),
         (["Server=db;Password={x;./evil.sh;z}"], False),
