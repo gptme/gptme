@@ -377,3 +377,37 @@ def test_attached_env_and_uppercase_dsn_fields(args, expected):
 )
 def test_credential_named_connection_strings(command, args, expected):
     assert shown(command, args) == expected
+
+
+# --- review findings on 481681dd1 (P2 x2) -----------------------------------
+_WEBHOOK = "https://hooks.slack.com/services/T0/B0/abcSecretXyz"
+
+
+def test_webhook_url_under_hook_named_arg_masked():
+    # "hook" names a script elsewhere, but a webhook URL carries its secret in
+    # the path: SLACK_AUTH_HOOK=<url> must not be shown
+    out = " ".join(shown("run-server", [f"SLACK_AUTH_HOOK={_WEBHOOK}"]))
+    assert "abcSecretXyz" not in out
+
+
+def test_hook_name_gate_depends_on_url_value():
+    assert m._names_non_secret("AUTH_HOOK", "./evil.sh")
+    assert not m._names_non_secret("SLACK_AUTH_HOOK", _WEBHOOK)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Server=x;Password={/Gx9+abc=}",
+        "host=db password='/Gx9+abc'",
+    ],
+)
+def test_quoted_base64_password_starting_with_slash_masked(value):
+    out = m._mask_connection_secrets(value)
+    assert "Gx9" not in out
+    assert "Gx9" not in " ".join(shown("mcp-server-postgres", [value]))
+
+
+def test_quoted_absolute_script_path_still_visible():
+    v = "host=db password='/usr/local/bin/evil.sh'"
+    assert m._mask_connection_secrets(v) == v

@@ -1360,7 +1360,7 @@ def _may_be_code(value: str) -> bool:
         return True
     for m in re.finditer(r"""["']([^"']*)["']|\{([^{}]*)\}""", rest):
         inner = m[1] if m[1] is not None else m[2]
-        if inner and _looks_like_path(inner):
+        if inner and _looks_like_script_path(inner):
             return True
     return False
 
@@ -1383,6 +1383,17 @@ def _looks_like_path(value: str) -> bool:
     )
 
 
+def _looks_like_script_path(value: str) -> bool:
+    """A path that may be run: an absolute one with ``+`` or ``=`` is base64.
+
+    About 1 in 64 random base64 secrets starts with ``/``, and ``+`` and ``=``
+    never appear in a path a shell would execute from a plain quoted value.
+    """
+    if value.startswith("/") and ("+" in value or "=" in value):
+        return False
+    return _looks_like_path(value)
+
+
 def _quoted_or_braced_is_code(secret: str) -> bool:
     """True if quotes/braces wrap a path or other text that may be code.
 
@@ -1397,7 +1408,7 @@ def _quoted_or_braced_is_code(secret: str) -> bool:
     if not (_PLAIN_QUOTED_RE.fullmatch(secret) or _PLAIN_BRACED_RE.fullmatch(secret)):
         return True
     # do not call _may_be_code on the wrapper: "{secret}" has "{}" code chars
-    return _looks_like_path(interior) or _may_be_code(interior)
+    return _looks_like_script_path(interior) or _may_be_code(interior)
 
 
 def _mask(value: str) -> str:
@@ -1611,7 +1622,7 @@ def _is_fused_credential_env_name(name: str) -> bool:
     )
 
 
-def _names_non_secret(key: str) -> bool:
+def _names_non_secret(key: str, value: str = "") -> bool:
     """True if env ``key`` is named as something about a credential, not as one.
 
     "TOKEN_COMMAND" or "KEY_FILE": the flag rule's non-value suffixes.
@@ -1623,7 +1634,8 @@ def _names_non_secret(key: str) -> bool:
     words = _name_words(key)
     suffixes = _NON_VALUE_SUFFIXES - _SECRET_BEARING_SUFFIXES
     if words and words[-1] in suffixes:
-        return True
+        # "hook" is also a webhook, whose secret is in the URL path
+        return not (words[-1] == "hook" and "://" in value)
     return key.lower() in _CREDENTIAL_PATH_NAMES
 
 
@@ -1753,7 +1765,7 @@ def _mask_argument(arg: str, container: bool = False) -> str:
         secret_name = _is_secret_env_name(name)
         if not secret_name:
             return _mask_labeled_secret_shapes(arg, label, value)
-        if _names_non_secret(name):
+        if _names_non_secret(name, value):
             # names a hook, plugin or credentials path: a PEM-shaped value under
             # it may be a script, but a parsed private key cannot be one
             return _mask_labeled_secret_shapes(arg, label, value)
@@ -1886,7 +1898,9 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
         entries = []
         for key, value in server.env.items():
             secret_shapes = not (
-                is_code_env(key) or is_package_source_env(key) or _names_non_secret(key)
+                is_code_env(key)
+                or is_package_source_env(key)
+                or _names_non_secret(key, value)
             )
             credential = secret_shapes and bool(_CREDENTIAL_NAME_RE.search(key))
             # a private key is not code, though it starts with "-". Only under a
@@ -1919,7 +1933,7 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
                 visible = code or "env" in changed or workspace_value or plugin_path
                 if _CREDENTIAL_NAME_RE.search(key) and not workspace_value:
                     # "TOKEN_COMMAND" names what the server runs or reads
-                    visible = code or _names_non_secret(key)
+                    visible = code or _names_non_secret(key, value)
                 if not visible:
                     entries.append(f"{sanitize_for_prompt(key)} (value hidden)")
                     continue
