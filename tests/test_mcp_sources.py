@@ -69,8 +69,10 @@ def _tool_definition(**kwargs: Any) -> Tool:
         ),
         # declared as a write: not a source
         (_tool_definition(annotations=ToolAnnotations(readOnlyHint=False)), []),
+        # destructive without a readOnlyHint: also a write, not a source
+        (_tool_definition(annotations=ToolAnnotations(destructiveHint=True)), []),
     ],
-    ids=["read-only", "undeclared", "write"],
+    ids=["read-only", "undeclared", "write", "destructive"],
 )
 def test_mcp_result_declares_its_source(
     definition: Tool, expected: list[dict[str, Any]]

@@ -286,7 +286,7 @@ export const ConversationSummary: FC<Props> = ({ conversationId, serverId }) => 
       <PopoverContent
         side="left"
         align="start"
-        className="w-80 divide-y p-3"
+        className="max-h-[var(--radix-popover-content-available-height)] w-80 divide-y overflow-y-auto p-3"
         data-testid="conversation-summary"
       >
         <Section

@@ -250,7 +250,10 @@ function buildProviders(messages: Message[], logOffset: number): ProviderSummary
 
   messages.forEach((message, localIndex) => {
     if (message.role === 'user') {
-      if (!message.metadata?.harness_nudge) requestedBy = requestPreview(message);
+      const meta = message.metadata;
+      const generated =
+        meta?.harness_nudge || meta?.context_only || meta?.compaction_checkpoint_view;
+      if (!generated) requestedBy = requestPreview(message);
       return;
     }
     const declared = message.metadata?.sources;

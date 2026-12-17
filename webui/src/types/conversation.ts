@@ -35,6 +35,10 @@ export interface MessageMetadata {
   sources?: SourceDescriptor[];
   /** Set on user-role messages the harness sent itself (completion nudges). */
   harness_nudge?: boolean;
+  /** Set on generated user messages that are context for the model, not a request. */
+  context_only?: boolean;
+  /** Set on the user message that starts a compaction checkpoint turn. */
+  compaction_checkpoint_view?: string;
 }
 
 export interface Message {

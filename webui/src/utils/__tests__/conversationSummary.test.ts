@@ -251,6 +251,23 @@ describe('buildConversationSummary', () => {
       metadata: { tool: `${provider}.x`, sources: [{ provider, label, read_only }] },
     });
 
+    it('does not mistake generated user messages for the request', () => {
+      const { providers } = buildConversationSummary(
+        [
+          user('How did I spend Monday?'),
+          { ...user('{"mcp_servers": []}'), metadata: { context_only: true } },
+          declared('activitywatch', 'Query events', true),
+          { ...user('Write a checkpoint'), metadata: { compaction_checkpoint_view: 'v1' } },
+          declared('activitywatch', 'List buckets', true),
+        ],
+        0
+      );
+      expect(providers[0].lookups.map((l) => l.requestedBy)).toEqual([
+        'How did I spend Monday?',
+        'How did I spend Monday?',
+      ]);
+    });
+
     it('groups lookups by provider with the turn that asked, newest first', () => {
       const { providers } = buildConversationSummary(
         [
