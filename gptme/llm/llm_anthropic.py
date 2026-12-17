@@ -1557,7 +1557,7 @@ def _stream_with_client(
         yield "".join(native_pending)
 
     # Return the captured metadata (accessible via StopIteration.value)
-    return _stamp_served_model(
+    metadata = _stamp_served_model(
         _stamp_reasoning_effort(
             captured_metadata,
             model,
@@ -1566,6 +1566,14 @@ def _stream_with_client(
         model,
         served_model,
     )
+    if stop_reason in _TRUNCATED_STOP_REASONS:
+        logger.warning(
+            "Anthropic stream ended with stop_reason=%s; output may be truncated",
+            stop_reason,
+        )
+        metadata = metadata or {"model": model}
+        metadata["incomplete"] = True
+    return metadata
 
 
 def _thinking_checksum(thinking: str) -> str:
