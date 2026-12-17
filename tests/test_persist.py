@@ -327,6 +327,28 @@ def test_pushback_instruction_stays_in_provider_context(tmp_path, monkeypatch):
     assert any("re-read the original request" in m.content for m in resumed_prepared)
 
 
+def test_pushback_instruction_is_hidden_from_chat_output(tmp_path, monkeypatch):
+    """The persisted instruction is provider-visible, not terminal output.
+
+    The hidden ``ui_only`` stub this replaced was display-only. Persisting the
+    text must not turn a harness nag into chat output (or ``/log`` clutter);
+    ``hide`` is display-only, so ``prepare_messages`` still keeps it.
+    """
+    from unittest.mock import patch
+
+    monkeypatch.setenv("GPTME_PERSIST", "2h")
+    manager = _manager(tmp_path, [_m("user", "task"), *_complete_turn(1)])
+    # The hook appends through LogManager.append, which prints unless hidden.
+    with patch("gptme.message.console") as mock_console:
+        out = _run_hook(manager.log.messages, 1, monkeypatch, manager=manager)
+    assert len(out) == 1
+    instruction = out[0]
+    assert isinstance(instruction, Message)
+    assert instruction.hide is True
+    assert instruction.quiet is False
+    mock_console.print.assert_not_called()
+
+
 def test_retry_of_a_pushed_back_call_is_pushed_back_again(tmp_path, monkeypatch):
     """A context-window retry re-runs the hook for the same ``complete`` call.
 
