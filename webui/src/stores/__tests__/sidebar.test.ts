@@ -55,6 +55,32 @@ describe('mobile right sheet dismissal', () => {
     expect(state.rightSidebarActiveTab$.get()).toBe('settings');
   });
 
+  it('drops a background Step tab holding a tool block when the sheet is dismissed', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const state = require('../sidebar') as typeof Sidebar;
+    state.openToolBlockInPanel({ conversationId: 'c', blockIndex: 0, lang: 'shell', text: 'ls' });
+    state.openRightSidebarTab('settings');
+    expect(state.selectedToolBlock$.get()).not.toBeNull();
+
+    state.setRightSidebarSheetOpen(false);
+    state.openRightSidebarTab('settings');
+    expect(state.rightSidebarOpenTabs$.get()).toEqual(['settings']);
+    expect(state.selectedToolBlock$.get()).toBeNull();
+  });
+
+  it('drops a background Step tab holding a tool block when the sheet is dismissed', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const state = require('../sidebar') as typeof Sidebar;
+    state.openToolBlockInPanel({ conversationId: 'c', blockIndex: 0, lang: 'shell', text: 'ls' });
+    state.openRightSidebarTab('settings');
+    expect(state.selectedToolBlock$.get()).not.toBeNull();
+
+    state.setRightSidebarSheetOpen(false);
+    state.openRightSidebarTab('settings');
+    expect(state.rightSidebarOpenTabs$.get()).toEqual(['settings']);
+    expect(state.selectedToolBlock$.get()).toBeNull();
+  });
+
   it('keeps non-Step tabs open when a non-Step sheet is dismissed', () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const state = require('../sidebar') as typeof Sidebar;

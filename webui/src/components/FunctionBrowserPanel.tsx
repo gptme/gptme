@@ -76,7 +76,8 @@ export function FunctionBrowserPanel({
   useEffect(() => {
     const wasActive = panelActiveRef.current;
     panelActiveRef.current = panelActive;
-    if (panelActive && !wasActive) startLoadRef.current();
+    // Like the timer, never replace a request that is still in flight.
+    if (panelActive && !wasActive && !fetchControllerRef.current) startLoadRef.current();
   }, [panelActive]);
 
   useEffect(() => {

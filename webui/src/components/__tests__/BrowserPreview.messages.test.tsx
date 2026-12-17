@@ -141,23 +141,29 @@ it('reloads the frame when the launcher re-opens the URL it is already showing',
 
 it('loads a launcher-opened URL once on first mount instead of reloading the fresh frame', () => {
   rightSidebarBrowserUrl$.set('http://localhost:3000/');
-  const loads = new Set<HTMLIFrameElement>();
-  const observer = new MutationObserver(() => {});
-  observer.observe(document.body, { childList: true, subtree: true });
-  mount();
-  for (const record of observer.takeRecords()) {
-    record.addedNodes.forEach((node) => {
-      const frames =
-        node instanceof HTMLIFrameElement
-          ? [node]
-          : Array.from((node as Element).querySelectorAll('iframe'));
-      frames.forEach((frame) => loads.add(frame));
-    });
-  }
-  observer.disconnect();
+  // React attaches every iframe it creates with one of these; a replacement frame is a second one.
+  const attached = new Set<Node>();
+  const { appendChild, insertBefore } = Node.prototype;
+  const track = (node: Node) => {
+    if (node instanceof HTMLIFrameElement) attached.add(node);
+    else if (node instanceof Element)
+      node.querySelectorAll('iframe').forEach((f) => attached.add(f));
+  };
+  jest.spyOn(Node.prototype, 'appendChild').mockImplementation(function (this: Node, node: Node) {
+    track(node);
+    return appendChild.call(this, node);
+  });
+  jest.spyOn(Node.prototype, 'insertBefore').mockImplementation(function (
+    this: Node,
+    node: Node,
+    ref: Node | null
+  ) {
+    track(node);
+    return insertBefore.call(this, node, ref);
+  });
 
-  // One iframe was inserted for the one navigation; the same-URL reload branch is only for
-  // a frame that was already showing the page before the launcher asked for it again.
-  expect(loads.size).toBe(1);
+  mount();
+
+  expect(attached.size).toBe(1);
   expect(rightSidebarBrowserUrl$.get()).toBeNull();
 });

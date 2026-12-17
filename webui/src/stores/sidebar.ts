@@ -81,7 +81,8 @@ export const closeRightSidebarTab = (panelId: RightSidebarPanelId) => {
  */
 export const setRightSidebarSheetOpen = (open: boolean) => {
   rightSidebarVisible$.set(open);
-  if (!open && rightSidebarActiveTab$.peek() === 'step') {
+  // Also when Step is only a background tab: hiding the sheet already dropped its snapshot.
+  if (!open && rightSidebarOpenTabs$.peek().includes('step')) {
     closeRightSidebarTab('step');
   }
 };
