@@ -619,7 +619,12 @@ def _complete_hook(
                     # yields live only in this generation's copy (gptme#6427).
                     if not already_pushed_back(episode):
                         owner.append(pushback)
-                    yield pushback
+                    # A retry of this same complete rebuilds from the log, which
+                    # already has the instruction. Yield only when this snapshot
+                    # dropped it (compaction). Returning without raising still
+                    # continues the session.
+                    if not already_pushed_back(messages):
+                        yield pushback
                     return
             # Run completion verification if configured or safely inferred.
             verify_cfg = _select_verify_command(messages, workspace)
