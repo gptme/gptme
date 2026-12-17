@@ -69,6 +69,8 @@ from ..dirs import (
 )
 from .display import redact_url, server_sources, session_changes
 from .launch_code import is_code_env, is_package_source_env
+from .pem import is_key_material as _is_key_material
+from .pem import is_pem_blocks as _is_pem_blocks
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -1272,11 +1274,20 @@ _CREDENTIAL_WORDS = frozenset(
 _NON_VALUE_SUFFIXES = frozenset(
     # "header": the value is a whole header, which is matched as a labelled pair
     "command cmd file path dir url uri env var name id type mode header helper "
-    "stdin script process exec program".split()
+    "stdin script process exec program hook plugin".split()
 )
+# env-only: last word names a credentials *file* (GOOGLE_APPLICATION_CREDENTIALS).
+# Not a flag suffix: "--credentials=x" still takes a secret.
+# env-only: names a credentials *file*, not the credential. Exact names only:
+# generalising to every "*_CREDENTIALS" key exposed inline credentials.
+_CREDENTIAL_PATH_NAMES = frozenset({"google_application_credentials"})
 # suffixes whose value can be the secret itself, so an env key ending in one
 # stays hidden (a webhook URL, a whole "Bearer x" header)
 _SECRET_BEARING_SUFFIXES = frozenset("url uri header".split())
+# non-value suffixes saying the value is run, not merely named
+_CODE_NAME_SUFFIXES = frozenset(
+    "command cmd script process exec program hook plugin".split()
+)
 # a flag starting with one of these is a switch ("--no-token", "--with-token")
 # and takes no value
 _SWITCH_PREFIXES = frozenset(
@@ -1299,20 +1310,11 @@ _CODE_FLAG_RE = re.compile(r"-[A-Za-z]{0,3}c|-e|-r|--eval|eval")
 _CONTAINER_RUNNERS = {"docker", "podman", "nerdctl"}
 # a value with any of these may be code, so the load prompt shows it as is
 _CODE_CHARS_RE = re.compile(r"[(){};|&$`<>\s]")
+# a value that starts as a URL
+_URL_START_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 # Secret shapes recognised in env values before the code rule. Both are narrow,
 # and apply only to keys named as holding such a secret: an ordinary or code key
 # is not at risk of having its value hidden by them.
-# Private keys: nothing but PEM blocks, one or more, each with the encrypted-key
-# headers if it has them
-_PEM_BLOCK = (
-    r"-----BEGIN ([A-Z0-9 ]+)-----\r?\n"
-    r"(?:Proc-Type: [0-9]+,[A-Z-]+\r?\n)?"
-    r"(?:DEK-Info: [A-Za-z0-9-]+,[0-9A-Fa-f]+\r?\n)?"
-    r"(?:\r?\n)?"
-    r"(?:[A-Za-z0-9+/]+={0,2}\r?\n)+"
-    r"-----END \1-----"
-)
-_PEM_BLOCKS_RE = re.compile(rf"\s*(?:{_PEM_BLOCK}\s*)+")
 # A credential field of a connection string ("...;AccountKey=x"): the whole value
 # has to be ";"-separated "name=value" segments without these characters
 _SHELL_CHARS_RE = re.compile(r"[|&$`()<>\r\n]")
@@ -1324,8 +1326,25 @@ _SEGMENT_RE = re.compile(
 # backslash, another quote, ";") differently than a connection string does
 _PLAIN = r"[A-Za-z0-9._+/=@:!%^*~-]*"
 _PLAIN_QUOTED_RE = re.compile(rf""""{_PLAIN}"|'{_PLAIN}'""")
+_PLAIN_BRACED_RE = re.compile(rf"\{{{_PLAIN}\}}")
+
+
+def _may_be_braced(secret: str) -> bool:
+    """True if braces in ``secret`` wrap it or could be expanded by a shell.
+
+    A lone or literal brace is an ordinary character of a generated password.
+    """
+    return secret.startswith("{") or (
+        "{" in secret and "}" in secret and ("," in secret or ".." in secret)
+    )
+
+
 # a space-separated (libpq) connection string field: "host=h password=x"
-_KEYWORD_PAIR_RE = re.compile(rf"(?P<name>[A-Za-z_][A-Za-z0-9_]*)=(?P<value>{_PLAIN})")
+# quoted/braced interiors stay in _PLAIN, so "password='x ./evil.sh'" is not a pair
+_KEYWORD_PAIR_RE = re.compile(
+    rf"(?P<name>[A-Za-z_][A-Za-z0-9_]*)="
+    rf"(?P<value>{_PLAIN}|\"{_PLAIN}\"|'{_PLAIN}'|\{{{_PLAIN}\}})"
+)
 _CONNECTION_SECRET_NAMES = frozenset(
     "password sslpassword pwd accountkey sharedaccesskey secret token".split()
 )
@@ -1341,10 +1360,64 @@ _URL_PARAM_RE = re.compile(r"([?&#])([^=&#]*)=([^&#]+)")
 def _may_be_code(value: str) -> bool:
     """True if ``value`` looks like an option or a command line, not a credential.
 
-    The space after an auth scheme ("Bearer x") does not count.
+    The space after an auth scheme ("Bearer x") does not count. A quoted or
+    braced path (``password="./evil.sh"``) also counts: ``_PLAIN`` includes
+    ``/`` and ``.``, so those interiors are not code characters on their own.
     """
     rest = _AUTH_SCHEME_RE.sub("", value)
-    return rest.startswith("-") or bool(_CODE_CHARS_RE.search(rest))
+    if rest.startswith("-") or bool(_CODE_CHARS_RE.search(rest)):
+        return True
+    for m in re.finditer(r"""["']([^"']*)["']|\{([^{}]*)\}""", rest):
+        inner = m[1] if m[1] is not None else m[2]
+        if inner and _looks_like_script_path(inner):
+            return True
+    return False
+
+
+def _quoted_interior(value: str) -> str | None:
+    """The interior of a matching ``"..."``, ``'...'`` or ``{...}`` wrapper."""
+    if len(value) < 2:
+        return None
+    if value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    if value[0] == "{" and value[-1] == "}":
+        return value[1:-1]
+    return None
+
+
+def _looks_like_path(value: str) -> bool:
+    """True for a relative or absolute path a shell would execute."""
+    return value.startswith(("./", "/", "~/")) or (
+        value.startswith(".") and "/" in value[1:]
+    )
+
+
+def _looks_like_script_path(value: str) -> bool:
+    """A path that may be run: an absolute one with ``+`` or ``=`` is base64.
+
+    About 1 in 64 random base64 secrets starts with ``/``, and ``+`` and ``=``
+    never appear in a path a shell would execute from a plain quoted value.
+    """
+    if value.startswith("/") and ("+" in value or "=" in value):
+        return False
+    return _looks_like_path(value)
+
+
+def _quoted_or_braced_is_code(secret: str) -> bool:
+    """True if quotes/braces wrap a path or other text that may be code.
+
+    ``_PLAIN`` includes ``/`` and ``.``, so ``password="./evil.sh"`` and
+    ``password={./evil.sh}`` match a plain quoted value and would otherwise be
+    masked. Brace expansion (``{x,./evil.sh}``) is not ``_PLAIN`` and is
+    treated as a complex quote: the whole connection string stays visible.
+    """
+    interior = _quoted_interior(secret)
+    if interior is None:
+        return bool("{" in secret or "}" in secret)
+    if not (_PLAIN_QUOTED_RE.fullmatch(secret) or _PLAIN_BRACED_RE.fullmatch(secret)):
+        return True
+    # do not call _may_be_code on the wrapper: "{secret}" has "{}" code chars
+    return _looks_like_script_path(interior) or _may_be_code(interior)
 
 
 def _mask(value: str) -> str:
@@ -1365,29 +1438,25 @@ def _mask_url(url: str) -> str:
     )
 
 
-def _is_pem_blocks(value: str) -> bool:
-    """True if ``value`` is private key blocks and nothing else.
+def _mask_value(value: str, *, pem_shape: bool = True) -> str:
+    """``value`` as a credential: hidden, except an auth scheme in front of it.
 
-    A key in a JSON env is often one line with literal "\\n" for its newlines.
+    ``pem_shape`` is False in a command line, where a PEM-*shaped* value can be
+    a script (see :func:`_is_key_material`): only real key material is hidden.
     """
-    if _PEM_BLOCKS_RE.fullmatch(value):
-        return True
-    return "\\n" in value and bool(
-        _PEM_BLOCKS_RE.fullmatch(value.replace("\\r\\n", "\n").replace("\\n", "\n"))
-    )
-
-
-def _mask_value(value: str) -> str:
-    """``value`` as a credential: hidden, except an auth scheme in front of it."""
     m = _AUTH_SCHEME_RE.match(value)
     scheme = m[0] if m else ""
     secret = value[len(scheme) :]
+    if len(secret) < _MIN_NAMED_SECRET_LEN or secret.lower() in _LITERALS:
+        return value
+    # PEM blocks start with "-": the code rule would otherwise leave them visible
     if (
-        len(secret) < _MIN_NAMED_SECRET_LEN
-        or secret.lower() in _LITERALS
-        or _may_be_code(secret)
-        or _is_existing_path(secret)
+        _is_key_material(secret)
+        or _is_key_material(value)
+        or (pem_shape and (_is_pem_blocks(secret) or _is_pem_blocks(value)))
     ):
+        return f"{scheme}***"
+    if _may_be_code(secret) or _is_existing_path(secret):
         return value
     return f"{scheme}***"
 
@@ -1402,11 +1471,12 @@ def _mask_connection_secrets(value: str) -> str:
     if _SHELL_CHARS_RE.search(value):
         return value
     if ";" not in value and any(c.isspace() for c in value.strip()):
-        # not only "name=value" words: the ";" rules below judge it, as they
-        # did before the keyword form ("Password =x" is one segment there)
+        # Space-separated libpq fields are masked only if every word parses.
         masked = _mask_keyword_pairs(value)
         if masked is not None:
             return masked
+    # Never substitute braced spans before checking for code: semicolons may
+    # separate shell commands, even when the text also resembles an ODBC DSN.
     shown = []
     position = 0
     while position < len(value):
@@ -1418,9 +1488,22 @@ def _mask_connection_secrets(value: str) -> str:
         # whitespace is checked on the value as written: "x= ./run.sh"
         raw = (m["value"] or "").rstrip()
         secret = raw.strip()
-        if ('"' in secret or "'" in secret) and not _PLAIN_QUOTED_RE.fullmatch(secret):
+        is_secret_field = (m["name"] or "").rstrip().lower() in _CONNECTION_SECRET_NAMES
+        if is_secret_field:
+            # only a credential field is hidden, so only its value can hide code
+            if ('"' in secret or "'" in secret or _may_be_braced(secret)) and (
+                not (
+                    _PLAIN_QUOTED_RE.fullmatch(secret)
+                    or _PLAIN_BRACED_RE.fullmatch(secret)
+                )
+                or _quoted_or_braced_is_code(secret)
+            ):
+                return value
+        elif ('"' in secret or "'" in secret) and not _PLAIN_QUOTED_RE.fullmatch(
+            secret
+        ):
             return value
-        if (m["name"] or "").rstrip().lower() in _CONNECTION_SECRET_NAMES:
+        if is_secret_field:
             if secret and not any(c.isspace() for c in raw):
                 start = segment.index(secret, m.start("value") - m.start())
                 segment = f"{segment[:start]}***{segment[start + len(secret) :]}"
@@ -1443,6 +1526,11 @@ def _mask_keyword_pairs(value: str) -> str | None:
         if m is None:
             return None
         if m["value"] and m["name"].lower() in _CONNECTION_SECRET_NAMES:
+            # only a quoted or braced value can be shell code here: an unquoted
+            # libpq field is never executed, so a path-like secret is a secret
+            if _quoted_or_braced_is_code(m["value"]):
+                shown.append(word)
+                continue
             word = f"{m['name']}=***"
         shown.append(word)
     return "".join(shown)
@@ -1461,6 +1549,9 @@ def _is_credential_flag(flag: str) -> bool:
     # a Java system property is fused to its "-D": "-Dpassword=x"
     name = m[1][1:] if flag.startswith("-D") else m[1]
     words = _name_words(name)
+    if "_".join(words) in _CREDENTIAL_PATH_NAMES:
+        # a flag naming the credentials file, not the credential
+        return False
     return (
         bool(words)
         and words[0] not in _SWITCH_PREFIXES
@@ -1489,13 +1580,40 @@ def _is_fused_credential_env_name(name: str) -> bool:
     )
 
 
-def _names_non_secret(key: str) -> bool:
+def _names_non_secret(key: str, value: str = "") -> bool:
     """True if env ``key`` is named as something about a credential, not as one.
 
     "TOKEN_COMMAND" or "KEY_FILE": the flag rule's non-value suffixes.
+    "AUTH_HOOK" and "AUTH_PLUGIN": a hook or plugin, not the secret itself
+    (gptme/gptme#5576). "GOOGLE_APPLICATION_CREDENTIALS" names a credentials
+    file, but only that exact variable does: "REGISTRY_CREDENTIALS" and
+    "DB_CREDENTIALS" hold the credential itself.
     """
     words = _name_words(key)
-    return bool(words) and words[-1] in _NON_VALUE_SUFFIXES - _SECRET_BEARING_SUFFIXES
+    suffixes = _NON_VALUE_SUFFIXES - _SECRET_BEARING_SUFFIXES
+    if words and words[-1] in suffixes:
+        # "hook" is also a webhook, whose secret is in the URL path. Only a bare
+        # URL is one: "x=1;token=./evil.sh;u=https://h" is a command that
+        # merely contains a URL
+        webhook = bool(_URL_START_RE.match(value)) and not _CODE_CHARS_RE.search(value)
+        return not (words[-1] == "hook" and webhook)
+    return key.lower() in _CREDENTIAL_PATH_NAMES
+
+
+def _is_code_named(name: str, value: str = "") -> bool:
+    """True if ``name`` ends in a word saying its value is run, not just named.
+
+    "AUTH_HOOK", "--command", "DEPLOY_SCRIPT": the user approves what runs, so
+    nothing in such a slot is ever masked, a parsed private key included: a
+    secret shown there is a far smaller harm than code hidden from approval
+    (gptme/gptme#6433). A bare-URL "hook" is a webhook, not code.
+    """
+    words = _name_words(name)
+    return (
+        bool(words)
+        and words[-1] in _CODE_NAME_SUFFIXES
+        and _names_non_secret(name, value)
+    )
 
 
 def _is_code_setting(arg: str) -> bool:
@@ -1503,8 +1621,94 @@ def _is_code_setting(arg: str) -> bool:
 
     Also in the ``--env=NAME=value`` and ``-eNAME=value`` forms containers take.
     """
-    name, sep, _ = arg.removeprefix("--env=").removeprefix("-e").partition("=")
-    return bool(sep) and name == name.upper() and is_code_env(name)
+    name, sep, value = arg.removeprefix("--env=").removeprefix("-e").partition("=")
+    return (
+        bool(sep)
+        and name == name.upper()
+        and (
+            is_code_env(name)
+            or (
+                _ENV_NAME_RE.fullmatch(name) is not None and _is_code_named(name, value)
+            )
+        )
+    )
+
+
+def _mask_secret_shapes_in_arg(arg: str) -> str:
+    """Hide a connection-string secret in ``arg``, name or not (not a key)."""
+    return _mask_connection_secrets(arg)
+
+
+def _mask_credential_value(value: str) -> str:
+    """The value of a credential-named flag: a connection string by its fields.
+
+    ``--credentials=host=db password=x`` holds a connection string, whose
+    whitespace would otherwise make :func:`_mask_value` take it for code.
+    """
+    if _is_key_material(value):
+        return "***"
+    shaped = _mask_secret_shapes_in_arg(value)
+    if shaped != value:
+        return shaped
+    return _mask_value(value, pem_shape=False)
+
+
+def _mask_labeled_secret_shapes(
+    arg: str, label: str, value: str, *, credential_slot: bool = True
+) -> str:
+    """Hide a secret shape in a ``label + value`` pair, keeping the label.
+
+    A key is judged on the value alone, and only if ``credential_slot``
+    (gptme#6433). Everything else is judged on the whole argument, where a
+    connection-string first field is itself the label (``host=db password=x``).
+    """
+    if credential_slot and _is_key_material(value):
+        return label + "***"
+    # "PG_DSN=password=x host=db": the label is not a DSN field, and would absorb
+    # the first one
+    if label.endswith("=") and not label.startswith("-"):
+        words = _name_words(label[:-1])
+        if (
+            words
+            and words[-1] in _CODE_NAME_SUFFIXES
+            and _names_non_secret(label[:-1], value)
+        ):
+            # "RUN_HOOK=x=1;token=./evil.sh": the whole value is what runs, so
+            # no later field of it is a credential, as for an env entry
+            return arg
+        if (
+            _ENV_NAME_RE.fullmatch(label[:-1])
+            and _CONNECTION_KEY_WORDS.isdisjoint(_name_words(label[:-1]))
+            # a credential-named env ("REGISTRY_CREDENTIALS=password=x host=db")
+            # holds the credential: as the label would absorb the first field,
+            # its value is judged alone, below
+            and not _env_name_is_secret(label[:-1])
+        ):
+            # an env-style name that does not hold a connection string
+            # ("RUN_HOOK=token=./evil.sh;x=1") may hold code: as in
+            # describe_launch, only a parsed secret shape is hidden. The label
+            # is judged as the first field of the whole argument, as an
+            # uppercase ODBC field is ("SERVER=db;UID=u;PWD=x")
+            return _mask_secret_shapes_in_arg(arg)
+        masked = _mask_secret_shapes_in_arg(value)
+        if masked != value:
+            return label + masked
+    return _mask_secret_shapes_in_arg(arg)
+
+
+def _is_secret_env_name(name: str) -> bool:
+    """True if a word of ``name`` is a credential word or "auth"."""
+    words = _name_words(name)
+    return (
+        "auth" in words
+        or not _CREDENTIAL_WORDS.isdisjoint(words)
+        or _is_fused_credential_env_name(name)
+    )
+
+
+def _env_name_is_secret(name: str) -> bool:
+    """A credential name that does not name a hook, plugin or credentials path."""
+    return _is_secret_env_name(name) and not _names_non_secret(name)
 
 
 def _mask_argument(arg: str, container: bool = False) -> str:
@@ -1512,11 +1716,17 @@ def _mask_argument(arg: str, container: bool = False) -> str:
 
     ``container`` is True for a container runner, whose ``-eNAME=x`` sets an
     environment variable; for any other command ``-e`` takes code.
+
+    A connection string is masked even without a credential name
+    (gptme/gptme#5576). A private key only in a credential-named slot: key blocks
+    carry free bytes, so hiding one by shape could hide a command (#6433).
     """
     m = _INLINE_PAIR_RE.fullmatch(arg)
     if not m:
-        return arg
+        return _mask_connection_secrets(arg)
     label, value = m[1], m[2]
+    if _CODE_FLAG_RE.fullmatch(label[:-1]) and not (container and label == "-e="):
+        return arg
     if label in {"--env=", "--header="}:
         return label + _mask_argument(value)
     if (
@@ -1529,27 +1739,39 @@ def _mask_argument(arg: str, container: bool = False) -> str:
         # positional "PGPASSWORD=x" it is, as the flag rule sees "-ePGPASSWORD".
         # Otherwise the flag rule below still applies ("-eAPI_KEY=a b")
         masked = _mask_argument(arg[2:])
-        if masked != arg[2:]:
+        name = label[2:-1]
+        if masked != arg[2:] or not _env_name_is_secret(name):
+            # an unchanged result under a name that is no secret is a decision
+            # ("-eAUTH_HOOK=token=./x.sh"): the flag rule below must not undo it
             return "-e" + masked
     if label.startswith("-"):
-        if not _is_credential_flag(label[:-1]):
-            return arg
+        flag = label[:-1]
+        if not _is_credential_flag(flag):
+            words = _name_words(flag)
+            if words and words[-1] in _CODE_NAME_SUFFIXES:
+                # "--auth-hook=x=1;token=./evil.sh": the flag says the value is
+                # run, so no field of it is a credential, as for an env entry.
+                # Nor is a parsed key hidden: what runs must stay visible
+                return arg
+            # judge the value, not "--flag=value": a PEM block or connection
+            # string stays hidden inline too ("--data=<pem>")
+            return label + _mask_secret_shapes_in_arg(value)
     elif label.endswith("="):
         # as an env key: a credential if any word is a credential word or
         # "auth", shown if named as something about one ("TOKEN_COMMAND") or if
         # the value is code
         name = label[:-1]
-        words = _name_words(name)
-        if (
-            not (
-                "auth" in words
-                or not _CREDENTIAL_WORDS.isdisjoint(words)
-                or _is_fused_credential_env_name(name)
+        secret_name = _is_secret_env_name(name)
+        if not secret_name:
+            return _mask_labeled_secret_shapes(arg, label, value, credential_slot=False)
+        if _names_non_secret(name, value):
+            # a hook's value may be a script: only a credentials path hides a key
+            return _mask_labeled_secret_shapes(
+                arg, label, value, credential_slot=not _is_code_named(name, value)
             )
-            or _names_non_secret(name)
-            or _may_be_code(value)
-        ):
-            return arg
+        if _may_be_code(value):
+            # "PGPASSWORD=x ./run.sh" may be a command line
+            return _mask_labeled_secret_shapes(arg, label, value)
     else:
         # "name:value" is also an image or host reference ("keycloak:24.0",
         # "keydb:6379"): whole words only, as for flags. Without a space after
@@ -1559,45 +1781,76 @@ def _mask_argument(arg: str, container: bool = False) -> str:
         if not _is_credential_flag("--" + name) or (
             label.endswith(":") and not _ends_in_credential_word(name)
         ):
-            return arg
+            # judge the value, not "name:<pem>"
+            return label + _mask_secret_shapes_in_arg(value)
     # without a flag, something with spaces may be a command line, which has to
     # stay visible ("API_KEY=x ./run.sh" given to ssh)
     if not label.startswith("-") and any(
         c.isspace() for c in _AUTH_SCHEME_RE.sub("", value)
     ):
-        return arg
-    return label + _mask_value(value)
+        return _mask_labeled_secret_shapes(arg, label, value)
+    if label.startswith("-"):
+        return label + _mask_credential_value(value)
+    return label + _mask_value(value, pem_shape=False)
+
+
+def _is_option(arg: str) -> bool:
+    """A one-word ``-x`` or ``--flag``: a multi-line PEM block starts with dashes too."""
+    return arg.startswith("-") and not any(c.isspace() for c in arg)
+
+
+def _is_code_named_flag(arg: str) -> bool:
+    """True for a separate-form flag whose operand is run: ``--command SCRIPT``."""
+    name = arg.lstrip("-")  # "--no-hook" is a switch: it takes no operand
+    switch = _SWITCH_PREFIXES.intersection(_name_words(name)[:1])
+    return (
+        arg.startswith("-") and "=" not in arg and not switch and _is_code_named(name)
+    )
 
 
 def _shown_args(command: str, args: list[str]) -> list[str]:
     """``args`` as the load confirmation shows them.
 
     Much narrower than :func:`_secret_values`: the user is approving this
-    command, so visibility wins ties. Only the value of a credential-named flag
-    or pair and URL credentials are masked. A value found there is never
-    replaced anywhere else, and the operand of a code flag is not treated as a
-    value. Whether a value was substituted from the environment makes no
-    difference: any argument may be what a launcher is asked to run.
+    command, so visibility wins ties. The value of a credential-named flag or
+    pair, a PEM block, a connection-string secret field, and URL credentials
+    are masked. A value found there is never replaced anywhere else, and the
+    operand of a code flag is not treated as a value. Whether a value was
+    substituted from the environment makes no difference: any argument may be
+    what a launcher is asked to run.
     """
     container = Path(command).stem in _CONTAINER_RUNNERS
     shown = []
     previous = ""
+    # after a shell's "-c" ("bash -c -x SCRIPT") it takes its options first, so
+    # the operand is not always right behind the flag; "server -c cfg" is not a shell
+    is_shell = Path(command).stem in {"sh", "bash", "zsh", "dash", "ksh"}
+    in_code = False
     for arg in args:
         if _is_code_setting(arg):
             # never masked: it selects what code runs
             shown.append(sanitize_for_prompt(arg))
             previous = arg
             continue
-        if _CODE_FLAG_RE.fullmatch(previous) and not (container and previous == "-e"):
+        code_flag = _CODE_FLAG_RE.fullmatch(previous) and not (
+            container and previous == "-e"
+        )
+        in_code = in_code or bool(code_flag and is_shell and previous.endswith("c"))
+        # only the script is code ("-o posix" takes an argument)
+        script = in_code and not _is_option(arg) and not _is_credential_flag(previous)
+        script = script and previous not in {"-o", "+o", "-O", "+O", "--rcfile"}
+        script = script and arg not in {"+o", "+O"}
+        in_code = in_code and not script
+        if code_flag or script or _is_code_named_flag(previous):
             value = arg
         elif (
             _is_credential_flag(previous)
-            # a "-D" property never takes the next argument, which may be the
-            # class to run
+            # a "-D" property takes no next argument (it may be the class to run)
             and not previous.startswith("-D")
-            and not arg.startswith("--")
+            # an option, not the "-----BEGIN" line of a key block
+            and not (arg.startswith("--") and _is_option(arg))
         ):
-            value = _mask_value(arg)
+            value = "***" if _is_key_material(arg) else _mask_credential_value(arg)
         else:
             value = _mask_argument(arg, container)
         value = _URL_RE.sub(lambda m: _mask_url(m[0]), value)
@@ -1671,12 +1924,18 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
         entries = []
         for key, value in server.env.items():
             secret_shapes = not (
-                is_code_env(key) or is_package_source_env(key) or _names_non_secret(key)
+                is_code_env(key)
+                or is_package_source_env(key)
+                or _names_non_secret(key, value)
             )
             credential = secret_shapes and bool(_CREDENTIAL_NAME_RE.search(key))
-            # a private key is not code, though it starts with "-". Only under a
-            # credential name: a "block" can hold the path of a script
-            if credential and _is_pem_blocks(value):
+            # a key is hidden only under a credential name, as in args (#6433)
+            code_named = _is_code_named(key, value)
+            runs = is_code_env(key) or is_package_source_env(key) or code_named
+            named = _CREDENTIAL_NAME_RE.search(key)
+            if (credential and _is_pem_blocks(value)) or (
+                not runs and named and _is_key_material(value)
+            ):
                 entries.append(f"{sanitize_for_prompt(key)} (value hidden)")
                 continue
             # only keys that hold one: "MCP_INIT" or "SERVER_ARGS" may hold code
@@ -1701,10 +1960,16 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
                     "CLAUDE_PROJECT_DIR",
                 }
                 code = _may_be_code(value)
-                visible = code or "env" in changed or workspace_value or plugin_path
+                visible = (
+                    code
+                    or code_named
+                    or "env" in changed
+                    or workspace_value
+                    or plugin_path
+                )
                 if _CREDENTIAL_NAME_RE.search(key) and not workspace_value:
                     # "TOKEN_COMMAND" names what the server runs or reads
-                    visible = code or _names_non_secret(key)
+                    visible = code or _names_non_secret(key, value)
                 if not visible:
                     entries.append(f"{sanitize_for_prompt(key)} (value hidden)")
                     continue
