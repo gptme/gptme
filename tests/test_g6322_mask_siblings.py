@@ -297,3 +297,18 @@ def test_openssh_private_key_is_hidden(form):
         args = [key]
     out = " ".join(shown("tool", args))
     assert body not in out
+
+
+@pytest.mark.parametrize(
+    "arg",
+    [
+        # the strings the env path keeps visible (test_mcp_import_previews RUN_HOOK
+        # row), passed as container -e arguments and positional pairs
+        "RUN_HOOK=token=./evil.sh;x=1",
+        "AUTH_HOOK=token=./evil.sh;x=1",
+        "MCP_INIT=password=./evil.sh;x=1",
+    ],
+)
+def test_env_style_arg_name_without_connection_keeps_code_visible(arg):
+    assert m._shown_args("docker", ["run", "-e", arg]) == ["run", "-e", arg]
+    assert m._shown_args("env", [arg, "server"]) == [arg, "server"]

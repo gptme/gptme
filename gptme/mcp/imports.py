@@ -1656,6 +1656,13 @@ def _mask_labeled_secret_shapes(arg: str, label: str, value: str) -> str:
     # "PG_DSN=password=x host=db": the label is not a DSN field, and would absorb
     # the first one
     if label.endswith("=") and not label.startswith("-"):
+        if _ENV_NAME_RE.fullmatch(label[:-1]) and _CONNECTION_KEY_WORDS.isdisjoint(
+            _name_words(label[:-1])
+        ):
+            # an env-style name that does not hold a connection string
+            # ("RUN_HOOK=token=./evil.sh;x=1") may hold code: as in
+            # describe_launch, only a parsed key is hidden under it
+            return arg
         masked = _mask_secret_shapes_in_arg(value)
         if masked != value:
             return label + masked
