@@ -1915,21 +1915,26 @@ def _refuse_degraded_step(
     message = (
         "Chat config is degraded or unreadable; repair config.toml before continuing"
     )
-    try:
-        manager = LogManager.load(conversation_id, branch=branch, lock=False)
-        _persist_generation_error(manager, session, message)
-    except Exception:
-        logger.exception("Failed to persist degraded-config refusal")
-    session.last_error = message
-    SessionManager.add_event(conversation_id, {"type": "error", "error": message})
+    # Publish nothing before ownership is confirmed: an interrupt bumps
+    # step_seq without waiting for this worker, so a superseded worker must not
+    # append an error to the new turn or leave last_error / an error event that
+    # fails the replacement step.
     with SessionManager.conversation_lock(conversation_id), session.step_lock:
-        if session.step_seq == my_step_seq:
-            _keep_steer_prompts(conversation_id, session, branch)
-            session.finish_skill_turn("failed")
-            session.generating = False
-            session.generating_since = None
-            # Emit while still holding step_lock — see step() finally.
-            SessionManager.add_event(conversation_id, {"type": "step_complete"})
+        if session.step_seq != my_step_seq:
+            return
+        try:
+            manager = LogManager.load(conversation_id, branch=branch, lock=False)
+            _persist_generation_error(manager, session, message)
+        except Exception:
+            logger.exception("Failed to persist degraded-config refusal")
+        session.last_error = message
+        SessionManager.add_event(conversation_id, {"type": "error", "error": message})
+        _keep_steer_prompts(conversation_id, session, branch)
+        session.finish_skill_turn("failed")
+        session.generating = False
+        session.generating_since = None
+        # Emit while still holding step_lock — see step() finally.
+        SessionManager.add_event(conversation_id, {"type": "step_complete"})
 
 
 @trace_function("api_v2.step", attributes={"component": "api_v2"})

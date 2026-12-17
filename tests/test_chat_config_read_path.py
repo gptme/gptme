@@ -445,6 +445,33 @@ def test_step_refuses_degraded_config_on_wake_and_a2a_paths(logs, monkeypatch, r
 
 
 @pytest.mark.parametrize("raw", _DEGRADED_STEP_CONFIGS)
+def test_superseded_step_publishes_no_degraded_refusal(logs, raw):
+    """An interrupt bumps step_seq; the old worker must not fail the new turn."""
+    from gptme.server import session_step
+    from gptme.server.session_models import SessionManager
+
+    d = _mkconv(logs, "c", raw)
+    session = SessionManager.create_session("c")
+    stale_seq = session.step_seq
+    session.step_seq += 1  # interrupt + replacement /step took ownership
+    session.generating = True  # the replacement turn
+    before = len(session.get_events_since(0))
+    log_before = (
+        (d / "conversation.jsonl").read_bytes()
+        if (d / "conversation.jsonl").exists()
+        else b""
+    )
+
+    session_step.step("c", session, "openai/gpt-4o", logs, step_seq=stale_seq)
+
+    assert session.last_error is None
+    assert session.generating is True
+    assert len(session.get_events_since(0)) == before
+    log_path = d / "conversation.jsonl"
+    assert (log_path.read_bytes() if log_path.exists() else b"") == log_before
+
+
+@pytest.mark.parametrize("raw", _DEGRADED_STEP_CONFIGS)
 def test_cli_fork_refuses_degraded_source_config(logs, raw):
     """A degraded read would copy wider recovery tools/hosts into the fork."""
     from click.testing import CliRunner
