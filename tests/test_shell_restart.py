@@ -243,6 +243,63 @@ def test_close_during_restart_with_live_writer(
     assert shell.consume_restart_notice() is None
 
 
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+@pytest.mark.parametrize("failed_init", [False, True])
+@pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
+def test_draining_group_cleanup(
+    shell: ShellSession, monkeypatch: pytest.MonkeyPatch, failed_init: bool
+) -> None:
+    """A reparented writer shares the old group but escapes the PID snapshot."""
+    status, out, _ = shell.run("(sleep 60 & echo $!)", output=False)
+    assert status == 0
+    pid = int(out)
+    original_init = shell._init
+
+    def interrupt_setup() -> None:
+        assert _process_is_running(pid)
+        if failed_init:
+            raise OSError("setup failed")
+        shell.close()
+
+    try:
+        assert os.getpgid(pid) == shell.process.pid
+        protected = shell_module._snapshot_descendants(shell.process.pid)
+        assert pid not in protected
+        monkeypatch.setattr(shell, "_init", interrupt_setup)
+        if failed_init:
+            with pytest.raises(OSError, match="setup failed"):
+                shell._abort_timed_out_list(protected)
+            monkeypatch.setattr(shell, "_init", original_init)
+            shell.restart()
+        else:
+            shell._abort_timed_out_list(protected)
+        for _ in range(100):
+            if not _process_is_running(pid):
+                break
+            time.sleep(0.01)
+        assert not _process_is_running(pid)
+    finally:
+        if _process_is_running(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
+@pytest.mark.parametrize("error", [ProcessLookupError, PermissionError])
+def test_draining_group_unavailable(
+    monkeypatch: pytest.MonkeyPatch, error: type[OSError]
+) -> None:
+    shell = ShellSession.__new__(ShellSession)
+    shell.process = Mock(pid=123)
+    shell._draining_pipes = True
+    killpg = Mock(side_effect=error)
+    monkeypatch.setattr(os, "killpg", killpg)
+    shell._close_process(process_group=False)
+    killpg.assert_not_called()
+    shell._close_process()
+    killpg.assert_called_once_with(123, signal.SIGKILL)
+    shell.process.stdout.close.assert_not_called()
+    shell.process.stderr.close.assert_not_called()
+
+
 @pytest.mark.slow
 def test_command_that_kills_shell_is_not_rerun(shell, tmp_path):
     marker = tmp_path / "ran"

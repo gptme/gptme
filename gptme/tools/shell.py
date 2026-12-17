@@ -2522,6 +2522,14 @@ class ShellSession:
         # threads but before _init installs a new process. Only those threads
         # may close the old descriptors, even between fileno() and read().
         if getattr(self, "_draining_pipes", False):
+            if process_group:
+                # Bash was reaped, so getpgid(pid) no longer works. It was
+                # the session leader. Reparented jobs can still hold its pipes
+                # during setup or on the next restart after a failed setup.
+                try:
+                    os.killpg(self.process.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
             return
         # Close stdin to signal no more input
         if self.process.stdin:
