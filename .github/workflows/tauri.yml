@@ -1088,3 +1088,26 @@ jobs:
             echo "Uploading $new"
             gh release upload "$TAG" "$(dirname "$f")/$new" --clobber
           done
+
+  # gptme.org/downloads/ serves a releases.json snapshot taken at docs build
+  # time. Installers land here long after the release commit triggered that
+  # build, so rebuild the docs once this run's uploads are done (succeeded or
+  # not: a partial upload is still newer than the snapshot). The deploy always
+  # runs from master, whatever ref dispatched this run. A GITHUB_TOKEN
+  # workflow_dispatch is one of the events that may start another workflow.
+  refresh-downloads:
+    name: Refresh downloads snapshot
+    needs: [release, release-android]
+    if: >-
+      !cancelled() &&
+      (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Rebuild docs on master
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run docs.yml --ref master
