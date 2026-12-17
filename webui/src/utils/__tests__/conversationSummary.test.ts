@@ -259,10 +259,14 @@ describe('buildConversationSummary', () => {
           declared('activitywatch', 'Query events', true),
           { ...user('Write a checkpoint'), metadata: { compaction_checkpoint_view: 'v1' } },
           declared('activitywatch', 'List buckets', true),
+          // the master view is marked with an empty string: presence is the signal
+          { ...user('Write the master checkpoint'), metadata: { compaction_checkpoint_view: '' } },
+          declared('activitywatch', 'Get settings', true),
         ],
         0
       );
       expect(providers[0].lookups.map((l) => l.requestedBy)).toEqual([
+        'How did I spend Monday?',
         'How did I spend Monday?',
         'How did I spend Monday?',
       ]);

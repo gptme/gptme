@@ -252,7 +252,9 @@ function buildProviders(messages: Message[], logOffset: number): ProviderSummary
     if (message.role === 'user') {
       const meta = message.metadata;
       const generated =
-        meta?.harness_nudge || meta?.context_only || meta?.compaction_checkpoint_view;
+        meta?.harness_nudge ||
+        meta?.context_only ||
+        typeof meta?.compaction_checkpoint_view === 'string';
       if (!generated) requestedBy = requestPreview(message);
       return;
     }
