@@ -23,6 +23,12 @@ if TYPE_CHECKING:
     from gptme.message import Message
 
 
+@pytest.fixture(autouse=True)
+def _default_output_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests assume results pass through unbounded."""
+    monkeypatch.delenv("GPTME_MCP_MAX_OUTPUT_CHARS", raising=False)
+
+
 def _sources_of_call(
     definition: Tool, result: str, server: str = "activitywatch"
 ) -> list[Any]:
