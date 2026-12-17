@@ -1643,6 +1643,18 @@ def _mask_secret_shapes_in_arg(arg: str) -> str:
     return _mask_connection_secrets(arg)
 
 
+def _mask_credential_value(value: str) -> str:
+    """The value of a credential-named flag: a connection string by its fields.
+
+    ``--credentials=host=db password=x`` holds a connection string, whose
+    whitespace would otherwise make :func:`_mask_value` take it for code.
+    """
+    shaped = _mask_secret_shapes_in_arg(value)
+    if shaped != value:
+        return shaped
+    return _mask_value(value, pem_shape=False)
+
+
 def _mask_labeled_secret_shapes(arg: str, label: str, value: str) -> str:
     """Hide a secret shape in a ``label + value`` pair, keeping the label.
 
@@ -1656,8 +1668,13 @@ def _mask_labeled_secret_shapes(arg: str, label: str, value: str) -> str:
     # "PG_DSN=password=x host=db": the label is not a DSN field, and would absorb
     # the first one
     if label.endswith("=") and not label.startswith("-"):
-        if _ENV_NAME_RE.fullmatch(label[:-1]) and _CONNECTION_KEY_WORDS.isdisjoint(
-            _name_words(label[:-1])
+        if (
+            _ENV_NAME_RE.fullmatch(label[:-1])
+            and _CONNECTION_KEY_WORDS.isdisjoint(_name_words(label[:-1]))
+            # a credential-named env ("REGISTRY_CREDENTIALS=password=x host=db")
+            # holds the credential: as the label would absorb the first field,
+            # its value is judged alone, below
+            and not _env_name_is_secret(label[:-1])
         ):
             # an env-style name that does not hold a connection string
             # ("RUN_HOOK=token=./evil.sh;x=1") may hold code: as in
@@ -1761,6 +1778,8 @@ def _mask_argument(arg: str, container: bool = False) -> str:
         c.isspace() for c in _AUTH_SCHEME_RE.sub("", value)
     ):
         return _mask_labeled_secret_shapes(arg, label, value)
+    if label.startswith("-"):
+        return label + _mask_credential_value(value)
     return label + _mask_value(value, pem_shape=False)
 
 
@@ -1793,9 +1812,7 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
             and not previous.startswith("-D")
             and not arg.startswith("--")
         ):
-            value = (
-                "***" if _is_key_material(arg) else _mask_value(arg, pem_shape=False)
-            )
+            value = "***" if _is_key_material(arg) else _mask_credential_value(arg)
         else:
             value = _mask_argument(arg, container)
         value = _URL_RE.sub(lambda m: _mask_url(m[0]), value)

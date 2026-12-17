@@ -330,3 +330,39 @@ def test_env_style_arg_name_without_connection_keeps_code_visible(arg):
 )
 def test_attached_env_and_uppercase_dsn_fields(args, expected):
     assert m._shown_args("docker", ["run", *args]) == ["run", *expected]
+
+
+# --- credential-named names holding a connection string (gptme#6433) ----------
+@pytest.mark.parametrize(
+    ("command", "args", "expected"),
+    [
+        # an env name that is a credential word but no connection keyword: the
+        # label must not absorb the password field that follows it
+        (
+            "ssh",
+            ["REGISTRY_CREDENTIALS=password=sekrit123 host=db"],
+            ["REGISTRY_CREDENTIALS=password=*** host=db"],
+        ),
+        (
+            "docker",
+            ["-eREGISTRY_CREDENTIALS=password=sekrit123 host=db"],
+            ["-eREGISTRY_CREDENTIALS=password=*** host=db"],
+        ),
+        # a credential-named flag gets the masking the other flags get
+        (
+            "x",
+            ["--credentials=host=db password=sekrit123"],
+            ["--credentials=host=db password=***"],
+        ),
+        (
+            "x",
+            ["--credentials", "host=db password=sekrit123"],
+            ["--credentials", "host=db password=***"],
+        ),
+        # code under a credential name stays visible
+        ("ssh", ["API_KEY=x ./run.sh"], ["API_KEY=x ./run.sh"]),
+        ("x", ["--token=./run.sh --flag"], ["--token=./run.sh --flag"]),
+    ],
+)
+def test_credential_named_connection_strings(command, args, expected):
+    assert shown(command, args) == expected
