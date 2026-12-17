@@ -1661,12 +1661,29 @@ def _mask_labeled_secret_shapes(arg: str, label: str, value: str) -> str:
         ):
             # an env-style name that does not hold a connection string
             # ("RUN_HOOK=token=./evil.sh;x=1") may hold code: as in
-            # describe_launch, only a parsed key is hidden under it
-            return arg
+            # describe_launch, only a parsed key is hidden under it. The label
+            # is judged as the first field of the whole argument, as an
+            # uppercase ODBC field is ("SERVER=db;UID=u;PWD=x")
+            return _mask_secret_shapes_in_arg(arg)
         masked = _mask_secret_shapes_in_arg(value)
         if masked != value:
             return label + masked
     return _mask_secret_shapes_in_arg(arg)
+
+
+def _is_secret_env_name(name: str) -> bool:
+    """True if a word of ``name`` is a credential word or "auth"."""
+    words = _name_words(name)
+    return (
+        "auth" in words
+        or not _CREDENTIAL_WORDS.isdisjoint(words)
+        or _is_fused_credential_env_name(name)
+    )
+
+
+def _env_name_is_secret(name: str) -> bool:
+    """A credential name that does not name a hook, plugin or credentials path."""
+    return _is_secret_env_name(name) and not _names_non_secret(name)
 
 
 def _mask_argument(arg: str, container: bool = False) -> str:
@@ -1700,7 +1717,10 @@ def _mask_argument(arg: str, container: bool = False) -> str:
         # positional "PGPASSWORD=x" it is, as the flag rule sees "-ePGPASSWORD".
         # Otherwise the flag rule below still applies ("-eAPI_KEY=a b")
         masked = _mask_argument(arg[2:])
-        if masked != arg[2:]:
+        name = label[2:-1]
+        if masked != arg[2:] or not _env_name_is_secret(name):
+            # an unchanged result under a name that is no secret is a decision
+            # ("-eAUTH_HOOK=token=./x.sh"): the flag rule below must not undo it
             return "-e" + masked
     if label.startswith("-"):
         flag = label[:-1]
@@ -1713,12 +1733,7 @@ def _mask_argument(arg: str, container: bool = False) -> str:
         # "auth", shown if named as something about one ("TOKEN_COMMAND") or if
         # the value is code
         name = label[:-1]
-        words = _name_words(name)
-        secret_name = (
-            "auth" in words
-            or not _CREDENTIAL_WORDS.isdisjoint(words)
-            or _is_fused_credential_env_name(name)
-        )
+        secret_name = _is_secret_env_name(name)
         if not secret_name:
             return _mask_labeled_secret_shapes(arg, label, value)
         if _names_non_secret(name):

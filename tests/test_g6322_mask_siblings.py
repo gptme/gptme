@@ -312,3 +312,21 @@ def test_openssh_private_key_is_hidden(form):
 def test_env_style_arg_name_without_connection_keeps_code_visible(arg):
     assert m._shown_args("docker", ["run", "-e", arg]) == ["run", "-e", arg]
     assert m._shown_args("env", [arg, "server"]) == [arg, "server"]
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        # attached container form keeps the decision the separate form makes
+        (["-eAUTH_HOOK=token=./fetch.sh;x=1"], ["-eAUTH_HOOK=token=./fetch.sh;x=1"]),
+        (["-eRUN_HOOK=token=./fetch.sh;x=1"], ["-eRUN_HOOK=token=./fetch.sh;x=1"]),
+        # an uppercase ODBC field spelling is still a connection string
+        (["SERVER=db;UID=user;PWD=sekrit123"], ["SERVER=db;UID=user;PWD=***"]),
+        (
+            ["-e", "SERVER=db;UID=user;PWD=sekrit123"],
+            ["-e", "SERVER=db;UID=user;PWD=***"],
+        ),
+    ],
+)
+def test_attached_env_and_uppercase_dsn_fields(args, expected):
+    assert m._shown_args("docker", ["run", *args]) == ["run", *expected]
