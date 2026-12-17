@@ -22503,7 +22503,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 345,703 source lines · 514,239 test lines · generated 2026-12-17T13:28:31+00:00
+Profile: **monorepo** · 345,703 source lines · 514,271 test lines · generated 2026-12-17T16:49:45+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22514,7 +22514,7 @@ Counts exclude prose and configuration files.
 | 6,051 | `gptme/server/api_v2.py` | Server | 53 |
 | 5,925 | `gptme/tui/app.py` | Core | 68 |
 | 4,410 | `gptme/tools/shell.py` | Tools | 38 |
-| 3,972 | `gptme/server/session_step.py` | Server | 70 |
+| 3,972 | `gptme/server/session_step.py` | Server | 69 |
 | 3,702 | `gptme/logmanager/manager.py` | Core | 58 |
 | 3,661 | `gptme/llm/llm_openai.py` | LLM | 48 |
 | 3,315 | `webui/src/utils/api.ts` | Web UI | 32 |
@@ -22538,7 +22538,7 @@ Counts exclude prose and configuration files.
 |---:|---:|---:|---|
 | 49217 | 5,925 | 68 | `gptme/tui/app.py` |
 | 44466 | 6,051 | 53 | `gptme/server/api_v2.py` |
-| 33469 | 3,972 | 70 | `gptme/server/session_step.py` |
+| 33232 | 3,972 | 69 | `gptme/server/session_step.py` |
 | 28436 | 3,702 | 58 | `gptme/logmanager/manager.py` |
 | 27540 | 4,410 | 38 | `gptme/tools/shell.py` |
 | 25627 | 3,661 | 48 | `gptme/llm/llm_openai.py` |
@@ -22548,7 +22548,7 @@ Counts exclude prose and configuration files.
 | 13577 | 2,295 | 34 | `gptme/llm/llm_anthropic.py` |
 | 13030 | 2,606 | 24 | `gptme/tools/shell_background.py` |
 | 12869 | 2,275 | 31 | `gptme/tools/subagent/execution.py` |
-| 12793 | 1,998 | 40 | `gptme/chat.py` |
+| 12636 | 1,998 | 39 | `gptme/chat.py` |
 | 11656 | 1,999 | 33 | `gptme/cli/main.py` |
 | 11656 | 1,999 | 33 | `gptme/tools/mcp_adapter.py` |
 
@@ -22567,7 +22567,7 @@ Counts exclude prose and configuration files.
 | site | 3,274 | 130 | 4% | 2026-12-16 |
 | docs | 576 | 0 | 0% | 2026-12-17 |
 | .github | 88 | 0 | 0% | 2026-12-16 |
-| Tests | 0 | 444,644 | 100% | 2026-12-17 |
+| Tests | 0 | 444,676 | 100% | 2026-12-17 |
 
 # Trend (weekly git samples)
 
@@ -22580,7 +22580,7 @@ Counts exclude prose and configuration files.
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
-| 2026-W51 | f659806f33 | 345,703 | 514,239 | `gptme/server/api_v2.py` (6,051) |
+| 2026-W51 | dea5fd9b8f | 345,703 | 514,271 | `gptme/server/api_v2.py` (6,051) |
 
 
    :parser: myst_parser.parsers.docutils_
