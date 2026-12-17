@@ -31,6 +31,7 @@ from ..dirs import get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
 from .completion import complete_model, complete_prompt, complete_tools
+from .delegate_option import delegate_option
 from .fatal_error import (
     EXIT_AUTH_ERROR as EXIT_AUTH_ERROR,
 )
@@ -319,10 +320,8 @@ def _validate_model_param(
 script_path = Path(os.path.realpath(__file__))
 _STDIN_PIPE_GRACE_PERIOD = 1.0
 
-# Sub-timeout used by the inner read loop in `_read_stdin` to disambiguate
-# "data ready" from "pipe fd is readable but write end is open and idle".
-# Tuned to 100ms — generous enough to bridge small producer gaps without
-# being so long that an idle pipe stalls the prompt for a noticeable beat.
+# `_read_stdin` inner-loop timeout: tells "data ready" from "write end open but idle".
+# 100ms bridges small producer gaps without a noticeable stall on an idle pipe.
 _STDIN_PIPE_INTER_CHUNK_TIMEOUT = 0.1
 
 
@@ -980,6 +979,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     envvar="GPTME_ALLOW_HOSTS",
     help="Comma-separated hostnames the agent may access via web tools (e.g. 'github.com,*.googleapis.com'). Default: unrestricted. Wildcard subdomains supported.",
 )
+@delegate_option
 def main(
     ctx: click.Context,
     prompts: list[str],

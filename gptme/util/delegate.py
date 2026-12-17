@@ -1,0 +1,129 @@
+"""Delegation mode: a harness policy that pushes the model to use subagents.
+
+``--delegate [N]`` (or ``GPTME_DELEGATE=N``) adds a system-prompt section that
+steers the model to fan independent workstreams out to subagents, at most
+``N`` at a time, and to have a fresh-context reviewer subagent inspect the
+artifacts before calling ``complete``. It also caps subagent concurrency at
+``N`` (via ``GPTME_SUBAGENT_MAX_CONCURRENT``, unless that is already set).
+
+This is a harness policy, not an effort level: it works for every provider.
+Without a push, models rarely delegate on their own; a GPT-6.3 Astra run in
+gptme spent 83 minutes and spawned no subagents (gptme/gptme#6417).
+
+Scale guard: ``N`` is clamped to what host memory allows
+(``MEMORY_PER_AGENT``), so a fan-out cannot drive a laptop into swap.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+DELEGATE_ENV = "GPTME_DELEGATE"
+MAX_CONCURRENT_ENV = "GPTME_SUBAGENT_MAX_CONCURRENT"
+DEFAULT_DELEGATE = 3
+MAX_DELEGATE = 16
+# Rough peak memory of one running subagent (a gptme process with its own
+# context, tools and shell). Conservative on purpose.
+MEMORY_PER_AGENT = 2 * 1024**3
+
+
+def parse_delegate(value: str) -> int:
+    """Parse the concurrency cap. Raises ValueError unless 1..MAX_DELEGATE."""
+    try:
+        n = int(value.strip())
+    except ValueError:
+        raise ValueError(f"invalid delegate cap {value!r}: use an integer") from None
+    if not 1 <= n <= MAX_DELEGATE:
+        raise ValueError(f"delegate cap must be 1..{MAX_DELEGATE}, got {n}")
+    return n
+
+
+def available_memory(meminfo: Path = Path("/proc/meminfo")) -> int | None:
+    """Available host memory in bytes, or None when unknown (non-Linux)."""
+    try:
+        for line in meminfo.read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def clamp_to_memory(n: int, available: int | None) -> int:
+    """Lower ``n`` so ``n`` subagents fit in available memory (minimum 1)."""
+    if available is None:
+        return n
+    return max(1, min(n, available // MEMORY_PER_AGENT))
+
+
+def configured_delegate() -> int | None:
+    """The delegation cap from ``GPTME_DELEGATE``, or None when unset/invalid."""
+    raw = os.environ.get(DELEGATE_ENV)
+    if not raw or not raw.strip():
+        return None
+    try:
+        return parse_delegate(raw)
+    except ValueError:
+        logger.warning(f"Ignoring invalid {DELEGATE_ENV}={raw!r}")
+        return None
+
+
+def apply_delegate(n: int, available: int | None = None) -> int:
+    """Enable delegation for this process; return the effective cap.
+
+    Subagents inherit the environment, so they also see the concurrency cap.
+    An explicit ``GPTME_SUBAGENT_MAX_CONCURRENT`` wins over ``N``.
+    """
+    effective = clamp_to_memory(
+        n, available if available is not None else available_memory()
+    )
+    if effective < n:
+        logger.warning(
+            f"--delegate {n}: lowered to {effective} to fit available memory "
+            f"(~{MEMORY_PER_AGENT // 1024**3} GiB per subagent)"
+        )
+    os.environ[DELEGATE_ENV] = str(effective)
+    os.environ.setdefault(MAX_CONCURRENT_ENV, str(effective))
+    return effective
+
+
+def _in_subagent() -> bool:
+    from ..tools.subagent.execution import get_current_agent_id
+
+    return get_current_agent_id() is not None
+
+
+def delegation_prompt(tool_names: set[str]) -> str | None:
+    """The system-prompt section for delegation mode, or None when off.
+
+    Off when delegation is not configured, inside a subagent (delegation does
+    not recurse), or when the subagent tool is not loaded.
+    """
+    n = configured_delegate()
+    if n is None or "subagent" not in tool_names or _in_subagent():
+        return None
+    return (
+        "# Delegation mode\n\n"
+        f"Delegation is on, with up to {n} subagents at a time. Use it.\n\n"
+        "- **Plan the split first.** Before building, list the independent "
+        "workstreams in the task (for example: separate modules, assets, "
+        "research questions, test suites). Hand each one to a subagent with a "
+        "self-contained brief: goal, relevant files, constraints and what "
+        '"done" means. Use `subagent_parallel` (or `subagent_batch`) with '
+        f"`max_concurrent={n}`. Keep integration and final decisions yourself.\n"
+        "- **Don't delegate** work that needs your full context or is quicker "
+        "to do directly than to brief.\n"
+        "- **Independent review before `complete`.** When you believe the work "
+        "is done, spawn one reviewer subagent with fresh context. Its only job "
+        "is to inspect the actual artifacts (run the program, look at "
+        "screenshots, read the diff, listen to audio) against the original "
+        "request and list concrete defects, such as repetition, placeholders, "
+        "inconsistent scale or style, and requirements that were missed. Do "
+        "not tell it what you think is good. Fix what it finds, then call "
+        "`complete`. A builder reviewing its own output tends to confirm it "
+        "works rather than notice what is off."
+    )
