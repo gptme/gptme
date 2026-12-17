@@ -102,4 +102,14 @@ describe('turnPreview', () => {
     const log = [msg('user', '```py\nraise ValueError()\n```')];
     expect(turnPreview(log, [0]).user).toBe('(code)');
   });
+
+  it('skips hidden replies unless hidden messages are shown', () => {
+    const log = [
+      msg('user', 'q'),
+      { ...msg('assistant', 'Hidden draft'), hide: true },
+      msg('assistant', 'Final answer'),
+    ];
+    expect(turnPreview(log, [0])).toEqual({ user: 'q', reply: 'Final answer' });
+    expect(turnPreview(log, [0], true)).toEqual({ user: 'q', reply: 'Hidden draft' });
+  });
 });

@@ -1834,4 +1834,54 @@ describe('turn minimap jump vs streaming auto-scroll', () => {
     expect(nav.className).toContain('pointer-events-none');
     expect(within(nav).getByRole('toolbar').className).toContain('pointer-events-auto');
   });
+
+  it('a jump also wins over a bottom-scroll frame already in flight, even if the tail grew', () => {
+    // AI-review P1 on gptme#6428: scrollToBottom snapshots scrollTop (2200), then
+    // the tail grows and the user jumps to a row at 2400. 2400 is not below the
+    // snapshot, so the in-flight frame's regression check passed and it snapped
+    // the viewport back to the bottom.
+    jest.useFakeTimers();
+    const { getByTestId, getAllByTestId } = renderComponent();
+    const viewport = getByTestId('message-scroll-viewport');
+    let scrollHeight = 3000;
+    Object.defineProperty(viewport, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 800 });
+    let scrollTop = 2200;
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    scrollTop = 2200;
+
+    // A streamed token: the queued frame runs scrollToBottom (snapshot 2200),
+    // which leaves its inner frame pending.
+    act(() => {
+      mockConversation$.data.log[3].content.set('second answer, still streaming');
+    });
+    act(() => {
+      jest.advanceTimersByTime(16);
+    });
+
+    // The tail grows and the user jumps before the inner frame runs.
+    scrollHeight = 3400;
+    act(() => {
+      fireEvent.click(getAllByTestId('minimap-tick')[0]);
+    });
+    scrollTop = 2400; // where the jump landed
+
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    expect(scrollTop).toBe(2400);
+    jest.useRealTimers();
+  });
 });

@@ -64,7 +64,9 @@ function contentText(content: unknown): string {
  */
 export function turnPreview(
   log: readonly (Message | undefined)[],
-  runIndices: readonly number[]
+  runIndices: readonly number[],
+  /** Mirror the conversation's `showHiddenMessages` setting: hidden messages are not previewed unless shown. */
+  includeHidden = false
 ): TurnPreview {
   // Strip each message on its own: an unclosed fence in one message must not
   // swallow the next (the rendered row closes it before joining).
@@ -75,7 +77,7 @@ export function turnPreview(
   const last = runIndices.length ? Math.max(...runIndices) : -1;
   for (let i = last + 1; i < log.length; i++) {
     const msg = log[i];
-    if (!msg) continue;
+    if (!msg || (msg.hide && !includeHidden)) continue;
     if (msg.role === 'user') break;
     if (msg.role !== 'assistant') continue;
     const reply = previewText(contentText(msg.content));

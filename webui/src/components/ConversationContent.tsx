@@ -479,6 +479,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // The inner rAF checks that its captured gen still matches before clearing
   // isAutoScrolling$, so an older cycle cannot kill a newer one mid-flight.
   const scrollGenRef = useRef(0);
+  // Bumped by each minimap jump so in-flight bottom-scroll frames can stand down.
+  const jumpGenRef = useRef(0);
 
   // Observable for if the conversation is auto-scrolling
   const isAutoScrolling$ = useObservable(false);
@@ -547,6 +549,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // the newest cycle reaches the true bottom, causing onScroll to classify
     // the ongoing programmatic scroll as manual and abort auto-scroll.
     const gen = ++scrollGenRef.current;
+    const jumpGen = jumpGenRef.current;
     // Snapshot position before programmatic scroll.  scrollToIndex only moves the
     // viewport downward (toward the last item); if scrollTop drops below this value
     // in the first rAF, the user dragged the viewport up while isAutoScrolling$
@@ -563,6 +566,12 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // onScroll handler does not mistake the intermediate position for a manual
     // scroll and abort auto-scroll.
     requestAnimationFrame(() => {
+      // A minimap jump after this frame was queued wins: do not snap to the
+      // bottom over it, even when the tail grew past the snapshot.
+      if (jumpGenRef.current !== jumpGen) {
+        if (scrollGenRef.current === gen) isAutoScrolling$.set(false);
+        return;
+      }
       const container = scrollContainerRef.current;
       if (container) {
         // If scrollTop regressed below where we started, the user scrolled up
@@ -605,9 +614,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     (tick: TurnTick) =>
       turnPreview(
         (conversation$?.data.log.peek() ?? []) as Message[],
-        userRunsRef.current.get(tick.logIndex) ?? [tick.logIndex]
+        userRunsRef.current.get(tick.logIndex) ?? [tick.logIndex],
+        settings.showHiddenMessages
       ),
-    [conversation$]
+    [conversation$, settings.showHiddenMessages]
   );
   const jumpToTurn = useCallback(
     (tick: TurnTick) => {
@@ -618,6 +628,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         cancelAnimationFrame(scrollRAFRef.current);
         scrollRAFRef.current = null;
       }
+      jumpGenRef.current++;
       // Abort synchronously so no log update between the jump and its settle
       // frame can schedule another scroll to the tail.
       autoScrollAborted$.set(true);
