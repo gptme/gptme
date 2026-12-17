@@ -70,12 +70,14 @@ describe('SubagentsPanel', () => {
 
   it('drills into an agent and links its transcript on the owning server', () => {
     respond({
-      data: [run({ result: 'Built', result_truncated: true, conversation_id: 'subagent-x' })],
+      data: [run({ result: '**Built**', result_truncated: true, conversation_id: 'subagent-x' })],
     });
     renderPanel('remote-2');
     fireEvent.click(screen.getByTestId('subagent-row'));
     expect(screen.getByRole('button', { name: 'Back to subagents' })).toHaveFocus();
-    expect(screen.getByTestId('subagent-result')).toHaveTextContent('Built… (shortened)');
+    expect(screen.getByTestId('subagent-result')).toHaveTextContent(/^Built$/);
+    expect(screen.getByText('Built').tagName).toBe('STRONG');
+    expect(screen.getByText(/Shortened/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Done · 5s/ }));
     expect(screen.getByRole('link', { name: 'Full transcript' })).toHaveAttribute(
       'href',

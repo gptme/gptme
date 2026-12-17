@@ -87,6 +87,18 @@ describe('buildSubagentViews', () => {
     expect(agent.runs.map((r) => r.status)).toEqual(['failure', 'running']);
   });
 
+  it('drops the log path the server appends for the parent agent', () => {
+    const log = [
+      ...ipython('subagent("a", "look")', 1),
+      notice('a', 'success', 'It printed **42**.\n\nFull log: /logs/subagent-a-1', 3),
+    ];
+    expect(buildSubagentViews(log, 0, [])[0].runs[0].result).toBe('It printed **42**.');
+    const [agent] = buildSubagentViews(log, 0, [
+      server({ started_at: at(2), result: 'Full **42**.\n\nFull log: /logs/subagent-a-1' }),
+    ]);
+    expect(agent.runs[0].result).toBe('Full **42**.');
+  });
+
   it('does not claim an outcome the server did not record', () => {
     const log = ipython('subagent("a", "look")', 1);
     const [agent] = buildSubagentViews(log, 0, [server({ status: 'unknown', started_at: at(1) })]);

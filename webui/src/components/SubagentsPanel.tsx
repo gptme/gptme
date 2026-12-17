@@ -1,4 +1,12 @@
-import { type FC, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type FC,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { use$ } from '@legendapp/state/react';
 import {
   ArrowLeft,
@@ -29,7 +37,9 @@ import {
 } from '@/stores/sidebar';
 import type { Message } from '@/types/conversation';
 import { SUBAGENT_STATUS_LABELS, type SubagentRunStatus } from '@/utils/conversationSummary';
+import { customRenderer } from '@/utils/markdownRenderer';
 import { chatRoute } from '@/utils/routes';
+import * as smd from '@/utils/smd';
 import {
   buildSubagentViews,
   formatDuration,
@@ -132,6 +142,26 @@ const AgentRow: FC<{
   );
 };
 
+/** Results are Markdown, like any agent message. */
+const ResultText: FC<{ text: string }> = ({ text }) => {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    node.replaceChildren();
+    const parser = smd.parser(customRenderer(node, false, false, true, true));
+    smd.parser_write(parser, text);
+    smd.parser_end(parser);
+  }, [text]);
+  return (
+    <div
+      ref={ref}
+      data-testid="subagent-result"
+      className="prose prose-sm dark:prose-invert prose-p:my-1 prose-pre:my-1 max-w-none break-words"
+    />
+  );
+};
+
 const RunItem: FC<{
   run: SubagentRunView;
   /** 1-based, shown only when the agent ran more than once. */
@@ -201,14 +231,9 @@ const RunItem: FC<{
             {run.progress ?? 'Working…'}
           </p>
         )}
-        {run.result && (
-          <div
-            className="whitespace-pre-wrap break-words pb-1 text-sm"
-            data-testid="subagent-result"
-          >
-            {run.result}
-            {run.resultTruncated && <span className="text-muted-foreground">… (shortened)</span>}
-          </div>
+        {run.result && <ResultText text={run.result} />}
+        {run.resultTruncated && (
+          <p className="pb-1 text-xs text-muted-foreground">Shortened; see the full transcript.</p>
         )}
       </div>
     </li>

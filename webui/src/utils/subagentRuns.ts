@@ -54,6 +54,11 @@ function noticeBody(content: string, agentId: string): string {
   return (colon < 0 ? content : content.slice(colon + 2)).trim();
 }
 
+/** Drop the child's log path, which the server appends for the parent agent. */
+function withoutLogPath(result: string | null): string | null {
+  return result?.replace(/\s*\bFull log: \S+\s*$/, '') || null;
+}
+
 interface LogRun extends SubagentRunView {
   completedAt: number | null;
   announced: boolean;
@@ -72,7 +77,7 @@ function fromLog(run: SubagentRun, agentId: string, messageAt: (i: number) => Me
     durationS: null,
     progress: null,
     task: null,
-    result: notice ? noticeBody(notice.content, agentId) || null : null,
+    result: withoutLogPath(notice ? noticeBody(notice.content, agentId) : null),
     resultTruncated: false,
     toolUses: null,
     messageIndex: run.spawnIndex ?? run.completionIndex,
@@ -100,7 +105,7 @@ function withServer(run: LogRun | null, server: ServerSubagentRun): LogRun {
     progress: live ? server.progress : null,
     task: server.prompt_preview || null,
     // The server keeps the full result; notices carry a shortened one.
-    result: server.result ?? run?.result ?? null,
+    result: withoutLogPath(server.result) ?? run?.result ?? null,
     resultTruncated: server.result !== null && server.result_truncated,
     toolUses: server.tool_uses,
     messageIndex: run?.messageIndex ?? null,
