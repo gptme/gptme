@@ -174,6 +174,20 @@ def test_long_result_is_truncated_and_child_conversation_linked(
     assert run["conversation_id"] == child.name
 
 
+def test_child_conversation_is_linked_through_a_symlinked_logs_dir(
+    client: FlaskClient, conv: str, tmp_path
+):
+    link = tmp_path / "logs-link"
+    link.symlink_to(get_logs_dir(), target_is_directory=True)
+    name = f"subagent-linked-{uuid4().hex[:4]}"
+    (get_logs_dir() / name).mkdir(parents=True)
+    (get_logs_dir() / name / "conversation.jsonl").write_text("")
+    # The child's logdir is built from the unresolved path.
+    _spawn(conv, "linked", link / name)
+    [run] = _get(client, conv)
+    assert run["conversation_id"] == name
+
+
 def test_reading_does_not_consume_completion_notices(
     client: FlaskClient, conv: str, tmp_path
 ):

@@ -87,6 +87,27 @@ describe('SubagentsPanel', () => {
     expect(screen.getByTestId('subagent-row')).toHaveFocus();
   });
 
+  it('keeps an expanded run open when an earlier run is added before it', () => {
+    const later = run({ started_at: '2026-12-17T10:10:00', prompt_preview: 'Second task' });
+    respond({ data: [later] });
+    openSubagentsPanel('conv-1', 'builder');
+    const { rerender } = renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: /Done · 5s/ }));
+    expect(screen.getByText('Task: Second task')).toBeInTheDocument();
+
+    // A poll adds a run that started earlier, so it sorts before the open one.
+    respond({
+      data: [run({ started_at: '2026-12-17T10:00:00', prompt_preview: 'First task' }), later],
+    });
+    rerender(
+      <MemoryRouter>
+        <SubagentsPanel conversationId="conv-1" />
+      </MemoryRouter>
+    );
+    expect(screen.getByText('Task: Second task')).toBeInTheDocument();
+    expect(screen.queryByText('Task: First task')).not.toBeInTheDocument();
+  });
+
   it("ignores another conversation's selection and stops polling behind another tab", () => {
     respond({ data: [run({})] });
     openSubagentsPanel('conv-2', 'builder');

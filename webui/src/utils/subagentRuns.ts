@@ -116,18 +116,30 @@ function withServer(run: LogRun | null, server: ServerSubagentRun): LogRun {
 }
 
 /**
- * Index of the logged run during which the server run started. Runs of one
- * agent are sequential, so each covers the time from its spawn (or the previous
- * run's notice) to its own notice (or the next spawn).
+ * Index of the logged run that the server run belongs to, or -1.
+ *
+ * Runs of one agent are sequential, so each covers the time from its spawn (or
+ * the previous run's notice) to its own notice (or the next spawn). Windows
+ * overlap when one cell spawns and continues an agent: both calls carry the
+ * same message timestamp and the first run's notice arrives after the cell
+ * ends. The server keeps the newest runs, so the latest candidate wins.
+ *
+ * A run whose outcome the log announced must agree with the server's, so a
+ * notice is never given another run's duration or result.
  */
-function matchingRun(runs: LogRun[], taken: Set<number>, startedAt: number | null): number {
+function matchingRun(runs: LogRun[], taken: Set<number>, server: ServerSubagentRun): number {
+  const startedAt = parseTime(server.started_at);
   if (startedAt === null) return -1;
-  return runs.findIndex((run, i) => {
-    if (taken.has(i)) return false;
+  const outcome = server.status === 'running' ? 'running' : terminalStatus(server.status);
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const run = runs[i];
+    if (taken.has(i)) continue;
+    if (run.announced && outcome !== 'unknown' && run.status !== outcome) continue;
     const from = run.startedAt ?? runs[i - 1]?.completedAt ?? -Infinity;
     const to = run.completedAt ?? runs[i + 1]?.startedAt ?? Infinity;
-    return from <= startedAt && startedAt <= to;
-  });
+    if (from <= startedAt && startedAt <= to) return i;
+  }
+  return -1;
 }
 
 export function buildSubagentViews(
@@ -148,9 +160,12 @@ export function buildSubagentViews(
     const runs = logged.get(agentId) ?? [];
     const merged: LogRun[] = [...runs];
     const taken = new Set<number>();
-    for (const server of serverRuns) {
-      if (server.agent_id !== agentId) continue;
-      const i = matchingRun(runs, taken, parseTime(server.started_at));
+    // Newest first: the server's history is a suffix of the agent's runs.
+    const own = serverRuns
+      .filter((server) => server.agent_id === agentId)
+      .sort((a, b) => (parseTime(b.started_at) ?? 0) - (parseTime(a.started_at) ?? 0));
+    for (const server of own) {
+      const i = matchingRun(runs, taken, server);
       if (i >= 0) {
         taken.add(i);
         merged[i] = withServer(runs[i], server);

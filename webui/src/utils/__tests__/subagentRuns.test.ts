@@ -99,6 +99,44 @@ describe('buildSubagentViews', () => {
     expect(agent.runs[0].result).toBe('Full **42**.');
   });
 
+  it('gives a notice-only run the run whose outcome it announced', () => {
+    // Only run 2's notice is loaded; the server still has run 1 (failed) and run 2.
+    const log = [notice('a', 'success', 'found', 30)];
+    const [agent] = buildSubagentViews(log, 0, [
+      server({ status: 'failure', started_at: at(0), elapsed_s: 5, result: 'network error' }),
+      server({ started_at: at(20), elapsed_s: 60, result: 'found it', tool_uses: 3 }),
+    ]);
+    expect(agent.runs.map((r) => [r.status, r.durationS, r.result])).toEqual([
+      ['failure', 5, 'network error'],
+      ['success', 60, 'found it'],
+    ]);
+  });
+
+  it('does not give an earlier notice to a continuation spawned in the same cell', () => {
+    // One cell starts the agent, waits, then continues it: both calls carry the
+    // cell's timestamp, and the first run's notice arrives after the cell ends.
+    const cell = ipython(
+      'subagent("a", "look")\nsubagent_wait("a")\nsubagent_continue("a", "more")',
+      1
+    );
+    const log = [...cell.slice(0, 1), ...cell.slice(1), notice('a', 'success', 'first', 6)];
+    const [continuing] = buildSubagentViews(log, 0, [
+      server({ status: 'running', started_at: at(3), elapsed_s: 4, progress: 'more work' }),
+    ]);
+    expect(continuing.runs.map((r) => [r.status, r.progress])).toEqual([
+      ['success', null],
+      ['running', 'more work'],
+    ]);
+    // Finished too: the snapshot is still the continuation's, not the first run's.
+    const [done] = buildSubagentViews(log, 0, [
+      server({ started_at: at(3), elapsed_s: 4, result: 'second' }),
+    ]);
+    expect(done.runs.map((r) => [r.durationS, r.result])).toEqual([
+      [null, 'first'],
+      [4, 'second'],
+    ]);
+  });
+
   it('does not claim an outcome the server did not record', () => {
     const log = ipython('subagent("a", "look")', 1);
     const [agent] = buildSubagentViews(log, 0, [server({ status: 'unknown', started_at: at(1) })]);

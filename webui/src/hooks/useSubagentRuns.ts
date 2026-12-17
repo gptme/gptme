@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useApi } from '@/contexts/ApiContext';
 import { conversationsCredentialsScope } from '@/hooks/useConversationsInfiniteQuery';
@@ -54,8 +54,12 @@ export function useSubagentRuns({
 
   // Polling stops with the turn; read once more so its last results are shown.
   const { refetch } = query;
+  // Only on the turn ending: refetching on mount would cancel the mount fetch.
+  const wasGenerating = useRef(isGenerating);
   useEffect(() => {
-    if (enabled && !isGenerating) void refetch();
+    const turnEnded = wasGenerating.current && !isGenerating;
+    wasGenerating.current = isGenerating;
+    if (enabled && turnEnded) void refetch();
   }, [enabled, isGenerating, refetch]);
 
   return query;

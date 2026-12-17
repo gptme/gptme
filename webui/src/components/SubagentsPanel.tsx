@@ -162,6 +162,18 @@ const ResultText: FC<{ text: string }> = ({ text }) => {
   );
 };
 
+/**
+ * Identity of a run that survives earlier runs being added, so an expanded row
+ * stays with its own run. Runs spawned in one cell share a message and time,
+ * so the n-th such run gets a suffix.
+ */
+function runKey(runs: SubagentRunView[], index: number): string {
+  const base = (run: SubagentRunView) => `${run.messageIndex ?? '-'}:${run.startedAt ?? '-'}`;
+  const key = base(runs[index]);
+  const earlier = runs.slice(0, index).filter((run) => base(run) === key).length;
+  return earlier ? `${key}#${earlier}` : key;
+}
+
 const RunItem: FC<{
   run: SubagentRunView;
   /** 1-based, shown only when the agent ran more than once. */
@@ -314,7 +326,7 @@ export const SubagentsPanel: FC<Props> = ({ conversationId, serverId }) => {
             <ol className="space-y-2 p-2" aria-label={`Runs of ${selectedId}`}>
               {agent.runs.map((run, i) => (
                 <RunItem
-                  key={i}
+                  key={runKey(agent.runs, i)}
                   run={run}
                   number={agent.runs.length > 1 ? i + 1 : null}
                   sinceFetch={sinceFetch}
