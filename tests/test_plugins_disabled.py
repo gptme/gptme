@@ -60,6 +60,31 @@ def env(tmp_path, isolate_user_config, monkeypatch):
     return e
 
 
+def test_disabled_never_scans_legacy_provider_entry_points(env, monkeypatch):
+    """``disabled = true`` must not import installed ``gptme.providers`` packages.
+
+    The raw scanner calls ``ep.load()`` on every entry point, so discarding its
+    result afterwards is too late: the package's import side effects already ran.
+    """
+    from gptme.llm import provider_plugins
+
+    calls: list[int] = []
+
+    def fake_raw():
+        calls.append(1)
+        return ()
+
+    monkeypatch.setattr(provider_plugins, "_discover_provider_plugins_raw", fake_raw)
+    env.write_user("disabled = true\n")
+    assert env.loaded(env.load()) == []
+    assert calls == []
+
+    # Control: with no off switch the scanner is still consulted.
+    env.write_user("")
+    env.loaded(env.load())
+    assert calls == [1]
+
+
 def test_empty_enabled_still_means_all_plugins(env):
     env.write_user("enabled = []\n")
     cfg = env.load()
