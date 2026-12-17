@@ -1025,6 +1025,11 @@ def _handle_openai_transient_error(
         httpx = importlib.import_module("httpx")
     except ImportError:
         httpx = None
+    # openai 3 streams over httpx2, so mid-stream transport errors are httpx2's.
+    try:
+        httpx2 = importlib.import_module("httpx2")
+    except ImportError:
+        httpx2 = None
 
     # Allow tests to override max_retries via environment variable
     # This breaks out of the retry loop early to prevent test timeouts
@@ -1061,6 +1066,10 @@ def _handle_openai_transient_error(
         should_retry = True
     elif httpx is not None and isinstance(e, httpx.NetworkError | httpx.ProtocolError):
         # httpx transport/protocol errors (server disconnects mid-stream, incomplete reads)
+        should_retry = True
+    elif httpx2 is not None and isinstance(
+        e, httpx2.NetworkError | httpx2.ProtocolError
+    ):
         should_retry = True
     elif isinstance(e, APIStatusError):
         # Retry on all 5xx server errors (transient)
@@ -2186,13 +2195,14 @@ def _reraise_openai_stream_iteration_error(
     when a provider sends a malformed SSE chunk. That is not an
     ``openai.APIError``, so wrapping it as ``ValueError`` would skip
     ``_handle_openai_transient_error`` and ``is_provider_error()`` — the
-    session still dies opaque. Preserve real SDK and httpx errors; convert
+    session still dies opaque. Preserve real SDK and httpx/httpx2 errors; convert
     the rest to ``httpx.RemoteProtocolError``.
     """
     from openai import OpenAIError  # fmt: skip
 
     httpx = importlib.import_module("httpx")
-    if isinstance(exc, OpenAIError | httpx.HTTPError):
+    httpx2 = importlib.import_module("httpx2")
+    if isinstance(exc, OpenAIError | httpx.HTTPError | httpx2.HTTPError):
         raise exc
     raise httpx.RemoteProtocolError(
         f"OpenAI stream iteration failed while parsing a chunk from "

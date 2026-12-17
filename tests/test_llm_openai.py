@@ -1889,6 +1889,24 @@ class TestOpenAIRetryLogic:
                 error, attempt=0, max_retries=3, base_delay=0.1
             )
 
+    @pytest.mark.parametrize(
+        "error_name", ["RemoteProtocolError", "ReadError", "ConnectError"]
+    )
+    def test_handle_openai_transient_error_retries_httpx2_transport(self, error_name):
+        """openai 3 streams over httpx2: its mid-stream transport errors retry."""
+        from unittest.mock import patch
+
+        import httpx2
+
+        from gptme.llm.llm_openai import _handle_openai_transient_error
+
+        error = getattr(httpx2, error_name)("peer closed connection")
+        with patch("time.sleep"):
+            # A non-retryable error is re-raised; returning means it will retry.
+            _handle_openai_transient_error(
+                error, attempt=0, max_retries=3, base_delay=0.1
+            )
+
     def test_handle_openai_transient_error_raises_on_client_error(self):
         """Test that client errors (4xx except 429) are raised immediately."""
         from unittest.mock import MagicMock
@@ -3882,6 +3900,20 @@ class TestOpenAIStreamMalformedChunk:
         assert not is_provider_error(err)
         mark_llm_reply_origin(err)
         assert is_provider_error(err)
+
+    def test_httpx2_error_during_iteration_reraises_unchanged(self, monkeypatch):
+        """openai 3's httpx2 transport errors keep their type mid-stream."""
+        import httpx2
+
+        err = httpx2.ReadTimeout("read timed out")
+        messages = self._setup_stream(monkeypatch, self._raising_stream(err))
+        with pytest.raises(httpx2.ReadTimeout) as excinfo:
+            list(
+                llm_openai.stream(
+                    messages, "openrouter/deepseek/deepseek-v4-flash-0731", None
+                )
+            )
+        assert excinfo.value is err
 
     def test_api_error_during_iteration_reraises_unchanged(self, monkeypatch):
         """A real provider API error mid-stream is not converted."""
