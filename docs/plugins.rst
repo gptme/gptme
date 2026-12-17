@@ -737,6 +737,14 @@ The plugin registry merges three sources in order:
 
 If the same plugin name appears in multiple sources, folder plugins take precedence over entry-point plugins (to support editable installs where both are present). The ``plugins.enabled`` allowlist in ``gptme.toml`` can filter which plugins are loaded.
 
+.. rubric:: Pre-import Security Scan
+
+Before importing an entry-point or legacy provider plugin, gptme scans the installed package's source for high-confidence malicious patterns, such as reading SSH keys or writing to shell startup files. A package with a finding is skipped with a warning, and ``gptme-doctor`` reports it.
+
+The scan has a fixed work budget per package. A package whose source is too large or too repetitive to inspect within it is skipped too. There is no setting to raise the budget or to trust a blocked package.
+
+Folder plugins are not scanned. A path in ``[plugins] paths`` is code you chose to load, so it gets the same trust as the rest of your configuration.
+
 .. rubric:: Factory Functions
 
 Entry points can reference either a ``GptmePlugin`` instance directly, or a callable (factory) that returns one:
