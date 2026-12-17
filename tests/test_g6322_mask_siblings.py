@@ -126,10 +126,12 @@ def test_positional_dsn_argument_masked():
     assert S not in " ".join(shown("mcp-server-postgres", [f"host=db password={S}"]))
 
 
-def test_positional_pem_argument_masked():
+def test_positional_pem_argument_stays_visible():
+    # gptme#6433: a key is hidden only in a credential-named slot. A key block
+    # carries free bytes, so hiding a positional operand by shape could hide code.
     pem = _real_key()
-    assert S not in " ".join(shown("run-server", [pem]))
-    assert shown("run-server", [pem]) == ["***"]
+    assert shown("run-server", [pem]) != ["***"]
+    assert "BEGIN PRIVATE KEY" in " ".join(shown("run-server", [pem]))
 
 
 _PEM_SCRIPT = (
@@ -155,9 +157,10 @@ def test_inline_code_operand_stays_visible(flag):
     assert shown("node", [arg]) == [arg]
 
 
-def test_inline_flag_pem_masked():
+def test_inline_flag_pem_masked_only_under_credential_flag():
     pem = _real_key()
-    assert shown("run-server", [f"--data={pem}"]) == ["--data=***"]
+    assert shown("run-server", [f"--ssl-key={pem}"]) == ["--ssl-key=***"]
+    assert "BEGIN PRIVATE KEY" in " ".join(shown("run-server", [f"--data={pem}"]))
 
 
 def test_env_value_braced_password_with_semicolon_visible():
@@ -168,7 +171,9 @@ def test_env_value_braced_password_with_semicolon_visible():
 
 @pytest.mark.parametrize("width", [64, 70, 76, 4096])
 @pytest.mark.parametrize("newline", ["\n", "\r\n", "\\n"])
-@pytest.mark.parametrize("prefix", [[], ["--ssl-key"], ["--data="], ["FOO="]])
+@pytest.mark.parametrize(
+    "prefix", [["--ssl-key"], ["--private-key="], ["API_KEY="], ["TLS_KEY="]]
+)
 def test_valid_key_wrapping_hidden(width, newline, prefix):
     # Fixed test-only key wrapped as OpenSSL (64), ssh-keygen (70), base64 (76)
     # and unwrapped tools write it. The decoded private key is the same.
@@ -180,11 +185,7 @@ def test_valid_key_wrapping_hidden(width, newline, prefix):
     if prefix and prefix[0].endswith("="):
         args = [prefix[0] + pem]
     rendered = shown("run-server", args)
-    expected = (
-        ["***"]
-        if not prefix
-        else ([prefix[0] + "***"] if prefix[0].endswith("=") else [prefix[0], "***"])
-    )
+    expected = [prefix[0] + "***"] if prefix[0].endswith("=") else [prefix[0], "***"]
     assert rendered == expected
 
 
@@ -224,7 +225,7 @@ def test_real_key_body_line_starting_with_slash_masked():
     # The path check treated those as a path and leaked the whole key.
     pem = _slash_line_key()
     assert m._is_key_material(pem)
-    assert shown("run-server", [pem]) == ["***"]
+    assert shown("run-server", ["--ssl-key", pem]) == ["--ssl-key", "***"]
 
 
 def test_short_wrapped_valid_key_with_path_line_stays_visible():
@@ -267,11 +268,12 @@ def test_hook_value_containing_a_url_stays_visible():
     assert S not in " ".join(shown("env", [f"SLACK_AUTH_HOOK=https://h/{S}"]))
 
 
-def test_pem_value_masked_without_credential_name():
-    # "FOO=<pem>": the whole argument was handed to the shape check, whose
-    # connection parser rejects the label, so the key stayed visible.
+def test_pem_value_masked_only_under_credential_name():
+    # "API_KEY=<pem>": the label makes the whole argument fail the shape check, so
+    # the value is judged alone. "FOO=<pem>" is not a credential slot: shown.
     pem = _real_key()
-    assert shown("env", [f"FOO={pem}"]) == ["FOO=***"]
+    assert "BEGIN PRIVATE KEY" in " ".join(shown("env", [f"FOO={pem}"]))
+    assert shown("env", [f"API_KEY={pem}"]) == ["API_KEY=***"]
     assert shown("env", [f"PGPASSWORD={pem}"]) == ["PGPASSWORD=***"]
 
 
@@ -337,7 +339,7 @@ def test_env_dsn_masked_whatever_the_field_order(env, expected):
     assert shown("docker", ["run", "-e", env]) == ["run", "-e", expected]
 
 
-@pytest.mark.parametrize("form", ["--ssh-key ", "--private-key=", ""])
+@pytest.mark.parametrize("form", ["--ssh-key ", "--private-key="])
 def test_openssh_private_key_is_hidden(form):
     key = (
         Ed25519PrivateKey.generate()
@@ -499,8 +501,8 @@ def _ec_bundle(parameters: str) -> str:
 def test_ec_parameters_and_key_masked():
     pem = _ec_bundle("BggqhkjOPQMBBw==")
     assert m._shown_args("tool", ["--ssl-key", pem]) == ["--ssl-key", "***"]
-    assert m._shown_args("tool", [pem]) == ["***"]
-    assert m._shown_args("tool", [f"FOO={pem}"]) == ["FOO=***"]
+    assert m._shown_args("tool", [f"API_KEY={pem}"]) == ["API_KEY=***"]
+    assert m._shown_args("tool", [pem]) != ["***"]
 
 
 def test_command_in_parameters_block_visible():
@@ -532,3 +534,52 @@ def test_hook_value_with_later_secret_field_visible(name):
     arg = f"{name}=x=1;token=./evil.sh"
     assert m._shown_args("tool", [arg]) == [arg]
     assert m._shown_args("docker", ["-e", arg]) == ["-e", arg]
+
+
+@pytest.mark.parametrize("flag", ["--no-hook", "--skip-script", "--disable-plugin"])
+def test_switch_named_like_code_flag_does_not_make_next_arg_code(flag):
+    # Bob's review, gptme#6433 imports.py:1806: a boolean switch takes no operand,
+    # so the argument after it is masked as any other
+    assert m._shown_args("srv", [flag, "PGPASSWORD=sekrit123"]) == [
+        flag,
+        "PGPASSWORD=***",
+    ]
+    # the non-switch form still treats its operand as code
+    plain = flag.split("-", 3)[-1]
+    assert m._shown_args("srv", [f"--{plain}", "PGPASSWORD=sekrit123"]) == [
+        f"--{plain}",
+        "PGPASSWORD=sekrit123",
+    ]
+
+
+def _real_cert() -> str:
+    import datetime
+
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID
+
+    key = Ed25519PrivateKey.from_private_bytes(b"\xff" * 32)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test")])
+    now = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .sign(key, None)
+    )
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+
+def test_bundle_with_free_bytes_in_positional_operand_stays_visible():
+    # Bob's review, gptme#6433 pem.py:124: a key+certificate bundle carries free
+    # bytes (extension, OpenSSH comment) that can spell a command on a full-width
+    # line, so no wrapping check can prove a positional block holds none. Only a
+    # credential-named slot hides a key.
+    bundle = _real_key() + "\n" + _real_cert()
+    assert shown("ssh", ["host", bundle]) != ["host", "***"]
+    assert "BEGIN CERTIFICATE" in " ".join(shown("ssh", ["host", bundle]))
+    assert shown("ssh", ["host", "--tls-key", bundle])[2] == "***"

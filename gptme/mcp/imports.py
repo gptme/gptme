@@ -1635,9 +1635,7 @@ def _is_code_setting(arg: str) -> bool:
 
 
 def _mask_secret_shapes_in_arg(arg: str) -> str:
-    """Hide a PEM block or connection-string secret in ``arg``, name or not."""
-    if _is_key_material(arg):
-        return "***"
+    """Hide a connection-string secret in ``arg``, name or not (not a key)."""
     return _mask_connection_secrets(arg)
 
 
@@ -1647,21 +1645,24 @@ def _mask_credential_value(value: str) -> str:
     ``--credentials=host=db password=x`` holds a connection string, whose
     whitespace would otherwise make :func:`_mask_value` take it for code.
     """
+    if _is_key_material(value):
+        return "***"
     shaped = _mask_secret_shapes_in_arg(value)
     if shaped != value:
         return shaped
     return _mask_value(value, pem_shape=False)
 
 
-def _mask_labeled_secret_shapes(arg: str, label: str, value: str) -> str:
+def _mask_labeled_secret_shapes(
+    arg: str, label: str, value: str, *, credential_slot: bool = True
+) -> str:
     """Hide a secret shape in a ``label + value`` pair, keeping the label.
 
-    A PEM block is judged on the value alone: ``FOO=<pem>`` is key material even
-    though the label makes the whole argument fail the shape check (gptme#6433).
-    Everything else is judged on the whole argument, where a connection-string
-    first field is itself the label (``host=db password=x``).
+    A key is judged on the value alone, and only if ``credential_slot``
+    (gptme#6433). Everything else is judged on the whole argument, where a
+    connection-string first field is itself the label (``host=db password=x``).
     """
-    if _is_key_material(value):
+    if credential_slot and _is_key_material(value):
         return label + "***"
     # "PG_DSN=password=x host=db": the label is not a DSN field, and would absorb
     # the first one
@@ -1716,13 +1717,10 @@ def _mask_argument(arg: str, container: bool = False) -> str:
     ``container`` is True for a container runner, whose ``-eNAME=x`` sets an
     environment variable; for any other command ``-e`` takes code.
 
-    A PEM block or connection string is masked even without a credential name
-    (gptme/gptme#5576): those shapes do not need a labelled pair. Only a block
-    that is unambiguously key material is hidden, since a body line can also be
-    a script a shell would run.
+    A connection string is masked even without a credential name
+    (gptme/gptme#5576). A private key only in a credential-named slot: key blocks
+    carry free bytes, so hiding one by shape could hide a command (#6433).
     """
-    if _is_key_material(arg):
-        return "***"
     m = _INLINE_PAIR_RE.fullmatch(arg)
     if not m:
         return _mask_connection_secrets(arg)
@@ -1765,14 +1763,14 @@ def _mask_argument(arg: str, container: bool = False) -> str:
         name = label[:-1]
         secret_name = _is_secret_env_name(name)
         if not secret_name:
-            return _mask_labeled_secret_shapes(arg, label, value)
+            return _mask_labeled_secret_shapes(arg, label, value, credential_slot=False)
         if _names_non_secret(name, value):
-            # names a hook, plugin or credentials path: a PEM-shaped value under
-            # it may be a script, but a parsed private key cannot be one
-            return _mask_labeled_secret_shapes(arg, label, value)
+            # a hook's value may be a script: only a credentials path hides a key
+            return _mask_labeled_secret_shapes(
+                arg, label, value, credential_slot=not _is_code_named(name, value)
+            )
         if _may_be_code(value):
-            # "PGPASSWORD=x ./run.sh" may be a command line; a real key body is
-            # still hidden
+            # "PGPASSWORD=x ./run.sh" may be a command line
             return _mask_labeled_secret_shapes(arg, label, value)
     else:
         # "name:value" is also an image or host reference ("keycloak:24.0",
@@ -1803,7 +1801,11 @@ def _is_option(arg: str) -> bool:
 
 def _is_code_named_flag(arg: str) -> bool:
     """True for a separate-form flag whose operand is run: ``--command SCRIPT``."""
-    return arg.startswith("-") and "=" not in arg and _is_code_named(arg.lstrip("-"))
+    name = arg.lstrip("-")  # "--no-hook" is a switch: it takes no operand
+    switch = _SWITCH_PREFIXES.intersection(_name_words(name)[:1])
+    return (
+        arg.startswith("-") and "=" not in arg and not switch and _is_code_named(name)
+    )
 
 
 def _shown_args(command: str, args: list[str]) -> list[str]:
@@ -1834,7 +1836,7 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
             container and previous == "-e"
         )
         in_code = in_code or bool(code_flag and is_shell and previous.endswith("c"))
-        # only the script is code ("-o posix" takes an argument); "$1" is data
+        # only the script is code ("-o posix" takes an argument)
         script = in_code and not _is_option(arg) and not _is_credential_flag(previous)
         script = script and previous not in {"-o", "+o", "-O", "+O", "--rcfile"}
         script = script and arg not in {"+o", "+O"}
@@ -1843,10 +1845,10 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
             value = arg
         elif (
             _is_credential_flag(previous)
-            # a "-D" property never takes the next argument, which may be the
-            # class to run
+            # a "-D" property takes no next argument (it may be the class to run)
             and not previous.startswith("-D")
-            and not arg.startswith("--")
+            # an option, not the "-----BEGIN" line of a key block
+            and not (arg.startswith("--") and _is_option(arg))
         ):
             value = "***" if _is_key_material(arg) else _mask_credential_value(arg)
         else:
@@ -1927,14 +1929,12 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
                 or _names_non_secret(key, value)
             )
             credential = secret_shapes and bool(_CREDENTIAL_NAME_RE.search(key))
-            # a private key is not code, though it starts with "-". A "block" can
-            # hold the path of a script, so shape alone counts only under a
-            # credential name; a parsed key is hidden under any other name that
-            # does not select what runs, as in args
+            # a key is hidden only under a credential name, as in args (#6433)
             code_named = _is_code_named(key, value)
             runs = is_code_env(key) or is_package_source_env(key) or code_named
+            named = _CREDENTIAL_NAME_RE.search(key)
             if (credential and _is_pem_blocks(value)) or (
-                not runs and _is_key_material(value)
+                not runs and named and _is_key_material(value)
             ):
                 entries.append(f"{sanitize_for_prompt(key)} (value hidden)")
                 continue

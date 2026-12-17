@@ -1263,13 +1263,12 @@ def _real_cert_pem() -> str:
         (["host=db", "port=5432", "password=sekrit123"], True),
         (["host=db password=sekrit123"], True),
         (["Server=db;Password=sekrit123;"], True),
-        ([_ARG_PEM], True),
+        # a key is hidden only in a credential-named slot (gptme#6433)
         (["--ssl-key", _ARG_PEM], True),
-        (["FOO=" + _ARG_PEM], True),
-        (["--data=" + _ARG_PEM], True),
+        (["--private-key=" + _ARG_PEM], True),
+        (["API_KEY=" + _ARG_PEM], True),
         (["GOOGLE_APPLICATION_CREDENTIALS=" + _ARG_PEM], True),
-        # key+certificate bundles, positional and under a credential flag
-        ([_ARG_PEM + "\n" + _real_cert_pem()], True),
+        # key+certificate bundles under a credential flag
         (["--tls-key", _ARG_PEM + "\n" + _real_cert_pem()], True),
         (["host", "Password={x;./evil.sh;z}"], False),
         (["host=db password={x;./evil.sh}"], False),
