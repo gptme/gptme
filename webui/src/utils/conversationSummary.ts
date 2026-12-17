@@ -12,6 +12,7 @@ import { executedToolCalls } from './toolActivity';
 
 export type SubagentRunStatus =
   | 'started'
+  | 'running'
   | 'success'
   | 'failure'
   | 'timeout'
@@ -68,19 +69,31 @@ const KNOWN_STATUSES = new Set<SubagentRunStatus>([
   'cleanup_required',
 ]);
 
+/** A terminal status reported by the server; unrecognized ones read as `unknown`. */
+export function terminalStatus(status: string): SubagentRunStatus {
+  return KNOWN_STATUSES.has(status as SubagentRunStatus)
+    ? (status as SubagentRunStatus)
+    : 'unknown';
+}
+
 // `subagent("id", ...)` / `subagent(agent_id="id", ...)`, not `subagent_wait(...)`
-// or `obj.subagent(...)`.
+// or `obj.subagent(...)`. Continuing or answering a finished agent starts
+// another run of it.
 //
 // The string body allows the other quote character, so `search("what's new")`
 // and `search('"exact phrase" docs')` match.
 const STR = String.raw`(['"])((?:\\.|(?!\1)[^\\\n])+)\1`;
-const SPAWN_RE = new RegExp(String.raw`(?<![\w.])subagent\(\s*(?:agent_id\s*=\s*)?${STR}`, 'g');
+const SPAWN_RE = new RegExp(
+  String.raw`(?<![\w.])subagent(?:_continue|_reply)?\(\s*(?:agent_id\s*=\s*)?${STR}`,
+  'g'
+);
 const URL_CALL_RE = new RegExp(
   String.raw`(?<![\w.])(?:read_url|screenshot_url|snapshot_url|open_page)\(\s*(?:url\s*=\s*)?${STR}`,
   'g'
 );
 const SEARCH_CALL_RE = new RegExp(String.raw`(?<![\w.])search\(\s*(?:query\s*=\s*)?${STR}`, 'g');
 
+const SPAWN_FUNCTIONS = new Set(['subagent', 'subagent_continue', 'subagent_reply']);
 const URL_FUNCTIONS = new Set(['read_url', 'screenshot_url', 'snapshot_url', 'open_page']);
 
 /** Literal text of an f-string body, excluding `{...}` fields (`{{`/`}}` are literal). */
@@ -182,7 +195,7 @@ function nativeFunction(call: ToolUse, tool: string): string | null {
 function spawnedAgentIds(call: ToolUse): string[] {
   const code = pythonCode(call);
   if (code) return matches(SPAWN_RE, code);
-  if (nativeFunction(call, 'subagent') === 'subagent') {
+  if (SPAWN_FUNCTIONS.has(nativeFunction(call, 'subagent') ?? '')) {
     const id = stringKwarg(call, 'agent_id');
     return id ? [id] : [];
   }
@@ -260,9 +273,7 @@ export function buildConversationSummary(
     const completion = message.metadata?.subagent_completion;
     if (message.role !== 'system' || !completion?.agent_id) return;
     const index = logOffset + localIndex;
-    const status = KNOWN_STATUSES.has(completion.status as SubagentRunStatus)
-      ? (completion.status as SubagentRunStatus)
-      : 'unknown';
+    const status = terminalStatus(completion.status);
     events.push({
       index,
       apply: () => {
@@ -294,6 +305,7 @@ export function latestRun(summary: SubagentSummary): SubagentRun {
 
 export const SUBAGENT_STATUS_LABELS: Record<SubagentRunStatus, string> = {
   started: 'No result yet',
+  running: 'Running',
   success: 'Done',
   failure: 'Failed',
   timeout: 'Timed out',

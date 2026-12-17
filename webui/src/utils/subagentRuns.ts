@@ -1,0 +1,188 @@
+import type { Message } from '@/types/conversation';
+import type { ServerSubagentRun } from '@/types/subagent';
+import {
+  buildConversationSummary,
+  terminalStatus,
+  type SubagentRun,
+  type SubagentRunStatus,
+} from './conversationSummary';
+
+/**
+ * Runs shown in the Subagents panel. The log supplies the history (including
+ * continued and retried runs); the server adds what the log cannot show: live
+ * progress, exact durations, and results that were not announced yet.
+ */
+
+export interface SubagentRunView {
+  status: SubagentRunStatus;
+  /** Epoch ms; null when neither the log nor the server knows it. */
+  startedAt: number | null;
+  /** Seconds. For a live run, as of the last server response. */
+  durationS: number | null;
+  /** Latest progress line of a live run. */
+  progress: string | null;
+  task: string | null;
+  result: string | null;
+  resultTruncated: boolean;
+  toolUses: number | null;
+  /** Message to show for this run: its spawning call, else its notice. */
+  messageIndex: number | null;
+  /** The run's own conversation, when it can be opened. */
+  conversationId: string | null;
+}
+
+export interface SubagentView {
+  agentId: string;
+  /** Oldest first. */
+  runs: SubagentRunView[];
+}
+
+export function isActive(run: SubagentRunView): boolean {
+  return run.status === 'running';
+}
+
+function parseTime(timestamp: string | undefined): number | null {
+  const ms = timestamp ? Date.parse(timestamp) : NaN;
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/** Drop the "✅ Subagent 'x' completed: " lead-in, which the run row already says. */
+function noticeBody(content: string, agentId: string): string {
+  const lead = `Subagent '${agentId}' `;
+  const start = content.indexOf(lead);
+  const colon = start >= 0 && start < 4 ? content.indexOf(': ', start + lead.length) : -1;
+  return (colon < 0 ? content : content.slice(colon + 2)).trim();
+}
+
+interface LogRun extends SubagentRunView {
+  completedAt: number | null;
+  announced: boolean;
+}
+
+function fromLog(run: SubagentRun, agentId: string, messageAt: (i: number) => Message | undefined) {
+  const spawn = run.spawnIndex === null ? undefined : messageAt(run.spawnIndex);
+  const notice = run.completionIndex === null ? undefined : messageAt(run.completionIndex);
+  const startedAt = parseTime(spawn?.timestamp);
+  const completedAt = parseTime(notice?.timestamp);
+  const view: LogRun = {
+    status: run.status,
+    startedAt,
+    // The notice can arrive well after the run ended, so this is an upper
+    // bound; a duration is only shown when the server recorded one.
+    durationS: null,
+    progress: null,
+    task: null,
+    result: notice ? noticeBody(notice.content, agentId) || null : null,
+    resultTruncated: false,
+    toolUses: null,
+    messageIndex: run.spawnIndex ?? run.completionIndex,
+    conversationId: null,
+    completedAt,
+    announced: notice !== undefined,
+  };
+  return view;
+}
+
+function withServer(run: LogRun | null, server: ServerSubagentRun): LogRun {
+  const live = server.status === 'running';
+  const announced = run?.announced ?? false;
+  return {
+    // What the parent was told wins; the server fills in runs without a notice.
+    status: announced
+      ? run!.status
+      : live
+        ? 'running'
+        : server.status === 'unknown'
+          ? (run?.status ?? 'started')
+          : terminalStatus(server.status),
+    startedAt: parseTime(server.started_at) ?? run?.startedAt ?? null,
+    durationS: server.elapsed_s,
+    progress: live ? server.progress : null,
+    task: server.prompt_preview || null,
+    // The server keeps the full result; notices carry a shortened one.
+    result: server.result ?? run?.result ?? null,
+    resultTruncated: server.result !== null && server.result_truncated,
+    toolUses: server.tool_uses,
+    messageIndex: run?.messageIndex ?? null,
+    conversationId: server.conversation_id,
+    completedAt: run?.completedAt ?? null,
+    announced,
+  };
+}
+
+/**
+ * Index of the logged run during which the server run started. Runs of one
+ * agent are sequential, so each covers the time from its spawn (or the previous
+ * run's notice) to its own notice (or the next spawn).
+ */
+function matchingRun(runs: LogRun[], taken: Set<number>, startedAt: number | null): number {
+  if (startedAt === null) return -1;
+  return runs.findIndex((run, i) => {
+    if (taken.has(i)) return false;
+    const from = run.startedAt ?? runs[i - 1]?.completedAt ?? -Infinity;
+    const to = run.completedAt ?? runs[i + 1]?.startedAt ?? Infinity;
+    return from <= startedAt && startedAt <= to;
+  });
+}
+
+export function buildSubagentViews(
+  messages: Message[],
+  logOffset: number,
+  serverRuns: ServerSubagentRun[]
+): SubagentView[] {
+  const messageAt = (index: number): Message | undefined => messages[index - logOffset];
+  const logged = new Map(
+    buildConversationSummary(messages, logOffset).subagents.map((agent) => [
+      agent.agentId,
+      agent.runs.map((run) => fromLog(run, agent.agentId, messageAt)),
+    ])
+  );
+  const ids = new Set([...logged.keys(), ...serverRuns.map((run) => run.agent_id)]);
+
+  const views = Array.from(ids, (agentId) => {
+    const runs = logged.get(agentId) ?? [];
+    const merged: LogRun[] = [...runs];
+    const taken = new Set<number>();
+    for (const server of serverRuns) {
+      if (server.agent_id !== agentId) continue;
+      const i = matchingRun(runs, taken, parseTime(server.started_at));
+      if (i >= 0) {
+        taken.add(i);
+        merged[i] = withServer(runs[i], server);
+      } else {
+        // Not in the loaded log: started by a batch helper, before the loaded
+        // window, or finished without its notice having arrived.
+        merged.push(withServer(null, server));
+      }
+    }
+    merged.sort(
+      (a, b) => (a.startedAt ?? a.completedAt ?? 0) - (b.startedAt ?? b.completedAt ?? 0)
+    );
+    return { agentId, runs: merged };
+  });
+
+  const lastSeen = (runs: LogRun[]) =>
+    Math.max(...runs.map((run) => run.completedAt ?? run.startedAt ?? 0));
+  return (
+    views
+      // Active agents first, then the most recently heard from.
+      .sort(
+        (a, b) =>
+          Number(b.runs.some(isActive)) - Number(a.runs.some(isActive)) ||
+          lastSeen(b.runs) - lastSeen(a.runs)
+      )
+      .map(({ agentId, runs }) => ({
+        agentId,
+        runs: runs.map(({ completedAt: _c, announced: _a, ...run }) => run),
+      }))
+  );
+}
+
+/** "8s", "2m 05s", "1h 03m". */
+export function formatDuration(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds));
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (total < 60) return `${total}s`;
+  if (total < 3600) return `${Math.floor(total / 60)}m ${pad(total % 60)}s`;
+  return `${Math.floor(total / 3600)}h ${pad(Math.floor((total % 3600) / 60))}m`;
+}
