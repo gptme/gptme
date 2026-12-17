@@ -598,7 +598,11 @@ def _is_unchanged_message_file_list(
 
 
 def _validate_message_file_references(
-    files: list[str], workspace: Path, logdir: Path
+    files: list[str],
+    workspace: Path,
+    logdir: Path,
+    *,
+    stored_files: list[FilePath] | None = None,
 ) -> list[FilePath] | tuple[flask.Response, int]:
     """Validate local message attachments stay within the conversation workspace.
 
@@ -606,6 +610,9 @@ def _validate_message_file_references(
     logdir-relative paths (e.g. ``attachments/note.txt``), so resolve that
     namespace against the upload directory when the uploaded file exists.
     Other paths, including ordinary workspace attachments, use the workspace.
+    Edits preserve an existing workspace attachment when its display path also
+    names an upload. A changed list cannot resolve a collision between two
+    already attached files, so reject it instead of choosing one silently.
     """
     file_paths: list[FilePath] = []
     workspace = workspace.resolve()
@@ -639,6 +646,24 @@ def _validate_message_file_references(
             if not uploaded.is_relative_to(upload_dir):
                 return flask.jsonify({"error": "File path escapes attachments"}), 400
             if uploaded.is_file():
+                if stored_files:
+                    try:
+                        local = (workspace / f).resolve()
+                    except (OSError, RuntimeError):
+                        # An unreadable workspace candidate cannot be a retained file.
+                        local = None
+                    retained = (
+                        local is not None
+                        and local.is_relative_to(workspace)
+                        and local in stored_files
+                    )
+                    if retained and local is not None and local != uploaded:
+                        if uploaded in stored_files:
+                            return flask.jsonify(
+                                {"error": "Ambiguous retained attachment"}
+                            ), 400
+                        file_paths.append(local)
+                        continue
                 file_paths.append(uploaded)
                 continue
 
@@ -3319,7 +3344,7 @@ def api_conversation_edit_message(conversation_id: str, index: int):
         validated_files: list[FilePath] | None = None
         if files is not None and files_requested_change:
             validated_files_result = _validate_message_file_references(
-                files, manager.workspace, manager.logdir
+                files, manager.workspace, manager.logdir, stored_files=stored_files
             )
             if isinstance(validated_files_result, tuple):
                 return validated_files_result

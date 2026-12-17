@@ -6502,6 +6502,19 @@ def test_v2_edit_message_preserves_get_file_echo_with_same_named_upload(
     assert message.content == expected_content
     assert message.files == [original.resolve()]
 
+    if role == "user":
+        other = workspace / "notes.txt"
+        other.write_text("additional notes", encoding="utf-8")
+        appended = client.patch(target, json={"files": [relative, other.name]})
+        assert appended.status_code == 200, appended.get_json()
+        message = LogManager.load(conversation_id, lock=False).log[index]
+        assert message.files == [original.resolve(), other.resolve()]
+
+        removed = client.patch(target, json={"files": echo})
+        assert removed.status_code == 200, removed.get_json()
+        message = LogManager.load(conversation_id, lock=False).log[index]
+        assert message.files == [original.resolve()]
+
 
 @pytest.mark.parametrize("error_type", [OSError, RuntimeError])
 def test_v2_edit_message_replaces_unreadable_stored_attachment(
