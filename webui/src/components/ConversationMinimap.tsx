@@ -1,4 +1,4 @@
-import { useRef, useState, type FC, type KeyboardEvent } from 'react';
+import { useRef, useState, type FC, type KeyboardEvent, type UIEvent } from 'react';
 import { cn } from '@/lib/utils';
 import type { TurnPreview, TurnTick } from '@/utils/turnMinimap';
 
@@ -21,6 +21,9 @@ const REST_WIDTH = 'w-2';
 export const ConversationMinimap: FC<Props> = ({ ticks, getPreview, onJump }) => {
   const [active, setActive] = useState<number | null>(null);
   const [focusIndex, setFocusIndex] = useState(0);
+  // Mirror the rail's scroll position so the preview follows its tick when a
+  // long rail scrolls (PageDown, wheel) without re-rendering the conversation.
+  const [railScrollTop, setRailScrollTop] = useState(0);
   const buttonsRef = useRef<(HTMLButtonElement | null)[]>([]);
   const toolbarRef = useRef<HTMLDivElement>(null);
 
@@ -30,6 +33,13 @@ export const ConversationMinimap: FC<Props> = ({ ticks, getPreview, onJump }) =>
   const activeTick = active !== null ? ticks[active] : undefined;
   const preview = activeTick ? getPreview(activeTick) : undefined;
   const activeButton = active !== null ? buttonsRef.current[active] : null;
+  // Hide the preview when its tick has scrolled out of the rail's window.
+  const railHeight = toolbarRef.current?.clientHeight ?? 0;
+  const activeTickVisible =
+    !activeButton ||
+    !railHeight ||
+    (activeButton.offsetTop + activeButton.offsetHeight > railScrollTop &&
+      activeButton.offsetTop < railScrollTop + railHeight);
 
   const moveFocus = (index: number) => {
     const next = Math.max(0, Math.min(ticks.length - 1, index));
@@ -70,6 +80,9 @@ export const ConversationMinimap: FC<Props> = ({ ticks, getPreview, onJump }) =>
         aria-orientation="vertical"
         className="flex max-h-full min-h-0 flex-col overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         onKeyDown={handleKeyDown}
+        onScroll={(event: UIEvent<HTMLDivElement>) =>
+          setRailScrollTop(event.currentTarget.scrollTop)
+        }
       >
         {ticks.map((tick, i) => {
           const distance = active === null ? Infinity : Math.abs(i - active);
@@ -110,16 +123,13 @@ export const ConversationMinimap: FC<Props> = ({ ticks, getPreview, onJump }) =>
         })}
       </div>
 
-      {preview && activeButton && (
+      {preview && activeButton && activeTickVisible && (
         <div
           role="tooltip"
           data-testid="minimap-preview"
           className="pointer-events-none absolute left-8 w-72 -translate-y-1/2 rounded-md border bg-popover p-3 text-xs text-popover-foreground shadow-md"
           style={{
-            top:
-              activeButton.offsetTop -
-              (toolbarRef.current?.scrollTop ?? 0) +
-              activeButton.offsetHeight / 2,
+            top: activeButton.offsetTop - railScrollTop + activeButton.offsetHeight / 2,
           }}
         >
           <p className="line-clamp-3 font-medium">{preview.user || '(empty message)'}</p>

@@ -611,6 +611,16 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   );
   const jumpToTurn = useCallback(
     (tick: TurnTick) => {
+      // A streamed update may have queued a bottom-scroll frame a moment ago.
+      // Cancel it before jumping: its callback would run after this call,
+      // snapshot the jumped position and scroll straight back to the tail.
+      if (scrollRAFRef.current !== null) {
+        cancelAnimationFrame(scrollRAFRef.current);
+        scrollRAFRef.current = null;
+      }
+      // Abort synchronously so no log update between the jump and its settle
+      // frame can schedule another scroll to the tail.
+      autoScrollAborted$.set(true);
       virtualizerRef.current.scrollToIndex(tick.virtualIndex, { align: 'start' });
       // Settle the scroll flags from where the jump landed, as onScroll does. A
       // jump that lands at the tail (or does not move) must not leave streaming
@@ -637,6 +647,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       }
       scrollRAFRef.current = requestAnimationFrame(() => {
         scrollRAFRef.current = null;
+        // Re-check inside the frame: a manual scroll or a minimap jump can land
+        // between scheduling and this callback, and without the recheck the
+        // queued scrollToBottom would override it.
+        if (autoScrollAborted$.get()) return;
         scrollToBottom();
       });
     }

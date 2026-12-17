@@ -43,6 +43,19 @@ describe('previewText', () => {
     expect(previewText('Answer <thinking>partial')).toBe('Answer');
   });
 
+  it('drops tilde-fenced code', () => {
+    expect(previewText('Before\n~~~python\nx = 1\n~~~\nAfter')).toBe('Before After');
+  });
+
+  it('drops nested fences without hiding the prose after them', () => {
+    // A tagged opener inside an outer block is literal; the outer bare closer ends it.
+    expect(previewText('Intro\n````md\n```py\nx=1\n```\n````\nOutro')).toBe('Intro Outro');
+  });
+
+  it('does not swallow prose after an unterminated fence in thinking', () => {
+    expect(previewText('Hi <thinking>```py\nx=1')).toBe('Hi');
+  });
+
   it('truncates long text with an ellipsis', () => {
     const out = previewText('word '.repeat(200), 20);
     expect(out.length).toBeLessThanOrEqual(20);
@@ -73,5 +86,10 @@ describe('turnPreview', () => {
 
   it('has no reply for the last turn before the answer arrives', () => {
     expect(turnPreview([msg('user', 'q')], [0])).toEqual({ user: 'q' });
+  });
+
+  it('tolerates a non-string payload instead of crashing the render', () => {
+    const malformed = { role: 'user', content: { text: 'not a string' } } as unknown as Message;
+    expect(turnPreview([malformed], [0])).toEqual({ user: '' });
   });
 });

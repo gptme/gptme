@@ -1,4 +1,5 @@
 import type { Message } from '@/types/conversation';
+import { scanMarkdownFences } from './markdownFences';
 
 /** One minimap tick: a user turn and the virtual row it jumps to. */
 export interface TurnTick {
@@ -30,12 +31,28 @@ export function deriveTurnTicks(
 }
 
 const THINKING_RE = /<(think|thinking)>[\s\S]*?(<\/\1>|$)/gi;
-const FENCE_RE = /```[\s\S]*?(```|$)/g;
+
+/** Strip whole fenced blocks using the renderer's own fence rules. */
+function stripFences(content: string): string {
+  return scanMarkdownFences(content)
+    .filter((fence) => fence.depth === 0)
+    .reduceRight(
+      (text, fence) => `${text.slice(0, fence.start)} ${text.slice(fence.end)}`,
+      content
+    );
+}
 
 /** Plain one-paragraph text for a preview card: no thinking, code or extra whitespace. */
 export function previewText(content: string, maxChars = 280): string {
-  const text = content.replace(THINKING_RE, ' ').replace(FENCE_RE, ' ').replace(/\s+/g, ' ').trim();
+  // Drop thinking first: an unterminated fence inside a streamed thinking block
+  // would otherwise swallow the prose that follows it.
+  const text = stripFences(content.replace(THINKING_RE, ' ')).replace(/\s+/g, ' ').trim();
   return text.length > maxChars ? `${text.slice(0, maxChars - 1).trimEnd()}…` : text;
+}
+
+/** Message content is typed as a string, but a malformed payload can reach here. */
+function contentText(content: unknown): string {
+  return typeof content === 'string' ? content : '';
 }
 
 /**
@@ -48,7 +65,7 @@ export function turnPreview(
 ): TurnPreview {
   const user = previewText(
     runIndices
-      .map((i) => log[i]?.content ?? '')
+      .map((i) => contentText(log[i]?.content))
       .filter(Boolean)
       .join('\n\n')
   );
@@ -58,7 +75,7 @@ export function turnPreview(
     if (!msg) continue;
     if (msg.role === 'user') break;
     if (msg.role !== 'assistant') continue;
-    const reply = previewText(msg.content);
+    const reply = previewText(contentText(msg.content));
     if (reply) return { user, reply };
   }
   return { user };

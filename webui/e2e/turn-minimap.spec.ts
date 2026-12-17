@@ -36,20 +36,20 @@ test('minimap has one tick per user turn; hover previews, click jumps', async ({
 });
 
 test('minimap ticks are keyboard reachable with a single tab stop', async ({ page }) => {
-  await openDemoChat(page);
+  // The longer demo chat, so arrow/End navigation is actually exercised.
+  await openDemoChat(page, 1);
   const ticks = page.getByTestId('minimap-tick');
   await expect(ticks.first()).toBeVisible();
   const count = await ticks.count();
+  expect(count).toBeGreaterThan(1);
   await expect(page.locator('[data-testid="minimap-tick"][tabindex="0"]')).toHaveCount(1);
 
   await ticks.first().focus();
   await expect(page.getByTestId('minimap-preview')).toBeVisible();
-  if (count > 1) {
-    await page.keyboard.press('ArrowDown');
-    await expect(ticks.nth(1)).toBeFocused();
-    await page.keyboard.press('End');
-    await expect(ticks.nth(count - 1)).toBeFocused();
-  }
+  await page.keyboard.press('ArrowDown');
+  await expect(ticks.nth(1)).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(ticks.nth(count - 1)).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('minimap-preview')).toBeHidden();
 });
@@ -66,6 +66,9 @@ test('jumping to a turn that lands at the tail keeps auto-scroll on', async ({ p
   const ticks = page.getByTestId('minimap-tick');
   await expect(ticks.first()).toBeVisible();
   await ticks.last().click();
-  await page.waitForTimeout(200);
-  await expect(page.getByRole('button', { name: 'Scroll to bottom' })).toBeHidden();
+  // Auto-retrying assertion: the settle frame runs after the jump, so a fixed
+  // sleep can race it on a slow runner.
+  await expect(page.getByRole('button', { name: 'Scroll to bottom' })).toBeHidden({
+    timeout: 1000,
+  });
 });
