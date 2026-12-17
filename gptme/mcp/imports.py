@@ -1685,7 +1685,7 @@ def _mask_labeled_secret_shapes(arg: str, label: str, value: str) -> str:
         ):
             # an env-style name that does not hold a connection string
             # ("RUN_HOOK=token=./evil.sh;x=1") may hold code: as in
-            # describe_launch, only a parsed key is hidden under it. The label
+            # describe_launch, only a parsed secret shape is hidden. The label
             # is judged as the first field of the whole argument, as an
             # uppercase ODBC field is ("SERVER=db;UID=u;PWD=x")
             return _mask_secret_shapes_in_arg(arg)
@@ -1820,8 +1820,9 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
     container = Path(command).stem in _CONTAINER_RUNNERS
     shown = []
     previous = ""
-    # after a code flag ("bash -c -x SCRIPT") a shell takes its options first,
-    # so the operand is not necessarily the argument right behind the flag
+    # after a shell's "-c" ("bash -c -x SCRIPT") it takes its options first, so
+    # the operand is not always right behind the flag; "server -c cfg" is not a shell
+    is_shell = Path(command).stem in {"sh", "bash", "zsh", "dash", "ksh"}
     in_code = False
     for arg in args:
         if _is_code_setting(arg):
@@ -1832,7 +1833,7 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
         code_flag = _CODE_FLAG_RE.fullmatch(previous) and not (
             container and previous == "-e"
         )
-        in_code = in_code or bool(code_flag)
+        in_code = in_code or bool(code_flag and is_shell and previous.endswith("c"))
         if (
             code_flag
             or (in_code and not _is_option(arg) and not _is_credential_flag(previous))
