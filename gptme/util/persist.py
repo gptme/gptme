@@ -17,11 +17,14 @@ Persistence stops pushing back when any of these holds:
 The budget runs from the start of the current episode (the last human
 message), so it survives resume and a new user message renews it.
 
-Each pushback leaves a hidden marker message in the conversation log. The
-markers, not the ``complete`` acknowledgements, are what persistence counts:
+Each pushback is persisted as a system message in the conversation log (with
+``persist_pushback`` metadata), not only yielded into the current generation.
+The instruction stays in context after later tool calls and on resume.
+Persistence counts these messages, not the ``complete`` acknowledgements:
 completion verification counts the acknowledgements as retries, and a pushed
-back ``complete`` never reached verification. The caller must read the markers
-and the anchor from the full history, because a compacted view drops both.
+back ``complete`` never reached verification. The caller must read the
+pushbacks and the anchor from the full history, because a compacted view
+drops both.
 """
 
 from __future__ import annotations
@@ -84,7 +87,12 @@ def _max_pushbacks() -> int:
 
 
 def pushback_marker() -> Message:
-    """The hidden log entry recorded each time a ``complete`` is pushed back."""
+    """A compact stand-in with ``persist_pushback`` metadata, for tests.
+
+    Production persists the instruction from ``early_complete_pushback`` itself.
+    Counting and the insist/cap rules key off the metadata, so this stub is
+    enough when a test only needs "this complete was already pushed back".
+    """
     from ..message import Message
 
     return Message(
@@ -189,4 +197,5 @@ def early_complete_pushback(
         "improve the result. If you have verified that nothing is left, say "
         "what you checked and call complete again.</system>",
         quiet=False,
+        metadata={"persist_pushback": True},
     )

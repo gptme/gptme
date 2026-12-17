@@ -700,8 +700,9 @@ retain the default elapsed-time notices.
 time budget, for example ``90m``, ``2h`` or ``1h30m``. While budget remains, a
 ``complete`` call is answered with a pushback that states the remaining time and
 asks the agent to re-check its work against the original request, instead of
-ending the session. It is a harness policy, so it works with every provider and
-is separate from reasoning effort.
+ending the session. The instruction is recorded in the conversation log so later
+tool calls and resume still see it. It is a harness policy, so it works with
+every provider and is separate from reasoning effort.
 
 Pushback stops, and ``complete`` is accepted, when the budget is spent, when the
 agent calls ``complete`` again without running any other tool in between (it

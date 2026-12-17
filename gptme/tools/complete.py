@@ -602,21 +602,23 @@ def _complete_hook(
                 already_pushed_back,
                 count_pushbacks,
                 early_complete_pushback,
-                pushback_marker,
             )
 
-            # Without an owning log the marker cannot be recorded, so neither the
-            # insist rule nor the cap could ever fire: don't push back at all.
-            # Interactive sessions (including -y, and server/web conversations)
-            # have a human present who expects the session to end.
+            # Without an owning log the instruction cannot be recorded, so
+            # neither the insist rule nor the cap could ever fire: don't
+            # push back at all. Interactive sessions (including -y, and
+            # server/web conversations) have a human present who expects
+            # the session to end.
             chat = _effective_chat(owner) if owner is not None else None
             if episode and owner is not None and not (chat and chat.interactive):
                 anchor = history[max(len(history) - len(episode) - 1, 0)].timestamp
                 pushback = early_complete_pushback(episode, anchor)
                 if pushback is not None:
                     logger.info("Persistence budget remains; pushing back on complete")
+                    # Persist the instruction, not a ui_only stub: GENERATION_PRE
+                    # yields live only in this generation's copy (gptme#6427).
                     if not already_pushed_back(episode):
-                        owner.append(pushback_marker())
+                        owner.append(pushback)
                     yield pushback
                     return
             # Run completion verification if configured or safely inferred.

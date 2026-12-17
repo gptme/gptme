@@ -343,6 +343,50 @@ def test_pushback_is_recorded_in_the_owning_log(tmp_path, monkeypatch):
     assert count_pushbacks(current_episode(manager.history_log.messages)) == 1
 
 
+def test_pushback_instruction_stays_in_provider_context(tmp_path, monkeypatch):
+    """The instruction is logged, so a later tool call still sees it (gptme#6427).
+
+    GENERATION_PRE yields are added only to that generation's copy. A hidden
+    ui_only marker is dropped by prepare_messages, leaving just the complete
+    ack. Persist the instruction itself so resume and the next tool call keep
+    the remaining-budget / re-check text.
+    """
+    monkeypatch.setenv("GPTME_PERSIST", "2h")
+    manager = _manager(
+        tmp_path,
+        [_m("user", "task"), *_complete_turn(1)],
+    )
+    out = _run_hook(manager.log.messages, 1, monkeypatch, manager=manager)
+    assert len(out) == 1
+    instruction = out[0]
+    assert isinstance(instruction, Message)
+    assert "re-read the original request" in instruction.content
+    assert instruction.ui_only is False
+
+    logged = [
+        m
+        for m in manager.history_log.messages
+        if (m.metadata or {}).get("persist_pushback")
+    ]
+    assert len(logged) == 1
+    assert logged[0].content == instruction.content
+    assert logged[0].ui_only is False
+
+    # Next tool call: the following generation is built from the log, and
+    # prepare_messages drops ui_only entries.
+    manager.append(_m("assistant", WORK, 2))
+    manager.append(_m("system", "Saved", 2))
+    provider_visible = [m for m in manager.history_log.messages if not m.ui_only]
+    assert any("re-read the original request" in m.content for m in provider_visible)
+    assert any("session is not ending yet" in m.content for m in provider_visible)
+
+    from gptme.logmanager import LogManager
+
+    resumed = LogManager.load(manager.logdir, lock=False)
+    resumed_visible = [m for m in resumed.history_log.messages if not m.ui_only]
+    assert any("re-read the original request" in m.content for m in resumed_visible)
+
+
 def test_retry_of_a_pushed_back_call_is_pushed_back_again(tmp_path, monkeypatch):
     """A context-window retry re-runs the hook for the same ``complete`` call.
 
