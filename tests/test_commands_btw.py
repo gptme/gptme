@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from gptme.commands.base import execute_cmd
+from gptme.commands.llm import _answer_without_thinking
 from gptme.llm.models import get_model
 from gptme.logmanager import LogManager
 from gptme.message import Message
@@ -291,6 +292,48 @@ def test_btw_keeps_literal_think_tags_in_answer(
     _run_real_reply(manager, streamed)
 
     assert streamed in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fmt", ["quiet", "json"])
+def test_btw_keeps_leading_literal_think_tags_in_answer(
+    manager: LogManager,
+    capsys: pytest.CaptureFixture[str],
+    restore_output_format,
+    fmt: str,
+):
+    """A literal tag example that *starts* the answer is not unsigned reasoning."""
+    streamed = "<think>reasoning</think> goes first, then the answer."
+    restore_output_format(fmt)
+
+    _run_real_reply(manager, streamed)
+
+    assert streamed in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fmt", ["quiet", "json"])
+def test_btw_hides_unsigned_adapter_reasoning(
+    manager: LogManager,
+    capsys: pytest.CaptureFixture[str],
+    restore_output_format,
+    fmt: str,
+):
+    """OpenAI/DeepSeek stream ``<think>\\n...\\n</think>`` without a signature."""
+    streamed = (
+        "<think>\nHmm, the log says parser.py.\n</think>\n\nIt is a state machine."
+    )
+    restore_output_format(fmt)
+
+    _run_real_reply(manager, streamed)
+
+    out = capsys.readouterr().out
+    assert "It is a state machine." in out
+    assert "<think>" not in out
+    assert "Hmm, the log says parser.py." not in out
+
+
+def test_answer_without_thinking_leading_literal_think_tag():
+    streamed = "<think>reasoning</think> goes first, then the answer."
+    assert _answer_without_thinking(streamed) == streamed
 
 
 @pytest.mark.parametrize("fmt", ["quiet", "json"])

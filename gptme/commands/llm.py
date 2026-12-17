@@ -439,22 +439,46 @@ _BTW_INSTRUCTION = (
 
 # Redacted thinking is opaque: "<think redacted>\n...\n</think redacted>".
 _REDACTED_THINK_RE = re.compile(r"<think redacted>.*?</think redacted>\s*", re.DOTALL)
+# OpenAI/DeepSeek stream unsigned reasoning as a block (newline after opener).
+# An inline ``<think>...</think>`` that starts the answer is a literal example.
+_LEADING_ADAPTER_THINK_RE = re.compile(
+    r"<(think|thinking)>\n(?:(?!<(?:think|thinking)>\n).)*?</\1>"
+    r"(?=[^\S\n]*(?:\n|\Z))\s*",
+    re.DOTALL,
+)
+
+
+def _unclosed_leading_think(text: str) -> bool:
+    """True when the leftover starts with an adapter think tag that never closed."""
+    if text.startswith("<think redacted>"):
+        return "</think redacted>" not in text
+    for tag in ("think", "thinking"):
+        if text.startswith(f"<{tag}>"):
+            return f"</{tag}>" not in text
+    return False
 
 
 def _answer_without_thinking(content: str) -> str:
     """The answer text with the model's reasoning blocks removed.
 
-    Anthropic thinking is streamed into the content as length-framed
-    ``<think>...<!-- think-sig: ... -->`` blocks. Reuse the adapter's own
-    parser: reasoning may contain ``</think>`` itself, and a literal
-    ``<think>`` example in the answer must survive.
+    Anthropic thinking is streamed as length-framed
+    ``<think>...<!-- think-sig: ... -->`` blocks. OpenAI/DeepSeek stream a
+    leading ``<think>\\n...\\n</think>`` block. Reuse the adapter's parser for
+    signed/framed blocks: reasoning may contain ``</think>`` itself, and a
+    literal ``<think>`` example that starts the answer must survive
+    (gptme/gptme#6424).
     """
     from ..llm.llm_anthropic import _extract_thinking_content  # fmt: skip
 
     text = _REDACTED_THINK_RE.sub("", content)
-    text = _extract_thinking_content(text)[1].strip()
+    # Skip the generic leading-unsigned heuristic: it treats a literal tag
+    # example at the start of the answer as reasoning.
+    text = _extract_thinking_content(text, leading_unsigned=False)[1].lstrip()
+    while match := _LEADING_ADAPTER_THINK_RE.match(text):
+        text = text[match.end() :]
+    text = text.strip()
     # A reply cut off by max_tokens mid-reasoning leaves an unclosed leading block.
-    if text.startswith(("<think>", "<think redacted>")):
+    if _unclosed_leading_think(text):
         return ""
     return text
 
