@@ -256,7 +256,8 @@ def test_project_cap_bounds_but_does_not_raise_delegate(monkeypatch):
         (None, "+subagent"),  # plain `gptme --delegate`
         ("+browser", "+browser,subagent"),  # `-t +browser`
         ("+subagent", "+subagent"),
-        ("shell,read", "shell,read,subagent"),  # exact list
+        ("shell,read", "shell,read"),  # exact list: never widened
+        ("read-only", "read-only"),  # a restrictive preset stays restrictive
         ("shell,subagent", "shell,subagent"),
         ("", ""),  # `-t none`: respected, warned
         ("-browser", "-browser"),  # exclusion mode: respected, warned
@@ -266,6 +267,13 @@ def test_delegate_loads_the_subagent_tool(monkeypatch, spec, expected):
     """`subagent` is disabled_by_default; --delegate alone must not be a no-op."""
     monkeypatch.setenv(d.DELEGATE_ENV, "3")
     assert d.delegate_tool_allowlist(spec) == expected
+
+
+def test_ambient_tool_allowlist_is_not_widened(monkeypatch):
+    """TOOL_ALLOWLIST=shell,read must not become the default set + subagent."""
+    monkeypatch.setenv(d.DELEGATE_ENV, "3")
+    monkeypatch.setenv("TOOL_ALLOWLIST", "shell,read")
+    assert d.delegate_tool_allowlist(None) is None
 
 
 def test_tool_allowlist_untouched_without_delegation_or_in_subagent(monkeypatch):

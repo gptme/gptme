@@ -247,17 +247,25 @@ def delegate_tool_allowlist(spec: str | None) -> str | None:
 
     ``spec`` is the parsed ``--tools`` string (see ``parse_tool_specs``). Without
     this, ``gptme --delegate`` would silently add no section and no tool.
+
+    Only the default set and ``+tool`` additions are extended. An exact list,
+    ``none``, an exclusion list or an ambient ``TOOL_ALLOWLIST`` is the user's
+    own restriction (``-t read-only`` must stay read-only), so it is kept as
+    given and delegation stays off with a warning.
     """
     if configured_delegate() is None or _in_subagent():
         return spec
-    if spec is None:
+    ambient = spec is None and os.environ.get("TOOL_ALLOWLIST")
+    if spec is None and not ambient:
         return "+subagent"
-    if spec == "" or spec.startswith("-"):
-        logger.warning(
-            f"{DELEGATE_ENV} is set but the subagent tool is not enabled by "
-            "--tools; delegation is off. Add `-t +subagent`."
-        )
+    if spec is not None and spec.startswith("+"):
+        if "subagent" in {t.removeprefix("+") for t in spec.split(",")}:
+            return spec
+        return f"{spec},subagent"
+    if spec is not None and "subagent" in spec.split(","):
         return spec
-    if "subagent" in {t.removeprefix("+") for t in spec.split(",")}:
-        return spec
-    return f"{spec},subagent"
+    logger.warning(
+        f"{DELEGATE_ENV} is set but your tool restriction leaves out the subagent "
+        "tool; delegation is off. Add `-t +subagent`."
+    )
+    return spec
