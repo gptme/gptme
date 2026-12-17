@@ -130,7 +130,7 @@ export const EmbeddedContextProvider: FC<PropsWithChildren<HostChatOptions>> = (
 
       setMenuItems(parsedItems);
       // Each context message replaces the last, so signing out clears the row.
-      setAccount(parseEmbeddedAccount(event.data));
+      setAccount(parseEmbeddedAccount(event.data, event.origin));
     };
 
     window.addEventListener('message', handleMessage);

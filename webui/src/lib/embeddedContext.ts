@@ -102,10 +102,26 @@ export function parseEmbeddedContextMessage(data: unknown): EmbeddedMenuItem[] |
   return parsed.success ? parsed.data.payload.menuItems : null;
 }
 
+/** A host's relative path points at the host, which need not be where this app is served. */
+function resolveAgainstHost(value: string | undefined, hostOrigin: string): string | undefined {
+  if (value === undefined) return undefined;
+  try {
+    return new URL(value, hostOrigin).href;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The account from an embedded-context message; null when it carries none. */
-export function parseEmbeddedAccount(data: unknown): EmbeddedAccount | null {
+export function parseEmbeddedAccount(data: unknown, hostOrigin: string): EmbeddedAccount | null {
   const parsed = embeddedContextMessageSchema.safeParse(data);
-  return (parsed.success && parsed.data.payload.account) || null;
+  const account = parsed.success && parsed.data.payload.account;
+  if (!account) return null;
+  return {
+    ...account,
+    avatarUrl: resolveAgainstHost(account.avatarUrl, hostOrigin),
+    href: resolveAgainstHost(account.href, hostOrigin),
+  };
 }
 
 export function parseSeedPromptMessage(data: unknown): SeedPrompt | null {

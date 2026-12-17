@@ -55,7 +55,8 @@ export const AccountRow: FC<Props> = ({ account, isExpanded }) => {
       {content}
     </a>
   ) : (
-    <div className={className} role="group" aria-label={summary}>
+    // Focusable so keyboard users can open the collapsed row's tooltip.
+    <div className={className} role="group" aria-label={summary} tabIndex={0}>
       {content}
     </div>
   );

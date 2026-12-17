@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { AccountRow } from '../AccountRow';
 
 const account = { name: 'ada', avatarUrl: 'https://x.test/a.png', usageLabel: '$4 left' };
@@ -21,5 +21,13 @@ describe('AccountRow', () => {
     fireEvent.error(container.querySelector('img')!);
     expect(container.querySelector('img')).toBeNull();
     expect(screen.getByText('A')).toBeInTheDocument();
+  });
+
+  it('opens the collapsed tooltip on keyboard focus', async () => {
+    render(<AccountRow account={{ name: 'ada' }} isExpanded={false} />);
+    const row = screen.getByRole('group', { name: 'ada' });
+    expect(row).toHaveAttribute('tabindex', '0');
+    act(() => row.focus());
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('ada');
   });
 });
