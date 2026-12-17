@@ -1,0 +1,23 @@
+{#- Drops Sphinx's search scripts from every page's <head>.
+
+    pydata-sphinx-theme loads searchtools.js + language_data.js + searchindex.js (~195 KB gzip,
+    render-blocking) on every page for its search-as-you-type dialog. That is off here
+    (search_as_you_type defaults to False): the dialog submits to search.html, which loads the
+    scripts itself. With search_as_you_type on, the theme's block is used unchanged.
+
+    scripts/check_docs_assets.py (run by "make docs") checks the built pages against this.
+-#}
+{%- extends "!layout.html" %}
+
+{%- block extrahead %}
+  {%- if theme_search_as_you_type | tobool %}
+    {{- super() }}
+  {%- else %}
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="docsearch:language" content="{{ language }}"/>
+  <meta name="docsearch:version" content="{{ version }}" />
+  {%- if last_updated %}
+    <meta name="docbuild:last-update" content="{{ last_updated | e }}"/>
+  {%- endif %}
+  {%- endif %}
+{%- endblock extrahead %}
