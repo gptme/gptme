@@ -394,7 +394,10 @@ for (const viewport of [
     const panel = page.getByTestId('step-panel');
     // Desktop: the panel's own X; mobile: the bottom sheet's built-in X (the panel's is hidden).
     const closePanel = async () => {
-      await page.getByRole('button', { name: 'Close' }).and(page.locator(':visible')).click();
+      await page
+        .getByRole('button', { name: 'Close', exact: true })
+        .and(page.locator(':visible'))
+        .click();
       await expect(panel).toBeHidden();
       if (viewport.width < 768) await expect(page.getByRole('dialog')).toBeHidden();
     };
