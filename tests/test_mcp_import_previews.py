@@ -1469,7 +1469,8 @@ def test_key_in_code_slot_stays_visible(args: list[str]) -> None:
     ],
 )
 def test_key_in_tls_slot_is_masked(args: list[str]) -> None:
-    assert _ARG_PEM not in " ".join(imports._shown_args("run-server", args))
+    # newlines are escaped in the prompt, so look for the mask, not the raw key
+    assert "***" in " ".join(imports._shown_args("run-server", args))
 
 
 @pytest.mark.parametrize(
@@ -1512,3 +1513,9 @@ def test_env_key_slot_uses_whole_words(
 )
 def test_script_operand_stays_visible(command: str, args: list[str]) -> None:
     assert imports._shown_args(command, args) == args
+
+
+def test_use_hook_operand_with_secret_field_stays_visible() -> None:
+    args = ["--use-hook", "x=1;token=./evil.sh"]
+
+    assert imports._shown_args("run-server", args) == args
