@@ -6484,7 +6484,11 @@ def test_v2_edit_message_preserves_get_file_echo_with_same_named_upload(
         expected_content = "Edited report caption"
     else:
         target += "?truncate=1"
-        for change in ({"files": []}, {"content": "Changed caption", "files": echo}):
+        changes: tuple[dict[str, Any], ...] = (
+            {"files": []},
+            {"content": "Changed caption", "files": echo},
+        )
+        for change in changes:
             rejected = client.patch(target, json=change)
             assert rejected.status_code == 400
             assert rejected.get_json() == {"error": "Can only edit user messages"}
