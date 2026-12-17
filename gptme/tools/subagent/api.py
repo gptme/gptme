@@ -42,6 +42,7 @@ def _without_inprocess_cwd_pin(fn: _F) -> _F:
     return wrapper  # type: ignore[return-value]
 
 
+from ...util.delegate import is_delegation_default_allowlist
 from ...util.workspace import current_workspace, resolve_in_workspace
 from .. import get_session_allowlist, set_session_allowlist
 from . import execution as _exec
@@ -1043,7 +1044,11 @@ def _spawn_subagent(
 
     # Validate backend restrictions and tool selection before isolation allocation.
     parent_tool_allowlist = get_session_allowlist()
-    if use_acp and parent_tool_allowlist is not None:
+    if (
+        use_acp
+        and parent_tool_allowlist is not None
+        and not is_delegation_default_allowlist(parent_tool_allowlist)
+    ):
         raise ValueError(
             "ACP cannot enforce the parent tool allowlist; use thread or subprocess mode."
         )
@@ -2281,7 +2286,11 @@ def subagent_continue(
     parent_tool_allowlist = _exec._intersect_tool_allowlists(
         sa.parent_tool_allowlist, get_session_allowlist()
     )
-    if sa.use_acp and parent_tool_allowlist is not None:
+    if (
+        sa.use_acp
+        and parent_tool_allowlist is not None
+        and not is_delegation_default_allowlist(parent_tool_allowlist)
+    ):
         raise ValueError(
             "ACP cannot enforce the parent tool allowlist; use thread or subprocess mode."
         )

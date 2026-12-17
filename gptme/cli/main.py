@@ -155,7 +155,7 @@ class _DynamicHelpCommand(click.Command):
         return super().shell_complete(ctx, incomplete)
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
-        args = dopt.normalize_delegate_args(args)
+        args = dopt.normalize_delegate_args(args, self)
         return parse_args_keeping_dash_text(self, ctx, args, self._parse_args)
 
     def _parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:

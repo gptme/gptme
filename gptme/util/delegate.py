@@ -172,21 +172,31 @@ def delegation_prompt(tool_names: set[str]) -> str | None:
     )
 
 
+def _section_starts(content: str):
+    """Yield the index of each delegation section heading in ``content``.
+
+    A heading is the exact line ``# Delegation mode`` at the start or after a
+    blank line. A longer heading that merely begins with it (for example
+    ``# Delegation models``) is somebody's own prompt and is left alone.
+    """
+    idx = content.find(DELEGATION_HEADER)
+    while idx != -1:
+        end = idx + len(DELEGATION_HEADER)
+        at_line_start = idx == 0 or content[idx - 2 : idx] == "\n\n"
+        whole_line = end == len(content) or content[end] in "\r\n"
+        if at_line_start and whole_line:
+            yield idx
+        idx = content.find(DELEGATION_HEADER, idx + 1)
+
+
 def _has_delegation_section(content: str) -> bool:
     """True when ``content`` carries the delegation section as its own block.
 
     The section is appended last to the core prompt sections and then joined
     with its neighbours into one system message, so it is usually *embedded*
-    in a larger message rather than being the whole content. A match must sit
-    at the start or after a blank line, or an unrelated line that merely
-    contains the header text would be treated as the section.
+    in a larger message rather than being the whole content.
     """
-    idx = content.find(DELEGATION_HEADER)
-    while idx != -1:
-        if idx == 0 or content[idx - 2 : idx] == "\n\n":
-            return True
-        idx = content.find(DELEGATION_HEADER, idx + 1)
-    return False
+    return next(_section_starts(content), None) is not None
 
 
 def strip_delegation_section(content: str) -> str:
@@ -196,17 +206,13 @@ def strip_delegation_section(content: str) -> str:
     blank line) or the end of the message. Only the section is removed; the
     rest of the joined system prompt survives.
     """
-    while True:
-        idx = content.find(DELEGATION_HEADER)
-        while idx != -1 and idx != 0 and content[idx - 2 : idx] != "\n\n":
-            idx = content.find(DELEGATION_HEADER, idx + 1)
-        if idx == -1:
-            return content
+    while (idx := next(_section_starts(content), None)) is not None:
         end = content.find("\n\n# ", idx + len(DELEGATION_HEADER))
         if end == -1:
             content = content[:idx].rstrip()
         else:
             content = content[:idx] + content[end + 2 :]
+    return content
 
 
 def is_delegation_message(msg) -> bool:
@@ -292,3 +298,17 @@ def default_tools_with_subagent() -> list[str] | None:
     if "subagent" not in tools:
         tools.append("subagent")
     return tools
+
+
+def is_delegation_default_allowlist(allowlist: list[str] | None) -> bool:
+    """True when ``allowlist`` is exactly the default toolset plus ``subagent``.
+
+    That is the allowlist plain ``--delegate`` installs. It restricts nothing
+    the user did not already have, so the ACP guard (which refuses to run next
+    to an operator restriction it cannot enforce) must not treat it as one.
+    An explicit list the user chose is not matched unless it is the same set.
+    """
+    if allowlist is None:
+        return False
+    expected = default_tools_with_subagent()
+    return expected is not None and set(allowlist) == set(expected)

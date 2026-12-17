@@ -18,21 +18,18 @@ _ENV_KEYS = (d.DELEGATE_ENV, d.MAX_CONCURRENT_ENV, "GPTME_SUBAGENT_AGENT_ID")
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
-    """Save and restore the delegation env vars.
+    """Start every test with the delegation env vars unset, and restore after.
 
-    ``apply_delegate`` writes ``os.environ`` directly, so a plain
-    ``monkeypatch.delenv`` on an absent key records nothing and would leave
-    the value set for every later test in the session.
+    ``apply_delegate`` writes ``os.environ`` directly. Recording each key through
+    ``monkeypatch`` (set, then delete) makes monkeypatch's own teardown restore
+    the original state, in order with any ``setenv`` the test itself does. A
+    hand-rolled restore here would run before that teardown and be undone by it.
     """
     # Keep the developer's own `[subagent] max_concurrent` out of every test.
     monkeypatch.setattr(d, "_project_max_concurrent", lambda: None)
-    saved = {k: os.environ.pop(k, None) for k in _ENV_KEYS}
-    yield
     for k in _ENV_KEYS:
-        os.environ.pop(k, None)
-    for k, v in saved.items():
-        if v is not None:
-            os.environ[k] = v
+        monkeypatch.setenv(k, "")
+        monkeypatch.delenv(k)
 
 
 def test_parse_delegate():
@@ -306,6 +303,10 @@ def test_fork_keeps_tool_result_that_prints_the_header():
         (["fix the bug", "--delegate"], d.DEFAULT_DELEGATE, ["fix the bug"]),
         (["--delegate", "--name", "x", "fix"], d.DEFAULT_DELEGATE, ["fix"]),
         (["--", "--delegate", "fix"], None, ["--delegate", "fix"]),
+        # Another option's value is never rewritten, even when it is spelled
+        # ``--delegate``; the prompt after it stays a prompt.
+        (["--system", "--delegate", "hello"], None, ["hello"]),
+        (["-m", "--delegate", "hello"], None, ["hello"]),
     ],
 )
 def test_real_cli_argv_keeps_the_prompt(monkeypatch, argv, cap, prompts):
@@ -320,3 +321,25 @@ def test_real_cli_argv_keeps_the_prompt(monkeypatch, argv, cap, prompts):
     ctx = main.make_context("gptme", list(argv))
     assert list(ctx.params["prompts"]) == prompts
     assert d.configured_delegate() == cap
+
+
+def test_fork_keeps_prompt_whose_heading_only_shares_the_prefix():
+    """``# Delegation models`` is the user's own prompt, not our section (reviewer P2)."""
+    custom = "# Delegation models\n\nPreserve these instructions."
+    assert not d._has_delegation_section(custom)
+    assert d.strip_delegation_section(custom) == custom
+    parent = [Message("system", custom), Message("user", "go")]
+    assert d.strip_delegation_messages(parent)[0].content == custom
+    ours = f"# Other\n\nkeep\n\n{d.DELEGATION_HEADER}\n\nUse subagents."
+    assert d.strip_delegation_section(ours) == "# Other\n\nkeep"
+
+
+def test_other_options_value_is_not_rewritten(monkeypatch):
+    """``--system --delegate`` is the literal system prompt, not a cap (reviewer P2)."""
+    from gptme.cli.main import main
+
+    monkeypatch.setattr(d, "available_memory", lambda: 64 * GIB)
+    ctx = main.make_context("gptme", ["--system", "--delegate", "hello"])
+    assert ctx.params["prompt_system"] == "--delegate"
+    assert list(ctx.params["prompts"]) == ["hello"]
+    assert d.configured_delegate() is None
