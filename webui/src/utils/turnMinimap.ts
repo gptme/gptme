@@ -50,6 +50,9 @@ export function previewText(content: string, maxChars = 280): string {
   return text.length > maxChars ? `${text.slice(0, maxChars - 1).trimEnd()}…` : text;
 }
 
+/** Preview for a user turn whose content is entirely fenced code. */
+export const CODE_ONLY_PREVIEW = '(code)';
+
 /** Message content is typed as a string, but a malformed payload can reach here. */
 function contentText(content: unknown): string {
   return typeof content === 'string' ? content : '';
@@ -63,12 +66,12 @@ export function turnPreview(
   log: readonly (Message | undefined)[],
   runIndices: readonly number[]
 ): TurnPreview {
-  const user = previewText(
-    runIndices
-      .map((i) => contentText(log[i]?.content))
-      .filter(Boolean)
-      .join('\n\n')
-  );
+  // Strip each message on its own: an unclosed fence in one message must not
+  // swallow the next (the rendered row closes it before joining).
+  const texts = runIndices.map((i) => contentText(log[i]?.content)).filter(Boolean);
+  const stripped = previewText(texts.map((text) => previewText(text, Infinity)).join(' '));
+  // A message made only of code has no prose to show; say so rather than "empty".
+  const user = stripped || (texts.length ? CODE_ONLY_PREVIEW : '');
   const last = runIndices.length ? Math.max(...runIndices) : -1;
   for (let i = last + 1; i < log.length; i++) {
     const msg = log[i];

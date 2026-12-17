@@ -70,7 +70,7 @@ export const ConversationMinimap: FC<Props> = ({ ticks, getPreview, onJump }) =>
     <nav
       aria-label="Conversation turns"
       data-testid="conversation-minimap"
-      className="absolute left-0 top-0 z-10 hidden w-8 flex-col justify-center py-6 md:flex"
+      className="pointer-events-none absolute left-0 top-0 z-10 hidden w-8 flex-col justify-center py-6 md:flex"
       // End above the floating composer, like the scroll-to-bottom button.
       style={{ bottom: 'max(10rem, var(--composer-height, 0px))' }}
       onMouseLeave={() => setActive(null)}
@@ -81,7 +81,7 @@ export const ConversationMinimap: FC<Props> = ({ ticks, getPreview, onJump }) =>
         ref={toolbarRef}
         role="toolbar"
         aria-orientation="vertical"
-        className="flex max-h-full min-h-0 flex-col overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="pointer-events-auto flex max-h-full min-h-0 flex-col overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         onKeyDown={handleKeyDown}
         onScroll={(event: UIEvent<HTMLDivElement>) =>
           setRailScrollTop(event.currentTarget.scrollTop)

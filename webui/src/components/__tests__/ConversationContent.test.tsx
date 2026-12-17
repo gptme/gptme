@@ -7,7 +7,7 @@
  */
 import '@testing-library/jest-dom';
 import { StrictMode } from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import type { Message } from '@/types/conversation';
 import type { ExecutingTool, PendingElicitation } from '@/stores/conversations';
@@ -1823,5 +1823,15 @@ describe('turn minimap jump vs streaming auto-scroll', () => {
     // The queued frame must not have scrolled back to the tail (2200).
     expect(scrollTop).toBe(500);
     jest.useRealTimers();
+  });
+
+  it('only the ticks capture pointer events, so the rest of the strip scrolls and selects', () => {
+    // The nav spans the pane's left edge and is not a descendant of the scroll
+    // viewport; if it took pointer events, wheel and clicks over the empty rail
+    // would never reach the conversation (AI-review P2 on gptme#6428).
+    const { getByTestId } = renderComponent();
+    const nav = getByTestId('conversation-minimap');
+    expect(nav.className).toContain('pointer-events-none');
+    expect(within(nav).getByRole('toolbar').className).toContain('pointer-events-auto');
   });
 });

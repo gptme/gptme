@@ -92,4 +92,14 @@ describe('turnPreview', () => {
     const malformed = { role: 'user', content: { text: 'not a string' } } as unknown as Message;
     expect(turnPreview([malformed], [0])).toEqual({ user: '' });
   });
+
+  it('strips each message of a merged run on its own', () => {
+    const log = [msg('user', 'this fails:\n```python\nimport foo'), msg('user', 'why?')];
+    expect(turnPreview(log, [0, 1]).user).toBe('this fails: why?');
+  });
+
+  it('labels a code-only message instead of calling it empty', () => {
+    const log = [msg('user', '```py\nraise ValueError()\n```')];
+    expect(turnPreview(log, [0]).user).toBe('(code)');
+  });
 });
