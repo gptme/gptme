@@ -6463,3 +6463,118 @@ class TestAffordableMaxTokensRetry:
         )
         assert result == "ok"
         assert seen == [16_000, 8_000]
+
+
+class TestChatCompletionsRefusal:
+    """Chat Completions chat() and stream() should surface refusal text."""
+
+    def test_chat_returns_refusal_when_content_is_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mock_client = MagicMock()
+        mock_choice = SimpleNamespace(
+            finish_reason="stop",
+            message=SimpleNamespace(
+                content=None,
+                refusal="I cannot help with that.",
+                tool_calls=None,
+            ),
+        )
+        mock_response = SimpleNamespace(
+            choices=[mock_choice],
+            usage=None,
+        )
+        raw_response = MagicMock()
+        raw_response.parse.return_value = mock_response
+        raw_response.headers = {}
+        mock_client.chat.completions.with_raw_response.create.return_value = (
+            raw_response
+        )
+        monkeypatch.setattr(llm_openai, "get_client", lambda _provider: mock_client)
+
+        text, _meta = llm_openai.chat(
+            [Message("user", "Hello")], "openai/gpt-4o-mini", None
+        )
+        assert text == "I cannot help with that."
+
+    def test_stream_yields_refusal_deltas(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        chunks = [
+            SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(
+                            content=None,
+                            refusal="I cannot ",
+                            tool_calls=None,
+                        ),
+                        finish_reason=None,
+                    )
+                ],
+                usage=None,
+            ),
+            SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(
+                            content=None,
+                            refusal="help with that.",
+                            tool_calls=None,
+                        ),
+                        finish_reason="stop",
+                    )
+                ],
+                usage=None,
+            ),
+        ]
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.return_value = iter(chunks)
+        monkeypatch.setattr(llm_openai, "get_client", lambda _provider: mock_client)
+
+        text, _meta = _collect_stream_result(
+            llm_openai.stream([Message("user", "Hello")], "openai/gpt-4o-mini", None)
+        )
+        assert text == "I cannot help with that."
+
+    def test_stream_closes_reasoning_block_before_refusal(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        chunks = [
+            SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(
+                            reasoning_content="evaluating request",
+                            content=None,
+                            refusal=None,
+                            tool_calls=None,
+                        ),
+                        finish_reason=None,
+                    )
+                ],
+                usage=None,
+            ),
+            SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(
+                            reasoning_content=None,
+                            content=None,
+                            refusal="I must decline.",
+                            tool_calls=None,
+                        ),
+                        finish_reason="stop",
+                    )
+                ],
+                usage=None,
+            ),
+        ]
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.return_value = iter(chunks)
+        monkeypatch.setattr(llm_openai, "get_client", lambda _provider: mock_client)
+
+        text, _meta = _collect_stream_result(
+            llm_openai.stream([Message("user", "Hello")], "openai/gpt-4o-mini", None)
+        )
+        assert text == "<think>\nevaluating request\n</think>\n\nI must decline."
