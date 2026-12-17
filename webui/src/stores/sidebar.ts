@@ -172,6 +172,12 @@ const stepPanelAvailable = () =>
 const dropToolBlockWhenHidden = () => {
   if (!stepPanelAvailable()) selectedToolBlock$.set(null);
 };
+// Hiding the sidebar (rail icon, desktop collapse, sheet swipe) drops the snapshot, so a Step tab
+// that only showed it would reopen as an empty placeholder: close it too. Registered first, so it
+// runs before the generic drop below.
+rightSidebarVisible$.onChange(({ value }) => {
+  if (!value && selectedToolBlock$.peek() && !selectedStep$.peek()) closeRightSidebarTab('step');
+});
 rightSidebarVisible$.onChange(dropToolBlockWhenHidden);
 rightSidebarActiveTab$.onChange(dropToolBlockWhenHidden);
 

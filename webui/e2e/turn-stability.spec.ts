@@ -456,11 +456,21 @@ for (const viewport of [
     if (viewport.width < 768) {
       expect(
         await page.evaluate(async () => {
-          const { rightSidebarActiveTab$, selectedStep$, selectedToolBlock$ } =
-            await import('/src/stores/sidebar.ts');
-          return [rightSidebarActiveTab$.peek(), selectedStep$.peek(), selectedToolBlock$.peek()];
+          const {
+            rightSidebarActiveTab$,
+            rightSidebarOpenTabs$,
+            selectedStep$,
+            selectedToolBlock$,
+          } = await import('/src/stores/sidebar.ts');
+          return [
+            rightSidebarActiveTab$.peek(),
+            rightSidebarOpenTabs$.peek(),
+            selectedStep$.peek(),
+            selectedToolBlock$.peek(),
+          ];
         })
-      ).toEqual([null, null, null]);
+        // Workspace was opened earlier in this test and stays open; only Step is dismissed.
+      ).toEqual(['workspace', ['workspace'], null, null]);
     }
 
     // Modifier-click keeps the inline toggle (and the bounded pane from #5023).
