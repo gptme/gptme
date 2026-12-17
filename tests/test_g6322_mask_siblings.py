@@ -451,6 +451,26 @@ def test_command_in_parameters_block_visible():
     assert not m._is_key_material(_ec_bundle("/tmp/evil"))
 
 
+def test_crafted_der_parameters_block_visible():
+    # decodes to 30 0a + 10 bytes: passes an outer tag-and-length check, and
+    # the middle line is what a remote shell would run (gptme#6433 review)
+    pem = _ec_bundle("MAoA\n/tmp/evil\nAAA")
+    assert not m._is_key_material(pem)
+    assert "/tmp/evil" in m._shown_args("ssh", ["host", pem])[1]
+
+
+@pytest.mark.parametrize(
+    "parameters", ["BggqhkjOPQMBBw==", "BgUrgQQACg==", "BgUrgQQAIg=="]
+)  # prime256v1, secp256k1, secp384r1
+def test_known_curve_parameters_masked(parameters):
+    assert m._is_key_material(_ec_bundle(parameters))
+
+
+@pytest.mark.parametrize("parameters", ["BgNVBAM=", "MAMCAQE=", "BggqhkjOPQMBBwAA"])
+def test_unknown_or_non_oid_parameters_visible(parameters):
+    assert not m._is_key_material(_ec_bundle(parameters))
+
+
 @pytest.mark.parametrize("name", ["RUN_HOOK", "AUTH_HOOK", "AUTH_PLUGIN"])
 def test_hook_value_with_later_secret_field_visible(name):
     arg = f"{name}=x=1;token=./evil.sh"

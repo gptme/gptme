@@ -30,20 +30,41 @@ def is_pem_blocks(value: str) -> bool:
     )
 
 
-def _is_der_parameters(block: str) -> bool:
-    """True if a PEM ``PARAMETERS`` block holds exactly one DER element."""
+def _is_known_curve_parameters(block: str) -> bool:
+    """True if an ``EC PARAMETERS`` block is exactly one known named-curve OID.
+
+    Parameters bodies are not secret and carry no structure we could validate
+    beyond their outer tag, so a free-form body could smuggle a command line
+    between the markers. A named curve is a fixed, short encoding: accept only
+    that, never an arbitrary DER element.
+    """
+    from cryptography.exceptions import UnsupportedAlgorithm
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509 import ObjectIdentifier
+
     try:
         der = base64.b64decode("".join(block.split("\n")[1:-1]), validate=True)
     except ValueError:
         return False
-    # an object identifier (EC curve) or a sequence (DSA, DH)
-    if len(der) < 2 or der[0] not in (0x06, 0x30):
+    # tag 0x06 (OID), one-byte length that covers the rest
+    if len(der) < 3 or der[0] != 0x06 or der[1] >= 0x80 or len(der) != 2 + der[1]:
         return False
-    length, header = der[1], 2
-    if length & 0x80:
-        header += length & 0x7F
-        length = int.from_bytes(der[2:header], "big")
-    return len(der) == header + length
+    arcs: list[int] = []
+    value = 0
+    for byte in der[2:]:
+        value = (value << 7) | (byte & 0x7F)
+        if not byte & 0x80:
+            arcs.append(value)
+            value = 0
+    if value or not arcs:  # last arc unterminated
+        return False
+    first = min(arcs[0] // 40, 2)
+    dotted = ".".join(map(str, [first, arcs[0] - 40 * first, *arcs[1:]]))
+    try:
+        ec.get_curve_for_oid(ObjectIdentifier(dotted))
+    except (ValueError, LookupError, UnsupportedAlgorithm):
+        return False
+    return True
 
 
 def is_key_material(value: str) -> bool:
@@ -65,9 +86,9 @@ def is_key_material(value: str) -> bool:
     normalized = value.replace("\\r\\n", "\n").replace("\\n", "\n")
     has_key = False
     for block in re.finditer(_PEM_BLOCK, normalized):
-        if block[1].endswith(" PARAMETERS"):
-            # "openssl ecparam -genkey" writes these before the key
-            if _is_der_parameters(block[0].replace("\r", "")):
+        if block[1] == "EC PARAMETERS":
+            # "openssl ecparam -genkey" writes this before the key
+            if _is_known_curve_parameters(block[0].replace("\r", "")):
                 continue
             return False
         try:
