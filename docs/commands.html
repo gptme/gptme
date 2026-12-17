@@ -658,6 +658,7 @@
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#fork">/fork</a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#delete">/delete</a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#summarize">/summarize</a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#btw">/btw</a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#replay">/replay</a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#export">/export</a></li>
 </ul>
@@ -817,6 +818,17 @@ while spaces inside the ID are preserved. For example,
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>/summarize
 </pre></div>
 </div>
+</section>
+<section id="btw">
+<h4>/btw<a class="headerlink" href="#btw" title="Link to this heading">#</a></h4>
+<p>Ask a quick side question without derailing the conversation.</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>/btw what was the name of that config file again?
+</pre></div>
+</div>
+<p>The model answers using the current conversation as context, but neither the
+question nor the answer is added to the conversation log, and no tools are
+offered or executed (a tool block in the answer is shown but not run). Useful
+for clarifying something mid-task without polluting the context.</p>
 </section>
 <section id="replay">
 <h4>/replay<a class="headerlink" href="#replay" title="Link to this heading">#</a></h4>
@@ -1380,6 +1392,7 @@ a <code class="docutils literal notranslate"><span class="pre">.pre-commit-confi
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#fork">/fork</a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#delete">/delete</a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#summarize">/summarize</a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#btw">/btw</a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#replay">/replay</a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#export">/export</a></li>
 </ul>
