@@ -386,3 +386,52 @@ def test_recovery_config_tool_paths_refuse_before_side_effects(
     assert session.step_seq == seq
     assert raw_path.read_bytes() == raw
     assert log_path.read_bytes() == log_before
+
+
+# A chat that saved `[mcp] enabled=false` next to a malformed server drops [mcp];
+# a non-table [chat] drops tools and allow_hosts. Those defaults are wider than
+# what the user saved, so no path may start a step on them.
+_DEGRADED_STEP_CONFIGS = [
+    b"[mcp]\nenabled = false\nservers = [5]\n",
+    b'chat = "not-a-table"\n',
+]
+
+
+@pytest.mark.parametrize("raw", _DEGRADED_STEP_CONFIGS)
+def test_step_refuses_degraded_config_on_wake_and_a2a_paths(logs, monkeypatch, raw):
+    """Wake and A2A reach step() through _start_step_thread, not the HTTP handlers."""
+    from unittest.mock import patch
+
+    from gptme.server import session_step
+    from gptme.server.session_models import SessionManager
+
+    d = _mkconv(logs, "c", raw)
+    assert ChatConfig.load_or_create(d, ChatConfig())._degraded
+    session = SessionManager.create_session("c")
+    session.generating = True
+    seq = session.step_seq
+
+    with patch.object(session_step, "prepare_execution_environment") as prepare:
+        session_step.step("c", session, "openai/gpt-4o", logs, step_seq=seq)
+
+    prepare.assert_not_called()  # no tools/MCP were brought up from defaults
+    assert session.generating is False
+    assert "degraded" in (session.last_error or "")
+    events = session.get_events_since(0)
+    assert all(e.get("type") != "generation_started" for e in events)
+    assert any(e.get("type") == "error" for e in events)
+    assert (d / "config.toml").read_bytes() == raw
+
+
+def test_get_conversation_reports_degraded(client, logs):
+    _mkconv(logs, "c", b'[chat]\ntemperature = "0.7"\n')
+    response = client.get("/api/v2/conversations/c")
+    assert response.status_code == 200
+    assert response.json["degraded"] is True
+
+
+def test_get_conversation_readable_not_degraded(client, logs):
+    _mkconv(logs, "c", b"[chat]\ntemperature = 0.7\n")
+    response = client.get("/api/v2/conversations/c")
+    assert response.status_code == 200
+    assert "degraded" not in response.json

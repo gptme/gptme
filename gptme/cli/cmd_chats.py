@@ -789,7 +789,7 @@ def chats_fork(id: str, at_turn: int, fork_name: str | None):
                 raise click.ClickException(
                     f"Cannot fork unreadable source config.toml: {e}"
                 ) from e
-            if source_config._logdir is None:
+            if source_config._logdir is None or source_config._degraded:
                 raise click.ClickException("Cannot fork unreadable source config.toml")
         ChatConfig(
             _logdir=new_logdir,

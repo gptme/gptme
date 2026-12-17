@@ -2620,6 +2620,11 @@ def api_conversation(conversation_id: str):
             "last_error": latest.last_error,
         }
 
+    # Recovery defaults were served instead of the saved config: say so, so
+    # clients do not offer to resume or edit a conversation that will refuse.
+    if chat_config._degraded or chat_config._logdir is None:
+        log_dict["degraded"] = True
+
     resp = flask.make_response(flask.jsonify(log_dict))
     if etag_paged:
         resp.set_etag(etag_paged, weak=True)
