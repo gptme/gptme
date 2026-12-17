@@ -1890,7 +1890,15 @@ class TestOpenAIRetryLogic:
             )
 
     @pytest.mark.parametrize(
-        "error_name", ["RemoteProtocolError", "ReadError", "ConnectError"]
+        "error_name",
+        [
+            "RemoteProtocolError",
+            "ReadError",
+            "ConnectError",
+            "ReadTimeout",
+            "WriteTimeout",
+            "PoolTimeout",
+        ],
     )
     def test_handle_openai_transient_error_retries_httpx2_transport(self, error_name):
         """openai 3 streams over httpx2: its mid-stream transport errors retry."""

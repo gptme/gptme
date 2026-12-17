@@ -1068,8 +1068,11 @@ def _handle_openai_transient_error(
         # httpx transport/protocol errors (server disconnects mid-stream, incomplete reads)
         should_retry = True
     elif httpx2 is not None and isinstance(
-        e, httpx2.NetworkError | httpx2.ProtocolError
+        e, httpx2.NetworkError | httpx2.ProtocolError | httpx2.TimeoutException
     ):
+        # openai 3 streams over httpx2. Stalled streams surface as raw
+        # TimeoutExceptions (the SDK doesn't wrap body-iteration errors), and
+        # they were retried before they stopped being converted to httpx errors.
         should_retry = True
     elif isinstance(e, APIStatusError):
         # Retry on all 5xx server errors (transient)

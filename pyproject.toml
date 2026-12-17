@@ -39,6 +39,7 @@ dependencies = [
     "questionary>=2.1.1,<3",
     "python-dateutil>=2.9.0.post0,<3",
     "pyyaml>=6.0.3,<7",
+    "tqdm",  # gptme.eval.run imports it unconditionally; openai 3 no longer brings it in.
 
     # providers
     "openai>=3.66,<4",
