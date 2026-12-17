@@ -789,8 +789,9 @@ origin). The preview is for the person approving the load, so values substituted
 from the environment are shown: any argument may be what an interpreter or
 package runner is asked to run. In the arguments it masks only credentials: the
 value of a credential flag, the value in a whole argument such as
-<code class="docutils literal notranslate"><span class="pre">API_KEY=...</span></code> or <code class="docutils literal notranslate"><span class="pre">Authorization:</span> <span class="pre">...</span></code>, and URL userinfo and credential-named
-query parameters. Without a space after the colon, a <code class="docutils literal notranslate"><span class="pre">name:value</span></code> argument is
+<code class="docutils literal notranslate"><span class="pre">API_KEY=...</span></code> or <code class="docutils literal notranslate"><span class="pre">Authorization:</span> <span class="pre">...</span></code>, the password fields of a connection
+string (see below), and URL userinfo and credential-named query parameters.
+Without a space after the colon, a <code class="docutils literal notranslate"><span class="pre">name:value</span></code> argument is
 masked only if the last word of the name is such a word or <code class="docutils literal notranslate"><span class="pre">auth</span></code>, so the tag
 of an image like <code class="docutils literal notranslate"><span class="pre">vault-token-mcp:2.1.0</span></code> stays visible. A credential flag has a word such as <code class="docutils literal notranslate"><span class="pre">token</span></code>, <code class="docutils literal notranslate"><span class="pre">key</span></code>,
 <code class="docutils literal notranslate"><span class="pre">secret</span></code>, <code class="docutils literal notranslate"><span class="pre">password</span></code>, <code class="docutils literal notranslate"><span class="pre">cookie</span></code> or <code class="docutils literal notranslate"><span class="pre">authorization</span></code> in its name, or ends
@@ -808,8 +809,12 @@ starts with <code class="docutils literal notranslate"><span class="pre">-</span
 <code class="docutils literal notranslate"><span class="pre">-D</span></code> system property is masked only in its <code class="docutils literal notranslate"><span class="pre">-Dname=value</span></code> form. A
 <code class="docutils literal notranslate"><span class="pre">NAME=value</span></code> argument is masked if any word of the name is a credential word
 or <code class="docutils literal notranslate"><span class="pre">auth</span></code> (<code class="docutils literal notranslate"><span class="pre">AUTH_HEADER=...</span></code>), unless the last word says the value is
-something else (<code class="docutils literal notranslate"><span class="pre">TOKEN_COMMAND</span></code>; not <code class="docutils literal notranslate"><span class="pre">url</span></code>, <code class="docutils literal notranslate"><span class="pre">uri</span></code> or <code class="docutils literal notranslate"><span class="pre">header</span></code>). The
-preview can therefore show a secret rather than hide code. Environment settings
+something else (<code class="docutils literal notranslate"><span class="pre">TOKEN_COMMAND</span></code>; not <code class="docutils literal notranslate"><span class="pre">url</span></code>, <code class="docutils literal notranslate"><span class="pre">uri</span></code> or <code class="docutils literal notranslate"><span class="pre">header</span></code>). An
+upper-case name whose last word ends in <code class="docutils literal notranslate"><span class="pre">PASSWORD</span></code>, <code class="docutils literal notranslate"><span class="pre">PASSWD</span></code>, <code class="docutils literal notranslate"><span class="pre">TOKEN</span></code> or
+<code class="docutils literal notranslate"><span class="pre">SECRET</span></code> also counts (<code class="docutils literal notranslate"><span class="pre">PGPASSWORD=...</span></code>), as do a few short ones such as
+<code class="docutils literal notranslate"><span class="pre">DBPASS</span></code>. A private key is masked only as the value of such a flag or name: on
+its own, or under any other name, it is shown, since a key block has room for
+text that is not part of the key. The preview can therefore show a secret rather than hide code. Environment settings
 that make a process load or execute code, such as <code class="docutils literal notranslate"><span class="pre">NODE_OPTIONS</span></code>,
 <code class="docutils literal notranslate"><span class="pre">JAVA_TOOL_OPTIONS</span></code>, <code class="docutils literal notranslate"><span class="pre">PYTHONPATH</span></code>, <code class="docutils literal notranslate"><span class="pre">BASH_ENV</span></code>, <code class="docutils literal notranslate"><span class="pre">LD_*</span></code>, <code class="docutils literal notranslate"><span class="pre">DYLD_*</span></code> and
 askpass programs, are never masked, including any credentials inside them,
@@ -825,22 +830,37 @@ credential-like names) or the load overrides <code class="docutils literal notra
 whose last word says the value is something else, as for flags
 (<code class="docutils literal notranslate"><span class="pre">TOKEN_COMMAND</span></code>, <code class="docutils literal notranslate"><span class="pre">KEY_FILE</span></code>, <code class="docutils literal notranslate"><span class="pre">API_KEY_HELPER</span></code>), is shown too, except when
 that word is <code class="docutils literal notranslate"><span class="pre">url</span></code>, <code class="docutils literal notranslate"><span class="pre">uri</span></code> or <code class="docutils literal notranslate"><span class="pre">header</span></code>, whose value can be the secret
-itself. Two secret shapes are recognised before these rules, never in a
-code-loading or package-source key or under a name ending in such a “something
-else” word (<code class="docutils literal notranslate"><span class="pre">SERVER_COMMAND</span></code>, <code class="docutils literal notranslate"><span class="pre">KEY_FILE</span></code>). Under a credential-like name, a
-value that consists only of well-formed PEM blocks (the <code class="docutils literal notranslate"><span class="pre">-----BEGIN</span></code> line,
-optional <code class="docutils literal notranslate"><span class="pre">Proc-Type</span></code> and <code class="docutils literal notranslate"><span class="pre">DEK-Info</span></code> lines, base64 lines and the matching
-<code class="docutils literal notranslate"><span class="pre">-----END</span></code> line; newlines may be written as a literal <code class="docutils literal notranslate"><span class="pre">\n</span></code>) is hidden.
-Under a credential-like name or a key with a word such as <code class="docutils literal notranslate"><span class="pre">DSN</span></code>,
-<code class="docutils literal notranslate"><span class="pre">CONNECTION</span></code> or <code class="docutils literal notranslate"><span class="pre">DB</span></code>, a value that consists only of <code class="docutils literal notranslate"><span class="pre">;</span></code>-separated
-<code class="docutils literal notranslate"><span class="pre">name=value</span></code> segments (names of letters, digits, spaces, dots and
-underscores) and has no newline, backtick or one of <code class="docutils literal notranslate"><span class="pre">|</span> <span class="pre">&amp;</span> <span class="pre">$</span> <span class="pre">(</span> <span class="pre">)</span> <span class="pre">&lt;</span> <span class="pre">&gt;</span></code> has the
-value of a <code class="docutils literal notranslate"><span class="pre">password</span></code>, <code class="docutils literal notranslate"><span class="pre">pwd</span></code>, <code class="docutils literal notranslate"><span class="pre">accountkey</span></code>, <code class="docutils literal notranslate"><span class="pre">sharedaccesskey</span></code>,
-<code class="docutils literal notranslate"><span class="pre">secret</span></code> or <code class="docutils literal notranslate"><span class="pre">token</span></code> field masked, unless it contains whitespace or has
-whitespace before it. No field is masked if any field value has a quote
-character, unless that value is one quoted string of only letters, digits and
-<code class="docutils literal notranslate"><span class="pre">.</span> <span class="pre">_</span> <span class="pre">-</span> <span class="pre">+</span> <span class="pre">/</span> <span class="pre">=</span> <span class="pre">&#64;</span> <span class="pre">:</span> <span class="pre">!</span> <span class="pre">%</span> <span class="pre">^</span> <span class="pre">*</span> <span class="pre">~</span></code>.
-Generated Claude plugin paths stay readable before the directories
+itself.</p>
+<p>Two secret shapes are recognised before these <code class="docutils literal notranslate"><span class="pre">env</span></code> rules, but never in a
+code-loading or package-source key:</p>
+<ul class="simple">
+<li><p><strong>Private keys.</strong> Under a credential-like name, a value that consists only of
+well-formed PEM blocks (the <code class="docutils literal notranslate"><span class="pre">-----BEGIN</span></code> line, optional <code class="docutils literal notranslate"><span class="pre">Proc-Type</span></code> and
+<code class="docutils literal notranslate"><span class="pre">DEK-Info</span></code> lines, base64 lines and the matching <code class="docutils literal notranslate"><span class="pre">-----END</span></code> line; newlines
+may be written as a literal <code class="docutils literal notranslate"><span class="pre">\n</span></code>) is hidden. If the last word says the value
+is something else (<code class="docutils literal notranslate"><span class="pre">KEY_FILE</span></code>, <code class="docutils literal notranslate"><span class="pre">GOOGLE_APPLICATION_CREDENTIALS</span></code>), it is
+hidden only if it parses as a private key, and it is always shown if that word
+says the value is run (<code class="docutils literal notranslate"><span class="pre">TOKEN_COMMAND</span></code>, <code class="docutils literal notranslate"><span class="pre">AUTH_HOOK</span></code>, <code class="docutils literal notranslate"><span class="pre">AUTH_PLUGIN</span></code>).</p></li>
+<li><p><strong>Connection strings.</strong> The value of a <code class="docutils literal notranslate"><span class="pre">password</span></code>, <code class="docutils literal notranslate"><span class="pre">sslpassword</span></code>, <code class="docutils literal notranslate"><span class="pre">pwd</span></code>,
+<code class="docutils literal notranslate"><span class="pre">accountkey</span></code>, <code class="docutils literal notranslate"><span class="pre">sharedaccesskey</span></code>, <code class="docutils literal notranslate"><span class="pre">secret</span></code> or <code class="docutils literal notranslate"><span class="pre">token</span></code> field is masked,
+under a credential-like name or a key with a word such as <code class="docutils literal notranslate"><span class="pre">DSN</span></code>,
+<code class="docutils literal notranslate"><span class="pre">CONNECTION</span></code> or <code class="docutils literal notranslate"><span class="pre">DB</span></code>, unless the last word says the value is something
+else. The whole value has to be <code class="docutils literal notranslate"><span class="pre">name=value</span></code> fields, separated either by
+<code class="docutils literal notranslate"><span class="pre">;</span></code> (<code class="docutils literal notranslate"><span class="pre">Server=db;Password=...</span></code>) or by spaces (<code class="docutils literal notranslate"><span class="pre">host=db</span> <span class="pre">password=...</span></code>),
+with no newline, backtick or one of <code class="docutils literal notranslate"><span class="pre">|</span> <span class="pre">&amp;</span> <span class="pre">$</span> <span class="pre">(</span> <span class="pre">)</span> <span class="pre">&lt;</span> <span class="pre">&gt;</span></code>. The string is shown if
+its password may be code: quoted or in braces and looking like a path
+(<code class="docutils literal notranslate"><span class="pre">password=&quot;./run.sh&quot;</span></code>), or holding a character other than letters, digits
+and <code class="docutils literal notranslate"><span class="pre">.</span> <span class="pre">_</span> <span class="pre">-</span> <span class="pre">+</span> <span class="pre">/</span> <span class="pre">=</span> <span class="pre">&#64;</span> <span class="pre">:</span> <span class="pre">!</span> <span class="pre">%</span> <span class="pre">^</span> <span class="pre">*</span> <span class="pre">~</span></code>. With <code class="docutils literal notranslate"><span class="pre">;</span></code>, that last limit applies only to
+a quoted or braced password; an unquoted one is shown if it contains
+whitespace. Quotes in any other field can also leave the whole string visible,
+password included, if they hold anything outside that set
+(<code class="docutils literal notranslate"><span class="pre">Server=&quot;my</span> <span class="pre">db&quot;;Password=...</span></code>).</p></li>
+</ul>
+<p>An argument that is a connection string as a whole is masked too, whatever its
+name, unless the name says the value is run or it is the operand of a code flag.
+<code class="docutils literal notranslate"><span class="pre">password=x</span> <span class="pre">./run.sh</span></code> is not a connection string: it may be a command line, so
+all of it is shown.</p>
+<p>Generated Claude plugin paths stay readable before the directories
 exist.
 <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">list</span> <span class="pre">--json</span></code> is
 the machine-readable form: names, types and sources only, no commands, env,
