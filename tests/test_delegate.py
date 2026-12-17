@@ -1,5 +1,6 @@
 """Tests for delegation mode (``--delegate``), gptme/gptme#6417."""
 
+import os
 from pathlib import Path
 
 import click
@@ -7,16 +8,29 @@ import pytest
 from click.testing import CliRunner
 
 from gptme.cli.delegate_option import delegate_option
+from gptme.message import Message
 from gptme.util import delegate as d
 
 GIB = 1024**3
 
+_ENV_KEYS = (d.DELEGATE_ENV, d.MAX_CONCURRENT_ENV, "GPTME_SUBAGENT_AGENT_ID")
+
 
 @pytest.fixture(autouse=True)
-def _clean_env(monkeypatch):
-    monkeypatch.delenv(d.DELEGATE_ENV, raising=False)
-    monkeypatch.delenv(d.MAX_CONCURRENT_ENV, raising=False)
-    monkeypatch.delenv("GPTME_SUBAGENT_AGENT_ID", raising=False)
+def _clean_env():
+    """Save and restore the delegation env vars.
+
+    ``apply_delegate`` writes ``os.environ`` directly, so a plain
+    ``monkeypatch.delenv`` on an absent key records nothing and would leave
+    the value set for every later test in the session.
+    """
+    saved = {k: os.environ.pop(k, None) for k in _ENV_KEYS}
+    yield
+    for k in _ENV_KEYS:
+        os.environ.pop(k, None)
+    for k, v in saved.items():
+        if v is not None:
+            os.environ[k] = v
 
 
 def test_parse_delegate():
@@ -113,4 +127,76 @@ def test_prompt_section_in_system_prompt(monkeypatch):
     monkeypatch.setenv(d.DELEGATE_ENV, "2")
     init_tools(["subagent"])
     msgs = get_prompt(get_tools(), prompt="short", interactive=False)
-    assert any("# Delegation mode" in m.content for m in msgs)
+    # The section is joined into the core system prompt, not a separate message.
+    assert any(
+        d.DELEGATION_HEADER in m.content
+        for m in msgs
+        if isinstance(m.content, str) and m.role == "system"
+    )
+    # The resume copy is byte-identical, so _hoist_resume_msgs recognises it as
+    # embedded in the persisted startup prompt and does not send it twice.
+    resume = d.delegation_resume_message({"subagent"})
+    assert resume is not None
+    assert any(isinstance(m.content, str) and resume.content in m.content for m in msgs)
+
+
+def test_project_config_wins_over_delegate(monkeypatch):
+    """A pinned project limit must not be raised by --delegate."""
+    monkeypatch.setattr(d, "_project_max_concurrent", lambda: 1)
+    assert d.apply_delegate(3, available=64 * GIB) == 3
+    assert d.MAX_CONCURRENT_ENV not in os.environ
+    assert d.effective_cap(3) == 1
+    monkeypatch.setenv(d.DELEGATE_ENV, "3")
+    assert "max_concurrent=1" in (d.delegation_prompt({"subagent"}) or "")
+
+
+def test_fork_drops_parent_delegation_section():
+    parent = [
+        Message("system", "You are gptme."),
+        Message("system", d.DELEGATION_HEADER + "\n\nDelegation is on."),
+        Message("user", "build it"),
+    ]
+    fork = d.strip_delegation_messages(parent)
+    assert [m.content for m in fork] == ["You are gptme.", "build it"]
+    # A user message that merely quotes the header is not the section.
+    quote = Message("user", d.DELEGATION_HEADER + " please delegate")
+    assert d.strip_delegation_messages([quote]) == [quote]
+
+
+def test_resume_does_not_duplicate_embedded_section(tmp_path, monkeypatch):
+    """The real resume path: a startup prompt that already carries the
+    section plus a re-applied copy must reach the provider once."""
+    import importlib
+
+    from gptme.logmanager import LogManager
+    from gptme.logmanager.manager import _hoist_resume_msgs
+
+    monkeypatch.setenv(d.DELEGATE_ENV, "2")
+    section = d.delegation_prompt({"subagent"})
+    assert section is not None
+    manager = LogManager(
+        [Message("system", f"You are gptme.\n\n{section}"), Message("user", "go")],
+        logdir=tmp_path / "conversation",
+    )
+    chat_module = importlib.import_module("gptme.chat")
+    from gptme.cli.delegate_option import delegation_msgs
+
+    chat_module._apply_resume_msgs(manager, delegation_msgs({"subagent"}))
+
+    prepared = _hoist_resume_msgs(list(manager.log))
+    copies = [
+        m
+        for m in prepared
+        if isinstance(m.content, str) and d.DELEGATION_HEADER in m.content
+    ]
+    assert len(copies) == 1
+
+
+def test_resume_message_only_when_delegation_active(monkeypatch):
+    assert d.delegation_resume_message({"subagent"}) is None
+    monkeypatch.setenv(d.DELEGATE_ENV, "2")
+    assert d.delegation_resume_message({"shell"}) is None
+    msg = d.delegation_resume_message({"subagent"})
+    assert msg is not None and msg.metadata["resume_key"] == d.DELEGATION_RESUME_KEY
+    monkeypatch.setenv("GPTME_SUBAGENT_AGENT_ID", "worker-1")
+    assert d.delegation_resume_message({"subagent"}) is None

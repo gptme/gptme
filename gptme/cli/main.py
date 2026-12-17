@@ -31,7 +31,7 @@ from ..dirs import get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
 from .completion import complete_model, complete_prompt, complete_tools
-from .delegate_option import delegate_option
+from .delegate_option import delegate_option, delegation_msgs
 from .fatal_error import (
     EXIT_AUTH_ERROR as EXIT_AUTH_ERROR,
 )
@@ -1644,9 +1644,8 @@ def main(
     if prompt_system == "full-noexamples":
         os.environ["GPTME_NO_EXAMPLES"] = "1"
 
-    # Messages to (re-)apply *after* an existing conversation is loaded. These
-    # cannot ride on ``initial_msgs``: ``LogManager.load`` keeps the persisted
-    # history and discards ``initial_msgs`` when the log is non-empty.
+    # Messages to (re-)apply *after* an existing conversation is loaded:
+    # ``LogManager.load`` discards ``initial_msgs`` when the log is non-empty.
     resume_msgs: list[Message] | None = None
 
     if is_existing_conversation:
@@ -1674,6 +1673,7 @@ def main(
                     metadata={"resume_key": "agent_profile"},
                 )
             ]
+        resume_msgs = (resume_msgs or []) + delegation_msgs({t.name for t in tools})
     else:
         # Infer context mode: --context-include / --no-workspace both imply selective mode
         effective_context_mode: ContextMode | None = (

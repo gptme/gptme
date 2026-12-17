@@ -24,6 +24,10 @@ logger = logging.getLogger(__name__)
 
 DELEGATE_ENV = "GPTME_DELEGATE"
 MAX_CONCURRENT_ENV = "GPTME_SUBAGENT_MAX_CONCURRENT"
+# Prefix that identifies the delegation system-prompt section in a log.
+DELEGATION_HEADER = "# Delegation mode"
+# Metadata key used to (re-)apply the section on resume without content sniffing.
+DELEGATION_RESUME_KEY = "delegate"
 DEFAULT_DELEGATE = 3
 MAX_DELEGATE = 16
 # Rough peak memory of one running subagent (a gptme process with its own
@@ -72,11 +76,27 @@ def configured_delegate() -> int | None:
         return None
 
 
+def _project_max_concurrent() -> int | None:
+    """``[subagent] max_concurrent`` from project config, or None."""
+    try:
+        from ..config import get_config
+
+        project = get_config().project
+        if project is not None:
+            return project.subagent.max_concurrent
+    except Exception:
+        pass
+    return None
+
+
 def apply_delegate(n: int, available: int | None = None) -> int:
     """Enable delegation for this process; return the effective cap.
 
     Subagents inherit the environment, so they also see the concurrency cap.
-    An explicit ``GPTME_SUBAGENT_MAX_CONCURRENT`` wins over ``N``.
+    An explicit ``GPTME_SUBAGENT_MAX_CONCURRENT`` or ``[subagent]
+    max_concurrent`` in project config wins over ``N``: a project that pinned
+    its own concurrency limit must not have it silently overridden by the CLI
+    flag.
     """
     effective = clamp_to_memory(
         n, available if available is not None else available_memory()
@@ -87,7 +107,8 @@ def apply_delegate(n: int, available: int | None = None) -> int:
             f"(~{MEMORY_PER_AGENT // 1024**3} GiB per subagent)"
         )
     os.environ[DELEGATE_ENV] = str(effective)
-    os.environ.setdefault(MAX_CONCURRENT_ENV, str(effective))
+    if os.environ.get(MAX_CONCURRENT_ENV) is None and _project_max_concurrent() is None:
+        os.environ[MAX_CONCURRENT_ENV] = str(effective)
     return effective
 
 
@@ -95,6 +116,25 @@ def _in_subagent() -> bool:
     from ..tools.subagent.execution import get_current_agent_id
 
     return get_current_agent_id() is not None
+
+
+def effective_cap(n: int) -> int:
+    """The concurrency cap that will actually apply, given ``n``.
+
+    An explicit env var or project config wins over the delegation value, so
+    the prompt must name the cap the limiter really enforces.
+    """
+    raw = os.environ.get(MAX_CONCURRENT_ENV)
+    if raw:
+        try:
+            if int(raw) >= 1:
+                return int(raw)
+        except ValueError:
+            pass
+    project = _project_max_concurrent()
+    if project is not None and project >= 1:
+        return project
+    return n
 
 
 def delegation_prompt(tool_names: set[str]) -> str | None:
@@ -106,14 +146,15 @@ def delegation_prompt(tool_names: set[str]) -> str | None:
     n = configured_delegate()
     if n is None or "subagent" not in tool_names or _in_subagent():
         return None
+    n = effective_cap(n)
     return (
-        "# Delegation mode\n\n"
+        f"{DELEGATION_HEADER}\n\n"
         f"Delegation is on, with up to {n} subagents at a time. Use it.\n\n"
         "- **Plan the split first.** Before building, list the independent "
         "workstreams in the task (for example: separate modules, assets, "
         "research questions, test suites). Hand each one to a subagent with a "
         "self-contained brief: goal, relevant files, constraints and what "
-        '"done" means. Use `subagent_parallel` (or `subagent_batch`) with '
+        '"done" means. Use `subagent_parallel` with '
         f"`max_concurrent={n}`. Keep integration and final decisions yourself.\n"
         "- **Don't delegate** work that needs your full context or is quicker "
         "to do directly than to brief.\n"
@@ -126,4 +167,43 @@ def delegation_prompt(tool_names: set[str]) -> str | None:
         "not tell it what you think is good. Fix what it finds, then call "
         "`complete`. A builder reviewing its own output tends to confirm it "
         "works rather than notice what is off."
+    )
+
+
+def is_delegation_message(msg) -> bool:
+    """True when ``msg`` is the delegation system-prompt section."""
+    content = msg.content if isinstance(msg.content, str) else ""
+    return msg.role == "system" and content.startswith(DELEGATION_HEADER)
+
+
+def strip_delegation_messages(msgs: list) -> list:
+    """Drop delegation sections from a message list (forked subagent context).
+
+    A fork copies the parent's log verbatim, so the parent's delegation section
+    would otherwise tell the child to fan work out to subagents — recursion the
+    prompt itself is meant to forbid.
+    """
+    return [m for m in msgs if not is_delegation_message(m)]
+
+
+def delegation_resume_message(tool_names: set[str]):
+    """A resumable delegation system message, or None when delegation is off.
+
+    ``initial_msgs`` are discarded when an existing conversation is loaded, so
+    a conversation started before ``--delegate`` was used never gains the
+    section. ``resume_key`` makes re-application idempotent across resumes;
+    ``_hoist_resume_msgs`` drops it when the persisted startup prompt already
+    carries the section, so the model never receives two copies.
+    """
+    from ..message import Message
+
+    prompt = delegation_prompt(tool_names)
+    if prompt is None:
+        return None
+    return Message(
+        "system",
+        prompt,
+        hide=True,
+        pinned=True,
+        metadata={"resume_key": DELEGATION_RESUME_KEY},
     )

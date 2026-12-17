@@ -2,14 +2,29 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import click
 
 from ..util.delegate import (
     DEFAULT_DELEGATE,
     DELEGATE_ENV,
     apply_delegate,
+    delegation_resume_message,
     parse_delegate,
 )
+
+if TYPE_CHECKING:
+    from ..message import Message
+
+
+def delegation_msgs(tool_names: set[str]) -> list[Message]:
+    """The delegation resume message as a list (empty when delegation is off)."""
+    msg = delegation_resume_message(tool_names)
+    return [msg] if msg else []
+
+
+__all__ = ["delegate_option", "delegation_msgs"]
 
 
 def _apply(ctx: click.Context, param: click.Parameter, value: str | None):

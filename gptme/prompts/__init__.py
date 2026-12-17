@@ -334,7 +334,18 @@ def _build_prompt_sections(
         core_sections.extend(_prompt_fragment_sections())
 
     if delegation := delegation_prompt({t.name for t in tools}):
-        core_sections.append(("prompt_delegation", [Message("system", delegation)]))
+        core_sections.append(
+            (
+                "prompt_delegation",
+                [
+                    Message(
+                        "system",
+                        delegation,
+                        metadata={"resume_key": "delegate"},
+                    )
+                ],
+            )
+        )
 
     dynamic_sections: list[tuple[str, list[Message]]] = []
     if prompt == "full" and not (is_selective and not include_tools):
