@@ -1,0 +1,65 @@
+import type { Message } from '@/types/conversation';
+
+/** One minimap tick: a user turn and the virtual row it jumps to. */
+export interface TurnTick {
+  /** Index into the virtualized row list (for `scrollToIndex`). */
+  virtualIndex: number;
+  /** Local log index of the turn's first user message. */
+  logIndex: number;
+}
+
+export interface TurnPreview {
+  user: string;
+  reply?: string;
+}
+
+/**
+ * One tick per rendered user row. Rows are the virtualizer's rows after
+ * `mergeUserRuns`, so consecutive user messages already share one row, and
+ * assistant replies, tool results and progress updates never add a tick.
+ */
+export function deriveTurnTicks(
+  rows: readonly number[],
+  isUserMessage: (logIndex: number) => boolean
+): TurnTick[] {
+  const ticks: TurnTick[] = [];
+  rows.forEach((logIndex, virtualIndex) => {
+    if (isUserMessage(logIndex)) ticks.push({ virtualIndex, logIndex });
+  });
+  return ticks;
+}
+
+const THINKING_RE = /<(think|thinking)>[\s\S]*?(<\/\1>|$)/gi;
+const FENCE_RE = /```[\s\S]*?(```|$)/g;
+
+/** Plain one-paragraph text for a preview card: no thinking, code or extra whitespace. */
+export function previewText(content: string, maxChars = 280): string {
+  const text = content.replace(THINKING_RE, ' ').replace(FENCE_RE, ' ').replace(/\s+/g, ' ').trim();
+  return text.length > maxChars ? `${text.slice(0, maxChars - 1).trimEnd()}…` : text;
+}
+
+/**
+ * Preview for a turn: the run's user text, then the first assistant text after
+ * it, stopping at the next user message (a turn with no reply yet has none).
+ */
+export function turnPreview(
+  log: readonly (Message | undefined)[],
+  runIndices: readonly number[]
+): TurnPreview {
+  const user = previewText(
+    runIndices
+      .map((i) => log[i]?.content ?? '')
+      .filter(Boolean)
+      .join('\n\n')
+  );
+  const last = runIndices.length ? Math.max(...runIndices) : -1;
+  for (let i = last + 1; i < log.length; i++) {
+    const msg = log[i];
+    if (!msg) continue;
+    if (msg.role === 'user') break;
+    if (msg.role !== 'assistant') continue;
+    const reply = previewText(msg.content);
+    if (reply) return { user, reply };
+  }
+  return { user };
+}

@@ -6,6 +6,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ChatMessage, isSystemErrorContent } from './ChatMessage';
 import { MergedUserMessage } from './MergedUserMessage';
 import { mergeUserRuns } from '@/utils/messageUtils';
+import { deriveTurnTicks, turnPreview, type TurnTick } from '@/utils/turnMinimap';
+import { ConversationMinimap } from './ConversationMinimap';
 import { ChatInput, type ChatOptions } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
 import { useConversation } from '@/hooks/useConversation';
@@ -589,6 +591,35 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     });
   }, [autoScrollAborted$, isAutoScrolling$, scrollContainerRef]);
 
+  // Turn minimap: one tick per user row. Roles of rendered rows do not change
+  // while streaming, so ticks only recompute when the row list does.
+  const minimapTicks = useMemo(
+    () =>
+      deriveTurnTicks(
+        visibleMessageIndices,
+        (index) => conversation$?.data.log[index]?.peek()?.role === 'user'
+      ),
+    [conversation$, visibleMessageIndices]
+  );
+  const getMinimapPreview = useCallback(
+    (tick: TurnTick) =>
+      turnPreview(
+        (conversation$?.data.log.peek() ?? []) as Message[],
+        userRunsRef.current.get(tick.logIndex) ?? [tick.logIndex]
+      ),
+    [conversation$]
+  );
+  const jumpToTurn = useCallback(
+    (tick: TurnTick) => {
+      // A jump is a deliberate scroll away from the tail: stop streaming from
+      // pulling the viewport back down.
+      autoScrollAborted$.set(true);
+      isScrolledUp$.set(true);
+      virtualizerRef.current.scrollToIndex(tick.virtualIndex, { align: 'start' });
+    },
+    [autoScrollAborted$, isScrolledUp$]
+  );
+
   // Auto-scroll when the conversation is updated (e.g., streaming response).
   // Cancel any pending rAF before scheduling a new one so rapid log updates
   // (one per streaming token) collapse to at most one scroll per animation frame
@@ -1058,6 +1089,12 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           )}
         </div>
       )}
+
+      <ConversationMinimap
+        ticks={minimapTicks}
+        getPreview={getMinimapPreview}
+        onJump={jumpToTurn}
+      />
 
       <div
         className="flex-1 overflow-y-auto"

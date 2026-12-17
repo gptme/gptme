@@ -1,0 +1,77 @@
+import type { Message } from '@/types/conversation';
+import { deriveTurnTicks, previewText, turnPreview } from '../turnMinimap';
+
+const msg = (role: Message['role'], content: string): Message => ({ role, content });
+
+describe('deriveTurnTicks', () => {
+  const log = [
+    msg('system', 'sys'),
+    msg('user', 'q1'),
+    msg('assistant', 'a1 '.repeat(5000)),
+    msg('system', 'tool result'),
+    msg('assistant', 'progress'),
+    msg('user', 'q2'),
+  ];
+  const isUser = (i: number) => log[i]?.role === 'user';
+
+  it('emits one tick per user row, never for replies, tools or progress', () => {
+    expect(deriveTurnTicks([0, 1, 2, 3, 4, 5], isUser)).toEqual([
+      { virtualIndex: 1, logIndex: 1 },
+      { virtualIndex: 5, logIndex: 5 },
+    ]);
+  });
+
+  it('maps ticks to virtual rows when rows skip log entries', () => {
+    expect(deriveTurnTicks([1, 2, 5], isUser)).toEqual([
+      { virtualIndex: 0, logIndex: 1 },
+      { virtualIndex: 2, logIndex: 5 },
+    ]);
+  });
+
+  it('handles zero and one user turns', () => {
+    expect(deriveTurnTicks([], isUser)).toEqual([]);
+    expect(deriveTurnTicks([0, 1, 2], isUser)).toHaveLength(1);
+  });
+});
+
+describe('previewText', () => {
+  it('drops thinking and code, collapses whitespace', () => {
+    expect(previewText('<think>hmm</think>Hello\n\n```py\nx=1\n```\n  world')).toBe('Hello world');
+  });
+
+  it('drops an unterminated thinking block (still streaming)', () => {
+    expect(previewText('Answer <thinking>partial')).toBe('Answer');
+  });
+
+  it('truncates long text with an ellipsis', () => {
+    const out = previewText('word '.repeat(200), 20);
+    expect(out.length).toBeLessThanOrEqual(20);
+    expect(out.endsWith('…')).toBe(true);
+  });
+});
+
+describe('turnPreview', () => {
+  it('joins a merged user run and takes the first assistant text after it', () => {
+    const log = [
+      msg('user', 'part one'),
+      msg('user', 'part two'),
+      msg('assistant', '<think>plan</think>'),
+      msg('system', 'tool output'),
+      msg('assistant', 'The answer.'),
+      msg('user', 'next'),
+    ];
+    expect(turnPreview(log, [0, 1])).toEqual({
+      user: 'part one part two',
+      reply: 'The answer.',
+    });
+  });
+
+  it('has no reply when the next user message comes first', () => {
+    const log = [msg('user', 'q1'), msg('system', 'x'), msg('user', 'q2'), msg('assistant', 'a2')];
+    expect(turnPreview(log, [0])).toEqual({ user: 'q1' });
+  });
+
+  it('has no reply for the last turn before the answer arrives', () => {
+    expect(turnPreview([msg('user', 'q')], [0])).toEqual({ user: 'q' });
+  });
+});
