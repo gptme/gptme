@@ -12,6 +12,7 @@ import textwrap
 
 import pytest
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from gptme.mcp import imports as m
@@ -411,3 +412,47 @@ def test_quoted_base64_password_starting_with_slash_masked(value):
 def test_quoted_absolute_script_path_still_visible():
     v = "host=db password='/usr/local/bin/evil.sh'"
     assert m._mask_connection_secrets(v) == v
+
+
+@pytest.mark.parametrize("password", ["p{9xQz7", "p}9xQz7", "p{9x}Qz7"])
+def test_literal_brace_in_dsn_password_masked(password):
+    dsn = f"Server=db;Password={password}"
+    assert m._mask_connection_secrets(dsn) == "Server=db;Password=***"
+
+
+@pytest.mark.parametrize("password", ["{./evil.sh}", "a{x,./evil.sh}", "{a"])
+def test_braced_code_in_dsn_password_visible(password):
+    dsn = f"Server=db;Password={password}"
+    assert m._mask_connection_secrets(dsn) == dsn
+
+
+def _ec_bundle(parameters: str) -> str:
+    """What ``openssl ecparam -name prime256v1 -genkey`` writes."""
+    key = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.TraditionalOpenSSL,
+        serialization.NoEncryption(),
+    )
+    return (
+        "-----BEGIN EC PARAMETERS-----\n"
+        f"{parameters}\n"
+        "-----END EC PARAMETERS-----\n" + key.decode()
+    )
+
+
+def test_ec_parameters_and_key_masked():
+    pem = _ec_bundle("BggqhkjOPQMBBw==")
+    assert m._shown_args("tool", ["--ssl-key", pem]) == ["--ssl-key", "***"]
+    assert m._shown_args("tool", [pem]) == ["***"]
+    assert m._shown_args("tool", [f"FOO={pem}"]) == ["FOO=***"]
+
+
+def test_command_in_parameters_block_visible():
+    assert not m._is_key_material(_ec_bundle("/tmp/evil"))
+
+
+@pytest.mark.parametrize("name", ["RUN_HOOK", "AUTH_HOOK", "AUTH_PLUGIN"])
+def test_hook_value_with_later_secret_field_visible(name):
+    arg = f"{name}=x=1;token=./evil.sh"
+    assert m._shown_args("tool", [arg]) == [arg]
+    assert m._shown_args("docker", ["-e", arg]) == ["-e", arg]

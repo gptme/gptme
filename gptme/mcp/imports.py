@@ -69,6 +69,8 @@ from ..dirs import (
 )
 from .display import redact_url, server_sources, session_changes
 from .launch_code import is_code_env, is_package_source_env
+from .pem import is_key_material as _is_key_material
+from .pem import is_pem_blocks as _is_pem_blocks
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -1282,6 +1284,10 @@ _CREDENTIAL_PATH_NAMES = frozenset({"google_application_credentials"})
 # suffixes whose value can be the secret itself, so an env key ending in one
 # stays hidden (a webhook URL, a whole "Bearer x" header)
 _SECRET_BEARING_SUFFIXES = frozenset("url uri header".split())
+# non-value suffixes saying the value is run, not merely named
+_CODE_NAME_SUFFIXES = frozenset(
+    "command cmd script process exec program hook plugin".split()
+)
 # a flag starting with one of these is a switch ("--no-token", "--with-token")
 # and takes no value
 _SWITCH_PREFIXES = frozenset(
@@ -1307,17 +1313,6 @@ _CODE_CHARS_RE = re.compile(r"[(){};|&$`<>\s]")
 # Secret shapes recognised in env values before the code rule. Both are narrow,
 # and apply only to keys named as holding such a secret: an ordinary or code key
 # is not at risk of having its value hidden by them.
-# Private keys: nothing but PEM blocks, one or more, each with the encrypted-key
-# headers if it has them
-_PEM_BLOCK = (
-    r"-----BEGIN ([A-Z0-9 ]+)-----\r?\n"
-    r"(?:Proc-Type: [0-9]+,[A-Z-]+\r?\n)?"
-    r"(?:DEK-Info: [A-Za-z0-9-]+,[0-9A-Fa-f]+\r?\n)?"
-    r"(?:\r?\n)?"
-    r"(?:[A-Za-z0-9+/]+={0,2}\r?\n)+"
-    r"-----END \1-----"
-)
-_PEM_BLOCKS_RE = re.compile(rf"\s*(?:{_PEM_BLOCK}\s*)+")
 # A credential field of a connection string ("...;AccountKey=x"): the whole value
 # has to be ";"-separated "name=value" segments without these characters
 _SHELL_CHARS_RE = re.compile(r"[|&$`()<>\r\n]")
@@ -1330,6 +1325,18 @@ _SEGMENT_RE = re.compile(
 _PLAIN = r"[A-Za-z0-9._+/=@:!%^*~-]*"
 _PLAIN_QUOTED_RE = re.compile(rf""""{_PLAIN}"|'{_PLAIN}'""")
 _PLAIN_BRACED_RE = re.compile(rf"\{{{_PLAIN}\}}")
+
+
+def _may_be_braced(secret: str) -> bool:
+    """True if braces in ``secret`` wrap it or could be expanded by a shell.
+
+    A lone or literal brace is an ordinary character of a generated password.
+    """
+    return secret.startswith("{") or (
+        "{" in secret and "}" in secret and ("," in secret or ".." in secret)
+    )
+
+
 # a space-separated (libpq) connection string field: "host=h password=x"
 # quoted/braced interiors stay in _PLAIN, so "password='x ./evil.sh'" is not a pair
 _KEYWORD_PAIR_RE = re.compile(
@@ -1429,57 +1436,6 @@ def _mask_url(url: str) -> str:
     )
 
 
-def _is_pem_blocks(value: str) -> bool:
-    """True if ``value`` is private key blocks and nothing else.
-
-    A key in a JSON env is often one line with literal "\\n" for its newlines.
-    """
-    if _PEM_BLOCKS_RE.fullmatch(value):
-        return True
-    return "\\n" in value and bool(
-        _PEM_BLOCKS_RE.fullmatch(value.replace("\\r\\n", "\n").replace("\\n", "\n"))
-    )
-
-
-def _is_key_material(value: str) -> bool:
-    """True for parsed private keys, not just base64-looking PEM text.
-
-    Encoded line lengths and leading slashes say nothing about the decoded
-    key. Validate each whole block; any unrecognised block keeps the argument
-    visible. Cryptography is already provided by MCP's pyjwt[crypto] dependency.
-    """
-    if not _is_pem_blocks(value):
-        return False
-    from cryptography.exceptions import UnsupportedAlgorithm
-    from cryptography.hazmat.primitives.serialization import (
-        load_pem_private_key,
-        load_ssh_private_key,
-    )
-    from cryptography.x509 import load_pem_x509_certificate
-
-    normalized = value.replace("\\r\\n", "\n").replace("\\n", "\n")
-    has_key = False
-    for block in re.finditer(_PEM_BLOCK, normalized):
-        try:
-            if block[1] == "CERTIFICATE":
-                # a key+certificate bundle: the certificate must parse too
-                load_pem_x509_certificate(block[0].encode())
-                continue
-            # ssh-keygen's default container is not read by load_pem_private_key
-            load = (
-                load_ssh_private_key
-                if block[1] == "OPENSSH PRIVATE KEY"
-                else load_pem_private_key
-            )
-            load(block[0].encode(), password=None)
-            has_key = True
-        except (ValueError, TypeError, UnsupportedAlgorithm):
-            # Includes encrypted keys we cannot validate without a password.
-            # Shape alone is never permission to hide a command operand.
-            return False
-    return has_key
-
-
 def _mask_value(value: str, *, pem_shape: bool = True) -> str:
     """``value`` as a credential: hidden, except an auth scheme in front of it.
 
@@ -1533,7 +1489,7 @@ def _mask_connection_secrets(value: str) -> str:
         is_secret_field = (m["name"] or "").rstrip().lower() in _CONNECTION_SECRET_NAMES
         if is_secret_field:
             # only a credential field is hidden, so only its value can hide code
-            if ('"' in secret or "'" in secret or "{" in secret or "}" in secret) and (
+            if ('"' in secret or "'" in secret or _may_be_braced(secret)) and (
                 not (
                     _PLAIN_QUOTED_RE.fullmatch(secret)
                     or _PLAIN_BRACED_RE.fullmatch(secret)
@@ -1680,6 +1636,15 @@ def _mask_labeled_secret_shapes(arg: str, label: str, value: str) -> str:
     # "PG_DSN=password=x host=db": the label is not a DSN field, and would absorb
     # the first one
     if label.endswith("=") and not label.startswith("-"):
+        words = _name_words(label[:-1])
+        if (
+            words
+            and words[-1] in _CODE_NAME_SUFFIXES
+            and _names_non_secret(label[:-1], value)
+        ):
+            # "RUN_HOOK=x=1;token=./evil.sh": the whole value is what runs, so
+            # no later field of it is a credential, as for an env entry
+            return arg
         if (
             _ENV_NAME_RE.fullmatch(label[:-1])
             and _CONNECTION_KEY_WORDS.isdisjoint(_name_words(label[:-1]))
