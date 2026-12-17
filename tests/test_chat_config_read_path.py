@@ -239,6 +239,27 @@ def test_get_tolerates_save_oserror(client, logs, monkeypatch):
     assert not (d / "config.toml").exists()
 
 
+def test_get_serves_read_when_workspace_change_is_rejected(client, logs, tmp_path):
+    """A hand-edited workspace that would displace a used ``@log`` dir.
+
+    The value passes from_dict, so the config is not degraded and GET re-saves
+    it; save() then rejects the transition with ValueError.
+    """
+    other = tmp_path / "project"
+    other.mkdir()
+    raw = f'[chat]\nworkspace = "{other.as_posix()}"\n'.encode()
+    d = _mkconv(logs, "c", raw)
+    (d / "workspace").mkdir()
+    (d / "workspace" / "notes.txt").write_text("keep me")
+
+    r = client.get("/api/v2/conversations/c")
+
+    assert r.status_code == 200, r.get_json()
+    assert (d / "config.toml").read_bytes() == raw
+    assert not (d / "workspace").is_symlink()
+    assert (d / "workspace" / "notes.txt").read_text() == "keep me"
+
+
 def test_workspace_creation_oserror_does_not_degrade_valid_config(logs, monkeypatch):
     """A workspace dir we cannot create is environmental, not a bad saved value.
 

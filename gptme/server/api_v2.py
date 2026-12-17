@@ -2554,9 +2554,10 @@ def api_conversation(conversation_id: str):
             if chat_config._logdir is not None and not chat_config._degraded:
                 try:
                     chat_config = chat_config.save()
-                except OSError as e:
-                    # e.g. a saved workspace path the filesystem cannot link
-                    # (ENAMETOOLONG): serve the read, keep the file as it is.
+                except (OSError, ValueError) as e:
+                    # e.g. a workspace path the filesystem cannot link, or one
+                    # that would displace a non-empty ``@log`` directory: serve
+                    # the read, keep the file as it is.
                     logger.warning(
                         "Could not re-save chat config for %s: %s", conversation_id, e
                     )
