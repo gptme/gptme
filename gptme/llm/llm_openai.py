@@ -1689,7 +1689,8 @@ def chat(
         result.append(f"<think>\n{reasoning_content}\n</think>\n")
     if choice.message.content:
         result.append(choice.message.content)
-    if refusal := getattr(choice.message, "refusal", None):
+    refusal = getattr(choice.message, "refusal", None)
+    if isinstance(refusal, str) and refusal:
         result.append(refusal)
     thought_signatures: dict[str, str] = {}
     for tool_call in choice.message.tool_calls or []:
@@ -2617,7 +2618,12 @@ def _stream_with_client(
                 # reasoning block before either, so content is not dropped and
                 # a tool call is not opened inside <think> (which would later
                 # splice "</think>" into its arguments).
-                refusal = getattr(delta, "refusal", None)
+                raw_refusal = getattr(delta, "refusal", None)
+                refusal = (
+                    raw_refusal
+                    if isinstance(raw_refusal, str) and raw_refusal
+                    else None
+                )
                 if in_reasoning_block and (
                     delta.content or refusal or delta.tool_calls
                 ):
