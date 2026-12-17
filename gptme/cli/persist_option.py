@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 import click
+from click.core import ParameterSource
 
 from ..util.persist import PERSIST_ENV, parse_duration
 
@@ -15,6 +16,21 @@ def _apply_persist(ctx: click.Context, param: click.Parameter, value: str | None
     try:
         parse_duration(value)
     except ValueError as e:
+        # envvar=GPTME_PERSIST runs this callback for every command. An ambient
+        # unparseable value must not abort --version / util dispatch; match
+        # configured_budget() and treat it as unset. --persist on the command
+        # line still rejects a bad duration.
+        source = (
+            ctx.get_parameter_source(param.name)
+            if ctx is not None and param is not None
+            else None
+        )
+        if source is ParameterSource.ENVIRONMENT:
+            click.echo(
+                f"Warning: ignoring invalid {PERSIST_ENV}={value!r} ({e})",
+                err=True,
+            )
+            return None
         raise click.BadParameter(str(e)) from e
     os.environ[PERSIST_ENV] = value
     return value
