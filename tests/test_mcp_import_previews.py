@@ -836,6 +836,11 @@ def test_load_prompt_shows_package_sources_without_url_credentials(
             "host=h\tpassword=sekrit123  sslpassword=sekrit456",
             "host=h\\x09password=***  sslpassword=***",
         ),
+        # quoted/braced plain secrets (gptme/gptme#5576)
+        ("PG_DSN", "host=h password='sekrit123'", "host=h password=***"),
+        ("PG_DSN", 'host=h password="sekrit123"', "host=h password=***"),
+        ("PG_DSN", "host=h password={sekrit123}", "host=h password=***"),
+        ("SERVER_DSN", "Server=x;Password={sekrit123}", "Server=x;Password=***"),
     ],
 )
 def test_load_prompt_masks_connection_string_secrets(
@@ -871,6 +876,14 @@ def test_load_prompt_masks_connection_string_secrets(
         ("SERVER_COMMAND", "Server=x;Password=./evil.sh"),
         ("KEY_FILE", "password=./evil"),
         ("KEY_FILE", f"{_PEM_BEGIN}\n/tmp/evil\n{_PEM_END}"),
+        # hook / plugin / credentials-path: code-loading names, not the secret
+        # (gptme/gptme#5576). A PEM under these stays visible, as under KEY_FILE.
+        ("AUTH_HOOK", f"{_PEM_BEGIN}\nsekrit123+/ab\ncd==\n{_PEM_END}"),
+        ("AUTH_PLUGIN", f"{_PEM_BEGIN}\nsekrit123+/ab\ncd==\n{_PEM_END}"),
+        (
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            f"{_PEM_BEGIN}\nsekrit123+/ab\ncd==\n{_PEM_END}",
+        ),
         # not a whole PEM block
         ("SIGNING_KEY", f"{_PEM_BEGIN}\n/tmp/evil"),
         ("SIGNING_KEY", f"{_PEM_BEGIN}\nabc=\n{_PEM_END}\n./evil.sh"),
@@ -889,6 +902,14 @@ def test_load_prompt_masks_connection_string_secrets(
         ("SERVER_DSN", 'password="$HOME"'),
         ("SERVER_DSN", 'password="a;./evil.sh"'),
         ("SERVER_DSN", 'password="./evil.sh -x"'),
+        # quoted/braced path-like values: _PLAIN includes "/" and ".", so these
+        # would be masked as secrets without the path/code check (gptme/gptme#5576)
+        ("SERVER_DSN", "password={./evil.sh}"),
+        ("SERVER_DSN", "password={x,./evil.sh}"),
+        ("SERVER_DSN", 'password="./evil.sh"'),
+        ("SERVER_DSN", "Server=x;Password={./evil.sh}"),
+        ("PG_DSN", "host=h password={./evil.sh}"),
+        ("PG_DSN", "host=h password='./evil.sh'"),
         ("SERVER_DSN", 'password="a#b";x=1'),
         ("SERVER_DSN", 'password=x";./evil.sh"'),
         ("SERVER_DSN", 'Server="x;y";Password=sekrit123'),
@@ -1201,3 +1222,37 @@ def test_load_prompt_keeps_fused_name_lookalikes_and_code_visible(
     prompt = _load_prompt(_config_with([]), "load s")
 
     assert f"Command: {shlex.join(['docker', *args])}" in prompt
+
+
+_ARG_PEM = "-----BEGIN RSA PRIVATE KEY-----\nsekrit123+/ab\ncd==\n-----END RSA PRIVATE KEY-----"
+
+
+@pytest.mark.parametrize(
+    ("args", "hidden"),
+    [
+        (["host=db", "port=5432", "password=sekrit123"], True),
+        (["host=db password=sekrit123"], True),
+        (["Server=db;Password=sekrit123;"], True),
+        ([_ARG_PEM], True),
+        (["--ssl-key", _ARG_PEM], True),
+        (["host=db password=sekrit123 ./evil.sh"], False),
+        (["password=sekrit123 ./run.sh"], False),
+    ],
+)
+def test_load_prompt_masks_argument_pem_and_connection_strings(
+    isolated_home: Path, args: list[str], hidden: bool
+) -> None:
+    """gptme/gptme#5576: PEM and DSN shapes in args, not only in env values."""
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "mcp-server-postgres", "args": args}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    if hidden:
+        assert "sekrit123" not in prompt
+        assert "Command:" in prompt
+    else:
+        assert "evil" in prompt or "./run.sh" in prompt
+        assert "sekrit123" in prompt
