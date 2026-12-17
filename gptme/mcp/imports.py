@@ -1834,11 +1834,11 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
             container and previous == "-e"
         )
         in_code = in_code or bool(code_flag and is_shell and previous.endswith("c"))
-        if (
-            code_flag
-            or (in_code and not _is_option(arg) and not _is_credential_flag(previous))
-            or _is_code_named_flag(previous)
-        ):
+        # only the script is code ("-o posix" takes an argument); "$1" is data
+        script = in_code and not _is_option(arg) and not _is_credential_flag(previous)
+        script = script and previous not in {"-o", "+o", "-O", "+O", "--rcfile"}
+        in_code = in_code and not script
+        if code_flag or script or _is_code_named_flag(previous):
             value = arg
         elif (
             _is_credential_flag(previous)

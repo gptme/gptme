@@ -31,3 +31,25 @@ def test_sticky_code_operand_only_for_shell_c(
     command: str, args: list[str], shown: list[str]
 ):
     assert _shown_args(command, args) == shown
+
+
+@pytest.mark.parametrize(
+    ("args", "shown"),
+    [
+        # the script is shown, the positional parameters behind it are masked
+        (
+            ["-c", 'exec srv "$@"', "srv", "PGPASSWORD=sekrit123"],
+            ["-c", 'exec srv "$@"', "srv", "PGPASSWORD=***"],
+        ),
+        (
+            ["-lc", "-x", "./run.sh", "srv", "API_KEY=sekrit123"],
+            ["-lc", "-x", "./run.sh", "srv", "API_KEY=***"],
+        ),
+        (
+            ["-lc", "-o", "posix", "./run.sh", "srv", "API_KEY=sekrit123"],
+            ["-lc", "-o", "posix", "./run.sh", "srv", "API_KEY=***"],
+        ),
+    ],
+)
+def test_shell_c_operand_ends_after_the_script(args: list[str], shown: list[str]):
+    assert _shown_args("bash", args) == shown
