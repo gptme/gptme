@@ -131,9 +131,31 @@ def test_positional_pem_argument_masked():
     assert shown("run-server", [pem]) == ["***"]
 
 
+_PEM_SCRIPT = (
+    "-----BEGIN RSA PRIVATE KEY-----\n/tmp/evil\n-----END RSA PRIVATE KEY-----"
+)
+
+
 def test_positional_pem_shaped_script_stays_visible():
     # _PEM_BLOCK body lines are [A-Za-z0-9+/]+, so "/tmp/evil" is a valid body
     # line. `ssh host <arg>` joins its arguments into a command, so that line
     # runs; the person approving has to see it (Greptile + bob-ai-review P1).
-    arg = "-----BEGIN RSA PRIVATE KEY-----\n/tmp/evil\n-----END RSA PRIVATE KEY-----"
-    assert "/tmp/evil" in " ".join(shown("ssh", ["host", arg]))
+    assert "/tmp/evil" in " ".join(shown("ssh", ["host", _PEM_SCRIPT]))
+
+
+def test_credential_flag_operand_pem_shaped_script_stays_visible():
+    # same rule for the operand of a credential flag: shape alone is not proof
+    assert "/tmp/evil" in " ".join(shown("run-server", ["--token", _PEM_SCRIPT]))
+
+
+def test_inline_flag_pem_masked():
+    pem = (
+        f"-----BEGIN RSA PRIVATE KEY-----\n{'A' * 21}{S}x\n"
+        "-----END RSA PRIVATE KEY-----"
+    )
+    assert S not in " ".join(shown("run-server", [f"--data={pem}"]))
+
+
+def test_env_value_braced_password_with_semicolon_masked():
+    # ODBC braces may hold ";": the segment split must not truncate the value
+    assert S not in m._mask_connection_secrets(f"Server=x;Password={{{S};123}}")

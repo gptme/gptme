@@ -1327,6 +1327,7 @@ _KEY_BODY_HEADER_RE = re.compile(r"(?:Proc-Type|DEK-Info): ")
 # has to be ";"-separated "name=value" segments without these characters
 _SHELL_CHARS_RE = re.compile(r"[|&$`()<>\r\n]")
 # one segment, or an empty one, with its ";"
+_BRACED_SEMICOLON_RE = re.compile(r"\{[^}]*;[^}]*\}")
 _SEGMENT_RE = re.compile(
     r"(?: *(?P<name>[A-Za-z0-9._][A-Za-z0-9 ._]*)=(?P<value>[^;]*))? *(?:;|\Z)"
 )
@@ -1450,20 +1451,33 @@ def _is_key_material(value: str) -> bool:
         line = line.strip()
         if not line or line.startswith("-----") or _KEY_BODY_HEADER_RE.match(line):
             continue
-        if len(line) % 4 or not _KEY_BODY_LINE_RE.fullmatch(line):
+        if (
+            len(line) % 4
+            or not _KEY_BODY_LINE_RE.fullmatch(line)
+            # a long absolute path is also standard base64 text
+            or _looks_like_path(line)
+        ):
             return False
     return True
 
 
-def _mask_value(value: str) -> str:
-    """``value`` as a credential: hidden, except an auth scheme in front of it."""
+def _mask_value(value: str, *, pem_shape: bool = True) -> str:
+    """``value`` as a credential: hidden, except an auth scheme in front of it.
+
+    ``pem_shape`` is False in a command line, where a PEM-*shaped* value can be
+    a script (see :func:`_is_key_material`): only real key material is hidden.
+    """
     m = _AUTH_SCHEME_RE.match(value)
     scheme = m[0] if m else ""
     secret = value[len(scheme) :]
     if len(secret) < _MIN_NAMED_SECRET_LEN or secret.lower() in _LITERALS:
         return value
     # PEM blocks start with "-": the code rule would otherwise leave them visible
-    if _is_pem_blocks(secret) or _is_pem_blocks(value):
+    if (
+        _is_key_material(secret)
+        or _is_key_material(value)
+        or (pem_shape and (_is_pem_blocks(secret) or _is_pem_blocks(value)))
+    ):
         return f"{scheme}***"
     if _may_be_code(secret) or _is_existing_path(secret):
         return value
@@ -1479,18 +1493,32 @@ def _mask_connection_secrets(value: str) -> str:
     """
     if _SHELL_CHARS_RE.search(value):
         return value
+    # ODBC braced values may hold ";" themselves ("Password={sekrit;123}").
+    # Hold those spans so the ";" split below does not see a truncated value.
+    braced: list[str] = []
+
+    def _hold(m: re.Match[str]) -> str:
+        braced.append(m[0])
+        return f"__brace{len(braced) - 1}__"
+
+    def _restore(text: str) -> str:
+        for i, span in enumerate(braced):
+            text = text.replace(f"__brace{i}__", span)
+        return text
+
+    value = _BRACED_SEMICOLON_RE.sub(_hold, value)
     if ";" not in value and any(c.isspace() for c in value.strip()):
         # not only "name=value" words: the ";" rules below judge it, as they
         # did before the keyword form ("Password =x" is one segment there)
         masked = _mask_keyword_pairs(value)
         if masked is not None:
-            return masked
+            return _restore(masked)
     shown = []
     position = 0
     while position < len(value):
         m = _SEGMENT_RE.match(value, position)
         if m is None:
-            return value
+            return _restore(value)
         position = m.end()
         segment = m[0]
         # whitespace is checked on the value as written: "x= ./run.sh"
@@ -1502,13 +1530,13 @@ def _mask_connection_secrets(value: str) -> str:
             )
             or _quoted_or_braced_is_code(secret)
         ):
-            return value
+            return _restore(value)
         if (m["name"] or "").rstrip().lower() in _CONNECTION_SECRET_NAMES:
             if secret and not any(c.isspace() for c in raw):
                 start = segment.index(secret, m.start("value") - m.start())
                 segment = f"{segment[:start]}***{segment[start + len(secret) :]}"
         shown.append(segment)
-    return "".join(shown)
+    return _restore("".join(shown))
 
 
 def _mask_keyword_pairs(value: str) -> str | None:
@@ -1549,6 +1577,9 @@ def _is_credential_flag(flag: str) -> bool:
     # a Java system property is fused to its "-D": "-Dpassword=x"
     name = m[1][1:] if flag.startswith("-D") else m[1]
     words = _name_words(name)
+    if "_".join(words) in _CREDENTIAL_PATH_NAMES:
+        # a flag naming the credentials file, not the credential
+        return False
     return (
         bool(words)
         and words[0] not in _SWITCH_PREFIXES
@@ -1556,19 +1587,6 @@ def _is_credential_flag(flag: str) -> bool:
         # "auth" counts only as the last word: "--auth-hook" can name code
         and (words[-1] == "auth" or not _CREDENTIAL_WORDS.isdisjoint(words))
     )
-
-
-def _is_connection_flag(flag: str) -> bool:
-    """True if ``flag`` names a connection string ("--dsn", "--connection-string").
-
-    Such a value is masked field by field: its own name is not a credential, so
-    without this the whole ``--dsn=host=db password=x`` looked like a plain
-    ``name=value`` pair and stayed visible.
-    """
-    m = _FLAG_RE.fullmatch(flag)
-    if not m:
-        return False
-    return not _CONNECTION_KEY_WORDS.isdisjoint(_name_words(m[1]))
 
 
 def _ends_in_credential_word(name: str) -> bool:
@@ -1656,11 +1674,9 @@ def _mask_argument(arg: str, container: bool = False) -> str:
     if label.startswith("-"):
         flag = label[:-1]
         if not _is_credential_flag(flag):
-            if _is_connection_flag(flag):
-                # "--dsn=host=db password=x": the flag names a connection
-                # string, so its value gets the connection-string rule
-                return label + _mask_secret_shapes_in_arg(value)
-            return _mask_secret_shapes_in_arg(arg)
+            # judge the value, not "--flag=value": a PEM block or connection
+            # string stays hidden inline too ("--data=<pem>")
+            return label + _mask_secret_shapes_in_arg(value)
     elif label.endswith("="):
         # as an env key: a credential if any word is a credential word or
         # "auth", shown if named as something about one ("TOKEN_COMMAND") or if
@@ -1725,7 +1741,9 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
             and not previous.startswith("-D")
             and not arg.startswith("--")
         ):
-            value = "***" if _is_pem_blocks(arg) else _mask_value(arg)
+            value = (
+                "***" if _is_key_material(arg) else _mask_value(arg, pem_shape=False)
+            )
         else:
             value = _mask_argument(arg, container)
         value = _URL_RE.sub(lambda m: _mask_url(m[0]), value)
