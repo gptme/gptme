@@ -1649,6 +1649,8 @@ def _mask_argument(arg: str, container: bool = False) -> str:
     if not m:
         return _mask_connection_secrets(arg)
     label, value = m[1], m[2]
+    if _CODE_FLAG_RE.fullmatch(label[:-1]) and not (container and label == "-e="):
+        return arg
     if label in {"--env=", "--header="}:
         return label + _mask_argument(value)
     if (

@@ -148,6 +148,12 @@ def test_credential_flag_operand_pem_shaped_script_stays_visible():
     assert "/tmp/evil" in " ".join(shown("run-server", ["--token", _PEM_SCRIPT]))
 
 
+@pytest.mark.parametrize("flag", ["--eval", "-e", "-c", "-lc", "-r"])
+def test_inline_code_operand_stays_visible(flag):
+    arg = f"{flag}=token=12345"
+    assert shown("node", [arg]) == [arg]
+
+
 def test_inline_flag_pem_masked():
     pem = _real_key()
     assert shown("run-server", [f"--data={pem}"]) == ["--data=***"]
