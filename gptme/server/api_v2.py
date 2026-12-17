@@ -121,6 +121,7 @@ from .api_v2_common import (
     _tools_unset,
     _validate_branch,
     _validate_conversation_id,
+    client_file_hashes,
     msg2dict,
 )
 from .api_v2_sessions import (
@@ -2576,6 +2577,10 @@ def api_conversation(conversation_id: str):
                 _abs_to_rel_workspace(f, chat_config.workspace, manager.logdir)
                 for f in files
             ]
+        if hashes := msg.get("file_hashes"):
+            msg["file_hashes"] = client_file_hashes(
+                hashes, chat_config.workspace, manager.logdir
+            )
 
     # Apply message pagination when limit is specified.
     # Only the active-branch log is paginated; branches dict is left intact
@@ -3066,7 +3071,7 @@ def api_conversation_post(conversation_id: str):
             # A steering message the previous turn never reached was sent
             # before this one, so it goes into the log first.
             for steered in drain_steer_prompts(logdir, branch=log.current_branch):
-                log.append(steered)
+                steered = log.append(steered)
                 SessionManager.add_event(
                     conversation_id,
                     {
@@ -3074,7 +3079,7 @@ def api_conversation_post(conversation_id: str):
                         "message": msg2dict(steered, log.workspace, log.logdir),
                     },
                 )
-            log.append(msg)
+            msg = log.append(msg)
 
             # Notify all sessions that a new message was added
             SessionManager.add_event(
@@ -3099,11 +3104,11 @@ def api_conversation_post(conversation_id: str):
 
     responses: list[Message] = []
     try:
-        log.append(msg)
+        msg = log.append(msg)
         _len_after_cmd_append = len(log.log.messages)
 
         def _emit(m: Message) -> None:
-            log.append(m)
+            m = log.append(m)
             responses.append(m)
             SessionManager.add_event(
                 conversation_id,

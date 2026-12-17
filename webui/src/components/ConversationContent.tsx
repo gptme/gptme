@@ -10,6 +10,7 @@ import { deriveTurnTicks, turnPreview, type TurnTick } from '@/utils/turnMinimap
 import { ConversationMinimap } from './ConversationMinimap';
 import { ChatInput, type ChatOptions } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
+import { ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { useConversation } from '@/hooks/useConversation';
 import { BranchIndicator } from './BranchIndicator';
 import { computeForkPoints } from '@/utils/branchUtils';
@@ -1298,7 +1299,15 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                     selectedStepValue?.conversationId === conversationId &&
                     selectedStepValue.groupId === stepRole.groupId
                   }
-                />
+                >
+                  {stepRole.viewed && (
+                    <ViewedImageThumbnails
+                      images={stepRole.viewed}
+                      conversationId={conversationId}
+                      serverId={serverId}
+                    />
+                  )}
+                </CollapsedStepGroup>
               ) : null;
 
             if (stepRole?.type === 'group-start' && !expandedGroups.has(stepRole.groupId)) {

@@ -480,7 +480,7 @@ def _compact_after_tool_results(
 
 def _append_and_notify(manager: LogManager, session: ConversationSession, msg: Message):
     """Append a message and notify clients."""
-    manager.append(msg)
+    msg = manager.append(msg)
     if session.conversation_id is None:
         raise ValueError("Server sessions must have conversation_id")
     SessionManager.add_event(

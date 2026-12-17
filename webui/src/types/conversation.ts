@@ -28,6 +28,8 @@ export interface Message {
   content: string;
   timestamp?: string;
   files?: string[];
+  /** Content hash of each attached file, keyed by its `files` entry. */
+  file_hashes?: Record<string, string>;
   hide?: boolean;
   call_id?: string;
   metadata?: MessageMetadata;

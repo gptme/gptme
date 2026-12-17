@@ -12,6 +12,8 @@ import { MessageAvatar } from './MessageAvatar';
 import { useMessageChainType } from '@/utils/messageUtils';
 import { getApiErrorPresentation } from '@/utils/api';
 import { useApi } from '@/contexts/ApiContext';
+import { ViewedImageThumbnails } from './ViewedImageThumbnails';
+import { viewedImages } from '@/utils/viewedImages';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { ObservableHint, type Observable } from '@legendapp/state';
@@ -459,6 +461,18 @@ const ChatMessageComponent: FC<Props> = ({
 
   const renderFiles = () => {
     if (!message$.files.get()?.length) return null;
+
+    // An image the agent looked at is tool input, not output: keep it small.
+    const viewed = viewedImages(message$.get());
+    if (viewed.length > 0) {
+      return (
+        <ViewedImageThumbnails
+          images={viewed}
+          conversationId={conversationId}
+          serverId={serverId}
+        />
+      );
+    }
 
     return (
       <div className="mt-2 space-y-2">
