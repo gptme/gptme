@@ -127,7 +127,8 @@ function withServer(run: LogRun | null, server: ServerSubagentRun): LogRun {
  * A run whose outcome the log announced must agree with a finished server run,
  * so a notice is never given another run's duration or result. A running
  * snapshot may only be stale (its notice arrived first), so it is not held to
- * that: a newer unannounced run takes it first.
+ * that: a newer unannounced run takes it first. It never claims a notice whose
+ * spawn is not loaded, since that could be a continuation's snapshot.
  */
 function matchingRun(runs: LogRun[], taken: Set<number>, server: ServerSubagentRun): number {
   const startedAt = parseTime(server.started_at);
@@ -139,6 +140,10 @@ function matchingRun(runs: LogRun[], taken: Set<number>, server: ServerSubagentR
     if (run.announced && outcome !== 'unknown' && outcome !== 'running' && run.status !== outcome) {
       continue;
     }
+    // A notice with no loaded spawn cannot tell a stale snapshot of its own run
+    // from a continuation started before the notice arrived; the latter hides
+    // live work if merged, the former only shows a row until the next poll.
+    if (run.announced && run.startedAt === null && outcome === 'running') continue;
     const from = run.startedAt ?? runs[i - 1]?.completedAt ?? -Infinity;
     const to = run.completedAt ?? runs[i + 1]?.startedAt ?? Infinity;
     if (from <= startedAt && startedAt <= to) return i;

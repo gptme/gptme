@@ -145,6 +145,18 @@ describe('buildSubagentViews', () => {
     expect(agent.runs.map((r) => r.status)).toEqual(['success']);
   });
 
+  it('keeps a running continuation out of a notice-only run', () => {
+    // Only the first run's notice (10:06) is loaded; the continuation started at
+    // 10:03, after that run ended but before its notice was delivered.
+    const [agent] = buildSubagentViews([notice('a', 'success', 'first', 6)], 0, [
+      server({ status: 'running', started_at: at(3), elapsed_s: 4, progress: 'more work' }),
+    ]);
+    expect(agent.runs.map((r) => [r.status, r.progress])).toEqual([
+      ['running', 'more work'],
+      ['success', null],
+    ]);
+  });
+
   it('does not claim an outcome the server did not record', () => {
     const log = ipython('subagent("a", "look")', 1);
     const [agent] = buildSubagentViews(log, 0, [server({ status: 'unknown', started_at: at(1) })]);
