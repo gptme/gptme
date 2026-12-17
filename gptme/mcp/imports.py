@@ -1600,13 +1600,38 @@ def _names_non_secret(key: str, value: str = "") -> bool:
     return key.lower() in _CREDENTIAL_PATH_NAMES
 
 
+def _is_code_named(name: str, value: str = "") -> bool:
+    """True if ``name`` ends in a word saying its value is run, not just named.
+
+    "AUTH_HOOK", "--command", "DEPLOY_SCRIPT": the user approves what runs, so
+    nothing in such a slot is ever masked, a parsed private key included: a
+    secret shown there is a far smaller harm than code hidden from approval
+    (gptme/gptme#6433). A bare-URL "hook" is a webhook, not code.
+    """
+    words = _name_words(name)
+    return (
+        bool(words)
+        and words[-1] in _CODE_NAME_SUFFIXES
+        and _names_non_secret(name, value)
+    )
+
+
 def _is_code_setting(arg: str) -> bool:
     """True for ``NAME=value`` setting a code-loading variable in ``args``.
 
     Also in the ``--env=NAME=value`` and ``-eNAME=value`` forms containers take.
     """
-    name, sep, _ = arg.removeprefix("--env=").removeprefix("-e").partition("=")
-    return bool(sep) and name == name.upper() and is_code_env(name)
+    name, sep, value = arg.removeprefix("--env=").removeprefix("-e").partition("=")
+    return (
+        bool(sep)
+        and name == name.upper()
+        and (
+            is_code_env(name)
+            or (
+                _ENV_NAME_RE.fullmatch(name) is not None and _is_code_named(name, value)
+            )
+        )
+    )
 
 
 def _mask_secret_shapes_in_arg(arg: str) -> str:
@@ -1728,8 +1753,8 @@ def _mask_argument(arg: str, container: bool = False) -> str:
             if words and words[-1] in _CODE_NAME_SUFFIXES:
                 # "--auth-hook=x=1;token=./evil.sh": the flag says the value is
                 # run, so no field of it is a credential, as for an env entry.
-                # A parsed key is not something to run, though
-                return label + "***" if _is_key_material(value) else arg
+                # Nor is a parsed key hidden: what runs must stay visible
+                return arg
             # judge the value, not "--flag=value": a PEM block or connection
             # string stays hidden inline too ("--data=<pem>")
             return label + _mask_secret_shapes_in_arg(value)
@@ -1771,6 +1796,16 @@ def _mask_argument(arg: str, container: bool = False) -> str:
     return label + _mask_value(value, pem_shape=False)
 
 
+def _is_option(arg: str) -> bool:
+    """A one-word ``-x`` or ``--flag``: a multi-line PEM block starts with dashes too."""
+    return arg.startswith("-") and not any(c.isspace() for c in arg)
+
+
+def _is_code_named_flag(arg: str) -> bool:
+    """True for a separate-form flag whose operand is run: ``--command SCRIPT``."""
+    return arg.startswith("-") and "=" not in arg and _is_code_named(arg.lstrip("-"))
+
+
 def _shown_args(command: str, args: list[str]) -> list[str]:
     """``args`` as the load confirmation shows them.
 
@@ -1785,13 +1820,24 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
     container = Path(command).stem in _CONTAINER_RUNNERS
     shown = []
     previous = ""
+    # after a code flag ("bash -c -x SCRIPT") a shell takes its options first,
+    # so the operand is not necessarily the argument right behind the flag
+    in_code = False
     for arg in args:
         if _is_code_setting(arg):
             # never masked: it selects what code runs
             shown.append(sanitize_for_prompt(arg))
             previous = arg
             continue
-        if _CODE_FLAG_RE.fullmatch(previous) and not (container and previous == "-e"):
+        code_flag = _CODE_FLAG_RE.fullmatch(previous) and not (
+            container and previous == "-e"
+        )
+        in_code = in_code or bool(code_flag)
+        if (
+            code_flag
+            or (in_code and not _is_option(arg) and not _is_credential_flag(previous))
+            or _is_code_named_flag(previous)
+        ):
             value = arg
         elif (
             _is_credential_flag(previous)
@@ -1883,7 +1929,8 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
             # hold the path of a script, so shape alone counts only under a
             # credential name; a parsed key is hidden under any other name that
             # does not select what runs, as in args
-            runs = is_code_env(key) or is_package_source_env(key)
+            code_named = _is_code_named(key, value)
+            runs = is_code_env(key) or is_package_source_env(key) or code_named
             if (credential and _is_pem_blocks(value)) or (
                 not runs and _is_key_material(value)
             ):
@@ -1911,7 +1958,13 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
                     "CLAUDE_PROJECT_DIR",
                 }
                 code = _may_be_code(value)
-                visible = code or "env" in changed or workspace_value or plugin_path
+                visible = (
+                    code
+                    or code_named
+                    or "env" in changed
+                    or workspace_value
+                    or plugin_path
+                )
                 if _CREDENTIAL_NAME_RE.search(key) and not workspace_value:
                     # "TOKEN_COMMAND" names what the server runs or reads
                     visible = code or _names_non_secret(key, value)

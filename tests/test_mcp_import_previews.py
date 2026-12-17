@@ -1267,8 +1267,6 @@ def _real_cert_pem() -> str:
         (["--ssl-key", _ARG_PEM], True),
         (["FOO=" + _ARG_PEM], True),
         (["--data=" + _ARG_PEM], True),
-        # a parsed key is not a script path, whatever the env name says
-        (["AUTH_HOOK=" + _ARG_PEM], True),
         (["GOOGLE_APPLICATION_CREDENTIALS=" + _ARG_PEM], True),
         # key+certificate bundles, positional and under a credential flag
         ([_ARG_PEM + "\n" + _real_cert_pem()], True),
@@ -1318,17 +1316,37 @@ def test_load_prompt_shows_off_standard_wrapped_key(isolated_home: Path) -> None
     assert "MC4CAQAwBQYDK2VwBCIEIP" in prompt
 
 
-@pytest.mark.parametrize(
-    "key",
-    ["AUTH_HOOK", "AUTH_PLUGIN", "GOOGLE_APPLICATION_CREDENTIALS", "DEPLOY_HOOK"],
-)
 @pytest.mark.parametrize("pem", [_ARG_PEM, _ARG_PEM.replace("\n", "\\n")])
-def test_load_prompt_masks_parsed_key_in_env_under_any_name(
+def test_load_prompt_masks_parsed_key_in_env_under_credential_path_name(
+    isolated_home: Path, pem: str
+) -> None:
+    """gptme/gptme#6433: a path name that is not run does not show a real key."""
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "mcpServers": {
+                "s": {
+                    "command": "srv",
+                    "env": {"GOOGLE_APPLICATION_CREDENTIALS": pem},
+                }
+            }
+        },
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "MC4CAQAwBQYDK2VwBCIEIP" not in prompt
+    assert "GOOGLE_APPLICATION_CREDENTIALS (value hidden)" in prompt
+
+
+@pytest.mark.parametrize("key", ["AUTH_HOOK", "AUTH_PLUGIN", "DEPLOY_HOOK"])
+@pytest.mark.parametrize("pem", [_ARG_PEM, _ARG_PEM.replace("\n", "\\n")])
+def test_load_prompt_shows_parsed_key_in_env_under_code_name(
     isolated_home: Path, key: str, pem: str
 ) -> None:
-    """gptme/gptme#6433: a hook, plugin or path name does not show a real key.
+    """gptme/gptme#6433: what runs is never hidden, a parsed key included.
 
-    The args path already hides a parsed key whatever the name says.
+    A valid Ed25519 key's body line can spell a relative path a shell runs.
     """
     _write_json(
         isolated_home / ".claude.json",
@@ -1337,15 +1355,15 @@ def test_load_prompt_masks_parsed_key_in_env_under_any_name(
 
     prompt = _load_prompt(_config_with([]), "load s")
 
-    assert "MC4CAQAwBQYDK2VwBCIEIP" not in prompt
-    assert f"{key} (value hidden)" in prompt
+    assert "MC4CAQAwBQYDK2VwBCIEIP" in prompt
+    assert f"{key} (value hidden)" not in prompt
 
 
 @pytest.mark.parametrize("flag", ["--auth-hook=", "--auth-plugin=", "--command="])
-def test_load_prompt_masks_parsed_key_inline_on_code_named_flag(
+def test_load_prompt_shows_parsed_key_inline_on_code_named_flag(
     isolated_home: Path, flag: str
 ) -> None:
-    """gptme/gptme#6433: a parsed key is not code, as in the separate form."""
+    """gptme/gptme#6433: the value of a code-named flag is run, so never hidden."""
     _write_json(
         isolated_home / ".claude.json",
         {"mcpServers": {"s": {"command": "srv", "args": [flag + _ARG_PEM]}}},
@@ -1353,5 +1371,35 @@ def test_load_prompt_masks_parsed_key_inline_on_code_named_flag(
 
     prompt = _load_prompt(_config_with([]), "load s")
 
-    assert "MC4CAQAwBQYDK2VwBCIEIP" not in prompt
-    assert f"{flag}***" in prompt
+    assert "MC4CAQAwBQYDK2VwBCIEIP" in prompt
+    assert f"{flag}***" not in prompt
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--command", _ARG_PEM],
+        ["--auth-hook", _ARG_PEM],
+        ["RUN_HOOK=" + _ARG_PEM],
+        ["--env=DEPLOY_SCRIPT=" + _ARG_PEM],
+        ["-c", "--", _ARG_PEM],
+        ["-c", "-x", _ARG_PEM],
+        ["-lc", "-o", "posix", _ARG_PEM],
+    ],
+)
+def test_load_prompt_shows_parsed_key_in_every_code_slot(
+    isolated_home: Path, args: list[str]
+) -> None:
+    """gptme/gptme#6433: the operand of a code flag is not only the next argument.
+
+    ``bash -c -- KEY`` and ``bash -c -x KEY`` run the key's body line.
+    """
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "bash", "args": args}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "MC4CAQAwBQYDK2VwBCIEIP" in prompt
+    assert "***" not in prompt
