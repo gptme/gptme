@@ -19,6 +19,8 @@ export interface MessageMetadata {
   /** Output's call index within the assistant message, including markdown/XML calls. */
   tool_call?: number;
   tool_status?: 'failed' | 'denied';
+  /** Set on the system notice announcing a subagent's result. */
+  subagent_completion?: { agent_id: string; status: string };
 }
 
 export interface Message {

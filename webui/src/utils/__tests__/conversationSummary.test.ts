@@ -1,0 +1,147 @@
+import type { Message } from '@/types/conversation';
+import { buildConversationSummary, latestRun } from '../conversationSummary';
+
+const user = (content: string): Message => ({ role: 'user', content });
+const assistant = (content: string): Message => ({ role: 'assistant', content });
+const result = (content: string, tool = 'ipython'): Message => ({
+  role: 'system',
+  content,
+  metadata: { tool },
+});
+const ipython = (code: string) => `Running it.\n\n\`\`\`ipython\n${code}\n\`\`\``;
+const completion = (agentId: string, status: string): Message => ({
+  role: 'system',
+  content: `Subagent '${agentId}' finished`,
+  metadata: { subagent_completion: { agent_id: agentId, status } },
+});
+
+describe('buildConversationSummary', () => {
+  it('returns empty groups for a chat with no tools', () => {
+    const summary = buildConversationSummary([user('hi'), assistant('hello')]);
+    expect(summary).toEqual({ subagents: [], sources: [] });
+  });
+
+  it('keeps two runs of the same subagent together, in order, with their statuses', () => {
+    const summary = buildConversationSummary([
+      user('go'),
+      assistant(ipython('subagent("research", "look into X")')),
+      result('Subagent started'),
+      completion('research', 'failure'),
+      assistant(ipython('subagent(agent_id="research", prompt="try again")')),
+      result('Subagent started'),
+      completion('research', 'success'),
+      assistant('done'),
+    ]);
+
+    expect(summary.subagents).toHaveLength(1);
+    const [agent] = summary.subagents;
+    expect(agent.agentId).toBe('research');
+    expect(agent.runs).toEqual([
+      { status: 'failure', spawnIndex: 1, completionIndex: 3 },
+      { status: 'success', spawnIndex: 4, completionIndex: 6 },
+    ]);
+    expect(latestRun(agent).status).toBe('success');
+  });
+
+  it('reports a spawn with no completion notice as started, not done', () => {
+    const summary = buildConversationSummary([
+      user('go'),
+      assistant(ipython('subagent("fib", "compute fib 13")\nsubagent_wait("fib")')),
+      result('Subagent started'),
+    ]);
+    expect(summary.subagents.map((a) => [a.agentId, latestRun(a).status])).toEqual([
+      ['fib', 'started'],
+    ]);
+  });
+
+  it('does not count subagent helper calls, method calls or unexecuted spawns', () => {
+    const summary = buildConversationSummary([
+      user('go'),
+      assistant(ipython('subagent_wait("a")\nsubagent_status("b")\nobj.subagent("c")')),
+      result('ok'),
+      // Written but never executed: no result follows before the next user turn.
+      assistant(ipython('subagent("never-ran", "x")')),
+    ]);
+    expect(summary.subagents).toEqual([]);
+  });
+
+  it('uses completion metadata, not notice text, and keeps out-of-window completions', () => {
+    const summary = buildConversationSummary(
+      [
+        { role: 'system', content: "✅ Subagent 'fake' completed: text only" },
+        completion('earlier', 'timeout'),
+      ],
+      40
+    );
+    expect(summary.subagents).toEqual([
+      {
+        agentId: 'earlier',
+        runs: [{ status: 'timeout', spawnIndex: null, completionIndex: 41 }],
+        lastIndex: 41,
+      },
+    ]);
+  });
+
+  it('maps an unrecognised status to unknown', () => {
+    const summary = buildConversationSummary([completion('x', 'something-new')]);
+    expect(latestRun(summary.subagents[0]).status).toBe('unknown');
+  });
+
+  it('collects browser URLs and searches, deduplicated, most recent first', () => {
+    const summary = buildConversationSummary(
+      [
+        user('research'),
+        assistant(ipython('search("gptme agents")\nread_url("https://gptme.org/docs/")')),
+        result('results'),
+        assistant(ipython('re.search("not a source", s)\nread_url(url="https://gptme.org/docs/")')),
+        result('page'),
+        assistant('summary'),
+      ],
+      10
+    );
+    expect(summary.sources).toEqual([
+      { kind: 'url', value: 'https://gptme.org/docs/', count: 2, lastIndex: 13 },
+      { kind: 'search', value: 'gptme agents', count: 1, lastIndex: 11 },
+    ]);
+  });
+
+  it('reads native ipython and function-style tool calls', () => {
+    const summary = buildConversationSummary([
+      user('go'),
+      assistant('@browser.read_url(call_1): {"url": "https://example.com/a"}'),
+      {
+        role: 'system',
+        content: 'page',
+        call_id: 'call_1',
+        metadata: { tool: 'browser.read_url' },
+      },
+      assistant('@subagent.subagent(call_2): {"agent_id": "native", "prompt": "x"}'),
+      {
+        role: 'system',
+        content: 'started',
+        call_id: 'call_2',
+        metadata: { tool: 'subagent.subagent' },
+      },
+      assistant('@ipython(call_3): {"code": "search(\\"native query\\")"}'),
+      { role: 'system', content: 'results', call_id: 'call_3', metadata: { tool: 'ipython' } },
+      assistant('ok'),
+    ]);
+    expect(summary.sources.map((s) => s.value)).toEqual(['native query', 'https://example.com/a']);
+    expect(summary.subagents.map((a) => a.agentId)).toEqual(['native']);
+  });
+
+  it('reads multi-line ipython blocks without counting the first line twice', () => {
+    const summary = buildConversationSummary([
+      user('go'),
+      assistant(ipython('x = 1\nsubagent("a", "p")\nread_url("https://a.example/")')),
+      result('ok'),
+      assistant(ipython('subagent("b", "p")\nprint(1)')),
+      result('ok'),
+    ]);
+    expect(summary.subagents.map((a) => [a.agentId, a.runs.length])).toEqual([
+      ['b', 1],
+      ['a', 1],
+    ]);
+    expect(summary.sources.map((s) => s.count)).toEqual([1]);
+  });
+});

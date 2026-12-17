@@ -4,7 +4,8 @@ import { FolderOpen, Loader2, Package, RefreshCw } from 'lucide-react';
 import { FilePreview } from '@/components/workspace/FilePreview';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { rightSidebarActiveTab$, rightSidebarVisible$ } from '@/stores/sidebar';
+import { use$ } from '@legendapp/state/react';
+import { artifactFocus$, rightSidebarActiveTab$, rightSidebarVisible$ } from '@/stores/sidebar';
 import { workspaceNavigateTo$, type WorkspaceRoot } from '@/stores/workspaceExplorer';
 import type { Artifact } from '@/types/artifact';
 import type { FileType } from '@/types/workspace';
@@ -87,6 +88,9 @@ export function ArtifactsPanel({ conversationId }: ArtifactsPanelProps) {
   const [showDiff, setShowDiff] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Bumped when a load settles. A fast reload can batch loading true->false into
+  // no visible change, so effects that wait for a load key on this instead.
+  const [loadsSettled, setLoadsSettled] = useState(0);
 
   const { listArtifacts } = useArtifactsApi();
   const fetchControllerRef = useRef<AbortController | null>(null);
@@ -100,12 +104,14 @@ export function ArtifactsPanel({ conversationId }: ArtifactsPanelProps) {
         if (!signal?.aborted) {
           setArtifacts(data);
           setLoading(false);
+          setLoadsSettled((n) => n + 1);
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         console.error('Error loading artifacts:', err);
         setError(err instanceof Error ? err.message : 'Failed to load artifacts');
         setLoading(false);
+        setLoadsSettled((n) => n + 1);
       }
     },
     [conversationId, listArtifacts]
@@ -133,6 +139,34 @@ export function ArtifactsPanel({ conversationId }: ArtifactsPanelProps) {
       setSelectedArtifactId(artifacts[0].id);
     }
   }, [artifacts, selectedArtifactId]);
+
+  // A focus request (e.g. from the conversation summary) waits until its artifact
+  // is in the loaded list, then selects it once. Declared after the default
+  // selection so its update wins when both run in the same commit.
+  // If the panel was already open, the artifact can be newer than its list:
+  // reload once per request, then give up rather than loop.
+  const focus = use$(artifactFocus$);
+  const reloadedForFocusRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focus || loading) return;
+    const finish = () => {
+      reloadedForFocusRef.current = null;
+      artifactFocus$.set(null);
+    };
+    if (focus.conversationId !== conversationId) {
+      finish();
+      return;
+    }
+    if (artifacts.some((artifact) => artifact.id === focus.artifactId)) {
+      setSelectedArtifactId(focus.artifactId);
+      finish();
+    } else if (reloadedForFocusRef.current !== focus.artifactId) {
+      reloadedForFocusRef.current = focus.artifactId;
+      startLoad();
+    } else {
+      finish();
+    }
+  }, [focus, artifacts, conversationId, loading, loadsSettled, startLoad]);
 
   const selectedArtifact = artifacts.find((artifact) => artifact.id === selectedArtifactId) ?? null;
   const selectedFile = selectedArtifact ? toPreviewFile(selectedArtifact) : null;
@@ -222,6 +256,7 @@ export function ArtifactsPanel({ conversationId }: ArtifactsPanelProps) {
                   <button
                     key={artifact.id}
                     type="button"
+                    aria-pressed={isSelected}
                     onClick={() => setSelectedArtifactId(artifact.id)}
                     className={`w-full px-4 py-3 text-left transition-colors hover:bg-muted/50 ${
                       isSelected ? 'bg-muted' : ''

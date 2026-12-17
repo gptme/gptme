@@ -1,4 +1,4 @@
-import type { Message } from '@/types/conversation';
+import type { Message, ToolUse } from '@/types/conversation';
 import { parseToolCalls, getToolSummary } from './toolCallParser';
 
 export interface ToolCall {
@@ -15,8 +15,19 @@ export interface ToolActivityEntry {
   firstSeen?: string;
 }
 
-function parseExecutedToolCalls(messages: Message[]): ToolCall[] {
-  const calls: ToolCall[] = [];
+export interface ExecutedToolCall {
+  call: ToolUse;
+  /** Absolute log index of the assistant message that made the call. */
+  messageIndex: number;
+  timestamp?: string;
+}
+
+/**
+ * Tool calls that have a result in the log, in log order. Calls still streaming,
+ * or written without being executed, are left out.
+ */
+export function executedToolCalls(messages: Message[], logOffset = 0): ExecutedToolCall[] {
+  const calls: ExecutedToolCall[] = [];
 
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
@@ -57,18 +68,19 @@ function parseExecutedToolCalls(messages: Message[]): ToolCall[] {
       } else {
         continue;
       }
-      const args = call.args ?? [];
-      const content = call.content || args[0] || (call.kwargs ? getToolSummary(call) : '');
-      calls.push({
-        tool: call.tool.toLowerCase(),
-        args,
-        content,
-        timestamp: message.timestamp,
-      });
+      calls.push({ call, messageIndex: logOffset + index, timestamp: message.timestamp });
     }
   }
 
   return calls;
+}
+
+function parseExecutedToolCalls(messages: Message[]): ToolCall[] {
+  return executedToolCalls(messages).map(({ call, timestamp }) => {
+    const args = call.args ?? [];
+    const content = call.content || args[0] || (call.kwargs ? getToolSummary(call) : '');
+    return { tool: call.tool.toLowerCase(), args, content, timestamp };
+  });
 }
 
 export function buildToolActivity(messages: Message[]): ToolActivityEntry[] {
