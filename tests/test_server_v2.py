@@ -6425,6 +6425,80 @@ def test_v2_uploaded_attachment_resolves_against_logdir_for_external_workspace(
     assert workspace_msg.files == [workspace_file.resolve()]
 
 
+@pytest.mark.parametrize("role", ["user", "assistant", "system"])
+def test_v2_edit_message_preserves_get_file_echo_with_same_named_upload(
+    client: FlaskClient, tmp_path: Path, role: str
+) -> None:
+    """Echoing GET keeps the original attachment, including on pure truncation."""
+    from gptme.logmanager import LogManager
+
+    workspace = tmp_path / "external-workspace"
+    workspace_attachments = workspace / "attachments"
+    workspace_attachments.mkdir(parents=True)
+    original = workspace_attachments / "report.txt"
+    original.write_text("workspace report", encoding="utf-8")
+    relative = "attachments/report.txt"
+
+    conversation_id = f"test-attachment-echo-{uuid.uuid4().hex}"
+    url = f"/api/v2/conversations/{conversation_id}"
+    assert (
+        client.put(
+            url,
+            json={"prompt": "Test.", "config": {"chat": {"workspace": str(workspace)}}},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            url, json={"role": role, "content": "Keep this report", "files": [relative]}
+        ).status_code
+        == 200
+    )
+
+    manager = LogManager.load(conversation_id, lock=False)
+    index = len(manager.log) - 1
+    assert manager.log[index].files == [original.resolve()]
+
+    upload = client.post(
+        f"{url}/workspace/upload",
+        data={"file": (io.BytesIO(b"uploaded report"), "report.txt")},
+        content_type="multipart/form-data",
+    )
+    assert upload.status_code == 200
+    assert upload.get_json()["files"][0]["path"] == relative
+
+    assert client.post(url, json={"role": "user", "content": "Tail"}).status_code == 200
+    echo = client.get(url).get_json()["log"][index]["files"]
+    assert echo == [relative]
+
+    target = f"{url}/messages/{index}"
+    if role == "user":
+        no_op = client.patch(target, json={"files": echo})
+        assert no_op.status_code == 400
+        assert no_op.get_json() == {"error": "No changes requested"}
+        result = client.patch(
+            target, json={"content": "Edited report caption", "files": echo}
+        )
+        assert result.status_code == 200
+        assert result.get_json()["log"][-1]["content"] == "Tail"
+        expected_content = "Edited report caption"
+    else:
+        target += "?truncate=1"
+        for change in ({"files": []}, {"content": "Changed caption", "files": echo}):
+            rejected = client.patch(target, json=change)
+            assert rejected.status_code == 400
+            assert rejected.get_json() == {"error": "Can only edit user messages"}
+        assert client.get(url).get_json()["log"][-1]["content"] == "Tail"
+        result = client.patch(target, json={"files": echo})
+        assert result.status_code == 200
+        assert len(result.get_json()["log"]) == index + 1
+        expected_content = "Keep this report"
+
+    message = LogManager.load(conversation_id, lock=False).log[index]
+    assert message.content == expected_content
+    assert message.files == [original.resolve()]
+
+
 def test_v2_edit_message_pure_truncate_keeps_content(client: FlaskClient):
     """PATCH /messages/<i>?truncate=1 with no content still truncates cleanly."""
     conversation_id = create_conversation(client)["conversation_id"]

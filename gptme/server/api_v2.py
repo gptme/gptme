@@ -577,6 +577,26 @@ def _get_optional_string_list_field(
     return value
 
 
+def _is_unchanged_message_file_list(
+    files: list[str], stored_files: list[FilePath], workspace: Path, logdir: Path
+) -> bool:
+    """Recognize exact echoes without resolving any request paths."""
+    if len(files) != len(stored_files):
+        return False
+    if files == [str(f) for f in stored_files]:
+        return True
+
+    # GET can render distinct workspace and upload files as the same string.
+    # An exact echo must keep the stored identities rather than pick a root again.
+    try:
+        return files == [
+            _abs_to_rel_workspace(f, workspace, logdir) for f in stored_files
+        ]
+    except (OSError, RuntimeError):
+        # An unreadable stored path isn't a match. User edits can still replace it.
+        return False
+
+
 def _validate_message_file_references(
     files: list[str], workspace: Path, logdir: Path
 ) -> list[FilePath] | tuple[flask.Response, int]:
@@ -3276,42 +3296,42 @@ def api_conversation_edit_message(conversation_id: str, index: int):
         # Content/file changes are only allowed on user messages.
         # Truncation (without content change) is allowed on any message.
         content_changed = content is not None and content != msgs[index].content
-        raw_files_changed = (
-            files is not None and [str(f) for f in msgs[index].files] != files
-        )
+        stored_files = msgs[index].files
         # Bound the references this request asks the server to resolve. A
         # message written before the limit existed (or under a higher one)
         # keeps its allowance, so editing its text does not force the client to
         # strip attachments; only growth past that allowance is refused.
         if files is not None:
-            allowance = max(_max_attachments(), len(msgs[index].files))
+            allowance = max(_max_attachments(), len(stored_files))
             if error := _too_many_attachments(len(files), limit=allowance):
                 return error
 
-        if (content_changed or raw_files_changed) and msgs[index].role != "user":
+        files_requested_change = (
+            files is not None
+            and not _is_unchanged_message_file_list(
+                files, stored_files, manager.workspace, manager.logdir
+            )
+        )
+        if (content_changed or files_requested_change) and msgs[index].role != "user":
             return flask.jsonify({"error": "Can only edit user messages"}), 400
 
-        # Resolve attachments before comparing so re-sending the logdir-relative
-        # paths returned by GET/upload does not look like a change and repoint
-        # them at the workspace.
+        # Only actual file edits go through the attachment resolver.
         validated_files: list[FilePath] | None = None
-        if files is not None and raw_files_changed:
+        if files is not None and files_requested_change:
             validated_files_result = _validate_message_file_references(
                 files, manager.workspace, manager.logdir
             )
             if isinstance(validated_files_result, tuple):
                 return validated_files_result
             validated_files = validated_files_result
-        files_changed = (
-            validated_files is not None and validated_files != msgs[index].files
-        )
+        files_changed = validated_files is not None and validated_files != stored_files
 
         # Reject edits that would leave a message with neither text nor attachments.
         # Attachment-only edits (e.g. content="" with non-empty files) remain valid.
         if content is not None or files is not None:
             resulting_content = content if content is not None else msgs[index].content
             resulting_files = (
-                validated_files if validated_files is not None else msgs[index].files
+                validated_files if validated_files is not None else stored_files
             )
             if not resulting_content.strip() and not resulting_files:
                 return flask.jsonify({"error": "content must not be empty"}), 400
