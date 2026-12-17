@@ -107,7 +107,9 @@ function resolveAgainstHost(value: string | undefined, hostOrigin: string): stri
   // `./x` and `#x` are relative to the host's page, which an origin doesn't tell us.
   if (value === undefined || !/^(\/|https?:)/i.test(value)) return undefined;
   try {
-    return new URL(value, hostOrigin).href;
+    // An absolute URL needs no base, and a base that doesn't parse (an opaque "null"
+    // origin) would make the URL constructor throw even for it.
+    return (/^https?:/i.test(value) ? new URL(value) : new URL(value, hostOrigin)).href;
   } catch {
     return undefined;
   }

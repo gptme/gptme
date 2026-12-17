@@ -37,4 +37,28 @@ describe('embedded account', () => {
     const data = message({ name: 'Ada', href: '#billing' });
     expect(parseEmbeddedAccount(data, HOST)).toEqual({ name: 'Ada', href: undefined });
   });
+
+  // A sandboxed iframe, file:// page or srcdoc host posts with event.origin === 'null',
+  // which isEmbeddedContextEventAllowed accepts under allowUnknownParentOrigin.
+  it('keeps absolute links from a host whose origin is the opaque "null"', () => {
+    const data = message({
+      name: 'Ada',
+      href: 'https://host.test/account',
+      avatarUrl: 'https://cdn.test/a.png',
+    });
+    expect(parseEmbeddedAccount(data, 'null')).toEqual({
+      name: 'Ada',
+      href: 'https://host.test/account',
+      avatarUrl: 'https://cdn.test/a.png',
+    });
+  });
+
+  it('drops root-relative links from an opaque-origin host, which has no origin to resolve against', () => {
+    const data = message({ name: 'Ada', href: '/account', avatarUrl: '/a.png' });
+    expect(parseEmbeddedAccount(data, 'null')).toEqual({
+      name: 'Ada',
+      href: undefined,
+      avatarUrl: undefined,
+    });
+  });
 });
