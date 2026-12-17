@@ -497,7 +497,7 @@ def test_half_open_probe_base_exception_releases_probing():
     assert cb.state == CircuitState.OPEN
 
     def _interrupt():
-        raise KeyboardInterrupt()
+        raise KeyboardInterrupt
 
     with pytest.raises(KeyboardInterrupt):
         cb.call(_interrupt)
