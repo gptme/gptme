@@ -35,16 +35,25 @@ export const BrowserPreview: FC<Props> = ({ defaultUrl = 'http://localhost:8080'
   const requestedUrl = use$(rightSidebarBrowserUrl$);
   const [inputValue, setInputValue] = useState(requestedUrl || defaultUrl);
   const [currentUrl, setCurrentUrl] = useState(requestedUrl || defaultUrl);
+  // Bumped to reload the frame when the launcher re-opens the URL it is already on.
+  const [frameKey, setFrameKey] = useState(0);
   const [isMobile, setIsMobile] = useState(false);
   const [showConsole, setShowConsole] = useState(true);
   const [logs, setLogs] = useState<ConsoleMessage[]>([]);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const nextMessageId = useRef(0);
 
+  const currentUrlRef = useRef(currentUrl);
+  useEffect(() => {
+    currentUrlRef.current = currentUrl;
+  }, [currentUrl]);
+
   // Sync URL when opened from the workspace `+` launcher (consume and clear so re-opening the same URL works)
   useEffect(() => {
     if (requestedUrl) {
       setInputValue(requestedUrl);
+      // The frame may have navigated away from `currentUrl`; an unchanged `src` would not reload it.
+      if (requestedUrl === currentUrlRef.current) setFrameKey((key) => key + 1);
       setCurrentUrl(requestedUrl);
       rightSidebarBrowserUrl$.set(null);
     }
@@ -160,6 +169,7 @@ export const BrowserPreview: FC<Props> = ({ defaultUrl = 'http://localhost:8080'
       <div className={`relative flex-1 ${showConsole ? 'h-[60%]' : 'h-full'}`}>
         <div className="h-full border border-foreground/10 bg-muted/30 p-1">
           <iframe
+            key={frameKey}
             ref={iframeRef}
             src={currentUrl}
             onLoad={handleIframeLoad}

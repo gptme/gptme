@@ -3,6 +3,8 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import {
   closeAllRightSidebarTabs,
   openRightSidebarTab,
+  openToolBlockInPanel,
+  selectedToolBlock$,
   reorderRightSidebarTabs,
   rightSidebarActiveTab$,
   rightSidebarBrowserUrl$,
@@ -175,5 +177,92 @@ describe('RightSidebarContent', () => {
     expect(rightSidebarBrowserUrl$.get()).toBe('https://gptme.org');
     expect(rightSidebarActiveTab$.get()).toBe('browser');
     expect(rightSidebarOpenTabs$.get()).toEqual(['settings', 'artifacts', 'browser']);
+  });
+
+  it('keeps a Step tool block while another tab is active, and drops it on close', () => {
+    act(() => {
+      openToolBlockInPanel({ conversationId: 'conv-1', blockIndex: 0, lang: 'shell', text: 'ls' });
+      openRightSidebarTab('settings');
+    });
+    expect(selectedToolBlock$.get()?.text).toBe('ls');
+
+    act(() => {
+      openRightSidebarTab('step');
+    });
+    expect(selectedToolBlock$.get()?.text).toBe('ls');
+
+    act(() => {
+      rightSidebarVisible$.set(false);
+    });
+    expect(selectedToolBlock$.get()).toBeNull();
+  });
+
+  it('renders panels in a stable order so reordering tabs never moves their DOM nodes', () => {
+    act(() => {
+      openRightSidebarTab('settings');
+      openRightSidebarTab('browser');
+    });
+    render(<RightSidebarContent conversationId="conv-1" activeTab="browser" />);
+    const panelOrder = () =>
+      screen.getAllByRole('tabpanel', { hidden: true }).map((el) => el.dataset.testid);
+    const before = panelOrder();
+
+    act(() => {
+      reorderRightSidebarTabs(0, 1);
+    });
+    expect(rightSidebarOpenTabs$.get()).toEqual(['browser', 'settings']);
+    expect(screen.getAllByRole('tab').map((el) => el.dataset.testid)).toEqual([
+      'workspace-tab-browser',
+      'workspace-tab-settings',
+    ]);
+    expect(panelOrder()).toEqual(before);
+  });
+
+  it('consumes Alt+Arrow at the edges so the browser does not navigate history', () => {
+    act(() => {
+      openRightSidebarTab('settings');
+      openRightSidebarTab('artifacts');
+    });
+    render(<RightSidebarContent conversationId="conv-1" activeTab="settings" />);
+
+    const first = screen.getByTestId('workspace-tab-settings');
+    expect(fireEvent.keyDown(first, { key: 'ArrowLeft', altKey: true })).toBe(false);
+    const last = screen.getByTestId('workspace-tab-artifacts');
+    expect(fireEvent.keyDown(last, { key: 'ArrowRight', altKey: true })).toBe(false);
+    expect(rightSidebarOpenTabs$.get()).toEqual(['settings', 'artifacts']);
+  });
+
+  it('ignores drags that did not start on a tab', () => {
+    act(() => {
+      openRightSidebarTab('settings');
+      openRightSidebarTab('artifacts');
+    });
+    render(<RightSidebarContent conversationId="conv-1" activeTab="settings" />);
+
+    const target = screen.getByTestId('workspace-tab-artifacts');
+    const dataTransfer = { getData: () => '0 items', dropEffect: '' };
+    // fireEvent returns false when a handler called preventDefault (i.e. accepted the drag).
+    expect(fireEvent.dragOver(target, { dataTransfer })).toBe(true);
+    expect(target).not.toHaveClass('ring-1');
+    fireEvent.drop(target, { dataTransfer });
+    expect(rightSidebarOpenTabs$.get()).toEqual(['settings', 'artifacts']);
+  });
+
+  it('moves keyboard focus to the new active tab when the focused tab is deleted', () => {
+    act(() => {
+      openRightSidebarTab('settings');
+      openRightSidebarTab('artifacts');
+    });
+    const { rerender } = render(
+      <RightSidebarContent conversationId="conv-1" activeTab="artifacts" />
+    );
+    const artifacts = screen.getByTestId('workspace-tab-artifacts');
+    artifacts.focus();
+
+    fireEvent.keyDown(artifacts, { key: 'Delete' });
+    rerender(
+      <RightSidebarContent conversationId="conv-1" activeTab={rightSidebarActiveTab$.get()!} />
+    );
+    expect(screen.getByTestId('workspace-tab-settings')).toHaveFocus();
   });
 });

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { BrowserPreview } from '../BrowserPreview';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { rightSidebarBrowserUrl$ } from '@/stores/sidebar';
 
 function mount() {
   render(
@@ -117,4 +118,20 @@ it('still clears messages and accepts new messages after refresh', () => {
     .contentWindow!;
   post({ type: 'console', level: 'log', args: ['after refresh'] }, refreshedSource);
   expect(screen.getByText('after refresh')).toBeInTheDocument();
+});
+
+it('reloads the frame when the launcher re-opens the URL it is already showing', () => {
+  rightSidebarBrowserUrl$.set('http://localhost:3000/');
+  mount();
+  const first = screen.getByTitle('Browser Preview');
+  expect(first).toHaveAttribute('src', 'http://localhost:3000/');
+
+  // The user followed a link inside the frame, then enters the same URL again.
+  act(() => {
+    rightSidebarBrowserUrl$.set('http://localhost:3000/');
+  });
+  const second = screen.getByTitle('Browser Preview');
+  expect(second).not.toBe(first);
+  expect(second).toHaveAttribute('src', 'http://localhost:3000/');
+  expect(rightSidebarBrowserUrl$.get()).toBeNull();
 });

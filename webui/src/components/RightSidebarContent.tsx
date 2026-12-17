@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, FC, KeyboardEvent } from 'react';
 import { Globe, Plus, X } from 'lucide-react';
 import { use$ } from '@legendapp/state/react';
@@ -13,6 +13,7 @@ import {
 } from '@/stores/sidebar';
 import type { RightSidebarPanelId } from '@/types/sidebar';
 import { cn } from '@/lib/utils';
+import { PanelActiveContext } from '@/contexts/PanelActiveContext';
 import { getRightSidebarPanel, rightSidebarPanels } from './rightSidebarPanels';
 
 interface Props {
@@ -37,6 +38,32 @@ export const RightSidebarContent: FC<Props> = ({ conversationId, activeTab, serv
     }
     return [...openTabs, activeTab];
   }, [openTabs, activeTab]);
+
+  // Panels render in a stable order: the user's tab order must not move mounted DOM nodes,
+  // because browsers reload an <iframe> that is detached and re-inserted.
+  const panelsToRender = useMemo(() => [...tabsToRender].sort(), [tabsToRender]);
+
+  // Closing a focused tab removes it from the DOM; hand keyboard focus to the new active tab.
+  const tabBarRef = useRef<HTMLDivElement>(null);
+  const restoreFocusRef = useRef<RightSidebarPanelId | null>(null);
+  useEffect(() => {
+    const closed = restoreFocusRef.current;
+    // Wait until both the store and the `activeTab` prop have moved past the closed tab.
+    if (!closed || tabsToRender.includes(closed) || activeTab === closed) return;
+    restoreFocusRef.current = null;
+    const bar = tabBarRef.current;
+    const target = bar?.querySelector<HTMLElement>(`[data-testid="workspace-tab-${activeTab}"]`);
+    (
+      target ?? bar?.querySelector<HTMLElement>('[data-testid="workspace-new-tab-button"]')
+    )?.focus();
+  }, [tabsToRender, activeTab]);
+
+  const closeTab = (tabId: RightSidebarPanelId, fromKeyboard: boolean) => {
+    const bar = tabBarRef.current;
+    const hadFocus = fromKeyboard || !!bar?.contains(document.activeElement);
+    restoreFocusRef.current = hadFocus ? tabId : null;
+    closeRightSidebarTab(tabId);
+  };
 
   const launchablePanels = useMemo(() => rightSidebarPanels.filter((panel) => !panel.hidden), []);
 
@@ -79,12 +106,13 @@ export const RightSidebarContent: FC<Props> = ({ conversationId, activeTab, serv
     tabId: RightSidebarPanelId,
     index: number
   ) => {
-    if (e.altKey && e.key === 'ArrowLeft' && index > 0) {
+    // Consume Alt+Arrow at the edges too: it is browser Back/Forward on Windows and Linux.
+    if (e.altKey && e.key === 'ArrowLeft') {
       e.preventDefault();
       reorderRightSidebarTabs(index, index - 1);
       return;
     }
-    if (e.altKey && e.key === 'ArrowRight' && index < tabsToRender.length - 1) {
+    if (e.altKey && e.key === 'ArrowRight') {
       e.preventDefault();
       reorderRightSidebarTabs(index, index + 1);
       return;
@@ -119,7 +147,7 @@ export const RightSidebarContent: FC<Props> = ({ conversationId, activeTab, serv
     }
     if (e.key === 'Delete') {
       e.preventDefault();
-      closeRightSidebarTab(tabId);
+      closeTab(tabId, true);
     }
   };
 
@@ -130,6 +158,8 @@ export const RightSidebarContent: FC<Props> = ({ conversationId, activeTab, serv
   };
 
   const handleDragOver = (e: DragEvent<HTMLDivElement>, index: number) => {
+    // Only react to tab drags; files, links and text from elsewhere are not ours to accept.
+    if (dragIndex === null) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
     if (dragOverIndex !== index) {
@@ -138,10 +168,10 @@ export const RightSidebarContent: FC<Props> = ({ conversationId, activeTab, serv
   };
 
   const handleDrop = (e: DragEvent<HTMLDivElement>, targetIndex: number) => {
+    if (dragIndex === null) return;
     e.preventDefault();
-    const fromIndex = dragIndex ?? Number.parseInt(e.dataTransfer.getData('text/plain'), 10);
-    if (!Number.isNaN(fromIndex) && fromIndex !== targetIndex) {
-      reorderRightSidebarTabs(fromIndex, targetIndex);
+    if (dragIndex !== targetIndex) {
+      reorderRightSidebarTabs(dragIndex, targetIndex);
     }
     setDragIndex(null);
     setDragOverIndex(null);
@@ -158,6 +188,7 @@ export const RightSidebarContent: FC<Props> = ({ conversationId, activeTab, serv
         role="tablist"
         aria-label="Workspace tabs"
         data-testid="right-workspace-tabbar"
+        ref={tabBarRef}
         className="flex items-center gap-0.5 border-b bg-muted/30 px-1 py-1"
       >
         <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
@@ -178,7 +209,7 @@ export const RightSidebarContent: FC<Props> = ({ conversationId, activeTab, serv
                 onAuxClick={(e) => {
                   if (e.button === 1) {
                     e.preventDefault();
-                    closeRightSidebarTab(tabId);
+                    closeTab(tabId, false);
                   }
                 }}
                 onKeyDown={(e) => handleTabKeyDown(e, tabId, index)}
@@ -202,7 +233,7 @@ export const RightSidebarContent: FC<Props> = ({ conversationId, activeTab, serv
                   data-testid={`workspace-tab-close-${tabId}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    closeRightSidebarTab(tabId);
+                    closeTab(tabId, false);
                   }}
                   className="ml-0.5 rounded-sm p-0.5 opacity-60 hover:bg-muted hover:opacity-100"
                 >
@@ -285,7 +316,7 @@ export const RightSidebarContent: FC<Props> = ({ conversationId, activeTab, serv
       </div>
 
       <div className="min-h-0 flex-1 overflow-hidden">
-        {tabsToRender.map((tabId) => {
+        {panelsToRender.map((tabId) => {
           const panel = getRightSidebarPanel(tabId);
           if (!panel) return null;
           const isActive = tabId === activeTab;
@@ -297,7 +328,9 @@ export const RightSidebarContent: FC<Props> = ({ conversationId, activeTab, serv
               data-testid={`workspace-tabpanel-${tabId}`}
               className={isActive ? 'h-full w-full' : 'hidden'}
             >
-              {panel.render({ conversationId, serverId })}
+              <PanelActiveContext.Provider value={isActive}>
+                {panel.render({ conversationId, serverId })}
+              </PanelActiveContext.Provider>
             </div>
           );
         })}

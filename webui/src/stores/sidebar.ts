@@ -150,14 +150,15 @@ export const retainStepGroupView = (conversationId: string) => {
   };
 };
 
-/** True while the "step" panel is actually on screen. */
-const stepPanelShown = () =>
-  rightSidebarVisible$.peek() && rightSidebarActiveTab$.peek() === 'step';
+/** True while the "step" tab is open and the sidebar is on screen (it may be a background tab). */
+const stepPanelAvailable = () =>
+  rightSidebarVisible$.peek() && rightSidebarOpenTabs$.peek().includes('step');
 
 // A snapshot must not outlive the panel: dismissing it (close button, mobile sheet swipe,
-// desktop collapse) or switching tab drops the selection, so reopening never shows stale output.
+// desktop collapse) or closing its tab drops the selection, so reopening never shows stale output.
+// Switching to another tab keeps it: the Step tab stays open and mounted in the background.
 const dropToolBlockWhenHidden = () => {
-  if (!stepPanelShown()) selectedToolBlock$.set(null);
+  if (!stepPanelAvailable()) selectedToolBlock$.set(null);
 };
 rightSidebarVisible$.onChange(dropToolBlockWhenHidden);
 rightSidebarActiveTab$.onChange(dropToolBlockWhenHidden);

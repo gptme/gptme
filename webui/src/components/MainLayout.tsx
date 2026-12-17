@@ -50,6 +50,7 @@ import {
   leftSidebarVisible$,
   rightSidebarVisible$,
   rightSidebarActiveTab$,
+  rightSidebarOpenTabs$,
   selectedStep$,
   selectedToolBlock$,
   leftSidebarCollapsed$,
@@ -150,6 +151,12 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   const leftCollapsed = use$(leftSidebarCollapsed$);
   const rightVisible = use$(rightSidebarVisible$);
   const rightActiveTab = use$(rightSidebarActiveTab$);
+  const rightOpenTabs = use$(rightSidebarOpenTabs$);
+  // The step bottom sheet is only for a workspace that holds nothing but Step Details.
+  // Choosing it per active tab would swap sheet trees on every tab switch and unmount
+  // the other open panels.
+  const stepOnlyWorkspace =
+    rightActiveTab === 'step' && rightOpenTabs.every((tabId) => tabId === 'step');
   // Reactive read: the chat section is rendered by renderMainContent(), a plain
   // function rather than a <Memo> block, so a bare conversation$.get() there
   // never subscribes.  Without this, a freshly created conversation renders as
@@ -812,7 +819,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
               }
             }}
           >
-            {rightActiveTab === 'step' ? (
+            {stepOnlyWorkspace ? (
               <SheetContent
                 side="bottom"
                 // The sheet brings its own close button; hide the panel's to avoid two overlapping X's.

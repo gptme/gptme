@@ -1,3 +1,4 @@
+import { usePanelActive } from '@/contexts/PanelActiveContext';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Cpu, Loader2, RefreshCw, Search } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -33,6 +34,11 @@ export function FunctionBrowserPanel({
   const error = current?.error;
   const fetchControllerRef = useRef<AbortController | null>(null);
 
+  // Hidden workspace tabs stay mounted; pause the refresh timer and catch up on return.
+  const panelActive = usePanelActive();
+  const panelActiveRef = useRef(panelActive);
+  const startLoadRef = useRef<() => void>(() => {});
+
   const startLoad = useCallback(() => {
     fetchControllerRef.current?.abort();
     const controller = new AbortController();
@@ -64,13 +70,23 @@ export function FunctionBrowserPanel({
   }, [listTools]);
 
   useEffect(() => {
+    startLoadRef.current = startLoad;
+  }, [startLoad]);
+
+  useEffect(() => {
+    const wasActive = panelActiveRef.current;
+    panelActiveRef.current = panelActive;
+    if (panelActive && !wasActive) startLoadRef.current();
+  }, [panelActive]);
+
+  useEffect(() => {
     setSelectedToolName(null);
     setQuery('');
     startLoad();
     window.addEventListener('focus', startLoad);
     window.addEventListener('online', startLoad);
     const timer = window.setInterval(() => {
-      if (!fetchControllerRef.current) startLoad();
+      if (panelActiveRef.current && !fetchControllerRef.current) startLoad();
     }, 10_000);
     return () => {
       fetchControllerRef.current?.abort();
