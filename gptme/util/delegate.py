@@ -4,7 +4,8 @@
 steers the model to fan independent workstreams out to subagents, at most
 ``N`` at a time, and to have a fresh-context reviewer subagent inspect the
 artifacts before calling ``complete``. It also caps subagent concurrency at
-``N`` (via ``GPTME_SUBAGENT_MAX_CONCURRENT``, unless that is already set).
+``N`` as a fallback after ``GPTME_SUBAGENT_MAX_CONCURRENT`` and the project's
+``[subagent] max_concurrent``, so a pinned project limit still wins.
 
 This is a harness policy, not an effort level: it works for every provider.
 Without a push, models rarely delegate on their own; a GPT-6.3 Astra run in
@@ -92,11 +93,13 @@ def _project_max_concurrent() -> int | None:
 def apply_delegate(n: int, available: int | None = None) -> int:
     """Enable delegation for this process; return the effective cap.
 
-    Subagents inherit the environment, so they also see the concurrency cap.
-    An explicit ``GPTME_SUBAGENT_MAX_CONCURRENT`` or ``[subagent]
-    max_concurrent`` in project config wins over ``N``: a project that pinned
-    its own concurrency limit must not have it silently overridden by the CLI
-    flag.
+    Only ``GPTME_DELEGATE`` is written. The concurrency limiter reads it as a
+    lower-priority fallback after an explicit ``GPTME_SUBAGENT_MAX_CONCURRENT``
+    and ``[subagent] max_concurrent`` in project config, so a project that
+    pinned its own limit is never overridden by the CLI flag. Writing
+    ``GPTME_SUBAGENT_MAX_CONCURRENT`` here would be wrong: this runs during
+    click parsing, before the target workspace's config is loaded, so the
+    pinned value is not visible yet and the environment write would win.
     """
     effective = clamp_to_memory(
         n, available if available is not None else available_memory()
@@ -107,8 +110,6 @@ def apply_delegate(n: int, available: int | None = None) -> int:
             f"(~{MEMORY_PER_AGENT // 1024**3} GiB per subagent)"
         )
     os.environ[DELEGATE_ENV] = str(effective)
-    if os.environ.get(MAX_CONCURRENT_ENV) is None and _project_max_concurrent() is None:
-        os.environ[MAX_CONCURRENT_ENV] = str(effective)
     return effective
 
 
@@ -170,10 +171,47 @@ def delegation_prompt(tool_names: set[str]) -> str | None:
     )
 
 
+def _has_delegation_section(content: str) -> bool:
+    """True when ``content`` carries the delegation section as its own block.
+
+    The section is appended last to the core prompt sections and then joined
+    with its neighbours into one system message, so it is usually *embedded*
+    in a larger message rather than being the whole content. A match must sit
+    at the start or after a blank line, or an unrelated line that merely
+    contains the header text would be treated as the section.
+    """
+    idx = content.find(DELEGATION_HEADER)
+    while idx != -1:
+        if idx == 0 or content[idx - 2 : idx] == "\n\n":
+            return True
+        idx = content.find(DELEGATION_HEADER, idx + 1)
+    return False
+
+
+def strip_delegation_section(content: str) -> str:
+    """Remove the delegation section from a (possibly joined) prompt string.
+
+    The section runs until the next top-level section header (``# `` after a
+    blank line) or the end of the message. Only the section is removed; the
+    rest of the joined system prompt survives.
+    """
+    while True:
+        idx = content.find(DELEGATION_HEADER)
+        while idx != -1 and idx != 0 and content[idx - 2 : idx] != "\n\n":
+            idx = content.find(DELEGATION_HEADER, idx + 1)
+        if idx == -1:
+            return content
+        end = content.find("\n\n# ", idx + len(DELEGATION_HEADER))
+        if end == -1:
+            content = content[:idx].rstrip()
+        else:
+            content = content[:idx] + content[end + 2 :]
+
+
 def is_delegation_message(msg) -> bool:
-    """True when ``msg`` is the delegation system-prompt section."""
+    """True when ``msg`` carries the delegation system-prompt section."""
     content = msg.content if isinstance(msg.content, str) else ""
-    return msg.role == "system" and content.startswith(DELEGATION_HEADER)
+    return msg.role == "system" and _has_delegation_section(content)
 
 
 def strip_delegation_messages(msgs: list) -> list:
@@ -181,9 +219,19 @@ def strip_delegation_messages(msgs: list) -> list:
 
     A fork copies the parent's log verbatim, so the parent's delegation section
     would otherwise tell the child to fan work out to subagents — recursion the
-    prompt itself is meant to forbid.
+    prompt itself is meant to forbid. The section is normally embedded in the
+    joined startup prompt, so it is excised from the message rather than the
+    whole message being dropped; the rest of that prompt must survive.
     """
-    return [m for m in msgs if not is_delegation_message(m)]
+    out = []
+    for m in msgs:
+        if is_delegation_message(m):
+            stripped = strip_delegation_section(m.content)
+            if not stripped.strip():
+                continue
+            m = m.replace(content=stripped)
+        out.append(m)
+    return out
 
 
 def delegation_resume_message(tool_names: set[str]):

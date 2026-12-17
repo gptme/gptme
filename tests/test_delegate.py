@@ -55,10 +55,17 @@ def test_available_memory(tmp_path: Path):
     assert d.available_memory(tmp_path / "missing") is None
 
 
-def test_apply_sets_env_and_respects_explicit_concurrency(monkeypatch):
+def test_apply_sets_delegate_env_only(monkeypatch):
+    """``apply_delegate`` must not write the concurrency env var.
+
+    It runs during click parsing, before the target workspace's project config
+    is loaded, so writing ``GPTME_SUBAGENT_MAX_CONCURRENT`` would let the flag
+    override a pinned ``[subagent] max_concurrent``.
+    """
     assert d.apply_delegate(4, available=64 * GIB) == 4
     assert d.configured_delegate() == 4
-    assert d.os.environ[d.MAX_CONCURRENT_ENV] == "4"
+    assert d.os.environ[d.DELEGATE_ENV] == "4"
+    assert d.MAX_CONCURRENT_ENV not in os.environ
 
     monkeypatch.setenv(d.MAX_CONCURRENT_ENV, "1")
     assert d.apply_delegate(3, available=3 * GIB) == 1
@@ -163,6 +170,41 @@ def test_fork_drops_parent_delegation_section():
     assert d.strip_delegation_messages([quote]) == [quote]
 
 
+def test_fork_strips_embedded_section_from_joined_prompt(monkeypatch):
+    """The real fork input: the section joined into the core prompt.
+
+    ``get_prompt`` joins every core section into one system message, so the
+    delegation block is embedded mid-content rather than being a standalone
+    message. Dropping only standalone messages (or only a leading section)
+    left the child instructed to fan work out again.
+    """
+    from gptme.prompts import get_prompt
+    from gptme.tools import get_tools, init_tools
+
+    monkeypatch.setenv(d.DELEGATE_ENV, "2")
+    init_tools(["subagent"])
+    startup = get_prompt(get_tools(), prompt="short", interactive=False)
+    parent = list(startup) + [Message("user", "build it")]
+    assert any(
+        isinstance(m.content, str) and d.DELEGATION_HEADER in m.content for m in parent
+    )
+
+    fork = d.strip_delegation_messages(parent)
+
+    assert not any(
+        isinstance(m.content, str) and d.DELEGATION_HEADER in m.content for m in fork
+    )
+    # The rest of the joined system prompt survives: only the section is cut.
+    joined_before = max(
+        (m.content for m in parent if isinstance(m.content, str)), key=len
+    )
+    joined_after = max((m.content for m in fork if isinstance(m.content, str)), key=len)
+    assert joined_after != joined_before
+    assert joined_after in joined_before
+    assert joined_after.strip()
+    assert [m.content for m in fork if m.role == "user"] == ["build it"]
+
+
 def test_resume_does_not_duplicate_embedded_section(tmp_path, monkeypatch):
     """The real resume path: a startup prompt that already carries the
     section plus a re-applied copy must reach the provider once."""
@@ -190,6 +232,48 @@ def test_resume_does_not_duplicate_embedded_section(tmp_path, monkeypatch):
         if isinstance(m.content, str) and d.DELEGATION_HEADER in m.content
     ]
     assert len(copies) == 1
+
+
+def test_resume_with_changed_cap_replaces_embedded_section(tmp_path, monkeypatch):
+    """Resuming with a different cap must not leave two contradictory sections.
+
+    The persisted section was byte-identical to the re-applied one in the test
+    above, so the generic embedded check hid this: with ``--delegate 3`` then
+    ``--delegate 2`` (or a different memory clamp) the strings differ and the
+    model saw both caps.
+    """
+    import importlib
+
+    from gptme.logmanager import LogManager
+    from gptme.logmanager.manager import _hoist_resume_msgs
+
+    monkeypatch.setenv(d.DELEGATE_ENV, "3")
+    old_section = d.delegation_prompt({"subagent"})
+    assert old_section is not None
+    manager = LogManager(
+        [Message("system", f"You are gptme.\n\n{old_section}"), Message("user", "go")],
+        logdir=tmp_path / "conversation",
+    )
+
+    monkeypatch.setenv(d.DELEGATE_ENV, "2")
+    from gptme.cli.delegate_option import delegation_msgs
+
+    chat_module = importlib.import_module("gptme.chat")
+    chat_module._apply_resume_msgs(manager, delegation_msgs({"subagent"}))
+
+    prepared = _hoist_resume_msgs(list(manager.log))
+    copies = [
+        m
+        for m in prepared
+        if isinstance(m.content, str) and d.DELEGATION_HEADER in m.content
+    ]
+    assert len(copies) == 1
+    assert "up to 2 subagents" in copies[0].content
+    assert "up to 3 subagents" not in copies[0].content
+    # The rest of the startup prompt is preserved.
+    assert any(
+        isinstance(m.content, str) and "You are gptme." in m.content for m in prepared
+    )
 
 
 def test_resume_message_only_when_delegation_active(monkeypatch):

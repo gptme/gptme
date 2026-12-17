@@ -5,7 +5,8 @@ subagents. The limit is resolved at first use from (highest to lowest priority):
 
 1. ``GPTME_SUBAGENT_MAX_CONCURRENT`` environment variable
 2. ``[subagent] max_concurrent`` in ``gptme.toml``
-3. ``min(8, os.cpu_count() or 2)`` safe default (mirrors Claude Code's ``min(16, cores-2)``)
+3. ``GPTME_DELEGATE`` (the ``--delegate`` cap, after its memory clamp)
+4. ``min(8, os.cpu_count() or 2)`` safe default (mirrors Claude Code's ``min(16, cores-2)``)
 """
 
 import logging
@@ -46,6 +47,16 @@ def _max_concurrent() -> int:
                     return mc
     except Exception:
         pass
+    # Delegation cap: lower priority than an explicit env var or a pinned
+    # project limit, so ``--delegate`` never overrides a project's own cap.
+    delegate_val = os.environ.get("GPTME_DELEGATE")
+    if delegate_val:
+        try:
+            val = int(delegate_val)
+            if val >= 1:
+                return val
+        except ValueError:
+            pass
     return min(8, os.cpu_count() or 2)
 
 

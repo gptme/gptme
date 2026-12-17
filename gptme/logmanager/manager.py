@@ -3385,6 +3385,23 @@ def _hoist_resume_msgs(msgs: list[Message]) -> list[Message]:
             )
         ]
 
+    # The delegation section has no standalone message to compare against: it
+    # is joined into the core prompt, and its text legitimately changes between
+    # sessions (a different cap, or a memory clamp). The byte-equality check
+    # above therefore misses it and the model would see two contradictory
+    # sections. Excise the persisted copy from the leading block so the
+    # re-applied section is the only one.
+    if "delegate" in latest:
+        from ..util.delegate import strip_delegation_messages
+
+        stripped_delegation: list[Message] = []
+        for i, m in enumerate(remaining):
+            if i < leading_len and m.role == "system":
+                stripped_delegation.extend(strip_delegation_messages([m]))
+            else:
+                stripped_delegation.append(m)
+        remaining = stripped_delegation
+
     insert_at = 0
     for msg in remaining:
         if msg.role != "system" or (
