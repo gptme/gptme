@@ -4420,6 +4420,65 @@ class TestGetAvailableModels:
 class TestResolveMaxTokens:
     """Tests for _resolve_max_tokens — OpenRouter default-max-tokens behavior."""
 
+    @pytest.fixture(autouse=True)
+    def _model_meta(self, monkeypatch):
+        """Pin model metadata so no test fetches the OpenRouter model list.
+
+        Defaults to an unknown output limit, which falls back to 16000.
+        Tests that need metadata set ``self.meta``.
+        """
+        from gptme.llm import models
+        from gptme.llm.models import ModelMeta
+
+        self.meta = ModelMeta("openrouter", "vendor/model", context=200_000)
+        monkeypatch.setattr(models, "get_model", lambda _model: self.meta)
+
+    @pytest.mark.parametrize(
+        ("context", "max_output", "expected"),
+        [
+            # Model's own limit when it leaves room for input and is under the
+            # fixed ceiling.
+            (1_000_000, 24_000, 24_000),
+            # Large limits stop at the 32k ceiling, not 1/8 of the window
+            # (Sonnet 4.6; DeepSeek V4.1 near-window limit).
+            (1_000_000, 64_000, 32_000),
+            (1_048_576, 384_000, 32_000),
+            # Window cap still applies below the ceiling.
+            (200_000, 64_000, 25_000),
+            # Unknown context window falls back to the 16k floor.
+            (None, 64_000, 16_000),
+            # max_output == context (xai/moonshot) on a small window: 16k floor.
+            (100_000, 100_000, 16_000),
+            # A limit below the floor is the model's real maximum.
+            (128_000, 8_192, 8_192),
+            # Unknown output limit keeps the 16k fallback.
+            (1_000_000, None, 16_000),
+        ],
+    )
+    def test_openrouter_default_from_metadata(
+        self, monkeypatch, context, max_output, expected
+    ):
+        """The OpenRouter default comes from model metadata, bounded by the window."""
+        from gptme.llm import _resolve_max_tokens
+        from gptme.llm.models import ModelMeta
+
+        monkeypatch.delenv("GPTME_MAX_TOKENS", raising=False)
+        self.meta = ModelMeta(
+            "openrouter", "vendor/model", context=context, max_output=max_output
+        )
+        assert _resolve_max_tokens("openrouter/vendor/model", None) == expected
+
+    def test_openrouter_default_survives_metadata_lookup_error(self, monkeypatch):
+        """A failing model lookup falls back to 16000 instead of raising."""
+        from gptme.llm import _resolve_max_tokens, models
+
+        def _boom(_model):
+            raise RuntimeError("no metadata")
+
+        monkeypatch.delenv("GPTME_MAX_TOKENS", raising=False)
+        monkeypatch.setattr(models, "get_model", _boom)
+        assert _resolve_max_tokens("openrouter/vendor/model", None) == 16_000
+
     def test_explicit_max_tokens_passthrough(self, monkeypatch):
         """Explicit max_tokens is passed through unchanged."""
         from gptme.llm import _resolve_max_tokens
@@ -4437,7 +4496,7 @@ class TestResolveMaxTokens:
         assert result is None
 
     def test_openrouter_default_applied(self, monkeypatch):
-        """OpenRouter models get the 16k default when no env var or explicit max_tokens."""
+        """Unknown output limit: OpenRouter falls back to the 16k default."""
         from gptme.llm import _resolve_max_tokens
 
         monkeypatch.delenv("GPTME_MAX_TOKENS", raising=False)
@@ -6049,3 +6108,181 @@ def test_nonstream_chat_marks_length_response_incomplete(monkeypatch):
     assert result == "partial answer"
     assert metadata is not None
     assert metadata.get("incomplete") is True
+
+
+def _affordable_402(affordable: int = 21845) -> openai.APIStatusError:
+    response = MagicMock()
+    response.status_code = 402
+    return openai.APIStatusError(
+        "Payment required",
+        response=response,
+        body={
+            "error": {
+                "message": (
+                    "This request requires more credits, or fewer max_tokens. "
+                    f"You requested up to 65536 tokens, but can only afford {affordable}."
+                ),
+                "code": 402,
+            }
+        },
+    )
+
+
+class TestAffordableMaxTokensRetry:
+    """A key that cannot afford the reservation is retried once at the affordable size."""
+
+    def test_parses_affordable_size(self):
+        from gptme.llm.llm_openai import affordable_max_tokens
+
+        assert affordable_max_tokens(_affordable_402(21845), 65536) == 21845
+        assert affordable_max_tokens(_affordable_402(21845), None) == 21845
+
+    def test_no_retry_when_unhelpful(self):
+        from gptme.llm.llm_openai import affordable_max_tokens
+
+        # Too small to be useful, or not smaller than what was requested.
+        assert affordable_max_tokens(_affordable_402(200), 65536) is None
+        assert affordable_max_tokens(_affordable_402(21845), 16000) is None
+        # Other errors are not affordable-size errors.
+        assert affordable_max_tokens(ValueError("can only afford 5000"), 9000) is None
+
+    def test_chat_retries_once_at_affordable_size(self, monkeypatch):
+        from gptme.llm.llm_openai import retry_on_openai_error
+
+        monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+        seen: list[int | None] = []
+
+        @retry_on_openai_error(max_retries=1, base_delay=0)
+        def call(*, max_tokens=None):
+            seen.append(max_tokens)
+            if max_tokens == 65536:
+                raise _affordable_402(21845)
+            return "ok"
+
+        # max_retries=1 allows no transient retry: the corrected request is free.
+        assert call(max_tokens=65536) == "ok"
+        assert seen == [65536, 21845]
+
+    def test_chat_second_402_raises(self, monkeypatch):
+        from gptme.llm.llm_openai import retry_on_openai_error
+
+        monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+        seen: list[int | None] = []
+
+        @retry_on_openai_error(max_retries=3, base_delay=0)
+        def call(*, max_tokens=None):
+            seen.append(max_tokens)
+            raise _affordable_402(max_tokens // 2)
+
+        with pytest.raises(openai.APIStatusError):
+            call(max_tokens=65536)
+        # One corrected request, then the non-transient 402 is raised.
+        assert seen == [65536, 32768]
+
+    def test_stream_retries_once_at_affordable_size(self, monkeypatch):
+        from gptme.llm.llm_openai import retry_generator_on_openai_error
+
+        monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+        seen: list[int | None] = []
+
+        @retry_generator_on_openai_error(max_retries=1, base_delay=0)
+        def gen(*, max_tokens=None):
+            seen.append(max_tokens)
+            if max_tokens == 65536:
+                raise _affordable_402(21845)
+            yield "chunk"
+
+        assert list(gen(max_tokens=65536)) == ["chunk"]
+        assert seen == [65536, 21845]
+
+    def test_resend_counts_against_recovery_budget(self, monkeypatch):
+        """Inside reply recovery, the resend is debited like any provider send."""
+        from gptme.llm.llm_openai import retry_on_openai_error
+        from gptme.llm.recovery import recovery_scope, reserve_recovery_request
+
+        monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+        monkeypatch.setenv("GPTME_LLM_MAX_RETRIES", "2")
+        seen: list[int | None] = []
+
+        @retry_on_openai_error(base_delay=0)
+        def call(*, max_tokens=None):
+            reserve_recovery_request()  # what the real send path does
+            seen.append(max_tokens)
+            if max_tokens == 65536:
+                raise _affordable_402(21845)
+            return "ok"
+
+        with recovery_scope() as budget:
+            assert call(max_tokens=65536) == "ok"
+        assert seen == [65536, 21845]
+        assert budget.requests == 2
+
+    def test_exhausted_recovery_budget_raises_original_402(self, monkeypatch):
+        """With no request left, the 402 surfaces instead of a budget error."""
+        from gptme.llm.llm_openai import retry_generator_on_openai_error
+        from gptme.llm.recovery import recovery_scope, reserve_recovery_request
+
+        monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+        monkeypatch.setenv("GPTME_LLM_MAX_RETRIES", "1")
+        seen: list[int | None] = []
+
+        @retry_generator_on_openai_error(base_delay=0)
+        def gen(*, max_tokens=None):
+            reserve_recovery_request()
+            seen.append(max_tokens)
+            raise _affordable_402(21845)
+            yield "unreachable"
+
+        with recovery_scope(), pytest.raises(openai.APIStatusError):
+            list(gen(max_tokens=65536))
+        assert seen == [65536]
+
+    def test_stop_during_first_request_blocks_resend(self, monkeypatch):
+        """A Stop that lands while the first send is pending sends nothing more."""
+        from gptme.llm.llm_openai import retry_on_openai_error
+        from gptme.llm.recovery import generation_gate
+
+        class _Stopped(Exception):
+            pass
+
+        monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+        stopped = False
+        seen: list[int | None] = []
+
+        def gate() -> None:
+            if stopped:
+                raise _Stopped
+
+        @retry_on_openai_error(base_delay=0)
+        def call(*, max_tokens=None):
+            nonlocal stopped
+            seen.append(max_tokens)
+            stopped = True  # Stop pressed while this request is in flight
+            raise _affordable_402(21845)
+
+        with generation_gate(gate), pytest.raises(_Stopped):
+            call(max_tokens=65536)
+        assert seen == [65536]
+
+    def test_strict_request_limit_is_preserved(self, monkeypatch):
+        """An explicit max_provider_requests bound is never exceeded by the resend."""
+        from gptme.llm import request_limits as rl
+        from gptme.llm.llm_openai import retry_on_openai_error
+
+        monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+        seen: list[int | None] = []
+
+        @retry_on_openai_error(base_delay=0)
+        def call(*, max_tokens=None):
+            limit = rl._limits.get()
+            assert limit is not None
+            limit.used += 1  # reserve_request's debit, without a real client
+            seen.append(max_tokens)
+            raise _affordable_402(21845)
+
+        with (
+            rl.request_limits("openrouter/vendor/model", 10_000, 1),
+            pytest.raises(openai.APIStatusError),
+        ):
+            call(max_tokens=65536)
+        assert seen == [65536]

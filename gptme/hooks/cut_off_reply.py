@@ -87,7 +87,7 @@ def cut_off_reply_hook(
     if not metadata.get("incomplete"):
         cause = "probably the output token limit"
     elif str(metadata.get("model", "")).startswith(("openrouter/", "gptme/")):
-        # gptme sets a default max_tokens for these providers (16k on OpenRouter).
+        # gptme sets max_tokens for these providers (from model metadata).
         cause = "output token limit; set GPTME_MAX_TOKENS to raise it"
     else:
         cause = "the provider reported the output token limit"
