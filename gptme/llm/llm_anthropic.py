@@ -1518,6 +1518,27 @@ def _stream_with_client(
         raise RemoteProtocolError(
             "Anthropic stream ended without terminal message_stop"
         )
+    # Built before the final yield: break_on_tooluse closes the generator there,
+    # so the return value is never read and _StreamWithMetadata falls back to
+    # the shared _partial dict.
+    metadata = _stamp_served_model(
+        _stamp_reasoning_effort(
+            captured_metadata,
+            model,
+            _effective_effort_level(use_thinking=use_thinking),
+        ),
+        model,
+        served_model,
+    )
+    if stop_reason in _TRUNCATED_STOP_REASONS:
+        logger.warning(
+            "Anthropic stream ended with stop_reason=%s; output may be truncated",
+            stop_reason,
+        )
+        metadata = metadata or {"model": model}
+        metadata["incomplete"] = True
+        if _partial is not None:
+            _partial["metadata"] = metadata
     if native_pending:
         if stop_reason in _TRUNCATED_STOP_REASONS:
             # Keep the calls that finished, so the turn makes progress, and
@@ -1557,22 +1578,6 @@ def _stream_with_client(
         yield "".join(native_pending)
 
     # Return the captured metadata (accessible via StopIteration.value)
-    metadata = _stamp_served_model(
-        _stamp_reasoning_effort(
-            captured_metadata,
-            model,
-            _effective_effort_level(use_thinking=use_thinking),
-        ),
-        model,
-        served_model,
-    )
-    if stop_reason in _TRUNCATED_STOP_REASONS:
-        logger.warning(
-            "Anthropic stream ended with stop_reason=%s; output may be truncated",
-            stop_reason,
-        )
-        metadata = metadata or {"model": model}
-        metadata["incomplete"] = True
     return metadata
 
 

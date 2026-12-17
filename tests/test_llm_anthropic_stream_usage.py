@@ -596,3 +596,52 @@ def test_stream_marks_truncated_response_incomplete(
         assert metadata.get("incomplete") is True
     else:
         assert not (metadata or {}).get("incomplete")
+
+
+@pytest.mark.parametrize("stop_reason", ["max_tokens", "model_context_window_exceeded"])
+def test_truncated_tool_reply_marked_incomplete_when_stream_closed_early(
+    monkeypatch, stop_reason
+):
+    """break_on_tooluse closes the stream at the finished call, before return."""
+    events = [
+        NOARG_EVENTS[0],
+        *_tool_block(0, "toolu_01", "shell", '{"command": "ls"}'),
+        *_tool_block(1, "toolu_02", "save", '{"path": "big.txt", "content": "ab'),
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+            "usage": {"output_tokens": 12},
+        },
+        {"type": "message_stop"},
+    ]
+
+    def handler(_request):
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=_sse(events),
+        )
+
+    client = anthropic.Anthropic(
+        api_key="sk-test",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        max_retries=0,
+    )
+    monkeypatch.setattr(llm_anthropic, "_anthropic", client)
+
+    partial: dict = {}
+    stream = llm._StreamWithMetadata(
+        llm_anthropic.stream(
+            [Message("system", "sys"), Message("user", "write files")],
+            "claude-sonnet-4-6",
+            None,
+            _partial=partial,
+        ),
+        "anthropic/claude-sonnet-4-6",
+        partial,
+    )
+    it = iter(stream)
+    next(it)  # what break_on_tooluse does: stop at the first finished call...
+    it.close()  # ...and close the stream, so the generator never returns
+    assert stream.metadata is not None
+    assert stream.metadata.get("incomplete") is True
