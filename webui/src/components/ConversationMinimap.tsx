@@ -34,12 +34,15 @@ export const ConversationMinimap: FC<Props> = ({ ticks, getPreview, onJump }) =>
   const preview = activeTick ? getPreview(activeTick) : undefined;
   const activeButton = active !== null ? buttonsRef.current[active] : null;
   // Hide the preview when its tick has scrolled out of the rail's window.
-  const railHeight = toolbarRef.current?.clientHeight ?? 0;
+  // offsetTop is relative to the <nav> (padding + centering offset included), so
+  // compare in the toolbar's own coordinates before checking its scroll window.
+  const toolbar = toolbarRef.current;
+  const railHeight = toolbar?.clientHeight ?? 0;
+  const tickTop = activeButton && toolbar ? activeButton.offsetTop - toolbar.offsetTop : 0;
   const activeTickVisible =
     !activeButton ||
     !railHeight ||
-    (activeButton.offsetTop + activeButton.offsetHeight > railScrollTop &&
-      activeButton.offsetTop < railScrollTop + railHeight);
+    (tickTop + activeButton.offsetHeight > railScrollTop && tickTop < railScrollTop + railHeight);
 
   const moveFocus = (index: number) => {
     const next = Math.max(0, Math.min(ticks.length - 1, index));
