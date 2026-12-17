@@ -1378,6 +1378,7 @@ class Log:
                         else:
                             os.chmod(temp_path, existing_mode)
                     os.fsync(temp.fileno())
+                    written = os.fstat(temp.fileno())
 
                 def drifted() -> bool:
                     if not guard:
@@ -1443,16 +1444,15 @@ class Log:
             finally:
                 if temp_path is not None:
                     temp_path.unlink(missing_ok=True)
-        # An append cursor belongs to the handle we wrote, not a replacement
-        # that may have landed after the inode check. Keep later drift visible.
-        info = written if append_safe else output.stat()
+        # The cursor belongs to the handle we wrote, not a later append or
+        # replacement that may have landed on the path. Keep later drift visible.
         return self.replace(
             loaded=None,
             messages=messages,
             persisted=tuple(messages),
             persisted_path=output.resolve(),
-            persisted_size=info.st_size,
-            persisted_file_id=(info.st_dev, info.st_ino),
+            persisted_size=written.st_size,
+            persisted_file_id=(written.st_dev, written.st_ino),
             _retry=_TranscriptRetry(),
         )
 
