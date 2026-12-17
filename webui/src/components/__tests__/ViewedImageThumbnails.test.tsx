@@ -21,7 +21,7 @@ describe('ViewedImageThumbnails', () => {
   it('opens the full image in a dialog', () => {
     render(<ViewedImageThumbnails images={images} conversationId="c" />);
     fireEvent.click(screen.getByRole('button', { name: 'View shot.png at full size' }));
-    expect(screen.getByRole('dialog')).toHaveTextContent('The image the agent was given.');
+    expect(screen.getByRole('dialog')).toHaveTextContent('Saved copy of the attached image.');
   });
 
   it('does not claim an unhashed file is what the agent saw', () => {
