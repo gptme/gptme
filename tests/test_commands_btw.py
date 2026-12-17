@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from gptme.commands.base import execute_cmd
+from gptme.commands.llm import _answer_without_thinking
 from gptme.llm.models import get_model
 from gptme.logmanager import LogManager
 from gptme.message import Message
@@ -294,6 +295,54 @@ def test_btw_keeps_literal_think_tags_in_answer(
 
 
 @pytest.mark.parametrize("fmt", ["quiet", "json"])
+def test_btw_keeps_leading_literal_think_tags_in_answer(
+    manager: LogManager,
+    capsys: pytest.CaptureFixture[str],
+    restore_output_format,
+    fmt: str,
+):
+    """A literal tag example that *starts* the answer is not unsigned reasoning."""
+    streamed = "<think>reasoning</think> goes first, then the answer."
+    restore_output_format(fmt)
+
+    _run_real_reply(manager, streamed)
+
+    assert streamed in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fmt", ["quiet", "json"])
+def test_btw_hides_unsigned_adapter_reasoning(
+    manager: LogManager,
+    capsys: pytest.CaptureFixture[str],
+    restore_output_format,
+    fmt: str,
+):
+    """OpenAI/DeepSeek stream ``<think>\\n...\\n</think>`` without a signature."""
+    streamed = (
+        "<think>\nHmm, the log says parser.py.\n</think>\n\nIt is a state machine."
+    )
+    restore_output_format(fmt)
+
+    _run_real_reply(manager, streamed)
+
+    out = capsys.readouterr().out
+    assert "It is a state machine." in out
+    assert "<think>" not in out
+    assert "Hmm, the log says parser.py." not in out
+
+
+def test_answer_without_thinking_leading_literal_think_tag():
+    streamed = "<think>reasoning</think> goes first, then the answer."
+    assert _answer_without_thinking(streamed) == streamed
+
+
+def test_answer_without_thinking_hides_unfinished_reasoning_quoting_closer():
+    """A quoted </think> in cut-off reasoning is not a real closer."""
+    streamed = "<think>\nThe user asks about </think> tags, so I should"
+    assert _answer_without_thinking(streamed) == ""
+
+
+@pytest.mark.parametrize("fmt", ["quiet", "json"])
 def test_btw_hides_redacted_and_unfinished_reasoning(
     manager: LogManager,
     capsys: pytest.CaptureFixture[str],
@@ -311,6 +360,10 @@ def test_btw_hides_redacted_and_unfinished_reasoning(
     # Cut off by max_tokens mid-reasoning: nothing of it is shown.
     _run_real_reply(manager, "<think>\nstill reasoning when the budget ran out")
     assert "still reasoning" not in capsys.readouterr().out
+
+    # Quoted closer in unfinished reasoning is not a real block end.
+    _run_real_reply(manager, "<think>\nThe user asks about </think> tags, so I should")
+    assert "The user asks about" not in capsys.readouterr().out
 
 
 def test_btw_disables_anthropic_native_web_search(

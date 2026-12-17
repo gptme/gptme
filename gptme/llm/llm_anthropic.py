@@ -1587,6 +1587,8 @@ def _thinking_footer(signature: str, thinking: str) -> str:
 
 def _extract_thinking_content(
     content: str | list,
+    *,
+    leading_unsigned: bool = True,
 ) -> tuple[list[tuple[str, str]], str]:
     """Extract thinking content from <think>/<thinking> tags.
 
@@ -1594,6 +1596,10 @@ def _extract_thinking_content(
     Also extracts the embedded ``<!-- think-sig: ... -->`` signature comment
     that is injected by ``chat()`` and ``stream()`` to preserve the Anthropic
     thinking-block signature across message serialisation.
+
+    A leading unsigned ``<think>`` span is treated as reasoning when
+    ``leading_unsigned`` is True. Display callers such as ``/btw`` pass False
+    so a literal tag example that starts the answer is not deleted.
 
     Returns:
         Tuple of (thinking_blocks, remaining_content_without_tags) where
@@ -1763,7 +1769,7 @@ def _extract_thinking_content(
         if match:
             # Remove only the framing newline, never strip signed whitespace.
             block, signature = match.group(2) or "", match.group(3).strip()
-        elif leading and (match := unsigned_block(opener.start())):
+        elif leading_unsigned and leading and (match := unsigned_block(opener.start())):
             block, signature = match.group(2).strip(), ""
         else:
             search_from = opener.end()
