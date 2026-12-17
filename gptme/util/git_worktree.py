@@ -268,7 +268,7 @@ def cleanup_worktree(
     if repo_path is None:
         try:
             common = subprocess.run(
-                [GIT_CMD, "rev-parse", "--git-common-dir"],
+                [*git_inspect_cmd(), "rev-parse", "--git-common-dir"],
                 cwd=worktree_path,
                 capture_output=True,
                 text=True,

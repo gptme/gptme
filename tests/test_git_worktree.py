@@ -427,3 +427,37 @@ def test_cleanup_worktree_without_repo_path(git_repo: Path, tmp_path: Path):
     assert branch not in result.stdout, (
         "Worktree branch should be deleted when repo_path is omitted"
     )
+
+
+def test_cleanup_worktree_without_repo_path_non_git_dir(tmp_path: Path):
+    """cleanup_worktree(path) falls back cleanly when path is not a git worktree."""
+    plain_dir = tmp_path / "not-a-git-repo"
+    plain_dir.mkdir()
+    (plain_dir / "file.txt").write_text("hello")
+
+    cleanup_worktree(plain_dir)
+
+    assert not plain_dir.exists()
+
+
+def test_cleanup_worktree_ignores_prune_oserror(
+    git_repo: Path, tmp_path: Path, monkeypatch
+):
+    """cleanup_worktree ignores OSError during final worktree prune."""
+    wt = create_worktree(
+        git_repo,
+        branch_name="cleanup-prune-oserror",
+        worktree_base=tmp_path / "worktrees",
+    )
+    real_run = subprocess.run
+
+    def flaky_prune(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and "prune" in cmd:
+            raise OSError("simulated prune failure")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", flaky_prune)
+
+    cleanup_worktree(wt)
+
+    assert not wt.exists()
