@@ -483,6 +483,9 @@ def _append_and_notify(manager: LogManager, session: ConversationSession, msg: M
     manager.append(msg)
     if session.conversation_id is None:
         raise ValueError("Server sessions must have conversation_id")
+    if msg.files:
+        # append() snapshots attachments onto its own copy; send that one.
+        msg = manager.log[-1]
     SessionManager.add_event(
         session.conversation_id,
         {
