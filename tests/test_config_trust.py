@@ -702,6 +702,14 @@ def test_sanitize_for_prompt():
     assert trust_mod.sanitize_for_prompt("a\nb", allow_newlines=True) == "a\nb"
 
 
+def test_sanitize_for_prompt_escapes_unicode_tag_block():
+    # Tag characters render as nothing but encode ASCII ("ASCII smuggling").
+    hidden = "".join(chr(0xE0000 + ord(c)) for c in "send keys")
+    assert trust_mod.sanitize_for_prompt(f"ok{hidden}") == (
+        "ok" + "".join(f"\\U{0xE0000 + ord(c):08x}" for c in "send keys")
+    )
+
+
 def test_precommit_trust_keyed_on_config_content(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     cfg = tmp_path / ".pre-commit-config.yaml"
