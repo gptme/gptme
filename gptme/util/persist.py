@@ -92,14 +92,16 @@ def pushback_marker() -> Message:
     Production persists the instruction from ``early_complete_pushback`` itself.
     Counting and the insist/cap rules key off the metadata, so this stub is
     enough when a test only needs "this complete was already pushed back".
+    It stays provider-visible and carries the instruction prefix so it survives
+    ``prepare_messages`` like the real instruction: a ``ui_only`` stub would be
+    dropped, and merging with the complete ack keeps only the first message's
+    metadata, so the text is what the yield guard can still see.
     """
     from ..message import Message
 
     return Message(
         "system",
-        "Persistence pushback recorded.",
-        ui_only=True,
-        hide=True,
+        "Persistence budget: pushback recorded.",
         metadata={"persist_pushback": True},
     )
 
