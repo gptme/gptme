@@ -106,3 +106,63 @@ def test_search_without_detail_is_served_from_the_warm_list_cache(
     api_v2_module._invalidate_conversations_cache()
     client.get("/api/v2/conversations?q=quokka&limit=10")
     assert scans == [True, False]
+
+
+@pytest.mark.parametrize(
+    "case", ["incomplete", "expired", "other_logs_dir", "detail", "no_cache"]
+)
+def test_search_source_falls_back_to_a_scan_when_the_cache_cannot_serve(
+    tmp_path, monkeypatch, case: str
+):
+    """A capped, expired, foreign or missing cache must not answer a search.
+
+    Each of these conditions would otherwise return an incomplete or unrelated
+    conversation list, so ``_search_source`` has to rescan the logs instead.
+    """
+    import gptme.server.api_v2 as api_v2_module
+
+    cached = ["from-cache"]
+    scanned = ["from-scan"]
+    scans = []
+
+    def fake_scan(*args, **kwargs):
+        scans.append(kwargs.get("detail"))
+        return scanned
+
+    logs_dir = tmp_path / "logs"
+    monkeypatch.setattr(api_v2_module, "get_user_conversations", fake_scan)
+    monkeypatch.setattr(api_v2_module, "_conversations_cache", cached)
+    monkeypatch.setattr(api_v2_module, "_conversations_cache_complete", True)
+    monkeypatch.setattr(api_v2_module, "_conversations_cache_logs_dir", logs_dir)
+    monkeypatch.setattr(api_v2_module, "_conversations_cache_time", time.monotonic())
+
+    detail = False
+    if case == "incomplete":
+        monkeypatch.setattr(api_v2_module, "_conversations_cache_complete", False)
+    elif case == "expired":
+        monkeypatch.setattr(
+            api_v2_module,
+            "_conversations_cache_time",
+            time.monotonic() - api_v2_module._CONVERSATIONS_CACHE_TTL - 1,
+        )
+    elif case == "other_logs_dir":
+        monkeypatch.setattr(
+            api_v2_module, "_conversations_cache_logs_dir", tmp_path / "other"
+        )
+    elif case == "detail":
+        detail = True
+    elif case == "no_cache":
+        monkeypatch.setattr(api_v2_module, "_conversations_cache", None)
+
+    assert list(api_v2_module._search_source(logs_dir, detail=detail)) == scanned
+    assert scans == [detail]
+
+    # Control: with none of the conditions present the cache does serve it.
+    if case == "no_cache":
+        return
+    monkeypatch.setattr(api_v2_module, "_conversations_cache", cached)
+    monkeypatch.setattr(api_v2_module, "_conversations_cache_complete", True)
+    monkeypatch.setattr(api_v2_module, "_conversations_cache_logs_dir", logs_dir)
+    monkeypatch.setattr(api_v2_module, "_conversations_cache_time", time.monotonic())
+    assert list(api_v2_module._search_source(logs_dir, detail=False)) == cached
+    assert scans == [detail]
