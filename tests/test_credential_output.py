@@ -1360,6 +1360,10 @@ def test_fish_assignments_and_queries_are_allowed(command: str) -> None:
         "csh -c 'set x=(a b) echo; true'",
         "tcsh -c 'set x = (a ; b) echo'",
         "tcsh -c 'set y = \"a;b\" echo'",
+        # A quoted or escaped "(" is a scalar value, not a list delimiter.
+        "tcsh -c 'set x = \"(\" echo; true $API_KEY'",
+        'tcsh -c \'set x = "(" echo y = ")"\'',
+        "tcsh -c 'set x = \\( echo'",
         "tcsh -c 'set x = (a b) \\\necho'",
         "tcsh -c '@ x = { true } echo = 1'",
         "tcsh -c '@ x = 1 + { true } echo = 1'",
@@ -1422,6 +1426,7 @@ def test_csh_dumps_tracing_and_stdin_code_are_refused(command: str) -> None:
         "tcsh -c '@ a = ( $i <= $j ) && echo hi'",
         "tcsh -c '@ a = ( $i < 3 && $j > 1 )'",
         "tcsh -c 'set x = 1 # echo'",
+        'tcsh -c \'set x = "(" y = ")"\'',
         "tcsh -c '@ x=-1 y=2'",
         "tcsh -c '@ x=! 0 y=1'",
         "tcsh -c 'set x = (a b) > echo'",
