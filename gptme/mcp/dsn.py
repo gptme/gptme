@@ -24,9 +24,11 @@ _SEGMENT_RE = re.compile(
 )
 # the only quoted values allowed: a shell may read anything else in quotes (a
 # backslash, another quote, ";") differently than a connection string does
-_PLAIN = r"[A-Za-z0-9._+/=@:!%^*~#,?\[\]-]*"
+_PLAIN_CHARS = r"A-Za-z0-9._+/=@:!%^*~#,?\[\]-"
+_PLAIN = rf"[{_PLAIN_CHARS}]*"
 # a quoted passphrase has spaces; _quoted_or_braced_is_code judges its words
-_PLAIN_WORDS = rf"{_PLAIN}(?: +{_PLAIN})*"
+# (one class: a repeated "spaces, then word" group backtracks exponentially)
+_PLAIN_WORDS = rf"[ {_PLAIN_CHARS}]*"
 _PLAIN_QUOTED_RE = re.compile(rf""""{_PLAIN_WORDS}"|'{_PLAIN_WORDS}'""")
 # no "," in braces: "{x,./evil.sh}" is a shell brace expansion
 _PLAIN_IN_BRACES = _PLAIN.replace(",", "")

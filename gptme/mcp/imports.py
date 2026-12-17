@@ -1277,6 +1277,8 @@ _CREDENTIAL_WORDS = frozenset(
 # Slots that also hold a parsed private key ("--tls-pem", "TLS_PEM"). Only for
 # keys: "--ssl-version" or "--tls-wrapper" take ordinary values, or code.
 _KEY_SLOT_WORDS = _CREDENTIAL_WORDS | frozenset("keys pem cert certs ssl tls".split())
+# env words that only look like a key to _CREDENTIAL_NAME_RE
+_NOT_KEY_WORDS = frozenset("monkey monkeys hotkey hotkeys".split())
 _NON_VALUE_SUFFIXES = frozenset(
     # "header": the value is a whole header, which is matched as a labelled pair
     "command cmd file path dir url uri env var name id type mode header helper "
@@ -1549,9 +1551,14 @@ def _is_secret_env_name(name: str) -> bool:
 
 
 def _is_key_slot_name(name: str) -> bool:
-    """True if a whole word of ``name`` says it holds a secret or a key."""
-    return _is_secret_env_name(name) or not _KEY_SLOT_WORDS.isdisjoint(
-        _name_words(name)
+    """True if a word of ``name`` says it holds a secret or a key.
+
+    A word may fuse it to a prefix ("SSHKEY", "DEPLOYKEY").
+    """
+    return any(
+        word in _KEY_SLOT_WORDS or _CREDENTIAL_NAME_RE.search(word)
+        for word in _name_words(name)
+        if word not in _NOT_KEY_WORDS
     )
 
 
@@ -1796,7 +1803,7 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
             # a key is hidden only under a credential name, as in args (#6433)
             code_named = _is_code_named(key, value)
             runs = is_code_env(key) or is_package_source_env(key) or code_named
-            # whole words, as for args: "MONKEY" holds no key
+            # by words, so that "MONKEY" holds no key
             key_slot = not runs and _is_key_slot_name(key)
             if (credential and key_slot and _is_pem_blocks(value)) or (
                 key_slot and _is_key_material(value)

@@ -3,6 +3,7 @@
 # ruff: noqa: F811 -- pytest fixture imports are requested as test arguments
 
 import shlex
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1483,11 +1484,18 @@ def test_tls_flag_with_ordinary_operand_stays_visible(args: list[str]) -> None:
 
 @pytest.mark.parametrize(
     ("key", "hidden"),
-    [("TLS_PEM", True), ("SSL_CERT", True), ("MONKEY", False), ("HOTKEY", False)],
+    [
+        ("TLS_PEM", True),
+        ("SSL_CERT", True),
+        ("SSHKEY", True),
+        ("DEPLOYKEY", True),
+        ("GPGKEY", True),
+        ("JWTKEY", True),
+        ("MONKEY", False),
+        ("HOTKEY", False),
+    ],
 )
-def test_env_key_slot_uses_whole_words(
-    isolated_home: Path, key: str, hidden: bool
-) -> None:
+def test_env_key_slot_by_word(isolated_home: Path, key: str, hidden: bool) -> None:
     _write_json(
         isolated_home / ".claude.json",
         {"mcpServers": {"s": {"command": "run-server", "env": {key: _ARG_PEM}}}},
@@ -1519,3 +1527,19 @@ def test_use_hook_operand_with_secret_field_stays_visible() -> None:
     args = ["--use-hook", "x=1;token=./evil.sh"]
 
     assert imports._shown_args("run-server", args) == args
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "host=h password='x" + " " * 40,
+        'Server=x;Password="x' + " " * 40 + "$;",
+        "application_name='" + " " * 40,
+    ],
+)
+def test_unclosed_quote_with_many_spaces_returns_quickly(value: str) -> None:
+    started = time.monotonic()
+
+    imports._mask_connection_secrets(value)
+
+    assert time.monotonic() - started < 1
