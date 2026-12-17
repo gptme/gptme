@@ -596,7 +596,7 @@ def redact_secret_values_from_output(
     redacted = 0
     out: list[str] = []
     for line in content.splitlines(keepends=True):
-        body = line.rstrip("\r\n")
+        body = line.splitlines()[0] if line else ""
         ending = line[len(body) :]
         match = _ENV_ASSIGN_RE.search(body) or _COLON_ASSIGN_RE.search(body)
         opening = match.group(4) if match else ""
