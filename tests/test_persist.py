@@ -420,6 +420,23 @@ def test_retry_of_a_pushed_back_call_is_pushed_back_again(tmp_path, monkeypatch)
         _run_hook(manager.log.messages, 2, monkeypatch, manager=manager)
 
 
+def test_pushed_back_stub_survives_prepare_messages(tmp_path, monkeypatch):
+    """The compact stand-in must behave like the persisted instruction.
+
+    A ``ui_only`` stub is dropped by ``prepare_messages``, so the retry's yield
+    guard would see no pushback and emit a duplicate.
+    """
+    monkeypatch.setenv("GPTME_PERSIST", "2h")
+    manager = _manager(tmp_path, [_m("user", "task"), *_pushed_back_turn(1)])
+    from gptme.logmanager import prepare_messages
+
+    prepared = prepare_messages(manager.log.messages, limit=False)
+    # Merging with the complete ack keeps only the first message's metadata, so
+    # the instruction text is what remains visible in the snapshot.
+    assert any("Persistence budget:" in m.content for m in prepared)
+    assert _run_hook(prepared, 1, monkeypatch, manager=manager) == []
+
+
 def test_retry_does_not_count_toward_the_cap(tmp_path, monkeypatch):
     monkeypatch.setenv("GPTME_PERSIST", "10h")
     monkeypatch.setenv("GPTME_PERSIST_MAX_PUSHBACKS", "1")
