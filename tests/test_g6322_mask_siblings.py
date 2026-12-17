@@ -8,7 +8,11 @@ they are not env-style names. Those cases live in
 ``test_load_prompt_keeps_fused_name_lookalikes_and_code_visible``.
 """
 
+import textwrap
+
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from gptme.mcp import imports as m
 
@@ -122,11 +126,7 @@ def test_positional_dsn_argument_masked():
 
 
 def test_positional_pem_argument_masked():
-    # a real key body is a long standard-base64 line
-    pem = (
-        f"-----BEGIN RSA PRIVATE KEY-----\n{'A' * 21}{S}x\n"
-        "-----END RSA PRIVATE KEY-----"
-    )
+    pem = _real_key()
     assert S not in " ".join(shown("run-server", [pem]))
     assert shown("run-server", [pem]) == ["***"]
 
@@ -149,13 +149,92 @@ def test_credential_flag_operand_pem_shaped_script_stays_visible():
 
 
 def test_inline_flag_pem_masked():
-    pem = (
-        f"-----BEGIN RSA PRIVATE KEY-----\n{'A' * 21}{S}x\n"
-        "-----END RSA PRIVATE KEY-----"
-    )
+    pem = _real_key()
     assert S not in " ".join(shown("run-server", [f"--data={pem}"]))
 
 
-def test_env_value_braced_password_with_semicolon_masked():
-    # ODBC braces may hold ";": the segment split must not truncate the value
-    assert S not in m._mask_connection_secrets(f"Server=x;Password={{{S};123}}")
+def test_env_value_braced_password_with_semicolon_visible():
+    # Ambiguous shell text wins over ODBC secret masking.
+    value = f"Server=x;Password={{{S};123}}"
+    assert m._mask_connection_secrets(value) == value
+
+
+@pytest.mark.parametrize("width", [4, 60, 64])
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\\n"])
+@pytest.mark.parametrize("prefix", [[], ["--ssl-key"], ["--data="], ["FOO="]])
+def test_valid_key_wrapping_hidden(width, newline, prefix):
+    # Fixed test-only key: width=60 has a short final line; width=4 includes
+    # slash-leading body lines. Neither changes the decoded private key.
+    raw = _real_key()
+    lines = raw.splitlines()
+    body = "".join(lines[1:-1])
+    pem = newline.join([lines[0], *textwrap.wrap(body, width), lines[-1]])
+    args = prefix + [pem]
+    if prefix and prefix[0].endswith("="):
+        args = [prefix[0] + pem]
+    rendered = shown("run-server", args)
+    expected = (
+        ["***"]
+        if not prefix
+        else ([prefix[0] + "***"] if prefix[0].endswith("=") else [prefix[0], "***"])
+    )
+    assert rendered == expected
+
+
+# --- gptme#6433 review: judge the value, keep shell text visible -------------------
+def _real_key() -> str:
+    return (
+        Ed25519PrivateKey.from_private_bytes(b"\xff" * 32)
+        .private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+        .decode()
+    )
+
+
+def test_real_key_body_line_starting_with_slash_masked():
+    # "/" is in the base64 alphabet, so ~1/64 of real body lines start with it.
+    # The path check treated those as a path and leaked the whole key.
+    lines = _real_key().splitlines()
+    pem = "\n".join([lines[0], *textwrap.wrap("".join(lines[1:-1]), 4), lines[-1]])
+    assert any(line.startswith("/") for line in pem.splitlines())
+    assert m._is_key_material(pem)
+    assert shown("run-server", [pem]) == ["***"]
+
+
+def test_pem_value_masked_without_credential_name():
+    # "FOO=<pem>": the whole argument was handed to the shape check, whose
+    # connection parser rejects the label, so the key stayed visible.
+    pem = _real_key()
+    assert shown("env", [f"FOO={pem}"]) == ["FOO=***"]
+    assert shown("env", [f"PGPASSWORD={pem}"]) == ["PGPASSWORD=***"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Password={x;./evil.sh;z}",
+        "host=db password={x;./evil.sh}",
+        "Server=db;Password={x;./evil.sh;z}",
+    ],
+)
+def test_braced_semicolon_command_visible_in_argv(value):
+    assert shown("ssh", ["host", value]) == ["host", value]
+    assert shown("run-server", ["--dsn=" + value]) == ["--dsn=" + value]
+
+
+def test_braced_semicolon_in_space_separated_dsn_stays_visible():
+    # braces in a space-separated (libpq) string are shell brace expansion,
+    # not ODBC: "{x;./evil.sh}" is a command, so the approving user has to see it
+    value = "host=db password={x;./evil.sh}"
+    assert m._mask_connection_secrets(value) == value
+
+
+def test_placeholder_like_field_value_not_corrupted():
+    # a literal "__brace0__" in another field must survive the ODBC hold/restore
+    assert (
+        m._mask_connection_secrets("Host=__brace0__;Password={sekrit;123}")
+        == "Host=__brace0__;Password={sekrit;123}"
+    )

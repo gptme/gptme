@@ -1224,11 +1224,11 @@ def test_load_prompt_keeps_fused_name_lookalikes_and_code_visible(
     assert f"Command: {shlex.join(['docker', *args])}" in prompt
 
 
-# a body line of real key material: standard base64, 32 characters
+# Deterministic test-only PKCS8 Ed25519 key.
 _ARG_PEM = (
-    "-----BEGIN RSA PRIVATE KEY-----\n"
-    "MIIEowIBAAKCAQEAsekrit123AAAAAAA\n"
-    "-----END RSA PRIVATE KEY-----"
+    "-----BEGIN PRIVATE KEY-----\n"
+    "MC4CAQAwBQYDK2VwBCIEIP//////////////////////////////////////////\n"
+    "-----END PRIVATE KEY-----"
 )
 
 
@@ -1240,6 +1240,12 @@ _ARG_PEM = (
         (["Server=db;Password=sekrit123;"], True),
         ([_ARG_PEM], True),
         (["--ssl-key", _ARG_PEM], True),
+        ([_ARG_PEM.replace("IP////", "IP\n////")], True),
+        (["FOO=" + _ARG_PEM], True),
+        (["--data=" + _ARG_PEM], True),
+        (["host", "Password={x;./evil.sh;z}"], False),
+        (["host=db password={x;./evil.sh}"], False),
+        (["Server=db;Password={x;./evil.sh;z}"], False),
         (["host=db password=sekrit123 ./evil.sh"], False),
         (["password=sekrit123 ./run.sh"], False),
     ],
@@ -1257,7 +1263,8 @@ def test_load_prompt_masks_argument_pem_and_connection_strings(
 
     if hidden:
         assert "sekrit123" not in prompt
+        assert "MC4CAQAwBQYDK2VwBCIEIP" not in prompt
         assert "Command:" in prompt
     else:
         assert "evil" in prompt or "./run.sh" in prompt
-        assert "sekrit123" in prompt
+        assert f"Command: {shlex.join(['mcp-server-postgres', *args])}" in prompt

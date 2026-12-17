@@ -1318,16 +1318,10 @@ _PEM_BLOCK = (
     r"-----END \1-----"
 )
 _PEM_BLOCKS_RE = re.compile(rf"\s*(?:{_PEM_BLOCK}\s*)+")
-# A body line of a real private key: standard base64, 32+ characters. Short
-# lines are also valid base64 text ("/tmp/evil"), but they are what a shell runs
-# when a command joins its arguments into a line ("ssh host <arg>").
-_KEY_BODY_LINE_RE = re.compile(r"[A-Za-z0-9+/]{32,}={0,2}")
-_KEY_BODY_HEADER_RE = re.compile(r"(?:Proc-Type|DEK-Info): ")
 # A credential field of a connection string ("...;AccountKey=x"): the whole value
 # has to be ";"-separated "name=value" segments without these characters
 _SHELL_CHARS_RE = re.compile(r"[|&$`()<>\r\n]")
 # one segment, or an empty one, with its ";"
-_BRACED_SEMICOLON_RE = re.compile(r"\{[^}]*;[^}]*\}")
 _SEGMENT_RE = re.compile(
     r"(?: *(?P<name>[A-Za-z0-9._][A-Za-z0-9 ._]*)=(?P<value>[^;]*))? *(?:;|\Z)"
 )
@@ -1437,26 +1431,24 @@ def _is_pem_blocks(value: str) -> bool:
 
 
 def _is_key_material(value: str) -> bool:
-    """True if ``value`` is PEM blocks whose bodies are plausible key material.
+    """True for parsed private keys, not just base64-looking PEM text.
 
-    A PEM-*shaped* argument can also be a script: ``ssh host <arg>`` joins its
-    arguments into a command, so a body line such as ``/tmp/evil`` runs. Real key
-    bodies are long standard-base64 lines, so a short or non-base64 body line
-    means the block is not a key, and it has to stay visible: the user is
-    approving this command, so visibility wins ties.
+    Encoded line lengths and leading slashes say nothing about the decoded
+    key. Validate each whole block; any unrecognised block keeps the argument
+    visible. Cryptography is already provided by MCP's pyjwt[crypto] dependency.
     """
     if not _is_pem_blocks(value):
         return False
-    for line in value.replace("\\r\\n", "\n").replace("\\n", "\n").splitlines():
-        line = line.strip()
-        if not line or line.startswith("-----") or _KEY_BODY_HEADER_RE.match(line):
-            continue
-        if (
-            len(line) % 4
-            or not _KEY_BODY_LINE_RE.fullmatch(line)
-            # a long absolute path is also standard base64 text
-            or _looks_like_path(line)
-        ):
+    from cryptography.exceptions import UnsupportedAlgorithm
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+    normalized = value.replace("\\r\\n", "\n").replace("\\n", "\n")
+    for block in re.finditer(_PEM_BLOCK, normalized):
+        try:
+            load_pem_private_key(block[0].encode(), password=None)
+        except (ValueError, TypeError, UnsupportedAlgorithm):
+            # Includes encrypted keys we cannot validate without a password.
+            # Shape alone is never permission to hide a command operand.
             return False
     return True
 
@@ -1493,32 +1485,19 @@ def _mask_connection_secrets(value: str) -> str:
     """
     if _SHELL_CHARS_RE.search(value):
         return value
-    # ODBC braced values may hold ";" themselves ("Password={sekrit;123}").
-    # Hold those spans so the ";" split below does not see a truncated value.
-    braced: list[str] = []
-
-    def _hold(m: re.Match[str]) -> str:
-        braced.append(m[0])
-        return f"__brace{len(braced) - 1}__"
-
-    def _restore(text: str) -> str:
-        for i, span in enumerate(braced):
-            text = text.replace(f"__brace{i}__", span)
-        return text
-
-    value = _BRACED_SEMICOLON_RE.sub(_hold, value)
     if ";" not in value and any(c.isspace() for c in value.strip()):
-        # not only "name=value" words: the ";" rules below judge it, as they
-        # did before the keyword form ("Password =x" is one segment there)
+        # Space-separated libpq fields are masked only if every word parses.
         masked = _mask_keyword_pairs(value)
         if masked is not None:
-            return _restore(masked)
+            return masked
+    # Never substitute braced spans before checking for code: semicolons may
+    # separate shell commands, even when the text also resembles an ODBC DSN.
     shown = []
     position = 0
     while position < len(value):
         m = _SEGMENT_RE.match(value, position)
         if m is None:
-            return _restore(value)
+            return value
         position = m.end()
         segment = m[0]
         # whitespace is checked on the value as written: "x= ./run.sh"
@@ -1530,13 +1509,13 @@ def _mask_connection_secrets(value: str) -> str:
             )
             or _quoted_or_braced_is_code(secret)
         ):
-            return _restore(value)
+            return value
         if (m["name"] or "").rstrip().lower() in _CONNECTION_SECRET_NAMES:
             if secret and not any(c.isspace() for c in raw):
                 start = segment.index(secret, m.start("value") - m.start())
                 segment = f"{segment[:start]}***{segment[start + len(secret) :]}"
         shown.append(segment)
-    return _restore("".join(shown))
+    return "".join(shown)
 
 
 def _mask_keyword_pairs(value: str) -> str | None:
@@ -1640,6 +1619,19 @@ def _mask_secret_shapes_in_arg(arg: str) -> str:
     return _mask_connection_secrets(arg)
 
 
+def _mask_labeled_secret_shapes(arg: str, label: str, value: str) -> str:
+    """Hide a secret shape in a ``label + value`` pair, keeping the label.
+
+    A PEM block is judged on the value alone: ``FOO=<pem>`` is key material even
+    though the label makes the whole argument fail the shape check (gptme#6433).
+    Everything else is judged on the whole argument, where a connection-string
+    first field is itself the label (``host=db password=x``).
+    """
+    if _is_key_material(value):
+        return label + "***"
+    return _mask_secret_shapes_in_arg(arg)
+
+
 def _mask_argument(arg: str, container: bool = False) -> str:
     """Mask the value in ``arg`` if the whole of it is a credential-named pair.
 
@@ -1683,16 +1675,20 @@ def _mask_argument(arg: str, container: bool = False) -> str:
         # the value is code
         name = label[:-1]
         words = _name_words(name)
-        if (
-            not (
-                "auth" in words
-                or not _CREDENTIAL_WORDS.isdisjoint(words)
-                or _is_fused_credential_env_name(name)
-            )
-            or _names_non_secret(name)
-            or _may_be_code(value)
-        ):
+        secret_name = (
+            "auth" in words
+            or not _CREDENTIAL_WORDS.isdisjoint(words)
+            or _is_fused_credential_env_name(name)
+        )
+        if not secret_name:
+            return _mask_labeled_secret_shapes(arg, label, value)
+        if _names_non_secret(name):
+            # names a hook, plugin or credentials path: a PEM under it is a path
             return _mask_secret_shapes_in_arg(arg)
+        if _may_be_code(value):
+            # "PGPASSWORD=x ./run.sh" may be a command line; a real key body is
+            # still hidden
+            return _mask_labeled_secret_shapes(arg, label, value)
     else:
         # "name:value" is also an image or host reference ("keycloak:24.0",
         # "keydb:6379"): whole words only, as for flags. Without a space after
@@ -1702,14 +1698,15 @@ def _mask_argument(arg: str, container: bool = False) -> str:
         if not _is_credential_flag("--" + name) or (
             label.endswith(":") and not _ends_in_credential_word(name)
         ):
-            return _mask_secret_shapes_in_arg(arg)
+            # judge the value, not "name:<pem>"
+            return label + _mask_secret_shapes_in_arg(value)
     # without a flag, something with spaces may be a command line, which has to
     # stay visible ("API_KEY=x ./run.sh" given to ssh)
     if not label.startswith("-") and any(
         c.isspace() for c in _AUTH_SCHEME_RE.sub("", value)
     ):
-        return _mask_secret_shapes_in_arg(arg)
-    return label + _mask_value(value)
+        return _mask_labeled_secret_shapes(arg, label, value)
+    return label + _mask_value(value, pem_shape=False)
 
 
 def _shown_args(command: str, args: list[str]) -> list[str]:
