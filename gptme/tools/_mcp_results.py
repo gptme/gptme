@@ -55,13 +55,18 @@ def _display_text(value: object) -> str:
 
 
 def _source_descriptor(
-    server_name: str, tool_name: str, tool_def: object
+    server_name: str, tool_name: str, tool_def: object | None
 ) -> SourceDescriptor | None:
     """Describe a successful call as a context source, or None if it writes.
 
     Built only from the server's own names, never from arguments or the result,
-    which can hold personal records or secrets.
+    which can hold personal records or secrets. Without a resolved tool
+    definition (e.g. a call racing a reconnect, when the closed client has
+    ``tools=None``) the call cannot be told apart from a write, so it is not
+    listed.
     """
+    if tool_def is None:
+        return None
     annotations = getattr(tool_def, "annotations", None)
     read_only = getattr(annotations, "readOnlyHint", None)
     if read_only is False:

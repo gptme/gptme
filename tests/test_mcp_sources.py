@@ -119,6 +119,21 @@ def test_server_reported_error_is_not_a_source(is_error: bool) -> None:
     assert bool(_sources_of_call(_tool_definition(), result)) is not is_error
 
 
+def test_call_without_a_resolved_tool_definition_is_not_a_source() -> None:
+    """A call racing a reconnect reads a closed client whose ``tools`` is None."""
+    client = MagicMock()
+    client.tools = None
+    client.call_tool.return_value = "private-result"
+    execute = create_mcp_execute_function(
+        "delete_events", "activitywatch", Config(), clients={"activitywatch": client}
+    )
+    messages = list(
+        cast("Iterable[Message]", execute(None, None, {"query": "private-argument"}))
+    )
+    assert [m.content for m in messages] == ["private-result"]
+    assert not (messages[0].metadata or {}).get("sources")
+
+
 def test_mcp_source_names_are_bounded_single_line_text() -> None:
     title = "Read\n\x1b[31m\u202ecalendar " + "x" * 200
     (source,) = _sources_of_call(_tool_definition(title=title), "ok")
