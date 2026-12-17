@@ -287,3 +287,28 @@ def test_fork_keeps_tool_result_that_prints_the_header():
         shell,
     ]
     assert d.strip_delegation_messages(parent)[-1] is shell
+
+
+@pytest.mark.parametrize(
+    ("argv", "cap", "prompts"),
+    [
+        (["--delegate", "fix the bug"], d.DEFAULT_DELEGATE, ["fix the bug"]),
+        (["--delegate", "5", "fix the bug"], 5, ["fix the bug"]),
+        (["--delegate=5", "fix the bug"], 5, ["fix the bug"]),
+        (["fix the bug", "--delegate"], d.DEFAULT_DELEGATE, ["fix the bug"]),
+        (["--delegate", "--name", "x", "fix"], d.DEFAULT_DELEGATE, ["fix"]),
+        (["--", "--delegate", "fix"], None, ["--delegate", "fix"]),
+    ],
+)
+def test_real_cli_argv_keeps_the_prompt(monkeypatch, argv, cap, prompts):
+    """``gptme --delegate "<prompt>"`` must parse the prompt as a prompt.
+
+    Click hands any non-dash next token to an optional-value option; the real
+    ``gptme`` command parses these argv, not a toy command.
+    """
+    from gptme.cli.main import main
+
+    monkeypatch.setattr(d, "available_memory", lambda: 64 * GIB)
+    ctx = main.make_context("gptme", list(argv))
+    assert list(ctx.params["prompts"]) == prompts
+    assert d.configured_delegate() == cap

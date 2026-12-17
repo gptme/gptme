@@ -17,7 +17,30 @@ from ..util.delegate import (
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["delegate_option", "delegate_tool_allowlist"]
+__all__ = [
+    "delegate_option",
+    "delegate_tool_allowlist",
+    "normalize_delegate_args",
+]
+
+
+def normalize_delegate_args(args: list[str]) -> list[str]:
+    """Make ``--delegate`` take only an integer cap as its optional value.
+
+    Click gives an optional-value option any next token that does not start
+    with ``-``, so ``gptme --delegate "fix the bug"`` would parse the prompt as
+    the cap and exit 2. A bare ``--delegate`` followed by anything but digits
+    gets its default attached explicitly, leaving the next token a prompt.
+    """
+    out: list[str] = []
+    for i, arg in enumerate(args):
+        if arg == "--":
+            return out + args[i:]
+        nxt = args[i + 1] if i + 1 < len(args) else None
+        if arg == "--delegate" and nxt is not None and not nxt.strip().isdigit():
+            arg = f"--delegate={DEFAULT_DELEGATE}"
+        out.append(arg)
+    return out
 
 
 def _apply(ctx: click.Context, param: click.Parameter, value: str | None):
@@ -52,7 +75,8 @@ delegate_option = click.option(
     help=(
         "Delegation mode: steer the model to fan independent work out to "
         f"subagents (at most N at a time, default {DEFAULT_DELEGATE}, lowered to "
-        "fit available memory) and to have a fresh-context reviewer subagent "
+        "fit available memory; N must be an integer, so `--delegate 'task'` "
+        "is a prompt) and to have a fresh-context reviewer subagent "
         "check the artifacts before `complete`."
     ),
 )

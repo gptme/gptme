@@ -30,8 +30,8 @@ from ..constants import MULTIPROMPT_SEPARATOR
 from ..dirs import get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
+from . import delegate_option as dopt
 from .completion import complete_model, complete_prompt, complete_tools
-from .delegate_option import delegate_option, delegate_tool_allowlist
 from .fatal_error import (
     EXIT_AUTH_ERROR as EXIT_AUTH_ERROR,
 )
@@ -155,6 +155,7 @@ class _DynamicHelpCommand(click.Command):
         return super().shell_complete(ctx, incomplete)
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        args = dopt.normalize_delegate_args(args)
         return parse_args_keeping_dash_text(self, ctx, args, self._parse_args)
 
     def _parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
@@ -979,7 +980,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     envvar="GPTME_ALLOW_HOSTS",
     help="Comma-separated hostnames the agent may access via web tools (e.g. 'github.com,*.googleapis.com'). Default: unrestricted. Wildcard subdomains supported.",
 )
-@delegate_option
+@dopt.delegate_option
 def main(
     ctx: click.Context,
     prompts: list[str],
@@ -1167,7 +1168,7 @@ def main(
         # User explicitly provided empty list (e.g., no -t flags with multiple=True)
         tool_allowlist_str = None
 
-    tool_allowlist_str = delegate_tool_allowlist(tool_allowlist_str)
+    tool_allowlist_str = dopt.delegate_tool_allowlist(tool_allowlist_str)
     _validate_custom_tool_paths(tool_allowlist_str)
 
     if not show_version:
@@ -1645,8 +1646,7 @@ def main(
     if prompt_system == "full-noexamples":
         os.environ["GPTME_NO_EXAMPLES"] = "1"
 
-    # Messages to (re-)apply *after* an existing conversation is loaded:
-    # ``LogManager.load`` discards ``initial_msgs`` when the log is non-empty.
+    # Messages to apply *after* an existing log loads (it discards ``initial_msgs``).
     resume_msgs: list[Message] | None = None
 
     if is_existing_conversation:
