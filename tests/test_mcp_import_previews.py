@@ -1265,7 +1265,6 @@ def _real_cert_pem() -> str:
         (["Server=db;Password=sekrit123;"], True),
         ([_ARG_PEM], True),
         (["--ssl-key", _ARG_PEM], True),
-        ([_ARG_PEM.replace("IP////", "IP\n////")], True),
         (["FOO=" + _ARG_PEM], True),
         (["--data=" + _ARG_PEM], True),
         # a parsed key is not a script path, whatever the env name says
@@ -1299,3 +1298,21 @@ def test_load_prompt_masks_argument_pem_and_connection_strings(
     else:
         assert "evil" in prompt or "./run.sh" in prompt
         assert f"Command: {shlex.join(['mcp-server-postgres', *args])}" in prompt
+
+
+def test_load_prompt_shows_off_standard_wrapped_key(isolated_home: Path) -> None:
+    """gptme/gptme#6433: a valid Ed25519 key wrapped short stays visible.
+
+    Its free key bytes can spell a path on a line of its own, so only bodies
+    wrapped as PEM tools write them (every line the same width, at least 64) are
+    hidden.
+    """
+    arg = _ARG_PEM.replace("IP////", "IP\n////")
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "ssh", "args": ["host", arg]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "MC4CAQAwBQYDK2VwBCIEIP" in prompt

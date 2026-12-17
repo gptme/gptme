@@ -1310,6 +1310,8 @@ _CODE_FLAG_RE = re.compile(r"-[A-Za-z]{0,3}c|-e|-r|--eval|eval")
 _CONTAINER_RUNNERS = {"docker", "podman", "nerdctl"}
 # a value with any of these may be code, so the load prompt shows it as is
 _CODE_CHARS_RE = re.compile(r"[(){};|&$`<>\s]")
+# a value that starts as a URL
+_URL_START_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 # Secret shapes recognised in env values before the code rule. Both are narrow,
 # and apply only to keys named as holding such a secret: an ordinary or code key
 # is not at risk of having its value hidden by them.
@@ -1590,8 +1592,11 @@ def _names_non_secret(key: str, value: str = "") -> bool:
     words = _name_words(key)
     suffixes = _NON_VALUE_SUFFIXES - _SECRET_BEARING_SUFFIXES
     if words and words[-1] in suffixes:
-        # "hook" is also a webhook, whose secret is in the URL path
-        return not (words[-1] == "hook" and "://" in value)
+        # "hook" is also a webhook, whose secret is in the URL path. Only a bare
+        # URL is one: "x=1;token=./evil.sh;u=https://h" is a command that
+        # merely contains a URL
+        webhook = bool(_URL_START_RE.match(value)) and not _CODE_CHARS_RE.search(value)
+        return not (words[-1] == "hook" and webhook)
     return key.lower() in _CREDENTIAL_PATH_NAMES
 
 
@@ -1719,6 +1724,11 @@ def _mask_argument(arg: str, container: bool = False) -> str:
     if label.startswith("-"):
         flag = label[:-1]
         if not _is_credential_flag(flag):
+            words = _name_words(flag)
+            if words and words[-1] in _CODE_NAME_SUFFIXES:
+                # "--auth-hook=x=1;token=./evil.sh": the flag says the value is
+                # run, so no field of it is a credential, as for an env entry
+                return arg
             # judge the value, not "--flag=value": a PEM block or connection
             # string stays hidden inline too ("--data=<pem>")
             return label + _mask_secret_shapes_in_arg(value)

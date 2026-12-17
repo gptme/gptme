@@ -67,6 +67,31 @@ def _is_known_curve_parameters(block: str) -> bool:
     return True
 
 
+def _is_standard_wrapping(block: str) -> bool:
+    """True if the body is wrapped as PEM tools write it.
+
+    A parsed key does not prove its body holds no command: the loader accepts
+    any line wrapping, and some key bytes are free (an Ed25519 key takes any 32
+    bytes). Short lines can therefore carry a path of the attacker's choosing
+    on a line of its own ("MC4C...IEIP", "/tmp/evil", "AAAA"). Tools wrap at 64
+    (OpenSSL), 70 (ssh-keygen) or 76 characters, or not at all: every line but
+    the last has the same width, at least 64, and the last is no longer.
+    """
+    body = [
+        line
+        for line in block.replace("\r", "").split("\n")[1:-1]
+        if re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", line)
+    ]
+    if not body:
+        return False
+    width = len(body[0])
+    return (
+        width >= 64
+        and all(len(line) == width for line in body[:-1])
+        and len(body[-1]) <= width
+    )
+
+
 def is_key_material(value: str) -> bool:
     """True for parsed private keys, not just base64-looking PEM text.
 
@@ -86,6 +111,8 @@ def is_key_material(value: str) -> bool:
     normalized = value.replace("\\r\\n", "\n").replace("\\n", "\n")
     has_key = False
     for block in re.finditer(_PEM_BLOCK, normalized):
+        if block[1] != "EC PARAMETERS" and not _is_standard_wrapping(block[0]):
+            return False
         if block[1] == "EC PARAMETERS":
             # "openssl ecparam -genkey" writes this before the key
             if _is_known_curve_parameters(block[0].replace("\r", "")):

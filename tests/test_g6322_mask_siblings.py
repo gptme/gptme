@@ -166,12 +166,12 @@ def test_env_value_braced_password_with_semicolon_visible():
     assert m._mask_connection_secrets(value) == value
 
 
-@pytest.mark.parametrize("width", [4, 60, 64])
+@pytest.mark.parametrize("width", [64, 70, 76, 4096])
 @pytest.mark.parametrize("newline", ["\n", "\r\n", "\\n"])
 @pytest.mark.parametrize("prefix", [[], ["--ssl-key"], ["--data="], ["FOO="]])
 def test_valid_key_wrapping_hidden(width, newline, prefix):
-    # Fixed test-only key: width=60 has a short final line; width=4 includes
-    # slash-leading body lines. Neither changes the decoded private key.
+    # Fixed test-only key wrapped as OpenSSL (64), ssh-keygen (70), base64 (76)
+    # and unwrapped tools write it. The decoded private key is the same.
     raw = _real_key()
     lines = raw.splitlines()
     body = "".join(lines[1:-1])
@@ -201,14 +201,70 @@ def _real_key() -> str:
     )
 
 
+def _slash_line_key() -> str:
+    # a multi-line P-384 key with a full body line starting with "/", found by
+    # walking deterministic private values
+    for i in range(1, 400):
+        pem = (
+            ec.derive_private_key(i, ec.SECP384R1())
+            .private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+            .decode()
+        )
+        if any(line.startswith("/") for line in pem.splitlines()[1:-2]):
+            return pem
+    raise AssertionError("no key with a slash-leading line")
+
+
 def test_real_key_body_line_starting_with_slash_masked():
     # "/" is in the base64 alphabet, so ~1/64 of real body lines start with it.
     # The path check treated those as a path and leaked the whole key.
-    lines = _real_key().splitlines()
-    pem = "\n".join([lines[0], *textwrap.wrap("".join(lines[1:-1]), 4), lines[-1]])
-    assert any(line.startswith("/") for line in pem.splitlines())
+    pem = _slash_line_key()
     assert m._is_key_material(pem)
     assert shown("run-server", [pem]) == ["***"]
+
+
+def test_short_wrapped_valid_key_with_path_line_stays_visible():
+    # Bob's review, gptme#6433 pem.py:105: valid key, "/tmp/evil" on its own line
+    lines = ["MC4CAQAwBQYDK2VwBCIEIP", "/tmp/evil", "A" * 33]
+    pem = "\n".join(
+        ["-----BEGIN PRIVATE KEY-----", *lines, "-----END PRIVATE KEY-----"]
+    )
+    arg = pem
+    assert not m._is_key_material(arg)
+    assert "/tmp/evil" in shown("ssh", ["host", arg])[1]
+    # the same lines, wrapped uniformly but narrower than any PEM tool does
+    body = "".join(lines)
+    narrow = "\n".join(
+        [
+            "-----BEGIN PRIVATE KEY-----",
+            *textwrap.wrap(body, 9),
+            "-----END PRIVATE KEY-----",
+        ]
+    )
+    assert not m._is_key_material(narrow)
+    assert "MC4CAQAwB" in shown("ssh", ["host", narrow])[1]
+
+
+@pytest.mark.parametrize(
+    "flag", ["--auth-hook", "--command", "--exec", "--script", "--post-hook"]
+)
+def test_inline_code_named_flag_value_stays_visible(flag):
+    # gptme#6433 imports.py:1724: the env form returns the argument untouched
+    # for a code name; the inline flag form hid part of it
+    arg = f"{flag}=x=1;token=./evil.sh"
+    assert shown("run-server", [arg]) == [arg]
+
+
+def test_hook_value_containing_a_url_stays_visible():
+    # gptme#6433 imports.py:1643: "://" anywhere in the value disabled the guard
+    arg = "RUN_HOOK=x=1;token=./evil.sh;u=https://h"
+    assert shown("env", [arg]) == [arg]
+    # a bare webhook URL is still a secret
+    assert S not in " ".join(shown("env", [f"SLACK_AUTH_HOOK=https://h/{S}"]))
 
 
 def test_pem_value_masked_without_credential_name():
