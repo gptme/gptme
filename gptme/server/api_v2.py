@@ -121,7 +121,6 @@ from .api_v2_common import (
     _tools_unset,
     _validate_branch,
     _validate_conversation_id,
-    append_for_clients,
     client_file_hashes,
     msg2dict,
 )
@@ -3072,7 +3071,7 @@ def api_conversation_post(conversation_id: str):
             # A steering message the previous turn never reached was sent
             # before this one, so it goes into the log first.
             for steered in drain_steer_prompts(logdir, branch=log.current_branch):
-                steered = append_for_clients(log, steered)
+                steered = log.append(steered)
                 SessionManager.add_event(
                     conversation_id,
                     {
@@ -3080,7 +3079,7 @@ def api_conversation_post(conversation_id: str):
                         "message": msg2dict(steered, log.workspace, log.logdir),
                     },
                 )
-            msg = append_for_clients(log, msg)
+            msg = log.append(msg)
 
             # Notify all sessions that a new message was added
             SessionManager.add_event(
@@ -3105,11 +3104,11 @@ def api_conversation_post(conversation_id: str):
 
     responses: list[Message] = []
     try:
-        msg = append_for_clients(log, msg)
+        msg = log.append(msg)
         _len_after_cmd_append = len(log.log.messages)
 
         def _emit(m: Message) -> None:
-            m = append_for_clients(log, m)
+            m = log.append(m)
             responses.append(m)
             SessionManager.add_event(
                 conversation_id,

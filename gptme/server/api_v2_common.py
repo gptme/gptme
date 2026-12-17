@@ -5,7 +5,7 @@ Common types and utilities for the gptme server API.
 import logging
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, TypedDict
+from typing import Literal, TypedDict
 
 import flask
 from typing_extensions import NotRequired
@@ -15,9 +15,6 @@ from ..config.models import MCP_SECRET_KEY_RE
 from ..message import Message
 from ..util.conversation_ids import conversation_id_error
 from ..util.uri import URI, is_uri
-
-if TYPE_CHECKING:
-    from ..logmanager import LogManager
 
 logger = logging.getLogger(__name__)
 
@@ -526,15 +523,6 @@ def client_file_hashes(
         _abs_to_rel_workspace(path, workspace, logdir): digest
         for path, digest in file_hashes.items()
     }
-
-
-def append_for_clients(manager: "LogManager", msg: Message) -> Message:
-    """Append ``msg`` and return the copy clients should be sent.
-
-    ``append()`` snapshots attachments onto its own copy of the message.
-    """
-    manager.append(msg)
-    return manager.log[-1] if msg.files else msg
 
 
 def msg2dict(msg: Message, workspace: Path, logdir: Path | None = None) -> MessageDict:

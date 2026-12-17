@@ -1971,8 +1971,10 @@ class LogManager:
             messages=self._branches[self.current_branch].messages,
         )
 
-    def append(self, msg: Message) -> None:
+    def append(self, msg: Message) -> Message:
         """Appends a message to the log, writes the log, prints the message.
+
+        Returns the stored message, which carries its attachment snapshots.
 
         When on a view branch, implements dual-write:
         - Appends to the current branch (preserves full history)
@@ -2015,6 +2017,7 @@ class LogManager:
             self._record_merged_transcript()
         if not msg.quiet:
             print_msg(msg, oneline=False)
+        return msg
 
     def _store_message_files(
         self, msg: Message, *, preserve_existing: bool = False

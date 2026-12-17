@@ -88,3 +88,23 @@ def test_posted_message_is_announced_with_its_snapshot(tmp_path: Path, monkeypat
     assert response.status_code == 200, response.get_json()
     message = events[-1]["message"]
     assert list(message["file_hashes"]) == message["files"]
+
+
+def test_snapshot_is_served_under_the_client_path_suffix(tmp_path: Path, monkeypatch):
+    from gptme.server.app import create_app
+
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    monkeypatch.setenv("GPTME_DISABLE_AUTH", "true")
+    logdir = tmp_path / "logs" / "with-symlink"
+    (logdir / "files").mkdir(parents=True)
+    (logdir / "files" / "abc123.png").write_bytes(b"snapshot")
+    LogManager.load(logdir, create=True).write()
+
+    response = (
+        create_app()
+        .test_client()
+        .get("/api/v2/conversations/with-symlink/files/files/abc123.PNG")
+    )
+
+    assert response.status_code == 200
+    assert response.data == b"snapshot"

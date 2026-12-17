@@ -1,8 +1,9 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ViewedImageThumbnails } from '../ViewedImageThumbnails';
 
-const getClient = jest.fn(() => ({ baseUrl: 'http://owner:5700/' }));
+let authHeader: string | null = null;
+const getClient = jest.fn(() => ({ baseUrl: 'http://owner:5700/', authHeader }));
 jest.mock('@/contexts/ApiContext', () => ({ useApi: () => ({ getClient }) }));
 
 const images = [{ path: 'shot.png', hash: 'abc', name: 'shot.png' }];
@@ -36,5 +37,19 @@ describe('ViewedImageThumbnails', () => {
     fireEvent.error(screen.getByRole('img'));
     expect(screen.getByText('Preview unavailable: shot.png')).toBeInTheDocument();
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('fetches with the bearer token when the server needs one', async () => {
+    authHeader = 'Bearer t';
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true, blob: async () => new Blob() });
+    global.fetch = fetchMock;
+    URL.createObjectURL = jest.fn(() => 'blob:shot');
+    URL.revokeObjectURL = jest.fn();
+    const { unmount } = render(<ViewedImageThumbnails images={images} conversationId="c" />);
+    await waitFor(() => expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:shot'));
+    expect(fetchMock.mock.calls[0][1].headers).toEqual({ Authorization: 'Bearer t' });
+    unmount();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:shot');
+    authHeader = null;
   });
 });

@@ -1,7 +1,8 @@
-import { useState, type FC } from 'react';
+import { useCallback, useEffect, useState, type FC } from 'react';
 import { ImageOff } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { useApi } from '@/contexts/ApiContext';
+import { withLocalAddressSpace } from '@/utils/addressSpace';
 import { viewedImageFile, type ViewedImage } from '@/utils/viewedImages';
 
 interface Props {
@@ -10,9 +11,54 @@ interface Props {
   serverId?: string;
 }
 
-const Thumbnail: FC<{ image: ViewedImage; url: string }> = ({ image, url }) => {
+/**
+ * A plain `<img src>` can't send an `Authorization` header, so a server that
+ * needs one gets the image fetched like any other API call.
+ */
+function useImageSrc(url: string, authHeader: string | null, onError: () => void) {
+  const [blobUrl, setBlobUrl] = useState<string>();
+
+  useEffect(() => {
+    if (!authHeader) return;
+    const controller = new AbortController();
+    let created: string | undefined;
+    fetch(
+      url,
+      withLocalAddressSpace(url, {
+        headers: { Authorization: authHeader },
+        signal: controller.signal,
+      })
+    )
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const blob = await response.blob();
+        if (controller.signal.aborted) return;
+        created = URL.createObjectURL(blob);
+        setBlobUrl(created);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) onError();
+      });
+    return () => {
+      controller.abort();
+      if (created) URL.revokeObjectURL(created);
+    };
+  }, [url, authHeader, onError]);
+
+  return authHeader ? blobUrl : url;
+}
+
+interface ThumbnailProps {
+  image: ViewedImage;
+  url: string;
+  authHeader: string | null;
+}
+
+const Thumbnail: FC<ThumbnailProps> = ({ image, url, authHeader }) => {
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
+  const fail = useCallback(() => setFailed(true), []);
+  const src = useImageSrc(url, authHeader, fail);
 
   if (failed) {
     return (
@@ -33,12 +79,11 @@ const Thumbnail: FC<{ image: ViewedImage; url: string }> = ({ image, url }) => {
         title={image.name}
         onClick={() => setOpen(true)}
       >
-        <img
-          src={url}
-          alt={image.name}
-          className="h-14 w-24 object-cover"
-          onError={() => setFailed(true)}
-        />
+        {src ? (
+          <img src={src} alt={image.name} className="h-14 w-24 object-cover" onError={fail} />
+        ) : (
+          <span className="block h-14 w-24 animate-pulse bg-muted" />
+        )}
       </button>
       {/* A dialog, so the conversation stays where it is behind it. */}
       <Dialog open={open} onOpenChange={setOpen}>
@@ -50,7 +95,7 @@ const Thumbnail: FC<{ image: ViewedImage; url: string }> = ({ image, url }) => {
               : 'Current file; it may differ from what the agent saw.'}
           </DialogDescription>
           <img
-            src={url}
+            src={src}
             alt={image.name}
             className="max-h-[75vh] max-w-full justify-self-center object-contain"
           />
@@ -64,7 +109,8 @@ const Thumbnail: FC<{ image: ViewedImage; url: string }> = ({ image, url }) => {
 export const ViewedImageThumbnails: FC<Props> = ({ images, conversationId, serverId }) => {
   const { getClient } = useApi();
   if (images.length === 0) return null;
-  const base = `${getClient(serverId).baseUrl.replace(/\/+$/, '')}/api/v2/conversations/${encodeURIComponent(conversationId)}/files`;
+  const client = getClient(serverId);
+  const base = `${client.baseUrl.replace(/\/+$/, '')}/api/v2/conversations/${encodeURIComponent(conversationId)}/files`;
 
   return (
     <div className="ml-[7px] flex flex-wrap gap-2 border-l border-border py-1 pl-4">
@@ -75,7 +121,9 @@ export const ViewedImageThumbnails: FC<Props> = ({ images, conversationId, serve
           .map(encodeURIComponent)
           .join('/');
         const url = `${base}/${file}`;
-        return <Thumbnail key={`${i}:${url}`} image={image} url={url} />;
+        return (
+          <Thumbnail key={`${i}:${url}`} image={image} url={url} authHeader={client.authHeader} />
+        );
       })}
     </div>
   );
