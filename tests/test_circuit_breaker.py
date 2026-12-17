@@ -487,3 +487,20 @@ class TestRegistry:
         clear_registry()
         b2 = get_breaker("svc")
         assert b1 is not b2
+
+
+def test_half_open_probe_base_exception_releases_probing():
+    """A BaseException (e.g. KeyboardInterrupt) during a HALF_OPEN probe must not deadlock the breaker."""
+    cb = _make_breaker(failure_threshold=1, cooldown=0.0)
+    with pytest.raises(RuntimeError):
+        cb.call(_fail)
+    assert cb.state == CircuitState.OPEN
+
+    def _interrupt():
+        raise KeyboardInterrupt()
+
+    with pytest.raises(KeyboardInterrupt):
+        cb.call(_interrupt)
+
+    assert cb.call(lambda: "recovered") == "recovered"
+    assert cb.state == CircuitState.CLOSED
