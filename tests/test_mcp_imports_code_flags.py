@@ -49,6 +49,11 @@ def test_sticky_code_operand_only_for_shell_c(
             ["-lc", "-o", "posix", "./run.sh", "srv", "API_KEY=sekrit123"],
             ["-lc", "-o", "posix", "./run.sh", "srv", "API_KEY=***"],
         ),
+        # "+o NAME" is an option too; the script is the operand behind it
+        (
+            ["-c", "+o", "posix", "./run.sh", "srv", "API_KEY=sekrit123"],
+            ["-c", "+o", "posix", "./run.sh", "srv", "API_KEY=***"],
+        ),
     ],
 )
 def test_shell_c_operand_ends_after_the_script(args: list[str], shown: list[str]):
