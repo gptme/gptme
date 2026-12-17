@@ -70,15 +70,59 @@ const KNOWN_STATUSES = new Set<SubagentRunStatus>([
 
 // `subagent("id", ...)` / `subagent(agent_id="id", ...)`, not `subagent_wait(...)`
 // or `obj.subagent(...)`.
-const SPAWN_RE = /(?<![\w.])subagent\(\s*(?:agent_id\s*=\s*)?(['"])([^'"\n]+)\1/g;
-const URL_CALL_RE =
-  /(?<![\w.])(?:read_url|screenshot_url|snapshot_url|open_page)\(\s*(?:url\s*=\s*)?(['"])([^'"\n]+)\1/g;
-const SEARCH_CALL_RE = /(?<![\w.])search\(\s*(?:query\s*=\s*)?(['"])([^'"\n]+)\1/g;
+//
+// The string body allows the other quote character, so `search("what's new")`
+// and `search('"exact phrase" docs')` match.
+const STR = String.raw`(['"])((?:\\.|(?!\1)[^\\\n])+)\1`;
+const SPAWN_RE = new RegExp(String.raw`(?<![\w.])subagent\(\s*(?:agent_id\s*=\s*)?${STR}`, 'g');
+const URL_CALL_RE = new RegExp(
+  String.raw`(?<![\w.])(?:read_url|screenshot_url|snapshot_url|open_page)\(\s*(?:url\s*=\s*)?${STR}`,
+  'g'
+);
+const SEARCH_CALL_RE = new RegExp(String.raw`(?<![\w.])search\(\s*(?:query\s*=\s*)?${STR}`, 'g');
 
 const URL_FUNCTIONS = new Set(['read_url', 'screenshot_url', 'snapshot_url', 'open_page']);
 
+/**
+ * Spans of Python source that cannot run a call: comments and plain string
+ * literals (docstrings, examples, `print('read_url("x")')`). f-strings stay
+ * code because their `{...}` parts execute.
+ */
+function nonCodeSpans(code: string): [number, number][] {
+  const spans: [number, number][] = [];
+  let i = 0;
+  while (i < code.length) {
+    const c = code[i];
+    if (c === '#') {
+      const eol = code.indexOf('\n', i);
+      const end = eol < 0 ? code.length : eol;
+      spans.push([i, end]);
+      i = end;
+    } else if (c === '"' || c === "'") {
+      const prefix = /[a-zA-Z]{0,2}$/.exec(code.slice(Math.max(0, i - 2), i))?.[0] ?? '';
+      const quote = code.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
+      let j = i + quote.length;
+      while (j < code.length && !code.startsWith(quote, j)) {
+        if (code[j] === '\\') j++;
+        else if (quote.length === 1 && code[j] === '\n') break;
+        j++;
+      }
+      const end = code.startsWith(quote, j) ? j + quote.length : Math.min(j, code.length);
+      if (!/f/i.test(prefix)) spans.push([i, end]);
+      i = end;
+    } else {
+      i++;
+    }
+  }
+  return spans;
+}
+
 function matches(re: RegExp, code: string): string[] {
-  return Array.from(code.matchAll(re), (m) => m[2].trim()).filter(Boolean);
+  const spans = nonCodeSpans(code);
+  return Array.from(code.matchAll(re))
+    .filter((m) => !spans.some(([start, end]) => m.index >= start && m.index < end))
+    .map((m) => m[2].trim())
+    .filter(Boolean);
 }
 
 function stringKwarg(call: ToolUse, key: string): string | null {
@@ -155,7 +199,9 @@ export function buildConversationSummary(
   // Spawns and completions are interleaved in log order, so walk both together.
   const events: { index: number; apply: () => void }[] = [];
 
-  for (const { call, messageIndex } of executedToolCalls(messages, logOffset)) {
+  for (const { call, messageIndex, denied } of executedToolCalls(messages, logOffset)) {
+    // A denied call never ran: it spawned nothing and retrieved nothing.
+    if (denied) continue;
     for (const agentId of spawnedAgentIds(call)) {
       events.push({
         index: messageIndex,

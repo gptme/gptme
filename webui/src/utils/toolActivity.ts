@@ -20,6 +20,8 @@ export interface ExecutedToolCall {
   /** Absolute log index of the assistant message that made the call. */
   messageIndex: number;
   timestamp?: string;
+  /** The tool's policy or the user refused the call, so nothing ran. */
+  denied: boolean;
 }
 
 /**
@@ -46,29 +48,34 @@ export function executedToolCalls(messages: Message[], logOffset = 0): ExecutedT
       resultMessages.push(messages[next]);
       next++;
     }
-    const remainingByTool = new Map<string, number>();
+    // Per tool, one entry per result in log order: true when the call was denied.
+    const resultsByTool = new Map<string, boolean[]>();
     for (const result of resultMessages) {
       const tool = result.metadata?.tool?.toLowerCase();
-      if (tool) remainingByTool.set(tool, (remainingByTool.get(tool) ?? 0) + 1);
+      if (!tool) continue;
+      const queue = resultsByTool.get(tool) ?? [];
+      queue.push(result.metadata?.tool_status === 'denied');
+      resultsByTool.set(tool, queue);
     }
     const identifiedResultCount = resultMessages.filter((result) => result.call_id).length;
-    let fallbackCount = remainingByTool.size > 0 ? 0 : identifiedResultCount;
-    if (fallbackCount === 0 && remainingByTool.size === 0) {
+    let fallbackCount = resultsByTool.size > 0 ? 0 : identifiedResultCount;
+    if (fallbackCount === 0 && resultsByTool.size === 0) {
       fallbackCount =
         next < messages.length && messages[next].role === 'assistant' ? resultMessages.length : 0;
     }
 
     for (const call of parsedCalls) {
       const tool = call.tool.toLowerCase();
-      const matchingResults = remainingByTool.get(tool) ?? 0;
-      if (matchingResults > 0) {
-        remainingByTool.set(tool, matchingResults - 1);
+      let denied = false;
+      const queue = resultsByTool.get(tool);
+      if (queue && queue.length > 0) {
+        denied = queue.shift() === true;
       } else if (fallbackCount > 0) {
         fallbackCount--;
       } else {
         continue;
       }
-      calls.push({ call, messageIndex: logOffset + index, timestamp: message.timestamp });
+      calls.push({ call, messageIndex: logOffset + index, timestamp: message.timestamp, denied });
     }
   }
 

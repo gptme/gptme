@@ -5,8 +5,10 @@ import type { Artifact } from '@/types/artifact';
 const mockListArtifacts = jest.fn();
 const mockOpenArtifactsPanel = jest.fn();
 
+const mockUseArtifactsApi = jest.fn((_serverId?: string) => ({ listArtifacts: mockListArtifacts }));
+
 jest.mock('@/utils/artifactsApi', () => ({
-  useArtifactsApi: () => ({ listArtifacts: mockListArtifacts }),
+  useArtifactsApi: (serverId?: string) => mockUseArtifactsApi(serverId),
 }));
 
 jest.mock('@/stores/sidebar', () => ({
@@ -68,5 +70,43 @@ describe('ConversationSummary', () => {
     render(<ConversationSummary conversationId="conv-1" />);
     fireEvent.click(screen.getByRole('button', { name: 'Conversation summary' }));
     expect(await screen.findByText('Couldn’t load outputs')).toHaveAttribute('title', 'boom');
+  });
+
+  it('keeps the refresh failure visible when an earlier load succeeded', async () => {
+    mockListArtifacts.mockResolvedValueOnce([artifact('a1', 'first.md', '2026-12-01T00:00:00Z')]);
+    render(<ConversationSummary conversationId="conv-1" />);
+    const trigger = screen.getByRole('button', { name: 'Conversation summary' });
+    fireEvent.click(trigger);
+    expect(await screen.findByText('first.md')).toBeTruthy();
+
+    fireEvent.click(trigger);
+    await waitFor(() => expect(screen.queryByTestId('conversation-summary')).toBeNull());
+    mockListArtifacts.mockRejectedValueOnce(new Error('500'));
+    fireEvent.click(trigger);
+    expect(await screen.findByText(/Couldn’t refresh outputs/)).toHaveAttribute('title', '500');
+  });
+
+  it("never shows another conversation's outputs after a chat switch", async () => {
+    mockListArtifacts.mockResolvedValueOnce([artifact('a1', 'chat-a.md', '2026-12-01T00:00:00Z')]);
+    const { rerender } = render(<ConversationSummary conversationId="conv-a" />);
+    const trigger = screen.getByRole('button', { name: 'Conversation summary' });
+    fireEvent.click(trigger);
+    expect(await screen.findByText('chat-a.md')).toBeTruthy();
+    fireEvent.click(trigger);
+    await waitFor(() => expect(screen.queryByTestId('conversation-summary')).toBeNull());
+
+    mockListArtifacts.mockRejectedValueOnce(new Error('down'));
+    rerender(<ConversationSummary conversationId="conv-b" />);
+    fireEvent.click(trigger);
+    expect(await screen.findByText('Couldn’t load outputs')).toBeTruthy();
+    expect(screen.queryByText('chat-a.md')).toBeNull();
+  });
+
+  it('requests outputs from the server that owns the conversation', async () => {
+    mockListArtifacts.mockResolvedValue([]);
+    render(<ConversationSummary conversationId="conv-1" serverId="remote-2" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Conversation summary' }));
+    await screen.findByText('No outputs yet');
+    expect(mockUseArtifactsApi).toHaveBeenCalledWith('remote-2');
   });
 });

@@ -13,6 +13,8 @@ import { useArtifactsApi } from '@/utils/artifactsApi';
 
 interface ArtifactsPanelProps {
   conversationId: string;
+  /** Server that owns the conversation; defaults to the primary server. */
+  serverId?: string;
 }
 
 function getAttachmentRelativePath(sourcePath: string): string {
@@ -82,7 +84,7 @@ function formatCreatedAt(createdAt: string): string {
   return formatDistanceToNow(createdDate, { addSuffix: true });
 }
 
-export function ArtifactsPanel({ conversationId }: ArtifactsPanelProps) {
+export function ArtifactsPanel({ conversationId, serverId }: ArtifactsPanelProps) {
   const [artifacts, setArtifacts] = useState<Artifact[]>([]);
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   const [showDiff, setShowDiff] = useState(false);
@@ -92,7 +94,7 @@ export function ArtifactsPanel({ conversationId }: ArtifactsPanelProps) {
   // no visible change, so effects that wait for a load key on this instead.
   const [loadsSettled, setLoadsSettled] = useState(0);
 
-  const { listArtifacts } = useArtifactsApi();
+  const { listArtifacts } = useArtifactsApi(serverId);
   const fetchControllerRef = useRef<AbortController | null>(null);
 
   const loadArtifacts = useCallback(

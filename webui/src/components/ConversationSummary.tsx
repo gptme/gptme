@@ -26,6 +26,8 @@ const RECENT_LIMIT = 3;
 
 interface Props {
   conversationId: string;
+  /** Server that owns the conversation; defaults to the primary server. */
+  serverId?: string;
 }
 
 /**
@@ -100,12 +102,16 @@ const SeeAll: FC<{ onSelect: () => void; children: ReactNode }> = ({ onSelect, c
   </button>
 );
 
-function useOutputs(conversationId: string, open: boolean) {
-  const { listArtifacts } = useArtifactsApi();
+function useOutputs(conversationId: string, serverId: string | undefined, open: boolean) {
+  const { listArtifacts } = useArtifactsApi(serverId);
+  // Outputs are tagged with the conversation and server they came from, so a
+  // sidebar that stays mounted across a chat switch never shows another chat's.
+  const scope = `${serverId ?? ''}\u0000${conversationId}`;
   const [state, setState] = useState<{
+    scope: string;
     artifacts: Artifact[] | null;
     error: string | null;
-  }>({ artifacts: null, error: null });
+  }>({ scope, artifacts: null, error: null });
 
   // Fetch on every open: outputs change as the agent works, and a closed
   // popover should cost nothing.
@@ -114,19 +120,20 @@ function useOutputs(conversationId: string, open: boolean) {
     const controller = new AbortController();
     listArtifacts(conversationId, controller.signal)
       .then((artifacts) => {
-        if (!controller.signal.aborted) setState({ artifacts, error: null });
+        if (!controller.signal.aborted) setState({ scope, artifacts, error: null });
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
         setState((prev) => ({
-          artifacts: prev.artifacts,
+          scope,
+          artifacts: prev.scope === scope ? prev.artifacts : null,
           error: err instanceof Error ? err.message : 'Failed to load outputs',
         }));
       });
     return () => controller.abort();
-  }, [conversationId, listArtifacts, open]);
+  }, [conversationId, listArtifacts, open, scope]);
 
-  return state;
+  return state.scope === scope ? state : { scope, artifacts: null, error: null };
 }
 
 function subagentDetail(summary: SubagentSummary): string {
@@ -153,7 +160,7 @@ function safeHttpUrl(value: string): string | null {
   }
 }
 
-export const ConversationSummary: FC<Props> = ({ conversationId }) => {
+export const ConversationSummary: FC<Props> = ({ conversationId, serverId }) => {
   const [open, setOpen] = useState(false);
   const conversation = conversations$[conversationId];
   const log = use$(conversation?.data.log) as Message[] | undefined;
@@ -165,7 +172,7 @@ export const ConversationSummary: FC<Props> = ({ conversationId }) => {
     () => (open ? buildConversationSummary(log ?? [], logOffset) : null),
     [open, log, logOffset]
   );
-  const outputs = useOutputs(conversationId, open);
+  const outputs = useOutputs(conversationId, serverId, open);
 
   const select = (action: () => void) => {
     setOpen(false);
@@ -210,9 +217,13 @@ export const ConversationSummary: FC<Props> = ({ conversationId }) => {
           count={outputs.artifacts?.length ?? null}
         >
           {outputs.artifacts === null && !outputs.error && <Empty>Loading…</Empty>}
-          {outputs.error && outputs.artifacts === null && (
+          {outputs.error && (
             <Empty>
-              <span title={outputs.error}>Couldn’t load outputs</span>
+              <span title={outputs.error}>
+                {outputs.artifacts === null
+                  ? 'Couldn’t load outputs'
+                  : 'Couldn’t refresh outputs; showing the last loaded list'}
+              </span>
             </Empty>
           )}
           {outputs.artifacts?.length === 0 && <Empty>No outputs yet</Empty>}

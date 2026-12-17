@@ -8,9 +8,11 @@ import { rightSidebarPanels } from './rightSidebarPanels';
 
 interface Props {
   conversationId: string;
+  /** Server that owns the conversation; defaults to the primary server. */
+  serverId?: string;
 }
 
-export const RightSidebar: FC<Props> = ({ conversationId }) => {
+export const RightSidebar: FC<Props> = ({ conversationId, serverId }) => {
   const activeTab = use$(rightSidebarActiveTab$);
 
   const handleTabSelect = (tabId: string) => {
@@ -27,7 +29,7 @@ export const RightSidebar: FC<Props> = ({ conversationId }) => {
     <div className="flex h-full w-12 flex-col border-l bg-background p-1">
       {/* Independent of the selected tab: the summary only opens or focuses one. */}
       <div className="mb-1 flex justify-center border-b pb-1">
-        <ConversationSummary conversationId={conversationId} />
+        <ConversationSummary conversationId={conversationId} serverId={serverId} />
       </div>
       <NavigationIcons
         navItems={rightSidebarPanels.filter((panel) => !panel.hidden)}

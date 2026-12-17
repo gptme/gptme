@@ -144,4 +144,66 @@ describe('buildConversationSummary', () => {
     ]);
     expect(summary.sources.map((s) => s.count)).toEqual([1]);
   });
+
+  it('lists searches whose query contains the other quote character', () => {
+    const summary = buildConversationSummary([
+      user('go'),
+      assistant(
+        ipython(
+          'search("what\'s new in python 3.14")\nsearch(\'"gptme agents" docs\')\nsearch(query="it\'s fine")'
+        )
+      ),
+      result('ok'),
+    ]);
+    expect(summary.sources.map((s) => [s.kind, s.value]).sort()).toEqual(
+      [
+        ['search', "what's new in python 3.14"],
+        ['search', '"gptme agents" docs'],
+        ['search', "it's fine"],
+      ].sort()
+    );
+  });
+
+  it('ignores calls that only appear in comments or string literals', () => {
+    const summary = buildConversationSummary([
+      user('go'),
+      assistant(
+        ipython(
+          [
+            '# read_url("https://commented.example")',
+            '# subagent("ghost", "never spawned")',
+            'print("search(\'in a string\')")',
+            '"""',
+            'read_url("https://docstring.example")',
+            '"""',
+            'read_url("https://real.example")  # trailing comment',
+            'x = f"{search(\'in an f-string\')}"',
+          ].join('\n')
+        )
+      ),
+      result('ok'),
+    ]);
+    expect(summary.subagents).toEqual([]);
+    expect(summary.sources.map((s) => s.value).sort()).toEqual([
+      'https://real.example',
+      'in an f-string',
+    ]);
+  });
+
+  it('skips calls the user or policy denied', () => {
+    const denied = (tool: string): Message => ({
+      role: 'system',
+      content: 'Execution denied',
+      metadata: { tool, tool_status: 'denied' },
+    });
+    const summary = buildConversationSummary([
+      user('go'),
+      assistant(ipython('subagent("blocked", "x")\nread_url("https://blocked.example")')),
+      denied('ipython'),
+      assistant(ipython('read_url("https://ran.example")')),
+      result('ok'),
+    ]);
+    expect(summary.subagents).toEqual([]);
+    expect(summary.sources.map((s) => s.value)).toEqual(['https://ran.example']);
+  });
 });
