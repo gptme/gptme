@@ -422,7 +422,7 @@ def test_cleanup_worktree_without_repo_path(git_repo: Path, tmp_path: Path):
         cwd=git_repo,
         capture_output=True,
         text=True,
-        check=False,
+        check=True,
     )
     assert branch not in result.stdout, (
         "Worktree branch should be deleted when repo_path is omitted"
