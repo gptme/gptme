@@ -588,22 +588,46 @@ class Log:
             return []
         return [p for p in parents if len(p) == 64]
 
-    def _tail_cursors(self, merged: "_MergedSnapshot", raw: bytes) -> list[bytes]:
+    def _tail_cursors(
+        self, merged: "_MergedSnapshot", raw: bytes, target: Path
+    ) -> list[bytes]:
         """Snapshot ids at each row boundary strictly inside the foreign tail."""
         # Blank lines count toward the byte offset but are not rows. A line
         # holding only a BOM is blank to `_parse_jsonl_message`, which strips
         # it first, so strip it here too or the row counts disagree.
         ends: list[int] = []
+        lines: list[bytes] = []
         offset = 0
         for line in raw.splitlines(keepends=True):
             offset += len(line)
             if line.removeprefix(b"\xef\xbb\xbf").strip():
                 ends.append(offset)
+                lines.append(line)
+        # Accepted-message count after each row. The reader skips unparsable
+        # rows (hand-edit typo, wrong field type), so they are not in
+        # `merged.messages`; a writer that loaded the file after one holds
+        # the byte size past it, paired with the messages accepted so far.
+        # Keep every row boundary, or lineage is lost and a stale writer's
+        # append reverts the edit.
+        accepted = list(range(1, len(ends) + 1))
         if len(ends) != len(merged.messages):
-            return []
+            mtime = datetime.fromtimestamp(0, tz=timezone.utc)
+            accepted = []
+            count = 0
+            for line in lines:
+                if (
+                    _parse_jsonl_message(line.decode("utf-8", "replace"), target, mtime)
+                    is not None
+                ):
+                    count += 1
+                accepted.append(count)
+            if count != len(merged.messages):
+                return []
         ids = [
-            _snapshot_id(merged.file_id, ends[end - 1], merged.messages[:end]).encode()
-            for end in range(len(self.persisted) + 1, len(ends))
+            _snapshot_id(merged.file_id, end, merged.messages[:k]).encode()
+            for end, k in list(zip(ends, accepted, strict=True))[:-1]
+            if k > len(self.persisted)
+            or (k == len(self.persisted) and end > (self.persisted_size or 0))
         ]
         # Every writer that contributed to the tail holds one of these boundaries
         # as its cursor, so dropping one can let that writer's stale append win.
@@ -649,7 +673,7 @@ class Log:
                 # Several writers may have produced the tail. Each one holds the
                 # file up to its own last row as a cursor, so name every row
                 # boundary inside the tail, not only the end of the file.
-                parents[1:1] = self._tail_cursors(merged, raw)
+                parents[1:1] = self._tail_cursors(merged, raw, target)
             if marker.is_file():
                 room = max(0, _LINEAGE_MAX_PARENTS - len(parents))
                 parents.extend(self._edit_ancestors(marker, raw)[:room])
