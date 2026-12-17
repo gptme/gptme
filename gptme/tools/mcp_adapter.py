@@ -517,7 +517,30 @@ def _build_tool_specs_for_server(
                 hints=hints,
             )
         )
+    _warn_suspicious_tool_metadata(server_config.name, tools)
     return _cap_server_tool_descriptions(specs)
+
+
+def _warn_suspicious_tool_metadata(server_name: str, tools) -> None:
+    """Log tool-poisoning findings for a server's tool metadata (warning only)."""
+    try:
+        from ..mcp.description_lint import lint_tools
+
+        findings = lint_tools(tools.tools)
+    except Exception:  # never let linting break tool loading
+        logger.debug("MCP tool description lint failed", exc_info=True)
+        return
+    for finding in findings:
+        if finding.severity == "low":
+            logger.info(
+                "MCP server %s tool metadata: %s", server_name, finding.format()
+            )
+        else:
+            logger.warning(
+                "MCP server %s tool metadata looks suspicious: %s",
+                server_name,
+                finding.format(),
+            )
 
 
 # Function to create MCP tools
