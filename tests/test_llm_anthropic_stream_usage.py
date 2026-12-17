@@ -516,3 +516,83 @@ def test_incomplete_tool_stream_still_retries(monkeypatch, missing_terminal):
     assert [(c.tool, c.call_id, c.kwargs) for c in calls] == [
         ("complete", "toolu_01", {})
     ]
+
+
+@pytest.mark.parametrize(
+    ("stop_reason", "expected_incomplete"),
+    [
+        ("max_tokens", True),
+        ("model_context_window_exceeded", True),
+        ("end_turn", False),
+    ],
+)
+def test_stream_marks_truncated_response_incomplete(
+    monkeypatch, stop_reason, expected_incomplete
+):
+    """Streaming must set metadata['incomplete'] = True on truncated stop reasons."""
+    events = [
+        {
+            "type": "message_start",
+            "message": {
+                "id": "msg_trunc",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-4-6",
+                "content": [],
+                "stop_reason": None,
+                "stop_sequence": None,
+                "usage": {"input_tokens": 10, "output_tokens": 0},
+            },
+        },
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "text", "text": ""},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": "Partial answer"},
+        },
+        {"type": "content_block_stop", "index": 0},
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+            "usage": {"output_tokens": 42},
+        },
+        {"type": "message_stop"},
+    ]
+
+    def handler(_request):
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=_sse(events),
+        )
+
+    client = anthropic.Anthropic(
+        api_key="sk-test",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        max_retries=0,
+    )
+    monkeypatch.setattr(llm_anthropic, "_anthropic", client)
+
+    gen = llm_anthropic.stream(
+        [Message("system", "sys"), Message("user", "hi")],
+        "claude-sonnet-4-6",
+        None,
+    )
+    chunks: list[str] = []
+    metadata = None
+    try:
+        while True:
+            chunks.append(next(gen))
+    except StopIteration as stop:
+        metadata = stop.value
+
+    assert "".join(chunks) == "Partial answer"
+    if expected_incomplete:
+        assert metadata is not None
+        assert metadata.get("incomplete") is True
+    else:
+        assert not (metadata or {}).get("incomplete")
