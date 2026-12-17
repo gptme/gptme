@@ -1945,6 +1945,17 @@ def _check_plugins(verbose: bool = False) -> list[CheckResult]:
 
     results: list[CheckResult] = []
     _, enabled = get_config().get_plugin_config()
+    # Config resolves an empty allowlist to None ("all"), so [] only comes
+    # from ``[plugins] disabled = true``.
+    if enabled == []:
+        results.append(
+            CheckResult(
+                name="Plugin: config",
+                status=CheckStatus.OK,
+                message="All plugins disabled by [plugins] disabled = true",
+            )
+        )
+        return results
     enabled_normalized = (
         {_normalize(name) for name in enabled} if enabled is not None else None
     )

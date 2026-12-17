@@ -465,6 +465,8 @@ This file currently supports a few options:
       paths = ["./plugins", "~/.config/gptme/plugins"]
       enabled = ["my_project_plugin"]
 
+  ``enabled = []`` (or omitting ``enabled``) enables all discovered plugins. Use ``disabled = true`` to load no plugins. See :doc:`plugins`.
+
 - ``agent``, a dictionary for agent-specific settings. This is primarily used by autonomous agents like gptme-bob. Example:
 
   .. code-block:: toml

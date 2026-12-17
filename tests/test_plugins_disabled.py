@@ -1,0 +1,160 @@
+"""Tests for the ``[plugins] disabled`` off switch.
+
+``enabled = []`` means "all discovered plugins" (same as omitting it). These
+tests pin that unchanged behaviour and cover the explicit off switch,
+``[plugins] disabled = true``.
+"""
+
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from gptme.cli.doctor import _check_plugins
+from gptme.config import Config, set_config
+from gptme.config.user import load_user_config
+from gptme.plugins import _plugin_cache, get_plugin_tool_modules
+from gptme.plugins.registry import clear_registry, discover_all_plugins
+
+
+@pytest.fixture
+def env(tmp_path, isolate_user_config, monkeypatch):
+    """Temp user config dir + workspace + a folder plugin ``fake_folder``."""
+    user_cfg = isolate_user_config
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    plugin = tmp_path / "plugdir" / "fake_folder"
+    (plugin / "tools").mkdir(parents=True)
+    (plugin / "__init__.py").write_text("")
+    (plugin / "tools" / "__init__.py").write_text("")
+    (plugin / "tools" / "fake_tool.py").write_text("")
+    monkeypatch.chdir(ws)
+
+    e = SimpleNamespace(user_cfg=user_cfg, ws=ws, plugdir=plugin.parent)
+
+    def write_user(body: str = "") -> None:
+        user_cfg.write_text(f'[plugins]\npaths = ["{e.plugdir.as_posix()}"]\n{body}')
+
+    def write_project(body: str) -> None:
+        (ws / "gptme.toml").write_text("[plugins]\n" + body)
+
+    def load() -> Config:
+        cfg = Config.from_workspace(ws)
+        set_config(cfg)
+        return cfg
+
+    def loaded(cfg: Config) -> list[str]:
+        paths, enabled = cfg.get_plugin_config()
+        clear_registry()
+        return sorted(
+            p.name
+            for p in discover_all_plugins(
+                folder_paths=paths or None, enabled_plugins=enabled
+            )
+        )
+
+    e.write_user = write_user
+    e.write_project = write_project
+    e.load = load
+    e.loaded = loaded
+    return e
+
+
+def test_empty_enabled_still_means_all_plugins(env):
+    env.write_user("enabled = []\n")
+    cfg = env.load()
+    assert cfg.get_plugin_config()[1] is None
+    names = env.loaded(cfg)
+    assert "fake_folder" in names
+    # entry-point plugins bundled with gptme are loaded too
+    assert "auto_snapshots" in names
+
+
+def test_user_disabled_loads_no_plugins(env):
+    env.write_user("disabled = true\n")
+    cfg = env.load()
+    assert cfg.get_plugin_config()[1] == []
+    assert env.loaded(cfg) == []
+
+
+def test_disabled_wins_over_allowlist(env):
+    env.write_user('enabled = ["fake_folder"]\ndisabled = true\n')
+    cfg = env.load()
+    assert env.loaded(cfg) == []
+
+
+def test_folder_tool_loader_honours_empty_allowlist(env):
+    env.write_user("disabled = true\n")
+    cfg = env.load()
+    paths, enabled = cfg.get_plugin_config()
+    _plugin_cache.clear()
+    assert get_plugin_tool_modules(paths, enabled_plugins=None)  # sanity: found
+    _plugin_cache.clear()
+    assert get_plugin_tool_modules(paths, enabled_plugins=enabled) == []
+
+
+def test_project_disabled_requires_trust(env, monkeypatch):
+    from gptme.config import trust as trust_mod
+
+    monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
+    env.write_user("")
+    env.write_project("disabled = true\n")
+    cfg = env.load()
+    # untrusted project: withheld, plugins still load
+    assert cfg.project.plugins.disabled is False
+    assert "fake_folder" in env.loaded(cfg)
+
+
+def test_trusted_project_disabled_loads_no_plugins(env, monkeypatch):
+    from gptme.config import trust as trust_mod
+
+    env.write_user("")
+    env.write_project("disabled = true\n")
+    cfg = env.load()
+    project = trust_mod.trust_source(cfg.project)
+    trust_mod._record(
+        trust_mod.compute_project_hash(project), approved=True, workspace=env.ws
+    )
+    assert "plugin_disabled" in trust_mod.project_trust_content(project)
+    trust_mod._session_decisions.clear()
+    cfg = env.load()
+    assert cfg.project.plugins.disabled is True
+    assert env.loaded(cfg) == []
+
+
+def test_invalid_disabled_value_rejected_user(env):
+    env.write_user('disabled = "yes"\n')
+    with pytest.raises(ValueError, match="plugins.disabled"):
+        load_user_config(str(env.user_cfg))
+
+
+def test_invalid_disabled_value_rejected_project(env):
+    env.write_user("")
+    env.write_project('disabled = "yes"\n')
+    with pytest.raises(ValueError, match="plugins.disabled"):
+        Config.from_workspace(env.ws)
+
+
+def test_doctor_reports_disabled(env):
+    env.write_user("disabled = true\n")
+    env.load()
+    results = _check_plugins()
+    assert [r.name for r in results] == ["Plugin: config"]
+    assert "disabled" in results[0].message
+
+
+def test_local_config_empty_enabled_overrides_allowlist(env):
+    """config.local.toml ``enabled = []`` replaces a config.toml allowlist with 'all'."""
+    env.user_cfg.write_text(
+        f'[plugins]\npaths = ["{env.plugdir.as_posix()}"]\nenabled = ["fake_folder"]\n'
+    )
+    (env.user_cfg.parent / "config.local.toml").write_text("[plugins]\nenabled = []\n")
+    cfg = env.load()
+    assert cfg.get_plugin_config()[1] is None
+    assert "auto_snapshots" in env.loaded(cfg)
+
+
+def test_replace_keeps_plugins_config_fields(env):
+    env.write_user("disabled = true\n")
+    cfg = env.load()
+    assert replace(cfg.user.plugins, paths=[]).disabled is True

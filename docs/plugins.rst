@@ -48,6 +48,18 @@ Plugins can be configured at two levels:
    # Optional: only enable specific plugins (empty = all discovered)
    enabled = ["my_plugin", "another_plugin"]
 
+   # Optional: load no plugins at all (default: false)
+   # disabled = true
+
+.. note::
+
+   An empty ``enabled`` list means **all** discovered plugins are enabled, the
+   same as leaving ``enabled`` out. It does *not* disable plugins, and neither
+   does ``paths = []`` (entry-point plugins from installed packages are still
+   loaded). To load no plugins, set ``disabled = true``. ``disabled = true`` in
+   either the user or the project config turns plugins off; a project cannot
+   turn plugins back on.
+
 Project-level plugin paths are relative to the workspace root.
 
 Plugin-owned config lives under ``[plugin.<name>]``. For example:

@@ -1012,9 +1012,16 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
             f"Invalid config {_blame('plugins')}: [plugins] should be a table, "
             f"got {type(plugins_data).__name__}"
         )
+    plugins_disabled = plugins_data.get("disabled", False)
+    if not isinstance(plugins_disabled, bool):
+        raise InvalidConfigError(
+            f"Invalid config {_blame('plugins', 'disabled')}: plugins.disabled "
+            f"must be a boolean, got {type(plugins_disabled).__name__}"
+        )
     plugins = PluginsConfig(
         paths=_str_list("plugins", "paths", plugins_data),
         enabled=_str_list("plugins", "enabled", plugins_data),
+        disabled=plugins_disabled,
     )
 
     # Extract plugin-prefixed keys (e.g., [plugin.retrieval] -> plugin["retrieval"])

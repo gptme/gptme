@@ -133,6 +133,10 @@ def _sensitive_extras(project: ProjectConfig) -> dict:
         # The user allowlist and the project allowlist are unioned, so a project
         # list can widen what the user opted into.
         extras["plugin_enabled"] = list(project.plugins.enabled)
+    if project.plugins.disabled:
+        # Switching plugins off changes what runs, so it is approved like the
+        # other plugin settings.
+        extras["plugin_disabled"] = True
     if project.rag.enabled:
         extras["rag"] = dataclasses.asdict(project.rag)
     return extras
@@ -193,6 +197,8 @@ def _project_lines(content: dict) -> list[str]:
         f"  plugin enabled (widens the allowlist): {name}"
         for name in content.get("plugin_enabled", [])
     )
+    if content.get("plugin_disabled"):
+        lines.append("  plugins disabled: true (loads no plugins)")
     lines.extend(
         f"  env: {key}={value}" for key, value in content.get("env", {}).items()
     )
@@ -614,7 +620,9 @@ def withhold_untrusted(project: ProjectConfig) -> ProjectConfig:
         project,
         env={},
         mcp=mcp,
-        plugins=dataclasses.replace(project.plugins, paths=[], enabled=[]),
+        plugins=dataclasses.replace(
+            project.plugins, paths=[], enabled=[], disabled=False
+        ),
         rag=dataclasses.replace(project.rag, enabled=False),
         _untrusted_original=project,
     )

@@ -166,6 +166,11 @@ class Config:
         also constrains plugins discovered from project paths, so a project
         cannot silently load plugins the user hasn't opted into. To allow a
         project's plugins under a user allowlist, add them to either list.
+
+        ``[plugins] disabled = true`` in either layer turns plugins off: the
+        allowlist is returned as ``[]``, which the loaders treat as "no
+        plugins" (as opposed to ``None``, "all plugins"). A project can only
+        switch plugins off this way, never back on.
         """
         paths: list[Path] = []
         enabled: list[str] = []
@@ -191,9 +196,19 @@ class Config:
                 _add_path(path)
             enabled.extend(self.project.plugins.enabled)
 
+        # Explicit off switch (user or project layer) wins over any allowlist.
+        if self.plugins_disabled():
+            return paths, []
+
         # Dedupe enabled, preserving order. Empty => None (all plugins enabled).
         deduped_enabled = list(dict.fromkeys(enabled))
         return paths, (deduped_enabled or None)
+
+    def plugins_disabled(self) -> bool:
+        """True if ``[plugins] disabled = true`` is set in the user or project config."""
+        if self.user.plugins.disabled:
+            return True
+        return bool(self.project and self.project.plugins.disabled)
 
     def get_env(self, key: str, default: str | None = None) -> str | None:
         """Gets an environment variable, checks the config file if it's not set in the environment.
