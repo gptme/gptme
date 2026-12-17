@@ -101,7 +101,7 @@ def _conversation_config_response(
     config = _redact_conversation_config(chat_config.to_dict())
     if chat_config._degraded or chat_config._logdir is None:
         config["degraded"] = True
-        config["error"] = (
+        config["degraded_reason"] = (
             "Saved chat config is read-only; repair config.toml before resuming "
             "or changing settings"
         )

@@ -308,7 +308,9 @@ def test_recovery_config_response_exposes_read_only_state(client, logs, raw):
     response = client.get("/api/v2/conversations/c/config")
     assert response.status_code == 200
     assert response.json["degraded"] is True
-    assert "repair config.toml" in response.json["error"]
+    assert "repair config.toml" in response.json["degraded_reason"]
+    # A 200 body must not carry the ErrorResponse ``error`` key.
+    assert "error" not in response.json
     # Even explicitly replacing a dropped field must not silently save other defaults.
     response = client.patch(
         "/api/v2/conversations/c/config", json={"chat": {"temperature": 0.5}}

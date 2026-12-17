@@ -858,7 +858,7 @@ class ConversationConfigResponse(BaseModel):
         False,
         description="Recovered defaults are read-only until config.toml is repaired",
     )
-    error: str | None = Field(
+    degraded_reason: str | None = Field(
         None, description="Recovery instructions for degraded config"
     )
     env: dict[str, str] | None = Field(None, description="Environment overrides")
