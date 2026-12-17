@@ -22,6 +22,7 @@ export const ConversationMinimap: FC<Props> = ({ ticks, getPreview, onJump }) =>
   const [active, setActive] = useState<number | null>(null);
   const [focusIndex, setFocusIndex] = useState(0);
   const buttonsRef = useRef<(HTMLButtonElement | null)[]>([]);
+  const toolbarRef = useRef<HTMLDivElement>(null);
 
   if (ticks.length === 0) return null;
 
@@ -61,10 +62,13 @@ export const ConversationMinimap: FC<Props> = ({ ticks, getPreview, onJump }) =>
       style={{ bottom: 'max(10rem, var(--composer-height, 0px))' }}
       onMouseLeave={() => setActive(null)}
     >
+      {/* Ticks shrink to 3px; past that (very long chats) the rail scrolls
+          without a visible scrollbar, and focus scrolls the active tick in. */}
       <div
+        ref={toolbarRef}
         role="toolbar"
         aria-orientation="vertical"
-        className="flex max-h-full min-h-0 flex-col"
+        className="flex max-h-full min-h-0 flex-col overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         onKeyDown={handleKeyDown}
       >
         {ticks.map((tick, i) => {
@@ -111,7 +115,12 @@ export const ConversationMinimap: FC<Props> = ({ ticks, getPreview, onJump }) =>
           role="tooltip"
           data-testid="minimap-preview"
           className="pointer-events-none absolute left-8 w-72 -translate-y-1/2 rounded-md border bg-popover p-3 text-xs text-popover-foreground shadow-md"
-          style={{ top: activeButton.offsetTop + activeButton.offsetHeight / 2 }}
+          style={{
+            top:
+              activeButton.offsetTop -
+              (toolbarRef.current?.scrollTop ?? 0) +
+              activeButton.offsetHeight / 2,
+          }}
         >
           <p className="line-clamp-3 font-medium">{preview.user || '(empty message)'}</p>
           {preview.reply && (

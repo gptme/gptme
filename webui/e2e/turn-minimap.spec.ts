@@ -1,20 +1,21 @@
 import { test, expect, type Page } from '@playwright/test';
 
-async function openDemoChat(page: Page) {
+async function openDemoChat(page: Page, nth = 0) {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/chat?demo=1');
-  await page.getByTestId('conversation-title').first().click();
+  await page.getByTestId('conversation-title').nth(nth).click();
   await expect(page).toHaveURL(/\/chat\/[^?]+/);
 }
 
 test('minimap has one tick per user turn; hover previews, click jumps', async ({ page }) => {
-  await openDemoChat(page);
+  // The longer demo chat opens at the tail and is taller than the viewport.
+  await openDemoChat(page, 1);
   const ticks = page.getByTestId('minimap-tick');
   await expect(ticks.first()).toBeVisible();
-  const count = await ticks.count();
-  expect(count).toBeGreaterThan(0);
+  expect(await ticks.count()).toBeGreaterThan(1);
 
   const viewport = page.getByTestId('message-scroll-viewport');
+  await expect.poll(() => viewport.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
   const scrollBefore = await viewport.evaluate((el) => el.scrollTop);
 
   // Hover previews without moving the conversation.
@@ -26,9 +27,9 @@ test('minimap has one tick per user turn; hover previews, click jumps', async ({
 
   // Activating the first tick brings the first user message to the top.
   await ticks.first().click();
-  await expect
-    .poll(() => viewport.evaluate((el) => el.scrollTop))
-    .toBeLessThanOrEqual(scrollBefore);
+  await expect.poll(() => viewport.evaluate((el) => el.scrollTop)).toBeLessThan(scrollBefore);
+
+  await expect(page.getByRole('button', { name: 'Scroll to bottom' })).toBeVisible();
 
   await page.mouse.move(640, 400);
   await expect(preview).toBeHidden();
@@ -57,4 +58,14 @@ test('minimap is hidden on narrow screens', async ({ page }) => {
   await openDemoChat(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByTestId('conversation-minimap')).toBeHidden();
+});
+
+test('jumping to a turn that lands at the tail keeps auto-scroll on', async ({ page }) => {
+  // The one-turn demo chat fits the viewport, so the jump cannot move it.
+  await openDemoChat(page, 0);
+  const ticks = page.getByTestId('minimap-tick');
+  await expect(ticks.first()).toBeVisible();
+  await ticks.last().click();
+  await page.waitForTimeout(200);
+  await expect(page.getByRole('button', { name: 'Scroll to bottom' })).toBeHidden();
 });

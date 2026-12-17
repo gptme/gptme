@@ -611,13 +611,19 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   );
   const jumpToTurn = useCallback(
     (tick: TurnTick) => {
-      // A jump is a deliberate scroll away from the tail: stop streaming from
-      // pulling the viewport back down.
-      autoScrollAborted$.set(true);
-      isScrolledUp$.set(true);
       virtualizerRef.current.scrollToIndex(tick.virtualIndex, { align: 'start' });
+      // Settle the scroll flags from where the jump landed, as onScroll does. A
+      // jump that lands at the tail (or does not move) must not leave streaming
+      // auto-scroll aborted or the scroll-to-bottom button showing.
+      requestAnimationFrame(() => {
+        const el = scrollContainerRef.current;
+        if (!el) return;
+        const atBottom = Math.abs(el.scrollHeight - (el.scrollTop + el.clientHeight)) <= 1;
+        autoScrollAborted$.set(!atBottom);
+        isScrolledUp$.set(!atBottom);
+      });
     },
-    [autoScrollAborted$, isScrolledUp$]
+    [autoScrollAborted$, isScrolledUp$, scrollContainerRef]
   );
 
   // Auto-scroll when the conversation is updated (e.g., streaming response).
