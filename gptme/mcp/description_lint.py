@@ -19,7 +19,10 @@ import re
 import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    import logging
 
 Severity = Literal["high", "medium", "low"]
 
@@ -43,6 +46,7 @@ _ZERO_WIDTH = {
 }
 _ZWJ = {"\u200c", "\u200d"}
 _BIDI = {
+    "\u061c",  # arabic letter mark
     "\u200e",
     "\u200f",
     "\u202a",
@@ -72,8 +76,9 @@ def _is_invisible(ch: str) -> bool:
         return True
     if _is_tag(ch) or _is_variation_selector(ch):
         return True
-    # Other control characters except common whitespace.
-    return unicodedata.category(ch) == "Cc" and ch not in "\n\r\t"
+    # Other control (Cc) and format (Cf) characters, e.g. U+2063 invisible
+    # separator, except common whitespace.
+    return unicodedata.category(ch) in ("Cc", "Cf") and ch not in "\n\r\t"
 
 
 def visible(text: str) -> str:
@@ -86,6 +91,16 @@ def visible(text: str) -> str:
         else:
             out.append(ch)
     return "".join(out)
+
+
+def _display(text: str) -> str:
+    """Escape ``text`` for a single-line terminal or log line.
+
+    Like :func:`visible`, and also escapes ``\\r``, ``\\n`` and ``\\t`` so
+    server-controlled text can neither overwrite earlier output on the line
+    nor forge new log lines.
+    """
+    return visible(text).replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
 
 
 def _decode_tags(text: str) -> str:
@@ -115,8 +130,11 @@ class Finding:
     excerpt: str
 
     def format(self) -> str:
+        # tool and field come from the server (tool name, schema property
+        # names), so escape them too; the excerpt is escaped when built.
+        tool = _display(self.tool)
         where = (
-            self.tool if self.field == "description" else f"{self.tool} [{self.field}]"
+            tool if self.field == "description" else f"{tool} [{_display(self.field)}]"
         )
         return f"{self.severity.upper():6} {self.rule}: {where}: {self.excerpt}"
 
@@ -165,7 +183,7 @@ _SHADOW_PHRASE = re.compile(
 def _excerpt(text: str, start: int, end: int, width: int = 50) -> str:
     lo = max(0, start - width)
     hi = min(len(text), end + width)
-    snippet = text[lo:hi].replace("\n", " ")
+    snippet = text[lo:hi].replace("\n", " ").replace("\r", " ").replace("\t", " ")
     return ("..." if lo else "") + visible(snippet) + ("..." if hi < len(text) else "")
 
 
@@ -298,10 +316,11 @@ def lint_text(
     for other in sorted(set(other_tools)):
         if other == tool or len(other) < 4:
             continue
-        # Match bare names and client-prefixed forms like mcp_tool_send_email.
-        pattern = re.compile(
-            r"(?<![\w])(?:[\w.-]*?[_.\-])?" + re.escape(other) + r"(?![\w])"
-        )
+        # Match bare names and client-prefixed forms like mcp_tool_send_email:
+        # the name may follow an underscore but not another letter or digit.
+        # (No optional prefix group: it backtracked quadratically on long
+        # descriptions made of dots or hyphens.)
+        pattern = re.compile(r"(?<![^\W_])" + re.escape(other) + r"(?!\w)")
         m = pattern.search(norm)
         if not m:
             continue
@@ -329,13 +348,23 @@ def lint_text(
     return findings
 
 
+# Keys whose string values are schema vocabulary, not text shown to the model.
+_SCHEMA_VOCABULARY_KEYS = {"type", "format", "required", "$schema", "$id", "$ref"}
+
+
 def _schema_texts(schema: Any, path: str = "inputSchema") -> Iterable[tuple[str, str]]:
-    """Yield (field, text) for descriptions/titles and property names in a schema."""
-    if isinstance(schema, Mapping):
+    """Yield (field, text) for every string a model can read in a schema.
+
+    That is descriptions and titles, property names, and also values such as
+    ``enum``/``const``/``default``/``examples``, which reach the model too.
+    """
+    if isinstance(schema, str):
+        yield path, schema
+    elif isinstance(schema, Mapping):
         for key, value in schema.items():
-            if key in ("description", "title") and isinstance(value, str):
-                yield f"{path}.{key}", value
-            elif key == "properties" and isinstance(value, Mapping):
+            if key in _SCHEMA_VOCABULARY_KEYS:
+                continue
+            if key == "properties" and isinstance(value, Mapping):
                 for prop, sub in value.items():
                     if isinstance(prop, str):
                         yield f"{path}.properties name {prop!r}", prop
@@ -402,3 +431,29 @@ def summarize(findings: Iterable[Finding]) -> dict[str, int]:
     for f in findings:
         counts[f.severity] += 1
     return counts
+
+
+def warn_suspicious_tool_metadata(
+    server_name: str,
+    tools: Iterable[Any],
+    logger: logging.Logger,
+    *,
+    known_tools: Iterable[str] = (),
+) -> None:
+    """Log tool-poisoning findings for a server's tools (warning only)."""
+    try:
+        findings = lint_tools(tools, known_tools=known_tools)
+    except Exception:  # never let linting break tool loading
+        logger.debug("MCP tool description lint failed", exc_info=True)
+        return
+    # Server name is user config, the rest of the line is escaped by format().
+    server = _display(server_name)
+    for finding in findings:
+        if finding.severity == "low":
+            logger.info("MCP server %s tool metadata: %s", server, finding.format())
+        else:
+            logger.warning(
+                "MCP server %s tool metadata looks suspicious: %s",
+                server,
+                finding.format(),
+            )

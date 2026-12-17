@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 
 from gptme.config import Config, MCPConfig, MCPServerConfig, get_config, set_config
 
+from ..mcp.description_lint import warn_suspicious_tool_metadata
+from ..mcp.hints import annotation_hints
 from ..message import Message
 from ..util import serialized
 from ..util.ask_execute import execute_with_confirmation
@@ -485,19 +487,7 @@ def _build_tool_specs_for_server(
                 tool_name, [], example_content
             ).to_output(cast(ToolFormat, tool_format))
 
-        hints: frozenset[str] = frozenset()
-        if mcp_tool.annotations:
-            ann = mcp_tool.annotations
-            hint_set: set[str] = set()
-            if ann.readOnlyHint:
-                hint_set.add("read-only")
-            if ann.destructiveHint is not False and not ann.readOnlyHint:
-                hint_set.add("destructive")
-            if ann.idempotentHint:
-                hint_set.add("idempotent")
-            if ann.openWorldHint is False:
-                hint_set.add("closed-world")
-            hints = frozenset(hint_set)
+        hints = annotation_hints(mcp_tool.annotations)
 
         specs.append(
             ToolSpec(
@@ -517,30 +507,8 @@ def _build_tool_specs_for_server(
                 hints=hints,
             )
         )
-    _warn_suspicious_tool_metadata(server_config.name, tools)
+    warn_suspicious_tool_metadata(server_config.name, tools.tools, logger)
     return _cap_server_tool_descriptions(specs)
-
-
-def _warn_suspicious_tool_metadata(server_name: str, tools) -> None:
-    """Log tool-poisoning findings for a server's tool metadata (warning only)."""
-    try:
-        from ..mcp.description_lint import lint_tools
-
-        findings = lint_tools(tools.tools)
-    except Exception:  # never let linting break tool loading
-        logger.debug("MCP tool description lint failed", exc_info=True)
-        return
-    for finding in findings:
-        if finding.severity == "low":
-            logger.info(
-                "MCP server %s tool metadata: %s", server_name, finding.format()
-            )
-        else:
-            logger.warning(
-                "MCP server %s tool metadata looks suspicious: %s",
-                server_name,
-                finding.format(),
-            )
 
 
 # Function to create MCP tools
