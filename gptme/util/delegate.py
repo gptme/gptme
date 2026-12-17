@@ -214,6 +214,12 @@ def is_delegation_message(msg) -> bool:
     return msg.role == "system" and _has_delegation_section(content)
 
 
+def _is_resume_delegation(msg) -> bool:
+    return (
+        bool(msg.metadata) and msg.metadata.get("resume_key") == DELEGATION_RESUME_KEY
+    )
+
+
 def strip_delegation_messages(msgs: list) -> list:
     """Drop delegation sections from a message list (forked subagent context).
 
@@ -222,16 +228,59 @@ def strip_delegation_messages(msgs: list) -> list:
     prompt itself is meant to forbid. The section is normally embedded in the
     joined startup prompt, so it is excised from the message rather than the
     whole message being dropped; the rest of that prompt must survive.
+
+    Only prompt messages are touched: the leading system block and the pinned
+    resume message. Later system messages are tool results, and one that merely
+    prints a ``# Delegation mode`` heading must reach the child intact.
     """
     out = []
+    in_prompt = True
     for m in msgs:
-        if is_delegation_message(m):
+        if m.role != "system":
+            in_prompt = False
+        if (in_prompt or _is_resume_delegation(m)) and is_delegation_message(m):
             stripped = strip_delegation_section(m.content)
             if not stripped.strip():
                 continue
             m = m.replace(content=stripped)
         out.append(m)
     return out
+
+
+def delegation_off_message(tool_names: set[str]):
+    """A tombstone that turns a persisted delegation section off, or None.
+
+    ``delegation_resume_message`` only ever adds the section, so resuming
+    without ``--delegate`` would keep the copy a previous run persisted.
+    ``_apply_resume_msgs`` appends this only when a live section exists in the
+    log; ``_hoist_resume_msgs`` then drops every copy.
+    """
+    from ..message import Message
+
+    if delegation_prompt(tool_names) is not None:
+        return None
+    return Message(
+        "system",
+        "Delegation mode is off.",
+        hide=True,
+        metadata={"resume_key": DELEGATION_RESUME_KEY, "resume_off": True},
+    )
+
+
+def skip_resume_msg(msg, latest, leading_msgs: list) -> bool:
+    """True when ``_apply_resume_msgs`` has nothing to append for ``msg``.
+
+    ``latest`` is the newest logged message with the same ``resume_key``. An
+    unchanged copy needs no re-application. A tombstone (``resume_off``) is
+    only appended when there is something live to turn off: a persisted copy
+    that is not itself a tombstone (a newest tombstone is already in force),
+    or a section embedded in the startup prompt.
+    """
+    if not (msg.metadata or {}).get("resume_off"):
+        return latest is not None and latest.content == msg.content
+    if latest is not None:
+        return bool((latest.metadata or {}).get("resume_off"))
+    return not any(is_delegation_message(m) for m in leading_msgs)
 
 
 def delegation_resume_message(tool_names: set[str]):

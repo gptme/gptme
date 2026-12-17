@@ -63,6 +63,7 @@ from .util.context import include_paths
 from .util.context_measurement import anchor_context_usage, input_log_digest
 from .util.cost import log_costs
 from .util.cost_display import print_inline_cost
+from .util.delegate import skip_resume_msg
 from .util.interrupt import clear_interruptible, set_interruptible
 from .util.program_status import (
     mark_turn_cancelled,
@@ -296,7 +297,7 @@ def _apply_resume_msgs(manager: LogManager, resume_msgs: list[Message]) -> None:
             ),
             None,
         )
-        if latest is not None and latest.content == content:
+        if skip_resume_msg(msg, latest, _leading_system_messages(manager.log)):
             continue
 
         # Already part of the persisted startup prompt (exact match only)?
