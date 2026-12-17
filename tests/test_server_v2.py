@@ -6503,6 +6503,41 @@ def test_v2_edit_message_preserves_get_file_echo_with_same_named_upload(
     assert message.files == [original.resolve()]
 
 
+@pytest.mark.parametrize("error_type", [OSError, RuntimeError])
+def test_v2_edit_message_replaces_unreadable_stored_attachment(
+    client: FlaskClient, monkeypatch: pytest.MonkeyPatch, error_type: type[Exception]
+) -> None:
+    """A stored-path rendering error must not prevent replacing that attachment."""
+    import gptme.server.api_v2 as api_v2
+    from gptme.logmanager import LogManager
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conversation_id}"
+    response = client.post(
+        url,
+        json={"role": "user", "content": "See file", "files": ["old.txt"]},
+    )
+    assert response.status_code == 200
+    manager = LogManager.load(conversation_id, lock=False)
+    index = len(manager.log) - 1
+    original = manager.log[index].files[0]
+    render_path = api_v2._abs_to_rel_workspace
+
+    def render_unreadable(path, workspace, logdir):
+        if path == original:
+            raise error_type("Stored attachment cannot be resolved")
+        return render_path(path, workspace, logdir)
+
+    monkeypatch.setattr(api_v2, "_abs_to_rel_workspace", render_unreadable)
+    response = client.patch(
+        f"{url}/messages/{index}", json={"files": ["replacement.txt"]}
+    )
+    assert response.status_code == 200, response.get_json()
+    edited = LogManager.load(conversation_id, lock=False).log[index]
+    assert edited.content == "See file"
+    assert edited.files == [(manager.workspace / "replacement.txt").resolve()]
+
+
 def test_v2_edit_message_pure_truncate_keeps_content(client: FlaskClient):
     """PATCH /messages/<i>?truncate=1 with no content still truncates cleanly."""
     conversation_id = create_conversation(client)["conversation_id"]
