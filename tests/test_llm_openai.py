@@ -4565,6 +4565,30 @@ class TestResolveMaxTokens:
         )
         assert result == 16000
 
+    def test_explicit_arg_is_explicit(self, monkeypatch):
+        from gptme.llm import _max_tokens_is_explicit
+
+        monkeypatch.delenv("GPTME_MAX_TOKENS", raising=False)
+        assert _max_tokens_is_explicit("openrouter/vendor/model", 65536) is True
+
+    def test_env_is_explicit_for_openrouter(self, monkeypatch):
+        from gptme.llm import _max_tokens_is_explicit
+
+        monkeypatch.setenv("GPTME_MAX_TOKENS", "65536")
+        assert _max_tokens_is_explicit("openrouter/vendor/model", None) is True
+
+    def test_env_is_not_explicit_for_openai(self, monkeypatch):
+        from gptme.llm import _max_tokens_is_explicit
+
+        monkeypatch.setenv("GPTME_MAX_TOKENS", "65536")
+        assert _max_tokens_is_explicit("openai/gpt-5", None) is False
+
+    def test_default_is_not_explicit(self, monkeypatch):
+        from gptme.llm import _max_tokens_is_explicit
+
+        monkeypatch.delenv("GPTME_MAX_TOKENS", raising=False)
+        assert _max_tokens_is_explicit("openrouter/vendor/model", None) is False
+
 
 class TestSpec2ToolStrictSchema:
     """Tests for strict tool schema support based on model capability flag."""
@@ -6286,3 +6310,116 @@ class TestAffordableMaxTokensRetry:
         ):
             call(max_tokens=65536)
         assert seen == [65536]
+
+    def test_explicit_flag_skips_affordable_retry(self, monkeypatch):
+        """An explicit --max-tokens size is not silently lowered on 402."""
+        from gptme.llm.llm_openai import retry_on_openai_error
+
+        monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+        seen: list[int | None] = []
+
+        @retry_on_openai_error(max_retries=1, base_delay=0)
+        def call(*, max_tokens=None, max_tokens_explicit=False):
+            seen.append(max_tokens)
+            raise _affordable_402(21845)
+
+        with pytest.raises(openai.APIStatusError):
+            call(max_tokens=65536, max_tokens_explicit=True)
+        assert seen == [65536]
+
+    def test_stream_explicit_flag_skips_affordable_retry(self, monkeypatch):
+        from gptme.llm.llm_openai import retry_generator_on_openai_error
+
+        monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+        seen: list[int | None] = []
+
+        @retry_generator_on_openai_error(max_retries=1, base_delay=0)
+        def gen(*, max_tokens=None, max_tokens_explicit=False):
+            seen.append(max_tokens)
+            raise _affordable_402(21845)
+            yield "unreachable"
+
+        with pytest.raises(openai.APIStatusError):
+            list(gen(max_tokens=65536, max_tokens_explicit=True))
+        assert seen == [65536]
+
+    def test_gptme_max_tokens_env_skips_affordable_retry(self, monkeypatch):
+        """GPTME_MAX_TOKENS is an explicit size: a 402 is not resent smaller."""
+        from gptme.llm import _chat_complete
+        from gptme.llm.llm_openai import retry_on_openai_error
+
+        monkeypatch.setenv("GPTME_MAX_TOKENS", "65536")
+        monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+        seen: list[int | None] = []
+
+        @retry_on_openai_error(max_retries=1, base_delay=0)
+        def fake_chat(*args, max_tokens=None, max_tokens_explicit=False, **kwargs):
+            seen.append(max_tokens)
+            raise _affordable_402(21845)
+
+        monkeypatch.setattr("gptme.llm.llm_openai.chat", fake_chat)
+
+        with pytest.raises(openai.APIStatusError):
+            _chat_complete(
+                [Message(role="user", content="hi")],
+                "openrouter/vendor/model",
+                None,
+            )
+        assert seen == [65536]
+
+    def test_chat_complete_arg_skips_affordable_retry(self, monkeypatch):
+        """An explicit max_tokens argument is not resent smaller on 402."""
+        from gptme.llm import _chat_complete
+        from gptme.llm.llm_openai import retry_on_openai_error
+
+        monkeypatch.delenv("GPTME_MAX_TOKENS", raising=False)
+        monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+        seen: list[int | None] = []
+
+        @retry_on_openai_error(max_retries=1, base_delay=0)
+        def fake_chat(*args, max_tokens=None, max_tokens_explicit=False, **kwargs):
+            seen.append(max_tokens)
+            raise _affordable_402(21845)
+
+        monkeypatch.setattr("gptme.llm.llm_openai.chat", fake_chat)
+
+        with pytest.raises(openai.APIStatusError):
+            _chat_complete(
+                [Message(role="user", content="hi")],
+                "openrouter/vendor/model",
+                None,
+                max_tokens=65536,
+            )
+        assert seen == [65536]
+
+    def test_chat_complete_default_still_retries(self, monkeypatch):
+        """A metadata/default size is still resent once at the affordable size."""
+        from gptme.llm import _chat_complete, models
+        from gptme.llm.llm_openai import retry_on_openai_error
+        from gptme.llm.models import ModelMeta
+
+        monkeypatch.delenv("GPTME_MAX_TOKENS", raising=False)
+        monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+        monkeypatch.setattr(
+            models,
+            "get_model",
+            lambda _model: ModelMeta("openrouter", "vendor/model", context=200_000),
+        )
+        seen: list[int | None] = []
+
+        @retry_on_openai_error(max_retries=1, base_delay=0)
+        def fake_chat(*args, max_tokens=None, max_tokens_explicit=False, **kwargs):
+            seen.append(max_tokens)
+            if max_tokens == 16_000:
+                raise _affordable_402(8_000)
+            return "ok", None
+
+        monkeypatch.setattr("gptme.llm.llm_openai.chat", fake_chat)
+
+        result, _ = _chat_complete(
+            [Message(role="user", content="hi")],
+            "openrouter/vendor/model",
+            None,
+        )
+        assert result == "ok"
+        assert seen == [16_000, 8_000]

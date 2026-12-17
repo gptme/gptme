@@ -573,6 +573,7 @@ class TestPluginRouting:
             max_tokens=None,
             temperature=None,
             top_p=None,
+            max_tokens_explicit=False,
         )
 
     def test_stream_routes_plugin_provider_through_openai(self):
@@ -607,6 +608,7 @@ class TestPluginRouting:
             max_tokens=None,
             temperature=None,
             top_p=None,
+            max_tokens_explicit=False,
         )
 
 

@@ -272,6 +272,44 @@ def _openrouter_default_max_tokens(model: str) -> int:
     return min(meta.max_output, window_cap, _OPENROUTER_MAX_TOKENS_CEILING)
 
 
+def _parse_env_max_tokens() -> int | None:
+    """Return GPTME_MAX_TOKENS when it is a positive integer."""
+    global _max_tokens_env_warned
+    raw = get_config().get_env("GPTME_MAX_TOKENS")
+    if raw is None or raw == "":
+        return None
+    try:
+        parsed = int(raw)
+    except ValueError:
+        if not _max_tokens_env_warned:
+            logger.warning("Invalid GPTME_MAX_TOKENS value: %r, ignoring", raw)
+            _max_tokens_env_warned = True
+        return None
+    if parsed > 0:
+        return parsed
+    if not _max_tokens_env_warned:
+        logger.warning(
+            "GPTME_MAX_TOKENS must be a positive integer, got %r; ignoring",
+            raw,
+        )
+        _max_tokens_env_warned = True
+    return None
+
+
+def _max_tokens_is_explicit(model: str, max_tokens: int | None) -> bool:
+    """True when the caller or GPTME_MAX_TOKENS chose the size, not a default.
+
+    Call this on the unresolved ``max_tokens`` argument. After
+    ``_resolve_max_tokens`` a default and an explicit size are both ints.
+    """
+    if max_tokens is not None:
+        return True
+    provider = get_provider_from_model(model)
+    if provider not in ("openrouter", "gptme"):
+        return False
+    return _parse_env_max_tokens() is not None
+
+
 def _resolve_max_tokens(model: str, max_tokens: int | None) -> int | None:
     """Apply the GPTME_MAX_TOKENS env override or a sane default for providers that require it.
 
@@ -279,7 +317,9 @@ def _resolve_max_tokens(model: str, max_tokens: int | None) -> int | None:
     input (see ``_openrouter_default_max_tokens``). A fixed 16k cap used to
     cut off long replies mid tool call (gptme/gptme#6382). A partially-spent
     key that cannot afford the reservation answers HTTP 402 with the
-    affordable size, and the request is retried once at that size.
+    affordable size, and the request is retried once at that size when the
+    size was a provider default. An explicit ``--max-tokens`` or
+    ``GPTME_MAX_TOKENS`` is not lowered (gptme/gptme#6423).
 
     The gptme cloud provider (Supabase messages function) requires max_tokens
     explicitly — omitting it returns HTTP 400 Field required.
@@ -294,24 +334,9 @@ def _resolve_max_tokens(model: str, max_tokens: int | None) -> int | None:
     if provider not in ("openrouter", "gptme"):
         return None
 
-    raw = get_config().get_env("GPTME_MAX_TOKENS")
-    if raw is not None and raw != "":
-        global _max_tokens_env_warned
-        try:
-            parsed = int(raw)
-        except ValueError:
-            if not _max_tokens_env_warned:
-                logger.warning("Invalid GPTME_MAX_TOKENS value: %r, ignoring", raw)
-                _max_tokens_env_warned = True
-        else:
-            if parsed > 0:
-                return parsed
-            if not _max_tokens_env_warned:
-                logger.warning(
-                    "GPTME_MAX_TOKENS must be a positive integer, got %r; ignoring",
-                    raw,
-                )
-                _max_tokens_env_warned = True
+    env = _parse_env_max_tokens()
+    if env is not None:
+        return env
 
     if provider == "openrouter":
         return _openrouter_default_max_tokens(model)
@@ -696,6 +721,7 @@ def _chat_complete(
 ) -> tuple[str, MessageMetadata | None]:
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError(f"max_tokens must be a positive integer, got {max_tokens}")
+    max_tokens_explicit = _max_tokens_is_explicit(model, max_tokens)
     max_tokens = _resolve_max_tokens(model, max_tokens)
     provider = get_provider_from_model(model)
 
@@ -760,6 +786,7 @@ def _chat_complete(
             max_tokens=max_tokens,
             temperature=temperature,
             top_p=top_p,
+            max_tokens_explicit=max_tokens_explicit,
         )
     if provider == "anthropic":
         from .llm_anthropic import chat as chat_anthropic
@@ -869,6 +896,7 @@ def _stream(
 ) -> _StreamWithMetadata:
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError(f"max_tokens must be a positive integer, got {max_tokens}")
+    max_tokens_explicit = _max_tokens_is_explicit(model, max_tokens)
     max_tokens = _resolve_max_tokens(model, max_tokens)
     provider = get_provider_from_model(model)
 
@@ -933,6 +961,7 @@ def _stream(
             max_tokens=max_tokens,
             temperature=temperature,
             top_p=top_p,
+            max_tokens_explicit=max_tokens_explicit,
         )
         return _StreamWithMetadata(gen, model)
     if provider == "anthropic":

@@ -1219,10 +1219,16 @@ def _retry_at_affordable_size(
     corrected resends. When neither has a request left, the original 402 and
     its diagnostic are raised instead of a budget-exceeded error. A bound
     generation gate (Stop) aborts the resend by raising.
+
+    An explicit size (``--max-tokens`` or ``GPTME_MAX_TOKENS``, flagged as
+    ``max_tokens_explicit``) is not lowered: the 402 and its diagnostic
+    surface instead (gptme/gptme#6423).
     """
     from .recovery import check_generation_gate, recovery_request_available
 
     if already_retried or "max_tokens" not in kwargs:
+        return False
+    if kwargs.get("max_tokens_explicit"):
         return False
     if request_budget_exhausted() or not recovery_request_available():
         return False
@@ -1427,9 +1433,12 @@ def chat(
     max_tokens: int | None = None,
     temperature: float | None = None,
     top_p: float | None = None,
+    *,
+    max_tokens_explicit: bool = False,
 ) -> tuple[str, MessageMetadata | None]:
     # This will generate code and such, so we need appropriate temperature and top_p params
     # top_p controls diversity, temperature controls randomness
+    # max_tokens_explicit is read from kwargs by _retry_at_affordable_size.
 
     from . import _get_base_model, get_provider_from_model  # fmt: skip
     from .models import get_model  # fmt: skip
@@ -2228,7 +2237,10 @@ def stream(
     max_tokens: int | None = None,
     temperature: float | None = None,
     top_p: float | None = None,
+    *,
+    max_tokens_explicit: bool = False,
 ) -> Generator[str, None, MessageMetadata | None]:
+    # max_tokens_explicit is read from kwargs by _retry_at_affordable_size.
     from . import get_provider_from_model  # fmt: skip
 
     provider = get_provider_from_model(model)
