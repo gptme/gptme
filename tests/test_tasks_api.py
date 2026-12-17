@@ -349,6 +349,10 @@ class TestTaskPersistence:
 
         def fake_fsync(fd: int) -> None:
             events.append("fsync")
+            # The buffered JSON must already be visible to a second handle:
+            # without f.flush() this reads an empty file.
+            (tmp_file,) = tmp_path.glob(".tmp-*")
+            assert json.loads(tmp_file.read_text())["id"] == "fsync-test"
             real_fsync(fd)
 
         def fake_replace(src, dst) -> None:
