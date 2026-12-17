@@ -71,8 +71,23 @@ def _tool_definition(**kwargs: Any) -> Tool:
         (_tool_definition(annotations=ToolAnnotations(readOnlyHint=False)), []),
         # destructive without a readOnlyHint: also a write, not a source
         (_tool_definition(annotations=ToolAnnotations(destructiveHint=True)), []),
+        # annotated with only a title: the spec default is destructive, which is
+        # also what ``_build_tool_specs_for_server`` gives it
+        (_tool_definition(annotations=ToolAnnotations(title="Delete event")), []),
+        # explicitly non-destructive without a readOnlyHint: still a source
+        (
+            _tool_definition(annotations=ToolAnnotations(destructiveHint=False)),
+            [{"provider": "activitywatch", "label": "Query events"}],
+        ),
     ],
-    ids=["read-only", "undeclared", "write", "destructive"],
+    ids=[
+        "read-only",
+        "undeclared",
+        "write",
+        "destructive",
+        "annotated-without-hints",
+        "explicitly-non-destructive",
+    ],
 )
 def test_mcp_result_declares_its_source(
     definition: Tool, expected: list[dict[str, Any]]
@@ -84,12 +99,15 @@ def test_mcp_result_declares_its_source(
 
 @pytest.mark.parametrize("is_error", [False, True])
 def test_server_reported_error_is_not_a_source(is_error: bool) -> None:
-    client = MCPClient()
-    client.session = AsyncMock()
-    client.session.call_tool.return_value = CallToolResult(
-        content=[TextContent(type="text", text="no access")], isError=is_error
-    )
-    result = client.call_tool("query_events", {})
+    client = MCPClient(Config())
+    try:
+        client.session = AsyncMock()
+        client.session.call_tool.return_value = CallToolResult(
+            content=[TextContent(type="text", text="no access")], isError=is_error
+        )
+        result = client.call_tool("query_events", {})
+    finally:
+        client.close()
 
     assert result == "no access"
     assert bool(_sources_of_call(_tool_definition(), result)) is not is_error

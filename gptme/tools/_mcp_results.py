@@ -66,9 +66,15 @@ def _source_descriptor(
     read_only = getattr(annotations, "readOnlyHint", None)
     if read_only is False:
         return None
-    # destructiveHint only matters for a tool that is not declared read-only,
-    # and it is the same signal ``_build_tool_specs_for_server`` classifies by.
-    if read_only is not True and getattr(annotations, "destructiveHint", None) is True:
+    # Same classification as ``_build_tool_specs_for_server``: once a tool has
+    # annotations and is not declared read-only, an absent destructiveHint means
+    # destructive (the MCP spec default). Only a tool with no annotations at all
+    # is "undeclared" and still listed.
+    if (
+        annotations is not None
+        and read_only is not True
+        and getattr(annotations, "destructiveHint", None) is not False
+    ):
         return None
     label = (
         _display_text(getattr(tool_def, "title", None))
