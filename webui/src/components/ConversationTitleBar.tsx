@@ -1,4 +1,5 @@
 import { type FC, useState, useRef, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -18,6 +19,7 @@ import { useConversationMetadata } from '@/hooks/useConversationMetadata';
 import { conversationsQueryKey } from '@/hooks/useConversationsInfiniteQuery';
 import { getClientForServer } from '@/stores/serverClients';
 import { conversations$ } from '@/stores/conversations';
+import { useMenuBarTitleSlot } from '@/stores/menuBarTitleSlot';
 import { chatRoute } from '@/utils/routes';
 import type { ConversationSummary } from '@/types/conversation';
 
@@ -41,6 +43,7 @@ export const ConversationTitleBar: FC<Props> = ({ conversation, serverId, onOpen
   const owned = { ...conversation, serverId: serverId ?? conversation.serverId };
   const name = getConversationName(owned);
   const readOnly = Boolean(conversation.readonly);
+  const titleSlot = useMenuBarTitleSlot();
 
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState(name);
@@ -131,11 +134,8 @@ export const ConversationTitleBar: FC<Props> = ({ conversation, serverId, onOpen
     }
   };
 
-  return (
-    <div
-      className="flex min-w-0 flex-shrink-0 items-center gap-1 border-b px-3 py-1"
-      data-testid="conversation-title-bar"
-    >
+  const title = (
+    <>
       {renaming ? (
         <input
           ref={inputRef}
@@ -204,6 +204,10 @@ export const ConversationTitleBar: FC<Props> = ({ conversation, serverId, onOpen
           </DropdownMenuContent>
         </DropdownMenu>
       )}
+    </>
+  );
+  const dialog = (
+    <>
       {!readOnly && (
         <DeleteConversationConfirmationDialog
           conversationName={conversation.id}
@@ -214,6 +218,31 @@ export const ConversationTitleBar: FC<Props> = ({ conversation, serverId, onOpen
           onDelete={() => setDeleteOpen(false)}
         />
       )}
+    </>
+  );
+
+  // With a top bar on screen the title lives there (one bar, no second title
+  // row); otherwise it falls back to a row above the chat.
+  if (titleSlot) {
+    return (
+      <>
+        {createPortal(
+          <div className="flex min-w-0 items-center" data-testid="conversation-title-bar">
+            {title}
+          </div>,
+          titleSlot
+        )}
+        {dialog}
+      </>
+    );
+  }
+  return (
+    <div
+      className="flex min-w-0 flex-shrink-0 items-center gap-1 border-b px-3 py-1"
+      data-testid="conversation-title-bar"
+    >
+      {title}
+      {dialog}
     </div>
   );
 };

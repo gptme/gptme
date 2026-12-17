@@ -1,6 +1,8 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { act } from 'react';
 import { ConversationTitleBar } from '../ConversationTitleBar';
+import { setMenuBarTitleSlot } from '@/stores/menuBarTitleSlot';
 import type { ConversationSummary } from '@/types/conversation';
 
 const mockGetChatConfig = jest.fn();
@@ -136,5 +138,19 @@ describe('ConversationTitleBar', () => {
     expect(mockToggleStar).toHaveBeenCalledWith('2026-12-17-chat', false, undefined);
     await openMenu(user);
     expect(screen.getByRole('menuitem', { name: 'Unstar' })).toBeInTheDocument();
+  });
+
+  it('renders into the top bar slot when one is registered, and falls back without it', () => {
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    act(() => setMenuBarTitleSlot(slot));
+    const { container } = render(
+      <ConversationTitleBar conversation={conv()} onOpenInSplitView={jest.fn()} />
+    );
+    expect(slot).toContainElement(screen.getByTestId('conversation-title-bar-name'));
+    expect(container).not.toContainElement(screen.getByTestId('conversation-title-bar-name'));
+    act(() => setMenuBarTitleSlot(null));
+    expect(container).toContainElement(screen.getByTestId('conversation-title-bar-name'));
+    slot.remove();
   });
 });

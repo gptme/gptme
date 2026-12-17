@@ -6,8 +6,10 @@ test.describe('Conversation title bar', () => {
     await page.goto('/?demo=1');
     await page.getByText('Introduction to gptme').first().click();
 
-    const bar = page.getByTestId('conversation-title-bar');
+    // One top bar: the title lives in the app bar, not a second row above the chat.
+    const bar = page.getByTestId('menubar-title-slot').getByTestId('conversation-title-bar');
     await expect(bar).toBeVisible();
+    await expect(page.getByTestId('conversation-title-bar')).toHaveCount(1);
     await expect(page.getByTestId('conversation-title-bar-name')).toHaveText(
       'Introduction to gptme'
     );
