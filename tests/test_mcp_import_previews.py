@@ -1339,3 +1339,19 @@ def test_load_prompt_masks_parsed_key_in_env_under_any_name(
 
     assert "MC4CAQAwBQYDK2VwBCIEIP" not in prompt
     assert f"{key} (value hidden)" in prompt
+
+
+@pytest.mark.parametrize("flag", ["--auth-hook=", "--auth-plugin=", "--command="])
+def test_load_prompt_masks_parsed_key_inline_on_code_named_flag(
+    isolated_home: Path, flag: str
+) -> None:
+    """gptme/gptme#6433: a parsed key is not code, as in the separate form."""
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "srv", "args": [flag + _ARG_PEM]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "MC4CAQAwBQYDK2VwBCIEIP" not in prompt
+    assert f"{flag}***" in prompt

@@ -1727,8 +1727,9 @@ def _mask_argument(arg: str, container: bool = False) -> str:
             words = _name_words(flag)
             if words and words[-1] in _CODE_NAME_SUFFIXES:
                 # "--auth-hook=x=1;token=./evil.sh": the flag says the value is
-                # run, so no field of it is a credential, as for an env entry
-                return arg
+                # run, so no field of it is a credential, as for an env entry.
+                # A parsed key is not something to run, though
+                return label + "***" if _is_key_material(value) else arg
             # judge the value, not "--flag=value": a PEM block or connection
             # string stays hidden inline too ("--data=<pem>")
             return label + _mask_secret_shapes_in_arg(value)
