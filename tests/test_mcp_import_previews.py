@@ -1316,3 +1316,26 @@ def test_load_prompt_shows_off_standard_wrapped_key(isolated_home: Path) -> None
     prompt = _load_prompt(_config_with([]), "load s")
 
     assert "MC4CAQAwBQYDK2VwBCIEIP" in prompt
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["AUTH_HOOK", "AUTH_PLUGIN", "GOOGLE_APPLICATION_CREDENTIALS", "DEPLOY_HOOK"],
+)
+@pytest.mark.parametrize("pem", [_ARG_PEM, _ARG_PEM.replace("\n", "\\n")])
+def test_load_prompt_masks_parsed_key_in_env_under_any_name(
+    isolated_home: Path, key: str, pem: str
+) -> None:
+    """gptme/gptme#6433: a hook, plugin or path name does not show a real key.
+
+    The args path already hides a parsed key whatever the name says.
+    """
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "srv", "env": {key: pem}}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "MC4CAQAwBQYDK2VwBCIEIP" not in prompt
+    assert f"{key} (value hidden)" in prompt

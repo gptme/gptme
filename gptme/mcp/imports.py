@@ -1878,9 +1878,14 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
                 or _names_non_secret(key, value)
             )
             credential = secret_shapes and bool(_CREDENTIAL_NAME_RE.search(key))
-            # a private key is not code, though it starts with "-". Only under a
-            # credential name: a "block" can hold the path of a script
-            if credential and _is_pem_blocks(value):
+            # a private key is not code, though it starts with "-". A "block" can
+            # hold the path of a script, so shape alone counts only under a
+            # credential name; a parsed key is hidden under any other name that
+            # does not select what runs, as in args
+            runs = is_code_env(key) or is_package_source_env(key)
+            if (credential and _is_pem_blocks(value)) or (
+                not runs and _is_key_material(value)
+            ):
                 entries.append(f"{sanitize_for_prompt(key)} (value hidden)")
                 continue
             # only keys that hold one: "MCP_INIT" or "SERVER_ARGS" may hold code
