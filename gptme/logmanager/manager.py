@@ -603,23 +603,31 @@ class Log:
             if line.removeprefix(b"\xef\xbb\xbf").strip():
                 ends.append(offset)
                 lines.append(line)
+        # Accepted-message count after each row. The reader skips unparsable
+        # rows (hand-edit typo, wrong field type), so they are not in
+        # `merged.messages`; a writer that loaded the file after one holds
+        # the byte size past it, paired with the messages accepted so far.
+        # Keep every row boundary, or lineage is lost and a stale writer's
+        # append reverts the edit.
+        accepted = list(range(1, len(ends) + 1))
         if len(ends) != len(merged.messages):
-            # Unparsable rows (hand-edit typo, wrong field type) are skipped by
-            # the reader, so they are not in `merged.messages`. Keep only the
-            # boundaries of rows the parser accepted, or lineage is lost and a
-            # stale writer's append reverts the edit.
             mtime = datetime.fromtimestamp(0, tz=timezone.utc)
-            ends = [
-                end
-                for end, line in zip(ends, lines, strict=True)
-                if _parse_jsonl_message(line.decode("utf-8", "replace"), target, mtime)
-                is not None
-            ]
-            if len(ends) != len(merged.messages):
+            accepted = []
+            count = 0
+            for line in lines:
+                if (
+                    _parse_jsonl_message(line.decode("utf-8", "replace"), target, mtime)
+                    is not None
+                ):
+                    count += 1
+                accepted.append(count)
+            if count != len(merged.messages):
                 return []
         ids = [
-            _snapshot_id(merged.file_id, ends[end - 1], merged.messages[:end]).encode()
-            for end in range(len(self.persisted) + 1, len(ends))
+            _snapshot_id(merged.file_id, end, merged.messages[:k]).encode()
+            for end, k in list(zip(ends, accepted, strict=True))[:-1]
+            if k > len(self.persisted)
+            or (k == len(self.persisted) and end > (self.persisted_size or 0))
         ]
         # Every writer that contributed to the tail holds one of these boundaries
         # as its cursor, so dropping one can let that writer's stale append win.

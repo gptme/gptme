@@ -315,3 +315,31 @@ def test_tail_cursor_offsets_skip_an_unparsable_row(tmp_path: Path):
 
     first.append(Message("assistant", "d"))
     assert [c for c in _contents(path) if c] == ["a longer edit", "b", "c", "e", "d"]
+
+
+def test_tail_cursor_covers_writer_that_loaded_past_an_unparsable_row(tmp_path: Path):
+    """A writer that loaded the file after a trailing unparsable row holds the
+    byte size past it. Its cursor must be named too, or its next append
+    reverts the edit (review finding on gptme/gptme#6458)."""
+    logdir = tmp_path / "conv"
+    path = logdir / "conversation.jsonl"
+    LogManager(
+        [Message("user", "a"), Message("assistant", "b")], logdir=logdir, lock=False
+    ).write()
+
+    editor = LogManager.load(logdir, lock=False)
+    first = LogManager.load(logdir, lock=False)
+    second = LogManager.load(logdir, lock=False)
+    first.append(Message("user", "c"))
+    with path.open("a") as f:
+        f.write(json.dumps({"role": 5, "content": ["x"]}) + "\n")
+    third = LogManager.load(logdir, lock=False)
+    second.append(Message("user", "e"))
+
+    edited = list(editor.log)
+    edited[0] = edited[0].replace(content="a longer edit")
+    editor.edit(edited)
+    assert [c for c in _contents(path) if c][:4] == ["a longer edit", "b", "c", "e"]
+
+    third.append(Message("assistant", "d"))
+    assert [c for c in _contents(path) if c] == ["a longer edit", "b", "c", "e", "d"]
