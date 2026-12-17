@@ -206,4 +206,41 @@ describe('buildConversationSummary', () => {
     expect(summary.subagents).toEqual([]);
     expect(summary.sources.map((s) => s.value)).toEqual(['https://ran.example']);
   });
+
+  it('ignores literal text of f-strings but keeps their replacement fields', () => {
+    const summary = buildConversationSummary([
+      user('go'),
+      assistant(
+        ipython(
+          [
+            'print(f"Example: read_url(\'https://example.example\')")',
+            "print(f\"{{read_url('https://escaped.example')}} {read_url('https://field.example')}\")",
+          ].join('\n')
+        )
+      ),
+      result('ok'),
+    ]);
+    expect(summary.sources.map((s) => s.value)).toEqual(['https://field.example']);
+  });
+
+  it('claims nothing from a failed cell that may have stopped early', () => {
+    const failed = (tool: string): Message => ({
+      role: 'system',
+      content: 'RuntimeError: stop',
+      metadata: { tool, tool_status: 'failed' },
+    });
+    const summary = buildConversationSummary([
+      user('go'),
+      assistant(
+        ipython(
+          'raise RuntimeError("stop")\nsubagent("late", "x")\nread_url("https://late.example")'
+        )
+      ),
+      failed('ipython'),
+      assistant(ipython('read_url("https://ran.example")')),
+      result('ok'),
+    ]);
+    expect(summary.subagents).toEqual([]);
+    expect(summary.sources.map((s) => s.value)).toEqual(['https://ran.example']);
+  });
 });

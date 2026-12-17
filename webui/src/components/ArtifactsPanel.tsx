@@ -313,6 +313,7 @@ export function ArtifactsPanel({ conversationId, serverId }: ArtifactsPanelProps
               file={selectedFile}
               conversationId={conversationId}
               root={openInWorkspaceRoot}
+              serverId={serverId}
             />
           ) : selectedArtifact ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center">

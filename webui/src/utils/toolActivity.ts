@@ -22,6 +22,8 @@ export interface ExecutedToolCall {
   timestamp?: string;
   /** The tool's policy or the user refused the call, so nothing ran. */
   denied: boolean;
+  /** The call errored. A multi-call cell may have run only part of its code. */
+  failed: boolean;
 }
 
 /**
@@ -48,13 +50,13 @@ export function executedToolCalls(messages: Message[], logOffset = 0): ExecutedT
       resultMessages.push(messages[next]);
       next++;
     }
-    // Per tool, one entry per result in log order: true when the call was denied.
-    const resultsByTool = new Map<string, boolean[]>();
+    // Per tool, one entry per result in log order, with its status.
+    const resultsByTool = new Map<string, (string | undefined)[]>();
     for (const result of resultMessages) {
       const tool = result.metadata?.tool?.toLowerCase();
       if (!tool) continue;
       const queue = resultsByTool.get(tool) ?? [];
-      queue.push(result.metadata?.tool_status === 'denied');
+      queue.push(result.metadata?.tool_status);
       resultsByTool.set(tool, queue);
     }
     const identifiedResultCount = resultMessages.filter((result) => result.call_id).length;
@@ -66,16 +68,22 @@ export function executedToolCalls(messages: Message[], logOffset = 0): ExecutedT
 
     for (const call of parsedCalls) {
       const tool = call.tool.toLowerCase();
-      let denied = false;
+      let status: string | undefined;
       const queue = resultsByTool.get(tool);
       if (queue && queue.length > 0) {
-        denied = queue.shift() === true;
+        status = queue.shift();
       } else if (fallbackCount > 0) {
         fallbackCount--;
       } else {
         continue;
       }
-      calls.push({ call, messageIndex: logOffset + index, timestamp: message.timestamp, denied });
+      calls.push({
+        call,
+        messageIndex: logOffset + index,
+        timestamp: message.timestamp,
+        denied: status === 'denied',
+        failed: status === 'failed',
+      });
     }
   }
 

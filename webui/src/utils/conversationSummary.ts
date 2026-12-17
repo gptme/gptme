@@ -83,10 +83,30 @@ const SEARCH_CALL_RE = new RegExp(String.raw`(?<![\w.])search\(\s*(?:query\s*=\s
 
 const URL_FUNCTIONS = new Set(['read_url', 'screenshot_url', 'snapshot_url', 'open_page']);
 
+/** Literal text of an f-string body, excluding `{...}` fields (`{{`/`}}` are literal). */
+function fStringLiteralSpans(code: string, from: number, to: number): [number, number][] {
+  const spans: [number, number][] = [];
+  let depth = 0;
+  let start = from;
+  for (let k = from; k < to; k++) {
+    const c = code[k];
+    if (depth === 0) {
+      if ((c === '{' || c === '}') && code[k + 1] === c) k++;
+      else if (c === '{') {
+        spans.push([start, k]);
+        depth = 1;
+      }
+    } else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) start = k + 1;
+  }
+  if (depth === 0) spans.push([start, to]);
+  return spans;
+}
+
 /**
  * Spans of Python source that cannot run a call: comments and plain string
- * literals (docstrings, examples, `print('read_url("x")')`). f-strings stay
- * code because their `{...}` parts execute.
+ * literals (docstrings, examples, `print('read_url("x")')`). In f-strings only
+ * the literal text is masked: their `{...}` replacement fields execute.
  */
 function nonCodeSpans(code: string): [number, number][] {
   const spans: [number, number][] = [];
@@ -108,7 +128,17 @@ function nonCodeSpans(code: string): [number, number][] {
         j++;
       }
       const end = code.startsWith(quote, j) ? j + quote.length : Math.min(j, code.length);
-      if (!/f/i.test(prefix)) spans.push([i, end]);
+      if (!/f/i.test(prefix)) {
+        spans.push([i, end]);
+      } else {
+        spans.push(
+          ...fStringLiteralSpans(
+            code,
+            i + quote.length,
+            Math.max(i + quote.length, end - quote.length)
+          )
+        );
+      }
       i = end;
     } else {
       i++;
@@ -199,9 +229,10 @@ export function buildConversationSummary(
   // Spawns and completions are interleaved in log order, so walk both together.
   const events: { index: number; apply: () => void }[] = [];
 
-  for (const { call, messageIndex, denied } of executedToolCalls(messages, logOffset)) {
-    // A denied call never ran: it spawned nothing and retrieved nothing.
-    if (denied) continue;
+  for (const { call, messageIndex, denied, failed } of executedToolCalls(messages, logOffset)) {
+    // A denied call never ran. A failed one may have stopped before reaching the
+    // matched expression (`raise ...; read_url(...)`), so claim nothing from it.
+    if (denied || failed) continue;
     for (const agentId of spawnedAgentIds(call)) {
       events.push({
         index: messageIndex,
