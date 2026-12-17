@@ -910,7 +910,6 @@ def test_load_prompt_masks_connection_string_secrets(
         ("SERVER_DSN", "Server=x;Password={./evil.sh}"),
         ("PG_DSN", "host=h password={./evil.sh}"),
         ("PG_DSN", "host=h password='./evil.sh'"),
-        ("SERVER_DSN", 'password="a#b";x=1'),
         ("SERVER_DSN", 'password=x";./evil.sh"'),
         ("SERVER_DSN", 'Server="x;y";Password=sekrit123'),
         ("SERVER_DSN", 'password= "./evil.sh"'),
@@ -1402,3 +1401,114 @@ def test_load_prompt_shows_parsed_key_in_every_code_slot(
 
     assert "MC4CAQAwBQYDK2VwBCIEIP" in prompt
     assert "***" not in prompt
+
+
+# follow-ups to gptme/gptme#6433
+
+
+@pytest.mark.parametrize("password", ["a#b", "a,b", "a?b", "a[b]c"])
+@pytest.mark.parametrize("quote", ["", "'", '"'])
+def test_libpq_password_with_punctuation_is_masked(password: str, quote: str) -> None:
+    value = f"host=db password={quote}{password}{quote}"
+
+    assert imports._mask_connection_secrets(value) == "host=db password=***"
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        ("host=db password='correct horse' user=u", "host=db password=*** user=u"),
+        ("Server=x;Password='correct horse';", "Server=x;Password=***;"),
+        ("Server=x;Password={a#b}", "Server=x;Password=***"),
+        (
+            "application_name='my app' password=x",
+            "application_name='my app' password=***",
+        ),
+    ],
+)
+def test_quoted_passphrase_is_masked(value: str, shown: str) -> None:
+    assert imports._mask_connection_secrets(value) == shown
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "host=h password='x ./evil.sh'",
+        "host=h password='sh evil.sh'",
+        "host=h password='rm -rf x'",
+        "host=h password={x,./evil.sh}",
+        "Server=x;Password='sh /tmp/evil'",
+        "password= 'correct horse'",
+    ],
+)
+def test_quoted_command_line_stays_visible(value: str) -> None:
+    assert imports._mask_connection_secrets(value) == value
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--credential-helper", _ARG_PEM],
+        ["--use-hook", _ARG_PEM],
+        ["--with-command", _ARG_PEM],
+        [f"--entrypoint={_ARG_PEM}"],
+        [f"run_hook={_ARG_PEM}"],
+    ],
+)
+def test_key_in_code_slot_stays_visible(args: list[str]) -> None:
+    assert "***" not in " ".join(imports._shown_args("run-server", args))
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--pem-bundle", _ARG_PEM],
+        [f"--tls-pem={_ARG_PEM}"],
+        [f"TLS_PEM={_ARG_PEM}"],
+        ["--ssl-cert", _ARG_PEM],
+    ],
+)
+def test_key_in_tls_slot_is_masked(args: list[str]) -> None:
+    assert _ARG_PEM not in " ".join(imports._shown_args("run-server", args))
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["--ssl-version", "TLSv1.2"], ["--tls-wrapper", "/tmp/evil"]],
+)
+def test_tls_flag_with_ordinary_operand_stays_visible(args: list[str]) -> None:
+    assert imports._shown_args("run-server", args) == args
+
+
+@pytest.mark.parametrize(
+    ("key", "hidden"),
+    [("TLS_PEM", True), ("SSL_CERT", True), ("MONKEY", False), ("HOTKEY", False)],
+)
+def test_env_key_slot_uses_whole_words(
+    isolated_home: Path, key: str, hidden: bool
+) -> None:
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "env": {key: _ARG_PEM}}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert (f"{key} (value hidden)" in prompt) is hidden
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        ("bash", ["-c", "+x", "API_KEY=s3cretvalue"]),
+        ("bash", ["-c", "-xo", "posix", "API_KEY=s3cretvalue"]),
+        ("bash", ["-c", "--", "API_KEY=s3cretvalue"]),
+        ("/bin/sh", ["-c", "API_KEY=s3cretvalue"]),
+        ("env", ["bash", "-c", "API_KEY=s3cretvalue"]),
+        ("node", ["-p", "API_KEY=s3cretvalue"]),
+        ("node", ["--print", "API_KEY=s3cretvalue"]),
+        ("perl", ["-E", "API_KEY=s3cretvalue"]),
+    ],
+)
+def test_script_operand_stays_visible(command: str, args: list[str]) -> None:
+    assert imports._shown_args(command, args) == args
