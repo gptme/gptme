@@ -17,11 +17,14 @@ Persistence stops pushing back when any of these holds:
 The budget runs from the start of the current episode (the last human
 message), so it survives resume and a new user message renews it.
 
-Each pushback leaves a hidden marker message in the conversation log. The
-markers, not the ``complete`` acknowledgements, are what persistence counts:
+Each pushback is persisted as a system message in the conversation log (with
+``persist_pushback`` metadata), not only yielded into the current generation.
+The instruction stays in context after later tool calls and on resume.
+Persistence counts these messages, not the ``complete`` acknowledgements:
 completion verification counts the acknowledgements as retries, and a pushed
-back ``complete`` never reached verification. The caller must read the markers
-and the anchor from the full history, because a compacted view drops both.
+back ``complete`` never reached verification. The caller must read the
+pushbacks and the anchor from the full history, because a compacted view
+drops both.
 """
 
 from __future__ import annotations
@@ -84,14 +87,21 @@ def _max_pushbacks() -> int:
 
 
 def pushback_marker() -> Message:
-    """The hidden log entry recorded each time a ``complete`` is pushed back."""
+    """A compact stand-in with ``persist_pushback`` metadata, for tests.
+
+    Production persists the instruction from ``early_complete_pushback`` itself.
+    Counting and the insist/cap rules key off the metadata, so this stub is
+    enough when a test only needs "this complete was already pushed back".
+    It stays provider-visible and carries the instruction prefix so it survives
+    ``prepare_messages`` like the real instruction: a ``ui_only`` stub would be
+    dropped, and merging with the complete ack keeps only the first message's
+    metadata, so the text is what the yield guard can still see.
+    """
     from ..message import Message
 
     return Message(
         "system",
-        "Persistence pushback recorded.",
-        ui_only=True,
-        hide=True,
+        "Persistence budget: pushback recorded.",
         metadata={"persist_pushback": True},
     )
 
@@ -131,17 +141,41 @@ def _did_other_work(messages: list[Message]) -> bool:
     )
 
 
-def already_pushed_back(episode: list[Message]) -> bool:
-    """Whether the latest ``complete`` call already has its pushback marker.
+def _has_instruction_text(m: Message) -> bool:
+    """Whether a prepared message carries the pushback instruction text.
+
+    Tool results are also system messages; one that merely prints
+    ``Persistence budget:`` is not a pushback, so require no ``call_id``.
+    """
+    return (
+        m.role == "system"
+        and m.call_id is None
+        and "Persistence budget:" in (m.content or "")
+    )
+
+
+def already_pushed_back(episode: list[Message], *, prepared: bool = False) -> bool:
+    """Whether the latest ``complete`` call already has its pushback.
 
     The hook runs again for the same call when a request is retried (for example
     after a context-window overflow compacts the log and generation restarts),
     so the marker sits after the last assistant message.
+
+    ``prepared`` marks a snapshot built by ``prepare_messages``, which can merge
+    the instruction system message with the complete ack and drop the metadata;
+    only there is the instruction text a match. The saved history must use the
+    metadata only: a tool result that happens to print the budget text is not a
+    pushback, and treating it as one makes ``early_complete_pushback`` drop a
+    marker that does not exist.
     """
     last_assistant = max(
         (i for i, m in enumerate(episode) if m.role == "assistant"), default=-1
     )
-    return any(_is_pushback_marker(m) for m in episode[last_assistant + 1 :])
+    return any(
+        _is_pushback_marker(m) or (prepared and _has_instruction_text(m))
+        for m in episode[last_assistant + 1 :]
+        if m.role == "system"
+    )
 
 
 def early_complete_pushback(
@@ -169,8 +203,10 @@ def early_complete_pushback(
     if already_pushed_back(episode):
         # A retry of the call that was just pushed back: answer it the same way.
         # Its own marker is not an earlier attempt, so it cannot trigger the
-        # insist rule or the cap.
-        marker_idx.pop()
+        # insist rule or the cap. The marker can be absent when compaction
+        # dropped it from the history.
+        if marker_idx:
+            marker_idx.pop()
     if len(marker_idx) >= _max_pushbacks():
         return None
     if marker_idx and not _did_other_work(episode[marker_idx[-1] + 1 :]):
@@ -189,4 +225,6 @@ def early_complete_pushback(
         "improve the result. If you have verified that nothing is left, say "
         "what you checked and call complete again.</system>",
         quiet=False,
+        hide=True,
+        metadata={"persist_pushback": True},
     )
