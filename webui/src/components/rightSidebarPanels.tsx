@@ -57,7 +57,9 @@ export const rightSidebarPanels: RightSidebarPanelDefinition[] = [
     id: 'artifacts',
     label: 'Artifacts',
     icon: Package,
-    render: ({ conversationId }) => <ArtifactsPanel conversationId={conversationId} />,
+    render: ({ conversationId, serverId }) => (
+      <ArtifactsPanel conversationId={conversationId} serverId={serverId} />
+    ),
   },
   {
     id: 'branches',

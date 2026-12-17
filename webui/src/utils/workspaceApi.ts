@@ -3,8 +3,10 @@ import type { WorkspaceRoot } from '@/stores/workspaceExplorer';
 import { useApi } from '@/contexts/ApiContext';
 import { useMemo } from 'react';
 
-export function useWorkspaceApi() {
-  const { api } = useApi();
+/** `serverId` is the server that owns the conversation; defaults to the primary server. */
+export function useWorkspaceApi(serverId?: string) {
+  const { getClient } = useApi();
+  const api = getClient(serverId);
 
   return useMemo(() => {
     async function listWorkspace(

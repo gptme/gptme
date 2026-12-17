@@ -105,6 +105,18 @@ export const openStepInPanel = (conversationId: string, groupId: number) => {
   rightSidebarActiveTab$.set('step');
 };
 
+/** Artifact the Artifacts panel should select next; consumed and cleared by the panel. */
+export const artifactFocus$ = observable<{ conversationId: string; artifactId: string } | null>(
+  null
+);
+
+/** Open the Artifacts panel, optionally selecting one artifact. */
+export const openArtifactsPanel = (conversationId: string, artifactId?: string) => {
+  artifactFocus$.set(artifactId ? { conversationId, artifactId } : null);
+  rightSidebarVisible$.set(true);
+  rightSidebarActiveTab$.set('artifacts');
+};
+
 // Workspace selection is shared by Tasks/Sessions/chat via useWorkspaceSelection.
 
 // Selected agent for filtering conversations

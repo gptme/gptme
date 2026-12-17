@@ -841,7 +841,10 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                       {() => {
                         const conversation = conversation$.get();
                         return conversation ? (
-                          <RightSidebar conversationId={conversation.id} />
+                          <RightSidebar
+                            conversationId={conversation.id}
+                            serverId={serverParam || conversation.serverId}
+                          />
                         ) : null;
                       }}
                     </Memo>
@@ -877,7 +880,10 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                       {() => {
                         const conversation = conversation$.get();
                         return conversation ? (
-                          <RightSidebar conversationId={conversation.id} />
+                          <RightSidebar
+                            conversationId={conversation.id}
+                            serverId={serverParam || conversation.serverId}
+                          />
                         ) : null;
                       }}
                     </Memo>
@@ -1014,7 +1020,10 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
             const conversation = conversation$.get();
             return currentSection === 'chat' && conversation ? (
               <div className="w-12 flex-shrink-0">
-                <RightSidebar conversationId={conversation.id} />
+                <RightSidebar
+                  conversationId={conversation.id}
+                  serverId={serverParam || conversation.serverId}
+                />
               </div>
             ) : null;
           }}
