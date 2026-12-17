@@ -554,7 +554,8 @@ test('step panel follows either split pane and preserves the remaining pane on n
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto('/?demo=1&stress-test=1');
   await page.getByText('Introduction to gptme').click();
-  await page.getByRole('button', { name: 'Split', exact: true }).click();
+  await page.getByRole('button', { name: /^Conversation actions for / }).click();
+  await page.getByRole('menuitem', { name: 'Open in split view' }).click();
   const left = page.getByTestId('split-pane-left');
   const right = page.getByTestId('split-pane-right');
   // Demo views reload their fixture on mount. Inject only after both loaded.
