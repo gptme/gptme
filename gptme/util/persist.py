@@ -139,20 +139,38 @@ def _did_other_work(messages: list[Message]) -> bool:
     )
 
 
-def already_pushed_back(episode: list[Message]) -> bool:
+def _has_instruction_text(m: Message) -> bool:
+    """Whether a prepared message carries the pushback instruction text.
+
+    Tool results are also system messages; one that merely prints
+    ``Persistence budget:`` is not a pushback, so require no ``call_id``.
+    """
+    return (
+        m.role == "system"
+        and m.call_id is None
+        and "Persistence budget:" in (m.content or "")
+    )
+
+
+def already_pushed_back(episode: list[Message], *, prepared: bool = False) -> bool:
     """Whether the latest ``complete`` call already has its pushback.
 
     The hook runs again for the same call when a request is retried (for example
     after a context-window overflow compacts the log and generation restarts),
-    so the marker sits after the last assistant message. Prepared snapshots can
-    merge that system message with the complete ack and drop the metadata, so
-    the instruction text is also a match.
+    so the marker sits after the last assistant message.
+
+    ``prepared`` marks a snapshot built by ``prepare_messages``, which can merge
+    the instruction system message with the complete ack and drop the metadata;
+    only there is the instruction text a match. The saved history must use the
+    metadata only: a tool result that happens to print the budget text is not a
+    pushback, and treating it as one makes ``early_complete_pushback`` drop a
+    marker that does not exist.
     """
     last_assistant = max(
         (i for i, m in enumerate(episode) if m.role == "assistant"), default=-1
     )
     return any(
-        _is_pushback_marker(m) or "Persistence budget:" in (m.content or "")
+        _is_pushback_marker(m) or (prepared and _has_instruction_text(m))
         for m in episode[last_assistant + 1 :]
         if m.role == "system"
     )
@@ -183,8 +201,10 @@ def early_complete_pushback(
     if already_pushed_back(episode):
         # A retry of the call that was just pushed back: answer it the same way.
         # Its own marker is not an earlier attempt, so it cannot trigger the
-        # insist rule or the cap.
-        marker_idx.pop()
+        # insist rule or the cap. The marker can be absent when compaction
+        # dropped it from the history.
+        if marker_idx:
+            marker_idx.pop()
     if len(marker_idx) >= _max_pushbacks():
         return None
     if marker_idx and not _did_other_work(episode[marker_idx[-1] + 1 :]):

@@ -623,7 +623,7 @@ def _complete_hook(
                     # already has the instruction. Yield only when this snapshot
                     # dropped it (compaction). Returning without raising still
                     # continues the session.
-                    if not already_pushed_back(messages):
+                    if not already_pushed_back(messages, prepared=True):
                         yield pushback
                     return
             # Run completion verification if configured or safely inferred.
