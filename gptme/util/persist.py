@@ -140,16 +140,22 @@ def _did_other_work(messages: list[Message]) -> bool:
 
 
 def already_pushed_back(episode: list[Message]) -> bool:
-    """Whether the latest ``complete`` call already has its pushback marker.
+    """Whether the latest ``complete`` call already has its pushback.
 
     The hook runs again for the same call when a request is retried (for example
     after a context-window overflow compacts the log and generation restarts),
-    so the marker sits after the last assistant message.
+    so the marker sits after the last assistant message. Prepared snapshots can
+    merge that system message with the complete ack and drop the metadata, so
+    the instruction text is also a match.
     """
     last_assistant = max(
         (i for i, m in enumerate(episode) if m.role == "assistant"), default=-1
     )
-    return any(_is_pushback_marker(m) for m in episode[last_assistant + 1 :])
+    return any(
+        _is_pushback_marker(m) or "Persistence budget:" in (m.content or "")
+        for m in episode[last_assistant + 1 :]
+        if m.role == "system"
+    )
 
 
 def early_complete_pushback(

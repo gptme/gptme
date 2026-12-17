@@ -376,15 +376,15 @@ def test_pushback_instruction_stays_in_provider_context(tmp_path, monkeypatch):
     # prepare_messages drops ui_only entries.
     manager.append(_m("assistant", WORK, 2))
     manager.append(_m("system", "Saved", 2))
-    provider_visible = [m for m in manager.history_log.messages if not m.ui_only]
-    assert any("re-read the original request" in m.content for m in provider_visible)
-    assert any("session is not ending yet" in m.content for m in provider_visible)
+    from gptme.logmanager import LogManager, prepare_messages
 
-    from gptme.logmanager import LogManager
+    prepared = prepare_messages(manager.history_log.messages, limit=False)
+    assert any("re-read the original request" in m.content for m in prepared)
+    assert any("session is not ending yet" in m.content for m in prepared)
 
     resumed = LogManager.load(manager.logdir, lock=False)
-    resumed_visible = [m for m in resumed.history_log.messages if not m.ui_only]
-    assert any("re-read the original request" in m.content for m in resumed_visible)
+    resumed_prepared = prepare_messages(resumed.history_log.messages, limit=False)
+    assert any("re-read the original request" in m.content for m in resumed_prepared)
 
 
 def test_retry_of_a_pushed_back_call_is_pushed_back_again(tmp_path, monkeypatch):
@@ -400,10 +400,18 @@ def test_retry_of_a_pushed_back_call_is_pushed_back_again(tmp_path, monkeypatch)
     )
     first = _run_hook(manager.log.messages, 1, monkeypatch, manager=manager)
     assert len(first) == 1
-    # Same call again, now with its marker in the log (as after a retry).
-    retry = _run_hook(manager.log.messages, 1, monkeypatch, manager=manager)
-    assert len(retry) == 1
-    assert isinstance(retry[0], Message)
+    # Same call again, now with its instruction in the log (as after a retry).
+    # Do not yield a second copy: prepare_messages already has the first
+    # (possibly merged with the complete ack, which drops the metadata).
+    from gptme.logmanager import prepare_messages
+
+    retry = _run_hook(
+        prepare_messages(manager.log.messages, limit=False),
+        1,
+        monkeypatch,
+        manager=manager,
+    )
+    assert retry == []
     assert count_pushbacks(current_episode(manager.history_log.messages)) == 1
     # The model then really insists: a new complete with no work in between.
     manager.append(_m("assistant", COMPLETE, 2))
@@ -416,8 +424,29 @@ def test_retry_does_not_count_toward_the_cap(tmp_path, monkeypatch):
     monkeypatch.setenv("GPTME_PERSIST", "10h")
     monkeypatch.setenv("GPTME_PERSIST_MAX_PUSHBACKS", "1")
     manager = _manager(tmp_path, [_m("user", "task"), *_pushed_back_turn(1)])
-    # One pushback recorded for this very call: the retry is still pushed back.
-    assert len(_run_hook(manager.log.messages, 1, monkeypatch, manager=manager)) == 1
+    # One pushback recorded for this very call: the retry must not complete
+    # (and must not yield a duplicate; the snapshot already has the marker).
+    assert _run_hook(manager.log.messages, 1, monkeypatch, manager=manager) == []
+
+
+def test_retry_re_yields_when_compacted_view_dropped_the_instruction(
+    tmp_path, monkeypatch
+):
+    """Compaction can drop the persisted instruction from the prepared view."""
+    monkeypatch.setenv("GPTME_PERSIST", "2h")
+    manager = _manager(tmp_path, [_m("user", "task"), *_complete_turn(1)])
+    first = _run_hook(manager.log.messages, 1, monkeypatch, manager=manager)
+    assert len(first) == 1
+    compacted = [
+        _m("system", "Summary of earlier work", 1),
+        _m("assistant", COMPLETE, 1),
+        _m("system", _TASK_COMPLETE_MSG, 1),
+    ]
+    retry = _run_hook(compacted, 1, monkeypatch, manager=manager)
+    assert len(retry) == 1
+    assert isinstance(retry[0], Message)
+    assert "re-read the original request" in retry[0].content
+    assert count_pushbacks(current_episode(manager.history_log.messages)) == 1
 
 
 def test_no_owning_log_means_no_pushback(monkeypatch):
