@@ -248,24 +248,47 @@ def delegate_tool_allowlist(spec: str | None) -> str | None:
     ``spec`` is the parsed ``--tools`` string (see ``parse_tool_specs``). Without
     this, ``gptme --delegate`` would silently add no section and no tool.
 
-    Only the default set and ``+tool`` additions are extended. An exact list,
-    ``none``, an exclusion list or an ambient ``TOOL_ALLOWLIST`` is the user's
-    own restriction (``-t read-only`` must stay read-only), so it is kept as
-    given and delegation stays off with a warning.
+    Only a ``+tool`` addition is extended here. An exact list, ``none`` or an
+    exclusion list is the user's own restriction (``-t read-only`` must stay
+    read-only), so it is kept as given and delegation stays off with a warning.
+    With no ``-t`` the spec stays None: the default set gains ``subagent`` in
+    ``setup_config_from_cli`` only when no ``TOOL_ALLOWLIST`` or saved
+    conversation tools apply.
     """
     if configured_delegate() is None or _in_subagent():
         return spec
-    ambient = spec is None and os.environ.get("TOOL_ALLOWLIST")
-    if spec is None and not ambient:
-        return "+subagent"
-    if spec is not None and spec.startswith("+"):
+    if spec is None:
+        # No `-t`: the tools come from TOOL_ALLOWLIST, a resumed conversation's
+        # saved tools, or the default set. Only the last case may gain the
+        # subagent tool, and only ``setup_config_from_cli`` can tell it apart
+        # (see ``default_tools_with_subagent``). Forcing "+subagent" here would
+        # override a saved or ambient restriction on resume.
+        return None
+    if spec.startswith("+"):
         if "subagent" in {t.removeprefix("+") for t in spec.split(",")}:
             return spec
         return f"{spec},subagent"
-    if spec is not None and "subagent" in spec.split(","):
+    if "subagent" in spec.split(","):
         return spec
     logger.warning(
         f"{DELEGATE_ENV} is set but your tool restriction leaves out the subagent "
         "tool; delegation is off. Add `-t +subagent`."
     )
     return spec
+
+
+def default_tools_with_subagent() -> list[str] | None:
+    """The default toolset plus ``subagent``, when delegation is on; else None.
+
+    ``setup_config_from_cli`` uses this only when nothing else chose the tools
+    (no ``-t``, no ``TOOL_ALLOWLIST``, no resumed conversation), so delegation
+    never replaces a restriction the user or a saved conversation set.
+    """
+    if configured_delegate() is None or _in_subagent():
+        return None
+    from ..tools import get_toolchain
+
+    tools = [tool.name for tool in get_toolchain(None)]
+    if "subagent" not in tools:
+        tools.append("subagent")
+    return tools

@@ -253,7 +253,7 @@ def test_project_cap_bounds_but_does_not_raise_delegate(monkeypatch):
 @pytest.mark.parametrize(
     ("spec", "expected"),
     [
-        (None, "+subagent"),  # plain `gptme --delegate`
+        (None, None),  # plain `gptme --delegate`: setup_config_from_cli adds it
         ("+browser", "+browser,subagent"),  # `-t +browser`
         ("+subagent", "+subagent"),
         ("shell,read", "shell,read"),  # exact list: never widened
