@@ -3502,6 +3502,155 @@ class TestSessionOpenNotifications:
         update = call_args.kwargs.get("update") or call_args.args[0]
         assert "New session" in str(update)
 
+    def test_resumed_banner_is_separated_from_replayed_answer(self):
+        """ACP clients concatenate chunks: the banner must not join the last answer."""
+        if not _import_acp():
+            pytest.skip("acp not installed")
+        from gptme.message import Message
+
+        agent = _make_agent_with_conn()
+        log = MagicMock()
+        log.log = [Message("user", "hello"), Message("assistant", "last answer")]
+
+        async def load():
+            await agent._replay_history("session_1", log)
+            await agent._send_session_open_notifications(
+                "session_1", "anthropic/claude-haiku-4-5", "/tmp", resumed=True
+            )
+
+        _run(load())
+        updates = [
+            c.kwargs["update"] for c in agent._conn.session_update.await_args_list
+        ]
+        text = "".join(
+            u.content.text
+            for u in updates
+            if getattr(u, "session_update", None) == "agent_message_chunk"
+        )
+        assert text.startswith("last answer\n\nℹ️ Resumed session")
+
+    @pytest.mark.parametrize(
+        "messages",
+        [
+            [("user", "interrupted turn")],
+            [("system", "system prompt")],
+        ],
+        ids=["trailing-user", "no-visible-messages"],
+    )
+    def test_resumed_banner_no_leading_newlines_without_replayed_answer(self, messages):
+        """Do not prepend blank lines when the last visible chunk was not an agent chunk."""
+        if not _import_acp():
+            pytest.skip("acp not installed")
+        from gptme.message import Message
+
+        agent = _make_agent_with_conn()
+        log = MagicMock()
+        log.log = [Message(role, content) for role, content in messages]
+
+        async def load():
+            await agent._replay_history("session_1", log)
+            await agent._send_session_open_notifications(
+                "session_1", "anthropic/claude-haiku-4-5", "/tmp", resumed=True
+            )
+
+        _run(load())
+        updates = [
+            c.kwargs["update"] for c in agent._conn.session_update.await_args_list
+        ]
+        text = "".join(
+            u.content.text
+            for u in updates
+            if getattr(u, "session_update", None) == "agent_message_chunk"
+        )
+        assert text.startswith("ℹ️ Resumed session")
+
+    @pytest.mark.parametrize(
+        ("loads", "init_error", "last_role", "separated"),
+        [
+            (2, None, "assistant", 2),
+            (2, None, "user", 1),
+            (2, "No API key configured", "user", 1),
+            (1, "No API key configured", "assistant", 1),
+        ],
+        ids=[
+            "two-loads-in-one-tick",
+            "two-loads-trailing-user",
+            "two-loads-trailing-user-init-error",
+            "init-error",
+        ],
+    )
+    def test_load_session_separates_agent_chunks(
+        self, loads, init_error, last_role, separated
+    ):
+        """A banner is separated only when the chunk sent before it is an agent chunk."""
+        if not _import_acp():
+            pytest.skip("acp not installed")
+        from gptme.message import Message
+
+        agent = _make_agent_with_conn()
+        agent._init_error = init_error
+        log = MagicMock()
+        log.log = [Message("user", "hi"), Message(last_role, "last")]
+
+        async def run():
+            agent._registry.create("session_1", log=log, cwd="/tmp")
+            for _ in range(loads):
+                assert await agent._load_session("session_1", "/tmp", None) is not None
+            await asyncio.wait(list(agent._background_tasks), timeout=5)
+
+        _run(run())
+        text = "".join(
+            c.kwargs["update"].content.text
+            for c in agent._conn.session_update.await_args_list
+            if getattr(c.kwargs.get("update"), "session_update", None)
+            == "agent_message_chunk"
+        )
+        assert text.count("ℹ️ Resumed session") == loads, text
+        assert text.count("\n\nℹ️ Resumed session") == separated, text
+        if init_error:
+            assert f"/tmp\n\n⚠️ {init_error}" in text, text
+
+    def test_replay_separates_answer_from_banner_sent_mid_replay(self):
+        """An earlier load's banner may be sent while a later replay is in flight."""
+        if not _import_acp():
+            pytest.skip("acp not installed")
+        from gptme.message import Message
+
+        agent = _make_agent_with_conn()
+        log = MagicMock()
+        log.log = [Message("user", "hi"), Message("assistant", "answer")]
+        user_chunks = 0
+
+        async def send(**kwargs):
+            nonlocal user_chunks
+            kind = getattr(kwargs["update"], "session_update", None)
+            if kind == "user_message_chunk":
+                user_chunks += 1
+                if user_chunks == 2:
+                    # Hold the second replay until the first load's banner is out.
+                    await asyncio.wait(list(agent._background_tasks), timeout=5)
+
+        agent._conn.session_update.side_effect = send
+
+        async def run():
+            agent._registry.create("session_1", log=log, cwd="/tmp")
+            for _ in range(2):
+                assert await agent._load_session("session_1", "/tmp", None) is not None
+            await asyncio.wait(list(agent._background_tasks), timeout=5)
+
+        _run(run())
+        chunks = [
+            (u.session_update, u.content.text)
+            for c in agent._conn.session_update.await_args_list
+            if getattr(u := c.kwargs.get("update"), "session_update", None)
+            in ("user_message_chunk", "agent_message_chunk")
+        ]
+        second_user = [i for i, c in enumerate(chunks) if c[0] == "user_message_chunk"][
+            1
+        ]
+        assert "ℹ️ Resumed session" in chunks[second_user + 1][1], chunks
+        assert chunks[second_user + 2] == ("agent_message_chunk", "\n\nanswer"), chunks
+
 
 class TestPromptToolCallOutcomes:
     """Each ACP tool call is reported, and settled from its own result.
