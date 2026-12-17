@@ -645,8 +645,10 @@
 <p>RAG (Retrieval-Augmented Generation) tool for context-aware assistance.</p>
 <p>The RAG tool provides context-aware assistance by indexing and semantically searching text files.</p>
 <p class="rubric">Installation</p>
-<p>The RAG tool requires the <code class="docutils literal notranslate"><span class="pre">gptme-rag</span></code> CLI to be installed:</p>
-<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">pipx</span> <span class="n">install</span> <span class="n">gptme</span><span class="o">-</span><span class="n">rag</span>
+<p>The RAG tool requires the <code class="docutils literal notranslate"><span class="pre">gptme-rag</span></code> CLI to be installed. The <code class="docutils literal notranslate"><span class="pre">gptme-rag</span></code>
+release on PyPI predates the gptme-contrib package and lacks options this tool
+passes, so install it from gptme-contrib with the <code class="docutils literal notranslate"><span class="pre">full</span></code> extra:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">uv</span> <span class="n">tool</span> <span class="n">install</span> <span class="s2">"gptme-rag[full] @ git+https://github.com/gptme/gptme-contrib#subdirectory=packages/gptme-rag"</span>
 </pre></div>
 </div>
 <p class="rubric">Configuration</p>
