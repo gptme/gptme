@@ -2041,7 +2041,7 @@ def _check_plugins(verbose: bool = False) -> list[CheckResult]:
                                 "repeated open(/write( calls in the package, or "
                                 "remove it"
                             )
-                            if any(
+                            if all(
                                 finding.category == "scan-budget"
                                 for finding in security_scan.findings
                             )

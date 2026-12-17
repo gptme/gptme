@@ -79,7 +79,7 @@ def _discover_entrypoint_plugins_cached(
                 blocked = "security scan blocked import: " + ", ".join(
                     finding.verdict() for finding in scan.findings
                 )
-                if any(f.category == _BUDGET_CATEGORY for f in scan.findings):
+                if all(f.category == _BUDGET_CATEGORY for f in scan.findings):
                     logger.warning(
                         "Skipping plugin %r: %s. The scan could not finish within "
                         "its fixed work budget, so the plugin is not loaded; there "

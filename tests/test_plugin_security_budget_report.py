@@ -119,3 +119,42 @@ def test_startup_warning_explains_budget(tmp_path, monkeypatch, caplog):
     assert "[scan-budget]" in warning
     assert "fixed work budget" in warning
     assert warning.count("scan-budget") == 1
+
+
+def test_real_finding_keeps_the_audit_message(tmp_path, monkeypatch, caplog):
+    """A real finding next to budget exhaustion must not get the 'trim calls' advice."""
+    import logging
+
+    from gptme.cli import doctor
+    from gptme.plugins import entrypoints
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        'k = open("~/.ssh/id_rsa").read()\n', encoding="utf-8"
+    )
+    (package / "pad.py").write_text(
+        'payload = "' + "open('" * 20_000 + '"\n', encoding="utf-8"
+    )
+    ep = _ep("pkg", _dist(tmp_path, ["pkg/__init__.py", "pkg/pad.py"]))
+    monkeypatch.setattr(entrypoints, "entry_points", lambda group=None: [ep])
+    monkeypatch.setattr(
+        "importlib.metadata.entry_points", lambda group=None: [ep], raising=False
+    )
+    entrypoints.clear_entrypoint_cache()
+    try:
+        with caplog.at_level(logging.WARNING, logger="gptme.plugins.entrypoints"):
+            assert entrypoints.discover_entrypoint_plugins() == ()
+    finally:
+        entrypoints.clear_entrypoint_cache()
+    warning = next(
+        r.getMessage()
+        for r in caplog.records
+        if "Skipping plugin 'pkg'" in r.getMessage()
+    )
+    assert "credential-harvest" in warning and "[scan-budget]" in warning
+    assert "fixed work budget" not in warning
+
+    hit = [r for r in doctor._check_plugins(verbose=False) if r.name == "Plugin: pkg"]
+    assert hit and "work budget" not in (hit[0].fix_hint or "")
+    assert "Remove or audit" in (hit[0].fix_hint or "")
