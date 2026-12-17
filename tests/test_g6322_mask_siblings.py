@@ -244,3 +244,56 @@ def test_placeholder_like_field_value_not_corrupted():
         m._mask_connection_secrets("Host=__brace0__;Password={sekrit;123}")
         == "Host=__brace0__;Password={sekrit;123}"
     )
+
+
+# --- review findings on c8f219aa9e26 (gptme#6433) ----------------------------
+def test_odbc_driver_name_with_spaces_does_not_unmask_password():
+    # a non-credential field is shown either way: only a credential field's
+    # value can hide code, so it alone may stop the masking
+    assert (
+        m._mask_connection_secrets(
+            "Driver={ODBC Driver 17 for SQL Server};Server=x;Password=sekrit123"
+        )
+        == "Driver={ODBC Driver 17 for SQL Server};Server=x;Password=***"
+    )
+    assert (
+        m._mask_connection_secrets(
+            "Driver={/opt/lib/libmsodbcsql.so};Password=sekrit123"
+        )
+        == "Driver={/opt/lib/libmsodbcsql.so};Password=***"
+    )
+    assert (
+        m._mask_connection_secrets("SslCert='/etc/c.pem';Password=sekrit123")
+        == "SslCert='/etc/c.pem';Password=***"
+    )
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        ("PG_DSN=password=sekrit123 host=db", "PG_DSN=password=*** host=db"),
+        ("PG_DSN=host=db password=sekrit123", "PG_DSN=host=db password=***"),
+        ("MSSQL_DSN=Password=sekrit123;Server=db", "MSSQL_DSN=Password=***;Server=db"),
+    ],
+)
+def test_env_dsn_masked_whatever_the_field_order(env, expected):
+    assert shown("docker", ["run", "-e", env]) == ["run", "-e", expected]
+
+
+@pytest.mark.parametrize("form", ["--ssh-key ", "--private-key=", ""])
+def test_openssh_private_key_is_hidden(form):
+    key = (
+        Ed25519PrivateKey.generate()
+        .private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.OpenSSH,
+            serialization.NoEncryption(),
+        )
+        .decode()
+    )
+    body = key.splitlines()[1]
+    args = [*form.split()[:1], key] if form.endswith(" ") else [form + key]
+    if not form:
+        args = [key]
+    out = " ".join(shown("tool", args))
+    assert body not in out

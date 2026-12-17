@@ -1440,12 +1440,21 @@ def _is_key_material(value: str) -> bool:
     if not _is_pem_blocks(value):
         return False
     from cryptography.exceptions import UnsupportedAlgorithm
-    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+    from cryptography.hazmat.primitives.serialization import (
+        load_pem_private_key,
+        load_ssh_private_key,
+    )
 
     normalized = value.replace("\\r\\n", "\n").replace("\\n", "\n")
     for block in re.finditer(_PEM_BLOCK, normalized):
+        # ssh-keygen's default container is not read by load_pem_private_key
+        load = (
+            load_ssh_private_key
+            if block[1] == "OPENSSH PRIVATE KEY"
+            else load_pem_private_key
+        )
         try:
-            load_pem_private_key(block[0].encode(), password=None)
+            load(block[0].encode(), password=None)
         except (ValueError, TypeError, UnsupportedAlgorithm):
             # Includes encrypted keys we cannot validate without a password.
             # Shape alone is never permission to hide a command operand.
@@ -1503,14 +1512,22 @@ def _mask_connection_secrets(value: str) -> str:
         # whitespace is checked on the value as written: "x= ./run.sh"
         raw = (m["value"] or "").rstrip()
         secret = raw.strip()
-        if ('"' in secret or "'" in secret or "{" in secret or "}" in secret) and (
-            not (
-                _PLAIN_QUOTED_RE.fullmatch(secret) or _PLAIN_BRACED_RE.fullmatch(secret)
-            )
-            or _quoted_or_braced_is_code(secret)
+        is_secret_field = (m["name"] or "").rstrip().lower() in _CONNECTION_SECRET_NAMES
+        if is_secret_field:
+            # only a credential field is hidden, so only its value can hide code
+            if ('"' in secret or "'" in secret or "{" in secret or "}" in secret) and (
+                not (
+                    _PLAIN_QUOTED_RE.fullmatch(secret)
+                    or _PLAIN_BRACED_RE.fullmatch(secret)
+                )
+                or _quoted_or_braced_is_code(secret)
+            ):
+                return value
+        elif ('"' in secret or "'" in secret) and not _PLAIN_QUOTED_RE.fullmatch(
+            secret
         ):
             return value
-        if (m["name"] or "").rstrip().lower() in _CONNECTION_SECRET_NAMES:
+        if is_secret_field:
             if secret and not any(c.isspace() for c in raw):
                 start = segment.index(secret, m.start("value") - m.start())
                 segment = f"{segment[:start]}***{segment[start + len(secret) :]}"
@@ -1629,6 +1646,12 @@ def _mask_labeled_secret_shapes(arg: str, label: str, value: str) -> str:
     """
     if _is_key_material(value):
         return label + "***"
+    # "PG_DSN=password=x host=db": the label is not a DSN field, and would absorb
+    # the first one
+    if label.endswith("=") and not label.startswith("-"):
+        masked = _mask_secret_shapes_in_arg(value)
+        if masked != value:
+            return label + masked
     return _mask_secret_shapes_in_arg(arg)
 
 
