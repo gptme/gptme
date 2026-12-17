@@ -135,6 +135,9 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(command):
         "kill -$(echo 9) 2",
         "kill -- -0 2",  # after `--`, `-0` is a group target, not signal zero
         "kill -s KILL -- -0 2",
+        "kill -9 -0 2",  # bob-ai-review on gptme/gptme#6413: signal is -9, so -0 is a group target
+        "kill -TERM -0 2",
+        "kill -KILL -0 2",
     ],
 )
 def test_bash_kill_of_gptme_itself_is_refused(script):

@@ -131,18 +131,17 @@ def _strip_wrappers(words: list[str]) -> list[str]:
 
 
 def _signal_zero(args: list[str]) -> bool:
-    """``kill -0`` and ``kill -s 0`` only test whether a process exists."""
-    for i, arg in enumerate(args):
-        if arg == "--":
-            # After `--` everything is a target: `kill -- -0 2` signals group 0 and PID 2.
-            return False
-        if arg == "-0":
-            return True
-        if arg in ("-s", "-n", "--signal") and args[i + 1 : i + 2] == ["0"]:
-            return True
-        if not arg.startswith("-"):
-            return False
-    return False
+    """``kill -0`` and ``kill -s 0`` only test whether a process exists.
+
+    The signal can only sit in the first slot: in ``kill -9 -0 2`` the signal is
+    already ``-9``, so ``-0`` is a process group target, and ``kill -- -0 2``
+    starts with ``--``. Anything later is a target, never a signal.
+    """
+    if not args:
+        return False
+    if args[0] == "-0":
+        return True
+    return args[0] in ("-s", "-n", "--signal") and args[1:2] == ["0"]
 
 
 def _unquote(text: str) -> str:
