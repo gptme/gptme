@@ -630,6 +630,7 @@ class ShellSession:
         self._restarting = False
         self._closed = False
         self._prior_jobs: dict[int, int] = {}
+        self._prior_pgids: set[int] = set()
         # Serialize process replacement with external close, not command execution.
         self._lifecycle_lock = threading.RLock()
         self._active_output = None
@@ -716,6 +717,7 @@ class ShellSession:
                 env=sandbox_env,  # None → inherit; dict → sanitized env
                 **popen_kwargs,
             )
+            self._draining_pipes = False
         _record_shell_pgid(self.process.pid)
         # The running command shares the shell's process group. On low memory
         # the guard kills the whole group, shell included: killing only the
@@ -1938,13 +1940,17 @@ class ShellSession:
             for pid, ticks in (protected or {}).items():
                 if ticks is not None:
                     self._prior_jobs[pid] = ticks
-            self.restart(preserve_jobs=True)
-            self._queue_restart_notice(
-                "The command list timed out. Bash restarted without running "
-                "the remaining statements. Functions, aliases and unexported "
-                "variables, shell options, traps and umask settings were lost. Earlier jobs may still be running but "
-                "the new shell cannot list or wait for them."
-            )
+        # restart() rechecks _closed and releases the lock before running
+        # setup commands. SESSION_END must be able to interrupt those commands.
+        self.restart(preserve_jobs=True)
+        if self._closed:
+            return
+        self._queue_restart_notice(
+            "The command list timed out. Bash restarted without running "
+            "the remaining statements. Functions, aliases and unexported "
+            "variables, shell options, traps and umask settings were lost. Earlier jobs may still be running but "
+            "the new shell cannot list or wait for them."
+        )
 
     def _read_output_unix(
         self,
@@ -2514,6 +2520,26 @@ class ShellSession:
 
     def _close_process(self, *, process_group: bool = True) -> None:
         """Clean up the current process without authorizing or cancelling recovery."""
+        draining = getattr(self, "_draining_pipes", False)
+        if process_group and (draining or self._closed):
+            # A replacement shell has a different group. Remember orphaned
+            # writers across successful spawns as well as failed setup.
+            for pgid in self._prior_pgids:
+                # The leader was reaped. A live PID here means reuse, and
+                # an uncheckable PID must also be left alone.
+                try:
+                    os.kill(pgid, 0)
+                except ProcessLookupError:
+                    try:
+                        os.killpg(pgid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                except PermissionError:
+                    continue
+            self._prior_pgids.clear()
+        # The drain threads exclusively own these streams until EOF.
+        if draining:
+            return
         # Close stdin to signal no more input
         if self.process.stdin:
             self.process.stdin.close()
@@ -2525,6 +2551,7 @@ class ShellSession:
         # Drain without retaining output until EOF, rather than delivering
         # SIGPIPE/BrokenPipeError to a job normal worker cleanup must preserve.
         if not process_group and not _is_windows:
+            self._draining_pipes = True
 
             def drain(stream: IO[bytes]) -> None:
                 try:
@@ -2552,6 +2579,12 @@ class ShellSession:
                 if self._closed:
                     return
                 self._close_process(process_group=not preserve_jobs)
+                if (
+                    preserve_jobs
+                    and not _is_windows
+                    and self.process.poll() is not None
+                ):
+                    self._prior_pgids.add(self.process.pid)
             self._init()
         finally:
             self._restarting = False
