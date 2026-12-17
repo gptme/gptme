@@ -225,5 +225,6 @@ def early_complete_pushback(
         "improve the result. If you have verified that nothing is left, say "
         "what you checked and call complete again.</system>",
         quiet=False,
+        hide=True,
         metadata={"persist_pushback": True},
     )
