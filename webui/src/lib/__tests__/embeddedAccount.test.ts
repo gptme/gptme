@@ -25,11 +25,16 @@ describe('embedded account', () => {
   });
 
   it('resolves relative links against the host, not this app', () => {
-    const data = message({ name: 'Ada', href: '/account', avatarUrl: './a.png' });
+    const data = message({ name: 'Ada', href: '/account', avatarUrl: '/a.png' });
     expect(parseEmbeddedAccount(data, HOST)).toEqual({
       name: 'Ada',
       href: 'https://host.test/account',
       avatarUrl: 'https://host.test/a.png',
     });
+  });
+
+  it('drops a link relative to a host page it cannot know', () => {
+    const data = message({ name: 'Ada', href: '#billing' });
+    expect(parseEmbeddedAccount(data, HOST)).toEqual({ name: 'Ada', href: undefined });
   });
 });

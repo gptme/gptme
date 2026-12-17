@@ -104,7 +104,8 @@ export function parseEmbeddedContextMessage(data: unknown): EmbeddedMenuItem[] |
 
 /** A host's relative path points at the host, which need not be where this app is served. */
 function resolveAgainstHost(value: string | undefined, hostOrigin: string): string | undefined {
-  if (value === undefined) return undefined;
+  // `./x` and `#x` are relative to the host's page, which an origin doesn't tell us.
+  if (value === undefined || !/^(\/|https?:)/i.test(value)) return undefined;
   try {
     return new URL(value, hostOrigin).href;
   } catch {
