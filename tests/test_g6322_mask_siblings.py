@@ -56,6 +56,29 @@ def test_command_after_fused_name_visible():
     assert shown("ssh", [f"PGPASSWORD={S} ./run.sh"]) == [f"PGPASSWORD={S} ./run.sh"]
 
 
+# --- connection-string flags ------------------------------------------------------
+def test_dsn_flag_value_masked():
+    # the flag names a connection string; its value is not a plain pair
+    assert S not in " ".join(shown("psql", [f"--dsn=host=db password={S}"]))
+
+
+def test_connection_string_flag_value_masked():
+    assert S not in " ".join(
+        shown("run-server", [f"--connection-string=Server=db;Password={S}"])
+    )
+
+
+# --- *_CREDENTIALS holds the credential, not a path ------------------------------
+def test_credentials_suffix_env_value_masked():
+    assert S not in " ".join(shown("env", [f"REGISTRY_CREDENTIALS={S}"]))
+    assert S not in " ".join(shown("env", [f"DB_CREDENTIALS=host=db password={S}"]))
+
+
+def test_google_application_credentials_path_visible():
+    arg = "GOOGLE_APPLICATION_CREDENTIALS=/etc/gcp/key.json"
+    assert shown("env", [arg]) == [arg]
+
+
 # --- space-separated (libpq) DSNs ------------------------------------------------
 def test_env_value_dsn_masked():
     assert S not in m._mask_connection_secrets(f"host=db port=5432 password={S}")
@@ -82,6 +105,12 @@ def test_env_value_semicolon_conn_string_still_masked():
     assert S not in m._mask_connection_secrets(f"Server=db;Password={S};")
 
 
+def test_env_value_dsn_path_like_password_masked():
+    # a libpq field is not shell code, so a path-like secret is still a secret
+    assert S not in m._mask_connection_secrets(f"host=db password=/{S}")
+    assert S not in " ".join(shown("mcp-server-postgres", [f"host=db password=/{S}"]))
+
+
 def test_env_value_dsn_with_command_left_visible():
     v = f"password={S} ./run.sh"
     assert m._mask_connection_secrets(v) == v
@@ -93,8 +122,18 @@ def test_positional_dsn_argument_masked():
 
 
 def test_positional_pem_argument_masked():
+    # a real key body is a long standard-base64 line
     pem = (
-        f"-----BEGIN RSA PRIVATE KEY-----\n{S}+/ab\ncd==\n-----END RSA PRIVATE KEY-----"
+        f"-----BEGIN RSA PRIVATE KEY-----\n{'A' * 21}{S}x\n"
+        "-----END RSA PRIVATE KEY-----"
     )
     assert S not in " ".join(shown("run-server", [pem]))
     assert shown("run-server", [pem]) == ["***"]
+
+
+def test_positional_pem_shaped_script_stays_visible():
+    # _PEM_BLOCK body lines are [A-Za-z0-9+/]+, so "/tmp/evil" is a valid body
+    # line. `ssh host <arg>` joins its arguments into a command, so that line
+    # runs; the person approving has to see it (Greptile + bob-ai-review P1).
+    arg = "-----BEGIN RSA PRIVATE KEY-----\n/tmp/evil\n-----END RSA PRIVATE KEY-----"
+    assert "/tmp/evil" in " ".join(shown("ssh", ["host", arg]))

@@ -1276,7 +1276,9 @@ _NON_VALUE_SUFFIXES = frozenset(
 )
 # env-only: last word names a credentials *file* (GOOGLE_APPLICATION_CREDENTIALS).
 # Not a flag suffix: "--credentials=x" still takes a secret.
-_CREDENTIAL_PATH_SUFFIXES = frozenset({"credentials"})
+# env-only: names a credentials *file*, not the credential. Exact names only:
+# generalising to every "*_CREDENTIALS" key exposed inline credentials.
+_CREDENTIAL_PATH_NAMES = frozenset({"google_application_credentials"})
 # suffixes whose value can be the secret itself, so an env key ending in one
 # stays hidden (a webhook URL, a whole "Bearer x" header)
 _SECRET_BEARING_SUFFIXES = frozenset("url uri header".split())
@@ -1316,6 +1318,11 @@ _PEM_BLOCK = (
     r"-----END \1-----"
 )
 _PEM_BLOCKS_RE = re.compile(rf"\s*(?:{_PEM_BLOCK}\s*)+")
+# A body line of a real private key: standard base64, 32+ characters. Short
+# lines are also valid base64 text ("/tmp/evil"), but they are what a shell runs
+# when a command joins its arguments into a line ("ssh host <arg>").
+_KEY_BODY_LINE_RE = re.compile(r"[A-Za-z0-9+/]{32,}={0,2}")
+_KEY_BODY_HEADER_RE = re.compile(r"(?:Proc-Type|DEK-Info): ")
 # A credential field of a connection string ("...;AccountKey=x"): the whole value
 # has to be ";"-separated "name=value" segments without these characters
 _SHELL_CHARS_RE = re.compile(r"[|&$`()<>\r\n]")
@@ -1428,6 +1435,26 @@ def _is_pem_blocks(value: str) -> bool:
     )
 
 
+def _is_key_material(value: str) -> bool:
+    """True if ``value`` is PEM blocks whose bodies are plausible key material.
+
+    A PEM-*shaped* argument can also be a script: ``ssh host <arg>`` joins its
+    arguments into a command, so a body line such as ``/tmp/evil`` runs. Real key
+    bodies are long standard-base64 lines, so a short or non-base64 body line
+    means the block is not a key, and it has to stay visible: the user is
+    approving this command, so visibility wins ties.
+    """
+    if not _is_pem_blocks(value):
+        return False
+    for line in value.replace("\\r\\n", "\n").replace("\\n", "\n").splitlines():
+        line = line.strip()
+        if not line or line.startswith("-----") or _KEY_BODY_HEADER_RE.match(line):
+            continue
+        if len(line) % 4 or not _KEY_BODY_LINE_RE.fullmatch(line):
+            return False
+    return True
+
+
 def _mask_value(value: str) -> str:
     """``value`` as a credential: hidden, except an auth scheme in front of it."""
     m = _AUTH_SCHEME_RE.match(value)
@@ -1499,8 +1526,9 @@ def _mask_keyword_pairs(value: str) -> str | None:
         if m is None:
             return None
         if m["value"] and m["name"].lower() in _CONNECTION_SECRET_NAMES:
-            interior = _quoted_interior(m["value"]) or m["value"]
-            if _quoted_or_braced_is_code(m["value"]) or _looks_like_path(interior):
+            # only a quoted or braced value can be shell code here: an unquoted
+            # libpq field is never executed, so a path-like secret is a secret
+            if _quoted_or_braced_is_code(m["value"]):
                 shown.append(word)
                 continue
             word = f"{m['name']}=***"
@@ -1530,6 +1558,19 @@ def _is_credential_flag(flag: str) -> bool:
     )
 
 
+def _is_connection_flag(flag: str) -> bool:
+    """True if ``flag`` names a connection string ("--dsn", "--connection-string").
+
+    Such a value is masked field by field: its own name is not a credential, so
+    without this the whole ``--dsn=host=db password=x`` looked like a plain
+    ``name=value`` pair and stayed visible.
+    """
+    m = _FLAG_RE.fullmatch(flag)
+    if not m:
+        return False
+    return not _CONNECTION_KEY_WORDS.isdisjoint(_name_words(m[1]))
+
+
 def _ends_in_credential_word(name: str) -> bool:
     """True if the last word of ``name`` says it is a credential."""
     words = _name_words(name)
@@ -1553,14 +1594,16 @@ def _names_non_secret(key: str) -> bool:
     """True if env ``key`` is named as something about a credential, not as one.
 
     "TOKEN_COMMAND" or "KEY_FILE": the flag rule's non-value suffixes.
-    "AUTH_HOOK", "AUTH_PLUGIN", "GOOGLE_APPLICATION_CREDENTIALS": a hook, plugin
-    or credentials path, not the secret itself (gptme/gptme#5576).
+    "AUTH_HOOK" and "AUTH_PLUGIN": a hook or plugin, not the secret itself
+    (gptme/gptme#5576). "GOOGLE_APPLICATION_CREDENTIALS" names a credentials
+    file, but only that exact variable does: "REGISTRY_CREDENTIALS" and
+    "DB_CREDENTIALS" hold the credential itself.
     """
     words = _name_words(key)
-    suffixes = (
-        _NON_VALUE_SUFFIXES | _CREDENTIAL_PATH_SUFFIXES
-    ) - _SECRET_BEARING_SUFFIXES
-    return bool(words) and words[-1] in suffixes
+    suffixes = _NON_VALUE_SUFFIXES - _SECRET_BEARING_SUFFIXES
+    if words and words[-1] in suffixes:
+        return True
+    return key.lower() in _CREDENTIAL_PATH_NAMES
 
 
 def _is_code_setting(arg: str) -> bool:
@@ -1574,7 +1617,7 @@ def _is_code_setting(arg: str) -> bool:
 
 def _mask_secret_shapes_in_arg(arg: str) -> str:
     """Hide a PEM block or connection-string secret in ``arg``, name or not."""
-    if _is_pem_blocks(arg):
+    if _is_key_material(arg):
         return "***"
     return _mask_connection_secrets(arg)
 
@@ -1586,9 +1629,11 @@ def _mask_argument(arg: str, container: bool = False) -> str:
     environment variable; for any other command ``-e`` takes code.
 
     A PEM block or connection string is masked even without a credential name
-    (gptme/gptme#5576): those shapes do not need a labelled pair.
+    (gptme/gptme#5576): those shapes do not need a labelled pair. Only a block
+    that is unambiguously key material is hidden, since a body line can also be
+    a script a shell would run.
     """
-    if _is_pem_blocks(arg):
+    if _is_key_material(arg):
         return "***"
     m = _INLINE_PAIR_RE.fullmatch(arg)
     if not m:
@@ -1609,7 +1654,12 @@ def _mask_argument(arg: str, container: bool = False) -> str:
         if masked != arg[2:]:
             return "-e" + masked
     if label.startswith("-"):
-        if not _is_credential_flag(label[:-1]):
+        flag = label[:-1]
+        if not _is_credential_flag(flag):
+            if _is_connection_flag(flag):
+                # "--dsn=host=db password=x": the flag names a connection
+                # string, so its value gets the connection-string rule
+                return label + _mask_secret_shapes_in_arg(value)
             return _mask_secret_shapes_in_arg(arg)
     elif label.endswith("="):
         # as an env key: a credential if any word is a credential word or

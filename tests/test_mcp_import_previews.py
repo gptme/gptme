@@ -1224,7 +1224,12 @@ def test_load_prompt_keeps_fused_name_lookalikes_and_code_visible(
     assert f"Command: {shlex.join(['docker', *args])}" in prompt
 
 
-_ARG_PEM = "-----BEGIN RSA PRIVATE KEY-----\nsekrit123+/ab\ncd==\n-----END RSA PRIVATE KEY-----"
+# a body line of real key material: standard base64, 32 characters
+_ARG_PEM = (
+    "-----BEGIN RSA PRIVATE KEY-----\n"
+    "MIIEowIBAAKCAQEAsekrit123AAAAAAA\n"
+    "-----END RSA PRIVATE KEY-----"
+)
 
 
 @pytest.mark.parametrize(
