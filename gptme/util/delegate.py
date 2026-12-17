@@ -4,8 +4,11 @@
 steers the model to fan independent workstreams out to subagents, at most
 ``N`` at a time, and to have a fresh-context reviewer subagent inspect the
 artifacts before calling ``complete``. It also caps subagent concurrency at
-``N`` as a fallback after ``GPTME_SUBAGENT_MAX_CONCURRENT`` and the project's
-``[subagent] max_concurrent``, so a pinned project limit still wins.
+``N``, below ``GPTME_SUBAGENT_MAX_CONCURRENT`` and bounded by the project's
+``[subagent] max_concurrent`` (a project limit is a ceiling, never raised).
+
+The section is part of the startup prompt, so it applies to the conversation
+it was started in. Resuming a conversation keeps its saved prompt.
 
 This is a harness policy, not an effort level: it works for every provider.
 Without a push, models rarely delegate on their own; a GPT-6.3 Astra run in
@@ -27,8 +30,6 @@ DELEGATE_ENV = "GPTME_DELEGATE"
 MAX_CONCURRENT_ENV = "GPTME_SUBAGENT_MAX_CONCURRENT"
 # Prefix that identifies the delegation system-prompt section in a log.
 DELEGATION_HEADER = "# Delegation mode"
-# Metadata key used to (re-)apply the section on resume without content sniffing.
-DELEGATION_RESUME_KEY = "delegate"
 DEFAULT_DELEGATE = 3
 MAX_DELEGATE = 16
 # Rough peak memory of one running subagent (a gptme process with its own
@@ -122,8 +123,8 @@ def _in_subagent() -> bool:
 def effective_cap(n: int) -> int:
     """The concurrency cap that will actually apply, given ``n``.
 
-    An explicit env var or project config wins over the delegation value, so
-    the prompt must name the cap the limiter really enforces.
+    An explicit env var wins over the delegation value and a project config
+    bounds it, so the prompt names the cap the limiter really enforces.
     """
     raw = os.environ.get(MAX_CONCURRENT_ENV)
     if raw:
@@ -134,7 +135,7 @@ def effective_cap(n: int) -> int:
             pass
     project = _project_max_concurrent()
     if project is not None and project >= 1:
-        return project
+        return min(project, n)
     return n
 
 
@@ -214,31 +215,25 @@ def is_delegation_message(msg) -> bool:
     return msg.role == "system" and _has_delegation_section(content)
 
 
-def _is_resume_delegation(msg) -> bool:
-    return (
-        bool(msg.metadata) and msg.metadata.get("resume_key") == DELEGATION_RESUME_KEY
-    )
-
-
 def strip_delegation_messages(msgs: list) -> list:
     """Drop delegation sections from a message list (forked subagent context).
 
     A fork copies the parent's log verbatim, so the parent's delegation section
-    would otherwise tell the child to fan work out to subagents — recursion the
-    prompt itself is meant to forbid. The section is normally embedded in the
-    joined startup prompt, so it is excised from the message rather than the
-    whole message being dropped; the rest of that prompt must survive.
+    would otherwise tell the child to fan work out to subagents, recursion the
+    prompt itself forbids. The section is embedded in the joined startup
+    prompt, so it is excised from that message rather than the whole message
+    being dropped.
 
-    Only prompt messages are touched: the leading system block and the pinned
-    resume message. Later system messages are tool results, and one that merely
-    prints a ``# Delegation mode`` heading must reach the child intact.
+    Only the leading system block is touched. Later system messages are tool
+    results, and one that merely prints a ``# Delegation mode`` heading must
+    reach the child intact.
     """
     out = []
     in_prompt = True
     for m in msgs:
         if m.role != "system":
             in_prompt = False
-        if (in_prompt or _is_resume_delegation(m)) and is_delegation_message(m):
+        if in_prompt and is_delegation_message(m):
             stripped = strip_delegation_section(m.content)
             if not stripped.strip():
                 continue
@@ -247,60 +242,22 @@ def strip_delegation_messages(msgs: list) -> list:
     return out
 
 
-def delegation_off_message(tool_names: set[str]):
-    """A tombstone that turns a persisted delegation section off, or None.
+def delegate_tool_allowlist(spec: str | None) -> str | None:
+    """Make sure ``--delegate`` has the ``subagent`` tool, which is off by default.
 
-    ``delegation_resume_message`` only ever adds the section, so resuming
-    without ``--delegate`` would keep the copy a previous run persisted.
-    ``_apply_resume_msgs`` appends this only when a live section exists in the
-    log; ``_hoist_resume_msgs`` then drops every copy.
+    ``spec`` is the parsed ``--tools`` string (see ``parse_tool_specs``). Without
+    this, ``gptme --delegate`` would silently add no section and no tool.
     """
-    from ..message import Message
-
-    if delegation_prompt(tool_names) is not None:
-        return None
-    return Message(
-        "system",
-        "Delegation mode is off.",
-        hide=True,
-        metadata={"resume_key": DELEGATION_RESUME_KEY, "resume_off": True},
-    )
-
-
-def skip_resume_msg(msg, latest, leading_msgs: list) -> bool:
-    """True when ``_apply_resume_msgs`` has nothing to append for ``msg``.
-
-    ``latest`` is the newest logged message with the same ``resume_key``. An
-    unchanged copy needs no re-application. A tombstone (``resume_off``) is
-    only appended when there is something live to turn off: a persisted copy
-    that is not itself a tombstone (a newest tombstone is already in force),
-    or a section embedded in the startup prompt.
-    """
-    if not (msg.metadata or {}).get("resume_off"):
-        return latest is not None and latest.content == msg.content
-    if latest is not None:
-        return bool((latest.metadata or {}).get("resume_off"))
-    return not any(is_delegation_message(m) for m in leading_msgs)
-
-
-def delegation_resume_message(tool_names: set[str]):
-    """A resumable delegation system message, or None when delegation is off.
-
-    ``initial_msgs`` are discarded when an existing conversation is loaded, so
-    a conversation started before ``--delegate`` was used never gains the
-    section. ``resume_key`` makes re-application idempotent across resumes;
-    ``_hoist_resume_msgs`` drops it when the persisted startup prompt already
-    carries the section, so the model never receives two copies.
-    """
-    from ..message import Message
-
-    prompt = delegation_prompt(tool_names)
-    if prompt is None:
-        return None
-    return Message(
-        "system",
-        prompt,
-        hide=True,
-        pinned=True,
-        metadata={"resume_key": DELEGATION_RESUME_KEY},
-    )
+    if configured_delegate() is None or _in_subagent():
+        return spec
+    if spec is None:
+        return "+subagent"
+    if spec == "" or spec.startswith("-"):
+        logger.warning(
+            f"{DELEGATE_ENV} is set but the subagent tool is not enabled by "
+            "--tools; delegation is off. Add `-t +subagent`."
+        )
+        return spec
+    if "subagent" in {t.removeprefix("+") for t in spec.split(",")}:
+        return spec
+    return f"{spec},subagent"

@@ -337,13 +337,7 @@ def _build_prompt_sections(
         core_sections.append(
             (
                 "prompt_delegation",
-                [
-                    Message(
-                        "system",
-                        delegation,
-                        metadata={"resume_key": "delegate"},
-                    )
-                ],
+                [Message("system", delegation)],
             )
         )
 

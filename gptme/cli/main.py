@@ -31,7 +31,7 @@ from ..dirs import get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
 from .completion import complete_model, complete_prompt, complete_tools
-from .delegate_option import delegate_option, delegation_msgs
+from .delegate_option import delegate_option, delegate_tool_allowlist
 from .fatal_error import (
     EXIT_AUTH_ERROR as EXIT_AUTH_ERROR,
 )
@@ -1167,6 +1167,7 @@ def main(
         # User explicitly provided empty list (e.g., no -t flags with multiple=True)
         tool_allowlist_str = None
 
+    tool_allowlist_str = delegate_tool_allowlist(tool_allowlist_str)
     _validate_custom_tool_paths(tool_allowlist_str)
 
     if not show_version:
@@ -1673,7 +1674,6 @@ def main(
                     metadata={"resume_key": "agent_profile"},
                 )
             ]
-        resume_msgs = (resume_msgs or []) + delegation_msgs({t.name for t in tools})
     else:
         # Infer context mode: --context-include / --no-workspace both imply selective mode
         effective_context_mode: ContextMode | None = (

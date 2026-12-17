@@ -140,11 +140,9 @@ def test_prompt_section_in_system_prompt(monkeypatch):
         for m in msgs
         if isinstance(m.content, str) and m.role == "system"
     )
-    # The resume copy is byte-identical, so _hoist_resume_msgs recognises it as
-    # embedded in the persisted startup prompt and does not send it twice.
-    resume = d.delegation_resume_message({"subagent"})
-    assert resume is not None
-    assert any(isinstance(m.content, str) and resume.content in m.content for m in msgs)
+    prompt = d.delegation_prompt({"subagent"})
+    assert prompt is not None
+    assert any(isinstance(m.content, str) and prompt in m.content for m in msgs)
 
 
 def test_project_config_wins_over_delegate(monkeypatch):
@@ -205,87 +203,6 @@ def test_fork_strips_embedded_section_from_joined_prompt(monkeypatch):
     assert [m.content for m in fork if m.role == "user"] == ["build it"]
 
 
-def test_resume_does_not_duplicate_embedded_section(tmp_path, monkeypatch):
-    """The real resume path: a startup prompt that already carries the
-    section plus a re-applied copy must reach the provider once."""
-    import importlib
-
-    from gptme.logmanager import LogManager
-    from gptme.logmanager.manager import _hoist_resume_msgs
-
-    monkeypatch.setenv(d.DELEGATE_ENV, "2")
-    section = d.delegation_prompt({"subagent"})
-    assert section is not None
-    manager = LogManager(
-        [Message("system", f"You are gptme.\n\n{section}"), Message("user", "go")],
-        logdir=tmp_path / "conversation",
-    )
-    chat_module = importlib.import_module("gptme.chat")
-    from gptme.cli.delegate_option import delegation_msgs
-
-    chat_module._apply_resume_msgs(manager, delegation_msgs({"subagent"}))
-
-    prepared = _hoist_resume_msgs(list(manager.log))
-    copies = [
-        m
-        for m in prepared
-        if isinstance(m.content, str) and d.DELEGATION_HEADER in m.content
-    ]
-    assert len(copies) == 1
-
-
-def test_resume_with_changed_cap_replaces_embedded_section(tmp_path, monkeypatch):
-    """Resuming with a different cap must not leave two contradictory sections.
-
-    The persisted section was byte-identical to the re-applied one in the test
-    above, so the generic embedded check hid this: with ``--delegate 3`` then
-    ``--delegate 2`` (or a different memory clamp) the strings differ and the
-    model saw both caps.
-    """
-    import importlib
-
-    from gptme.logmanager import LogManager
-    from gptme.logmanager.manager import _hoist_resume_msgs
-
-    monkeypatch.setenv(d.DELEGATE_ENV, "3")
-    old_section = d.delegation_prompt({"subagent"})
-    assert old_section is not None
-    manager = LogManager(
-        [Message("system", f"You are gptme.\n\n{old_section}"), Message("user", "go")],
-        logdir=tmp_path / "conversation",
-    )
-
-    monkeypatch.setenv(d.DELEGATE_ENV, "2")
-    from gptme.cli.delegate_option import delegation_msgs
-
-    chat_module = importlib.import_module("gptme.chat")
-    chat_module._apply_resume_msgs(manager, delegation_msgs({"subagent"}))
-
-    prepared = _hoist_resume_msgs(list(manager.log))
-    copies = [
-        m
-        for m in prepared
-        if isinstance(m.content, str) and d.DELEGATION_HEADER in m.content
-    ]
-    assert len(copies) == 1
-    assert "up to 2 subagents" in copies[0].content
-    assert "up to 3 subagents" not in copies[0].content
-    # The rest of the startup prompt is preserved.
-    assert any(
-        isinstance(m.content, str) and "You are gptme." in m.content for m in prepared
-    )
-
-
-def test_resume_message_only_when_delegation_active(monkeypatch):
-    assert d.delegation_resume_message({"subagent"}) is None
-    monkeypatch.setenv(d.DELEGATE_ENV, "2")
-    assert d.delegation_resume_message({"shell"}) is None
-    msg = d.delegation_resume_message({"subagent"})
-    assert msg is not None and msg.metadata["resume_key"] == d.DELEGATION_RESUME_KEY
-    monkeypatch.setenv("GPTME_SUBAGENT_AGENT_ID", "worker-1")
-    assert d.delegation_resume_message({"subagent"}) is None
-
-
 @pytest.mark.parametrize("bad", ["0", "20", "yes"])
 def test_invalid_env_does_not_abort_cli(monkeypatch, bad):
     """A stray GPTME_DELEGATE must not break every command (Bob review P2).
@@ -305,6 +222,57 @@ def test_invalid_env_does_not_abort_cli(monkeypatch, bad):
     assert CliRunner().invoke(cmd, ["--delegate", bad]).exit_code == 2
 
 
+def test_ignored_env_value_is_not_honoured_by_the_limiter(monkeypatch):
+    """GPTME_DELEGATE=64 is reported as ignored, so the limiter must not use 64."""
+    from gptme.tools.subagent.concurrency import _max_concurrent
+
+    monkeypatch.setenv(d.DELEGATE_ENV, "64")
+    monkeypatch.setattr(d, "_project_max_concurrent", lambda: None)
+
+    @click.command()
+    @delegate_option
+    def cmd():
+        pass
+
+    assert CliRunner().invoke(cmd, []).exit_code == 0
+    assert d.DELEGATE_ENV not in os.environ
+    assert _max_concurrent() != 64
+
+
+def test_project_cap_bounds_but_does_not_raise_delegate(monkeypatch):
+    """`[subagent] max_concurrent = 4` with `--delegate 2` must give 2, not 4."""
+    monkeypatch.setattr(d, "_project_max_concurrent", lambda: 4)
+    assert d.effective_cap(2) == 2
+    assert d.effective_cap(6) == 4
+    monkeypatch.setenv(d.DELEGATE_ENV, "2")
+    assert "max_concurrent=2" in (d.delegation_prompt({"subagent"}) or "")
+
+
+@pytest.mark.parametrize(
+    ("spec", "expected"),
+    [
+        (None, "+subagent"),  # plain `gptme --delegate`
+        ("+browser", "+browser,subagent"),  # `-t +browser`
+        ("+subagent", "+subagent"),
+        ("shell,read", "shell,read,subagent"),  # exact list
+        ("shell,subagent", "shell,subagent"),
+        ("", ""),  # `-t none`: respected, warned
+        ("-browser", "-browser"),  # exclusion mode: respected, warned
+    ],
+)
+def test_delegate_loads_the_subagent_tool(monkeypatch, spec, expected):
+    """`subagent` is disabled_by_default; --delegate alone must not be a no-op."""
+    monkeypatch.setenv(d.DELEGATE_ENV, "3")
+    assert d.delegate_tool_allowlist(spec) == expected
+
+
+def test_tool_allowlist_untouched_without_delegation_or_in_subagent(monkeypatch):
+    assert d.delegate_tool_allowlist(None) is None
+    monkeypatch.setenv(d.DELEGATE_ENV, "3")
+    monkeypatch.setenv("GPTME_SUBAGENT_AGENT_ID", "worker-1")
+    assert d.delegate_tool_allowlist(None) is None
+
+
 def test_fork_keeps_tool_result_that_prints_the_header():
     """A shell result containing the heading is data, not the prompt (Greptile P2)."""
     shell = Message(
@@ -317,59 +285,3 @@ def test_fork_keeps_tool_result_that_prints_the_header():
         shell,
     ]
     assert d.strip_delegation_messages(parent)[-1] is shell
-
-
-def _resume_chain(tmp_path, monkeypatch, *, embedded: bool):
-    """Persist a conversation with delegation on, then resume with it off."""
-    import importlib
-
-    from gptme.cli.delegate_option import delegation_msgs
-    from gptme.logmanager import LogManager
-    from gptme.logmanager.manager import _hoist_resume_msgs
-
-    chat_module = importlib.import_module("gptme.chat")
-    monkeypatch.setenv(d.DELEGATE_ENV, "2")
-    section = d.delegation_prompt({"subagent"})
-    assert section is not None
-    startup = f"You are gptme.\n\n{section}" if embedded else "You are gptme."
-    manager = LogManager(
-        [Message("system", startup), Message("user", "go")],
-        logdir=tmp_path / "conversation",
-    )
-    chat_module._apply_resume_msgs(manager, delegation_msgs({"subagent"}))
-
-    monkeypatch.delenv(d.DELEGATE_ENV)
-    for _ in range(2):  # a second flagless resume must not stack tombstones
-        chat_module._apply_resume_msgs(manager, delegation_msgs({"subagent"}))
-    return [
-        m
-        for m in _hoist_resume_msgs(list(manager.log))
-        if isinstance(m.content, str) and d.DELEGATION_HEADER in m.content
-    ], manager
-
-
-@pytest.mark.parametrize("embedded", [False, True])
-def test_resume_without_flag_turns_delegation_off(tmp_path, monkeypatch, embedded):
-    """Dropping --delegate on a later resume must remove the persisted section
-    (Bob review P2): both the pinned resume copy and one in the startup prompt."""
-    copies, manager = _resume_chain(tmp_path, monkeypatch, embedded=embedded)
-    assert copies == []
-    tombstones = [m for m in manager.log if (m.metadata or {}).get("resume_off")]
-    assert len(tombstones) <= 1
-
-
-def test_flagless_resume_of_plain_conversation_adds_nothing(tmp_path):
-    import importlib
-
-    from gptme.cli.delegate_option import delegation_msgs
-    from gptme.logmanager import LogManager
-
-    manager = LogManager(
-        [Message("system", "You are gptme."), Message("user", "go")],
-        logdir=tmp_path / "conversation",
-    )
-    before = len(manager.log)
-    importlib.import_module("gptme.chat")._apply_resume_msgs(
-        manager, delegation_msgs({"subagent"})
-    )
-    assert len(manager.log) == before

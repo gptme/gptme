@@ -84,8 +84,8 @@ class TestMaxConcurrent:
             "config max_concurrent=-1 must not raise into background threads"
         )
 
-    def test_delegate_is_fallback_after_project_config(self, monkeypatch):
-        """``--delegate`` must not override a pinned project concurrency cap."""
+    def test_project_cap_bounds_delegate(self, monkeypatch):
+        """A pinned project cap is a ceiling on ``--delegate``, never raised by it."""
         monkeypatch.delenv("GPTME_SUBAGENT_MAX_CONCURRENT", raising=False)
         monkeypatch.setenv("GPTME_DELEGATE", "3")
         from unittest.mock import MagicMock, patch
@@ -96,6 +96,10 @@ class TestMaxConcurrent:
         mock_config.project = mock_project
         with patch("gptme.config.get_config", return_value=mock_config):
             assert _max_concurrent() == 1
+        mock_project.subagent.max_concurrent = 4
+        monkeypatch.setenv("GPTME_DELEGATE", "2")
+        with patch("gptme.config.get_config", return_value=mock_config):
+            assert _max_concurrent() == 2  # lower --delegate is not raised to 4
 
     def test_delegate_applies_without_project_config(self, monkeypatch):
         monkeypatch.delenv("GPTME_SUBAGENT_MAX_CONCURRENT", raising=False)

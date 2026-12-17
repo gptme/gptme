@@ -3251,18 +3251,6 @@ def _active_prompt_generation(msgs: list[Message]) -> list[Message]:
     return active + history
 
 
-def _strip_leading_delegation(msgs: list[Message]) -> list[Message]:
-    """Excise the delegation section from the persisted leading system block."""
-    from ..util.delegate import strip_delegation_messages
-
-    leading_len = 0
-    for m in msgs:
-        if m.role != "system":
-            break
-        leading_len += 1
-    return strip_delegation_messages(msgs[:leading_len]) + msgs[leading_len:]
-
-
 def _hoist_resume_msgs(msgs: list[Message]) -> list[Message]:
     """Move resume-only prompt messages into the leading system block.
 
@@ -3285,17 +3273,6 @@ def _hoist_resume_msgs(msgs: list[Message]) -> list[Message]:
         key = msg.metadata.get("resume_key") if msg.metadata else None
         if key:
             latest[key] = msg
-    # A tombstone (resume_off) turns its key off: drop every saved copy and
-    # excise the section embedded in the persisted startup prompt.
-    off = {k for k, m in latest.items() if m.metadata and m.metadata.get("resume_off")}
-    if off:
-        for key in off:
-            del latest[key]
-        msgs = [
-            m for m in msgs if not (m.metadata and m.metadata.get("resume_key") in off)
-        ]
-        if "delegate" in off:
-            msgs = _strip_leading_delegation(msgs)
     if not latest:
         return msgs
 
@@ -3407,15 +3384,6 @@ def _hoist_resume_msgs(msgs: list[Message]) -> list[Message]:
                 )
             )
         ]
-
-    # The delegation section has no standalone message to compare against: it
-    # is joined into the core prompt, and its text legitimately changes between
-    # sessions (a different cap, or a memory clamp). The byte-equality check
-    # above therefore misses it and the model would see two contradictory
-    # sections. Excise the persisted copy from the leading block so the
-    # re-applied section is the only one.
-    if "delegate" in latest:
-        remaining = _strip_leading_delegation(remaining)
 
     insert_at = 0
     for msg in remaining:
