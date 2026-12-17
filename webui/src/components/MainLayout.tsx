@@ -859,7 +859,11 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                 </div>
               </SheetContent>
             ) : (
-              <SheetContent side="right" className="h-full w-full p-0 sm:max-w-md">
+              <SheetContent
+                side="right"
+                // The tab bar closes tabs and the sheet closes the workspace; hide the panel's own X.
+                className="h-full w-full p-0 sm:max-w-md [&_[data-step-panel-close]]:hidden"
+              >
                 <div className="flex h-full">
                   <div className="flex-1">
                     <Memo>

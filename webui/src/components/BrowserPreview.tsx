@@ -53,7 +53,10 @@ export const BrowserPreview: FC<Props> = ({ defaultUrl = 'http://localhost:8080'
     if (requestedUrl) {
       setInputValue(requestedUrl);
       // The frame may have navigated away from `currentUrl`; an unchanged `src` would not reload it.
-      if (requestedUrl === currentUrlRef.current) setFrameKey((key) => key + 1);
+      if (requestedUrl === currentUrlRef.current) {
+        setLogs([]);
+        setFrameKey((key) => key + 1);
+      }
       setCurrentUrl(requestedUrl);
       rightSidebarBrowserUrl$.set(null);
     }

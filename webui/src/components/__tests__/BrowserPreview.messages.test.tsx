@@ -123,8 +123,10 @@ it('still clears messages and accepts new messages after refresh', () => {
 it('reloads the frame when the launcher re-opens the URL it is already showing', () => {
   rightSidebarBrowserUrl$.set('http://localhost:3000/');
   mount();
-  const first = screen.getByTitle('Browser Preview');
+  const first = screen.getByTitle('Browser Preview') as HTMLIFrameElement;
   expect(first).toHaveAttribute('src', 'http://localhost:3000/');
+  post({ type: 'console', level: 'error', args: ['stale error'] }, first.contentWindow);
+  expect(screen.getByText('stale error')).toBeInTheDocument();
 
   // The user followed a link inside the frame, then enters the same URL again.
   act(() => {
@@ -134,4 +136,5 @@ it('reloads the frame when the launcher re-opens the URL it is already showing',
   expect(second).not.toBe(first);
   expect(second).toHaveAttribute('src', 'http://localhost:3000/');
   expect(rightSidebarBrowserUrl$.get()).toBeNull();
+  expect(screen.queryByText('stale error')).not.toBeInTheDocument();
 });
