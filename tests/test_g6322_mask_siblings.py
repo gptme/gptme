@@ -150,7 +150,7 @@ def test_credential_flag_operand_pem_shaped_script_stays_visible():
 
 def test_inline_flag_pem_masked():
     pem = _real_key()
-    assert S not in " ".join(shown("run-server", [f"--data={pem}"]))
+    assert shown("run-server", [f"--data={pem}"]) == ["--data=***"]
 
 
 def test_env_value_braced_password_with_semicolon_visible():
