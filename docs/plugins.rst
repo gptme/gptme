@@ -739,7 +739,7 @@ If the same plugin name appears in multiple sources, folder plugins take precede
 
 .. rubric:: Pre-import Security Scan
 
-Before importing an entry-point or legacy provider plugin, gptme scans the installed package's source for high-confidence malicious patterns, such as reading SSH keys or writing to shell startup files. A package with a finding is skipped with a warning, and ``gptme-doctor`` reports it.
+Before importing an entry-point or legacy provider plugin, gptme scans the installed package's source for high-confidence malicious patterns, such as reading SSH keys or writing to shell startup files. A package with a finding is skipped with a warning. ``gptme-doctor`` reports blocked plugins registered under ``gptme.plugins``, but does not check legacy-only providers registered under ``gptme.providers``.
 
 The scan has a fixed work budget per package. A package whose source is too large or too repetitive to inspect within it is skipped too. There is no setting to raise the budget or to trust a blocked package.
 
