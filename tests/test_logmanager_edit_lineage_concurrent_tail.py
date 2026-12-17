@@ -287,3 +287,31 @@ def test_tail_cursor_offsets_ignore_a_bom_only_line(tmp_path: Path):
 
     first.append(Message("assistant", "d"))
     assert [c for c in _contents(path) if c] == ["a longer edit", "b", "c", "e", "d"]
+
+
+def test_tail_cursor_offsets_skip_an_unparsable_row(tmp_path: Path):
+    """An unparsable row is skipped by the reader, so it is not in the merged
+    rows. It must not disable edit lineage: a stale append would otherwise
+    revert the edit and drop another writer's row (gptme/gptme#6454)."""
+    logdir = tmp_path / "conv"
+    path = logdir / "conversation.jsonl"
+    LogManager(
+        [Message("user", "a"), Message("assistant", "b")], logdir=logdir, lock=False
+    ).write()
+    lines = path.read_text().splitlines()
+    bad = json.dumps({"role": 5, "content": ["x"]})
+    path.write_text("\n".join([lines[0], bad, lines[1]]) + "\n")
+
+    editor = LogManager.load(logdir, lock=False)
+    first = LogManager.load(logdir, lock=False)
+    second = LogManager.load(logdir, lock=False)
+    first.append(Message("user", "c"))
+    second.append(Message("user", "e"))
+
+    edited = list(editor.log)
+    edited[0] = edited[0].replace(content="a longer edit")
+    editor.edit(edited)
+    assert [c for c in _contents(path) if c] == ["a longer edit", "b", "c", "e"]
+
+    first.append(Message("assistant", "d"))
+    assert [c for c in _contents(path) if c] == ["a longer edit", "b", "c", "e", "d"]
