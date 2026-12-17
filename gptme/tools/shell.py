@@ -629,6 +629,7 @@ class ShellSession:
         self._restarting = False
         self._closed = False
         self._prior_jobs: dict[int, int] = {}
+        self._prior_pgids: set[int] = set()
         # Serialize process replacement with external close, not command execution.
         self._lifecycle_lock = threading.RLock()
         self._active_output = None
@@ -2518,18 +2519,25 @@ class ShellSession:
 
     def _close_process(self, *, process_group: bool = True) -> None:
         """Clean up the current process without authorizing or cancelling recovery."""
-        # SESSION_END can arrive after restart hands the old pipes to drain
-        # threads but before _init installs a new process. Only those threads
-        # may close the old descriptors, even between fileno() and read().
-        if getattr(self, "_draining_pipes", False):
-            if process_group:
-                # Bash was reaped, so getpgid(pid) no longer works. It was
-                # the session leader. Reparented jobs can still hold its pipes
-                # during setup or on the next restart after a failed setup.
+        draining = getattr(self, "_draining_pipes", False)
+        if process_group and (draining or self._closed):
+            # A replacement shell has a different group. Remember orphaned
+            # writers across successful spawns as well as failed setup.
+            for pgid in self._prior_pgids:
+                # The leader was reaped. A live PID here means reuse, and
+                # an uncheckable PID must also be left alone.
                 try:
-                    os.killpg(self.process.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
+                    os.kill(pgid, 0)
+                except ProcessLookupError:
+                    try:
+                        os.killpg(pgid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                except PermissionError:
+                    continue
+            self._prior_pgids.clear()
+        # The drain threads exclusively own these streams until EOF.
+        if draining:
             return
         # Close stdin to signal no more input
         if self.process.stdin:
@@ -2570,6 +2578,12 @@ class ShellSession:
                 if self._closed:
                     return
                 self._close_process(process_group=not preserve_jobs)
+                if (
+                    preserve_jobs
+                    and not _is_windows
+                    and self.process.poll() is not None
+                ):
+                    self._prior_pgids.add(self.process.pid)
             self._init()
         finally:
             self._restarting = False

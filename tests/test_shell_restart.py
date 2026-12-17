@@ -283,6 +283,74 @@ def test_draining_group_cleanup(
             os.kill(pid, signal.SIGKILL)
 
 
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+@pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
+@pytest.mark.parametrize("during_setup", [True, False])
+def test_draining_group_after_spawn(
+    shell: ShellSession, monkeypatch: pytest.MonkeyPatch, during_setup: bool
+) -> None:
+    old_pid = shell.process.pid
+    status, out, _ = shell.run("(sleep 60 & echo $!)", output=False)
+    assert status == 0
+    pid = int(out)
+    entered = threading.Event()
+    release = threading.Event()
+    original_run = shell._run
+
+    def pause_setup(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return original_run(*args, **kwargs)
+
+    def restart() -> None:
+        try:
+            shell._abort_timed_out_list(None)
+        except RuntimeError as exc:
+            assert str(exc) == "Shell session is closed"
+
+    if during_setup:
+        monkeypatch.setattr(shell, "_run", pause_setup)
+    worker = threading.Thread(target=restart)
+    worker.start()
+    try:
+        if during_setup:
+            assert entered.wait(5)
+        else:
+            worker.join(5)
+            assert not worker.is_alive()
+        assert shell.process.pid != old_pid
+        assert os.getpgid(pid) == old_pid
+        assert _process_is_running(pid)
+        shell.close()
+        for _ in range(100):
+            if not _process_is_running(pid):
+                break
+            time.sleep(0.01)
+        assert not _process_is_running(pid)
+    finally:
+        release.set()
+        worker.join(5)
+        if _process_is_running(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
+@pytest.mark.parametrize("probe_error", [None, PermissionError])
+def test_draining_group_skips_reused_pid(
+    monkeypatch: pytest.MonkeyPatch, probe_error: type[OSError] | None
+) -> None:
+    shell = ShellSession.__new__(ShellSession)
+    shell.process = Mock(pid=123)
+    shell._draining_pipes = True
+    shell._prior_pgids = {123}
+    probe = Mock(side_effect=probe_error)
+    killpg = Mock()
+    monkeypatch.setattr(os, "kill", probe)
+    monkeypatch.setattr(os, "killpg", killpg)
+    shell._close_process()
+    killpg.assert_not_called()
+    probe.assert_called_once_with(123, 0)
+
+
 @pytest.mark.parametrize("error", [ProcessLookupError, PermissionError])
 def test_draining_group_unavailable(
     monkeypatch: pytest.MonkeyPatch, error: type[OSError]
@@ -290,6 +358,8 @@ def test_draining_group_unavailable(
     shell = ShellSession.__new__(ShellSession)
     shell.process = Mock(pid=123)
     shell._draining_pipes = True
+    shell._prior_pgids = {123}
+    monkeypatch.setattr(os, "kill", Mock(side_effect=ProcessLookupError))
     killpg = Mock(side_effect=error)
     monkeypatch.setattr(os, "killpg", killpg)
     shell._close_process(process_group=False)
