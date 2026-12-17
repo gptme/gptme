@@ -709,8 +709,9 @@ message renews it. It does not set the deadline reminders described above,
 because those count from process start and the persistence budget counts from
 the last human message; a runner that wants both sets ``GPTME_SESSION_DEADLINE``
 itself. The budget is not enforced as a hard limit: a run that never calls
-``complete`` is unaffected. Subagents (thread or subprocess mode) inherit the
-variable but are never pushed back, so delegated tasks can finish. Pushback
+``complete`` is unaffected. Interactive sessions (including ``-y`` and server/web
+conversations) and subagents (thread or subprocess mode) are never pushed back,
+even when they inherit the variable, so a human or a delegated task can finish. Pushback
 needs the session log to record its attempts; when none is available it is
 skipped.
 

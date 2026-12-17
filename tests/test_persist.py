@@ -44,6 +44,16 @@ def _init_tools(monkeypatch, tmp_path):
     ):
         monkeypatch.delenv(var, raising=False)
     _LOGDIR["root"] = tmp_path
+    _set_interactive(monkeypatch, False)
+
+
+def _set_interactive(monkeypatch, interactive: bool) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        "gptme.tools.complete._effective_chat",
+        lambda manager: SimpleNamespace(interactive=interactive),
+    )
 
 
 def _at(minutes: float) -> datetime:
@@ -321,6 +331,15 @@ def test_no_owning_log_means_no_pushback(monkeypatch):
 def test_subagents_are_not_pushed_back(monkeypatch):
     monkeypatch.setenv("GPTME_PERSIST", "2h")
     monkeypatch.setenv("GPTME_SUBAGENT_AGENT_ID", "child")
+    messages = [_m("user", "task"), *_complete_turn(1)]
+    with pytest.raises(SessionCompleteException):
+        _run_hook(messages, 1, monkeypatch)
+
+
+def test_interactive_sessions_are_not_pushed_back(monkeypatch):
+    """A human is present (including ``-y`` and server/web chats): let it end."""
+    monkeypatch.setenv("GPTME_PERSIST", "2h")
+    _set_interactive(monkeypatch, True)
     messages = [_m("user", "task"), *_complete_turn(1)]
     with pytest.raises(SessionCompleteException):
         _run_hook(messages, 1, monkeypatch)
