@@ -17,13 +17,15 @@ _ENV_KEYS = (d.DELEGATE_ENV, d.MAX_CONCURRENT_ENV, "GPTME_SUBAGENT_AGENT_ID")
 
 
 @pytest.fixture(autouse=True)
-def _clean_env():
+def _clean_env(monkeypatch):
     """Save and restore the delegation env vars.
 
     ``apply_delegate`` writes ``os.environ`` directly, so a plain
     ``monkeypatch.delenv`` on an absent key records nothing and would leave
     the value set for every later test in the session.
     """
+    # Keep the developer's own `[subagent] max_concurrent` out of every test.
+    monkeypatch.setattr(d, "_project_max_concurrent", lambda: None)
     saved = {k: os.environ.pop(k, None) for k in _ENV_KEYS}
     yield
     for k in _ENV_KEYS:
