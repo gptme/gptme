@@ -5,15 +5,16 @@ tests pin that unchanged behaviour and cover the explicit off switch,
 ``[plugins] disabled = true``.
 """
 
+import sys
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
-from gptme.cli.doctor import _check_plugins
+from gptme.cli.doctor import _check_api_keys, _check_plugins
 from gptme.config import Config, set_config
 from gptme.config.user import load_user_config
-from gptme.plugins import _plugin_cache, get_plugin_tool_modules
+from gptme.plugins import _plugin_cache, discover_plugins, get_plugin_tool_modules
 from gptme.plugins.registry import clear_registry, discover_all_plugins
 
 
@@ -85,6 +86,44 @@ def test_disabled_never_scans_legacy_provider_entry_points(env, monkeypatch):
     assert calls == [1]
 
 
+def test_disabled_doctor_api_key_check_never_scans_legacy_providers(env, monkeypatch):
+    """gptme-doctor never initializes the registry, so it hits the raw fallback."""
+    from gptme.llm import provider_plugins
+
+    calls: list[int] = []
+
+    def fake_raw():
+        calls.append(1)
+        return ()
+
+    monkeypatch.setattr(provider_plugins, "_discover_provider_plugins_raw", fake_raw)
+    clear_registry()
+    env.write_user("disabled = true\n")
+    env.load()
+    _check_api_keys()
+    assert not provider_plugins.is_plugin_provider("some-legacy-provider")
+    assert calls == []
+
+    # Control: with no off switch the fallback still scans.
+    env.write_user("")
+    env.load()
+    _check_api_keys()
+    assert calls
+
+
+def test_disabled_leaves_sys_path_untouched(env):
+    """Folder discovery inserts plugin parents into ``sys.path``; off means off."""
+    env.write_user("disabled = true\n")
+    cfg = env.load()
+    paths, _ = cfg.get_plugin_config()
+    _plugin_cache.clear()
+    before = list(sys.path)
+    assert env.loaded(cfg) == []
+    # /plugin and the lesson index call discover_plugins() directly
+    assert discover_plugins(paths) == []
+    assert sys.path == before
+
+
 def test_empty_enabled_still_means_all_plugins(env):
     env.write_user("enabled = []\n")
     cfg = env.load()
@@ -109,11 +148,12 @@ def test_disabled_wins_over_allowlist(env):
 
 
 def test_folder_tool_loader_honours_empty_allowlist(env):
-    env.write_user("disabled = true\n")
-    cfg = env.load()
-    paths, enabled = cfg.get_plugin_config()
+    env.write_user("")
+    paths, _ = env.load().get_plugin_config()
     _plugin_cache.clear()
     assert get_plugin_tool_modules(paths, enabled_plugins=None)  # sanity: found
+    env.write_user("disabled = true\n")
+    paths, enabled = env.load().get_plugin_config()
     _plugin_cache.clear()
     assert get_plugin_tool_modules(paths, enabled_plugins=enabled) == []
 

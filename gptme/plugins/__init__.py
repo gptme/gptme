@@ -90,6 +90,13 @@ def discover_plugins(plugin_paths: list[Path]) -> list[Plugin]:
     Returns:
         List of discovered Plugin instances
     """
+    # Loading a plugin dir prepends to sys.path, so the off switch has to stop
+    # here: an allowlist applied to the results would be too late.
+    from ..config import get_config
+
+    if get_config().plugins_disabled():
+        return []
+
     # Check cache first (keyed by resolved paths)
     cache_key = tuple(p.resolve() for p in plugin_paths)
     if cache_key in _plugin_cache:
