@@ -336,6 +336,12 @@ def test_answer_without_thinking_leading_literal_think_tag():
     assert _answer_without_thinking(streamed) == streamed
 
 
+def test_answer_without_thinking_hides_unfinished_reasoning_quoting_closer():
+    """A quoted </think> in cut-off reasoning is not a real closer."""
+    streamed = "<think>\nThe user asks about </think> tags, so I should"
+    assert _answer_without_thinking(streamed) == ""
+
+
 @pytest.mark.parametrize("fmt", ["quiet", "json"])
 def test_btw_hides_redacted_and_unfinished_reasoning(
     manager: LogManager,
@@ -354,6 +360,10 @@ def test_btw_hides_redacted_and_unfinished_reasoning(
     # Cut off by max_tokens mid-reasoning: nothing of it is shown.
     _run_real_reply(manager, "<think>\nstill reasoning when the budget ran out")
     assert "still reasoning" not in capsys.readouterr().out
+
+    # Quoted closer in unfinished reasoning is not a real block end.
+    _run_real_reply(manager, "<think>\nThe user asks about </think> tags, so I should")
+    assert "The user asks about" not in capsys.readouterr().out
 
 
 def test_btw_disables_anthropic_native_web_search(

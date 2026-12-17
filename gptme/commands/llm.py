@@ -449,12 +449,18 @@ _LEADING_ADAPTER_THINK_RE = re.compile(
 
 
 def _unclosed_leading_think(text: str) -> bool:
-    """True when the leftover starts with an adapter think tag that never closed."""
-    if text.startswith("<think redacted>"):
-        return "</think redacted>" not in text
+    """True when leftover is unfinished adapter reasoning.
+
+    Complete adapter blocks (newline after the opener, closer at end of line)
+    have already been stripped. A leftover that still starts with that form,
+    or with an unclosed redacted/inline tag, is a max_tokens cut-off. A quoted
+    ``</think>`` in unfinished reasoning must not count as a closer.
+    """
+    if text.startswith(("<think>\n", "<thinking>\n", "<think redacted>")):
+        return True
     for tag in ("think", "thinking"):
-        if text.startswith(f"<{tag}>"):
-            return f"</{tag}>" not in text
+        if text.startswith(f"<{tag}>") and f"</{tag}>" not in text:
+            return True
     return False
 
 
