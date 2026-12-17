@@ -95,3 +95,16 @@ def test_default_allowlist_matcher(monkeypatch):
     assert not d.is_delegation_default_allowlist(["shell", "subagent"])
     monkeypatch.delenv(d.DELEGATE_ENV)
     assert not d.is_delegation_default_allowlist(tools)
+
+
+def test_acp_worker_starts_under_plain_delegate_non_interactive(monkeypatch, tmp_path):
+    """A non-interactive run appends ``complete`` to the delegate allowlist."""
+    _stub_acp(monkeypatch, tmp_path)
+    tools = _install_delegate_allowlist(monkeypatch)
+    set_session_allowlist([*tools, "complete"])
+    subagent("acp-delegate-ni", "task", use_acp=True)
+    with _subagents_lock:
+        sa = next(s for s in _subagents if s.agent_id == "acp-delegate-ni")
+    assert sa.thread is not None
+    sa.thread.join(timeout=2)
+    assert not sa.thread.is_alive()
