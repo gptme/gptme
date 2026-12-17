@@ -151,9 +151,10 @@ describe('buildSubagentViews', () => {
     const [agent] = buildSubagentViews([notice('a', 'success', 'first', 6)], 0, [
       server({ status: 'running', started_at: at(3), elapsed_s: 4, progress: 'more work' }),
     ]);
+    // The earlier run is first, so the row reads the live continuation.
     expect(agent.runs.map((r) => [r.status, r.progress])).toEqual([
-      ['running', 'more work'],
       ['success', null],
+      ['running', 'more work'],
     ]);
   });
 

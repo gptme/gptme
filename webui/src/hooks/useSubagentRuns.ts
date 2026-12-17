@@ -47,6 +47,9 @@ export function useSubagentRuns({
       return ((await response.json()) as SubagentListResponse).subagents;
     },
     enabled,
+    // The panel unmounts with its tab and the app disables refetch on mount, so
+    // reopening it would otherwise keep showing runs from before it was closed.
+    refetchOnMount: 'always',
     retry: false,
     refetchInterval: ({ state }) =>
       isGenerating || state.data?.some((run) => run.status === 'running') ? POLL_MS : false,

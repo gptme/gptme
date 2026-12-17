@@ -184,8 +184,16 @@ export function buildSubagentViews(
         merged.push(withServer(null, server));
       }
     }
-    merged.sort(
-      (a, b) => (a.startedAt ?? a.completedAt ?? 0) - (b.startedAt ?? b.completedAt ?? 0)
+    // A run whose spawn is not loaded began before the loaded window and before
+    // the server's history (a suffix of the runs), whenever its notice arrived.
+    merged.sort((a, b) =>
+      a.startedAt === null && b.startedAt === null
+        ? (a.completedAt ?? 0) - (b.completedAt ?? 0)
+        : a.startedAt === null
+          ? -1
+          : b.startedAt === null
+            ? 1
+            : a.startedAt - b.startedAt
     );
     return { agentId, runs: merged };
   });
