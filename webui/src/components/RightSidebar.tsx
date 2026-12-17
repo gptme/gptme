@@ -1,5 +1,9 @@
 import type { FC } from 'react';
-import { rightSidebarVisible$, rightSidebarActiveTab$ } from '@/stores/sidebar';
+import {
+  openRightSidebarTab,
+  rightSidebarActiveTab$,
+  rightSidebarVisible$,
+} from '@/stores/sidebar';
 import type { RightSidebarPanelId } from '@/types/sidebar';
 import { use$ } from '@legendapp/state/react';
 import { ConversationSummary } from './ConversationSummary';
@@ -14,14 +18,13 @@ interface Props {
 
 export const RightSidebar: FC<Props> = ({ conversationId, serverId }) => {
   const activeTab = use$(rightSidebarActiveTab$);
+  const visible = use$(rightSidebarVisible$);
 
   const handleTabSelect = (tabId: string) => {
-    if (tabId === activeTab) {
+    if (tabId === activeTab && visible) {
       rightSidebarVisible$.set(false);
-      rightSidebarActiveTab$.set(null);
     } else {
-      rightSidebarVisible$.set(true);
-      rightSidebarActiveTab$.set(tabId as RightSidebarPanelId);
+      openRightSidebarTab(tabId as RightSidebarPanelId);
     }
   };
 
@@ -33,7 +36,7 @@ export const RightSidebar: FC<Props> = ({ conversationId, serverId }) => {
       </div>
       <NavigationIcons
         navItems={rightSidebarPanels.filter((panel) => !panel.hidden)}
-        activeTab={activeTab || ''}
+        activeTab={visible && activeTab ? activeTab : ''}
         onTabSelect={handleTabSelect}
       />
     </div>

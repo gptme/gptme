@@ -1,4 +1,14 @@
-import { render, screen } from '@testing-library/react';
+import { useState } from 'react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import {
+  closeAllRightSidebarTabs,
+  openRightSidebarTab,
+  reorderRightSidebarTabs,
+  rightSidebarActiveTab$,
+  rightSidebarBrowserUrl$,
+  rightSidebarOpenTabs$,
+  rightSidebarVisible$,
+} from '@/stores/sidebar';
 import { RightSidebarContent } from '../RightSidebarContent';
 
 jest.mock('../ConversationSettings', () => ({
@@ -8,11 +18,19 @@ jest.mock('../ConversationSettings', () => ({
   }: {
     conversationId: string;
     serverId?: string;
-  }) => (
-    <div data-testid="settings-panel">
-      {conversationId}:{serverId ?? 'primary'}
-    </div>
-  ),
+  }) => {
+    const [note, setNote] = useState('');
+    return (
+      <div data-testid="settings-panel">
+        {conversationId}:{serverId ?? 'primary'}
+        <input
+          data-testid="settings-state-input"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+        />
+      </div>
+    );
+  },
 }));
 
 jest.mock('../BrowserPreview', () => ({
@@ -36,10 +54,16 @@ jest.mock('../workspace/WorkspaceExplorer', () => ({
 }));
 
 describe('RightSidebarContent', () => {
+  beforeEach(() => {
+    closeAllRightSidebarTabs();
+    rightSidebarBrowserUrl$.set(null);
+  });
+
   it('renders the artifacts panel through the sidebar registry', () => {
     render(<RightSidebarContent conversationId="conv-art" activeTab="artifacts" />);
 
     expect(screen.getByTestId('artifacts-panel')).toHaveTextContent('conv-art');
+    expect(screen.getByTestId('workspace-tab-artifacts')).toHaveAttribute('aria-selected', 'true');
   });
 
   it('renders the computer panel', () => {
@@ -58,5 +82,98 @@ describe('RightSidebarContent', () => {
     );
 
     expect(screen.getByTestId('settings-panel')).toHaveTextContent('conv-settings:server-2');
+  });
+
+  it('retains panel state when switching between open tabs', () => {
+    act(() => {
+      openRightSidebarTab('settings');
+      openRightSidebarTab('artifacts');
+      openRightSidebarTab('settings');
+    });
+
+    const { rerender } = render(
+      <RightSidebarContent conversationId="conv-1" activeTab="settings" />
+    );
+
+    const input = screen.getByTestId('settings-state-input');
+    fireEvent.change(input, { target: { value: 'preserved draft' } });
+    expect(input).toHaveValue('preserved draft');
+
+    // Switch to artifacts tab
+    rerender(<RightSidebarContent conversationId="conv-1" activeTab="artifacts" />);
+    expect(screen.getByTestId('workspace-tabpanel-settings')).toHaveClass('hidden');
+    expect(screen.getByTestId('workspace-tabpanel-artifacts')).not.toHaveClass('hidden');
+
+    // Switch back to settings tab — state is preserved
+    rerender(<RightSidebarContent conversationId="conv-1" activeTab="settings" />);
+    expect(screen.getByTestId('settings-state-input')).toHaveValue('preserved draft');
+  });
+
+  it('closes a tab and focuses the adjacent tab, or hides sidebar when last tab closes', () => {
+    act(() => {
+      openRightSidebarTab('settings');
+      openRightSidebarTab('artifacts');
+    });
+
+    render(<RightSidebarContent conversationId="conv-1" activeTab="artifacts" />);
+
+    fireEvent.click(screen.getByTestId('workspace-tab-close-artifacts'));
+    expect(rightSidebarOpenTabs$.get()).toEqual(['settings']);
+    expect(rightSidebarActiveTab$.get()).toBe('settings');
+    expect(rightSidebarVisible$.get()).toBe(true);
+
+    fireEvent.click(screen.getByTestId('workspace-tab-close-settings'));
+    expect(rightSidebarOpenTabs$.get()).toEqual([]);
+    expect(rightSidebarActiveTab$.get()).toBeNull();
+    expect(rightSidebarVisible$.get()).toBe(false);
+  });
+
+  it('reorders tabs via keyboard Alt+ArrowLeft / Alt+ArrowRight and store helper', () => {
+    act(() => {
+      openRightSidebarTab('settings');
+      openRightSidebarTab('artifacts');
+      openRightSidebarTab('workspace');
+    });
+
+    render(<RightSidebarContent conversationId="conv-1" activeTab="workspace" />);
+
+    fireEvent.keyDown(screen.getByTestId('workspace-tab-workspace'), {
+      key: 'ArrowLeft',
+      altKey: true,
+    });
+    expect(rightSidebarOpenTabs$.get()).toEqual(['settings', 'workspace', 'artifacts']);
+
+    act(() => {
+      reorderRightSidebarTabs(0, 2);
+    });
+    expect(rightSidebarOpenTabs$.get()).toEqual(['workspace', 'artifacts', 'settings']);
+  });
+
+  it('opens panels and URLs from the + menu without duplicating open tabs', () => {
+    act(() => {
+      openRightSidebarTab('settings');
+    });
+
+    render(<RightSidebarContent conversationId="conv-1" activeTab="settings" />);
+
+    fireEvent.click(screen.getByTestId('workspace-new-tab-button'));
+    expect(screen.getByTestId('workspace-new-tab-menu')).toBeInTheDocument();
+
+    // Filter to artifacts and click it
+    const searchInput = screen.getByTestId('workspace-new-tab-input');
+    fireEvent.change(searchInput, { target: { value: 'art' } });
+    fireEvent.click(screen.getByTestId('workspace-new-tab-item-artifacts'));
+    expect(rightSidebarOpenTabs$.get()).toEqual(['settings', 'artifacts']);
+    expect(rightSidebarActiveTab$.get()).toBe('artifacts');
+
+    // Open menu again and enter a URL
+    fireEvent.click(screen.getByTestId('workspace-new-tab-button'));
+    const urlInput = screen.getByTestId('workspace-new-tab-input');
+    fireEvent.change(urlInput, { target: { value: 'https://gptme.org' } });
+    fireEvent.keyDown(urlInput, { key: 'Enter' });
+
+    expect(rightSidebarBrowserUrl$.get()).toBe('https://gptme.org');
+    expect(rightSidebarActiveTab$.get()).toBe('browser');
+    expect(rightSidebarOpenTabs$.get()).toEqual(['settings', 'artifacts', 'browser']);
   });
 });

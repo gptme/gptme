@@ -2,6 +2,8 @@ import { RefreshCw, Smartphone, Monitor, Terminal, Globe } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useState, useEffect, useRef } from 'react';
+import { use$ } from '@legendapp/state/react';
+import { rightSidebarBrowserUrl$ } from '@/stores/sidebar';
 import { injectConsoleProxy } from '@/utils/consoleProxy';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import type { FC } from 'react';
@@ -30,13 +32,23 @@ interface Props {
 }
 
 export const BrowserPreview: FC<Props> = ({ defaultUrl = 'http://localhost:8080' }) => {
-  const [inputValue, setInputValue] = useState(defaultUrl);
-  const [currentUrl, setCurrentUrl] = useState(defaultUrl);
+  const requestedUrl = use$(rightSidebarBrowserUrl$);
+  const [inputValue, setInputValue] = useState(requestedUrl || defaultUrl);
+  const [currentUrl, setCurrentUrl] = useState(requestedUrl || defaultUrl);
   const [isMobile, setIsMobile] = useState(false);
   const [showConsole, setShowConsole] = useState(true);
   const [logs, setLogs] = useState<ConsoleMessage[]>([]);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const nextMessageId = useRef(0);
+
+  // Sync URL when opened from the workspace `+` launcher (consume and clear so re-opening the same URL works)
+  useEffect(() => {
+    if (requestedUrl) {
+      setInputValue(requestedUrl);
+      setCurrentUrl(requestedUrl);
+      rightSidebarBrowserUrl$.set(null);
+    }
+  }, [requestedUrl]);
 
   // Clear logs when URL changes
   useEffect(() => {

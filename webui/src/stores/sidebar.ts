@@ -27,6 +27,80 @@ leftSidebarCollapsed$.onChange(({ value }) => {
 export const rightSidebarVisible$ = observable(true);
 export const rightSidebarCollapsed$ = observable(false);
 export const rightSidebarActiveTab$ = observable<RightSidebarPanelId | null>(null);
+export const rightSidebarOpenTabs$ = observable<RightSidebarPanelId[]>([]);
+/** Optional URL requested from the workspace `+` launcher for the Browser tab. */
+export const rightSidebarBrowserUrl$ = observable<string | null>(null);
+
+// Keep the open-tabs list in sync when any caller activates a tab directly via rightSidebarActiveTab$.
+rightSidebarActiveTab$.onChange(({ value }) => {
+  if (value !== null) {
+    const current = rightSidebarOpenTabs$.peek();
+    if (!current.includes(value)) {
+      rightSidebarOpenTabs$.set([...current, value]);
+    }
+  }
+});
+
+/** Open a right-sidebar panel as a tab (or focus it if already open) and show the sidebar. */
+export const openRightSidebarTab = (panelId: RightSidebarPanelId) => {
+  const current = rightSidebarOpenTabs$.peek();
+  if (!current.includes(panelId)) {
+    rightSidebarOpenTabs$.set([...current, panelId]);
+  }
+  rightSidebarActiveTab$.set(panelId);
+  rightSidebarVisible$.set(true);
+};
+
+/** Close a right-sidebar tab. If it was active, focus an adjacent tab or hide the sidebar. */
+export const closeRightSidebarTab = (panelId: RightSidebarPanelId) => {
+  const current = rightSidebarOpenTabs$.peek();
+  const idx = current.indexOf(panelId);
+  const nextTabs = idx >= 0 ? [...current.slice(0, idx), ...current.slice(idx + 1)] : current;
+
+  if (panelId === 'step') {
+    selectedStep$.set(null);
+    selectedToolBlock$.set(null);
+  }
+
+  rightSidebarOpenTabs$.set(nextTabs);
+
+  if (rightSidebarActiveTab$.peek() === panelId) {
+    if (nextTabs.length > 0) {
+      const nextIndex = idx >= 0 ? Math.min(idx, nextTabs.length - 1) : nextTabs.length - 1;
+      rightSidebarActiveTab$.set(nextTabs[nextIndex]);
+    } else {
+      rightSidebarActiveTab$.set(null);
+      rightSidebarVisible$.set(false);
+    }
+  }
+};
+
+/** Reorder open tabs in the right workspace. */
+export const reorderRightSidebarTabs = (fromIndex: number, toIndex: number) => {
+  const current = rightSidebarOpenTabs$.peek();
+  if (
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= current.length ||
+    toIndex >= current.length
+  ) {
+    return;
+  }
+  const next = [...current];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  rightSidebarOpenTabs$.set(next);
+};
+
+/** Close all open right-sidebar tabs and hide the sidebar. */
+export const closeAllRightSidebarTabs = () => {
+  selectedStep$.set(null);
+  selectedToolBlock$.set(null);
+  rightSidebarOpenTabs$.set([]);
+  rightSidebarActiveTab$.set(null);
+  rightSidebarVisible$.set(false);
+};
 
 /** The step group currently shown in the right-hand "step" panel. */
 export const selectedStep$ = observable<{ conversationId: string; groupId: number } | null>(null);
