@@ -137,6 +137,14 @@ describe('buildSubagentViews', () => {
     ]);
   });
 
+  it('does not add a second run for a stale running snapshot of a finished one', () => {
+    const log = [...ipython('subagent("a", "look")', 1), notice('a', 'success', 'done', 3)];
+    const [agent] = buildSubagentViews(log, 0, [
+      server({ status: 'running', started_at: at(2), elapsed_s: 30 }),
+    ]);
+    expect(agent.runs.map((r) => r.status)).toEqual(['success']);
+  });
+
   it('does not claim an outcome the server did not record', () => {
     const log = ipython('subagent("a", "look")', 1);
     const [agent] = buildSubagentViews(log, 0, [server({ status: 'unknown', started_at: at(1) })]);

@@ -164,13 +164,14 @@ const ResultText: FC<{ text: string }> = ({ text }) => {
 
 /**
  * Identity of a run that survives earlier runs being added, so an expanded row
- * stays with its own run. Runs spawned in one cell share a message and time,
- * so the n-th such run gets a suffix.
+ * stays with its own run. A logged run keeps its message; its start time is not
+ * used because the server's replaces the message's. Runs spawned in one cell
+ * share a message, so the n-th such run gets a suffix.
  */
 function runKey(runs: SubagentRunView[], index: number): string {
-  const base = (run: SubagentRunView) => `${run.messageIndex ?? '-'}:${run.startedAt ?? '-'}`;
-  const key = base(runs[index]);
-  const earlier = runs.slice(0, index).filter((run) => base(run) === key).length;
+  const base = (run: SubagentRunView) => run.messageIndex ?? `t${run.startedAt}`;
+  const key = String(base(runs[index]));
+  const earlier = runs.slice(0, index).filter((run) => String(base(run)) === key).length;
   return earlier ? `${key}#${earlier}` : key;
 }
 

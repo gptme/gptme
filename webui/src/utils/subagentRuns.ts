@@ -124,8 +124,10 @@ function withServer(run: LogRun | null, server: ServerSubagentRun): LogRun {
  * same message timestamp and the first run's notice arrives after the cell
  * ends. The server keeps the newest runs, so the latest candidate wins.
  *
- * A run whose outcome the log announced must agree with the server's, so a
- * notice is never given another run's duration or result.
+ * A run whose outcome the log announced must agree with a finished server run,
+ * so a notice is never given another run's duration or result. A running
+ * snapshot may only be stale (its notice arrived first), so it is not held to
+ * that: a newer unannounced run takes it first.
  */
 function matchingRun(runs: LogRun[], taken: Set<number>, server: ServerSubagentRun): number {
   const startedAt = parseTime(server.started_at);
@@ -134,7 +136,9 @@ function matchingRun(runs: LogRun[], taken: Set<number>, server: ServerSubagentR
   for (let i = runs.length - 1; i >= 0; i--) {
     const run = runs[i];
     if (taken.has(i)) continue;
-    if (run.announced && outcome !== 'unknown' && run.status !== outcome) continue;
+    if (run.announced && outcome !== 'unknown' && outcome !== 'running' && run.status !== outcome) {
+      continue;
+    }
     const from = run.startedAt ?? runs[i - 1]?.completedAt ?? -Infinity;
     const to = run.completedAt ?? runs[i + 1]?.startedAt ?? Infinity;
     if (from <= startedAt && startedAt <= to) return i;
