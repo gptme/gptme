@@ -27,6 +27,92 @@ leftSidebarCollapsed$.onChange(({ value }) => {
 export const rightSidebarVisible$ = observable(true);
 export const rightSidebarCollapsed$ = observable(false);
 export const rightSidebarActiveTab$ = observable<RightSidebarPanelId | null>(null);
+export const rightSidebarOpenTabs$ = observable<RightSidebarPanelId[]>([]);
+/** Optional URL requested from the workspace `+` launcher for the Browser tab. */
+export const rightSidebarBrowserUrl$ = observable<string | null>(null);
+
+// Keep the open-tabs list in sync when any caller activates a tab directly via rightSidebarActiveTab$.
+rightSidebarActiveTab$.onChange(({ value }) => {
+  if (value !== null) {
+    const current = rightSidebarOpenTabs$.peek();
+    if (!current.includes(value)) {
+      rightSidebarOpenTabs$.set([...current, value]);
+    }
+  }
+});
+
+/** Open a right-sidebar panel as a tab (or focus it if already open) and show the sidebar. */
+export const openRightSidebarTab = (panelId: RightSidebarPanelId) => {
+  const current = rightSidebarOpenTabs$.peek();
+  if (!current.includes(panelId)) {
+    rightSidebarOpenTabs$.set([...current, panelId]);
+  }
+  rightSidebarActiveTab$.set(panelId);
+  rightSidebarVisible$.set(true);
+};
+
+/** Close a right-sidebar tab. If it was active, focus an adjacent tab or hide the sidebar. */
+export const closeRightSidebarTab = (panelId: RightSidebarPanelId) => {
+  const current = rightSidebarOpenTabs$.peek();
+  const idx = current.indexOf(panelId);
+  const nextTabs = idx >= 0 ? [...current.slice(0, idx), ...current.slice(idx + 1)] : current;
+
+  if (panelId === 'step') {
+    selectedStep$.set(null);
+    selectedToolBlock$.set(null);
+  }
+
+  rightSidebarOpenTabs$.set(nextTabs);
+
+  if (rightSidebarActiveTab$.peek() === panelId) {
+    if (nextTabs.length > 0) {
+      const nextIndex = idx >= 0 ? Math.min(idx, nextTabs.length - 1) : nextTabs.length - 1;
+      rightSidebarActiveTab$.set(nextTabs[nextIndex]);
+    } else {
+      rightSidebarActiveTab$.set(null);
+      rightSidebarVisible$.set(false);
+    }
+  }
+};
+
+/**
+ * Mobile right-sheet open/close. Dismissing the Step sheet also drops its tab; otherwise a
+ * dead Step tab (empty placeholder) would sit beside the next panel the user opens.
+ */
+export const setRightSidebarSheetOpen = (open: boolean) => {
+  rightSidebarVisible$.set(open);
+  // Also when Step is only a background tab: hiding the sheet already dropped its snapshot.
+  if (!open && rightSidebarOpenTabs$.peek().includes('step')) {
+    closeRightSidebarTab('step');
+  }
+};
+
+/** Reorder open tabs in the right workspace. */
+export const reorderRightSidebarTabs = (fromIndex: number, toIndex: number) => {
+  const current = rightSidebarOpenTabs$.peek();
+  if (
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= current.length ||
+    toIndex >= current.length
+  ) {
+    return;
+  }
+  const next = [...current];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  rightSidebarOpenTabs$.set(next);
+};
+
+/** Close all open right-sidebar tabs and hide the sidebar. */
+export const closeAllRightSidebarTabs = () => {
+  selectedStep$.set(null);
+  selectedToolBlock$.set(null);
+  rightSidebarOpenTabs$.set([]);
+  rightSidebarActiveTab$.set(null);
+  rightSidebarVisible$.set(false);
+};
 
 /** The step group currently shown in the right-hand "step" panel. */
 export const selectedStep$ = observable<{ conversationId: string; groupId: number } | null>(null);
@@ -76,15 +162,22 @@ export const retainStepGroupView = (conversationId: string) => {
   };
 };
 
-/** True while the "step" panel is actually on screen. */
-const stepPanelShown = () =>
-  rightSidebarVisible$.peek() && rightSidebarActiveTab$.peek() === 'step';
+/** True while the "step" tab is open and the sidebar is on screen (it may be a background tab). */
+const stepPanelAvailable = () =>
+  rightSidebarVisible$.peek() && rightSidebarOpenTabs$.peek().includes('step');
 
 // A snapshot must not outlive the panel: dismissing it (close button, mobile sheet swipe,
-// desktop collapse) or switching tab drops the selection, so reopening never shows stale output.
+// desktop collapse) or closing its tab drops the selection, so reopening never shows stale output.
+// Switching to another tab keeps it: the Step tab stays open and mounted in the background.
 const dropToolBlockWhenHidden = () => {
-  if (!stepPanelShown()) selectedToolBlock$.set(null);
+  if (!stepPanelAvailable()) selectedToolBlock$.set(null);
 };
+// Hiding the sidebar (rail icon, desktop collapse, sheet swipe) drops the snapshot, so a Step tab
+// that only showed it would reopen as an empty placeholder: close it too. Registered first, so it
+// runs before the generic drop below.
+rightSidebarVisible$.onChange(({ value }) => {
+  if (!value && selectedToolBlock$.peek() && !selectedStep$.peek()) closeRightSidebarTab('step');
+});
 rightSidebarVisible$.onChange(dropToolBlockWhenHidden);
 rightSidebarActiveTab$.onChange(dropToolBlockWhenHidden);
 
