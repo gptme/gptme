@@ -1,13 +1,23 @@
-{#- Drops Sphinx's search scripts from every page's <head>.
+{#- Trims what pydata-sphinx-theme puts in every page's <head> (via sphinx-book-theme).
 
-    pydata-sphinx-theme loads searchtools.js + language_data.js + searchindex.js (~195 KB gzip,
-    render-blocking) on every page for its search-as-you-type dialog. That is off here
-    (search_as_you_type defaults to False): the dialog submits to search.html, which loads the
-    scripts itself. With search_as_you_type on, the theme's block is used unchanged.
+    1. fontawesome.js (1.56 MB, ~540 KB gzip on every page): Font Awesome's SVG/JS kit, there so that
+       users can add custom icons. The theme CSS already includes Font Awesome's CSS and webfonts, so
+       every <i class="fa-..."> renders without it. gptme uses no custom icons.
+    2. searchtools.js + language_data.js + searchindex.js (~195 KB gzip, render-blocking on every
+       page): only used by the theme's search-as-you-type dialog, which is off here
+       (search_as_you_type defaults to False). The dialog submits to search.html, which still loads
+       them itself.
 
     scripts/check_docs_assets.py (run by "make docs") checks the built pages against this.
+    With (1), icons render from the webfont instead of inline SVG. docs/_static/custom.css restores
+    the sizes the themes only set for SVG icons (header buttons, theme switch, prev/next arrows).
 -#}
 {%- extends "!layout.html" %}
+{%- block css %}
+  {%- for line in super().split("\n") if "fontawesome.js" not in line %}
+{{ line }}
+  {%- endfor %}
+{%- endblock css %}
 
 {%- block extrahead %}
   {%- if theme_search_as_you_type | tobool %}
