@@ -184,7 +184,9 @@ code-loading or package-source key:
   (``password="./run.sh"``), or holding a character other than letters, digits
   and ``. _ - + / = @ : ! % ^ * ~``. With ``;``, that last limit applies only to
   a quoted or braced password; an unquoted one is shown if it contains
-  whitespace.
+  whitespace. Quotes in any other field can also leave the whole string visible,
+  password included, if they hold anything outside that set
+  (``Server="my db";Password=...``).
 
 An argument that is a connection string as a whole is masked too, whatever its
 name, unless the name says the value is run or it is the operand of a code flag.
