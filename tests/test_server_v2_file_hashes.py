@@ -59,3 +59,32 @@ def test_conversation_get_keys_hashes_like_files(tmp_path: Path, monkeypatch):
     message = response.get_json()["log"][-1]
     assert message["files"] == ["attachments/shot.png"]
     assert list(message["file_hashes"]) == message["files"]
+
+
+def test_posted_message_is_announced_with_its_snapshot(tmp_path: Path, monkeypatch):
+    from gptme.server.app import create_app
+
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    monkeypatch.setenv("GPTME_DISABLE_AUTH", "true")
+    logdir = tmp_path / "logs" / "with-upload"
+    attachment = logdir / "workspace" / "shot.png"
+    attachment.parent.mkdir(parents=True)
+    attachment.write_bytes(b"uploaded")
+    LogManager.load(logdir, create=True).write()
+    events: list = []
+    monkeypatch.setattr(
+        SessionManager, "add_event", lambda _id, event: events.append(event)
+    )
+
+    response = (
+        create_app()
+        .test_client()
+        .post(
+            "/api/v2/conversations/with-upload",
+            json={"role": "user", "content": "look", "files": ["shot.png"]},
+        )
+    )
+
+    assert response.status_code == 200, response.get_json()
+    message = events[-1]["message"]
+    assert list(message["file_hashes"]) == message["files"]
