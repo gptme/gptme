@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock, Mock, patch
 
-import httpx
+import httpx2
 import openai  # warm import cache before per-test 10s timeout
 import openai._types  # warm openai._types (NOT_GIVEN) before per-test 10s timeout
 import pytest
@@ -72,7 +72,7 @@ def _collect_stream_result(generator):
 def test_chat_completion_stream_closes_http_body(
     monkeypatch: pytest.MonkeyPatch, consume_all: bool
 ) -> None:
-    class ResponseBody(httpx.SyncByteStream):
+    class ResponseBody(httpx2.SyncByteStream):
         closed = False
         read_tail = False
 
@@ -95,11 +95,11 @@ def test_chat_completion_stream_closes_http_body(
 
     body = ResponseBody()
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path == "/v1/chat/completions"
-        return httpx.Response(200, stream=body)
+        return httpx2.Response(200, stream=body)
 
-    with httpx.Client(transport=httpx.MockTransport(respond)) as http_client:
+    with httpx2.Client(transport=httpx2.MockTransport(respond)) as http_client:
         sdk = openai.OpenAI(
             api_key="test", base_url="https://example.test/v1", http_client=http_client
         )
@@ -1847,15 +1847,15 @@ class TestOpenAIRetryLogic:
         """Rate-limit retries use the provider's requested cooldown."""
         from unittest.mock import patch
 
-        import httpx
+        import httpx2
         from openai import RateLimitError
 
         from gptme.llm.llm_openai import _handle_openai_transient_error
 
-        response = httpx.Response(
+        response = httpx2.Response(
             429,
             headers={"Retry-After": "12"},
-            request=httpx.Request("POST", "https://example.test/v1/chat"),
+            request=httpx2.Request("POST", "https://example.test/v1/chat"),
         )
         error = RateLimitError("Rate limit exceeded", response=response, body=None)
 
@@ -2008,12 +2008,12 @@ class TestOpenAIRetryLogic:
         """
         from unittest.mock import patch
 
-        import httpx
+        import httpx2
         from openai import APIError
 
         from gptme.llm.llm_openai import _handle_openai_transient_error
 
-        request = httpx.Request("POST", "https://example.test/v1/chat")
+        request = httpx2.Request("POST", "https://example.test/v1/chat")
         error = APIError("Overloaded", request=request, body={"code": 502})
 
         with patch(
@@ -2026,12 +2026,12 @@ class TestOpenAIRetryLogic:
 
     def test_handle_openai_transient_error_plain_apierror_non_transient(self):
         """A non-transient plain openai.APIError is raised immediately."""
-        import httpx
+        import httpx2
         from openai import APIError
 
         from gptme.llm.llm_openai import _handle_openai_transient_error
 
-        request = httpx.Request("POST", "https://example.test/v1/chat")
+        request = httpx2.Request("POST", "https://example.test/v1/chat")
         error = APIError("Invalid request", request=request, body={"code": 400})
 
         with pytest.raises(APIError):
@@ -3121,12 +3121,12 @@ class TestExtraBody:
 
 def _make_api_status_error(message: str, status_code: int, body: object = None):
     """Build an openai.APIStatusError without a real httpx.Response."""
-    import httpx
+    import httpx2
     from openai import APIStatusError
 
-    response = httpx.Response(
+    response = httpx2.Response(
         status_code,
-        request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
+        request=httpx2.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
     )
     return APIStatusError(message, response=response, body=body)
 
@@ -5737,12 +5737,12 @@ class TestDegenerationStreamBehaviour:
 def test_openai_retries_408_409(status):
     from unittest.mock import patch
 
-    import httpx
+    import httpx2
     from openai import APIStatusError
 
     from gptme.llm.llm_openai import _handle_openai_transient_error
 
-    response = httpx.Response(status, request=httpx.Request("POST", "http://x"))
+    response = httpx2.Response(status, request=httpx2.Request("POST", "http://x"))
     error = APIStatusError("transient", response=response, body=None)
     with patch("gptme.llm.llm_openai.backoff_wait", return_value=False) as w:
         _handle_openai_transient_error(error, attempt=0, max_retries=3, base_delay=0)
