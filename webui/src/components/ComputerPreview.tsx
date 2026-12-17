@@ -199,8 +199,10 @@ function ComputerPreviewPanel({
 
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let firstFetchDone = false;
     const poll = async () => {
       await fetchScreenshot(controller.signal);
+      firstFetchDone = true;
       if (isPolling && !controller.signal.aborted) {
         timer = setTimeout(poll, DEFAULT_POLL_INTERVAL_MS);
       }
@@ -209,6 +211,9 @@ function ComputerPreviewPanel({
     return () => {
       controller.abort();
       clearTimeout(timer);
+      // An aborted manual refresh never cleared `isLoading`; run it again on the next pass
+      // (e.g. when this tab becomes visible again) instead of leaving Refresh disabled.
+      if (manuallyRefreshed && !firstFetchDone) handledRefresh.current = screenshotRefresh - 1;
     };
   }, [canCapture, showVnc, panelActive, isPolling, screenshotRefresh, fetchScreenshot]);
 
