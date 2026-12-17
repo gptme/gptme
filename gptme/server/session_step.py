@@ -35,7 +35,11 @@ from ..hooks.confirm import ConfirmationResult
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..logmanager import LogManager, prepare_messages
 from ..message import Message, MessageMetadata
-from ..prompt_queue import drain_steer_prompts, get_prompt_queue_path
+from ..prompt_queue import (
+    drain_steer_prompts,
+    get_prompt_queue_path,
+    requeue_prompts,
+)
 from ..telemetry import trace_function
 from ..tools import ToolUse, get_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
@@ -555,8 +559,16 @@ def _reply_step_stopped(
 
 def _append_steer_prompts(manager: LogManager, session: ConversationSession) -> None:
     """Move queued steering messages into the log, in the order they were sent."""
-    for msg in drain_steer_prompts(manager.logdir, branch=manager.current_branch):
-        _append_and_notify(manager, session, msg)
+    messages = drain_steer_prompts(manager.logdir, branch=manager.current_branch)
+    for index, msg in enumerate(messages):
+        try:
+            _append_and_notify(manager, session, msg)
+        except Exception:
+            # The drain already removed these from the durable queue. Put the
+            # undelivered tail back so a failed transcript write cannot lose a
+            # steer that /steer already acknowledged.
+            requeue_prompts(manager.logdir, messages[index:], prepend=True)
+            raise
 
 
 def _keep_steer_prompts(

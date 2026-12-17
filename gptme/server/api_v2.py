@@ -104,7 +104,12 @@ from ..logmanager.metadata import (
     validate_metadata_patch,
 )
 from ..message import Message
-from ..prompt_queue import drain_prompt_queue, drain_steer_prompts, queue_prompt
+from ..prompt_queue import (
+    drain_prompt_queue,
+    drain_steer_prompts,
+    queue_prompt,
+    requeue_prompts,
+)
 from ..tools import get_toolchain, get_tools, init_tools
 from ..tools.base import ToolFormat
 from ..util.content import is_message_command
@@ -3065,8 +3070,16 @@ def api_conversation_post(conversation_id: str):
         else:
             # A steering message the previous turn never reached was sent
             # before this one, so it goes into the log first.
-            for steered in drain_steer_prompts(logdir, branch=log.current_branch):
-                log.append(steered)
+            steered_messages = drain_steer_prompts(logdir, branch=log.current_branch)
+            for index, steered in enumerate(steered_messages):
+                try:
+                    log.append(steered)
+                except Exception:
+                    # The drain already removed these from the durable queue.
+                    # Put the undelivered tail back so a failed transcript
+                    # write cannot lose a steer that /steer acknowledged.
+                    requeue_prompts(logdir, steered_messages[index:], prepend=True)
+                    raise
                 SessionManager.add_event(
                     conversation_id,
                     {
