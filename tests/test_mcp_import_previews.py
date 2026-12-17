@@ -1543,3 +1543,21 @@ def test_unclosed_quote_with_many_spaces_returns_quickly(value: str) -> None:
     imports._mask_connection_secrets(value)
 
     assert time.monotonic() - started < 1
+
+
+@pytest.mark.parametrize("key", ["TLS_PEM", "SSL_CERT"])
+def test_env_tls_slot_hides_unparsed_key_block(isolated_home: Path, key: str) -> None:
+    # encrypted, so it cannot be parsed: the block shape has to hide it
+    block = (
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----\n"
+        "c2VjcmV0a2V5Ym9keQ==\n"
+        "-----END ENCRYPTED PRIVATE KEY-----"
+    )
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "env": {key: block}}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"{key} (value hidden)" in prompt

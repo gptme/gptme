@@ -1805,7 +1805,7 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
             runs = is_code_env(key) or is_package_source_env(key) or code_named
             # by words, so that "MONKEY" holds no key
             key_slot = not runs and _is_key_slot_name(key)
-            if (credential and key_slot and _is_pem_blocks(value)) or (
+            if (secret_shapes and key_slot and _is_pem_blocks(value)) or (
                 key_slot and _is_key_material(value)
             ):
                 entries.append(f"{sanitize_for_prompt(key)} (value hidden)")
