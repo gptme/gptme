@@ -9443,3 +9443,15 @@ class TestForwardedHistoryExcludesInFlightStep:
         msgs = self._parent()[:3]
         kw = self._run(monkeypatch, msgs, context_mode="fork")
         assert len(kw["fork_messages"]) == len(msgs)
+
+
+@pytest.mark.parametrize(
+    "status", ["success", "failure", "clarification_needed", "blocked_external"]
+)
+def test_completion_message_carries_structured_identity(status):
+    """Clients list subagents from metadata, not by parsing the notice text."""
+    msg = _completion_message("worker-1", status, "done")
+    assert msg.metadata == {
+        "subagent_completion": {"agent_id": "worker-1", "status": status}
+    }
+    assert msg.to_dict()["metadata"]["subagent_completion"]["status"] == status

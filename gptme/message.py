@@ -216,6 +216,13 @@ class CheckoutTrustMetadata(TypedDict):
     owner: int
 
 
+class SubagentCompletionMetadata(TypedDict):
+    """Identity and outcome of a subagent completion notice, for UIs."""
+
+    agent_id: str
+    status: str
+
+
 class MessageMetadata(TypedDict, total=False):
     """
     Metadata stored with each message.
@@ -326,6 +333,9 @@ class MessageMetadata(TypedDict, total=False):
     # recovery treat the nudge as transparent, while a real user message that
     # merely quotes the nudge text remains a task boundary.
     harness_nudge: bool
+    # Set on the system message announcing a subagent's result, so clients can
+    # list subagents and their status without parsing the notice text.
+    subagent_completion: SubagentCompletionMetadata
     # Durable identity of a user prompt ("<timestamp isoformat>#<content
     # digest>#<ordinal among prompts sharing both>"). Assigned before the
     # prompt is first answered and kept on the message, so editing its text

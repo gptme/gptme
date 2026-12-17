@@ -799,7 +799,11 @@ def _completion_message(agent_id: str, status: Status, summary: str) -> Message:
         )
     else:
         content = f"❌ Subagent '{agent_id}' failed: {summary}"
-    return Message("system", content)
+    return Message(
+        "system",
+        content,
+        metadata={"subagent_completion": {"agent_id": agent_id, "status": status}},
+    )
 
 
 def _subagent_cancel_checkpoint(
