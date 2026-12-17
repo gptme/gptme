@@ -18,7 +18,7 @@ const completion = (agentId: string, status: string): Message => ({
 describe('buildConversationSummary', () => {
   it('returns empty groups for a chat with no tools', () => {
     const summary = buildConversationSummary([user('hi'), assistant('hello')]);
-    expect(summary).toEqual({ subagents: [], sources: [] });
+    expect(summary).toEqual({ subagents: [], sources: [], providers: [] });
   });
 
   it('keeps two runs of the same subagent together, in order, with their statuses', () => {
@@ -242,5 +242,66 @@ describe('buildConversationSummary', () => {
     ]);
     expect(summary.subagents).toEqual([]);
     expect(summary.sources.map((s) => s.value)).toEqual(['https://ran.example']);
+  });
+
+  describe('tool-declared sources', () => {
+    const declared = (provider: string, label: string, read_only?: boolean): Message => ({
+      role: 'system',
+      content: 'raw personal record',
+      metadata: { tool: `${provider}.x`, sources: [{ provider, label, read_only }] },
+    });
+
+    it('groups lookups by provider with the turn that asked, newest first', () => {
+      const { providers } = buildConversationSummary(
+        [
+          user('How did I spend\nMonday?'),
+          declared('activitywatch', 'Query events', true),
+          declared('activitywatch', 'List buckets', true),
+          declared('calendar', 'List events'),
+          { ...user('Keep going'), metadata: { harness_nudge: true } },
+          declared('activitywatch', 'Query events', true),
+          user('And Tuesday?'),
+          declared('activitywatch', 'Query events', true),
+        ],
+        10
+      );
+      expect(providers).toEqual([
+        {
+          provider: 'activitywatch',
+          count: 4,
+          lastIndex: 17,
+          readOnly: true,
+          lookups: [
+            { label: 'Query events', count: 3, lastIndex: 17, requestedBy: 'And Tuesday?' },
+            {
+              label: 'List buckets',
+              count: 1,
+              lastIndex: 12,
+              requestedBy: 'How did I spend Monday?',
+            },
+          ],
+        },
+        {
+          provider: 'calendar',
+          count: 1,
+          lastIndex: 13,
+          readOnly: false,
+          lookups: [
+            {
+              label: 'List events',
+              count: 1,
+              lastIndex: 13,
+              requestedBy: 'How did I spend Monday?',
+            },
+          ],
+        },
+      ]);
+      expect(JSON.stringify(providers)).not.toContain('raw personal record');
+    });
+
+    it('does not attribute a lookup to a turn outside the loaded messages', () => {
+      const { providers } = buildConversationSummary([declared('notes', 'Search', true)], 40);
+      expect(providers[0].lookups[0]).toMatchObject({ lastIndex: 40, requestedBy: null });
+    });
   });
 });

@@ -1,0 +1,115 @@
+"""How MCP tool results enter a conversation: bounded, and labelled by source.
+
+Kept free of ``gptme.mcp`` imports, because the ``mcp`` package is optional.
+"""
+
+from __future__ import annotations
+
+import os
+from logging import getLogger
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..message import SourceDescriptor
+
+logger = getLogger(__name__)
+
+# A single MCP tool result is returned to the model verbatim, so a server that
+# answers with megabytes of text (a log dump, a full page scrape) would be
+# appended to the conversation whole. shell, tmux and read already bound their
+# output and spool the full text to the conversation's ``tool-outputs/``.
+MCP_MAX_OUTPUT_CHARS_ENV = "GPTME_MCP_MAX_OUTPUT_CHARS"
+_DEFAULT_MCP_MAX_OUTPUT_CHARS = 100_000  # about 25k tokens
+
+# Server-supplied names shown as a source in UIs are clipped to this length.
+_MAX_SOURCE_TEXT_CHARS = 80
+
+
+def _mcp_max_output_chars() -> int:
+    raw = os.environ.get(MCP_MAX_OUTPUT_CHARS_ENV)
+    if raw is None:
+        return _DEFAULT_MCP_MAX_OUTPUT_CHARS
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value <= 0:
+        logger.warning(
+            "Ignoring invalid %s=%r (expected a positive integer)",
+            MCP_MAX_OUTPUT_CHARS_ENV,
+            raw,
+        )
+        return _DEFAULT_MCP_MAX_OUTPUT_CHARS
+    return value
+
+
+def _display_text(value: object) -> str:
+    """One bounded line of printable text from a server-supplied name."""
+    if not isinstance(value, str):
+        return ""
+    text = "".join(c if c.isprintable() else " " for c in value)
+    text = " ".join(text.split())
+    if len(text) <= _MAX_SOURCE_TEXT_CHARS:
+        return text
+    return text[: _MAX_SOURCE_TEXT_CHARS - 1].rstrip() + "…"
+
+
+def _source_descriptor(
+    server_name: str, tool_name: str, tool_def: object
+) -> SourceDescriptor | None:
+    """Describe a successful call as a context source, or None if it writes.
+
+    Built only from the server's own names, never from arguments or the result,
+    which can hold personal records or secrets.
+    """
+    annotations = getattr(tool_def, "annotations", None)
+    read_only = getattr(annotations, "readOnlyHint", None)
+    if read_only is False:
+        return None
+    label = (
+        _display_text(getattr(tool_def, "title", None))
+        or _display_text(getattr(annotations, "title", None))
+        or _display_text(tool_name.replace("_", " ").replace("-", " "))
+    )
+    provider = _display_text(server_name)
+    if not provider or not label:
+        return None
+    label = label[0].upper() + label[1:]
+    source: SourceDescriptor = {"provider": provider, "label": label}
+    if read_only is True:
+        source["read_only"] = True
+    return source
+
+
+def _bound_mcp_result(result: str, server_name: str, tool_name: str) -> str:
+    """Keep the head and tail of an oversized MCP tool result.
+
+    The full text is saved under the conversation's ``tool-outputs/`` when a
+    conversation directory is active, and the omission marker names the file.
+    """
+    limit = _mcp_max_output_chars()
+    if len(result) <= limit:
+        return result
+
+    saved_path = None
+    try:
+        from ..logmanager import LogManager
+        from ..util.output_storage import save_large_output
+
+        manager = LogManager.get_current_log()
+        if manager and manager.logdir:
+            _, saved_path = save_large_output(
+                content=result,
+                logdir=manager.logdir,
+                output_type="mcp",
+                command_info=f"{server_name}.{tool_name}",
+            )
+    except Exception as e:  # saving is best-effort; the bound must still apply
+        logger.warning("Could not save full MCP output: %s", e)
+
+    head = limit // 2
+    tail = limit - head
+    marker = f"[... {len(result) - limit} characters omitted"
+    marker += f", full output saved to {saved_path}" if saved_path else ""
+    marker += "]"
+    return f"{result[:head]}\n{marker}\n{result[-tail:]}"
