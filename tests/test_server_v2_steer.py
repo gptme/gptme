@@ -21,8 +21,14 @@ def _run_turn(
     during_first_reply,
     step_status=200,
     branch="main",
+    settled=None,
 ):
     """Run a turn, calling ``during_first_reply`` while the model streams.
+
+    The turn is over once every reply arrived (or it failed) and the
+    conversation is idle. A turn that never persists a reply, such as an
+    interrupted one, passes ``settled(log)`` to say when it is over; without
+    it the poll would burn its whole 15s window.
 
     Returns the history each model call received.
     """
@@ -31,6 +37,7 @@ def _run_turn(
         _url(port, conversation_id),
         json={"role": "user", "content": "start the task"},
         headers=auth_headers,
+        timeout=10,
     ).raise_for_status()
     calls: list[list[tuple[str, str]]] = []
 
@@ -59,6 +66,7 @@ def _run_turn(
                 "branch": branch,
             },
             headers=auth_headers,
+            timeout=20,
         )
         # /step returns 200 if setup outlasts its startup-error polling window;
         # the failed-turn test below checks the eventual persisted failure.
@@ -71,10 +79,14 @@ def _run_turn(
                 _url(port, conversation_id),
                 params={"branch": branch},
                 headers=auth_headers,
+                timeout=5,
             ).json()
             replied = sum(m["role"] == "assistant" for m in data["log"])
             failed = any(m["content"].startswith("Error") for m in data["log"])
-            if (replied >= len(replies) or failed) and not _busy(conversation_id):
+            done = replied >= len(replies) or failed
+            if settled is not None:
+                done = done or settled([(m["role"], m["content"]) for m in data["log"]])
+            if done and not _busy(conversation_id):
                 break
             time.sleep(0.05)
     return calls
@@ -106,7 +118,9 @@ def _steer(setup_conversation, auth_headers, content):
 
 def _log(setup_conversation, auth_headers) -> list[tuple[str, str]]:
     port, conversation_id, _ = setup_conversation
-    data = requests.get(_url(port, conversation_id), headers=auth_headers).json()
+    data = requests.get(
+        _url(port, conversation_id), headers=auth_headers, timeout=5
+    ).json()
     return [(m["role"], m["content"]) for m in data["log"]]
 
 
@@ -201,7 +215,15 @@ def test_interrupt_keeps_undelivered_steer_in_history(setup_conversation, auth_h
             timeout=5,
         ).raise_for_status()
 
-    _run_turn(setup_conversation, auth_headers, ["Working on it."], steer_then_stop)
+    # No reply is ever persisted: the turn is over once the interrupt has
+    # appended the steer to the history.
+    _run_turn(
+        setup_conversation,
+        auth_headers,
+        ["Working on it."],
+        steer_then_stop,
+        settled=lambda log: ("user", "never mind that") in log,
+    )
 
     from gptme.dirs import get_logs_dir
 
@@ -227,6 +249,7 @@ def test_steer_rejected_for_non_main_turn(setup_conversation, auth_headers):
             _steer(setup_conversation, auth_headers, "main only").status_code
         ),
         branch="other",
+        settled=lambda log: bool(statuses),
     )
     assert statuses == [409]
     assert not drain_steer_prompts(manager.logdir)

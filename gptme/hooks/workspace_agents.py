@@ -802,6 +802,13 @@ def _get_git_branch(cwd: str) -> str | None:
         return None
 
 
+def cwd_in_workspace(cwd: str, workspace: str) -> bool:
+    """Whether ``cwd`` is ``workspace`` or below it (both resolved)."""
+    ws_norm = os.path.realpath(workspace).rstrip("/") + "/"
+    cwd_norm = os.path.realpath(cwd).rstrip("/") + "/"
+    return cwd_norm.startswith(ws_norm) or cwd_norm.rstrip("/") == ws_norm.rstrip("/")
+
+
 def detect_runtime(cmdline: list[str]) -> str | None:
     """Identify which agent runtime a cmdline belongs to."""
     full = " ".join(cmdline)
@@ -1390,13 +1397,8 @@ def scan_agents(
             continue
 
         # Filter by workspace
-        if workspace:
-            ws_norm = os.path.realpath(workspace).rstrip("/") + "/"
-            cwd_norm = os.path.realpath(cwd).rstrip("/") + "/"
-            if not cwd_norm.startswith(ws_norm) and cwd_norm.rstrip(
-                "/"
-            ) != ws_norm.rstrip("/"):
-                continue
+        if workspace and not cwd_in_workspace(cwd, workspace):
+            continue
 
         parser = _RUNTIME_PARSERS.get(runtime)
         info = (

@@ -763,3 +763,33 @@ def test_resume_append_does_not_seal_partial_row(tmp_path: Path) -> None:
     with pytest.raises(BlockingIOError, match="transcript changed"):
         stale._resume_append(path, [stale[-1]])
     assert path.read_bytes() == data
+
+
+def test_append_right_after_replace_survives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", c) for c in "axb"]).write_jsonl(path)
+    Log.read_jsonl(path).append(Message("user", "c")).write_jsonl(path, append=True)
+    edited = stale.replace(messages=[stale[0], stale[2]])
+
+    real_replace = manager_module.os.replace
+    armed = True
+
+    def replace_then_append(
+        src: str | os.PathLike[str], dst: str | os.PathLike[str]
+    ) -> None:
+        nonlocal armed
+        real_replace(src, dst)
+        if armed and Path(dst) == path.resolve():
+            armed = False
+            _foreign_line(Path(dst), "late")
+
+    monkeypatch.setattr(manager_module.os, "replace", replace_then_append)
+    saved = edited.write_jsonl(path, append=True)
+    monkeypatch.undo()
+    assert not armed
+
+    saved = saved.append(Message("user", "d")).write_jsonl(path, append=True)
+    saved.replace(messages=saved.messages[1:]).write_jsonl(path, append=True)
+    assert "late" in _contents(Log.read_jsonl(path))

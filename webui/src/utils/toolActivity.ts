@@ -1,4 +1,4 @@
-import type { Message } from '@/types/conversation';
+import type { Message, ToolUse } from '@/types/conversation';
 import { parseToolCalls, getToolSummary } from './toolCallParser';
 
 export interface ToolCall {
@@ -15,8 +15,23 @@ export interface ToolActivityEntry {
   firstSeen?: string;
 }
 
-function parseExecutedToolCalls(messages: Message[]): ToolCall[] {
-  const calls: ToolCall[] = [];
+export interface ExecutedToolCall {
+  call: ToolUse;
+  /** Absolute log index of the assistant message that made the call. */
+  messageIndex: number;
+  timestamp?: string;
+  /** The tool's policy or the user refused the call, so nothing ran. */
+  denied: boolean;
+  /** The call errored. A multi-call cell may have run only part of its code. */
+  failed: boolean;
+}
+
+/**
+ * Tool calls that have a result in the log, in log order. Calls still streaming,
+ * or written without being executed, are left out.
+ */
+export function executedToolCalls(messages: Message[], logOffset = 0): ExecutedToolCall[] {
+  const calls: ExecutedToolCall[] = [];
 
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
@@ -35,40 +50,52 @@ function parseExecutedToolCalls(messages: Message[]): ToolCall[] {
       resultMessages.push(messages[next]);
       next++;
     }
-    const remainingByTool = new Map<string, number>();
+    // Per tool, one entry per result in log order, with its status.
+    const resultsByTool = new Map<string, (string | undefined)[]>();
     for (const result of resultMessages) {
       const tool = result.metadata?.tool?.toLowerCase();
-      if (tool) remainingByTool.set(tool, (remainingByTool.get(tool) ?? 0) + 1);
+      if (!tool) continue;
+      const queue = resultsByTool.get(tool) ?? [];
+      queue.push(result.metadata?.tool_status);
+      resultsByTool.set(tool, queue);
     }
     const identifiedResultCount = resultMessages.filter((result) => result.call_id).length;
-    let fallbackCount = remainingByTool.size > 0 ? 0 : identifiedResultCount;
-    if (fallbackCount === 0 && remainingByTool.size === 0) {
+    let fallbackCount = resultsByTool.size > 0 ? 0 : identifiedResultCount;
+    if (fallbackCount === 0 && resultsByTool.size === 0) {
       fallbackCount =
         next < messages.length && messages[next].role === 'assistant' ? resultMessages.length : 0;
     }
 
     for (const call of parsedCalls) {
       const tool = call.tool.toLowerCase();
-      const matchingResults = remainingByTool.get(tool) ?? 0;
-      if (matchingResults > 0) {
-        remainingByTool.set(tool, matchingResults - 1);
+      let status: string | undefined;
+      const queue = resultsByTool.get(tool);
+      if (queue && queue.length > 0) {
+        status = queue.shift();
       } else if (fallbackCount > 0) {
         fallbackCount--;
       } else {
         continue;
       }
-      const args = call.args ?? [];
-      const content = call.content || args[0] || (call.kwargs ? getToolSummary(call) : '');
       calls.push({
-        tool: call.tool.toLowerCase(),
-        args,
-        content,
+        call,
+        messageIndex: logOffset + index,
         timestamp: message.timestamp,
+        denied: status === 'denied',
+        failed: status === 'failed',
       });
     }
   }
 
   return calls;
+}
+
+function parseExecutedToolCalls(messages: Message[]): ToolCall[] {
+  return executedToolCalls(messages).map(({ call, timestamp }) => {
+    const args = call.args ?? [];
+    const content = call.content || args[0] || (call.kwargs ? getToolSummary(call) : '');
+    return { tool: call.tool.toLowerCase(), args, content, timestamp };
+  });
 }
 
 export function buildToolActivity(messages: Message[]): ToolActivityEntry[] {

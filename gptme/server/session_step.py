@@ -37,7 +37,7 @@ from ..logmanager import LogManager, prepare_messages
 from ..message import Message, MessageMetadata
 from ..prompt_queue import drain_steer_prompts, get_prompt_queue_path
 from ..telemetry import trace_function
-from ..tools import ToolUse, get_tools, stamp_tool_result_timing
+from ..tools import ToolUse, get_native_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
 from ..tools.autocompact.recovery import recover_reply
 from ..tools.base import toolcall_re, unanswered_call_ids
@@ -480,7 +480,7 @@ def _compact_after_tool_results(
 
 def _append_and_notify(manager: LogManager, session: ConversationSession, msg: Message):
     """Append a message and notify clients."""
-    manager.append(msg)
+    msg = manager.append(msg)
     if session.conversation_id is None:
         raise ValueError("Server sessions must have conversation_id")
     SessionManager.add_event(
@@ -1510,7 +1510,7 @@ async def _acp_step(
         acp_runtime = session.acp_runtime  # snapshot to avoid TOCTOU races
 
         logdir = get_logs_dir() / conversation_id
-        chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+        chat_config = ChatConfig.load_or_create(logdir)
         effective_max_tokens = (
             max_tokens if max_tokens is not None else chat_config.max_tokens
         )
@@ -1952,7 +1952,7 @@ def step(
     from .tool_palette import capture_tool_palette, config_revision
 
     logdir = get_logs_dir() / conversation_id
-    chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+    chat_config = ChatConfig.load_or_create(logdir)
     palette_revision = config_revision(logdir)
     effective_max_tokens = (
         max_tokens if max_tokens is not None else chat_config.max_tokens
@@ -2219,7 +2219,7 @@ def step(
     )
     tools = None
     if tool_format == "tool":
-        tools = [t for t in get_tools() if t.is_runnable]
+        tools = get_native_tools()
 
     skill_outcome: SkillPhase | None = None
     skill_error_type = None

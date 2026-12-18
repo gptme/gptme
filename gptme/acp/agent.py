@@ -382,6 +382,7 @@ class GptmeAgent:
         self._tools: list[Any] | None = None
         # Per-session model overrides (populated from per-project gptme.toml)
         self._session_models: dict[str, str | None] = {}
+        self._last_chunk_role: dict[str, str] = {}
         # ACP host-supplied tools and their owned MCP clients. Host definitions
         # never enter persistent config or the process-global MCP registries.
         self._session_tools: dict[str, list[Any]] = {}
@@ -1255,6 +1256,12 @@ class GptmeAgent:
         info_text = (
             f"ℹ️ {status}\nUsing model: {model_info}\nUsing workspace: {workspace_info}"
         )
+        # Clients concatenate chunks: keep the banner off a preceding agent chunk,
+        # be it the replayed answer or the banner of an overlapping load. Read
+        # and updated with no await in between, so deferred tasks see each other.
+        if resumed and self._last_chunk_role.get(session_id) == "assistant":
+            info_text = f"\n\n{info_text}"
+        self._last_chunk_role[session_id] = "assistant"
         info_chunk = update_agent_message(text_block(info_text))
         try:
             await self._conn.session_update(
@@ -1268,7 +1275,8 @@ class GptmeAgent:
         # Surface initialization errors immediately so the user sees them
         # without having to send a prompt.
         if self._init_error:
-            error_chunk = update_agent_message(text_block(f"⚠️ {self._init_error}"))
+            # Clients concatenate it onto the banner chunk sent just before.
+            error_chunk = update_agent_message(text_block(f"\n\n⚠️ {self._init_error}"))
             try:
                 await self._conn.session_update(
                     session_id=session_id,
@@ -2292,20 +2300,22 @@ class GptmeAgent:
         ``agent_message_chunk``. System messages (the system prompt, tool
         output) and hidden messages are not part of the visible thread.
         """
+        self._last_chunk_role.pop(session_id, None)
         if not self._conn:
             return
         from acp.schema import UserMessageChunk
 
-        previous_role: str | None = None
         for msg in log.log:
             if session_id in self._closing_sessions:
                 return
             if msg.hide or not msg.content or msg.role not in ("user", "assistant"):
                 continue
             # ACP concatenates adjacent same-role chunks. Preserve a paragraph
-            # boundary even when skipped tool output separated the log entries.
+            # boundary even when skipped tool output separated the log entries,
+            # or when an earlier load's banner was sent in the middle of this replay.
+            previous_role = self._last_chunk_role.get(session_id)
             content = ("\n\n" if msg.role == previous_role else "") + msg.content
-            previous_role = msg.role
+            self._last_chunk_role[session_id] = msg.role
             if msg.role == "user":
                 update: Any = UserMessageChunk(
                     session_update="user_message_chunk",
@@ -2351,7 +2361,10 @@ class GptmeAgent:
         if self._conn:
             self._create_background_task(
                 self._send_session_open_notifications(
-                    session_id, session_model, cwd, resumed=True
+                    session_id,
+                    session_model,
+                    cwd,
+                    resumed=True,
                 )
             )
 
@@ -2370,6 +2383,7 @@ class GptmeAgent:
         accumulated sessions.
         """
         self._session_models.pop(session_id, None)
+        self._last_chunk_role.pop(session_id, None)
         self._session_tools.pop(session_id, None)
         self._session_tool_prompts.pop(session_id, None)
         clients = list(self._session_mcp_clients.pop(session_id, {}).values())

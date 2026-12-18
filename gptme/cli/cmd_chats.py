@@ -307,7 +307,14 @@ def chats_read(
             args += f" --max-chars {max_chars}"
         return args + (" --system" if system else "")
 
-    if (
+    from ..session_adapters import resolve
+
+    try:
+        external = resolve(id) is not None  # another harness's session
+    except ValueError as exc:
+        click.echo(str(exc))
+        raise SystemExit(1) from exc
+    if not external and (
         not _is_valid_id(id)
         or not (get_logs_dir() / id / "conversation.jsonl").exists()
     ):
@@ -328,6 +335,8 @@ def chats_read(
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e
+    except TimeoutError as e:  # a hung harness adapter
+        raise click.ClickException(str(e)) from e
 
 
 @chats.command("rename")
@@ -383,6 +392,13 @@ def chats_send(
     Use --peer for attributed agent input and idle wake on supported surfaces.
     """
     content = " ".join(message).strip()
+    from ..session_adapters import resolve
+
+    # Another harness's session ("<harness>:<id>") is always a peer send.
+    try:
+        peer = peer or resolve(id) is not None
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     if peer:
         from ..peers import send_peer_message
 
@@ -393,7 +409,7 @@ def chats_send(
             receipt = send_peer_message(
                 id, content, branch=branch, sender_logdir=sender_logdir
             )
-        except (ValueError, FileNotFoundError) as exc:
+        except (ValueError, FileNotFoundError, PermissionError, TimeoutError) as exc:
             raise click.ClickException(str(exc)) from exc
         click.echo(json.dumps(receipt, indent=2))
         return

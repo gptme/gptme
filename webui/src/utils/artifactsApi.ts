@@ -20,8 +20,10 @@ async function readApiError(response: Response, fallback: string): Promise<strin
   return `${fallback} (${response.status})`;
 }
 
-export function useArtifactsApi() {
-  const { api } = useApi();
+/** `serverId` is the server that owns the conversation; defaults to the primary server. */
+export function useArtifactsApi(serverId?: string) {
+  const { getClient } = useApi();
+  const api = getClient(serverId);
 
   return useMemo(() => {
     async function listArtifacts(

@@ -253,6 +253,14 @@ def recovery_remaining_seconds() -> float | None:
     return max(0.0, budget.deadline - time.monotonic()) if budget else None
 
 
+def recovery_request_available() -> bool:
+    """Whether ``reserve_recovery_request`` would admit one more send."""
+    budget = get_recovery_budget()
+    if budget is None:
+        return True
+    return time.monotonic() < budget.deadline and budget.requests < budget.max_attempts
+
+
 def reserve_recovery_request() -> None:
     """Debit immediately before an actual provider send (including fallbacks).
 

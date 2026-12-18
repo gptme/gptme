@@ -143,6 +143,48 @@ _DROPPED = object()
 _OWNED_SECTIONS = frozenset({"chat", "env", "mcp"})
 
 
+def _restore_unowned(
+    doc: "tomlkit.TOMLDocument",
+    text: str,
+    keep_raw: dict[str, set[str]],
+    config: "ChatConfig",
+) -> None:
+    """Copy kept raw values and unowned keys from already-read config text into ``doc``.
+
+    Used when tomlkit cannot apply an in-place update. Parse the same text
+    ``save()`` already read — do not re-read the file, so an unreadable
+    config cannot be replaced with owned-only data.
+    """
+    try:
+        if tomllib is not None:
+            raw = tomllib.loads(text)
+        else:
+            raw = tomlkit.loads(text).unwrap()
+    except _CHAT_CONFIG_LOAD_ERRORS:
+        return
+    owned_chat = {
+        f.name
+        for f in fields(config)
+        if not f.name.startswith("_") and f.name not in {"env", "mcp"}
+    }
+    for key, value in raw.items():
+        if key not in _OWNED_SECTIONS:
+            if key not in doc:
+                doc[key] = value
+            continue
+        if not isinstance(value, dict):
+            continue
+        kept = keep_raw.get(key, set())
+        for k, v in value.items():
+            unowned = key == "chat" and k not in owned_chat
+            if k in kept or unowned:
+                if key not in doc:
+                    doc[key] = tomlkit.table()
+                table = doc[key]
+                assert isinstance(table, dict)
+                table[k] = v
+
+
 @dataclass
 class ChatConfig:
     """Configuration for a chat session."""
@@ -456,13 +498,12 @@ class ChatConfig:
             else:
                 config_data = tomlkit.loads(text).unwrap()
             config_data["_logdir"] = path
+            # Non-scalar [env] entries (dropped by tolerate_malformed_env) are
+            # deliberately not preserved: no gptme can use a table or list as an
+            # environment variable, and a preserved entry is invisible to the
+            # API/UI, so it could never be removed (and may hold a secret).
+            # The next save scrubs it.
             preserved: dict[tuple[str, str], object] = {}
-            env_data = config_data.get("env")
-            if isinstance(env_data, dict):
-                # Mirrors _drop_malformed_env_entries (tolerate_malformed_env).
-                for key, value in env_data.items():
-                    if isinstance(value, dict | list):
-                        preserved[("env", key)] = _DROPPED
             # Saved consent with an unknown value must fail closed without
             # making the conversation unreadable. Keep from_dict strict for
             # API inputs, but normalize unrecognized on-disk policy values.
@@ -692,10 +733,13 @@ class ChatConfig:
                 if isinstance(section_value, dict):
                     section_value.pop(k, None)
 
-        # Load existing config as TOMLDocument to preserve formatting/comments
+        # Load existing config as TOMLDocument to preserve formatting/comments.
+        # Read first so an unreadable file raises before any replacement; the
+        # tomlkit fallback must not overwrite content it could not see.
         if chat_config_path.exists():
+            existing_text = _read_config_text(chat_config_path)
             try:
-                doc = tomlkit.loads(_read_config_text(chat_config_path))
+                doc = tomlkit.loads(existing_text)
                 # Update document in-place, preserving formatting
                 for key, value in config_dict.items():
                     if isinstance(value, dict) and key in doc:
@@ -732,9 +776,14 @@ class ChatConfig:
                 for key in list(doc):
                     if key in _OWNED_SECTIONS and key not in config_dict:
                         del doc[key]
-            except (OSError, TOMLKitError, AssertionError):
-                # If loading fails, fall back to fresh document
+            except (TOMLKitError, AssertionError):
+                # If tomlkit cannot load or update, fall back to a fresh
+                # document, but keep what the in-place path would have kept:
+                # values the read dropped and sections/keys this version does
+                # not own. OSError from the read above is not caught: abort
+                # rather than replace a file we could not see.
                 doc = tomlkit.parse(tomlkit.dumps(config_dict))
+                _restore_unowned(doc, existing_text, keep_raw, self)
         else:
             doc = tomlkit.parse(tomlkit.dumps(config_dict))
 
@@ -827,9 +876,16 @@ class ChatConfig:
 
     @classmethod
     def load_or_create(
-        cls, logdir: Path, cli_config: Self, workspace_explicit: bool = False
+        cls,
+        logdir: Path,
+        cli_config: Self | None = None,
+        workspace_explicit: bool = False,
     ) -> Self:
         """Load or create a chat config, applying CLI overrides.
+
+        Omit ``cli_config`` when there is nothing to override. Passing a bare
+        ``ChatConfig()`` is not equivalent: its workspace is the process cwd,
+        which a conversation without a ``config.toml`` would then adopt.
 
         ``workspace_explicit`` marks ``cli_config.workspace`` as user-supplied
         (e.g. ``-w .``). Without it, a workspace equal to the cwd is
@@ -849,7 +905,8 @@ class ChatConfig:
         defaults = cls(workspace=default_workspace)
 
         # Apply CLI overrides for explicitly provided values
-        for field_name in cli_config.__dataclass_fields__:
+        overrides = cli_config.__dataclass_fields__ if cli_config is not None else ()
+        for field_name in overrides:
             if field_name.startswith("_"):
                 continue
             cli_value = getattr(cli_config, field_name)

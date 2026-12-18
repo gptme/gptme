@@ -3,11 +3,10 @@ import { use$ } from '@legendapp/state/react';
 import { ListTree, X } from 'lucide-react';
 import { conversations$ } from '@/stores/conversations';
 import {
+  closeRightSidebarTab,
   selectedStep$,
   selectedToolBlock$,
   stepGroupMembers$,
-  rightSidebarActiveTab$,
-  rightSidebarVisible$,
 } from '@/stores/sidebar';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -48,10 +47,7 @@ export const StepPanel: FC<Props> = () => {
   const serverId = use$(conversation?.serverId);
 
   const close = () => {
-    selectedStep$.set(null);
-    selectedToolBlock$.set(null);
-    rightSidebarVisible$.set(false);
-    rightSidebarActiveTab$.set(null);
+    closeRightSidebarTab('step');
   };
 
   const header = (title: string) => (
