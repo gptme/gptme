@@ -278,6 +278,20 @@ def test_untokenizable_command_still_denies_pkill_tmux(command: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "command",
+    [
+        "pkill -i TMUX",
+        "pkill -if TMUX",
+        "killall -I TMUX",
+        "killall --ignore-case Tmux",
+    ],
+)
+def test_case_insensitive_matching_still_denies(command: str) -> None:
+    """pkill/pgrep -i and killall -I match names regardless of case."""
+    assert guard.detect(command) is not None, command
+
+
+@pytest.mark.parametrize(
     ("command", "denied"),
     [
         ("killall x", False),  # whole-name match: cannot hit a process named tmux

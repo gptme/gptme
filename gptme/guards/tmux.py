@@ -118,11 +118,12 @@ def _pattern_targets_tmux(pattern: str, tmux_env: str | None = None) -> bool:
     socket other than the user's own (``tmux -L gf-fixture``).
     """
     # "tmux" anywhere (``.*tmux.*``, ``/usr/bin/tmux``), but not as the start of
-    # another name (``tmuxinator``).
-    hit = re.search(r"tmux(?![\w-])", pattern)
+    # another name (``tmuxinator``). Case-insensitive, because ``pkill -i`` and
+    # ``killall -I`` are.
+    hit = re.search(r"tmux(?![\w-])", pattern, re.IGNORECASE)
     if not hit:
         try:
-            if re.search(pattern, "tmux") is None:
+            if re.search(pattern, "tmux", re.IGNORECASE) is None:
                 return False
         except re.error:
             return False
@@ -154,7 +155,9 @@ def _killall_targets_tmux(args: Sequence[str], tmux_env: str | None = None) -> b
         for a in args
     ):
         return _pkill_targets_tmux(args, tmux_env)
-    return any(not a.startswith("-") and os.path.basename(a) == "tmux" for a in args)
+    return any(
+        not a.startswith("-") and os.path.basename(a).lower() == "tmux" for a in args
+    )
 
 
 def _head(argv: Sequence[str]) -> tuple[str, list[str]]:
