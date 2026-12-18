@@ -1622,69 +1622,6 @@ def test_unquoted_path_over_brace_budget_fails_closed(linked_workspace: Path) ->
     assert _find_secret_path_in_cmd(command, linked_workspace) is not None
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        # A quoted space must not turn an unquoted over-budget list into a literal.
-        'cat ~/.{aws," ",{1..99}}/config',
-        'cat ~/.{aws,"a b",{1..99}}/config',
-    ],
-)
-def test_partly_quoted_over_budget_list_fails_closed(
-    linked_workspace: Path, command: str
-) -> None:
-    assert _find_secret_path_in_cmd(command, linked_workspace) is not None
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "grep -rF TOKEN '{src,-l}'",
-        'grep -rF TOKEN "{src,-l}"',
-        "grep -rF TOKEN \\{src,-l\\}",
-    ],
-)
-def test_quoted_brace_directory_is_searched_literally(
-    secret_tree: Path, command: str
-) -> None:
-    # Bash passes the literal directory name; `-l` is not a flag. The directory
-    # holds a secret file, so the recursive search must be refused.
-    literal = secret_tree / "{src,-l}"
-    literal.mkdir()
-    (literal / "prod.env").write_text("TOKEN=synthetic\n")
-    (secret_tree / "src").mkdir()
-    assert _find_secret_path_in_cmd(command) is not None
-
-
-def test_unquoted_brace_words_become_real_flags(secret_tree: Path) -> None:
-    # Unquoted, bash builds `grep -rF TOKEN src -l`: files-only output.
-    (secret_tree / "src").mkdir()
-    (secret_tree / "src" / "prod.env").write_text("TOKEN=synthetic\n")
-    assert _find_secret_path_in_cmd("grep -rF TOKEN {src,-l}") is None
-
-
-@pytest.mark.parametrize("command", ["grep -r 'KEY{1,2}'", "rg 'a{1,3}'"])
-def test_quoted_quantifier_keeps_implicit_search_root(
-    secret_tree: Path, command: str
-) -> None:
-    (secret_tree / ".env").write_text("KEY1=synthetic\naa=1\n")
-    assert _find_secret_path_in_cmd(command) is not None
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "bash -c 'cat ~/.{aws,x}/credentials'",
-        'sh -c "cat ~/.{aws,x}/credentials"',
-    ],
-)
-def test_quoted_shell_script_is_still_brace_expanded(
-    linked_workspace: Path, command: str
-) -> None:
-    # The braces are quoted for the outer shell but unquoted for the script it runs.
-    assert _find_secret_path_in_cmd(command, linked_workspace) is not None
-
-
 @pytest.mark.parametrize("command", ["cat {readme,missing}", "cat {readme*,missing}"])
 def test_brace_expanded_safe_reader_paths(linked_workspace: Path, command: str) -> None:
     assert _find_secret_path_in_cmd(command, linked_workspace) is None

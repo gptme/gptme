@@ -477,8 +477,9 @@ _BRACE_UNMASK = str.maketrans("\ue000\ue001\ue002", "{},")
 def _mask_quoted_braces(text: str) -> str:
     """Hide ``{``, ``}`` and ``,`` that bash would not brace-expand.
 
-    Those inside single or double quotes, or after a backslash. An unterminated
-    quote masks nothing after it: the reading stays fail-closed.
+    Those inside single or double quotes, or after a backslash. A comment is
+    left as written, and an unterminated quote masks nothing after it: both
+    stay fail-closed. Heredoc bodies are not recognised (like the lexer).
     """
     out: list[str] = []
     quote = ""
@@ -489,6 +490,14 @@ def _mask_quoted_braces(text: str) -> str:
         if char == "\\" and quote != "'" and i + 1 < len(text):
             out.append(char + text[i + 1].translate(_BRACE_MASK))
             i += 2
+            continue
+        if not quote and char == "#" and (i == 0 or text[i - 1] in " \t\n;&|()"):
+            # A comment holds no command, but a quote in it must not open a
+            # region that masks real code after the newline: leave it untouched.
+            end = text.find("\n", i)
+            end = len(text) if end < 0 else end
+            out.append(text[i:end])
+            i = end
             continue
         if quote:
             if char == quote:
