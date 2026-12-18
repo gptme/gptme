@@ -923,6 +923,78 @@ def test_reply_stream_on_token_break_on_tooluse(monkeypatch):
     assert len(collected) < len(tool_block)
 
 
+def test_reply_stream_stops_at_hallucinated_ran_command(monkeypatch):
+    """Do not keep model-written 'Ran command' output in the reply (#6520)."""
+    from gptme.llm import _reply_stream, _StreamWithMetadata
+    from gptme.message import Message
+    from gptme.tools import init_tools
+
+    init_tools(["shell"])
+    tool_block = "```shell\necho hi\n```\n"
+    fake_result = "Ran command: `echo hi`\nhello\n"
+    suffix = "All tests passed.\n"
+
+    def _fake_gen(chunks):
+        yield from chunks
+
+    monkeypatch.setattr(
+        "gptme.llm._stream",
+        lambda *args, **kwargs: _StreamWithMetadata(
+            _fake_gen([tool_block, fake_result, suffix]), "test/model"
+        ),
+    )
+
+    collected: list[str] = []
+    result = _reply_stream(
+        messages=[Message("user", "hi")],
+        model="test/model",
+        tools=None,
+        on_token=collected.append,
+        break_on_tooluse=False,
+    )
+
+    received_text = "".join(collected)
+    assert result.content == tool_block
+    assert "Ran command:" not in result.content
+    assert "All tests passed" not in result.content
+    assert "Ran command:" not in received_text
+    assert suffix not in received_text
+
+
+def test_reply_stream_glued_ran_command_keeps_shell_closer(monkeypatch):
+    """A closer with 'Ran command' glued on still yields a runnable shell (#6520)."""
+    from gptme.llm import _reply_stream, _StreamWithMetadata
+    from gptme.message import Message
+    from gptme.tools import init_tools
+    from gptme.tools.base import ToolUse
+
+    init_tools(["shell"])
+    chunks = ["```shell\necho hi\n", "```Ran command: `echo hi`\n", "OK\n"]
+
+    def _fake_gen(parts):
+        yield from parts
+
+    monkeypatch.setattr(
+        "gptme.llm._stream",
+        lambda *args, **kwargs: _StreamWithMetadata(_fake_gen(chunks), "test/model"),
+    )
+
+    result = _reply_stream(
+        messages=[Message("user", "hi")],
+        model="test/model",
+        tools=None,
+        break_on_tooluse=False,
+    )
+    assert result.content == "```shell\necho hi\n```\n"
+    assert "Ran command:" not in result.content
+    tool_uses = [
+        tu
+        for tu in ToolUse.iter_from_content(result.content, "markdown")
+        if tu.is_runnable
+    ]
+    assert [(tu.tool, tu.content) for tu in tool_uses] == [("shell", "echo hi")]
+
+
 def test_reply_stream_on_token_break_on_tooluse_tool_format_without_newline(
     monkeypatch,
 ):

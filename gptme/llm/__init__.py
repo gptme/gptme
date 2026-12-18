@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 from rich import print as rprint
 from rich.text import Text
 
+from .._codeblock_fences import strip_hallucinated_tool_results
 from ..config import Config, get_config
 from ..constants import prompt_assistant
 from ..message import (
@@ -1129,6 +1130,30 @@ def _reply_stream(
                     output += char
                     continue
 
+                # gptme/gptme#6520: stop if the model wrote gptme's own
+                # "Ran command" framing. Keep a glued closer as a bare fence
+                # so the preceding tool call still parses.
+                if not are_thinking and last_line:
+                    rewritten = strip_hallucinated_tool_results(output)
+                    if rewritten != output:
+                        print_clear(len(last_line))
+                        normal_display_buffer.clear()
+                        line_buffer.clear()
+                        prefix = (
+                            output[: output.rfind("\n") + 1] if "\n" in output else ""
+                        )
+                        new_line = rewritten[len(prefix) :]
+                        output = rewritten
+                        if output and not output.endswith("\n"):
+                            output += "\n"
+                        if emit_active and new_line:
+                            _emit_chunk(
+                                new_line if new_line.endswith("\n") else new_line + "\n"
+                            )
+                        logger.debug("Stopped at model-written tool result framing")
+                        _drain_toolbreak_stream(stream)
+                        break
+
                 # Now print the newline, flushing any buffered content first.
                 if display_enabled:
                     if normal_display_buffer:
@@ -1343,6 +1368,7 @@ def _reply_stream(
         )
         raise err
 
+    output = strip_hallucinated_tool_results(output)
     return Message("assistant", output, metadata=stream.metadata)
 
 
