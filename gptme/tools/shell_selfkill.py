@@ -103,6 +103,7 @@ _WORD_NODE_TYPES = frozenset(
         "word",
         "string",
         "raw_string",
+        "ansi_c_string",
         "number",
         "concatenation",
         "simple_expansion",
@@ -150,6 +151,8 @@ def _signal_zero(args: list[str]) -> bool:
 
 
 def _unquote(text: str) -> str:
+    if text.startswith(("$'", '$"')):
+        text = text[1:]  # `$'2'` and `$"2"` expand to the plain text `2`
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
         return text[1:-1]
     return text

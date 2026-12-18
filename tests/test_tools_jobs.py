@@ -115,6 +115,9 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(command):
         "f() { kill 2; }; f",
         "kill -- -2",
         "kill '2'",
+        "kill $'2'",  # bob-ai-review on gptme/gptme#6413: ANSI-C quoting
+        'kill $"2"',
+        "kill -9 $'2'",
         "kill 1",
         "kill -9 -1",
         "/bin/kill 2",  # greptile-apps on gptme/gptme#6413: path spellings
