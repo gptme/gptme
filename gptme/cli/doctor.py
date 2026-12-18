@@ -16,7 +16,8 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -1926,39 +1927,28 @@ def _check_plugin_registrar(
     return f"{kind}:ok({registered} registered)", False
 
 
-def _check_folder_registrar(
-    kind: Literal["hooks", "commands"], module_name: str
-) -> tuple[str, bool]:
-    """Import a folder plugin's hook/command module and validate register().
+@contextmanager
+def _isolated_registrations() -> Generator[None, None, None]:
+    """Undo hook and command registrations made while validating a plugin.
 
-    The import itself runs inside the same save-and-restore boundary as
-    register(): import-time ``register_command()``/``@command``/``register_hook()``
-    calls must not leak into the live session when the module then fails.
+    Importing a plugin module or calling a tool's ``init()`` can register hooks
+    and commands. ``/doctor`` shares the process with a live session, so none of
+    that may outlive the check.
     """
-    if kind == "hooks":
-        from ..hooks.registry import HookRegistry, get_registry, set_registry
-
-        original_registry = get_registry()
-        set_registry(HookRegistry())
-        try:
-            return _import_and_check_registrar(kind, module_name)
-        finally:
-            set_registry(original_registry)
-
     from ..commands.base import _command_completers, _command_owners, _command_registry
+    from ..hooks.registry import HookRegistry, get_registry, set_registry
 
-    registry_before = dict(_command_registry)
-    completers_before = dict(_command_completers)
-    owners_before = dict(_command_owners)
+    original_registry = get_registry()
+    commands: list[dict] = [_command_registry, _command_completers, _command_owners]
+    before = [dict(registry) for registry in commands]
+    set_registry(HookRegistry())
     try:
-        return _import_and_check_registrar(kind, module_name)
+        yield
     finally:
-        _command_registry.clear()
-        _command_registry.update(registry_before)
-        _command_completers.clear()
-        _command_completers.update(completers_before)
-        _command_owners.clear()
-        _command_owners.update(owners_before)
+        set_registry(original_registry)
+        for registry, saved in zip(commands, before):
+            registry.clear()
+            registry.update(saved)
 
 
 def _import_and_check_registrar(
@@ -1995,7 +1985,6 @@ def _check_folder_plugins(
     from ..tools.base import ToolSpec
 
     results: list[CheckResult] = []
-    enabled_set = set(enabled) if enabled is not None else None
     enabled_normalized = (
         {_normalize(name) for name in enabled} if enabled is not None else None
     )
@@ -2098,23 +2087,15 @@ def _check_folder_plugins(
 
     for fp in folder_plugins:
         result_name = f"Plugin: {fp.name} (folder)"
-        if enabled_set is not None and fp.name not in enabled_set:
-            fix_hint = None
-            if (
-                enabled_normalized is not None
-                and _normalize(fp.name) in enabled_normalized
-            ):
-                fix_hint = (
-                    "plugins.enabled matches folder plugin names exactly "
-                    f"(no hyphen/underscore normalization); add {fp.name!r} "
-                    "to enable it"
-                )
+        if (
+            enabled_normalized is not None
+            and _normalize(fp.name) not in enabled_normalized
+        ):
             results.append(
                 CheckResult(
                     name=result_name,
                     status=CheckStatus.SKIPPED,
                     message="disabled by plugins.enabled; not loaded",
-                    fix_hint=fix_hint,
                 )
             )
             continue
@@ -2124,50 +2105,51 @@ def _check_folder_plugins(
         tools: list[ToolSpec] = []
         seen_names: set[str] = set()
 
-        for mod_name in fp.tool_modules:
-            discovered_tools, import_errors = _discover_plugin_tools(mod_name)
-            contract_verdicts.extend(import_errors)
-            any_failed = any_failed or bool(import_errors)
-            for tool in discovered_tools:
-                if not isinstance(tool, ToolSpec):
+        with _isolated_registrations():
+            for mod_name in fp.tool_modules:
+                discovered_tools, import_errors = _discover_plugin_tools(mod_name)
+                contract_verdicts.extend(import_errors)
+                any_failed = any_failed or bool(import_errors)
+                for tool in discovered_tools:
+                    if not isinstance(tool, ToolSpec):
+                        contract_verdicts.append(
+                            f"{type(tool).__name__}:error(not a ToolSpec)"
+                        )
+                        any_failed = True
+                        continue
+                    if tool.name in seen_names:
+                        continue
+                    seen_names.add(tool.name)
+                    tools.append(tool)
+
+            for tool in tools:
+                if tool.init is None:
+                    contract_verdicts.append(f"{tool.name}:ok(no-init)")
+                    continue
+                try:
+                    initialized = tool.init()
+                    if not isinstance(initialized, ToolSpec):
+                        contract_verdicts.append(
+                            f"{tool.name}:error(init() returned {type(initialized).__name__}, expected ToolSpec)"
+                        )
+                        any_failed = True
+                    else:
+                        contract_verdicts.append(f"{tool.name}:ok")
+                except Exception as exc:
                     contract_verdicts.append(
-                        f"{type(tool).__name__}:error(not a ToolSpec)"
+                        f"{tool.name}:error({type(exc).__name__}: {exc})"
                     )
                     any_failed = True
-                    continue
-                if tool.name in seen_names:
-                    continue
-                seen_names.add(tool.name)
-                tools.append(tool)
 
-        for tool in tools:
-            if tool.init is None:
-                contract_verdicts.append(f"{tool.name}:ok(no-init)")
-                continue
-            try:
-                initialized = tool.init()
-                if not isinstance(initialized, ToolSpec):
-                    contract_verdicts.append(
-                        f"{tool.name}:error(init() returned {type(initialized).__name__}, expected ToolSpec)"
-                    )
-                    any_failed = True
-                else:
-                    contract_verdicts.append(f"{tool.name}:ok")
-            except Exception as exc:
-                contract_verdicts.append(
-                    f"{tool.name}:error({type(exc).__name__}: {exc})"
-                )
-                any_failed = True
+            for mod_name in fp.hook_modules:
+                verdict, failed = _import_and_check_registrar("hooks", mod_name)
+                contract_verdicts.append(verdict)
+                any_failed |= failed
 
-        for mod_name in fp.hook_modules:
-            verdict, failed = _check_folder_registrar("hooks", mod_name)
-            contract_verdicts.append(verdict)
-            any_failed |= failed
-
-        for mod_name in fp.command_modules:
-            verdict, failed = _check_folder_registrar("commands", mod_name)
-            contract_verdicts.append(verdict)
-            any_failed |= failed
+            for mod_name in fp.command_modules:
+                verdict, failed = _import_and_check_registrar("commands", mod_name)
+                contract_verdicts.append(verdict)
+                any_failed |= failed
 
         n_tools = len(tools)
         n_failed = sum(1 for verdict in contract_verdicts if ":error(" in verdict)

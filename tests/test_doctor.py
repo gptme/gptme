@@ -3875,7 +3875,7 @@ class TestCheckFolderPlugins:
     def test_disabled_folder_plugin_is_skipped_without_import(
         self, tmp_path, monkeypatch
     ):
-        """Disabled folder plugins are SKIPPED without importing, with exact-match hint."""
+        """Folder plugins missing from plugins.enabled are SKIPPED without importing."""
         sentinel = tmp_path / "should_not_exist.txt"
         pdir = tmp_path / "doc_disabled_plug"
         self._write(pdir / "__init__.py", "")
@@ -3885,11 +3885,10 @@ class TestCheckFolderPlugins:
             f"from pathlib import Path\nPath({str(sentinel)!r}).write_text('imported')\n",
         )
 
-        # Hyphenated allowlist entry matches _normalize() but not exact folder name
         monkeypatch.setattr(
             Config,
             "get_plugin_config",
-            lambda self: ([tmp_path], ["doc-disabled-plug"]),
+            lambda self: ([tmp_path], ["some-other-plug"]),
         )
         with patch("importlib.metadata.entry_points", return_value=[]):
             results = _check_plugins()
@@ -3898,8 +3897,65 @@ class TestCheckFolderPlugins:
         res = next(r for r in results if r.name == "Plugin: doc_disabled_plug (folder)")
         assert res.status == CheckStatus.SKIPPED
         assert "disabled by plugins.enabled" in res.message
-        assert res.fix_hint is not None
-        assert "doc_disabled_plug" in res.fix_hint
+
+    @pytest.mark.parametrize("enabled", ["doc-enabled-plug", "DOC_Enabled_Plug"])
+    def test_enabled_matches_folder_name_like_the_runtime(
+        self, tmp_path, monkeypatch, enabled
+    ):
+        """plugins.enabled ignores case and hyphen/underscore differences."""
+        pdir = tmp_path / "doc_enabled_plug"
+        self._write(pdir / "__init__.py", "")
+        self._write(pdir / "tools" / "__init__.py", "")
+        monkeypatch.setattr(
+            Config, "get_plugin_config", lambda self: ([tmp_path], [enabled])
+        )
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        res = next(r for r in results if r.name == "Plugin: doc_enabled_plug (folder)")
+        assert res.status == CheckStatus.OK
+
+    @pytest.mark.parametrize("fails", ["import", "init", None])
+    def test_tool_modules_do_not_leak_registrations(self, tmp_path, monkeypatch, fails):
+        """Hooks and commands registered by a tool module or its init() are rolled back."""
+        from gptme.commands.base import _command_registry
+        from gptme.hooks.registry import get_registry
+
+        register = (
+            "from gptme.commands.base import register_command\n"
+            "from gptme.hooks import HookType, register_hook\n"
+            "def _register(suffix):\n"
+            "    register_command('docleaky' + suffix, lambda ctx: None)\n"
+            "    register_hook('docleaky' + suffix, HookType.SESSION_START, lambda *a, **k: None)\n"
+        )
+        pdir = tmp_path / "doc_leaky_tools"
+        self._write(pdir / "__init__.py", "")
+        self._write(pdir / "tools" / "__init__.py", "from .t import tool\n")
+        self._write(
+            pdir / "tools" / "t.py",
+            register
+            + "_register('import')\n"
+            + ("raise RuntimeError('boom')\n" if fails == "import" else "")
+            + "from gptme.tools.base import ToolSpec\n"
+            "def _init():\n"
+            "    _register('init')\n"
+            + ("    raise RuntimeError('boom')\n" if fails == "init" else "")
+            + "    return tool\n"
+            "tool = ToolSpec(name='doc_leaky_tool', desc='x', init=_init)\n",
+        )
+        monkeypatch.setattr(
+            Config, "get_plugin_config", lambda self: ([tmp_path], None)
+        )
+        registry = get_registry()
+        hooks_before = [h.name for h in registry.get_hooks()]
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        res = next(r for r in results if r.name == "Plugin: doc_leaky_tools (folder)")
+        assert res.status == (CheckStatus.ERROR if fails else CheckStatus.OK)
+        assert get_registry() is registry
+        assert [h.name for h in registry.get_hooks()] == hooks_before
+        assert not [name for name in _command_registry if name.startswith("docleaky")]
 
     def test_entrypoint_and_folder_plugins_combined_and_deduped(
         self, tmp_path, monkeypatch
