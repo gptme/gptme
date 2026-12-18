@@ -1940,9 +1940,10 @@ class ShellSession:
             for pid, ticks in (protected or {}).items():
                 if ticks is not None:
                     self._prior_jobs[pid] = ticks
-        # restart() rechecks _closed and releases the lock before running
-        # setup commands. SESSION_END must be able to interrupt those commands.
-        self.restart(preserve_jobs=True)
+            # Reap and record the old group before SESSION_END can see the
+            # dead leader. Setup commands must still run outside this lock.
+            self._retire_process(preserve_jobs=True)
+        self._start_replacement()
         if self._closed:
             return
         self._queue_restart_notice(
@@ -2570,24 +2571,27 @@ class ShellSession:
             if self.process.stderr:
                 self.process.stderr.close()
 
-    def restart(self, *, preserve_jobs: bool = False) -> None:
-        if getattr(self, "_closed", False):
+    def _retire_process(self, *, preserve_jobs: bool) -> None:
+        """Hand off pipes and group ownership under the lifecycle lock."""
+        self._close_process(process_group=not preserve_jobs)
+        if preserve_jobs and not _is_windows and self.process.poll() is not None:
+            self._prior_pgids.add(self.process.pid)
+
+    def _start_replacement(self) -> None:
+        if self._closed:
             return
         self._restarting = True
         try:
-            with self._lifecycle_lock:
-                if self._closed:
-                    return
-                self._close_process(process_group=not preserve_jobs)
-                if (
-                    preserve_jobs
-                    and not _is_windows
-                    and self.process.poll() is not None
-                ):
-                    self._prior_pgids.add(self.process.pid)
             self._init()
         finally:
             self._restarting = False
+
+    def restart(self, *, preserve_jobs: bool = False) -> None:
+        with self._lifecycle_lock:
+            if self._closed:
+                return
+            self._retire_process(preserve_jobs=preserve_jobs)
+        self._start_replacement()
 
 
 # Conversation-level shell registry for server-side cleanup.

@@ -195,6 +195,43 @@ def test_close_during_restart_is_terminal(
     assert errors == ["Shell session is closed"]
 
 
+@pytest.mark.slow
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+def test_close_on_first_unlock_after_timeout(
+    shell: ShellSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deliver SESSION_END as soon as the timeout path releases its lock."""
+    from collections.abc import Iterator
+    from contextlib import contextmanager
+
+    status, out, _ = shell.run("(trap '' TERM; sleep 60 & echo $!)", output=False)
+    assert status == 0
+    pid = int(out)
+    lock = shell._lifecycle_lock
+
+    @contextmanager
+    def close_on_unlock() -> Iterator[None]:
+        with lock:
+            yield
+        monkeypatch.setattr(shell, "_lifecycle_lock", lock)
+        shell.close()
+
+    try:
+        assert os.getpgid(pid) == shell.process.pid
+        assert pid not in shell_module._snapshot_descendants(shell.process.pid)
+        monkeypatch.setattr(shell, "_lifecycle_lock", close_on_unlock())
+        shell._abort_timed_out_list(None)
+        assert shell._closed
+        for _ in range(100):
+            if not _process_is_running(pid):
+                break
+            time.sleep(0.01)
+        assert not _process_is_running(pid)
+    finally:
+        if _process_is_running(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
 @pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
 @pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
 def test_close_during_restart_with_live_writer(
@@ -527,7 +564,8 @@ def test_list_timeout_stops_interpreter_before_child_cleanup(
         events.signal.side_effect = ProcessLookupError
     monkeypatch.setattr(shell_module.os, "kill", events.signal)
     monkeypatch.setattr(shell_module, "_kill_descendants", events.cleanup)
-    monkeypatch.setattr(shell, "restart", events.restart)
+    monkeypatch.setattr(shell, "_retire_process", events.retire)
+    monkeypatch.setattr(shell, "_start_replacement", events.restart)
     monkeypatch.setattr(shell_module.time, "time", lambda: 10.0)
     result = shell._read_output_unix(
         "sleep 30; touch marker",
@@ -548,7 +586,11 @@ def test_list_timeout_stops_interpreter_before_child_cleanup(
         expected.extend(
             [call.cleanup(100, keep={200: 123}), call.signal(100, signal.SIGKILL)]
         )
-    assert events.mock_calls == [*expected, call.restart(preserve_jobs=True)]
+    assert events.mock_calls == [
+        *expected,
+        call.retire(preserve_jobs=True),
+        call.restart(),
+    ]
     notice = shell.consume_restart_notice() or ""
     assert "shell options, traps and umask" in notice
     shell._closed = True
