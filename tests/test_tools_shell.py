@@ -1,6 +1,7 @@
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import tempfile
 from collections.abc import Generator
@@ -500,9 +501,8 @@ def test_split_commands_without_bash_returns_script_on_parse_error(monkeypatch):
     behaviour) rather than raising ValueError, which would incorrectly reject
     valid scripts on systems without bash.
     """
-    from gptme.tools import shell as shell_module
 
-    monkeypatch.setattr(shell_module.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
     # tree-sitter sees an error in "ls |" but without bash we cannot confirm it
     assert split_commands("ls |") == ["ls |"]
 
@@ -522,7 +522,7 @@ def test_split_commands_windows_with_bash_keeps_stop_on_failure(monkeypatch):
     monkeypatch.setattr(shell_module, "_is_windows", True)
     bash = shutil.which("bash")
     assert bash, "test requires a bash on PATH"
-    monkeypatch.setattr(shell_module.shutil, "which", lambda _name: bash)
+    monkeypatch.setattr(shutil, "which", lambda _name: bash)
 
     script = "false\n[[ -f x ]]\necho after"
     assert split_commands(script) == ["false", "[[ -f x ]]", "echo after"]
