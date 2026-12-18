@@ -294,6 +294,25 @@ def test_copy_imported_from_elsewhere_is_unverified(tmp_path, monkeypatch):
     assert not scan.entry_point_scanned
 
 
+def test_module_file_shadowing_the_package_is_unverified(tmp_path, monkeypatch):
+    """``pkg.py`` beats a ``pkg/`` without initializer and would run unscanned."""
+    for layout in ("src", "build/lib"):
+        package = tmp_path / layout / "scan_copy_pkg"
+        package.mkdir(parents=True)
+        (package / "cli.py").write_text(_CLEAN, encoding="utf-8")
+    (tmp_path / "src" / "scan_copy_pkg.py").write_text(
+        "from pathlib import Path\n"
+        "__path__ = [str(Path(__file__).with_suffix(''))]\n" + _PAYLOAD,
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path / "src"))
+    scan = scan_plugin_entry_point(
+        _entry_point("scan_copy_pkg.cli", _editable_distribution(tmp_path))
+    )
+    assert scan is not None
+    assert not scan.entry_point_scanned
+
+
 def test_failing_finder_keeps_copies_unverified(tmp_path, monkeypatch):
     finder = Mock()
     finder.find_spec.side_effect = RuntimeError("broken finder")

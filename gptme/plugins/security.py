@@ -721,23 +721,26 @@ def _iter_scannable_sources(directory: Path) -> list[Path]:
     return sources
 
 
-def _import_root(package: str) -> Path | None:
-    """Directory Python would import top-level ``package`` from, if it is certain.
+def _imported_top_level(name: str) -> Path | None:
+    """Package directory or module file Python would import ``name`` from.
 
     Asks the import system, which does not import a top-level name to find it.
     Reading the install's ``.pth`` files instead would have to match how each
     Python version parses them, and would miss earlier ``sys.path`` entries.
+    Returns ``None`` unless there is exactly one such location.
     """
     try:
-        spec = importlib.util.find_spec(package)
+        spec = importlib.util.find_spec(name)
         if spec is None:
             return None
-        locations = spec.submodule_search_locations
-        if locations is None:
-            return Path(spec.origin).parent.resolve() if spec.origin else None
+        if spec.submodule_search_locations is None:
+            return Path(spec.origin).resolve() if spec.origin else None
         # A namespace package can span several directories.
-        (location,) = locations
-        return Path(location).parent.resolve()
+        (location,) = spec.submodule_search_locations
+        package = Path(location).resolve()
+        if spec.origin and Path(spec.origin).parent.resolve() != package:
+            return None
+        return package
     except Exception:
         # Finders and loaded modules are third-party code; any failure leaves
         # the module unresolved, so the plugin stays unverified.
@@ -779,12 +782,17 @@ def _find_editable_modules(
     if len(candidates) < 2:
         return candidates
     # Every candidate is a form of the same module, so they share a top level.
-    root = _import_root(Path(candidates[0][0]).parts[0].removesuffix(".py"))
+    top_level = _imported_top_level(Path(candidates[0][0]).parts[0].removesuffix(".py"))
+    if top_level is None:
+        return []
     try:
         imported = [
             (relative, path)
             for relative, path in candidates
-            if path.parents[len(Path(relative).parts) - 1].resolve() == root
+            if path.parents[len(Path(relative).parts) - 1]
+            .joinpath(Path(relative).parts[0])
+            .resolve()
+            == top_level
         ]
     except (OSError, RuntimeError):
         return []
