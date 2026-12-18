@@ -37,7 +37,7 @@ import gptme.init as _gptme_init
 from gptme.config import get_config, set_config
 from gptme.init import init
 from gptme.llm.retry_abort import interrupt_thread
-from gptme.tools import clear_tools
+from gptme.tools import clear_tools, get_tools
 from gptme.tools import shell as shell_module
 from gptme.tools.rag import _has_gptme_rag
 from gptme.tools.subagent import (
@@ -899,6 +899,11 @@ def init_(monkeypatch, isolate_user_config):
     with monkeypatch.context() as m:
         m.setattr(LessonIndex, "_default_dirs", staticmethod(lambda: []))
         init(model, interactive=False, tool_allowlist=None, tool_format="markdown")
+    # CLI init() is ignored after this (_init_done), so `--tools` cannot unload
+    # a tool loaded here. Keep gh out of the default test process so a live
+    # requires_api CLI test cannot talk to GitHub. Tests that need the gh tool
+    # call init_tools(["gh"]) themselves.
+    get_tools()[:] = [t for t in get_tools() if t.name != "gh"]
 
 
 @pytest.fixture
