@@ -37,12 +37,31 @@ def offline_agent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
     """
     for var in ("CONFIG", "DATA", "STATE"):
         monkeypatch.setenv(f"XDG_{var}_HOME", str(tmp_path / var.lower()))
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
     monkeypatch.setenv("MODEL", "mock/echo")
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).parent.parent))
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.chdir(workspace)
     return "mock/echo"
+
+
+@pytest.fixture
+def developer_logs_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Stand in for a developer who relocated their logs with GPTME_LOGS_HOME."""
+    path = tmp_path / "developer-logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(path))
+    return path
+
+
+def test_offline_agent_overrides_developer_logs_home(
+    developer_logs_home: Path, offline_agent: str, tmp_path: Path
+):
+    """A developer's GPTME_LOGS_HOME must not receive the test agent's logs."""
+    from gptme.dirs import get_logs_dir
+
+    assert get_logs_dir() == tmp_path / "logs"
+    assert not developer_logs_home.exists()
 
 
 def _new_subagents(initial_count: int):
@@ -592,18 +611,12 @@ def test_subagent_wait_basic(offline_agent):
         agent_id="test-wait-agent", prompt="Simple quick task", model=offline_agent
     )
 
-    # Wait with a short timeout (subagent should complete quickly for simple prompt)
-    # Note: This test may take up to timeout seconds
+    # mock/echo replies once and never calls `complete`, so a finished agent is a
+    # `failure`. Pinning it means a still-running agent fails the test instead of
+    # outliving the isolation that offline_agent restores on teardown.
     result = subagent_wait("test-wait-agent", timeout=30)
     assert isinstance(result, dict)
-    # Status should be a valid subagent status (including clarification_needed)
-    assert result.get("status") in [
-        "success",
-        "failure",
-        "running",
-        "timeout",
-        "clarification_needed",
-    ]
+    assert result.get("status") == "failure", result
 
 
 @pytest.mark.slow
