@@ -397,8 +397,8 @@ def test_plugin_info_entrypoint_plugin_loaded_unloaded_and_disabled(
     assert "- speak" in out_tts
     assert "Tool modules (1):" in out_tts
     assert "- gptme_tts.tools.speak" in out_tts
-    assert "Hooks: registered" in out_tts
-    assert "Commands: registered" in out_tts
+    assert "Hooks: provided" in out_tts
+    assert "Commands: provided" in out_tts
 
     # Disabled entry point: shows metadata + disabled status, never loads
     cmd_plugin(_ctx("info", "youtube"))
@@ -490,7 +490,7 @@ def test_plugin_list_deduplicates_editable_install_shadowed_by_folder(
     out2 = capsys.readouterr().out
     assert "Discovered 2 plugin(s) (1 enabled, 1 disabled):" in out2
     assert "gptme_tts" in out2
-    assert "tts" in out2
+    assert "\n  tts\n" in out2
 
 
 def test_plugin_info_not_found_lists_folder_and_entrypoint_plugins(
@@ -516,3 +516,49 @@ def test_plugin_info_not_found_lists_folder_and_entrypoint_plugins(
     assert "Plugin 'missing' not found." in out
     assert "local_plug" in out
     assert "tts" in out
+
+
+def test_plugin_list_keeps_entrypoint_loaded_beside_same_package_folder(
+    tmp_path, monkeypatch, capsys
+):
+    """An entry point runtime loaded under its own name is not hidden by its folder."""
+    plugins_dir = tmp_path / "plugins"
+    _make_plugin(plugins_dir, "gptme_tts")
+    ep_tts = _make_ep("tts", "gptme_tts:tool", dist_name="gptme-tts")
+    monkeypatch.setattr(
+        "importlib.metadata.entry_points",
+        lambda group=None: [ep_tts] if group == "gptme.plugins" else [],
+    )
+    set_config(
+        Config(
+            user=UserConfig(plugins=PluginsConfig(paths=[str(plugins_dir)])),
+            project=None,
+        )
+    )
+    folder = GptmePlugin(name="gptme_tts")
+
+    # Only the folder plugin is loaded: one listing.
+    _all_plugins[:] = [folder]
+    cmd_plugin(_ctx("list"))
+    assert "Discovered 1 plugin(s):" in capsys.readouterr().out
+
+    # A bare ToolSpec export is named after the entry point, so runtime keeps both.
+    _all_plugins[:] = [folder, GptmePlugin(name="tts")]
+    cmd_plugin(_ctx("list"))
+    out = capsys.readouterr().out
+    assert "Discovered 2 plugin(s):" in out
+    assert "\n  tts\n" in out
+    assert "no loaded plugin matches this name" not in out
+
+
+def test_plugin_info_prefers_plugin_name_over_module_alias(monkeypatch, capsys):
+    """A normalized name match wins over an earlier entry's module alias."""
+    eps = [_make_ep("aaa", "rag:plugin"), _make_ep("rag", "other_pkg:plugin")]
+    monkeypatch.setattr(
+        "importlib.metadata.entry_points",
+        lambda group=None: eps if group == "gptme.plugins" else [],
+    )
+    set_config(Config(user=UserConfig(), project=None))
+
+    cmd_plugin(_ctx("info", "RAG"))
+    assert "Plugin: rag" in capsys.readouterr().out

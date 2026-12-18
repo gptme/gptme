@@ -164,7 +164,11 @@ def _collect_plugin_entries(
             )
             folder_status.append((_normalize(plugin.name), is_enabled))
 
-    loaded_by_norm = {_normalize(p.name): p for p in get_all_plugins()}
+    # Loaded plugins that are not folder plugins, i.e. came from an entry point.
+    active_folders = {e.name for e in entries if e.enabled}
+    loaded_by_norm = {
+        _normalize(p.name): p for p in get_all_plugins() if p.name not in active_folders
+    }
 
     try:
         raw_eps = sorted(entry_points(group=ENTRYPOINT_GROUP), key=lambda ep: ep.name)
@@ -181,10 +185,16 @@ def _collect_plugin_entries(
 
         is_enabled = enabled_normalized is None or bool(ep_names & enabled_normalized)
 
-        # Match registry.py: an enabled folder plugin shadows an editable-install
-        # entry point for the same package; also avoid double-listing when both
-        # are disabled.
-        if any(
+        loaded = None
+        if is_enabled:
+            loaded = loaded_by_norm.get(_normalize(ep.name))
+            if loaded is None and top_pkg:
+                loaded = loaded_by_norm.get(_normalize(top_pkg))
+
+        # An editable install shows up both as a folder and as an entry point; list
+        # it once. Runtime dedups on the manifest name, which is only known after
+        # loading, so an entry point that did load separately is kept.
+        if loaded is None and any(
             fnorm in ep_names and (fenabled or not is_enabled)
             for fnorm, fenabled in folder_status
         ):
@@ -192,16 +202,6 @@ def _collect_plugin_entries(
 
         dist = getattr(ep, "dist", None)
         ep_dist = f"{dist.name} {dist.version}" if dist is not None else None
-
-        loaded = None
-        if is_enabled:
-            for candidate in (
-                _normalize(ep.name),
-                _normalize(top_pkg) if top_pkg else "",
-            ):
-                if candidate and candidate in loaded_by_norm:
-                    loaded = loaded_by_norm[candidate]
-                    break
 
         entries.append(
             _PluginEntry(
@@ -242,6 +242,8 @@ def _find_plugin_entry(
     for entry in entries:
         if _normalize(entry.name) == norm:
             return entry
+    # Module aliases last, so they never win over another plugin's own name.
+    for entry in entries:
         if (
             entry.source == "entrypoint"
             and entry.ep_module
@@ -365,9 +367,9 @@ def cmd_plugin(ctx: CommandContext) -> None:
                             f"    tool modules: {len(entry.loaded.tool_modules)} module(s)"
                         )
                     if entry.loaded.register_hooks:
-                        print("    hooks: registered")
+                        print("    hooks: provided")
                     if entry.loaded.register_commands:
-                        print("    commands: registered")
+                        print("    commands: provided")
                 elif entry.enabled:
                     print(f"    note: {_PLUGIN_NOT_LOADED_NOTE}")
 
@@ -451,9 +453,9 @@ def cmd_plugin(ctx: CommandContext) -> None:
                         for module in selected.loaded.tool_modules:
                             print(f"    - {module}")
                     if selected.loaded.register_hooks:
-                        print("  Hooks: registered")
+                        print("  Hooks: provided")
                     if selected.loaded.register_commands:
-                        print("  Commands: registered")
+                        print("  Commands: provided")
                 else:
                     print(f"  Note: {_PLUGIN_NOT_LOADED_NOTE}")
 
