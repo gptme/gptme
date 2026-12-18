@@ -706,6 +706,7 @@ def _create_subagent_thread(
     from ...profiles import get_profile  # fmt: skip
     from ...prompts import get_prompt  # fmt: skip
     from .hooks import (
+        _FORK_TASK_INSTRUCTION,  # fmt: skip
         _get_complete_instruction,  # fmt: skip
         _subagent_control_hook,  # fmt: skip
     )
@@ -929,16 +930,15 @@ def _create_subagent_thread(
         # because the model can't write markdown code blocks while also being forced to
         # output raw JSON. Schema contract is enforced at the complete-block layer in
         # Subagent._read_log() instead.
-        complete_instruction = Message(
-            "system",
-            _get_complete_instruction(
-                target,
-                output_schema=output_schema,
-                tool_format=tool_format,
-                text_signals=fork_tool_schema is not None and tool_format == "tool",
-            ),
+        instruction = _get_complete_instruction(
+            target,
+            output_schema=output_schema,
+            tool_format=tool_format,
+            text_signals=fork_tool_schema is not None and tool_format == "tool",
         )
-        initial_msgs.append(complete_instruction)
+        if context_mode == "fork" and fork_messages is not None:
+            instruction = f"{_FORK_TASK_INSTRUCTION}\n\n{instruction}"
+        initial_msgs.append(Message("system", instruction))
         initial_msgs = _record_checkout_trust(initial_msgs, workspace)
 
     # Note: workspace parameter is always passed to chat() (required parameter)
