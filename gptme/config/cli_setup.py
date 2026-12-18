@@ -35,36 +35,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _keep_watch_on_noninteractive(
-    allowlist_spec: str | None, saved_tools: list[str] | None
-) -> bool:
-    """Whether a non-interactive run should keep ``watch`` in the allowlist.
-
-    Keep it when this CLI named it (``+watch`` or an explicit list), or when a
-    saved list is an explicit choice. Drop it when the saved list is a
-    ``+x``/``-x`` expansion that absorbed the interactive default.
-    """
-    if allowlist_spec is not None:
-        if allowlist_spec.startswith("-"):
-            return False
-        return "watch" in {
-            token.strip()
-            for token in allowlist_spec.removeprefix("+").split(",")
-            if token.strip()
-        }
-    if not saved_tools or "watch" not in saved_tools:
-        return False
-    default_names = {t.name for t in get_toolchain(None)}
-    saved_set = set(saved_tools)
-    extras = saved_set - default_names - {"watch", "complete"}
-    if extras:
-        return False
-    missing_defaults = default_names - saved_set
-    if not missing_defaults:
-        return True
-    return len(missing_defaults) > len(default_names) / 2
-
-
 def _get_model_default_tool_format(model: str | None) -> str | None:
     """Get the model's preferred tool format, if any.
 
@@ -323,7 +293,11 @@ def setup_config_from_cli(
                         tools_env,
                         e,
                     )
+    implicit_watch = (
+        existing_chat_config.implicit_watch if existing_chat_config else False
+    )
     if allowlist_spec is not None:
+        implicit_watch = False
         # Check for additive syntax (starts with '+')
         if allowlist_spec.startswith("+"):
             # Strip the '+' prefix and parse the additional tools
@@ -338,9 +312,9 @@ def setup_config_from_cli(
                 if tool not in resolved_tool_allowlist:
                     resolved_tool_allowlist.append(tool)
             if interactive:
-                resolved_tool_allowlist += interactive_default_tools(
-                    resolved_tool_allowlist
-                )
+                extra = interactive_default_tools(resolved_tool_allowlist)
+                implicit_watch = "watch" in extra
+                resolved_tool_allowlist += extra
         elif allowlist_spec.startswith("-"):
             # Exclusion syntax: start with defaults, remove specified tools
             tool_list_str = allowlist_spec[1:]
@@ -379,11 +353,13 @@ def setup_config_from_cli(
             ]
             if interactive:
                 # Recomputed after exclusion so that '-shell' drops watch too.
-                resolved_tool_allowlist += [
+                extra = [
                     tool
                     for tool in interactive_default_tools(resolved_tool_allowlist)
                     if tool not in excluded_tools
                 ]
+                implicit_watch = "watch" in extra
+                resolved_tool_allowlist += extra
         elif allowlist_spec == "":
             # Explicitly empty: disable all tools (--tools none)
             resolved_tool_allowlist = []
@@ -502,6 +478,7 @@ def setup_config_from_cli(
     # Set tools if not already set or if a CLI override was provided
     if config.chat.tools is None or tool_allowlist is not None:
         config.chat.tools = _normalize_tool_allowlist(resolved_tool_allowlist)
+    config.chat.implicit_watch = implicit_watch
 
     if tool_format is None and ("chat", "tool_format") in config.chat._preserved:
         # The saved format is unknown to this version. The resolved runtime
@@ -537,14 +514,9 @@ def setup_config_from_cli(
         if "complete" not in tools:
             # Copy rather than mutate saved lists; preserve hint/glob filters.
             tools.append("complete")
-        # watch is an interactive-only default. A non-interactive run has no
-        # listener for its events, so drop an inherited copy unless this CLI
-        # named it (+watch or an explicit list) or a saved explicit list did.
-        # Resume of +subagent/-patch must not keep the implicit add
-        # (gptme/gptme#6519).
-        if "watch" in tools and not _keep_watch_on_noninteractive(
-            allowlist_spec, saved_tools
-        ):
+        # Only remove a default we actually recorded adding. Saved lists with
+        # no provenance predate this feature and remain explicit boundaries.
+        if config.chat.implicit_watch:
             tools = [name for name in tools if name != "watch"]
         if tools != list(config.chat.tools):
             config.chat = replace(config.chat, tools=tools)

@@ -85,7 +85,7 @@ def test_explicit_saved_list_does_not_gain_watch(tmp_path):
     assert "watch" not in loaded
 
 
-@pytest.mark.parametrize("allowlist", ["+subagent", "-patch"])
+@pytest.mark.parametrize("allowlist", ["+subagent", "-patch", "+save"])
 def test_implicit_watch_dropped_on_noninteractive_resume(tmp_path, allowlist):
     """``--tools +subagent`` / ``-patch`` must not leak watch into a
     ``--non-interactive`` resume. The caller is setup_config_from_cli with
@@ -101,6 +101,14 @@ def test_implicit_watch_dropped_on_noninteractive_resume(tmp_path, allowlist):
     assert resumed.chat
     loaded = [t.name for t in init_tools(resumed.chat.tools, interactive=False)]
     assert "watch" not in loaded
+    saved = ChatConfig.from_logdir(tmp_path / "logs")
+    assert saved.implicit_watch
+    assert "watch" in (saved.tools or [])
+
+    clear_tools()
+    again = _setup(tmp_path, None, True)
+    assert again.chat
+    assert "watch" in [t.name for t in init_tools(again.chat.tools, interactive=True)]
 
 
 def test_plus_subagent_keeps_watch_on_interactive_resume(tmp_path):
@@ -119,7 +127,16 @@ def test_explicit_plus_watch_noninteractive_keeps_watch(tmp_path):
     assert "watch" in loaded
 
 
-@pytest.mark.parametrize("allowlist", ["shell,watch", "+watch"])
+@pytest.mark.parametrize(
+    "allowlist",
+    [
+        "shell,watch",
+        "+watch",
+        "+subagent,watch",
+        "shell,watch,subagent",
+        "shell,save,patch,append,ipython,watch",
+    ],
+)
 def test_explicit_saved_watch_kept_on_noninteractive_resume(tmp_path, allowlist):
     """``--tools shell,watch`` / ``+watch`` must keep watch on a
     ``--non-interactive`` resume with no ``--tools`` (gptme/gptme#6519)."""
@@ -132,3 +149,63 @@ def test_explicit_saved_watch_kept_on_noninteractive_resume(tmp_path, allowlist)
     assert resumed.chat
     loaded = [t.name for t in init_tools(resumed.chat.tools, interactive=False)]
     assert "watch" in loaded
+
+
+@pytest.mark.parametrize("allowlist", ["shell,watch", "+watch", "+subagent,watch"])
+def test_explicit_override_clears_implicit_watch(tmp_path, allowlist):
+    first = _setup(tmp_path, "+save", True)
+    assert first.chat and first.chat.implicit_watch
+    clear_tools()
+    override = _setup(tmp_path, allowlist, True)
+    assert override.chat and not override.chat.implicit_watch
+    clear_tools()
+    resumed = _setup(tmp_path, None, False)
+    assert resumed.chat
+    assert "watch" in [
+        t.name for t in init_tools(resumed.chat.tools, interactive=False)
+    ]
+
+
+def test_legacy_saved_watch_list_is_explicit(tmp_path):
+    """No provenance means an explicit list, regardless of its shape."""
+    from gptme.tools import get_toolchain
+
+    tools = [t.name for t in get_toolchain(None)] + ["watch", "subagent"]
+    ChatConfig(_logdir=tmp_path / "logs", tools=tools).save()
+    resumed = _setup(tmp_path, None, False)
+    assert resumed.chat
+    assert "watch" in [
+        t.name for t in init_tools(resumed.chat.tools, interactive=False)
+    ]
+
+
+def test_replacement_tool_list_clears_implicit_watch(tmp_path):
+    """The config loader used by server PATCH must reset old provenance too."""
+    first = _setup(tmp_path, "+save", True)
+    assert first.chat and first.chat.implicit_watch
+    replaced = ChatConfig.load_or_create(
+        tmp_path / "logs", ChatConfig(tools=["shell", "watch"])
+    ).save()
+    assert not replaced.implicit_watch
+    clear_tools()
+    resumed = _setup(tmp_path, None, False)
+    assert resumed.chat
+    assert "watch" in [
+        t.name for t in init_tools(resumed.chat.tools, interactive=False)
+    ]
+
+
+def test_explicit_majority_of_defaults_keeps_watch(tmp_path):
+    from gptme.tools import get_toolchain
+
+    defaults = [t.name for t in get_toolchain(None)]
+    # The old heuristic dropped watch when the explicit list omitted just one
+    # default, even though watch was named. Match that boundary exactly.
+    allowlist = ",".join([*defaults[:-1], "watch"])
+    _setup(tmp_path, allowlist, True)
+    clear_tools()
+    resumed = _setup(tmp_path, None, False)
+    assert resumed.chat
+    assert "watch" in [
+        t.name for t in init_tools(resumed.chat.tools, interactive=False)
+    ]
