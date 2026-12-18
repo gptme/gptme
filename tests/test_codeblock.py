@@ -4682,3 +4682,27 @@ def test_streaming_save_then_shell_is_runnable() -> None:
         if tu.is_runnable
     ]
     assert [(tu.tool, tu.content) for tu in tool_uses] == [("save", "print(1)")]
+
+
+def test_strip_hallucinated_ran_command_leaves_nested_example_streaming() -> None:
+    """A bare fence in a save is not yet a closer while streaming (#6522 review)."""
+    content = "```save notes.md\nSteps:\n```\nRan command: `ls`\n```\nDone\n```\n"
+    assert strip_hallucinated_tool_results(content, streaming=True) == content
+    # The complete text confirms the example, so the whole save stays too.
+    assert strip_hallucinated_tool_results(content) == content
+
+
+def test_strip_hallucinated_glued_closer_inside_wide_save_is_kept() -> None:
+    """A glued 3-tick fence inside a 4-tick save is file content (#6522 review)."""
+    content = "````save n.md\n```\nx\n```Ran command: `ls`\n```\n````\n"
+    assert strip_hallucinated_tool_results(content) == content
+    assert strip_hallucinated_tool_results(content, streaming=True) == content
+
+
+def test_strip_hallucinated_ran_command_in_thinking_is_kept() -> None:
+    """Reasoning that quotes 'Ran command:' is not fake output (#6522 review)."""
+    content = (
+        "<think>\nEarlier: Ran command: `pytest`\n</think>\n```shell\npytest\n```\n"
+    )
+    assert strip_hallucinated_tool_results(content) == content
+    assert strip_hallucinated_tool_results(content, streaming=True) == content

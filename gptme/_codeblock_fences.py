@@ -63,6 +63,8 @@ _TOOL_OPENER_LANGS = frozenset(
 # gptme's own shell-result framing. If the model writes this in a reply, the
 # text is not a real tool result (gptme/gptme#6520).
 _RAN_COMMAND_PREFIXES = ("Ran command:", "Ran allowlisted command:")
+_THINK_OPEN = ("<think>", "<thinking>")
+_THINK_CLOSE = ("</think>", "</thinking>")
 
 
 # A bare run cannot be both a closer and a tagged opener.
@@ -106,45 +108,59 @@ def _rewrite_hallucinated_result_line(line: str) -> str:
     return ""
 
 
-def strip_hallucinated_tool_results(content: str) -> str:
+def strip_hallucinated_tool_results(content: str, *, streaming: bool = False) -> str:
     """Drop gptme-style tool results the model wrote itself (gptme/gptme#6520).
 
     A ``Ran command:`` line outside a fence, or a closing fence with that
     framing glued on, is not a real tool result. Keep a glued closer as a
     bare fence so the preceding tool call still parses; drop the rest.
-    File content inside save/patch blocks is left alone.
+    File content inside save/patch blocks, and reasoning inside
+    ``<think>`` spans, is left alone.
+
+    ``streaming=True`` is for a reply that is still being generated: a bare
+    fence that is not yet confirmed as a closer stays open, so an example
+    inside a ``save`` block is never cut short.
     """
     if "Ran command:" not in content and "Ran allowlisted command:" not in content:
         return content
     lines = content.split("\n")
-    kept: list[str] = []
-    prefix = ""
-    for line in lines:
-        if _is_hallucinated_result_line(line) and _hallucinated_result_is_actionable(
-            prefix + line, line
-        ):
+    # Fence structure is read over the reply without its reasoning, and over
+    # the whole text so a later fence can confirm an example inside a block.
+    visible: list[str] = []
+    visible_index: dict[int, int] = {}
+    in_thinking = False
+    for i, line in enumerate(lines):
+        tag = line.strip()
+        if tag in _THINK_OPEN:
+            in_thinking = True
+        elif tag in _THINK_CLOSE:
+            in_thinking = False
+        elif not in_thinking:
+            visible_index[i] = len(visible)
+            visible.append(line)
+    states = None
+    for i, line in enumerate(lines):
+        if i not in visible_index or not _is_hallucinated_result_line(line):
+            continue
+        if states is None:
+            # Lazy import: extraction state lives in codeblock, which imports
+            # this module.
+            from .codeblock import _line_fence_states
+
+            states = _line_fence_states("\n".join(visible), streaming=streaming)
+        if _hallucinated_result_is_actionable(line, states[visible_index[i]]):
             rewritten = _rewrite_hallucinated_result_line(line)
-            if rewritten:
-                kept.append(rewritten)
-            break
-        kept.append(line)
-        prefix += line + "\n"
-    return "\n".join(kept)
+            return "\n".join([*lines[:i], *([rewritten] if rewritten else [])])
+    return content
 
 
-def _hallucinated_result_is_actionable(output: str, line: str) -> bool:
+def _hallucinated_result_is_actionable(line: str, state: tuple[int, bool, str]) -> bool:
     """True if ``line`` is fake tool output rather than file/example content."""
+    depth, is_delimiter, _ = state
     if _is_glued_result_closer(line):
-        return True
-    if not _is_hallucinated_result_line(line):
-        return False
-    # Lazy import: extraction state lives in codeblock, which imports this module.
-    from .codeblock import _line_fence_states
-
-    states = _line_fence_states(output)
-    if not states:
-        return True
-    depth, _, _ = states[-1]
+        # Only a glued fence that really closes the outer block is a closer;
+        # inside a wider or nested example it is file content.
+        return is_delimiter
     return depth == 0
 
 

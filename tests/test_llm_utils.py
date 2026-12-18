@@ -2180,3 +2180,55 @@ class TestMaxTokensEnvOverride:
         assert wrapper.metadata == {"model": "openai/gpt-4o-mini"}
         assert captured["max_tokens"] is None
         assert captured["max_tokens_explicit"] is False
+
+
+def _run_reply_stream(monkeypatch, chunks, **kwargs):
+    from gptme.llm import _reply_stream, _StreamWithMetadata
+    from gptme.message import Message
+    from gptme.tools import init_tools
+
+    def _gen():
+        yield from chunks
+
+    init_tools(["shell"])
+    monkeypatch.setattr(
+        "gptme.llm._stream",
+        lambda *args, **kw: _StreamWithMetadata(_gen(), "test/model"),
+    )
+    return _reply_stream(
+        messages=[Message("user", "hi")],
+        model="test/model",
+        tools=None,
+        break_on_tooluse=False,
+        **kwargs,
+    )
+
+
+def test_reply_stream_keeps_ran_command_inside_thinking(monkeypatch):
+    """A quoted 'Ran command:' in reasoning must not cut the real answer (#6522)."""
+    chunks = [
+        "<think>\nRan command: `pytest`\nthe tests passed earlier\n</think>\n",
+        "```shell\npytest\n```\n",
+    ]
+    result = _run_reply_stream(monkeypatch, chunks)
+    assert result.content == "".join(chunks)
+
+
+def test_reply_stream_final_line_ran_command_is_not_emitted(monkeypatch):
+    """A last 'Ran command:' line without a newline never reaches callers (#6522)."""
+    collected: list[str] = []
+    result = _run_reply_stream(
+        monkeypatch,
+        ["```shell\necho hi\n```\n", "Ran command: `echo hi`"],
+        on_token=collected.append,
+    )
+    assert result.content == "```shell\necho hi\n```\n"
+    assert "Ran command" not in "".join(collected)
+
+
+def test_reply_stream_only_ran_command_is_empty_stream_error(monkeypatch):
+    """A reply that is only invented result framing is an empty reply (#6522)."""
+    from gptme.llm import EmptyStreamError
+
+    with pytest.raises(EmptyStreamError):
+        _run_reply_stream(monkeypatch, ["Ran command: `echo hi`"])

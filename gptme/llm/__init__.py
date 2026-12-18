@@ -1134,7 +1134,7 @@ def _reply_stream(
                 # "Ran command" framing. Keep a glued closer as a bare fence
                 # so the preceding tool call still parses.
                 if not are_thinking and last_line:
-                    rewritten = strip_hallucinated_tool_results(output)
+                    rewritten = strip_hallucinated_tool_results(output, streaming=True)
                     if rewritten != output:
                         print_clear(len(last_line))
                         normal_display_buffer.clear()
@@ -1256,6 +1256,24 @@ def _reply_stream(
                     _drain_toolbreak_stream(stream)
                     break
 
+        # A last line without a newline never reached the per-line check above.
+        # Strip it before it is emitted or counted, so invented results neither
+        # reach callers nor turn an empty reply into a non-empty one.
+        if not are_thinking:
+            cleaned = strip_hallucinated_tool_results(output)
+            if cleaned != output:
+                normal_display_buffer.clear()
+                line_buffer.clear()
+                emitted_prefix = output[: output.rfind("\n") + 1]
+                tail = (
+                    cleaned[len(emitted_prefix) :]
+                    if cleaned.startswith(emitted_prefix)
+                    else ""
+                )
+                output = cleaned if cleaned.endswith("\n") else cleaned + "\n"
+                if emit_active and tail:
+                    _emit_chunk(tail)
+
         # Flush any remaining buffered chars (responses that end without a
         # trailing newline, or partial lines left after a break_on_tooluse break).
         if display_enabled and normal_display_buffer:
@@ -1368,7 +1386,6 @@ def _reply_stream(
         )
         raise err
 
-    output = strip_hallucinated_tool_results(output)
     return Message("assistant", output, metadata=stream.metadata)
 
 
