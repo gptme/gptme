@@ -167,6 +167,17 @@ class TestFailureSummaries:
         )
         assert failure_summaries(msgs) == []
 
+    def test_patch_error_quoted_in_stdout_is_ignored(self) -> None:
+        msgs = _convo(
+            _result(
+                "Ran command: `cat build.log`\n\n"
+                "```stdout\nInvalid patch: missing >>>>>>> UPDATED\n"
+                "Atomic patch aborted: no patches were provided.\n"
+                "Error during execution: boom\n```\n",
+            )
+        )
+        assert failure_summaries(msgs) == []
+
     def test_merged_success_then_rejected_patch(self) -> None:
         msgs = _convo(
             _result(
