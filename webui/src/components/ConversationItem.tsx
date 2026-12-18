@@ -151,7 +151,7 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
             role="button"
             tabIndex={0}
             aria-pressed={isSelected}
-            className={`group cursor-pointer rounded-lg py-2 pl-2 transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${
+            className={`group cursor-pointer rounded-md py-1.5 pl-2 transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${
               isSelected ? 'bg-accent' : ''
             }`}
             onClick={() => onSelect(conv.id, conv.serverId)}
@@ -185,7 +185,7 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                 <div className="mb-1 flex items-center gap-2">
                   <div
                     data-testid="conversation-title"
-                    className="font-small min-w-0 flex-1 whitespace-nowrap"
+                    className="min-w-0 flex-1 whitespace-nowrap text-[13px] font-medium leading-snug"
                     style={{
                       maskImage:
                         'linear-gradient(to right, black 0%, black calc(100% - 2rem), transparent 100%)',
