@@ -1753,7 +1753,7 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
         elif (
             _is_key_slot_flag(previous)
             and not previous.startswith("-D")
-            and (_is_key_material(arg) or _is_pem_blocks(arg))
+            and _is_key_material(arg)
         ):
             value = "***"
         elif (

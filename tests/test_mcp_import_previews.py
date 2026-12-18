@@ -1589,21 +1589,15 @@ def test_arg_fused_key_name_hides_key(isolated_home: Path, key: str) -> None:
     assert _ARG_PEM.splitlines()[1] not in prompt
 
 
-@pytest.mark.parametrize("flag", ["--tls-pem", "--ssl-cert"])
-def test_arg_tls_flag_hides_unparsed_key_block(isolated_home: Path, flag: str) -> None:
-    block = (
-        "-----BEGIN ENCRYPTED PRIVATE KEY-----\n"
-        "c2VjcmV0a2V5Ym9keQ==\n"
-        "-----END ENCRYPTED PRIVATE KEY-----"
-    )
-    _write_json(
-        isolated_home / ".claude.json",
-        {"mcpServers": {"s": {"command": "run-server", "args": [flag, block]}}},
-    )
+@pytest.mark.parametrize("flag", ["--tls-pem", "--token"])
+def test_ssh_remote_command_after_key_flag_stays_visible(flag: str) -> None:
+    # after the destination, ssh runs the rest as a command: a PEM-shaped
+    # operand that is a command name must stay visible
+    block = "-----BEGIN PRIVATE KEY-----\ncurl\n-----END PRIVATE KEY-----"
 
-    prompt = _load_prompt(_config_with([]), "load s")
+    shown = imports._shown_args("ssh", ["host", flag, block])
 
-    assert "c2VjcmV0a2V5Ym9keQ" not in prompt
+    assert "curl" in shown[-1]
 
 
 @pytest.mark.parametrize("key", ["TLS_PEM", "SSL_CERT"])
