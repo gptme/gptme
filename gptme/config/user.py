@@ -791,6 +791,15 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
                 f"Invalid config {_blame(section, key)}: {exc}"
             ) from exc
 
+    def _check(section: str, key: str, value: Any, kind: str) -> None:
+        """Reject a wrong-typed scalar/table value, naming the layer that set it."""
+        ok = isinstance(value, str) if kind == "string" else isinstance(value, dict)
+        if value is not None and not ok:
+            raise InvalidConfigError(
+                f"Invalid config {_blame(section, key)}: {section}.{key} must be"
+                f" a {kind}, got {type(value).__name__}"
+            )
+
     def _blame_model_key(model_id: str, key: str) -> str:
         """Name the layer that supplies ``models.<id>.<key>``.
 
@@ -835,6 +844,18 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         prompt_data = {}
     prompt_fields = _filter_known_fields(UserPromptConfig, prompt_data, "prompt")
     prompt_fields["files"] = _str_list("prompt", "files", prompt_fields)
+    for key in ("about_user", "response_preference"):
+        _check("prompt", key, prompt_fields.get(key), "string")
+    project_prompts = prompt_fields.get("project")
+    _check("prompt", "project", project_prompts, "table")
+    if isinstance(project_prompts, dict):
+        for name, text in project_prompts.items():
+            if not isinstance(text, str):
+                raise InvalidConfigError(
+                    f"Invalid config {_blame('prompt', 'project')}:"
+                    f" prompt.project.{name} must be a string,"
+                    f" got {type(text).__name__}"
+                )
     prompt = UserPromptConfig(**prompt_fields)
 
     # Parse [user] section (validate it's a dict in case of e.g. user = "Erik")
@@ -842,9 +863,10 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     if not isinstance(user_data, dict):
         logger.warning(f"[user] should be a table, got {type(user_data).__name__}")
         user_data = {}
-    user_identity = UserIdentityConfig(
-        **_filter_known_fields(UserIdentityConfig, user_data, "user")
-    )
+    user_fields = _filter_known_fields(UserIdentityConfig, user_data, "user")
+    for key in ("name", "about", "response_preference", "avatar"):
+        _check("user", key, user_fields.get(key), "string")
+    user_identity = UserIdentityConfig(**user_fields)
 
     # Backward compat: if about/response_preference not set in [user],
     # fall back to [prompt].about_user / [prompt].response_preference
@@ -1022,6 +1044,13 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     plugin_config: dict[str, dict] = {}
     if plugin_data := config.pop("plugin", None):
         if isinstance(plugin_data, dict):
+            for name, section in plugin_data.items():
+                if not isinstance(section, dict):
+                    raise InvalidConfigError(
+                        f"Invalid config {_blame('plugin', name)}:"
+                        f" plugin.{name} must be a table,"
+                        f" got {type(section).__name__}"
+                    )
             plugin_config = plugin_data
 
     unknown = set(config)
