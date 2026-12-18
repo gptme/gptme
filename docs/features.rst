@@ -130,8 +130,8 @@ A server component exposes gptme as a REST API for programmatic access and integ
 
 See :doc:`server` for the API documentation.
 
-📝 Editor Integration
-^^^^^^^^^^^^^^^^^^^^^
+📝 ACP and Vim
+^^^^^^^^^^^^^^
 
 - **ACP (Agent Client Protocol)**: Run gptme from an ACP client or drive an ACP agent from Python. See :doc:`acp`.
 - **gptme.vim**: Vim plugin for in-editor integration. See `gptme.vim <https://github.com/gptme/gptme.vim>`_.

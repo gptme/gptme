@@ -324,7 +324,7 @@ for a ready-to-paste Claude Desktop configuration and MCP client setup.
 pipx install 'gptme[acp]'
 ```
 
-Configure your client to launch `gptme-acp` to stream replies and review tool calls. You can also use `GptmeAcpClient` in Python to drive gptme or another ACP agent.
+Configure your client to launch `gptme-acp` to stream replies and review tool calls. To drive gptme or another ACP agent from Python, install `gptme[acp]` in your project environment and follow the [Python client example][docs-acp].
 
 ### 🤖 Autonomous Agents
 

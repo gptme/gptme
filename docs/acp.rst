@@ -197,9 +197,11 @@ Troubleshooting
 
 **The agent starts but does not respond**
 
-    Check the provider credentials available to the client and inspect the
-    agent's standard error for diagnostics. Running ``gptme-acp`` directly
-    in a terminal waits for ACP messages on standard input.
+    Check that provider credentials reach the agent subprocess. If your
+    Python client reads the key from the environment, pass it to the agent
+    through the client's ``env`` dictionary. Inspect the agent's standard error
+    for diagnostics. Running ``gptme-acp`` directly in a terminal waits for ACP
+    messages on standard input.
 
 **A tool does not run**
 
