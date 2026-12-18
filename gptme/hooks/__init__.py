@@ -189,6 +189,12 @@ def init_hooks(
         "cut_off_reply": lambda: __import__(
             "gptme.hooks.cut_off_reply", fromlist=["register"]
         ).register(),
+        # After a rejected patch or a failed command, remind the model before
+        # it writes a success summary (gptme/gptme#6490). GENERATION_PRE sees
+        # ACP's in-memory step log, which STEP_PRE on the LogManager does not.
+        "failure_reminder": lambda: __import__(
+            "gptme.hooks.failure_reminder", fromlist=["register"]
+        ).register(),
         "markdown_validation": lambda: __import__(
             "gptme.hooks.markdown_validation", fromlist=["register"]
         ).register(),

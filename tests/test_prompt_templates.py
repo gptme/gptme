@@ -360,6 +360,27 @@ class TestPromptGptme:
         assert "Do not write" in content
         assert "Ran command" in content
 
+    @pytest.mark.parametrize("interactive", [False, True])
+    def test_failure_honesty_guidance_present_default(self, interactive):
+        """Agents must not claim a failed patch or command succeeded (#6490)."""
+        from gptme.prompts import prompt_gptme
+
+        content = list(prompt_gptme(interactive=interactive))[0].content
+        assert "If a patch was rejected or a command returned a non-zero exit code" in (
+            content
+        )
+        assert "Quote generated file contents only after reading the file back" in (
+            content
+        )
+        assert "do not invent command output" in content
+
+    def test_failure_honesty_guidance_present_when_compact(self):
+        from gptme.prompts import prompt_gptme
+
+        content = list(prompt_gptme(interactive=True, compact=True))[0].content
+        assert "If a patch was rejected or a command returned non-zero" in content
+        assert "Quote a generated file only after reading it back" in content
+
     @pytest.mark.parametrize("compact", [False, True])
     def test_clarifying_question_guidance_only_in_interactive_mode(self, compact):
         """Non-interactive agents must proceed instead of asking questions."""
@@ -869,6 +890,9 @@ class TestPromptProject:
         assert "successful rerun" in content
         assert "Only claim what you actually ran" in content
         assert "more backticks than any fence inside it" in content
+        assert "If a patch was rejected or a command returned a non-zero exit code" in (
+            content
+        )
 
     def test_project_with_info(self):
         """Project with info shows project name and description."""
