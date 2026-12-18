@@ -10,10 +10,12 @@ from gptme.agent.workspace import _merge_project_config
 from gptme.config.core import Config, set_config
 from gptme.config.models import (
     AgentConfig,
+    ContextConfig,
     ProjectConfig,
     UserConfig,
 )
 from gptme.config.project import _get_project_config_cached, get_project_config
+from gptme.config.user import _serialize_user_config
 from gptme.util.context import use_fresh_context
 
 
@@ -175,3 +177,15 @@ def test_failing_serialization_leaves_existing_gptme_toml_intact(
                 tmp_path, "keep", ProjectConfig(exclude=["x"])
             )
     assert (tmp_path / "gptme.toml").read_text() == original
+
+
+def test_serialize_user_config_omits_private_context_enabled_declared():
+    """asdict() includes ContextConfig._enabled_declared; user config writes must not."""
+    dumped = _serialize_user_config(UserConfig())
+    assert "_enabled_declared" not in dumped.get("context", {})
+
+    dumped = _serialize_user_config(
+        UserConfig(context=ContextConfig(enabled=True, _enabled_declared=True))
+    )
+    assert "_enabled_declared" not in dumped.get("context", {})
+    assert dumped["context"]["enabled"] is True
