@@ -456,6 +456,28 @@ def test_redact_url_masks_ambiguous_components(url: str, shown: str) -> None:
     assert "SECRET" not in display.redact_url(url)
 
 
+def test_mask_url_is_linear_on_a_long_run_of_question_marks():
+    """A run of "?" took ~80s per 200k before the name class excluded "?"."""
+    import time
+
+    url = "https://example.com/mcp" + "?" * 200_000
+    start = time.perf_counter()
+    imports._mask_url(url)
+    assert time.perf_counter() - start < 2
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/mcp?a?token=SECRET",
+        "https://example.com/mcp#/route?token=SECRET",
+        "https://example.com/mcp?a=1&b?secret=SECRET",
+    ],
+)
+def test_mask_url_still_masks_credentials_after_an_earlier_question_mark(url: str):
+    assert "SECRET" not in imports._mask_url(url)
+
+
 def test_registry_preview_lists_headers_the_registry_adds():
     """The approval preview names registry-added headers, not caller-supplied ones."""
     from gptme.tools.mcp import _load_confirm_preview

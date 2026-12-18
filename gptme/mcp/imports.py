@@ -1372,7 +1372,9 @@ def _userinfo_re(slashes: str) -> re.Pattern[str]:
 
 _URL_USERINFO_RE = _userinfo_re("/")
 _URL_SPECIAL_USERINFO_RE = _userinfo_re("/\\\\")
-_URL_PARAM_RE = re.compile(r"([?&#])([^=&#]*)=([^&#]+)")
+# the name excludes "?" too: each "?" in a run is a separator that anchors a new
+# match, so a name allowed to span them made a long run of "?" quadratic
+_URL_PARAM_RE = re.compile(r"([?&#])([^=?&#]*)=([^&#]+)")
 # signature and OAuth code parameters: whole names only ("zipcode" stays visible)
 _URL_SECRET_PARAMS = frozenset({"sig", "code"})
 
