@@ -171,6 +171,20 @@ def _assess_read(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | N
     return RiskAssessment(RISK_READ_ONLY, "reads files in the workspace")
 
 
+_SEPARATORS = ("|", "||", "&&", ";")
+
+
+def _shell_tokens(cmd: str, posix: bool) -> list[str]:
+    lexer = shlex.shlex(cmd, posix=posix, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    return list(lexer)
+
+
+def _separators(tokens: list[str]) -> list[str]:
+    return [token for token in tokens if token in _SEPARATORS]
+
+
 def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | None:
     from ..tools.shell import get_shell_command
     from ..tools.shell_validation import shell_allowlist_hook
@@ -182,16 +196,20 @@ def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | 
     if shell_allowlist_hook(tool_use, cmd, cwd) is None:
         return None
 
-    lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    tokens = list(lexer)
+    tokens = _shell_tokens(cmd, posix=True)
+    # Escapes and quotes can turn a separator into a file name (``cat \|``
+    # opens the file ``|``) that shlex reports as a bare ``|``. Count the
+    # separators with quoting kept apart; if they disagree, ask.
+    if "\\" in cmd or _separators(tokens) != _separators(
+        _shell_tokens(cmd, posix=False)
+    ):
+        return None
     unconfined = "RL" + "".join(
         flags for name, flags in _UNCONFINED_SHORT_FLAGS.items() if name in tokens
     )
     options_ended = False
     for token in tokens:
-        if token in ("|", "||", "&&", ";"):
+        if token in _SEPARATORS:
             options_ended = False
             continue
         if token == "--":
@@ -209,6 +227,16 @@ def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | 
                 return None
             if not token.startswith("--") and set(token) & set(unconfined):
                 return None
+            # --file=patterns or -fpatterns opens the value. Which short option
+            # takes one is unknown here, so check every tail of the token.
+            if token.startswith("--"):
+                values = [token.partition("=")[2]] if "=" in token else []
+            else:
+                values = [token[i:] for i in range(1, len(token))]
+            for value in filter(None, values):
+                resolved = _resolve_in_root(Path(value), root, cwd)
+                if resolved is None or _may_hold_credentials(resolved, root):
+                    return None
             continue
         # A glob can match a symlink that leads elsewhere.
         names = [token]
@@ -234,11 +262,14 @@ def _assess_write(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | 
     target = _resolve_in_root(path, root, cwd)
     if target is None or target == root:
         return None
-    parts = target.relative_to(root).parts
-    if any(part.startswith(".") for part in parts):
-        return None
-    if parts[-1].lower() in _PROTECTED_NAMES:
-        return None
+    # Check the spelling that was asked for as well: a symlink named AGENTS.md
+    # resolves to an ordinary file, but later sessions load it as AGENTS.md.
+    requested = Path(os.path.normpath(cwd / path.expanduser())).relative_to(root)
+    for parts in (target.relative_to(root).parts, requested.parts):
+        if any(part.startswith(".") for part in parts):
+            return None
+        if parts[-1].lower() in _PROTECTED_NAMES:
+            return None
     # A hard link can share its content with a file outside the workspace.
     if target.exists() and (not target.is_file() or target.stat().st_nlink > 1):
         return None

@@ -500,3 +500,45 @@ def test_dash_prefixed_operand_cannot_escape_workspace(workspace, command):
 def test_dash_prefixed_workspace_file_is_read_only(workspace):
     (workspace / "-x").write_text("ordinary workspace file\n")
     assert assess_tool_risk(shell("cat -- -x"), workspace) is not None
+
+
+@pytest.mark.parametrize("command", ["cat \\|", 'cat "|"', "cat '|'", "cat a.py \\;"])
+def test_escaped_or_quoted_separator_cannot_hide_a_filename(workspace, command):
+    # shlex turns ``\|`` into the bare token ``|``, which looks like a pipe, but
+    # bash opens the file named ``|`` and follows the symlink out.
+    (workspace / "|").symlink_to(workspace.parent / "outside.txt")
+    assert assess_tool_risk(shell(command), workspace) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep --file=patterns a.py",
+        "grep -fpatterns a.py",
+        "grep -nfpatterns a.py",
+        "grep --exclude-from=patterns x a.py",
+    ],
+)
+def test_option_value_cannot_escape_workspace(workspace, command):
+    (workspace / "patterns").symlink_to(workspace.parent / "outside.txt")
+    assert assess_tool_risk(shell(command), workspace) is None
+
+
+@pytest.mark.parametrize("command", ["grep --file=pats a.py", "grep -fpats a.py"])
+def test_option_value_in_workspace_is_read_only(workspace, command):
+    (workspace / "pats").write_text("x\n")
+    assert assess_tool_risk(shell(command), workspace) is not None
+
+
+@pytest.mark.parametrize("name", ["AGENTS.md", "gptme.toml", "sub/CLAUDE.md"])
+def test_symlinked_protected_name_prompts(workspace, monkeypatch, name):
+    # The requested spelling is what later sessions load, not the link target.
+    monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "workspace-write")
+    (workspace / "sub").mkdir()
+    (workspace / "instructions.txt").write_text("x\n")
+    (workspace / name).symlink_to(workspace / "instructions.txt")
+    assert assess_tool_risk(ToolUse("save", [name], "x"), workspace) is None
+    assert (
+        assess_tool_risk(ToolUse("save", ["instructions.txt"], "x"), workspace)
+        is not None
+    )
