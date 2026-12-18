@@ -46,8 +46,6 @@ from .models import (
     ContextConfig,
     HooksConfig,
     LessonsConfig,
-    MCPConfig,
-    MCPServerConfig,
     ModelConfig,
     ModelsConfig,
     PluginsConfig,
@@ -60,6 +58,8 @@ from .models import (
     UserPromptConfig,
     _build_section,
     _drop_malformed_env_entries,
+    _mcp_server_entry_constructs,
+    _parse_mcp_config,
     _pop_object_section,
     _pop_table_or_default,
     _require_bool,
@@ -614,65 +614,6 @@ def _with_builtin_defaults(config: dict[str, Any]) -> dict[str, Any]:
             if prompt.get(legacy_key) is not None:
                 defaults["user"].pop(key, None)
     return _merge_config_data(defaults, config)
-
-
-def _mcp_server_entry_constructs(server: dict[str, Any]) -> bool:
-    """Return True if ``server`` can construct an ``MCPServerConfig``."""
-    try:
-        MCPServerConfig(**server)
-    except TypeError:
-        return False
-    return True
-
-
-def _parse_mcp_config(mcp_data: Any, *, strict: bool) -> MCPConfig:
-    """Parse the ``[mcp]`` section.
-
-    ``strict=True`` is for admin-managed ``config.runtime.toml``: schema
-    errors must fail loudly so ``load_user_config`` can attribute them to the
-    runtime path. ``strict=False`` is for user/local config: a malformed
-    entry must not crash every gptme invocation (including ``--help``) —
-    skip it with a warning instead. The stricter ``MCPConfig.from_dict``
-    (used for per-chat/project config validated over the HTTP API) always
-    raises, so that path can turn client input into a clean 4xx.
-    """
-    if not isinstance(mcp_data, dict):
-        msg = f"[mcp] should be a table, got {type(mcp_data).__name__}"
-        if strict:
-            raise ValueError(msg)
-        logger.warning(msg)
-        return MCPConfig()
-    mcp_data = dict(mcp_data)
-    enabled = mcp_data.pop("enabled", False)
-    auto_start = mcp_data.pop("auto_start", False)
-    if strict:
-        _require_bool("mcp.enabled", enabled)
-        _require_bool("mcp.auto_start", auto_start)
-    raw_servers = mcp_data.pop("servers", [])
-    if not isinstance(raw_servers, list):
-        msg = f"mcp.servers should be a list, got {type(raw_servers).__name__}"
-        if strict:
-            raise ValueError(msg)
-        logger.warning(msg)
-        raw_servers = []
-    servers: list[MCPServerConfig] = []
-    for server in raw_servers:
-        if not isinstance(server, dict):
-            msg = f"mcp.servers entries must be objects, got {type(server).__name__}"
-            if strict:
-                raise ValueError(msg)
-            logger.warning(f"{msg} (skipped)")
-            continue
-        try:
-            servers.append(MCPServerConfig(**server))
-        except TypeError as e:
-            name = server.get("name", "<unnamed>")
-            if strict:
-                raise ValueError(f"mcp.servers entry invalid: {e}") from e
-            logger.warning(f"Skipping invalid mcp.servers entry {name!r}: {e}")
-    if mcp_data:
-        logger.warning(f"Unknown keys in MCP config: {sorted(mcp_data.keys())}")
-    return MCPConfig(enabled=enabled, auto_start=auto_start, servers=servers)
 
 
 def _provider_entry_constructs(provider: dict[str, Any]) -> bool:
