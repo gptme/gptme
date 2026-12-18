@@ -6,9 +6,17 @@ including their serialization helpers (from_dict, to_dict, merge).
 
 import logging
 import re
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import (
+    MISSING,
+    asdict,
+    dataclass,
+    field,
+    fields,
+    is_dataclass,
+    replace,
+)
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlparse
 
 from typing_extensions import Self
@@ -246,6 +254,7 @@ class MCPConfig:
     # configs are explicit, including merged configs returned by Config.mcp.
     enabled_declared: bool = field(default=True, repr=False, compare=False)
     auto_start_declared: bool = field(default=True, repr=False, compare=False)
+    servers_declared: bool = field(default=True, repr=False, compare=False)
 
     def to_dict(self) -> dict:
         """Serialize only the on-disk ``[mcp]`` schema.
@@ -266,6 +275,7 @@ class MCPConfig:
         """Create a MCPConfig instance from a dictionary. Warns about unknown keys."""
         enabled_declared = "enabled" in doc
         auto_start_declared = "auto_start" in doc
+        servers_declared = "servers" in doc
         enabled = doc.pop("enabled", False)
         auto_start = doc.pop("auto_start", False)
         raw_servers = doc.pop("servers", [])
@@ -287,6 +297,7 @@ class MCPConfig:
             servers=servers,
             enabled_declared=enabled_declared,
             auto_start_declared=auto_start_declared,
+            servers_declared=servers_declared,
         )
 
 
@@ -703,6 +714,190 @@ class SubagentConfig:
     """
 
 
+# Raw project-config keys (top level, or inside a [prompt] table) and the
+# ProjectConfig field each one sets.
+_PROJECT_KEY_FIELDS = {
+    "base_prompt": "base_prompt",
+    "files": "files",
+    "exclude": "exclude",
+    "context_cmd": "context_cmd",
+    "hooks": "hooks",
+    "rag": "rag",
+    "agent": "agent",
+    "lessons": "lessons",
+    "context": "context",
+    "context_selector": "context",
+    "plugins": "plugins",
+    "plugin": "plugin",
+    "env": "env",
+    "mcp": "mcp",
+    "subagent": "subagent",
+    "shell": "shell",
+    "settings": "settings",
+}
+_PROMPT_SECTION_FIELDS = (
+    "prompt",
+    "system",
+    "base_prompt",
+    "files",
+    "exclude",
+    "context_cmd",
+)
+
+
+def _explicit_project_fields(config_data: dict) -> frozenset[str]:
+    """ProjectConfig fields that ``config_data`` sets, mirroring ``from_dict``."""
+    explicit: set[str] = set()
+    prompt_data = config_data.get("prompt")
+    if isinstance(prompt_data, dict):
+        # A [prompt] table owns these keys; from_dict ignores top-level copies.
+        explicit.update(
+            k for k in _PROMPT_SECTION_FIELDS if prompt_data.get(k) is not None
+        )
+        flat_prompt_keys = set(_PROMPT_SECTION_FIELDS)
+    else:
+        if prompt_data is not None:
+            explicit.add("prompt")
+        flat_prompt_keys = set()
+    explicit.update(
+        name
+        for key, name in _PROJECT_KEY_FIELDS.items()
+        if config_data.get(key) is not None and key not in flat_prompt_keys
+    )
+    # from_dict only builds an MCPConfig for a non-empty table, so an empty
+    # ``mcp = {}`` declares nothing and must not clear inherited servers.
+    if not config_data.get("mcp"):
+        explicit.discard("mcp")
+    return frozenset(explicit)
+
+
+def _merge_mcp(base: MCPConfig | None, override: MCPConfig | None) -> MCPConfig | None:
+    """Layer ``override`` over ``base`` per key, honouring the declared flags.
+
+    A key the override did not declare (``enabled``, ``auto_start``) inherits
+    from ``base``; replacing the whole object would leave it undeclared, so the
+    written ``gptme.toml`` would omit it and read back as ``False``. Servers
+    come from the override when it declares ``servers`` (even an empty list,
+    which clears them), else from ``base``.
+    """
+    if base is None or override is None:
+        return override
+    return MCPConfig(
+        enabled=override.enabled if override.enabled_declared else base.enabled,
+        auto_start=(
+            override.auto_start if override.auto_start_declared else base.auto_start
+        ),
+        servers=override.servers if override.servers_declared else base.servers,
+        enabled_declared=base.enabled_declared or override.enabled_declared,
+        auto_start_declared=base.auto_start_declared or override.auto_start_declared,
+        servers_declared=base.servers_declared or override.servers_declared,
+    )
+
+
+# Project-config sections that layer per key when merged (see ``_layer``).
+_SECTION_KEYS = (
+    "hooks",
+    "rag",
+    "agent",
+    "lessons",
+    "plugins",
+    "subagent",
+    "shell",
+    "settings",
+)
+
+
+def _declared_keys(table: dict) -> frozenset[str]:
+    """Keys a raw config table sets; null values count as omitted."""
+    return frozenset(k for k, v in table.items() if v is not None)
+
+
+def _explicit_project_keys(config_data: dict) -> dict[str, frozenset[str]]:
+    """Per-section keys that ``config_data`` sets, keyed by dotted section path.
+
+    Mirrors ``from_dict``: only sections it builds from a table are recorded, and
+    ``[context.selector]`` gets its own entry. A partial table therefore layers
+    over the base per key instead of replacing the whole section.
+    """
+    explicit: dict[str, frozenset[str]] = {}
+    for key in _SECTION_KEYS:
+        table = config_data.get(key)
+        if isinstance(table, dict):
+            explicit[key] = _declared_keys(table)
+    context = config_data.get("context")
+    legacy_selector = config_data.get("context_selector")
+    if isinstance(context, dict) and context:
+        explicit["context"] = _declared_keys(context)
+        selector = context.get("selector")
+        if isinstance(selector, dict):
+            explicit["context.selector"] = _declared_keys(selector)
+    elif isinstance(legacy_selector, dict) and legacy_selector:
+        # from_dict migrates the old [context_selector] table into [context].
+        explicit["context"] = frozenset({"enabled", "selector"})
+        explicit["context.selector"] = _declared_keys(legacy_selector)
+    return explicit
+
+
+def _layer_dict(base: dict, override: dict) -> dict:
+    """Layer ``override`` over ``base`` per key; nested tables layer recursively."""
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _layer_dict(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _layer(
+    base: Any,
+    override: Any,
+    path: str,
+    declared: dict[str, frozenset[str]] | None,
+    touched: dict[str, set[str]],
+) -> Any:
+    """Layer a config section over its base value.
+
+    Tables (dataclass sections, ``env``, ``plugin`` namespaces) layer per key;
+    scalars and arrays replace, so ``rag.paths = []`` still clears the base's
+    paths. ``declared`` is the override's presence record: a key it does not
+    list keeps the base value, which ``from_dict`` would otherwise fill with a
+    default. Without a record (a config built in code) a key counts as set when
+    it differs from its default. ``touched`` collects the keys that applied.
+    """
+    if base is None or override is None:
+        return override
+    if isinstance(base, dict) and isinstance(override, dict):
+        return _layer_dict(base, override)
+    if not (
+        is_dataclass(base)
+        and is_dataclass(override)
+        and not isinstance(override, type)
+        and type(base) is type(override)
+    ):
+        return override
+    keys = declared.get(path) if declared is not None else None
+    overrides: dict[str, Any] = {}
+    for f in fields(override):
+        if not f.init or f.name.startswith("_"):
+            continue
+        value = getattr(override, f.name)
+        if keys is not None:
+            if f.name not in keys:
+                continue
+        else:
+            default = (
+                f.default_factory() if f.default_factory is not MISSING else f.default
+            )
+            if value == default:
+                continue
+        overrides[f.name] = _layer(
+            getattr(base, f.name), value, f"{path}.{f.name}", declared, touched
+        )
+    touched.setdefault(path, set()).update(overrides)
+    return replace(cast(Any, base), **overrides)
+
+
 @dataclass
 class ProjectConfig:
     """Project-level configuration, such as which files to include in the context by default.
@@ -748,10 +943,22 @@ class ProjectConfig:
     _untrusted_original: "ProjectConfig | None" = field(
         default=None, repr=False, compare=False
     )
+    # Fields the source dict set explicitly (from_dict only). merge() uses it to
+    # tell an explicit reset (``hooks.scripts = []``) from an omitted section.
+    _explicit_fields: frozenset[str] | None = field(
+        default=None, repr=False, compare=False
+    )
+    # Per-section keys the source dict set (from_dict only), by dotted section
+    # path. merge() layers a partial table over the base per key with it.
+    _explicit_keys: dict[str, frozenset[str]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     @classmethod
     def from_dict(cls, config_data: dict, workspace: Path | None = None) -> Self:
         """Create a ProjectConfig instance from a dictionary. Warns about unknown keys."""
+        explicit_fields = _explicit_project_fields(config_data)
+        explicit_keys = _explicit_project_keys(config_data)
         # Support new "prompt" section or old-style base_prompt + files + context_cmd
         prompt_data = config_data.pop("prompt", None)
         system: str | None = None
@@ -902,11 +1109,74 @@ class ProjectConfig:
             subagent=subagent,
             shell=shell,
             settings=settings,
+            _explicit_fields=explicit_fields,
+            _explicit_keys=explicit_keys,
         )
 
     def merge(self, other: Self) -> Self:
-        """Merge another ProjectConfig into this one."""
-        merged = replace(self, **dict(other.to_dict().items()))
+        """Merge another ProjectConfig into this one.
+
+        Fields ``other`` sets override this config's value; the rest are kept.
+        For a config parsed by ``from_dict`` "sets" means the source dict named
+        the field with a non-null value. An explicit empty or default value
+        (``exclude = []``) clears the inherited one. For a config built in code,
+        which carries no presence record, it means the value differs from the
+        default.
+
+        Section tables (``rag``, ``hooks``, ``agent``, ``lessons``, ``plugins``,
+        ``context`` and ``context.selector``, ``subagent``, ``shell``,
+        ``settings``, ``mcp``, ``env`` and the ``plugin`` namespaces) layer per
+        key: a partial table keeps the base's other keys, and an empty table
+        changes nothing. Scalars and arrays replace as a unit, so
+        ``rag.paths = []`` or ``hooks.scripts = []`` still clears the inherited
+        list. Values stay typed: merging through ``to_dict()`` turned nested
+        configs such as ``agent`` into plain dicts and replaced every field of
+        ``self`` with ``other``'s defaults.
+        """
+        explicit = other._explicit_fields
+        declared = other._explicit_keys if explicit is not None else None
+        touched: dict[str, set[str]] = {}
+        overrides: dict[str, Any] = {}
+        for f in fields(other):
+            if not f.init or f.name.startswith("_"):
+                continue
+            value = getattr(other, f.name)
+            if explicit is not None:
+                if f.name not in explicit:
+                    continue
+            else:
+                default = (
+                    f.default_factory()
+                    if f.default_factory is not MISSING
+                    else f.default
+                )
+                if value == default:
+                    continue
+            base_value = getattr(self, f.name)
+            overrides[f.name] = (
+                _merge_mcp(base_value, value)
+                if f.name == "mcp"
+                else _layer(base_value, value, f.name, declared, touched)
+            )
+        merged = replace(self, **overrides)
+        # Keep the base's presence record through a merge with a code-built
+        # config, adding the fields that merge overrode, so a later merge still
+        # sees an explicit clear (``exclude = []``) as an override.
+        merged._explicit_fields = (
+            self._explicit_fields
+            | (explicit if explicit is not None else overrides.keys())
+            if self._explicit_fields is not None
+            else None
+        )
+        if self._explicit_keys is not None:
+            keys = dict(self._explicit_keys)
+            for path, applied in (
+                declared if declared is not None else touched
+            ).items():
+                keys[path] = keys.get(path, frozenset()) | frozenset(applied)
+            merged._explicit_keys = keys
+        else:
+            merged._explicit_keys = None
         # ``to_dict`` skips private fields, so the withheld source pointer would
         # be dropped and a withheld config would look like its own full config
         # (the trust prompt would then disclose only the shell surfaces).
