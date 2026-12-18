@@ -2050,7 +2050,7 @@ def _check_folder_plugins(
             )
             continue
         try:
-            discovered = discover_plugins([search_path])
+            discovered = discover_plugins([search_path], config=_doctor_config())
         except Exception as exc:
             results.append(
                 CheckResult(

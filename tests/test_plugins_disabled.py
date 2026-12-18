@@ -218,6 +218,10 @@ def test_legacy_project_config_warns(env, caplog):
     hits = [m for m in caplog.messages if "enables no plugins" in m]
     assert len(hits) == 1
     assert "gptme.toml" in hits[0]
+    assert "When trusted" in hits[0]
+    assert "on its own" in hits[0]
+    assert "Other config scopes may still enable plugins" in hits[0]
+    assert "unapproved project list is ignored" in hits[0]
 
 
 @pytest.mark.parametrize("directory", ["", ".github"])
@@ -365,6 +369,83 @@ def test_refusing_full_config_revokes_old_approval(
     # and stays revoked in later unattended runs
     trust_mod._session_decisions.clear()
     assert env.load().project.env == {}
+
+
+@pytest.mark.parametrize("surface", ["env", "mcp"])
+@pytest.mark.parametrize("shell", ["context_cmd", "hook"])
+def test_pre_upgrade_refusal_overrides_legacy_shell_approval(
+    env, monkeypatch, surface, shell
+):
+    """Use the real loader and persisted hashes from before empty lists were gated."""
+    from gptme.config import trust as trust_mod
+
+    monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
+    env.write_user("")
+    command = (
+        'context_cmd = "true"\n'
+        if shell == "context_cmd"
+        else '[[hooks.scripts]]\nevent = "session.start"\ncommand = "true"\n'
+    )
+    extras = '[env]\nFOO = "bar"\n' if surface == "env" else "[mcp]\nenabled = true\n"
+    path = env.ws / "gptme.toml"
+    # Before this PR, enabled=[] was excluded from the hash, exactly like omission.
+    path.write_text(command + extras)
+    old = trust_mod.trust_source(env.load().project)
+    trust_mod._record(
+        trust_mod.compute_shell_hash(*trust_mod.commands_from_project(old)),
+        approved=True,
+        workspace=env.ws,
+    )
+    trust_mod._record(
+        trust_mod.compute_project_hash(old), approved=False, workspace=env.ws
+    )
+    path.write_text(command + extras + "[plugins]\npaths = []\nenabled = []\n")
+    trust_mod._session_decisions.clear()
+    cfg = env.load()
+    project = trust_mod.trust_source(cfg.project)
+    assert trust_mod.compute_project_hash(old) != trust_mod.compute_project_hash(
+        project
+    )
+    assert not trust_mod.check_project_trust(project, env.ws, interactive=False)
+    assert not trust_mod.approve_project_config(False, workspace=env.ws)
+    assert cfg.project.env == {}
+    assert cfg.project.mcp is None
+
+
+def test_new_full_approval_supersedes_pre_upgrade_refusal(env, monkeypatch):
+    from gptme.config import trust as trust_mod
+
+    monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
+    env.write_user("")
+    path = env.ws / "gptme.toml"
+    path.write_text('context_cmd = "true"\n[env]\nFOO = "bar"\n')
+    old = trust_mod.trust_source(env.load().project)
+    trust_mod._record(trust_mod.compute_project_hash(old), False, env.ws)
+    path.write_text(path.read_text() + "[plugins]\nenabled = []\n")
+    project = trust_mod.trust_source(env.load().project)
+    trust_mod._record(trust_mod.compute_project_hash(project), True, env.ws)
+    trust_mod._session_decisions.clear()
+    cfg = env.load()
+    assert cfg.project.env == {"FOO": "bar"}
+    assert cfg.project.plugins.enabled == []
+    assert trust_mod.check_project_trust(project, env.ws, interactive=False)
+
+
+def test_doctor_uses_trusted_project_allowlist_not_global_off_switch(env, monkeypatch):
+    """Doctor adds cwd config itself; global config initially has only the user."""
+    from gptme.config import trust as trust_mod
+
+    monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
+    env.write_user("enabled = []\n")
+    env.write_project('enabled = ["fake_folder"]\n')
+    project = trust_mod.trust_source(env.load().project)
+    trust_mod._record(trust_mod.compute_project_hash(project), True, env.ws)
+    trust_mod._session_decisions.clear()
+    set_config(Config(user=load_user_config(str(env.user_cfg))))
+    _plugin_cache.clear()
+    results = _check_plugins()
+    assert not any("No plugins found" in r.message for r in results)
+    assert any("fake_folder" in r.name for r in results)
 
 
 def test_doctor_reports_disabled(env):

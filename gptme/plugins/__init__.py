@@ -28,6 +28,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from ..config import Config
+
 logger = logging.getLogger(__name__)
 
 # Cache for discovered plugins to avoid repeated discovery
@@ -69,7 +71,9 @@ class Plugin:
     command_modules: list[str] = field(default_factory=list)
 
 
-def discover_plugins(plugin_paths: list[Path]) -> list[Plugin]:
+def discover_plugins(
+    plugin_paths: list[Path], *, config: Config | None = None
+) -> list[Plugin]:
     """
     Discover plugins from the given search paths with smart src/ layout detection.
 
@@ -86,6 +90,7 @@ def discover_plugins(plugin_paths: list[Path]) -> list[Plugin]:
 
     Args:
         plugin_paths: List of paths to search for plugins
+        config: Effective configuration, or the global config if omitted
 
     Returns:
         List of discovered Plugin instances
@@ -94,7 +99,7 @@ def discover_plugins(plugin_paths: list[Path]) -> list[Plugin]:
     # here: an allowlist applied to the results would be too late.
     from ..config import get_config
 
-    if get_config().plugins_disabled():
+    if (config if config is not None else get_config()).plugins_disabled():
         return []
 
     # Check cache first (keyed by resolved paths)

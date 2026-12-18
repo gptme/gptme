@@ -32,9 +32,10 @@ def warn_legacy_empty_enabled(
         if plugins["enabled"] == [] and "paths" in plugins:
             _warned.add(config_file)
             logger.warning(
-                f"This config enables no plugins: {source} has "
+                f"When trusted, this file enables no plugins on its own: {source} has "
                 "plugins.enabled = [], which now means none (it used to mean all). "
-                "Remove the `enabled` line to load all plugins, or remove `paths` "
-                "to keep plugins off and hide this warning."
+                "Other config scopes may still enable plugins; an unapproved project "
+                "list is ignored. Remove the `enabled` line to request all plugins, "
+                "or remove `paths` to keep this empty list and hide this warning."
             )
         return

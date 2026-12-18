@@ -486,6 +486,21 @@ def check_project_shell_trust(
     )
 
 
+def _project_denied(project: ProjectConfig, workspace: Path | None) -> bool:
+    """Honor pre-upgrade denials too, unless the new full config was approved."""
+    current_hash = compute_project_hash(project)
+    if _is_approved(current_hash, workspace):
+        return False
+    if _is_denied(current_hash, workspace):
+        return True
+    if project.plugins.enabled == []:
+        previous = dataclasses.replace(
+            project, plugins=dataclasses.replace(project.plugins, enabled=None)
+        )
+        return _is_denied(compute_project_hash(previous), workspace)
+    return False
+
+
 def _approved_without_empty_allowlist(
     project: ProjectConfig, workspace: Path | None
 ) -> ProjectConfig | None:
@@ -499,7 +514,7 @@ def _approved_without_empty_allowlist(
     project = trust_source(project)
     if project.plugins.enabled != []:
         return None
-    if _is_denied(compute_project_hash(project), workspace):
+    if _project_denied(project, workspace):
         return None
     rest = dataclasses.replace(
         project, plugins=dataclasses.replace(project.plugins, enabled=None)
@@ -532,7 +547,7 @@ def check_project_trust(
         # Otherwise every later unattended run would execute context_cmd/hooks
         # the user just refused. Interactive re-prompt of a stored "no" is
         # unchanged: only this unattended fallback is skipped.
-        if _is_denied(_hash_content(content), workspace):
+        if _project_denied(project, workspace):
             return False
         if _sensitive_extras(project):
             logger.warning(
