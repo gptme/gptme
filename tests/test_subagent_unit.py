@@ -8549,6 +8549,55 @@ class TestProfileToolResolution:
         assert "shell" in names
         assert {"complete", "clarify"} <= names
 
+    def test_session_excluded_profile_tool_not_called_unknown(self, caplog):
+        """A real tool the session allowlist excluded is not reported unknown (#6481)."""
+        import logging
+
+        from gptme.tools import init_tools
+        from gptme.tools.subagent.execution import (
+            _ensure_subagent_signal_tools_loaded,
+            _resolve_profile_tools,
+        )
+
+        init_tools(allowlist=["shell"])
+        _ensure_subagent_signal_tools_loaded()
+        with caplog.at_level(logging.WARNING):
+            names = {t.name for t in _resolve_profile_tools(["read", "shell"], "x")}
+        assert "read" not in names
+        assert "excluded by the session tool allowlist: read" in caplog.text
+        assert "unknown tools: read" not in caplog.text
+
+    def test_unloadable_profile_tool_without_allowlist_stays_unknown(
+        self, caplog, monkeypatch
+    ):
+        """A tool that fails to load with no session allowlist is not "excluded".
+
+        Regression (Greptile P2 on #6484): availability alone put the pattern in
+        the allowlist-excluded warning, sending operators to ``-t`` for a tool
+        that is missing for another reason.
+        """
+        import logging
+
+        from gptme.tools import init_tools
+        from gptme.tools.subagent import execution
+        from gptme.tools.subagent.execution import (
+            _ensure_subagent_signal_tools_loaded,
+            _resolve_profile_tools,
+        )
+
+        init_tools(allowlist=None)
+        _ensure_subagent_signal_tools_loaded()
+        monkeypatch.setattr(execution, "get_session_allowlist", lambda: None)
+
+        def _fail(name, *a, **kw):
+            raise ValueError(name)
+
+        monkeypatch.setattr(execution, "load_tool", _fail)
+        with caplog.at_level(logging.WARNING):
+            _resolve_profile_tools(["read", "shell"], "x")
+        assert "excluded by the session tool allowlist" not in caplog.text
+        assert "unknown tools: read" in caplog.text
+
     def test_file_backed_tool_survives_profile_resolution(self, tmp_path):
         """A tool loaded from an operator-allowed .py file survives resolution.
 
