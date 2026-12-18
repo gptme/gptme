@@ -155,9 +155,8 @@ def _collect_plugin_entries(
         for plugin in discover_plugins(plugin_paths):
             # Folder plugins match like entry-point plugins: hyphen/underscore
             # and case differences are ignored.
-            is_enabled = (
-                enabled_normalized is None
-                or _normalize(plugin.name) in enabled_normalized
+            is_enabled = enabled_normalized is None or plugin.is_listed(
+                enabled_normalized
             )
             entries.append(
                 _PluginEntry(

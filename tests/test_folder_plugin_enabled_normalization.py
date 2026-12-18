@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from gptme.commands.meta import _collect_plugin_entries, _complete_plugin
-from gptme.config import Config, PluginsConfig, set_config
+from gptme.config import Config, PluginsConfig, get_config, set_config
 from gptme.config.user import UserConfig
 from gptme.lessons.index import LessonIndex
 from gptme.plugins import (
@@ -220,3 +220,71 @@ def test_plugin_command_still_reports_disabled_folder_plugin(tmp_path):
     )
     status = {e.name: e.enabled for e in entries if e.source == "folder"}
     assert status == {"gptme-tts": False, "nrm_other_plugin": True}
+
+
+# -- [plugins].paths pointing directly at a src-layout project --
+
+
+@pytest.mark.parametrize("enabled", ["nrm-warpgrep", "nrm_warpgrep", "nrm_warp_grep"])
+def test_direct_src_layout_path_accepts_directory_and_package_name(tmp_path, enabled):
+    """The directory name enables the plugin whether ``paths`` names it or its parent."""
+    project = _src(tmp_path, "nrm-warpgrep", "nrm_warp_grep")
+    hooks = project / "src" / "nrm_warp_grep" / "hooks"
+    hooks.mkdir()
+    (hooks / "__init__.py").write_text("")
+    marker = tmp_path / "hook-ran"
+    _marker_module(hooks / "h.py", marker)
+    (hooks / "__init__.py").write_text("from .h import register\n")
+    (project / "lessons").mkdir()
+    (project / "lessons" / "l.md").write_text(
+        "---\nmatch:\n  keywords: [x]\n---\n# x\n"
+    )
+
+    assert get_plugin_tool_modules([project], enabled_plugins=[enabled]) == [
+        "nrm_warp_grep"
+    ]
+    register_plugin_hooks([project], enabled_plugins=[enabled])
+    assert marker.exists()
+    # The package name stays the plugin's name: entry-point dedup compares it.
+    assert [
+        p.name
+        for p in discover_all_plugins([project], enabled_plugins=[enabled])
+        if p.name.startswith("nrm")
+    ] == ["nrm_warp_grep"]
+
+    _set([project], [enabled])
+    assert project / "lessons" in LessonIndex._default_dirs()
+    entries, _, _ = _collect_plugin_entries(get_config())
+    assert {e.name: e.enabled for e in entries}["nrm_warp_grep"] is True
+
+
+def test_direct_src_layout_path_still_honours_allowlist(tmp_path):
+    project = _src(tmp_path, "nrm-warpgrep", "nrm_warp_grep")
+    assert get_plugin_tool_modules([project], enabled_plugins=["nrm-other"]) == []
+
+
+_TOOL = "from gptme.tools.base import ToolSpec\ntool = ToolSpec(name={!r}, desc='x')\n"
+
+
+@pytest.mark.parametrize("via_parent", [False, True])
+@pytest.mark.parametrize(
+    "location", ["__init__.py", "tools/__init__.py", "tools/t.py", "bare/tools/t.py"]
+)
+def test_src_layout_tools_load_from_direct_and_parent_path(
+    tmp_path, via_parent, location
+):
+    """A direct path loaded only ``tools/`` submodules, dropping all other tools."""
+    from gptme.tools import _discover_tools
+
+    pkg = "nrm_" + location.replace("/", "_").replace(".", "_") + str(int(via_parent))
+    project = _src(tmp_path, "nrm-project", pkg)
+    root = project / "src" / pkg
+    if location != "__init__.py":
+        (root / "tools").mkdir()
+        # "bare" is a tools/ directory without __init__.py
+        if not location.startswith("bare/"):
+            (root / "tools" / "__init__.py").write_text("")
+    (root / location.removeprefix("bare/")).write_text(_TOOL.format("nrm_tool"))
+
+    mods = get_plugin_tool_modules([tmp_path if via_parent else project])
+    assert [t.name for t in _discover_tools(mods)] == ["nrm_tool"]

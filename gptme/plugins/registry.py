@@ -43,7 +43,8 @@ def discover_all_plugins(
     Args:
         folder_paths: Paths to search for folder-based plugins.
         enabled_plugins: Optional allowlist (None = all). Entry-point plugins
-            match by entry-point or package name, folder plugins by folder name;
+            match by entry-point or package name, folder plugins by folder name
+            (or package name, when the path is a src-layout project itself);
             both ignore case and hyphen/underscore differences. Legacy
             ``gptme.providers`` plugins match by exact name.
         errors: Optional sink for per-plugin failures that discovery normally
@@ -74,8 +75,7 @@ def discover_all_plugins(
         plugins.extend(
             _folder_plugin_to_gptme_plugin(fp)
             for fp in discover_plugins(folder_paths)
-            if enabled_normalized is None
-            or normalize_plugin_name(fp.name) in enabled_normalized
+            if enabled_normalized is None or fp.is_listed(enabled_normalized)
         )
 
     # 2. Entry-point plugins (new gptme.plugins group)

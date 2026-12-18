@@ -461,7 +461,7 @@ class LessonIndex:
             plugins = discover_plugins(plugin_paths)
             is_enabled = _enabled_matcher(enabled_plugins)
             for plugin in plugins:
-                if not is_enabled(plugin.name):
+                if not is_enabled(plugin):
                     continue
                 # Check for lessons/ directory in plugin
                 # For flat layout: lessons/ is directly in plugin.path
