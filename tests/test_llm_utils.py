@@ -2232,3 +2232,58 @@ def test_reply_stream_only_ran_command_is_empty_stream_error(monkeypatch):
 
     with pytest.raises(EmptyStreamError):
         _run_reply_stream(monkeypatch, ["Ran command: `echo hi`"])
+
+
+def test_reply_stream_ambiguous_ran_command_is_held_then_dropped(monkeypatch):
+    """A bare fence then 'Ran command:' that no later fence confirms is cut
+    before callbacks see it, matching the returned message (#6522)."""
+    collected: list[str] = []
+    result = _run_reply_stream(
+        monkeypatch,
+        ["```save notes.md\nSteps:\n```\n", "Ran command: `ls`\n", "ok\n"],
+        on_token=collected.append,
+    )
+    assert result.content == "```save notes.md\nSteps:\n```\n"
+    assert "".join(collected) == result.content
+
+
+def test_reply_stream_ambiguous_ran_command_released_when_confirmed(monkeypatch):
+    """A later fence confirms the bare fence opened an example: held lines are
+    delivered in order and the reply is kept whole (#6522)."""
+    chunks = [
+        "```save notes.md\nSteps:\n```\n",
+        "Ran command: `ls`\n",
+        "```\nDone\n```\n",
+    ]
+    collected: list[str] = []
+    result = _run_reply_stream(monkeypatch, chunks, on_token=collected.append)
+    assert result.content == "".join(chunks)
+    assert "".join(collected) == result.content
+
+
+def test_reply_non_streaming_strips_ran_command(monkeypatch):
+    """stream=False replies get the same stripping as streamed ones (#6522)."""
+    from gptme.llm import _reply_after_hooks
+    from gptme.message import Message
+
+    monkeypatch.setattr("gptme.llm.init_llm", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "gptme.llm._chat_complete",
+        lambda *a, **k: (
+            "```shell\nls\n```\nRan command: `ls`\nfoo\nAll tests passed\n",
+            {},
+        ),
+    )
+    result = _reply_after_hooks(
+        [Message("user", "hi")],
+        "openai/gpt-4o-mini",
+        False,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    assert result.content == "```shell\nls\n```"
