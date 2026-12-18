@@ -890,7 +890,10 @@ class ProjectConfig:
 
     def merge(self, other: Self) -> Self:
         """Merge another ProjectConfig into this one."""
-        merged = replace(self, **dict(other.to_dict().items()))
+        # Dense on purpose: ``to_dict`` is sparse, so an explicit override that
+        # equals the default (``exclude = []``) would vanish and stop clearing
+        # the inherited value.
+        merged = replace(self, **other._dense_dict())
         # ``to_dict`` skips private fields, so the withheld source pointer would
         # be dropped and a withheld config would look like its own full config
         # (the trust prompt would then disclose only the shell surfaces).
@@ -899,6 +902,26 @@ class ProjectConfig:
         elif self._untrusted_original is not None:
             merged._untrusted_original = self._untrusted_original
         return merged
+
+    def _dense_dict(self) -> dict:
+        """All non-None fields, defaults included (what ``merge`` overrides with)."""
+
+        def _dict_factory(items):
+            return {
+                k: str(path_with_tilde(v)) if isinstance(v, Path) else v
+                for k, v in items
+                if not k.startswith("_")
+            }
+
+        def remove_none_values(d):
+            if not isinstance(d, dict):
+                return d
+            return {k: remove_none_values(v) for k, v in d.items() if v is not None}
+
+        config_dict = remove_none_values(asdict(self, dict_factory=_dict_factory))
+        if self.mcp is not None:
+            config_dict["mcp"] = self.mcp.to_dict()
+        return config_dict
 
     def to_dict(self) -> dict:
         """Convert ProjectConfig to a sparse dictionary, omitting fields at their dataclass defaults."""

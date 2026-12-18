@@ -124,3 +124,12 @@ def test_nondefault_context_round_trip_keeps_fresh_unshadowed(
     set_config(Config(user=UserConfig(), project=reloaded))
     monkeypatch.setenv("GPTME_FRESH", "1")
     assert use_fresh_context() is True
+
+
+def test_merge_explicit_empty_list_clears_inherited_value():
+    """An explicit ``exclude = []`` in the override must still clear the base's list."""
+    base = ProjectConfig(exclude=["generated/**"])
+    override = ProjectConfig.from_dict({"exclude": []})
+
+    assert override.to_dict() == {}  # sparse: the override is invisible here
+    assert base.merge(override).exclude == []
