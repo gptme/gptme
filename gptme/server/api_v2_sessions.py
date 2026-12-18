@@ -26,10 +26,10 @@ from ..hooks.server_elicit import list_pending_events as list_pending_elicitatio
 from ..llm.models import get_default_model, get_model
 from ..logmanager import LogManager
 from ..message import Message
-from ..util.workspace import current_workspace
 from .api_v2_common import (
     EventType,
     _conversation_config_response,
+    _execution_config_error,
     _validate_branch,
     _validate_conversation_id,
     msg2dict,
@@ -687,6 +687,8 @@ def api_conversation_step(conversation_id: str):
                 {"error": "Cannot step while tools are waiting to run"}
             ), 409
         chat_config = ChatConfig.load_or_create(logdir)
+        if error := _execution_config_error(chat_config):
+            return error
         effort_provided = req_json.get("reasoning_effort") is not None
         if effort_provided:
             try:
@@ -1139,6 +1141,8 @@ def api_conversation_tool_confirm(conversation_id: str):
             if tool_id not in session.pending_tools:
                 return flask.jsonify({"error": f"Tool not found: {tool_id}"}), 404
             chat_config = ChatConfig.load_or_create(logdir)
+            if error := _execution_config_error(chat_config):
+                return error
             default_model = get_default_model()
             model = chat_config.model or (
                 default_model.full if default_model else "anthropic"
@@ -1194,6 +1198,8 @@ def api_conversation_tool_confirm(conversation_id: str):
             # Capture the continuation config only after the shared lock is held,
             # so a config PATCH that completed first cannot be silently ignored.
             chat_config = ChatConfig.load_or_create(logdir)
+            if error := _execution_config_error(chat_config):
+                return error
             default_model = get_default_model()
             model = chat_config.model or (
                 default_model.full if default_model else "anthropic"
@@ -1397,6 +1403,8 @@ def api_conversation_rerun(conversation_id: str):
     logdir = get_logs_dir() / conversation_id
     with SessionManager.conversation_lock(conversation_id):
         chat_config = ChatConfig.load_or_create(logdir)
+        if error := _execution_config_error(chat_config):
+            return error
         chat_snapshot = chat_config.to_dict()
 
     # A fresh request thread needs its own tool registry to parse tool calls.
@@ -1444,6 +1452,8 @@ def api_conversation_rerun(conversation_id: str):
                 ), 404
 
             current_chat = ChatConfig.load_or_create(logdir)
+            if error := _execution_config_error(current_chat):
+                return error
             if current_chat.to_dict() != chat_snapshot:
                 return flask.jsonify(
                     {
@@ -1493,19 +1503,13 @@ def api_conversation_rerun(conversation_id: str):
             session.step_seq += 1
             policy_auto = session_policy_allows(conversation_id)
             batch_auto = True
-            # Assess relative paths where the worker will run them: it starts
-            # at the conversation's last completed directory.
-            start_cwd(conversation_id, "main", chat_config.workspace)
+            _, _, cwd = start_cwd(conversation_id, "main", chat_config.workspace)
             for tooluse in tooluses:
                 tool_id = str(uuid.uuid4())
                 turn_auto = session.auto_confirm_count > 0
-                risk = (
-                    assess_tool_risk(
-                        tooluse, chat_config.workspace, cwd=current_workspace()
-                    )
-                    if batch_auto and not (turn_auto or policy_auto)
-                    else None
-                )
+                risk = None
+                if batch_auto and not (turn_auto or policy_auto):
+                    risk = assess_tool_risk(tooluse, chat_config.workspace, cwd=cwd)
                 batch_auto = batch_auto and (turn_auto or policy_auto or bool(risk))
                 tool_exec = ToolExecution(
                     tool_id=tool_id,

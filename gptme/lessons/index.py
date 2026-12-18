@@ -452,15 +452,17 @@ class LessonIndex:
                 if lesson_dir.exists():
                     dirs.append(lesson_dir)
 
-        # Plugin lesson directories (auto-discovered from [plugins].paths)
-        if config.project and config.project.plugins.paths:
-            from ..plugins import discover_plugins
+        # Plugin lesson directories (auto-discovered from user + project [plugins])
+        plugin_paths, enabled_plugins = config.get_plugin_config()
+        if plugin_paths:
+            from ..plugins import _enabled_matcher, discover_plugins
 
-            plugin_paths = [
-                resolve_in_workspace(Path(p)) for p in config.project.plugins.paths
-            ]
+            plugin_paths = [resolve_in_workspace(p) for p in plugin_paths]
             plugins = discover_plugins(plugin_paths)
+            is_enabled = _enabled_matcher(enabled_plugins)
             for plugin in plugins:
+                if not is_enabled(plugin.name):
+                    continue
                 # Check for lessons/ directory in plugin
                 # For flat layout: lessons/ is directly in plugin.path
                 # For src/ layout: plugin.path is src/module/, so lessons/ is at project root

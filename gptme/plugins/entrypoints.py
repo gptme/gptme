@@ -16,7 +16,7 @@ import time
 from functools import cache
 from importlib.metadata import entry_points
 
-from .plugin import GptmePlugin
+from .plugin import GptmePlugin, normalize_plugin_name
 from .security import (
     _BUDGET_CATEGORY,
     PluginSecurityError,
@@ -32,8 +32,8 @@ ENTRYPOINT_GROUP = "gptme.plugins"
 _SLOW_LOAD_THRESHOLD = 1.0
 
 
-def _normalize(name: str) -> str:
-    return name.replace("-", "_").lower()
+# Backwards-compatible alias (also imported by gptme-doctor and /plugin).
+_normalize = normalize_plugin_name
 
 
 @cache

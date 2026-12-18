@@ -395,7 +395,9 @@ def test_server_step_dispatches_stuck_detect(
     manager.log.messages = messages
     monkeypatch.setattr(session_step, "get_logs_dir", lambda: tmp_path)
     monkeypatch.setattr(
-        ChatConfig, "load_or_create", lambda *args: ChatConfig(interactive=interactive)
+        ChatConfig,
+        "load_or_create",
+        lambda *args: ChatConfig(interactive=interactive, _logdir=tmp_path),
     )
     monkeypatch.setattr(
         session_step, "prepare_execution_environment", lambda **kw: None
