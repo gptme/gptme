@@ -407,3 +407,55 @@ def test_trailing_replacement_prompt_does_not_decide_whether_to_prompt():
         [startup, Message("user", "hi"), Message("assistant", "hello"), replacement()]
     )
     assert _should_prompt_for_input(completed) is True
+
+
+def _replacement_text(tmp_path: Path) -> str:
+    rows = _log_rows(tmp_path)
+    gens = _generations(rows)
+    assert len(gens) == 1
+    return "\n".join(
+        r["content"]
+        for r in rows
+        if (r.get("metadata") or {}).get("prompt_generation") == gens[0]
+    )
+
+
+def test_cli_resume_replacement_keeps_saved_system_prompt_without_system_flag(
+    tmp_path,
+):
+    # `gptme --name X -m other/model` passes no --system, so the conversation's
+    # own saved system prompt (e.g. set via the server) must survive the switch.
+    saved, default = tmp_path / "saved", tmp_path / "default"
+    for root in (saved, default):
+        root.mkdir()
+        first = _run_cli(root, "-m", "mock/echo", "hi")
+        assert first.returncode == 0, first.stderr
+    config_path = saved / "logs" / "resume-fmt" / "config.toml"
+    config_path.write_text(
+        config_path.read_text().replace("[chat]", '[chat]\nsystem_prompt = "short"', 1)
+    )
+    for root in (saved, default):
+        second = _run_cli(root, "-m", "mock/static", "hi again")
+        assert second.returncode == 0, second.stderr
+
+    assert len(_replacement_text(saved)) < len(_replacement_text(default)) / 2
+
+
+def test_cli_resume_without_model_flag_catches_up_after_failed_startup(tmp_path):
+    # A failed `-m` start leaves config.toml on the new model with the old
+    # prompt in the log. The printed resume hint carries no -m, and must still
+    # replace the stale prompt.
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    config_path = tmp_path / "logs" / "resume-fmt" / "config.toml"
+    config_path.write_text(config_path.read_text().replace("mock/echo", "mock/static"))
+    assert _generations(_log_rows(tmp_path)) == []
+
+    hint = _run_cli(tmp_path, "hi again")
+    assert hint.returncode == 0, hint.stderr
+    assert "mock/static" in _replacement_text(tmp_path)
+
+    # And it is a one-off: the next plain resume appends nothing further.
+    again = _run_cli(tmp_path, "once more")
+    assert again.returncode == 0, again.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1

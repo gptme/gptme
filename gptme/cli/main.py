@@ -1539,6 +1539,9 @@ def main(
     except ValueError as e:
         raise click.UsageError(str(e)) from e
     assert config.chat and config.chat.tool_format
+    # Only an explicit --system may override the conversation's own saved system
+    # prompt on a resume; the defaults resolved below must not.
+    explicit_system = prompt_system
     # Resolve effective system prompt type: CLI flag > gptme.toml [prompt] system > "full"
     if prompt_system is None:
         prompt_system = (config.project.system if config.project else None) or "full"
@@ -1651,7 +1654,7 @@ def main(
         # With -m, chat() appends a replacement prompt for the new model and tool
         # format from this run's prompt choices (they are not persisted).
         config._cli_resume_prompt = ResumePromptArgs(
-            prompt_system, *context_selection(context_include, no_workspace)
+            explicit_system, *context_selection(context_include, no_workspace)
         )
         # Re-apply the profile's system prompt on resume: the persisted log has no
         # profile message when first created without a profile (or with an older
