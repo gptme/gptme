@@ -10,6 +10,11 @@ const sample = [
   '## Heading two',
   '',
   'More body copy under the second heading.',
+  '',
+  '- first bullet',
+  '- second bullet',
+  '',
+  '> a quoted line',
 ].join('\n');
 
 async function loadSample(page: Page, theme: 'light' | 'dark') {
@@ -47,7 +52,7 @@ test('type scale is chrome 13px, body 15px, headings without boxed borders', asy
   const navTitle = page.getByText('Introduction to gptme').first();
   const titleSize = px(await navTitle.evaluate((el) => getComputedStyle(el).fontSize));
   expect(titleSize).toBeGreaterThanOrEqual(12.5);
-  expect(titleSize).toBeLessThanOrEqual(14);
+  expect(titleSize).toBeLessThan(14);
 
   const paragraph = page.locator('[data-message-index="1"] .chat-message > p').first();
   const body = await paragraph.evaluate((el) => {
@@ -57,6 +62,13 @@ test('type scale is chrome 13px, body 15px, headings without boxed borders', asy
   expect(px(body.fontSize)).toBeGreaterThanOrEqual(14.5);
   expect(px(body.fontSize)).toBeLessThanOrEqual(16);
   expect(px(body.lineHeight) / px(body.fontSize)).toBeGreaterThanOrEqual(1.55);
+
+  // Lists and quotes use the same message scale as prose (no mid-reply size change).
+  for (const sel of ['li', 'blockquote']) {
+    const el = page.locator(`[data-message-index="1"] .chat-message ${sel}`).first();
+    const size = px(await el.evaluate((e) => getComputedStyle(e).fontSize));
+    expect(size).toBeCloseTo(px(body.fontSize), 1);
+  }
 
   const heading = page.locator('[data-message-index="1"] h1');
   const headingStyle = await heading.evaluate((el) => {
@@ -74,7 +86,7 @@ test('type scale is chrome 13px, body 15px, headings without boxed borders', asy
 
   const chrome = await page.evaluate(() => getComputedStyle(document.body).fontSize);
   expect(px(chrome)).toBeGreaterThanOrEqual(12.5);
-  expect(px(chrome)).toBeLessThanOrEqual(14);
+  expect(px(chrome)).toBeLessThan(14);
 
   const row = navTitle.locator('xpath=ancestor::*[contains(@class,"cursor-pointer")][1]');
   const rowBox = await row.boundingBox();

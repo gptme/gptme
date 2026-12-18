@@ -81,11 +81,23 @@
 }
 
 .chat-message > p {
-  @apply py-0.5 text-[0.9375rem] leading-[1.7];
+  @apply py-0.5;
 }
 
-.role-system .chat-message > p {
-  @apply py-0.5 text-xs leading-relaxed;
+/* One message text scale for prose, lists and quotes, so replies that mix them
+   do not change size mid-message. Nested li/p content inherits from these. */
+.chat-message > p,
+.chat-message > ul,
+.chat-message > ol,
+.chat-message > blockquote {
+  @apply text-[0.9375rem] leading-[1.7];
+}
+
+.role-system .chat-message > p,
+.role-system .chat-message > ul,
+.role-system .chat-message > ol,
+.role-system .chat-message > blockquote {
+  @apply text-xs leading-relaxed;
 }
 
 .chat-message h1 {
