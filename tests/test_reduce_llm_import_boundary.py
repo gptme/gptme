@@ -28,6 +28,8 @@ def _run_python(code: str) -> str:
         ),
         ("import gptme.llm", ("httpx",)),
         ("import gptme.llm.models", ("httpx",)),
+        # chat.py needs EmptyStreamError, whose module must not add requests.
+        ("import gptme.chat", ("requests",)),
         (
             (
                 "import io\n"
@@ -58,7 +60,7 @@ def test_empty_stream_error_lazy_reexport_preserves_identity_and_base() -> None:
 
     import gptme.llm as llm
     from gptme.llm import EmptyStreamError
-    from gptme.llm.errors import EmptyStreamError as DirectEmptyStreamError
+    from gptme.llm.recovery import EmptyStreamError as DirectEmptyStreamError
 
     assert EmptyStreamError is DirectEmptyStreamError
     assert llm.EmptyStreamError is DirectEmptyStreamError
@@ -72,13 +74,22 @@ def test_empty_stream_error_lazy_reexport_preserves_identity_and_base() -> None:
 def test_reduce_log_and_limit_log_resolve_default_model_dynamically(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from gptme.llm.models import get_model
+    from gptme.llm.models import ModelMeta, get_model
     from gptme.message import Message
     from gptme.util.reduce import limit_log, reduce_log
 
     model = get_model("openai/gpt-4o")
-    monkeypatch.setattr("gptme.llm.models.get_default_model", lambda: model)
+    calls: list[ModelMeta] = []
 
+    def fake_default_model() -> ModelMeta:
+        calls.append(model)
+        return model
+
+    monkeypatch.setattr("gptme.llm.models.get_default_model", fake_default_model)
     msgs = [Message("system", "sys"), Message("user", "hello")]
+
     assert list(reduce_log(msgs)) == msgs
+    assert calls, "reduce_log did not use the patched default model"
+    calls.clear()
     assert limit_log(msgs) == msgs
+    assert calls, "limit_log did not use the patched default model"

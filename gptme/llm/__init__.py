@@ -43,7 +43,7 @@ from .provider_plugins import (
 )
 
 if TYPE_CHECKING:
-    from .errors import EmptyStreamError as EmptyStreamError
+    from .recovery import EmptyStreamError as EmptyStreamError
 
 logger = logging.getLogger(__name__)
 _max_tokens_env_warned = False
@@ -148,7 +148,7 @@ _subscription_initialized = False
 # Preserves `from gptme.llm import init_anthropic` / `EmptyStreamError` for external
 # callers without eagerly importing openai/anthropic/httpx at module load time.
 _LAZY_PROVIDER_ATTRS = {
-    "EmptyStreamError": (".errors", "EmptyStreamError"),
+    "EmptyStreamError": (".recovery", "EmptyStreamError"),
     "chat_anthropic": (".llm_anthropic", "chat"),
     "stream_anthropic": (".llm_anthropic", "stream"),
     "init_anthropic": (".llm_anthropic", "init"),
@@ -1329,7 +1329,7 @@ def _reply_stream(
         # with positive output usage in metadata) must not become an empty
         # assistant turn. Partial/interrupted output and reasoning-only text
         # are non-empty here and are left alone.
-        from .errors import EmptyStreamError
+        from .recovery import EmptyStreamError
 
         err = EmptyStreamError(model, stream.metadata, received_output=bool(output))
         setattr(err, _LLM_CHUNK_HOOK_EMITTED_ATTR, chunk_hook_emitted)
