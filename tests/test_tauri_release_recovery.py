@@ -36,6 +36,22 @@ def test_macos_recovery_routes_only_to_macos() -> None:
     assert "needs.build-sidecar.result == 'success'" in jobs["release"]["if"]
 
 
+def test_release_jobs_do_not_require_the_desktop_build_matrix() -> None:
+    """A starved macOS `build` leg must not skip Linux, Windows or Android.
+
+    `build` is a matrix. GitHub ANDs its cells, so one cancelled macos-latest
+    runner makes needs.build.result != 'success' and used to skip every
+    publisher, including platforms whose own build passed.
+    """
+    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    for name in ("release", "release-android"):
+        job = jobs[name]
+        assert "needs.build.result" not in job["if"]
+        assert "build" not in job["needs"]
+    assert jobs["release"]["needs"] == ["lint", "test", "build-sidecar"]
+    assert jobs["release-android"]["needs"] == ["lint", "test", "build-android"]
+
+
 @pytest.mark.parametrize(
     ("ref", "tag", "valid"),
     [

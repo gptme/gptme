@@ -471,17 +471,20 @@ jobs:
 
   release:
     name: Release (${{ matrix.platform }})
-    # Require lint/test/build to pass, but tolerate partial build-sidecar failures
-    # (e.g. Windows sidecar fails but Linux/macOS succeed). Each release platform
-    # only needs its own sidecar — download-artifact grabs whatever's available.
+    # Require lint/test to pass. Do not wait on the desktop `build` matrix: a
+    # starved macOS hosted runner cancels that whole job, and requiring
+    # needs.build.result == 'success' then skips Linux, Windows and Android
+    # even when those legs passed (v0.39.1.dev20261217). Each release platform
+    # rebuilds independently (fail-fast: false). Partial build-sidecar
+    # failures are tolerated — download-artifact grabs whatever is available.
+    # macos_only still requires the macOS sidecar.
     if: >-
       !cancelled() &&
       needs.lint.result == 'success' &&
       needs.test.result == 'success' &&
-      needs.build.result == 'success' &&
       (!inputs.macos_only || needs.build-sidecar.result == 'success') &&
       (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
-    needs: [lint, test, build, build-sidecar]
+    needs: [lint, test, build-sidecar]
     environment: tauri-autoupdater-signing
     env:
       HAS_APPLE_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.KEYCHAIN_PASSWORD != '' && secrets.APPLE_ID != '' && secrets.APPLE_ID_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
@@ -901,10 +904,9 @@ jobs:
       !cancelled() && !inputs.macos_only &&
       needs.lint.result == 'success' &&
       needs.test.result == 'success' &&
-      needs.build.result == 'success' &&
       needs.build-android.result == 'success' &&
       (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
-    needs: [lint, test, build, build-android]
+    needs: [lint, test, build-android]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: tauri-autoupdater-signing
