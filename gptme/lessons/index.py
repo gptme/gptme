@@ -420,7 +420,7 @@ class LessonIndex:
         # during eval runs, or shared lesson libraries across projects)
         extra_dirs_env = os.environ.get("GPTME_LESSONS_EXTRA_DIRS", "")
         if extra_dirs_env:
-            for dir_str in extra_dirs_env.split(":"):
+            for dir_str in extra_dirs_env.split(os.pathsep):
                 dir_str = dir_str.strip()
                 if dir_str:
                     extra_dir = resolve_in_workspace(Path(dir_str))
