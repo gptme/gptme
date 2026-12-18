@@ -76,7 +76,9 @@ test('markdown tables are compact, wrap naturally and overflow locally', async (
     rowHeight: t.querySelector('tbody tr')!.getBoundingClientRect().height,
   }));
   expect(wrapMetrics.scroll).toBeLessThanOrEqual(wrapMetrics.client + 1);
-  expect(wrapMetrics.rowHeight).toBeGreaterThan(30);
+  // One-line body cells are ~30px (13px * 1.375 leading + py-1.5). A wrap is
+  // ~48px, so 40 sits between a false one-line pass and a real two-line row.
+  expect(wrapMetrics.rowHeight).toBeGreaterThan(40);
 
   // A table that can't fit scrolls on its own; the chat never scrolls sideways.
   const wideMetrics = await wideTable.evaluate((t) => ({
