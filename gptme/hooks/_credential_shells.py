@@ -188,6 +188,11 @@ def fish_command_words(
 # Words that leave a csh `@` expression waiting for another operand. File
 # inquiries (`-e FILE`) are matched separately.
 _CSH_EXPR_PREFIX = frozenset("( ! ~ -".split())
+# File inquiries that take a filename: the single-letter tests (`-e`, `-f`)
+# and the permission test, which tcsh spells `-Pmode`, `-Pmode:` and `-P:`.
+# (`-A:`, `-M:`, `-C:`, `-U:` and `-G:` are rejected by tcsh 6.24, so they
+# never reach a later assignment.)
+_CSH_FILE_TEST = re.compile(r"-[A-Za-z]+|-P[0-7]*:?")
 _CSH_EXPR_BINARY = frozenset(
     "+ - * / % << >> < > <= >= == != =~ !~ & ^ | && ||".split()
 )
@@ -203,8 +208,8 @@ def _csh_may_name_echo(name: str) -> bool:
 
 
 def _csh_expr_prefix(word: str) -> bool:
-    # A prefix operator or file inquiry (`-e`) leaves the operand still owed.
-    return word in _CSH_EXPR_PREFIX or bool(re.fullmatch(r"-[a-zA-Z]+", word))
+    # A prefix operator or file inquiry (`-e`, `-P22`) leaves the operand owed.
+    return word in _CSH_EXPR_PREFIX or bool(_CSH_FILE_TEST.fullmatch(word))
 
 
 def csh_let_targets(args: list[str]) -> list[str]:
@@ -273,8 +278,8 @@ def csh_set_prints(name: str, args: list[str]) -> bool:
     values; `set echo` echoes each command after substitution. `setenv` only
     sets an environment variable, never the `echo` shell variable. A computed
     target (`set $x`) is refused: it is not resolved statically. A backquoted
-    target (`set \`echo echo\``) is not handled: tcsh 6.24 and bsd-csh both
-    reject it with "Variable name must begin with a letter".
+    target (`set` with a backquoted `echo echo`) is not handled: tcsh 6.24 and
+    bsd-csh both reject it with "Variable name must begin with a letter".
     """
     if name == "setenv":
         return not args

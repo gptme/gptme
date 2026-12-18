@@ -1352,6 +1352,11 @@ def test_fish_assignments_and_queries_are_allowed(command: str) -> None:
         "tcsh -c '@ x = 2 * 3 echo += 1'",
         "tcsh -c '@ x = ! 0 echo = 1'",
         "tcsh -c '@ x = -e /etc echo = 1'",
+        # tcsh's permission inquiry takes a mode: `-P22`, `-P22:`, `-P:`.
+        # Confirmed on tcsh 6.24.10 and 6.24.07: echo turns on.
+        "tcsh -c '@ x = -P22 /etc echo = 1'",
+        "tcsh -c '@ x = -P644: /etc echo = 1'",
+        "tcsh -c '@ x = -P: /etc echo = 1'",
         "tcsh -c '@ x = 1 $e = 2'",
         # tree-sitter-bash ends the command at a csh list or a parenthesis.
         "tcsh -c '@ x = ( 1 + 2 ) echo = 1'",
@@ -1370,6 +1375,7 @@ def test_fish_assignments_and_queries_are_allowed(command: str) -> None:
         # dolet re-reads a glued value as the first expression word, so a
         # glued prefix operator still owes an operand.
         "tcsh -c '@ x=-e /etc echo=1; true $API_KEY'",
+        "tcsh -c '@ x=-P22 /etc echo=1; true $API_KEY'",
         "tcsh -c '@ x=! 0 echo=1'",
         "tcsh -c '@ x=- 1 echo=1'",
         "tcsh -c '@ x =! 0 echo = 1'",
