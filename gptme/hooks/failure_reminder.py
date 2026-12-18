@@ -180,8 +180,10 @@ def _failures_in_message(msg: Message) -> list[str]:
         cause = _first_useful_line(content) or content
         summaries.append(_clip(f"tool denied: {cause}"))
 
+    # Search unfenced text so `cat` of a log that quotes "Invalid patch:" is
+    # not treated as a rejected edit.
     summaries.extend(
-        _clip(match.group(0)) for match in _PATCH_FAIL_RE.finditer(content)
+        _clip(match.group(0)) for match in _PATCH_FAIL_RE.finditer(_unfenced(content))
     )
 
     if meta.get("tool_status") == "failed" and not summaries:
