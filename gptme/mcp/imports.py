@@ -1676,9 +1676,18 @@ def _mask_argument(arg: str, container: bool = False) -> str:
                 return arg
             if _is_key_slot_flag(flag) and _is_key_material(value):
                 return label + "***"
-            # judge the value, not "--flag=value": a connection string stays
-            # hidden inline too ("--data=password=x")
-            return label + _mask_secret_shapes_in_arg(value)
+            if not (
+                label.startswith("--")
+                and words
+                and words[0] not in _SWITCH_PREFIXES
+                and _is_fused_credential_word(words[-1])
+            ):
+                # judge the value, not "--flag=value": a connection string stays
+                # hidden inline too ("--data=password=x")
+                return label + _mask_secret_shapes_in_arg(value)
+            # "--stripeapikey=x": the value is attached, so masking it cannot
+            # hide a following operand. A single dash stays visible: Ruby runs
+            # "-epgpassword=..." as code
     elif label.endswith("="):
         # as an env key: a credential if any word is a credential word or
         # "auth", shown if named as something about one ("TOKEN_COMMAND") or if
