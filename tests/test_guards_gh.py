@@ -362,3 +362,24 @@ def test_sudo_option_values_are_not_the_program(command):
 
 def test_sudo_runs_other_program_is_still_allowed():
     assert gh.evaluate('sudo -u root echo gh "$HOME"') is None
+
+
+@pytest.mark.parametrize("wrapper", sorted(shell_tokens.WRAPPERS))
+def test_every_tokenizer_wrapper_is_seen_through(wrapper: str) -> None:
+    """The gh rule must not treat a wrapper the tokenizer unwraps as data."""
+    assert _is_denied(f'{wrapper} gh pr comment 1 --body "$HOME"'), wrapper
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "# user's note\n" + r"""$'\x67\x68' pr create -b "$HOME" """,
+        "# it's here\n" + r"""$'\x67\x68' api repos/x -f body="$(foo)" """,
+    ],
+)
+def test_comment_quotes_do_not_hide_dollar_quote_head(command: str) -> None:
+    assert _is_denied(command), command
+
+
+def test_comment_hash_inside_word_is_not_a_comment() -> None:
+    assert shell_tokens.tokenize("echo a#b $'x'") is not None

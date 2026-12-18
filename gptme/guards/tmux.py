@@ -54,7 +54,7 @@ def _socket_is_default(flag: str, value: str, tmux_env: str | None) -> bool:
     own = (tmux_env or "").split(",", 1)[0]
     if flag == "L":
         return value == "default" or (bool(own) and value == os.path.basename(own))
-    if "$TMUX" in value or "${TMUX" in value:
+    if re.search(r"\$\{?TMUX(?![A-Za-z0-9_])", value):
         return True
     if value == "default" or value.endswith("/default"):
         return True

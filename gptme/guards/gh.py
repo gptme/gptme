@@ -11,7 +11,14 @@ from __future__ import annotations
 
 import re
 
-from .shell import Word, simple_commands, split_commands, strip_wrappers, tokenize
+from .shell import (
+    WRAPPERS,
+    Word,
+    simple_commands,
+    split_commands,
+    strip_wrappers,
+    tokenize,
+)
 
 # A standalone ``gh`` word, not part of a longer name (``ghost``, ``gh-cli``).
 GH_MARKER = re.compile(r"(?<![\w.\-])gh(?![\w.\-])")
@@ -40,6 +47,12 @@ def _has_unquoted_dollar_quote(command: str) -> bool:
             quote = "" if ch == '"' else quote
         elif ch in "'\"":
             quote = ch
+        elif ch == "#" and (i == 0 or command[i - 1] in " \t\n;&|()"):
+            # A comment: its quotes are text, and bash ignores it.
+            end = command.find("\n", i)
+            if end < 0:
+                break
+            i = end
         elif ch == "$" and command[i + 1 : i + 2] in ("'", '"'):
             return True
         i += 1
@@ -89,12 +102,11 @@ _API_FIELD_LONG = frozenset({"--field", "--raw-field"})
 _API_FIELD_SHORT = frozenset({"-f", "-F"})
 _API_TEXT_KEYS = frozenset({"body", "title", "message"})
 
-# Programs and shell keywords that run their arguments as a command.
-_TRANSPARENT = frozenset(
+# Programs and shell keywords that run their arguments as a command: every
+# wrapper the tokenizer can see through, plus shells and shell keywords.
+_TRANSPARENT = frozenset(WRAPPERS) | frozenset(
     {
-        "env", "command", "builtin", "exec", "time", "nohup", "sudo", "doas",
-        "timeout", "nice", "ionice", "stdbuf", "chrt", "taskset", "xargs",
-        "eval", "watch", "sh", "bash", "zsh", "dash", "ksh",
+        "sh", "bash", "zsh", "dash", "ksh",
         "if", "then", "elif", "else", "while", "until", "do", "for", "case",
         "select", "function", "coproc", "!", "{", "}", "[[",
     },

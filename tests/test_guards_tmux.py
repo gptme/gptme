@@ -139,6 +139,9 @@ from gptme.guards import tmux as guard
         "(cat <<'EOF') | sh\ntmux kill-server\nEOF",
         "bash <<'EOF' && echo ok\ntmux kill-server\nEOF",
         "bash <<'EOF' \"$(date)\"\ntmux kill-server\nEOF",
+        # A substitution in a later pipeline stage keeps the stage with the shell.
+        "cat <<'EOF' | bash -s \"$(date)\"\ntmux kill-server\nEOF",
+        "cat <<'EOF' | sh | cat \"$(date)\"\ntmux kill-server\nEOF",
         "coproc tmux kill-server",
         # A socket flag in part of a pattern does not exclude the real server.
         "pkill -f 'tmux| -L scratch'",
@@ -311,3 +314,9 @@ def test_case_insensitive_matching_still_denies(command: str) -> None:
 )
 def test_killall_matches_whole_names_unless_regexp(command, denied):
     assert (guard.detect(command) is not None) is denied
+
+
+def test_tmux_tmpdir_socket_is_not_the_default_server() -> None:
+    assert guard.detect('tmux -S "$TMUX_TMPDIR/scratch.sock" kill-server') is None
+    assert guard.detect('tmux -S "$TMUX" kill-server') is not None
+    assert guard.detect('tmux -S "${TMUX%%,*}" kill-server') is not None

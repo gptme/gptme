@@ -303,3 +303,14 @@ def test_guardrail_hook_enforces_the_shared_rules(monkeypatch, tmp_path):
     assert "[rule: tmux-kill-server]" in str(denied.message)
     allowed = ToolUse("shell", [], "tmux -L scratch kill-server")
     assert guardrail_hook(allowed, workspace=tmp_path) is None
+
+
+@pytest.mark.parametrize("argv", [[], ["--format", "cladue"], ["--format=nope"]])
+def test_click_guard_check_bad_format_fails_open(argv: list[str]) -> None:
+    """The click route must exit 1, never click's usage-error 2 (= block)."""
+    from click.testing import CliRunner
+
+    from gptme.cli.cmd_guard import guard
+
+    result = CliRunner().invoke(guard, ["check", *argv], input="{}")
+    assert result.exit_code == 1, result.output

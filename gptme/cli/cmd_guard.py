@@ -9,7 +9,6 @@ import sys
 
 import click
 
-from ..guards.adapters import FORMATS
 from ..guards.adapters import main as guard_main
 
 
@@ -18,8 +17,13 @@ def guard():
     """Pre-execution command guards."""
 
 
-@guard.command("check")
-@click.option("--format", "fmt", type=click.Choice(FORMATS), required=True)
-def check(fmt: str):
-    """Answer a harness PreToolUse hook (JSON on stdin)."""
-    sys.exit(guard_main(["--format", fmt]))
+@guard.command("check", context_settings={"ignore_unknown_options": True})
+@click.argument("args", nargs=-1, type=click.UNPROCESSED)
+def check(args: tuple[str, ...]):
+    """Answer a harness PreToolUse hook (JSON on stdin); see --format claude|codex|agy.
+
+    Arguments go to the same parser as the fast path in ``util_entry``, which
+    fails open with exit 1 on a bad ``--format``: click's own usage errors exit 2,
+    and harnesses read 2 as "block this tool call".
+    """
+    sys.exit(guard_main(list(args)))

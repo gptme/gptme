@@ -509,10 +509,11 @@ def tokenize(command: str) -> list[str] | None:
     heredocs: list[tuple[str, bool, bool, int]] = []
     i, n = 0, len(command)
     cmd_start = 0  # where the current command's tokens begin
+    pipe_start = 0  # where the current pipeline's tokens begin
 
     def substitute(start: int) -> int | None:
         """Queue the substitution at *start* as a subshell; return its end."""
-        nonlocal cmd_start
+        nonlocal cmd_start, pipe_start
         end = _substitution_end(command, start)
         if end is None:
             return None
@@ -521,13 +522,20 @@ def tokenize(command: str) -> list[str] | None:
         if inner is None:
             return None
         subshell = [Op("("), *inner, Op(")"), Op("&&")]
-        tokens[cmd_start:cmd_start] = subshell
-        # Heredocs of this command moved along with it.
+        # Before the whole pipeline: splicing in front of a later stage would
+        # cut it in two, hiding the shell that a heredoc feeds.
+        tokens[pipe_start:pipe_start] = subshell
+        # Heredocs of this pipeline moved along with it.
         pending[:] = [
-            (*item[:3], item[3] + len(subshell) if item[3] >= cmd_start else item[3])
+            (*item[:3], item[3] + len(subshell) if item[3] >= pipe_start else item[3])
             for item in pending
         ]
+        heredocs[:] = [
+            (*item[:3], item[3] + len(subshell) if item[3] >= pipe_start else item[3])
+            for item in heredocs
+        ]
         cmd_start += len(subshell)
+        pipe_start += len(subshell)
         return end
 
     def end_word() -> None:
@@ -592,6 +600,8 @@ def tokenize(command: str) -> list[str] | None:
             if not (isinstance(last, Op) and last in ("|", "|&", "&&", "||")):
                 tokens.append(Op(";"))
             cmd_start = len(tokens)
+            if not (isinstance(last, Op) and last in _PIPELINE_OPS):
+                pipe_start = cmd_start
             i += 1
             for delimiter, strip_tabs, quoted, at in pending:
                 body, terminated, i = _heredoc_body(command, i, delimiter, strip_tabs)
@@ -629,6 +639,8 @@ def tokenize(command: str) -> list[str] | None:
             op = next(o for o in _OPERATORS if command.startswith(o, i))
             tokens.append(Op(op))
             cmd_start = len(tokens)
+            if op not in _PIPELINE_OPS:
+                pipe_start = cmd_start
             i += len(op)
         else:
             word.append(c)
