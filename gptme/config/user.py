@@ -769,12 +769,14 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         for section in layer_doc:
             section_origin[str(section)] = layer_path
 
-    def _blame(section: str, key: str | None = None) -> str:
-        """Name the layer that supplies ``section`` (or ``section.key``)."""
-        if key is not None:
+    def _blame(section: str, *keys: str) -> str:
+        """Name the layer that supplies ``section`` (or ``section.key...``)."""
+        if keys:
             for layer_path, layer_doc in reversed(layers):
-                table = layer_doc.get(section)
-                if isinstance(table, dict) and key in table:
+                node: Any = layer_doc.get(section)
+                for k in keys:
+                    node = node.get(k) if isinstance(node, dict) else None
+                if node is not None:
                     return layer_path
         return section_origin.get(section, str(path_with_tilde(config_file)))
 
@@ -791,13 +793,14 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
                 f"Invalid config {_blame(section, key)}: {exc}"
             ) from exc
 
-    def _check(section: str, key: str, value: Any, kind: str) -> None:
+    def _check(value: Any, kind: str, section: str, *keys: str) -> None:
         """Reject a wrong-typed scalar/table value, naming the layer that set it."""
-        ok = isinstance(value, str) if kind == "string" else isinstance(value, dict)
-        if value is not None and not ok:
+        if value is not None and not isinstance(
+            value, str if kind == "string" else dict
+        ):
             raise InvalidConfigError(
-                f"Invalid config {_blame(section, key)}: {section}.{key} must be"
-                f" a {kind}, got {type(value).__name__}"
+                f"Invalid config {_blame(section, *keys)}: {'.'.join((section, *keys))}"
+                f" must be a {kind}, got {type(value).__name__}"
             )
 
     def _blame_model_key(model_id: str, key: str) -> str:
@@ -845,17 +848,11 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     prompt_fields = _filter_known_fields(UserPromptConfig, prompt_data, "prompt")
     prompt_fields["files"] = _str_list("prompt", "files", prompt_fields)
     for key in ("about_user", "response_preference"):
-        _check("prompt", key, prompt_fields.get(key), "string")
+        _check(prompt_fields.get(key), "string", "prompt", key)
     project_prompts = prompt_fields.get("project")
-    _check("prompt", "project", project_prompts, "table")
-    if isinstance(project_prompts, dict):
-        for name, text in project_prompts.items():
-            if not isinstance(text, str):
-                raise InvalidConfigError(
-                    f"Invalid config {_blame('prompt', 'project')}:"
-                    f" prompt.project.{name} must be a string,"
-                    f" got {type(text).__name__}"
-                )
+    _check(project_prompts, "table", "prompt", "project")
+    for name, text in (project_prompts or {}).items():
+        _check(text, "string", "prompt", "project", name)
     prompt = UserPromptConfig(**prompt_fields)
 
     # Parse [user] section (validate it's a dict in case of e.g. user = "Erik")
@@ -865,7 +862,7 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         user_data = {}
     user_fields = _filter_known_fields(UserIdentityConfig, user_data, "user")
     for key in ("name", "about", "response_preference", "avatar"):
-        _check("user", key, user_fields.get(key), "string")
+        _check(user_fields.get(key), "string", "user", key)
     user_identity = UserIdentityConfig(**user_fields)
 
     # Backward compat: if about/response_preference not set in [user],
@@ -1045,12 +1042,7 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     if plugin_data := config.pop("plugin", None):
         if isinstance(plugin_data, dict):
             for name, section in plugin_data.items():
-                if not isinstance(section, dict):
-                    raise InvalidConfigError(
-                        f"Invalid config {_blame('plugin', name)}:"
-                        f" plugin.{name} must be a table,"
-                        f" got {type(section).__name__}"
-                    )
+                _check(section, "table", "plugin", name)
             plugin_config = plugin_data
 
     unknown = set(config)

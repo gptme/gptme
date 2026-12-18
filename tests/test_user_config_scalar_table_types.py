@@ -111,3 +111,17 @@ def test_empty_and_missing_user_strings_and_tables_still_load(config_file: Path)
     cfg = load_user_config(str(config_file))
     assert cfg.user.name == "User"
     assert cfg.prompt.project == {}
+
+
+def test_bad_project_prompt_blames_the_layer_that_set_it(config_file: Path):
+    """A valid entry in config.local.toml must not draw the blame for a bad
+    entry in config.toml; both survive the merge under the same table."""
+    config_file.write_text("[prompt.project]\nbad = 5\n", encoding="utf-8")
+    local = config_file.with_name("config.local.toml")
+    local.write_text('[prompt.project]\ngood = "ok"\n', encoding="utf-8")
+    with pytest.raises(InvalidConfigError) as exc:
+        load_user_config(str(config_file))
+    msg = str(exc.value)
+    assert str(path_with_tilde(config_file)) in msg
+    assert str(path_with_tilde(local)) not in msg
+    assert "prompt.project.bad must be a string" in msg
