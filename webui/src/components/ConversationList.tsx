@@ -567,7 +567,7 @@ export const ConversationList: FC<Props> = ({
     <div
       ref={scrollContainerRef}
       data-testid="conversation-list"
-      className="h-full space-y-2 overflow-y-auto overflow-x-hidden"
+      className="h-full space-y-1 overflow-y-auto overflow-x-hidden"
     >
       {(searchVisible || (!isLoading && !isError && conversations.length > 0)) && (
         <div className="sticky top-0 z-20 bg-background/95 px-2 pb-1 pt-2 backdrop-blur supports-[backdrop-filter]:bg-background/60">
@@ -731,7 +731,7 @@ export const ConversationList: FC<Props> = ({
             >
               {group}
             </div>
-            <div className="space-y-2 px-2">
+            <div className="space-y-1 px-2">
               {items.map((conv) => {
                 const ext = conv._externalSession;
                 if (ext) {
@@ -787,7 +787,7 @@ export const ConversationList: FC<Props> = ({
           </div>
         ))}
       {!isLoading && !isError && sortBy !== 'recent' && (
-        <div className="space-y-2 px-2">
+        <div className="space-y-1 px-2">
           {sortedRealConversations.map((conv) => (
             <ConversationItem
               key={conv.serverId ? `${conv.serverId}:${conv.id}` : conv.id}
@@ -865,7 +865,7 @@ export const ConversationList: FC<Props> = ({
             <BookOpen className="h-3 w-3" />
             Getting Started
           </div>
-          <div className="space-y-2 px-2">
+          <div className="space-y-1 px-2">
             {filteredDemos.map((conv) => (
               <ConversationItem
                 key={conv.id}
