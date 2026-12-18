@@ -11,10 +11,10 @@
 <meta property="og:type" content="website" />
 <meta property="og:url" content="https://gptme.org/docs/acp.html" />
 <meta property="og:site_name" content="gptme" />
-<meta property="og:description" content="gptme implements the Agent Client Protocol (ACP), allowing it to be used as a coding agent from any ACP-compatible editor such as Zed and JetBrains IDEs. This enables a seamless integration where y..." />
+<meta property="og:description" content="Use gptme from an editor such as Zed or a JetBrains IDE through the Agent Client Protocol (ACP). Your editor launches gptme as a subprocess and communicates with it over standard input and output. ..." />
 <meta property="og:image" content="https://gptme.org/media/logo.png" />
 <meta property="og:image:alt" content="gptme logo" />
-<meta name="description" content="gptme implements the Agent Client Protocol (ACP), allowing it to be used as a coding agent from any ACP-compatible editor such as Zed and JetBrains IDEs. This enables a seamless integration where y..." />
+<meta name="description" content="Use gptme from an editor such as Zed or a JetBrains IDE through the Agent Client Protocol (ACP). Your editor launches gptme as a subprocess and communicates with it over standard input and output. ..." />
 
     <title>ACP &#8212; gptme</title>
 
@@ -599,19 +599,12 @@
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#installation">Installation</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#usage">Usage</a><ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#running-the-agent">Running the Agent</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#id2">ACP Agent Registry</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#editor-integration">Editor Integration</a></li>
-</ul>
-</li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#architecture">Architecture</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#protocol-methods">Protocol Methods</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#editor-integration">Editor Integration</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#configuration">Configuration</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#capabilities">Capabilities</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#development-roadmap">Development Roadmap</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#tool-calls-and-permissions">Tool calls and permissions</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#sessions">Sessions</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#protocol-methods">Protocol Methods</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#troubleshooting">Troubleshooting</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#related">Related</a></li>
 </ul>
             </nav>
         </div>
@@ -625,225 +618,130 @@
                   
   <section id="acp">
 <span id="id1"></span><h1>ACP<a class="headerlink" href="#acp" title="Link to this heading">#</a></h1>
-<p>gptme implements the <a class="reference external" href="https://github.com/agentclientprotocol/agent-client-protocol">Agent Client Protocol (ACP)</a>, allowing it to be used as a coding agent from any ACP-compatible editor such as <a class="reference external" href="https://zed.dev/">Zed</a> and JetBrains IDEs.</p>
-<p>This enables a seamless integration where your editor can leverage gptme’s powerful toolset (code execution, file editing, web browsing, etc.) directly within your development workflow.</p>
-<div class="admonition note">
-<p class="admonition-title">Note</p>
-<p>ACP support is currently in development. Phase 1 (basic integration) is complete.
-Future phases will add tool call reporting, session persistence, and enhanced features.</p>
-</div>
+<p>Use gptme from an editor such as Zed or a JetBrains IDE through the
+<a class="reference external" href="https://agentclientprotocol.com/">Agent Client Protocol (ACP)</a>.
+Your editor launches gptme as a subprocess and communicates with it over
+standard input and output. You can follow the response as it streams,
+review tool calls, approve edits, and reopen saved conversations.</p>
 <section id="installation">
 <h2>Installation<a class="headerlink" href="#installation" title="Link to this heading">#</a></h2>
-<p><strong>Quickest (no install required)</strong></p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uvx<span class="w"> </span>gptme-acp
-</pre></div>
-</div>
-<p><code class="docutils literal notranslate"><span class="pre">gptme-acp</span></code> is a thin shim package that pulls in <code class="docutils literal notranslate"><span class="pre">gptme[acp]</span></code> and exposes the ACP server as its default executable.  This is the form used by editor integrations and the <a class="reference external" href="https://github.com/agentclientprotocol/registry">ACP agent registry</a>.</p>
-<p><strong>Persistent install via pipx</strong></p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pipx<span class="w"> </span>install<span class="w"> </span>gptme-acp
-gptme-acp
-</pre></div>
-</div>
-<p><strong>Direct install of gptme with the acp extra</strong></p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pipx<span class="w"> </span>install<span class="w"> </span><span class="s1">'gptme[acp]'</span>
-gptme-acp
-</pre></div>
-</div>
+<p>Configure your editor to run <code class="docutils literal notranslate"><span class="pre">uvx</span> <span class="pre">gptme-acp</span></code>. The
+<a class="reference external" href="https://pypi.org/project/gptme-acp/">gptme-acp package</a> installs
+<code class="docutils literal notranslate"><span class="pre">gptme[acp]</span></code> and provides the agent command.</p>
+<p>For a persistent installation, run <code class="docutils literal notranslate"><span class="pre">pipx</span> <span class="pre">install</span> <span class="pre">gptme-acp</span></code> and use
+<code class="docutils literal notranslate"><span class="pre">gptme-acp</span></code> as the command with no arguments. If you already have
+<code class="docutils literal notranslate"><span class="pre">gptme[acp]</span></code> installed, use <code class="docutils literal notranslate"><span class="pre">gptme-acp</span></code> or <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">gptme.acp</span></code>
+from that environment.</p>
 </section>
-<section id="usage">
-<h2>Usage<a class="headerlink" href="#usage" title="Link to this heading">#</a></h2>
-<section id="running-the-agent">
-<h3>Running the Agent<a class="headerlink" href="#running-the-agent" title="Link to this heading">#</a></h3>
-<p>Start the gptme ACP agent:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Recommended: via the gptme-acp shim (no install needed)</span>
-uvx<span class="w"> </span>gptme-acp
-
-<span class="c1"># Or directly if gptme[acp] is installed</span>
-gptme-acp
-
-<span class="c1"># Or via module</span>
-python<span class="w"> </span>-m<span class="w"> </span>gptme.acp
-</pre></div>
-</div>
-<p>The agent communicates via stdio using the ACP protocol, making it compatible with any ACP client.</p>
-</section>
-<section id="id2">
-<h3>ACP Agent Registry<a class="headerlink" href="#id2" title="Link to this heading">#</a></h3>
-<p>gptme can be discovered and launched automatically by ACP-compatible editors via the <a class="reference external" href="https://github.com/agentclientprotocol/registry">ACP agent registry</a>.  The registry entry uses the <code class="docutils literal notranslate"><span class="pre">gptme-acp</span></code> package:</p>
+<section id="editor-integration">
+<h2>Editor Integration<a class="headerlink" href="#editor-integration" title="Link to this heading">#</a></h2>
+<p><strong>Zed</strong></p>
+<p>Add this entry to your Zed settings, merging it into any existing
+<code class="docutils literal notranslate"><span class="pre">agent_servers</span></code> object. Then start a gptme thread in the Agent Panel.
+See <a class="reference external" href="https://zed.dev/docs/ai/external-agents">Zed’s external agent settings</a>.</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-<span class="w">  </span><span class="nt">"package"</span><span class="p">:</span><span class="w"> </span><span class="s2">"gptme-acp"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"launch"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"uvx"</span><span class="p">}</span>
+<span class="w">  </span><span class="nt">"agent_servers"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"gptme"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"custom"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"command"</span><span class="p">:</span><span class="w"> </span><span class="s2">"uvx"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"args"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"gptme-acp"</span><span class="p">]</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </pre></div>
 </div>
-<p>The separate <code class="docutils literal notranslate"><span class="pre">gptme-acp</span></code> package is necessary because the registry only supports launching the default executable of a plain PyPI package name — extras-qualified specs (<code class="docutils literal notranslate"><span class="pre">gptme[acp]</span></code>) and <code class="docutils literal notranslate"><span class="pre">--from</span></code> flags are not supported.</p>
-</section>
-<section id="editor-integration">
-<h3>Editor Integration<a class="headerlink" href="#editor-integration" title="Link to this heading">#</a></h3>
-<p><strong>Zed Editor</strong></p>
-<p>Zed has native ACP support. To use gptme as your coding agent:</p>
-<ol class="arabic simple">
-<li><p>Install gptme with ACP support</p></li>
-<li><p>Configure Zed to use gptme as the agent command</p></li>
-<li><p>The agent will be available in Zed’s agent panel</p></li>
-</ol>
 <p><strong>JetBrains IDEs</strong></p>
-<p>JetBrains IDEs with ACP plugin support can integrate with gptme similarly. Configure the plugin to use <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">gptme.acp</span></code> as the agent command.</p>
-</section>
-</section>
-<section id="architecture">
-<h2>Architecture<a class="headerlink" href="#architecture" title="Link to this heading">#</a></h2>
-<p>The ACP implementation in gptme consists of:</p>
-<dl class="simple">
-<dt><strong>GptmeAgent</strong></dt><dd><p>The main agent class implementing the ACP interface. It:</p>
-<ul class="simple">
-<li><p>Handles <code class="docutils literal notranslate"><span class="pre">initialize</span></code> to set up the gptme environment</p></li>
-<li><p>Creates sessions via <code class="docutils literal notranslate"><span class="pre">new_session</span></code> with proper logging</p></li>
-<li><p>Processes prompts through gptme’s chat infrastructure</p></li>
-<li><p>Streams responses back to the client</p></li>
-</ul>
-</dd>
-<dt><strong>Session Management</strong></dt><dd><p>Each ACP session maps to a gptme conversation with:</p>
-<ul class="simple">
-<li><p>Isolated log directory</p></li>
-<li><p>Working directory context</p></li>
-<li><p>Full tool access (code execution, file editing, etc.)</p></li>
-</ul>
-</dd>
-</dl>
-</section>
-<section id="protocol-methods">
-<h2>Protocol Methods<a class="headerlink" href="#protocol-methods" title="Link to this heading">#</a></h2>
-<p>The agent implements the following ACP methods:</p>
-<dl>
-<dt><strong>initialize</strong></dt><dd><p>Negotiates protocol version and initializes gptme. Called once when a client connects.</p>
-</dd>
-<dt><strong>new_session</strong></dt><dd><p>Creates a new gptme session with:</p>
-<ul class="simple">
-<li><p>Unique session ID</p></li>
-<li><p>Working directory context</p></li>
-<li><p>Initial system prompts and tool configuration</p></li>
-</ul>
-<p>Every call starts a fresh conversation, even in a workspace that already
-has sessions, so several chats can share one workspace. Resuming an
-earlier conversation goes through <code class="docutils literal notranslate"><span class="pre">load_session</span></code>.</p>
-</dd>
-<dt><strong>load_session</strong></dt><dd><p>Resumes an earlier conversation by its ID. <code class="docutils literal notranslate"><span class="pre">initialize</span></code> advertises the
-<code class="docutils literal notranslate"><span class="pre">loadSession</span></code> capability, so clients such as Zed can offer to reopen a
-thread. Before responding, the agent replays the conversation’s user and
-assistant messages as <code class="docutils literal notranslate"><span class="pre">session/update</span></code> notifications. System messages,
-including tool output, are not replayed. <code class="docutils literal notranslate"><span class="pre">cwd</span></code> sets the session’s
-workspace and defaults to the conversation’s saved workspace.
-<code class="docutils literal notranslate"><span class="pre">mcp_servers</span></code> connects host MCP servers, as in <code class="docutils literal notranslate"><span class="pre">new_session</span></code>.
-<code class="docutils literal notranslate"><span class="pre">list_sessions</span></code> lists the conversations available to load, and is
-advertised through <code class="docutils literal notranslate"><span class="pre">sessionCapabilities.list</span></code>.</p>
-</dd>
-<dt><strong>prompt</strong></dt><dd><p>Handles user prompts by:</p>
-<ol class="arabic simple">
-<li><p>Converting ACP content to gptme messages</p></li>
-<li><p>Running through gptme’s chat step</p></li>
-<li><p>Streaming responses via <code class="docutils literal notranslate"><span class="pre">session/update</span></code></p></li>
-<li><p>Returning completion status</p></li>
-</ol>
-</dd>
-</dl>
+<p>In <a class="reference external" href="https://www.jetbrains.com/help/ai-assistant/acp.html">AI Assistant’s ACP settings</a>,
+add gptme to <code class="docutils literal notranslate"><span class="pre">agent_servers</span></code> in <code class="docutils literal notranslate"><span class="pre">~/.jetbrains/acp.json</span></code>. Use the path
+to your <code class="docutils literal notranslate"><span class="pre">uvx</span></code> executable for <code class="docutils literal notranslate"><span class="pre">command</span></code> and <code class="docutils literal notranslate"><span class="pre">[&quot;gptme-acp&quot;]</span></code> for <code class="docutils literal notranslate"><span class="pre">args</span></code>.
+Select gptme in AI Chat.</p>
 </section>
 <section id="configuration">
 <h2>Configuration<a class="headerlink" href="#configuration" title="Link to this heading">#</a></h2>
-<p>The ACP agent uses gptme’s standard configuration. You can customize:</p>
-<ul class="simple">
-<li><p><strong>Model</strong>: Set via <code class="docutils literal notranslate"><span class="pre">GPTME_MODEL</span></code> environment variable or config</p></li>
-<li><p><strong>Tools</strong>: All gptme tools are available by default</p></li>
-<li><p><strong>Working Directory</strong>: Inherited from the <code class="docutils literal notranslate"><span class="pre">new_session</span></code> request</p></li>
-</ul>
-<p>Example configuration in <code class="docutils literal notranslate"><span class="pre">~/.config/gptme/config.toml</span></code>:</p>
+<p>Configure your <a class="reference internal" href="providers.html"><span class="doc">provider</span></a> before starting the agent.
+gptme reads its <a class="reference internal" href="config.html"><span class="doc">standard configuration</span></a> and the environment
+the editor passes to the subprocess. To choose a model and restrict the
+built-in tools, for example, put the following in <code class="docutils literal notranslate"><span class="pre">~/.config/gptme/config.toml</span></code>:</p>
 <div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[models]</span>
 <span class="n">default</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"anthropic/claude-sonnet-4-6"</span>
 
 <span class="k">[env]</span>
-<span class="c1"># Tools are auto-confirmed in ACP mode.</span>
-<span class="c1"># Restrict which tools are available, if needed:</span>
-<span class="n">TOOL_ALLOWLIST</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"ipython,shell,patch,save"</span>
+<span class="n">TOOL_ALLOWLIST</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"read,patch,save"</span>
 </pre></div>
 </div>
+<p>Use <code class="docutils literal notranslate"><span class="pre">/tools</span></code> in the chat to see which tools are available. The editor
+can also supply <a class="reference internal" href="mcp.html#mcp"><span class="std std-ref">MCP</span></a> servers for an individual session.</p>
 </section>
-<section id="capabilities">
-<h2>Capabilities<a class="headerlink" href="#capabilities" title="Link to this heading">#</a></h2>
-<p>Through ACP, gptme provides:</p>
+<section id="tool-calls-and-permissions">
+<h2>Tool calls and permissions<a class="headerlink" href="#tool-calls-and-permissions" title="Link to this heading">#</a></h2>
+<p>The editor receives a separate update for each tool call, with its status
+and output. A rejected call is marked as failed and does not run.</p>
 <ul class="simple">
-<li><p><strong>Code Execution</strong>: Run Python and shell commands</p></li>
-<li><p><strong>File Operations</strong>: Read, write, and patch files</p></li>
-<li><p><strong>Web Browsing</strong>: Search and read web pages</p></li>
-<li><p><strong>Context Awareness</strong>: Workspace and project understanding</p></li>
-<li><p><strong>Conversation Memory</strong>: Persistent session history</p></li>
+<li><p><strong>Default</strong> asks the editor for permission when a tool needs confirmation.
+You can allow or reject the call once, or remember the decision for that
+kind of tool call in the current session.</p></li>
+<li><p><strong>Auto</strong> skips permission prompts. Use it only when you trust the agent
+to run the available tools without asking, including file edits and shell
+commands.</p></li>
 </ul>
 </section>
-<section id="development-roadmap">
-<h2>Development Roadmap<a class="headerlink" href="#development-roadmap" title="Link to this heading">#</a></h2>
-<p><strong>Phase 1: Basic Integration</strong> ✅ Complete</p>
-<blockquote>
-<div><ul class="simple">
-<li><p>Agent initialization and session creation</p></li>
-<li><p>Prompt handling with response streaming</p></li>
-<li><p>Full tool access through gptme</p></li>
-</ul>
-</div></blockquote>
-<p><strong>Phase 2: Tool Call Reporting</strong> 🚧 In Progress</p>
-<blockquote>
-<div><ul class="simple">
-<li><p>Report tool executions to client</p></li>
-<li><p>Permission request workflow</p></li>
-<li><p>Status lifecycle tracking</p></li>
-</ul>
-</div></blockquote>
-<p><strong>Phase 3: Session Persistence</strong> 🚧 In Progress</p>
-<blockquote>
-<div><ul class="simple">
-<li><p>Save and restore sessions</p></li>
-<li><p>Cancellation support</p></li>
-<li><p>Session metadata management</p></li>
-</ul>
-</div></blockquote>
-<p><strong>Phase 4: Polish &amp; Documentation</strong> 🚧 Current</p>
-<blockquote>
-<div><ul class="simple">
-<li><p>Comprehensive documentation</p></li>
-<li><p>Example configurations</p></li>
-<li><p>Integration guides</p></li>
-</ul>
-</div></blockquote>
-<p>See <a class="reference external" href="https://github.com/gptme/gptme/issues/977">Issue #977</a> for implementation progress.</p>
+<section id="sessions">
+<h2>Sessions<a class="headerlink" href="#sessions" title="Link to this heading">#</a></h2>
+<p>Start a new chat for each task. Several chats can share the same workspace
+without sharing conversation history. gptme saves conversations on disk,
+so you can reopen a thread after restarting the editor.</p>
+<p>When you reopen a thread, the editor receives the visible user and assistant
+messages in order. The replay excludes hidden messages, system prompts, and
+tool output. Cancelling a turn stops further generation and tool calls.
+It does not undo changes a tool has already made.</p>
+</section>
+<section id="protocol-methods">
+<h2>Protocol Methods<a class="headerlink" href="#protocol-methods" title="Link to this heading">#</a></h2>
+<p>For ACP client developers, the main requests and notifications are:</p>
+<dl class="simple">
+<dt><code class="docutils literal notranslate"><span class="pre">initialize</span></code></dt><dd><p>Advertises <code class="docutils literal notranslate"><span class="pre">loadSession</span></code> and <code class="docutils literal notranslate"><span class="pre">sessionCapabilities.list</span></code>.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">session/new</span></code></dt><dd><p>Creates a fresh conversation in <code class="docutils literal notranslate"><span class="pre">cwd</span></code> and returns its session ID.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">session/list</span></code></dt><dd><p>Lists active and saved conversations. Pass <code class="docutils literal notranslate"><span class="pre">cwd</span></code> to filter by workspace.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">session/load</span></code></dt><dd><p>Restores a conversation by ID and replays its history through
+<code class="docutils literal notranslate"><span class="pre">session/update</span></code> before responding. Supply the session’s MCP servers
+when reopening a saved conversation, just as for <code class="docutils literal notranslate"><span class="pre">session/new</span></code>.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">session/set_mode</span></code></dt><dd><p>Switches between <code class="docutils literal notranslate"><span class="pre">default</span></code> and <code class="docutils literal notranslate"><span class="pre">auto</span></code> for the session.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">session/prompt</span></code></dt><dd><p>Streams assistant text and tool activity through <code class="docutils literal notranslate"><span class="pre">session/update</span></code>.
+Each <code class="docutils literal notranslate"><span class="pre">tool_call</span></code> starts with status <code class="docutils literal notranslate"><span class="pre">in_progress</span></code>. A
+<code class="docutils literal notranslate"><span class="pre">tool_call_update</span></code> with the same ID reports <code class="docutils literal notranslate"><span class="pre">completed</span></code> or <code class="docutils literal notranslate"><span class="pre">failed</span></code>
+and carries the tool’s output. The prompt response includes a stop reason.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">session/request_permission</span></code></dt><dd><p>Sent by the agent to ask the client to approve or reject a tool call.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">session/cancel</span></code></dt><dd><p>Interrupts the current turn. The pending prompt returns <code class="docutils literal notranslate"><span class="pre">cancelled</span></code>.
+The worker checks for cancellation between tokens, tool calls, and steps.</p>
+</dd>
+</dl>
 </section>
 <section id="troubleshooting">
 <h2>Troubleshooting<a class="headerlink" href="#troubleshooting" title="Link to this heading">#</a></h2>
-<dl class="simple">
-<dt><strong>“agent-client-protocol package not installed”</strong></dt><dd><p>Install with: <code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">'gptme[acp]'</span></code></p>
-</dd>
-</dl>
-<p><strong>Agent not responding</strong></p>
+<p><strong>The editor cannot start gptme</strong></p>
 <blockquote>
-<div><ul class="simple">
-<li><p>Check that gptme is properly configured</p></li>
-<li><p>Verify your model API keys are set</p></li>
-<li><p>Check stderr for error messages (ACP uses stdout for protocol)</p></li>
-</ul>
+<div><p>Check that the editor can find <code class="docutils literal notranslate"><span class="pre">uvx</span></code> or <code class="docutils literal notranslate"><span class="pre">gptme-acp</span></code> on its path.
+Use an absolute path if the editor starts with a different environment
+from your shell.</p>
 </div></blockquote>
-<p><strong>Tool execution not working</strong></p>
+<p><strong>The agent starts but does not respond</strong></p>
 <blockquote>
-<div><ul class="simple">
-<li><p>Ensure tools are not blocked by configuration</p></li>
-<li><p>Check working directory permissions</p></li>
-</ul>
+<div><p>Check the provider credentials available to the editor and inspect the
+agent’s standard error for diagnostics. Running <code class="docutils literal notranslate"><span class="pre">gptme-acp</span></code> directly
+in a terminal waits for ACP messages on standard input.</p>
 </div></blockquote>
-</section>
-<section id="related">
-<h2>Related<a class="headerlink" href="#related" title="Link to this heading">#</a></h2>
-<ul class="simple">
-<li><p><a class="reference internal" href="agents.html"><span class="doc">Agents</span></a> - Creating custom AI agents with gptme</p></li>
-<li><p><a class="reference internal" href="mcp.html#mcp"><span class="std std-ref">MCP</span></a> - Model Context Protocol integration</p></li>
-<li><p><a class="reference internal" href="config.html"><span class="doc">Configuration</span></a> - gptme configuration options</p></li>
-<li><p><a class="reference internal" href="tools.html"><span class="doc">Tools</span></a> - Available tools in gptme</p></li>
-</ul>
+<p><strong>A tool does not run</strong></p>
+<blockquote>
+<div><p>Check <code class="docutils literal notranslate"><span class="pre">/tools</span></code>, the session’s permission decisions, and the workspace’s
+file permissions. See <a class="reference internal" href="tools.html"><span class="doc">Tools</span></a> for individual tool requirements.</p>
+</div></blockquote>
 </section>
 </section>
 
@@ -895,19 +793,12 @@ advertised through <code class="docutils literal notranslate"><span class="pre">
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#installation">Installation</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#usage">Usage</a><ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#running-the-agent">Running the Agent</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#id2">ACP Agent Registry</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#editor-integration">Editor Integration</a></li>
-</ul>
-</li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#architecture">Architecture</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#protocol-methods">Protocol Methods</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#editor-integration">Editor Integration</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#configuration">Configuration</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#capabilities">Capabilities</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#development-roadmap">Development Roadmap</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#tool-calls-and-permissions">Tool calls and permissions</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#sessions">Sessions</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#protocol-methods">Protocol Methods</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#troubleshooting">Troubleshooting</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#related">Related</a></li>
 </ul>
   </nav></div>
 
