@@ -209,14 +209,15 @@ _FISH_FUNCTION = re.compile(
 _FISH_EXPORT_COMPUTED = re.compile(
     r"\bexport[ \t]+(?:[^\s;()&|]+[ \t]+)*[^\s=;()&|]*\("
 )
-# fish decodes `\xHH`, `\uHHHH`, `\UHHHHHHHH` and octal escapes in an
-# unquoted word, but shlex does not (`fish_\x74race` reads as `fish_x74race`).
-# A name word holding one may spell `fish_trace`; refuse it for every command
-# that binds a name. `export` and `read` bind every NAME argument, and an
-# option value can precede the name (`read -P p fish_\x74race`), so scan the
-# whole rest of the command rather than the first name. Over-matching a value
-# only adds a refusal.
-_FISH_ESCAPED_NAME = re.compile(r"\b(?:set|setenv|export|read)\b[^;|&\n]*\\[xXuU0-7]")
+# fish decodes `\xHH`, `\uHHHH`, `\UHHHHHHHH` and octal escapes in an unquoted
+# word (and in any keyword made only of letters, digits, quotes and
+# backslashes), but shlex does not: `fish_\x74race`, `f\x6fr`, `s\x65t`,
+# `-\x61` and `--\x61rgument-names` all read differently to us than to fish.
+# Rather than patch each construct, refuse any such escape outside a quoted
+# string. fish decodes none of them inside quotes, so a quoted value
+# (`printf 'a\x41'`) stays allowed. Over-matching only adds a refusal.
+_FISH_QUOTED = re.compile(r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'")
+_FISH_NUMERIC_ESCAPE = re.compile(r"\\[xXuU0-7]")
 
 
 def fish_binds_trace(source: str) -> bool:
@@ -239,6 +240,11 @@ def fish_binds_trace(source: str) -> bool:
     for joiner in ("", " "):
         joined = re.sub(r"\\\n", joiner, source)
         variants |= {joined, re.sub(r"#[^\n]*", "", joined)}
+    # An unbalanced quote leaves its text unstripped, which only adds a refusal.
+    if any(
+        _FISH_NUMERIC_ESCAPE.search(_FISH_QUOTED.sub("", text)) for text in variants
+    ):
+        return True
     variants |= {re.sub(r"[\"'\\]", "", text) for text in variants}
     return any(map(_fish_binds_trace_scan, variants))
 
@@ -259,7 +265,7 @@ def _fish_binds_trace_scan(source: str) -> bool:
             names = [re.sub(r"[\"']", "", raw_name)]
         if any(map(_may_name_fish_trace, names)):
             return True
-    if _FISH_EXPORT_COMPUTED.search(source) or _FISH_ESCAPED_NAME.search(source):
+    if _FISH_EXPORT_COMPUTED.search(source):
         return True
     headers = [m.group(1) for m in _FISH_FUNCTION.finditer(source)]
     headers += _fish_function_headers(source)

@@ -1358,6 +1358,18 @@ def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None
         "fish -c 'echo 1 2 | read x fish_\\x74race; true $API_KEY'",
         "fish -c 'echo 1 | read -P p fish_\\x74race; true $API_KEY'",
         "fish -c 'echo 1 | read -d , fish_\\x74race; true $API_KEY'",
+        # fish decodes escapes in keywords and option words too (the reviewer's
+        # exact commands), so any unquoted numeric escape is refused.
+        "fish -c 'f\\x6fr fish_trace in 1; true $API_KEY; end'",
+        "fish -c 'functi\\x6fn f -a fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'f\\157r fish_trace in 1; true $API_KEY; end'",
+        "fish -c 'f\\u006fr fish_trace in 1; true $API_KEY; end'",
+        "fish -c 'function f -\\x61 fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'function f --\\x61rgument-names fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'function f -\\141 fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 's\\x65t fish_trace 1; true $API_KEY'",
+        "fish -c 'exp\\x6frt fish_trace=1; true $API_KEY'",
+        "fish -c 'f\\x6fr fish_trace in 1; true \"$API_KEY\"; end'",
     ],
 )
 def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:
@@ -1373,6 +1385,9 @@ def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:
         "fish -c 'set -x PATH $PATH /opt/bin'",
         "fish -c 'set -a PATH /opt/bin'",
         "fish -c 'set -q API_KEY'",
+        # fish decodes no escape inside quotes, so a quoted value is just text.
+        "fish -c \"set -l x (printf 'a\\\\x41')\"",
+        "fish -c 'printf \"\\\\x41\"'",
         "fish -c 'set -e API_KEY'",
         "fish -c 'set -n'",
         "fish -c 'set -S PATH'",
