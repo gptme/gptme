@@ -1,5 +1,6 @@
 """Tests for the gptme doctor command."""
 
+import importlib
 import json
 import logging
 import sys
@@ -4048,7 +4049,7 @@ class TestCheckFolderPlugins:
     def test_same_named_plugins_on_different_paths_warn_about_shadowing(
         self, tmp_path, monkeypatch
     ):
-        """Only the first same-named package can load; the second is flagged, not validated."""
+        """Only one same-named package can load; the other is flagged, not validated."""
         a, b = tmp_path / "a", tmp_path / "b"
         self._write(a / "doc_dup_plugin" / "__init__.py", "")
         self._write(b / "doc_dup_plugin" / "__init__.py", "")
@@ -4062,3 +4063,39 @@ class TestCheckFolderPlugins:
         )
         warn = next(r for r in dups if r.status == CheckStatus.WARNING)
         assert "Shadowed" in warn.message
+
+    @pytest.mark.parametrize("src_layout", [False, True])
+    @pytest.mark.parametrize("imported_first", [False, True])
+    def test_same_named_plugins_validate_the_copy_python_imports(
+        self, tmp_path, monkeypatch, src_layout, imported_first
+    ):
+        """The later path wins a fresh import; an already imported copy stays active."""
+        pkg = f"doc_active_{int(src_layout)}{int(imported_first)}"
+        roots = {}
+        for side in ("a", "b"):
+            root = tmp_path / side / pkg
+            if src_layout:
+                self._write(root / "pyproject.toml", "[project]\nname = 'x'\n")
+                root = root / "src" / pkg
+            self._write(root / "__init__.py", "")
+            roots[side] = root
+        active, shadowed = ("a", "b") if imported_first else ("b", "a")
+        # Only the active copy has a (broken) hook: checking the other looks healthy.
+        self._write(roots[active] / "hooks" / "__init__.py", "")
+        self._write(roots[active] / "hooks" / "h.py", "")
+        if imported_first:
+            monkeypatch.syspath_prepend(str(roots["a"].parent))
+            importlib.import_module(pkg)
+
+        paths = [tmp_path / "a", tmp_path / "b"]
+        monkeypatch.setattr(Config, "get_plugin_config", lambda self: (paths, None))
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        found = [r for r in results if r.name == f"Plugin: {pkg} (folder)"]
+        assert len(found) == 2
+        error = next(r for r in found if r.status == CheckStatus.ERROR)
+        assert "missing register()" in _details_blob(error.details)
+        warning = next(r for r in found if r.status == CheckStatus.WARNING)
+        assert f"{tmp_path / shadowed / pkg} is not validated" in warning.message
+        assert str(tmp_path / active / pkg) in warning.message

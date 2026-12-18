@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import click
 from rich.console import Console
@@ -52,6 +52,9 @@ from ..llm import (
 )
 from ..llm.models import PROVIDERS, get_model, is_custom_provider
 from ..llm.validate import OAUTH_PROVIDERS, PROVIDER_DOCS, validate_api_key
+
+if TYPE_CHECKING:
+    from ..plugins import Plugin
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -1969,6 +1972,32 @@ def _import_and_check_registrar(
     return verdict.replace(f"{kind}:", f"{kind}({module_name}):", 1), failed
 
 
+def _is_imported_copy(plugin: "Plugin") -> bool:
+    """Whether Python resolves a folder plugin's package(s) to its own directory.
+
+    Asks the import system instead of assuming an order: discovery prepends to
+    ``sys.path``, so a later configured path wins, unless a live session already
+    imported another copy. Nothing is imported here.
+    """
+    from ..plugins import _is_plugin_dir, _src_layout_packages
+
+    packages = (
+        [plugin.path]
+        if _is_plugin_dir(plugin.path)
+        else _src_layout_packages(plugin.path)
+    )
+    for package in packages:
+        try:
+            spec = importlib.util.find_spec(package.name)
+        except (ImportError, ValueError):
+            return False
+        if spec is None or spec.origin is None:
+            return False
+        if Path(spec.origin).resolve().parent != package.resolve():
+            return False
+    return True
+
+
 def _check_folder_plugins(
     plugin_paths: list[Path],
     enabled: list[str] | None,
@@ -1980,7 +2009,7 @@ def _check_folder_plugins(
     skips plugins excluded by [plugins].enabled without importing them,
     and validates enabled plugins' tool, hook, and command modules in isolation.
     """
-    from ..plugins import Plugin, discover_plugins
+    from ..plugins import discover_plugins
     from ..plugins.entrypoints import _normalize
     from ..tools.base import ToolSpec
 
@@ -1991,7 +2020,7 @@ def _check_folder_plugins(
 
     folder_plugins: list[Plugin] = []
     seen_plugins: set[tuple[str, Path]] = set()
-    seen_names_to_path: dict[str, Path] = {}
+    plugins_by_name: dict[str, list[Plugin]] = {}
 
     for search_path in plugin_paths:
         if not search_path.exists():
@@ -2050,28 +2079,29 @@ def _check_folder_plugins(
             if key in seen_plugins:
                 continue
             seen_plugins.add(key)
-            first = seen_names_to_path.get(fp.name)
-            if first is not None:
-                # Plugin modules import by dotted name, so only the first
-                # package of a given name can be loaded; validating the second
-                # would just re-read the first one's cached modules.
-                results.append(
-                    CheckResult(
-                        name=f"Plugin: {fp.name} (folder)",
-                        status=CheckStatus.WARNING,
-                        message=(
-                            f"Shadowed by same-named plugin at {first}; "
-                            f"{fp.path} is not validated"
-                        ),
-                        fix_hint=(
-                            "Rename one of the plugin packages or remove one "
-                            "path from [plugins].paths"
-                        ),
-                    )
-                )
-                continue
-            seen_names_to_path[fp.name] = fp.path
-            folder_plugins.append(fp)
+            plugins_by_name.setdefault(fp.name, []).append(fp)
+
+    for copies in plugins_by_name.values():
+        # Plugin modules import by dotted name, so only one package of a given
+        # name can load. Validate that one; the others would just re-read it.
+        active = next((fp for fp in copies if _is_imported_copy(fp)), copies[-1])
+        folder_plugins.append(active)
+        results.extend(
+            CheckResult(
+                name=f"Plugin: {fp.name} (folder)",
+                status=CheckStatus.WARNING,
+                message=(
+                    f"Shadowed by same-named plugin at {active.path}; "
+                    f"{fp.path} is not validated"
+                ),
+                fix_hint=(
+                    "Rename one of the plugin packages or remove one "
+                    "path from [plugins].paths"
+                ),
+            )
+            for fp in copies
+            if fp is not active
+        )
 
     if not folder_plugins:
         return results
