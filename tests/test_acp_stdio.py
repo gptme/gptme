@@ -136,6 +136,22 @@ async def test_save_awaits_editor_permission(tmp_path: Path, decision: str) -> N
         assert not target.exists()
 
 
+async def check_echo(
+    conn: ClientSideConnection, editor: Editor, session_id: str, text: str
+) -> None:
+    before = len(editor.updates)
+    result = await conn.prompt(
+        session_id=session_id, prompt=[TextContentBlock(type="text", text=text)]
+    )
+    assert result.stop_reason == "end_turn"
+    reply = "".join(
+        u.content.text
+        for sid, u in editor.updates[before:]
+        if sid == session_id and u.session_update == "agent_message_chunk"
+    )
+    assert f"Echo: {text}" in reply
+
+
 async def test_reopen_one_of_two_threads_after_restart(tmp_path: Path) -> None:
     cwd = str(tmp_path)
     live = Editor()
@@ -143,19 +159,8 @@ async def test_reopen_one_of_two_threads_after_restart(tmp_path: Path) -> None:
         first = await conn.new_session(cwd=cwd, mcp_servers=[])
         second = await conn.new_session(cwd=cwd, mcp_servers=[])
         assert first.session_id != second.session_id
-        for session, text in [(first, "first thread"), (second, "other thread")]:
-            result = await conn.prompt(
-                session_id=session.session_id,
-                prompt=[TextContentBlock(type="text", text=text)],
-            )
-            assert result.stop_reason == "end_turn"
-            reply = "".join(
-                u.content.text
-                for sid, u in live.updates
-                if sid == session.session_id
-                and u.session_update == "agent_message_chunk"
-            )
-            assert f"Echo: {text}" in reply
+        await check_echo(conn, live, first.session_id, "first thread")
+        await check_echo(conn, live, second.session_id, "other thread")
 
     editor = Editor()
     async with agent(tmp_path, editor) as conn:
@@ -177,8 +182,4 @@ async def test_reopen_one_of_two_threads_after_restart(tmp_path: Path) -> None:
         ]
         assert all("other thread" not in text for _, _, text in history)
 
-        result = await conn.prompt(
-            session_id=first.session_id,
-            prompt=[TextContentBlock(type="text", text="continue")],
-        )
-        assert result.stop_reason == "end_turn"
+        await check_echo(conn, editor, first.session_id, "continue")
