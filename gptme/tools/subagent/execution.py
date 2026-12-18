@@ -338,11 +338,15 @@ def _resolve_profile_tools(
     }
     # A real tool the session allowlist excluded is not "unknown"; say so, since
     # the typo/missing-extra hint sends debugging the wrong way.
+    # Only when a session allowlist actually denied the tool: a tool missing for
+    # another reason (missing extra, failed availability check) stays "unknown".
     excluded = {
         pattern
         for pattern in unknown
-        if any(
+        if session_allowlist is not None
+        and any(
             tool_matches_allowlist(t.name, [pattern], t.hints)
+            and not tool_matches_allowlist(t.name, session_allowlist, t.hints)
             for t in get_available_tools()
         )
     }
