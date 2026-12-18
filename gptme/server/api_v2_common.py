@@ -12,6 +12,7 @@ from typing_extensions import NotRequired
 
 from ..config import ChatConfig, Config, get_project_config, load_user_config
 from ..config.models import MCP_SECRET_KEY_RE
+from ..logmanager import LogManager
 from ..message import Message
 from ..util.conversation_ids import conversation_id_error
 from ..util.uri import URI, is_uri
@@ -257,6 +258,29 @@ def _validate_branch(branch: object) -> tuple[flask.Response, int] | None:
     if "/" in branch or ".." in branch or "\\" in branch or "\x00" in branch:
         return flask.jsonify({"error": "Invalid branch name"}), 400
     return None
+
+
+def _request_branch(req_json: dict) -> str | tuple[flask.Response, int]:
+    """Return the request's ``branch``, defaulting to ``main``."""
+    branch = req_json.get("branch", "main")
+    if error := _validate_branch(branch):
+        return error
+    assert isinstance(branch, str)
+    return branch
+
+
+def _load_conversation(
+    conversation_id: str, branch: str = "main"
+) -> LogManager | tuple[flask.Response, int]:
+    """Load a conversation log, or a 404 if the conversation or branch is missing."""
+    try:
+        return LogManager.load(conversation_id, branch=branch, lock=False)
+    except FileNotFoundError:
+        if branch != "main":
+            return flask.jsonify({"error": f"Branch not found: {branch}"}), 404
+        return flask.jsonify(
+            {"error": f"Conversation not found: {conversation_id}"}
+        ), 404
 
 
 def _is_debug_errors_enabled() -> bool:
