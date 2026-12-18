@@ -1274,11 +1274,19 @@ _CREDENTIAL_WORDS = frozenset(
     "credential credentials bearer pat cookie authorization authtoken accesstoken "
     "clientsecret apitoken apisecret secretkey privatekey accesskey dbpassword".split()
 )
-# Slots that also hold a parsed private key ("--tls-pem", "TLS_PEM"). Only for
-# keys: "--ssl-version" or "--tls-wrapper" take ordinary values, or code.
-_KEY_SLOT_WORDS = _CREDENTIAL_WORDS | frozenset("keys pem cert certs ssl tls".split())
-# env words that only look like a key to _CREDENTIAL_NAME_RE
-_NOT_KEY_WORDS = frozenset("monkey monkeys hotkey hotkeys".split())
+# Slots that also hold a parsed private key ("--tls-pem", "TLS_PEM"). "pem",
+# "cert" and "keys" name the key content anywhere in the name ("--pem-bundle");
+# "ssl" and "tls" only as the last word, because "--tls-wrapper" and
+# "--ssl-launcher" take ordinary values, or code.
+_KEY_WORDS = frozenset("keys pem cert certs".split())
+_KEY_PROTOCOL_WORDS = frozenset("ssl tls".split())
+# A key word fused to a prefix, with no boundary to split it off ("SSHKEY").
+# Not a substring search: "MONKEYPATCH", "KEYMAP" and "TURNKEY" name something
+# else, and a positional value there can be code that a shell runs.
+_FUSED_KEY_NAMES = frozenset(
+    "sshkey sshkeys deploykey deploykeys gpgkey gpgkeys jwtkey jwtkeys "
+    "signkey signkeys signingkey signingkeys".split()
+)
 _NON_VALUE_SUFFIXES = frozenset(
     # "header": the value is a whole header, which is matched as a labelled pair
     "command cmd file path dir url uri env var name id type mode header helper "
@@ -1379,9 +1387,16 @@ def _name_words(name: str) -> list[str]:
 
 
 def _is_credential_flag(
-    flag: str, credential_words: frozenset[str] = _CREDENTIAL_WORDS
+    flag: str,
+    credential_words: frozenset[str] = _CREDENTIAL_WORDS,
+    *,
+    last_word_words: frozenset[str] = frozenset(),
 ) -> bool:
-    """True if ``flag`` is named as taking a credential value."""
+    """True if ``flag`` is named as taking a credential value.
+
+    ``last_word_words`` counts only as the last word, for words that name a
+    credential only when they end the name ("--tls-pem", not "--tls-wrapper").
+    """
     m = _FLAG_RE.fullmatch(flag)
     if not m:
         return False
@@ -1396,13 +1411,25 @@ def _is_credential_flag(
         and words[0] not in _SWITCH_PREFIXES
         and words[-1] not in _NON_VALUE_SUFFIXES
         # "auth" counts only as the last word: "--auth-hook" can name code
-        and (words[-1] == "auth" or not credential_words.isdisjoint(words))
+        and (
+            words[-1] == "auth"
+            or words[-1] in last_word_words
+            or not credential_words.isdisjoint(words)
+        )
     )
 
 
 def _is_key_slot_flag(flag: str) -> bool:
-    """True if ``flag`` is named as taking a credential or a private key."""
-    return _is_credential_flag(flag, _KEY_SLOT_WORDS)
+    """True if ``flag`` is named as taking a credential or a private key.
+
+    "ssl"/"tls" count only as the last word, so "--tls-wrapper" and
+    "--ssl-launcher" keep their operand: it can be code.
+    """
+    return _is_credential_flag(
+        flag,
+        _CREDENTIAL_WORDS | _KEY_WORDS,
+        last_word_words=_KEY_PROTOCOL_WORDS,
+    )
 
 
 def _ends_in_credential_word(name: str) -> bool:
@@ -1551,15 +1578,20 @@ def _is_secret_env_name(name: str) -> bool:
 
 
 def _is_key_slot_name(name: str) -> bool:
-    """True if a word of ``name`` says it holds a secret or a key.
+    """True if ``name`` is named as holding a secret or a private key.
 
-    A word may fuse it to a prefix ("SSHKEY", "DEPLOYKEY").
+    Whole words, as for flags: "MONKEYPATCH", "KEYMAP", "COMPASS" and "TURNKEY"
+    name something else. "ssl"/"tls" count only as the last word ("TLS_PEM", not
+    "TLS_WRAPPER"), and a known fused key name ("SSHKEY") counts as one word.
     """
-    return any(
-        word in _KEY_SLOT_WORDS or _CREDENTIAL_NAME_RE.search(word)
-        for word in _name_words(name)
-        if word not in _NOT_KEY_WORDS
-    )
+    words = _name_words(name)
+    if not words:
+        return False
+    if not (_CREDENTIAL_WORDS | _KEY_WORDS).isdisjoint(words):
+        return True
+    if words[-1] in _KEY_PROTOCOL_WORDS:
+        return True
+    return _is_fused_credential_env_name(name) or "".join(words) in _FUSED_KEY_NAMES
 
 
 def _env_name_is_secret(name: str) -> bool:

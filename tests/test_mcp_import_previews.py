@@ -1454,6 +1454,15 @@ def test_quoted_command_line_stays_visible(value: str) -> None:
         ["--with-command", _ARG_PEM],
         [f"--entrypoint={_ARG_PEM}"],
         [f"run_hook={_ARG_PEM}"],
+        # a key word only as the last word: these operands can be code
+        ["--tls-wrapper", _ARG_PEM],
+        [f"--ssl-launcher={_ARG_PEM}"],
+        [f"TLS_WRAPPER={_ARG_PEM}"],
+        # whole words only: these names do not say "key"
+        [f"MONKEYPATCH={_ARG_PEM}"],
+        [f"KEYMAP={_ARG_PEM}"],
+        [f"PROXY_BYPASS={_ARG_PEM}"],
+        [f"TURNKEY={_ARG_PEM}"],
     ],
 )
 def test_key_in_code_slot_stays_visible(args: list[str]) -> None:
@@ -1491,8 +1500,17 @@ def test_tls_flag_with_ordinary_operand_stays_visible(args: list[str]) -> None:
         ("DEPLOYKEY", True),
         ("GPGKEY", True),
         ("JWTKEY", True),
+        ("SSH_KEY", True),
         ("MONKEY", False),
         ("HOTKEY", False),
+        # no unrestricted substring search, and no key word that is not last
+        ("MONKEYPATCH", False),
+        ("KEYMAP", False),
+        ("KEYBOARD", False),
+        ("COMPASS", False),
+        ("PROXY_BYPASS", False),
+        ("TURNKEY", False),
+        ("TLS_WRAPPER", False),
     ],
 )
 def test_env_key_slot_by_word(isolated_home: Path, key: str, hidden: bool) -> None:
