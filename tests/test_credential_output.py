@@ -1642,27 +1642,35 @@ class _SliceSpy(bytes):
 
 
 @pytest.mark.parametrize(
-    "statement",
+    "template",
     [
-        "set x = 1",
-        'set x = "a b" # trailing comment',
-        "set x = (a b) ; echo y",
-        "@ a = ( $i < 3 && $j )",
-        "set x = `echo a`",
+        'set x = "{p}" ; echo y',
+        "set x = {p}\\ echo y",
+        "set x = {p} ; echo y",
+        "set x = {p} # echo y",
+        "set x = ({p} b) echo y",
+        "set x = `{p}` ; echo y",
+        "set x = {p}$< echo y",
+        "@ a = {p} < 3 && 1 ; echo y",
+        "set x = {p} > /dev/null echo y",
     ],
 )
-@pytest.mark.parametrize("pad", [0, 4000, 4090, 4096, 20000])
-def test_csh_statement_window_matches_the_whole_tail(statement, pad):
+@pytest.mark.parametrize("pad", range(4070, 4100))
+def test_csh_statement_window_matches_the_whole_tail(template, pad):
     from gptme.hooks._credential_shells import (
         csh_statement_args,
         csh_statement_args_at,
     )
 
-    # The statement straddles the first window edge (and the next ones) while
-    # text follows it, so a window that stopped early would see another word.
-    source = (f"{statement}\n" + "set z = 1\n" * (pad // 10 + 1)).encode()
-    shifted = (" " * pad).encode() + source
-    assert csh_statement_args_at(shifted, pad) == csh_statement_args(source.decode())
+    # The padding is inside the statement, so its quote, escape, separator or
+    # comment lands on each byte around the first 4096-byte window edge, with
+    # more statements after it: a window that stopped early would see another
+    # word.
+    statement = template.format(p="a" * pad)
+    source = (f"{statement}\n" + "set z = 1\n" * 600).encode()
+    offset = 7
+    shifted = (" " * offset).encode() + source
+    assert csh_statement_args_at(shifted, offset) == csh_statement_args(source.decode())
 
 
 def test_csh_statement_that_runs_past_the_window_is_read_whole():
