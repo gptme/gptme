@@ -117,6 +117,16 @@ def _require_str_list(key: str, value):
     return value
 
 
+def _require_bool(key: str, value):
+    """Require a config value to be a TOML boolean (None passes through).
+
+    A quoted ``"false"`` is a non-empty string, so it would read as true.
+    """
+    if value is not None and not isinstance(value, bool):
+        raise ValueError(f"{key} must be true or false, got {type(value).__name__}")
+    return value
+
+
 def _build_section(section_name: str, section_cls, section_data: dict):
     """Construct a config dataclass and normalize constructor errors."""
     try:

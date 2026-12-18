@@ -62,6 +62,7 @@ from .models import (
     _drop_malformed_env_entries,
     _pop_object_section,
     _pop_table_or_default,
+    _require_bool,
     _require_str_list,
     _stringify_env,
 )
@@ -644,6 +645,9 @@ def _parse_mcp_config(mcp_data: Any, *, strict: bool) -> MCPConfig:
     mcp_data = dict(mcp_data)
     enabled = mcp_data.pop("enabled", False)
     auto_start = mcp_data.pop("auto_start", False)
+    if strict:
+        _require_bool("mcp.enabled", enabled)
+        _require_bool("mcp.auto_start", auto_start)
     raw_servers = mcp_data.pop("servers", [])
     if not isinstance(raw_servers, list):
         msg = f"mcp.servers should be a list, got {type(raw_servers).__name__}"
@@ -805,6 +809,18 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
                 f" must be a {kind}, got {type(value).__name__}"
             )
 
+    def _bools(section: str, data: object, keys: tuple[str, ...]) -> None:
+        """Reject a non-boolean flag, naming the layer that set it."""
+        if not isinstance(data, dict):
+            return
+        for key in keys:
+            try:
+                _require_bool(f"{section}.{key}", data.get(key))
+            except ValueError as exc:
+                raise InvalidConfigError(
+                    f"Invalid config {_blame(section, key)}: {exc}"
+                ) from exc
+
     def _blame_model_key(model_id: str, key: str) -> str:
         """Name the layer that supplies ``models.<id>.<key>``.
 
@@ -899,7 +915,9 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
                 raise ValueError(
                     f"[{section}] should be a table, got {type(value).__name__}"
                 )
-    mcp = _parse_mcp_config(config.pop("mcp", {}), strict=False)
+    mcp_raw = config.pop("mcp", {})
+    _bools("mcp", mcp_raw, ("enabled", "auto_start"))
+    mcp = _parse_mcp_config(mcp_raw, strict=False)
     providers = _parse_providers(config.pop("providers", []), strict=False)
 
     settings_data = config.pop("settings", {})
@@ -1022,6 +1040,7 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
             f"[context] should be a table, got {type(context_data).__name__}"
         )
         context_data = {}
+    _bools("context", context_data, ("enabled",))
     context = ContextConfig.from_dict(context_data)
 
     # Parse [plugins] section (search paths + enabled allowlist)
