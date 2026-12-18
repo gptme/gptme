@@ -7,6 +7,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+import tomlkit
 
 from gptme.cli.doctor import _check_api_keys, _check_plugins
 from gptme.config import (
@@ -106,6 +107,8 @@ def test_disabled_doctor_api_key_check_never_scans_legacy_providers(env, monkeyp
         return ()
 
     monkeypatch.setattr(provider_plugins, "_discover_provider_plugins_raw", fake_raw)
+    # This tests discovery, not the live credentials in the developer's shell.
+    monkeypatch.setattr("gptme.cli.doctor.validate_api_key", lambda *a, **kw: True)
     clear_registry()
     env.write_user("enabled = []\n")
     env.load()
@@ -217,11 +220,41 @@ def test_legacy_project_config_warns(env, caplog):
     assert "gptme.toml" in hits[0]
 
 
+@pytest.mark.parametrize("directory", ["", ".github"])
+@pytest.mark.parametrize("local", [None, "deliberate", "generated", "all"])
+def test_project_warning_uses_deciding_file(env, caplog, directory, local):
+    """Use the real loader: local settings must not be mistaken for main's."""
+    _plugins_migration._warned.clear()
+    root = env.ws / directory
+    root.mkdir(exist_ok=True)
+    main = root / "gptme.toml"
+    override = root / "gptme.local.toml"
+    main.write_text("[plugins]\npaths = []\nenabled = []\n")
+    if local is not None:
+        override.write_text(
+            {
+                "deliberate": "[plugins]\nenabled = []\n",
+                "generated": "[plugins]\npaths = []\nenabled = []\n",
+                "all": '[plugins]\nenabled = ["a"]\n',
+            }[local]
+        )
+    with caplog.at_level("WARNING", logger="gptme.config._plugins_migration"):
+        env.load()
+        env.load()
+    hits = [m for m in caplog.messages if "enables no plugins" in m]
+    if local in ("deliberate", "all"):
+        assert hits == []
+    else:
+        assert len(hits) == 1
+        source = override if local == "generated" else main
+        assert f"{source} has plugins.enabled" in hits[0]
+
+
 def test_new_agent_config_does_not_turn_plugins_off(env):
     from gptme.agent.workspace import write_agent_config
 
     path = write_agent_config(env.ws, "bot", ProjectConfig())
-    assert "enabled = []" not in path.read_text().split("[plugins]")[-1].split("[")[0]
+    assert "enabled" not in tomlkit.loads(path.read_text()).get("plugins", {})
     assert ProjectConfig.from_dict({}).plugins.enabled is None
 
 
