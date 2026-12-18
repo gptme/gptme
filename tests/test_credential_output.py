@@ -1397,6 +1397,8 @@ def test_fish_assignments_and_queries_are_allowed(command: str) -> None:
         "tcsh -c '@ x = { true \\{ } echo = 1; true $API_KEY'",
         # `$<` as a value does not hide a later echo target.
         "tcsh -c 'set x = $< echo; true $API_KEY'",
+        "tcsh -c 'set x=$< echo; true $API_KEY'",
+        "tcsh -c 'set x=$< echo'",
         # A quoted or escaped backquote does not open a command.
         "tcsh -c 'set x = \"`\" echo; true $API_KEY'",
         'tcsh -c \'set x = "`" echo "`"; true $API_KEY\'',
@@ -1436,6 +1438,10 @@ def test_csh_dumps_tracing_and_stdin_code_are_refused(command: str) -> None:
         "tcsh -c '@ n = `expr $n + 1`'",
         # `$<` reads stdin; it is a value, not a redirect.
         "tcsh -c 'set name = $<; echo \"Hello $name\"'",
+        "tcsh -c 'set name=$<; echo \"Hello $name\"'",
+        # A redirect inside a backquoted value belongs to that command.
+        "tcsh -c 'set n = `grep $pat < $file`'",
+        "tcsh -c 'set n = `grep $pat > $file`'",
         "tcsh -c 'set name = $<\necho hi'",
         "tcsh -c 'set list = (a echo b)'",
         "tcsh -c 'set list=(a echo) y = 1; true'",

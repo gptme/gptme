@@ -394,8 +394,9 @@ def csh_statement_args(text: str) -> list[str] | None:
         elif char in "'\"`":
             quote = char
             word = (word or "") + ("`" if char == "`" else "")
-        elif char == "<" and word == "$":
-            # `$<` reads a line from stdin; it is a word, not a redirect.
+        elif char == "<" and word is not None and word.endswith("$"):
+            # `$<` reads a line from stdin; it is a word, not a redirect, also
+            # glued to a name (`set x=$<`).
             word += char
         elif char in " \t\r" or char in "()" or char in ";&|<>\n":
             flush()
