@@ -1537,8 +1537,11 @@ def _stream_with_client(
         )
         metadata = metadata or {"model": model}
         metadata["incomplete"] = True
-        if _partial is not None:
-            _partial["metadata"] = metadata
+    if _partial is not None and metadata is not None:
+        # Every outcome, not only truncation: the withheld native tool-call
+        # chunk is yielded after this point, so a consumer that closes there
+        # would otherwise keep the message_start fallback (no output tokens).
+        _partial["metadata"] = metadata
     if native_pending:
         if stop_reason in _TRUNCATED_STOP_REASONS:
             # Keep the calls that finished, so the turn makes progress, and
