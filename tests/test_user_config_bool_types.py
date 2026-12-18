@@ -89,22 +89,17 @@ def test_missing_flags_keep_defaults(config_file: Path):
     assert cfg.mcp.auto_start is False
 
 
-def test_per_server_string_enabled_is_skipped(config_file: Path):
-    """Quoted ``enabled`` on ``[[mcp.servers]]`` is the same truthy-string bug.
-
-    User/local config skips the malformed entry (strict=False) instead of
-    starting a server the user meant to disable.
-    """
+def test_per_server_string_enabled_is_rejected(config_file: Path):
+    """An invalid activation flag must fail closed, not fall back to defaults."""
     config_file.write_text(
         "[mcp]\nenabled = true\n\n"
         '[[mcp.servers]]\nname = "x"\nenabled = "false"\ncommand = "x"\n\n'
         '[[mcp.servers]]\nname = "ok"\nenabled = false\ncommand = "ok"\n',
         encoding="utf-8",
     )
-    cfg = load_user_config(str(config_file))
-    assert cfg.mcp is not None
-    assert [s.name for s in cfg.mcp.servers] == ["ok"]
-    assert cfg.mcp.servers[0].enabled is False
+    with pytest.raises(InvalidConfigError, match="must be true or false") as exc:
+        load_user_config(str(config_file))
+    assert str(path_with_tilde(config_file)) in str(exc.value)
 
 
 def test_runtime_per_server_string_enabled_fails_loud(config_file: Path):
@@ -122,19 +117,26 @@ def test_runtime_per_server_string_enabled_fails_loud(config_file: Path):
         load_user_config(str(config_file))
 
 
-def test_local_string_enabled_override_keeps_valid_server(config_file: Path):
-    """A quoted local ``enabled`` must not poison (and then drop) the main entry."""
-    config_file.write_text(
+@pytest.mark.parametrize("base_layer", ["main", "runtime"])
+@pytest.mark.parametrize("value", ['"false"', '"true"', "0", "1"])
+def test_local_non_boolean_enabled_override_fails_closed(
+    config_file: Path, base_layer: str, value: str
+):
+    """A malformed disable override must not leave the lower-layer server on."""
+    base_file = (
+        config_file
+        if base_layer == "main"
+        else get_user_config_runtime_path(str(config_file))
+    )
+    base_file.write_text(
         "[mcp]\nenabled = true\n\n"
         '[[mcp.servers]]\nname = "keep-me"\nenabled = true\ncommand = "server-command"\n',
         encoding="utf-8",
     )
     config_file.with_name("config.local.toml").write_text(
-        '[[mcp.servers]]\nname = "keep-me"\nenabled = "false"\n',
+        f'[[mcp.servers]]\nname = "keep-me"\nenabled = {value}\n',
         encoding="utf-8",
     )
-    cfg = load_user_config(str(config_file))
-    assert cfg.mcp is not None
-    assert [s.name for s in cfg.mcp.servers] == ["keep-me"]
-    assert cfg.mcp.servers[0].enabled is True
-    assert cfg.mcp.servers[0].command == "server-command"
+    with pytest.raises(InvalidConfigError, match="must be true or false") as exc:
+        load_user_config(str(config_file))
+    assert "config.local.toml" in str(exc.value)

@@ -669,11 +669,26 @@ def _drop_malformed_config_env(config: dict, source: str | Path) -> None:
         _drop_malformed_env_entries(env, source)
 
 
+def _validate_mcp_server_flags(config: dict, source: str | Path) -> None:
+    """Reject invalid activation flags before merge can discard an override."""
+    mcp = config.get("mcp")
+    servers = mcp.get("servers") if isinstance(mcp, dict) else None
+    if not isinstance(servers, list):
+        return
+    for server in servers:
+        if isinstance(server, dict) and "enabled" in server:
+            try:
+                _require_bool("mcp.servers.enabled", server["enabled"])
+            except ValueError as exc:
+                raise InvalidConfigError(f"Invalid config {source}: {exc}") from exc
+
+
 def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> UserConfig:
     config_file_path = path or config_path
     config_file, local_path = get_user_config_paths(config_file_path)
     main_config = _load_config_doc(path).unwrap()
     _drop_malformed_config_env(main_config, path_with_tilde(config_file))
+    _validate_mcp_server_flags(main_config, path_with_tilde(config_file))
     # Validate operator-managed providers before merging: a user/local overlay
     # must not repair or hide an invalid runtime default.
     if runtime_doc is not None:
@@ -694,6 +709,7 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     if has_local:
         local_config = _load_config_doc(str(local_path)).unwrap()
         _drop_malformed_config_env(local_config, path_with_tilde(local_path))
+        _validate_mcp_server_flags(local_config, path_with_tilde(local_path))
         writable_keys.update(local_config)
         config = _merge_config_data(config, local_config)
 
@@ -841,9 +857,9 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
 
     # Parse [mcp] and [[providers]]. Runtime overlays are admin-managed: if
     # config.runtime.toml itself defines mcp/providers, those entries fail
-    # loud (load_user_config wraps with the runtime path). User/local
-    # malformed entries are always skipped — the mere presence of a runtime
-    # overlay must not make user-originated mcp/provider errors fatal.
+    # loud (load_user_config wraps with the runtime path). Other malformed
+    # user/local mcp/provider entries are skipped; activation flags are an
+    # exception: non-booleans fail loud rather than enabling a server by mistake.
     if runtime_doc is not None:
         runtime_raw = runtime_doc.unwrap()
         if "mcp" in runtime_raw:

@@ -319,9 +319,11 @@ def _parse_mcp_config(mcp_data: Any, *, strict: bool) -> MCPConfig:
 
     ``strict=True`` is for admin-managed ``config.runtime.toml``: schema
     errors must fail loudly so ``load_user_config`` can attribute them to the
-    runtime path. ``strict=False`` is for user/local config: a malformed
-    entry must not crash every gptme invocation (including ``--help``) —
-    skip it with a warning instead. The stricter ``MCPConfig.from_dict``
+    runtime path. ``strict=False`` skips malformed user/local entries with
+    a warning. Activation flags are an exception: ``load_user_config``
+    rejects non-booleans before calling this parser (per-server flags before
+    merging), since ignoring a disable override can leave a server enabled.
+    The stricter ``MCPConfig.from_dict``
     (used for per-chat/project config validated over the HTTP API) always
     raises, so that path can turn client input into a clean 4xx.
     """
