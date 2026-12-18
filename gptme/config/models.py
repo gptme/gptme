@@ -17,6 +17,7 @@ from ..constants import valid_color
 from ..context.config import ContextConfig
 from ..context.selector.config import ContextSelectorConfig
 from ..util import path_with_tilde
+from ._plugins_migration import warn_legacy_empty_enabled
 
 if TYPE_CHECKING:
     from .core import Config
@@ -803,6 +804,12 @@ class ProjectConfig:
             context = ContextConfig()
 
         plugins_data = _pop_object_section(config_data, "plugins")
+        if workspace:
+            toml_path = workspace / "gptme.toml"
+            warn_legacy_empty_enabled(
+                toml_path,
+                [(str(path_with_tilde(toml_path)), {"plugins": plugins_data})],
+            )
         plugins = PluginsConfig(
             paths=_require_str_list("plugins.paths", plugins_data.get("paths", [])),
             enabled=(

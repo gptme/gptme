@@ -59,8 +59,9 @@ Plugins can be configured at two levels:
    plugins can load them even if your user config has ``enabled = []``.
 
    Up to gptme 0.39, ``enabled = []`` meant all plugins, and gptme wrote
-   ``paths = []`` and ``enabled = []`` into new ``config.toml`` files. If your
-   config has those lines, remove ``enabled`` to keep loading all plugins.
+   ``paths = []`` and ``enabled = []`` into new ``config.toml`` files
+   (``gptme-agent create`` did the same in ``gptme.toml``). If a config has those
+   lines, remove ``enabled`` to keep loading all plugins.
    gptme logs a warning while both lines are present.
 
 Project-level plugin paths are relative to the workspace root.

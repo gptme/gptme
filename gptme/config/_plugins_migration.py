@@ -18,6 +18,7 @@ def warn_legacy_empty_enabled(
     gptme <= 0.39 wrote ``paths = []`` and ``enabled = []`` into every new
     config.toml, so those users would silently lose their plugins. ``enabled = []``
     without ``paths`` was never generated: it is a deliberate "none".
+    ``gptme-agent create`` wrote the same pair into project ``gptme.toml`` files.
 
     ``layers`` are the ``(name, contents)`` config files, lowest precedence first.
     Only the file that decides ``enabled`` counts, not the merged result.
@@ -31,7 +32,7 @@ def warn_legacy_empty_enabled(
         if plugins["enabled"] == [] and "paths" in plugins:
             _warned.add(config_file)
             logger.warning(
-                f"Your user config enables no plugins: {source} has "
+                f"This config enables no plugins: {source} has "
                 "plugins.enabled = [], which now means none (it used to mean all). "
                 "Remove the `enabled` line to load all plugins, or remove `paths` "
                 "to keep plugins off and hide this warning."

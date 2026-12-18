@@ -18,7 +18,12 @@ from gptme.config import (
     set_config,
 )
 from gptme.config.user import load_user_config
-from gptme.plugins import _plugin_cache, discover_plugins, get_plugin_tool_modules
+from gptme.plugins import (
+    _enabled_matcher,
+    _plugin_cache,
+    discover_plugins,
+    get_plugin_tool_modules,
+)
 from gptme.plugins.registry import clear_registry, discover_all_plugins
 
 
@@ -199,6 +204,27 @@ def test_deliberate_empty_enabled_is_quiet_with_other_layers(env, caplog, other)
     assert "enables no plugins" not in caplog.text
 
 
+def test_legacy_project_config_warns(env, caplog):
+    """``gptme-agent create`` generated the same two lines in gptme.toml."""
+    _plugins_migration._warned.clear()
+    env.write_user("")
+    env.write_project("paths = []\nenabled = []\n")
+    with caplog.at_level("WARNING", logger="gptme.config._plugins_migration"):
+        env.load()
+        env.load()
+    hits = [m for m in caplog.messages if "enables no plugins" in m]
+    assert len(hits) == 1
+    assert "gptme.toml" in hits[0]
+
+
+def test_new_agent_config_does_not_turn_plugins_off(env):
+    from gptme.agent.workspace import write_agent_config
+
+    path = write_agent_config(env.ws, "bot", ProjectConfig())
+    assert "enabled = []" not in path.read_text().split("[plugins]")[-1].split("[")[0]
+    assert ProjectConfig.from_dict({}).plugins.enabled is None
+
+
 def test_new_config_does_not_turn_plugins_off(env):
     """A freshly created config.toml must leave ``enabled`` out."""
     env.user_cfg.unlink(missing_ok=True)
@@ -215,6 +241,11 @@ def test_folder_tool_loader_honours_empty_allowlist(env):
     paths, enabled = env.load().get_plugin_config()
     _plugin_cache.clear()
     assert get_plugin_tool_modules(paths, enabled_plugins=enabled) == []
+
+
+def test_folder_matcher_distinguishes_empty_from_omitted():
+    assert _enabled_matcher(None)("any")
+    assert not _enabled_matcher([])("any")
 
 
 def test_project_empty_enabled_requires_trust(env, monkeypatch):

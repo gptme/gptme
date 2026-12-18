@@ -325,9 +325,9 @@ def _enabled_matcher(enabled_plugins: list[str] | None) -> Callable[[str], bool]
 
     Folder plugins are matched like entry-point plugins: hyphen/underscore and
     case differences are ignored (see :func:`~gptme.plugins.plugin.normalize_plugin_name`).
-    An empty or missing allowlist enables every plugin, as before.
+    ``None`` enables every plugin, an empty allowlist enables none.
     """
-    if not enabled_plugins:
+    if enabled_plugins is None:
         return lambda name: True
     normalized = {normalize_plugin_name(n) for n in enabled_plugins}
     return lambda name: normalize_plugin_name(name) in normalized
