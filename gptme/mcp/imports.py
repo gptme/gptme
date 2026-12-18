@@ -1272,7 +1272,9 @@ _FLAG_WORD_BREAK_RE = re.compile(
 _CREDENTIAL_WORDS = frozenset(
     "token tokens key apikey secret secrets password passwd pass passphrase pwd "
     "credential credentials bearer pat cookie authorization authtoken accesstoken "
-    "clientsecret apitoken apisecret secretkey privatekey accesskey dbpassword".split()
+    "clientsecret apitoken apisecret secretkey privatekey accesskey dbpassword "
+    # fused names that are also spelled as flags ("--openaikey")
+    "openaikey redispass rootpass".split()
 )
 # Slots that also hold a parsed private key ("--tls-pem", "TLS_PEM"). "pem",
 # "cert" and "keys" name the key content anywhere in the name ("--pem-bundle");
@@ -1323,7 +1325,14 @@ _NEGATING_PREFIXES = frozenset("no skip disable without".split())
 # endings need a known credential name: "BYPASS", "COMPASS" and "OLDPWD" are
 # ordinary settings, even when prefixed ("PROXY_BYPASS").
 _ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]*")
-_FUSED_CREDENTIAL_SUFFIXES = ("password", "passwd", "token", "secret")
+_FUSED_CREDENTIAL_SUFFIXES = (
+    "password",
+    "passwd",
+    "token",
+    "secret",
+    "apikey",
+    "accesskey",
+)
 _FUSED_SHORT_CREDENTIAL_NAMES = frozenset(
     "dbpass dbpwd pgpass pgpwd mysqlpass mysqlpwd".split()
 )
@@ -1340,8 +1349,15 @@ _URL_START_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 _CONNECTION_KEY_WORDS = frozenset(
     "dsn conn connection connstr connectionstring database db".split()
 )
-_URL_USERINFO_RE = re.compile(r"(?<=://)[^/?#]+(?=@)")
+# The second form is a password with an unencoded "#" or "?". Digits before one
+# are a port, and masking there would hide the host from the user approving it.
+_URL_USERINFO_RE = re.compile(
+    r"(?<=://)(?:[^/?#]+(?=@)"
+    r"|[^/?#@:\s\[\]]*:(?![0-9]*(?:[/?#]|$))[^/\s]*(?=@))"
+)
 _URL_PARAM_RE = re.compile(r"([?&#])([^=&#]*)=([^&#]+)")
+# signature and OAuth code parameters: whole names only ("zipcode" stays visible)
+_URL_SECRET_PARAMS = frozenset({"sig", "code"})
 
 
 def _mask(value: str) -> str:
@@ -1356,6 +1372,7 @@ def _mask_url(url: str) -> str:
         lambda m: (
             f"{m[1]}{m[2]}={_mask(m[3])}"
             if _CREDENTIAL_NAME_RE.search(unquote(m[2]))
+            or unquote(m[2]).lower() in _URL_SECRET_PARAMS
             else m[0]
         ),
         url,

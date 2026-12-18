@@ -1,0 +1,46 @@
+"""Credential shapes in MCP load previews, and look-alikes that must stay visible."""
+
+import pytest
+
+from gptme.mcp import imports
+
+SECRET = "hunter2Zq9xVt"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        [f"OPENAIKEY={SECRET}"],
+        [f"STRIPEAPIKEY={SECRET}"],
+        [f"AWSACCESSKEY={SECRET}"],
+        [f"REDISPASS={SECRET}"],
+        [f"ROOTPASS={SECRET}"],
+        ["--openaikey", SECRET],
+        ["--redispass", SECRET],
+        [f"https://x.example/a?sig={SECRET}"],
+        [f"https://x.example/a?code={SECRET}"],
+        [f"https://user:{SECRET}#tail@x.example/a"],
+        [f"https://user:{SECRET}?tail@x.example/a"],
+        [f"postgres://user:{SECRET}#tail@db.example:5432/app"],
+    ],
+)
+def test_preview_masks_credential(args: list[str]) -> None:
+    assert SECRET not in " ".join(imports._shown_args("server", args))
+
+
+@pytest.mark.parametrize(
+    "arg",
+    [
+        "MONKEYPATCH=visible",
+        "PROXY_BYPASS=visible",
+        "https://x.example/a?zipcode=visible",
+        "https://x.example/a?design=visible",
+        # the host must never be hidden by an "@" later in the URL
+        "https://x.example:8080?email=a@other.example",
+        "https://x.example:8080#a@other.example",
+        "https://[::1]:8080?email=a@other.example",
+        "https://x.example?at=a@other.example",
+    ],
+)
+def test_preview_keeps_look_alikes_visible(arg: str) -> None:
+    assert imports._shown_args("server", [arg]) == [arg]
