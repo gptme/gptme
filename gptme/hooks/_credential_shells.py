@@ -191,7 +191,10 @@ def fish_setenv_prints(args: list[str]) -> bool:
 # Do not require `in` immediately after this token: a computed variable name
 # can contain spaces (`for fish_(echo trace) in ...`). Its opening `(` is
 # enough to refuse it conservatively without parsing the substitution.
-_FISH_FOR = re.compile(r"\bfor\s+(\S+)")
+# The capture sits in a lookahead so a match consumes only `for` and its
+# whitespace: an unquoted word `for` (`echo for` + newline + the real loop)
+# must not swallow the keyword that follows it as its "name".
+_FISH_FOR = re.compile(r"\bfor\s+(?=(\S+))")
 # A quoted description can contain command separators; only unquoted ones
 # end the header. Keep escapes intact for the conservative name check below.
 _FISH_FUNCTION = re.compile(

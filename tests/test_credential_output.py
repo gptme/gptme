@@ -1307,6 +1307,9 @@ def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None
         "fish -c export",
         # Loop variables and function arguments bind names like `set`.
         "fish -c 'for fish_trace in 1; true $API_KEY; end'",
+        # An earlier word `for` must not consume the real keyword as its name.
+        "fish -c 'echo for\nfor fish_trace in 1; true $API_KEY; end'",
+        "fish -c 'echo for ;for fish_trace in 1; true $API_KEY; end'",
         "fish -c \"for 'fish_trace' in 1; true \\$API_KEY; end\"",
         "fish -c 'for \"fish_trace\" in 1; true $API_KEY; end'",
         "fish -c \"for fish_tr''ace in 1; true \\$API_KEY; end\"",
