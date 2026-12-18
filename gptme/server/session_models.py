@@ -879,9 +879,7 @@ class SessionManager:
                     session.interrupted or session.shell_wake_stopped
                 ):
                     return False
-                config = ChatConfig.load_or_create(
-                    get_logs_dir() / conversation_id, ChatConfig()
-                )
+                config = ChatConfig.load_or_create(get_logs_dir() / conversation_id)
                 if config.watch_autowake is False:
                     return False
                 model = _resolve_watch_wake_model(config.model)
@@ -1072,7 +1070,7 @@ class SessionManager:
                     or any(item.use_acp for item in sessions)
                 ):
                     return False
-                config = ChatConfig.load_or_create(logdir, ChatConfig())
+                config = ChatConfig.load_or_create(logdir)
                 # Same autowake policy as watch wake and the TUI: an explicit
                 # opt-out disables automatic peer wakes too.
                 if config.watch_autowake is False:

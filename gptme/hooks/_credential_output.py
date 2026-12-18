@@ -17,7 +17,7 @@ from ._credential_shells import (
     CSH_SHELLS,
     csh_options,
     csh_set_prints,
-    csh_statement_args,
+    csh_statement_args_at,
     fish_binds_trace,
     fish_builtin_traces,
     fish_command_words,
@@ -1927,8 +1927,7 @@ def credential_output_reason(
             # a backquoted value, so csh set/@ re-read the whole statement.
             csh_args = None
             if shell in CSH_SHELLS and raw_words[:1] in (["set"], ["@"]):
-                statement = source[node.start_byte :].decode(errors="replace")
-                csh_args = csh_statement_args(statement)
+                csh_args = csh_statement_args_at(source, node.start_byte)
             if csh_args and csh_args[:1] == raw_words[:1]:
                 if csh_set_prints(csh_args[0], csh_args[1:]):
                     return _REASON

@@ -538,6 +538,34 @@ _CSH_OPERATOR = re.compile(r"[;&|<>\n]+=?")
 def csh_statement_args(text: str) -> list[str] | None:
     """Split one csh statement from the start of ``text`` into its words.
 
+    See `_csh_split`; None for an unclosed quote.
+    """
+    return _csh_split(text)[0]
+
+
+def csh_statement_args_at(source: bytes, start: int) -> list[str] | None:
+    """`csh_statement_args` for the statement at ``source[start:]``.
+
+    Decodes a growing window instead of the whole tail: a script of many
+    `set` lines would otherwise re-decode the rest of itself once per line.
+    """
+    size = 4096
+    while True:
+        end = start + size
+        words, closed = _csh_split(source[start:end].decode(errors="replace"))
+        # A statement that ends inside the window ends the same way with more
+        # text after it; one that reaches the window edge may not have ended.
+        if closed or end >= len(source):
+            return words
+        size *= 4
+
+
+def _csh_split(text: str) -> tuple[list[str] | None, bool]:
+    """Split one csh statement from the start of ``text`` into its words.
+
+    The bool says whether a separator or comment ended it, rather than the end
+    of ``text``.
+
     The bash parser reads a csh list value as a subshell and ends the command
     at `(`, hiding later assignments (`set x = (a b) echo`). This tokenizes
     up to the first statement separator outside parentheses instead, keeping
@@ -548,9 +576,12 @@ def csh_statement_args(text: str) -> list[str] | None:
     are kept; a word-initial `#` starts a comment. None for an unclosed quote.
     """
     words: list[str] = []
-    word: str | None = None
+    # Pieces of the current word, joined in flush(): `str +=` in a closure is
+    # quadratic on a long value.
+    word: list[str] | None = None
     depth = 0
     quote = ""
+    closed = False
     # A redirect outside parentheses takes only its filename (`set x = (a)
     # > /dev/null echo` still sets echo): drop the next word, keep the rest.
     redirect = False
@@ -559,7 +590,7 @@ def csh_statement_args(text: str) -> list[str] | None:
         nonlocal word, redirect
         if word is not None:
             if not redirect:
-                words.append(word)
+                words.append("".join(word))
             redirect = False
             word = None
 
@@ -572,7 +603,10 @@ def csh_statement_args(text: str) -> list[str] | None:
                 # A quoted backquote stays inside its one word; escape it so the
                 # first pass's pairing of backquotes across words ignores it.
                 escape = char in "()" or (char == "`" and quote != "`")
-                word = (word or "") + ("\\" if escape else "") + char
+                word = word or []
+                if escape:
+                    word.append("\\")
+                word.append(char)
             if char == quote:
                 quote = ""
         elif char == "\\" and text[i : i + 1] == "\n":
@@ -581,18 +615,24 @@ def csh_statement_args(text: str) -> list[str] | None:
             flush()
         elif char == "\\":
             escaped = text[i : i + 1]
-            word = (word or "") + ("\\" if escaped in ("(", ")", "`") else "") + escaped
+            word = word or []
+            if escaped in ("(", ")", "`"):
+                word.append("\\")
+            word.append(escaped)
             i += 1
         elif char == "#" and word is None:
             # A comment (`set x = 1 # echo`) ends the statement in tcsh -c too.
+            closed = True
             break
         elif char in "'\"`":
             quote = char
-            word = (word or "") + ("`" if char == "`" else "")
-        elif char == "<" and word is not None and word.endswith("$"):
+            word = word or []
+            if char == "`":
+                word.append("`")
+        elif char == "<" and word is not None and word[-1:] == ["$"]:
             # `$<` reads a line from stdin; it is a word, not a redirect, also
             # glued to a name (`set x=$<`).
-            word += char
+            word.append(char)
         elif char in " \t\r" or char in "()" or char in ";&|<>\n":
             flush()
             if char in "()":
@@ -609,10 +649,11 @@ def csh_statement_args(text: str) -> list[str] | None:
                     i += text[i : i + 1] == "!"
                     redirect = True
                 else:
-                    return words
+                    return words, True
         else:
-            word = (word or "") + char
+            word = word or []
+            word.append(char)
     if quote:
-        return None
+        return None, False
     flush()
-    return words
+    return words, closed

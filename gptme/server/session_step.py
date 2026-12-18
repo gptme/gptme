@@ -1510,7 +1510,7 @@ async def _acp_step(
         acp_runtime = session.acp_runtime  # snapshot to avoid TOCTOU races
 
         logdir = get_logs_dir() / conversation_id
-        chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+        chat_config = ChatConfig.load_or_create(logdir)
         effective_max_tokens = (
             max_tokens if max_tokens is not None else chat_config.max_tokens
         )
@@ -1905,6 +1905,38 @@ def _start_acp_step_thread(
 # ---------------------------------------------------------------------------
 
 
+def _refuse_degraded_step(
+    conversation_id: str,
+    session: ConversationSession,
+    branch: str,
+    my_step_seq: int,
+) -> None:
+    """Fail a step whose saved chat config could not be read faithfully."""
+    message = (
+        "Chat config is degraded or unreadable; repair config.toml before continuing"
+    )
+    # Publish nothing before ownership is confirmed: an interrupt bumps
+    # step_seq without waiting for this worker, so a superseded worker must not
+    # append an error to the new turn or leave last_error / an error event that
+    # fails the replacement step.
+    with SessionManager.conversation_lock(conversation_id), session.step_lock:
+        if session.step_seq != my_step_seq:
+            return
+        try:
+            manager = LogManager.load(conversation_id, branch=branch, lock=False)
+            _persist_generation_error(manager, session, message)
+        except Exception:
+            logger.exception("Failed to persist degraded-config refusal")
+        session.last_error = message
+        SessionManager.add_event(conversation_id, {"type": "error", "error": message})
+        _keep_steer_prompts(conversation_id, session, branch)
+        session.finish_skill_turn("failed")
+        session.generating = False
+        session.generating_since = None
+        # Emit while still holding step_lock — see step() finally.
+        SessionManager.add_event(conversation_id, {"type": "step_complete"})
+
+
 @trace_function("api_v2.step", attributes={"component": "api_v2"})
 def step(
     conversation_id: str,
@@ -1952,7 +1984,19 @@ def step(
     from .tool_palette import capture_tool_palette, config_revision
 
     logdir = get_logs_dir() / conversation_id
-    chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+    chat_config = ChatConfig.load_or_create(logdir)
+    # Recovery defaults (a degraded or logdir-less read) may serve metadata but
+    # never run a step: dropped [mcp]/[chat] sections would widen tools, MCP
+    # servers and host limits. The HTTP handlers refuse earlier; this covers the
+    # wake and A2A paths, which reach step() without them.
+    if chat_config._degraded is True or chat_config._logdir is None:
+        _refuse_degraded_step(
+            conversation_id,
+            session,
+            branch,
+            step_seq if step_seq is not None else session.step_seq,
+        )
+        return
     palette_revision = config_revision(logdir)
     effective_max_tokens = (
         max_tokens if max_tokens is not None else chat_config.max_tokens

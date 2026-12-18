@@ -60,10 +60,19 @@ jobs:
           uv audit --preview-features audit-command \
               --output-format sarif \
               --ignore CVE-2025-69872 \
+              --ignore PYSEC-2026-4403 \
+              --ignore PYSEC-2026-4404 \
+              --ignore PYSEC-2026-4405 \
+              --ignore PYSEC-2026-4406 \
               > /tmp/audit_tmp.sarif || audit_exit=$?
           # Accepted ignores (no fix available):
           #   CVE-2025-69872 — diskcache pickle deserialization advisory (PYSEC-2026-2447);
           #   no upstream fix yet. Remove when diskcache ships a fixed version.
+          #   PYSEC-2026-4403..4406 — orjson 3.13.0 (accepted 2026-12-17). PyPI has no fixed
+          #   release and every orjson since 2.0.10 is affected, so no pin escapes them. orjson
+          #   is reachable only through the optional dspy/eval/all extras (dspy), never the
+          #   core/server graph. The gate was red for 7 days, which hid any NEW advisory.
+          #   Remove these four ignores when orjson ships a release above 3.13.0.
           # NOT ignored (flask/setuptools advisories currently inactive in dep tree):
           #   PYSEC-2026-2151, PYSEC-2026-3447 — unconditionally ignoring them
           #   would mask real advisories if these packages re-enter the dep tree.
