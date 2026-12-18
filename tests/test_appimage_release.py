@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "tauri/scripts/release-appimage.sh"
@@ -119,6 +120,18 @@ def test_release_appimage_order(
             "missing-key": [],
         }
         assert events == expected[failure]
+
+
+def test_release_installs_gio_for_callback_verifier() -> None:
+    # verify-linux-callback.sh runs `gio launch` inside the release leg's
+    # tauriScript, so the release job must install the package providing it.
+    workflow = yaml.safe_load((ROOT / ".github/workflows/tauri.yml").read_text())
+    install = next(
+        step
+        for step in workflow["jobs"]["release"]["steps"]
+        if step.get("uses", "").endswith("/.github/actions/setup-tauri-apt")
+    )
+    assert "libglib2.0-bin" in install["with"]["extra-packages"].split()
 
 
 def test_workflow_uploads_only_final_appimage() -> None:

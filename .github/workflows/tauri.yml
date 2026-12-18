@@ -503,6 +503,9 @@ jobs:
         if: matrix.platform == 'ubuntu-24.04'
         uses: ./.workflow-actions/.github/actions/setup-tauri-apt
         timeout-minutes: 15
+        with:
+          # gio launch, used by verify-linux-callback.sh in release-appimage.sh.
+          extra-packages: libglib2.0-bin
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable

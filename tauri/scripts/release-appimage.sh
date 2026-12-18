@@ -20,6 +20,8 @@ npm run tauri -- "$@"
 # This must stay in the Linux release path: release no longer waits on the
 # desktop `build` matrix, so a starved macOS runner cannot skip Linux, and
 # this check is what still blocks a broken .desktop file from publishing.
+# (A re-dispatch of a tag cut before this script existed runs that tag's own
+# release-appimage.sh and so skips the check.)
 bash "$SCRIPT_DIR/verify-linux-callback.sh"
 bash "$SCRIPT_DIR/build-appimage.sh" --patch-only
 
