@@ -1,6 +1,8 @@
 """Regression tests for /plugin command, completer, and plugin lesson discovery."""
 
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -15,7 +17,9 @@ from gptme.config import (
 )
 from gptme.config.user import UserConfig
 from gptme.lessons.index import LessonIndex
-from gptme.plugins import _plugin_cache
+from gptme.plugins import GptmePlugin, _plugin_cache
+from gptme.plugins.registry import _all_plugins, clear_registry
+from gptme.tools.base import ToolSpec
 
 
 def _make_plugin(root: Path, name: str, *, with_lessons: bool = False) -> Path:
@@ -31,19 +35,42 @@ def _make_plugin(root: Path, name: str, *, with_lessons: bool = False) -> Path:
     return plugin_dir
 
 
+def _make_ep(
+    name: str,
+    value: str,
+    *,
+    dist_name: str | None = None,
+    dist_version: str = "0.1.0",
+) -> MagicMock:
+    ep = MagicMock()
+    ep.name = name
+    ep.value = value
+    ep.module = value.split(":")[0]
+    ep.dist = (
+        SimpleNamespace(name=dist_name, version=dist_version)
+        if dist_name is not None
+        else None
+    )
+    return ep
+
+
 def _ctx(*args: str) -> CommandContext:
     return CommandContext(args=list(args), full_args=" ".join(args), manager=None)  # type: ignore[arg-type]
 
 
 @pytest.fixture(autouse=True)
-def _restore_config_and_plugin_cache():
+def _restore_config_and_plugin_cache(monkeypatch):
     original = get_config()
     _plugin_cache.clear()
+    clear_registry()
+    # Isolate tests from any third-party gptme.plugins packages installed in the venv.
+    monkeypatch.setattr("importlib.metadata.entry_points", lambda **kwargs: [])
     try:
         yield
     finally:
         set_config(original)
         _plugin_cache.clear()
+        clear_registry()
 
 
 def test_plugin_list_discovers_user_config_plugins(tmp_path, capsys):
@@ -216,3 +243,276 @@ def test_plugin_list_no_paths_configured(capsys):
     assert "No plugin paths configured." in out
     assert "config.toml" in out
     assert "gptme.toml" in out
+
+
+def test_plugin_list_shows_enabled_and_disabled_status(tmp_path, capsys):
+    """/plugin list reports enabled vs disabled status when [plugins].enabled is set."""
+    plugins_dir = tmp_path / "plugins"
+    _make_plugin(plugins_dir, "alpha")
+    _make_plugin(plugins_dir, "beta")
+
+    set_config(
+        Config(
+            user=UserConfig(
+                plugins=PluginsConfig(paths=[str(plugins_dir)], enabled=["alpha"])
+            ),
+            project=None,
+        )
+    )
+
+    cmd_plugin(_ctx("list"))
+    out = capsys.readouterr().out
+    assert "Discovered 2 plugin(s) (1 enabled, 1 disabled):" in out
+    alpha_block, beta_block = out.split("  beta", 1)
+    assert "status: enabled" in alpha_block
+    assert "status: disabled (not in [plugins].enabled)" in beta_block
+
+
+def test_plugin_info_shows_enabled_and_disabled_status(tmp_path, capsys):
+    """/plugin info reports source and enabled/disabled status for folder plugins."""
+    plugins_dir = tmp_path / "plugins"
+    _make_plugin(plugins_dir, "alpha")
+    _make_plugin(plugins_dir, "beta")
+
+    set_config(
+        Config(
+            user=UserConfig(
+                plugins=PluginsConfig(paths=[str(plugins_dir)], enabled=["alpha"])
+            ),
+            project=None,
+        )
+    )
+
+    cmd_plugin(_ctx("info", "alpha"))
+    out_alpha = capsys.readouterr().out
+    assert "Plugin: alpha" in out_alpha
+    assert "Source: folder" in out_alpha
+    assert "Status: enabled" in out_alpha
+
+    cmd_plugin(_ctx("info", "beta"))
+    out_beta = capsys.readouterr().out
+    assert "Plugin: beta" in out_beta
+    assert "Status: disabled (not in [plugins].enabled)" in out_beta
+
+
+def test_plugin_list_shows_entrypoint_plugins_without_paths(monkeypatch, capsys):
+    """Installed gptme.plugins entry points appear in /plugin list even without [plugins].paths."""
+    ep_tts = _make_ep(
+        "tts", "gptme_tts:plugin", dist_name="gptme-tts", dist_version="0.2.0"
+    )
+    ep_yt = _make_ep(
+        "youtube", "gptme_youtube:tool", dist_name="gptme-youtube", dist_version="0.1.0"
+    )
+    monkeypatch.setattr(
+        "importlib.metadata.entry_points",
+        lambda group=None: [ep_yt, ep_tts] if group == "gptme.plugins" else [],
+    )
+    set_config(Config(user=UserConfig(), project=None))
+
+    cmd_plugin(_ctx("list"))
+    out = capsys.readouterr().out
+    assert "No plugin paths configured." not in out
+    assert "Discovered 2 plugin(s):" in out
+    assert "tts" in out
+    assert "source: entry point (gptme_tts:plugin)" in out
+    assert "package: gptme-tts 0.2.0" in out
+    assert "youtube" in out
+    assert "source: entry point (gptme_youtube:tool)" in out
+    # Must never call ep.load() while listing (security & startup cost invariant)
+    ep_tts.load.assert_not_called()
+    ep_yt.load.assert_not_called()
+
+
+def test_plugin_list_entrypoint_respects_enabled_allowlist_without_importing(
+    monkeypatch, capsys
+):
+    """[plugins].enabled filters entry-point plugins using normalized name/package match without loading."""
+    ep_tts = _make_ep("tts", "gptme_tts:plugin", dist_name="gptme-tts")
+    ep_yt = _make_ep("youtube", "gptme_youtube:tool", dist_name="gptme-youtube")
+    monkeypatch.setattr(
+        "importlib.metadata.entry_points",
+        lambda group=None: [ep_tts, ep_yt] if group == "gptme.plugins" else [],
+    )
+    # Match by hyphenated package name ("gptme-tts" -> "gptme_tts")
+    set_config(
+        Config(
+            user=UserConfig(plugins=PluginsConfig(enabled=["gptme-tts"])),
+            project=None,
+        )
+    )
+
+    cmd_plugin(_ctx("list"))
+    out = capsys.readouterr().out
+    assert "Discovered 2 plugin(s) (1 enabled, 1 disabled):" in out
+    tts_block, yt_block = out.split("  youtube", 1)
+    assert "status: enabled" in tts_block
+    assert "status: disabled (not in [plugins].enabled)" in yt_block
+    ep_tts.load.assert_not_called()
+    ep_yt.load.assert_not_called()
+
+
+def test_plugin_info_entrypoint_plugin_loaded_unloaded_and_disabled(
+    monkeypatch, capsys
+):
+    """/plugin info shows entry-point metadata and loaded capabilities without calling ep.load()."""
+    ep_tts = _make_ep(
+        "tts", "gptme_tts:plugin", dist_name="gptme-tts", dist_version="0.2.0"
+    )
+    ep_yt = _make_ep(
+        "youtube", "gptme_youtube:tool", dist_name="gptme-youtube", dist_version="0.1.0"
+    )
+    ep_unloaded = _make_ep("unloaded_ep", "gptme_unloaded:plugin")
+    monkeypatch.setattr(
+        "importlib.metadata.entry_points",
+        lambda group=None: (
+            [ep_tts, ep_yt, ep_unloaded] if group == "gptme.plugins" else []
+        ),
+    )
+    # Simulate tts already loaded in the session registry
+    _all_plugins.append(
+        GptmePlugin(
+            name="tts",
+            tools=[ToolSpec(name="speak", desc="Speak text")],
+            tool_modules=["gptme_tts.tools.speak"],
+            register_hooks=lambda: None,
+            register_commands=lambda: None,
+        )
+    )
+    set_config(
+        Config(
+            user=UserConfig(plugins=PluginsConfig(enabled=["tts", "unloaded_ep"])),
+            project=None,
+        )
+    )
+
+    # Match by normalized package alias too ("gptme-tts" -> ep "tts")
+    cmd_plugin(_ctx("info", "gptme-tts"))
+    out_tts = capsys.readouterr().out
+    assert "Plugin: tts" in out_tts
+    assert "Source: entry point (gptme.plugins)" in out_tts
+    assert "Target: gptme_tts:plugin" in out_tts
+    assert "Package: gptme-tts 0.2.0" in out_tts
+    assert "Status: enabled" in out_tts
+    assert "Tools (1):" in out_tts
+    assert "- speak" in out_tts
+    assert "Tool modules (1):" in out_tts
+    assert "- gptme_tts.tools.speak" in out_tts
+    assert "Hooks: registered" in out_tts
+    assert "Commands: registered" in out_tts
+
+    # Disabled entry point: shows metadata + disabled status, never loads
+    cmd_plugin(_ctx("info", "youtube"))
+    out_yt = capsys.readouterr().out
+    assert "Plugin: youtube" in out_yt
+    assert "Status: disabled (not in [plugins].enabled)" in out_yt
+
+    # Enabled but not in session registry: shows note, never calls ep.load()
+    cmd_plugin(_ctx("info", "unloaded_ep"))
+    out_unloaded = capsys.readouterr().out
+    assert "Plugin: unloaded_ep" in out_unloaded
+    assert "Status: enabled" in out_unloaded
+    assert "no loaded plugin matches this name" in out_unloaded
+
+    # /plugin list flags only the enabled entry point that never loaded, so a
+    # plugin blocked by the security scan does not read as working.
+    cmd_plugin(_ctx("list"))
+    out_list = capsys.readouterr().out
+    tts_block, rest = out_list.split("\n  unloaded_ep\n")
+    unloaded_block, youtube_block = rest.split("\n  youtube\n")
+    assert "no loaded plugin matches this name" in unloaded_block
+    assert "no loaded plugin matches this name" not in tts_block
+    assert "no loaded plugin matches this name" not in youtube_block
+
+    ep_tts.load.assert_not_called()
+    ep_yt.load.assert_not_called()
+    ep_unloaded.load.assert_not_called()
+
+
+def test_plugin_completer_includes_entrypoint_plugins_and_disabled_hint(monkeypatch):
+    """/plugin info <TAB> completes entry-point plugins and marks disabled ones."""
+    ep_tts = _make_ep("tts", "gptme_tts:plugin")
+    ep_yt = _make_ep("youtube", "gptme_youtube:tool")
+    monkeypatch.setattr(
+        "importlib.metadata.entry_points",
+        lambda group=None: [ep_tts, ep_yt] if group == "gptme.plugins" else [],
+    )
+    set_config(
+        Config(
+            user=UserConfig(plugins=PluginsConfig(enabled=["tts"])),
+            project=None,
+        )
+    )
+
+    completions = dict(_complete_plugin("", ["info"]))
+    assert set(completions.keys()) == {"tts", "youtube"}
+    assert "entry point: gptme_tts:plugin" in completions["tts"]
+    assert "(disabled)" not in completions["tts"]
+    assert "(disabled)" in completions["youtube"]
+    assert [n for n, _ in _complete_plugin("tt", ["info"])] == ["tts"]
+    ep_tts.load.assert_not_called()
+    ep_yt.load.assert_not_called()
+
+
+def test_plugin_list_deduplicates_editable_install_shadowed_by_folder(
+    tmp_path, monkeypatch, capsys
+):
+    """Editable-installed plugins present as both folder and entry point are not listed twice."""
+    plugins_dir = tmp_path / "plugins"
+    _make_plugin(plugins_dir, "gptme_tts")
+    ep_tts = _make_ep("tts", "gptme_tts:plugin", dist_name="gptme-tts")
+    monkeypatch.setattr(
+        "importlib.metadata.entry_points",
+        lambda group=None: [ep_tts] if group == "gptme.plugins" else [],
+    )
+
+    # Both enabled -> folder shadows entry point (matches registry.py)
+    set_config(
+        Config(
+            user=UserConfig(plugins=PluginsConfig(paths=[str(plugins_dir)])),
+            project=None,
+        )
+    )
+    cmd_plugin(_ctx("list"))
+    out = capsys.readouterr().out
+    assert "Discovered 1 plugin(s):" in out
+    assert "gptme_tts" in out
+
+    # Folder disabled by exact name, entry point enabled by ep.name -> both shown
+    set_config(
+        Config(
+            user=UserConfig(
+                plugins=PluginsConfig(paths=[str(plugins_dir)], enabled=["tts"])
+            ),
+            project=None,
+        )
+    )
+    cmd_plugin(_ctx("list"))
+    out2 = capsys.readouterr().out
+    assert "Discovered 2 plugin(s) (1 enabled, 1 disabled):" in out2
+    assert "gptme_tts" in out2
+    assert "tts" in out2
+
+
+def test_plugin_info_not_found_lists_folder_and_entrypoint_plugins(
+    tmp_path, monkeypatch, capsys
+):
+    """/plugin info <unknown> lists both folder and entry-point plugins as available."""
+    plugins_dir = tmp_path / "plugins"
+    _make_plugin(plugins_dir, "local_plug")
+    ep_tts = _make_ep("tts", "gptme_tts:plugin")
+    monkeypatch.setattr(
+        "importlib.metadata.entry_points",
+        lambda group=None: [ep_tts] if group == "gptme.plugins" else [],
+    )
+    set_config(
+        Config(
+            user=UserConfig(plugins=PluginsConfig(paths=[str(plugins_dir)])),
+            project=None,
+        )
+    )
+
+    cmd_plugin(_ctx("info", "missing"))
+    out = capsys.readouterr().out
+    assert "Plugin 'missing' not found." in out
+    assert "local_plug" in out
+    assert "tts" in out
