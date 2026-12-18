@@ -232,6 +232,7 @@ def test_project_empty_enabled_requires_trust(env, monkeypatch):
 def test_trusted_project_empty_enabled_loads_no_plugins(env, monkeypatch):
     from gptme.config import trust as trust_mod
 
+    monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
     env.write_user("")
     env.write_project("enabled = []\n")
     cfg = env.load()
