@@ -1005,6 +1005,7 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     context = ContextConfig.from_dict(context_data)
 
     # Parse [plugins] section (search paths + enabled allowlist)
+    warn_legacy_empty_enabled(config_file, layers)  # before pop(): may share the dict
     plugins_data = config.pop("plugins", {})
     if not isinstance(plugins_data, dict):
         # Strict, unlike hooks/context: defaulting drops the `enabled`
@@ -1021,7 +1022,6 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
             else None
         ),
     )
-    warn_legacy_empty_enabled(config_file, _blame("plugins", "enabled"), plugins_data)
 
     # Extract plugin-prefixed keys (e.g., [plugin.retrieval] -> plugin["retrieval"])
     # This allows plugins to have their own config sections without triggering warnings

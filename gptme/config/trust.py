@@ -486,6 +486,29 @@ def check_project_shell_trust(
     )
 
 
+def _approved_without_empty_allowlist(
+    project: ProjectConfig, workspace: Path | None
+) -> ProjectConfig | None:
+    """*project* minus ``plugins.enabled = []``, if that much is already approved.
+
+    An empty allowlist used to mean "all plugins" and was left out of the hash.
+    Keep honouring such an approval for what it covered, and withhold only the
+    empty list, instead of dropping MCP, ``[env]`` and the rest of an unchanged
+    config. An explicit "no" to the full config still wins.
+    """
+    project = trust_source(project)
+    if project.plugins.enabled != []:
+        return None
+    if _is_denied(compute_project_hash(project), workspace):
+        return None
+    rest = dataclasses.replace(
+        project, plugins=dataclasses.replace(project.plugins, enabled=None)
+    )
+    if not is_project_trusted(rest, workspace):
+        return None
+    return dataclasses.replace(rest, _untrusted_original=project)
+
+
 def check_project_trust(
     project: ProjectConfig,
     workspace: Path | None,
@@ -499,6 +522,10 @@ def check_project_trust(
     """
     content = project_trust_content(project)
     if not _needs_trust(content):
+        return True
+    if not _can_prompt(interactive) and _approved_without_empty_allowlist(
+        project, workspace
+    ):
         return True
     if not _can_prompt(interactive) and _legacy_shell_approved(project, workspace):
         # An explicit full-config "no" wins over a pre-upgrade shell approval.
@@ -557,6 +584,9 @@ def approve_project_config(
         # re-introduce MCP, plugins, [env] or RAG.
         if approved and is_project_trusted(project, project_workspace):
             config.project = project
+        elif not approved:
+            # A "no" just now also revokes what an older approval let through.
+            config.project = withhold_untrusted(project)
     # After the project decision, so an approved ``[env] GPTME_CHECK`` applies.
     approve_precommit_config(
         interactive=interactive, server=server, workspace=workspace
@@ -605,6 +635,8 @@ def withhold_untrusted(project: ProjectConfig) -> ProjectConfig:
         return project
     if is_project_trusted(project, project._workspace):
         return project
+    if rest := _approved_without_empty_allowlist(project, project._workspace):
+        return rest
     mcp = project.mcp
     if mcp is not None and mcp.enabled is False and mcp.enabled_declared:
         # Keep an explicit enabled=false so it still overrides the user's

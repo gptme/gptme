@@ -2,6 +2,7 @@
 
 import logging
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -9,21 +10,30 @@ logger = logging.getLogger(__name__)
 _warned: set[Path] = set()
 
 
-def warn_legacy_empty_enabled(config_file: Path, source: str, plugins: dict) -> None:
+def warn_legacy_empty_enabled(
+    config_file: Path, layers: list[tuple[str, dict[str, Any]]]
+) -> None:
     """Warn once per config file that an empty allowlist now loads no plugins.
 
     gptme <= 0.39 wrote ``paths = []`` and ``enabled = []`` into every new
     config.toml, so those users would silently lose their plugins. ``enabled = []``
     without ``paths`` was never generated: it is a deliberate "none".
+
+    ``layers`` are the ``(name, contents)`` config files, lowest precedence first.
+    Only the file that decides ``enabled`` counts, not the merged result.
     """
-    if plugins.get("enabled") != [] or "paths" not in plugins:
-        return
     if config_file in _warned:
         return
-    _warned.add(config_file)
-    logger.warning(
-        f"Your user config enables no plugins: {source} has plugins.enabled = [], "
-        "which now means none (it used to mean all). Remove the `enabled` line to "
-        "load all plugins, or remove `paths` to keep plugins off and hide this "
-        "warning."
-    )
+    for source, doc in reversed(layers):
+        plugins = doc.get("plugins")
+        if not isinstance(plugins, dict) or "enabled" not in plugins:
+            continue
+        if plugins["enabled"] == [] and "paths" in plugins:
+            _warned.add(config_file)
+            logger.warning(
+                f"Your user config enables no plugins: {source} has "
+                "plugins.enabled = [], which now means none (it used to mean all). "
+                "Remove the `enabled` line to load all plugins, or remove `paths` "
+                "to keep plugins off and hide this warning."
+            )
+        return

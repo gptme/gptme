@@ -186,6 +186,19 @@ def test_legacy_generated_empty_enabled_warns_once(env, caplog, body, warns):
     assert len(hits) == (1 if warns else 0)
 
 
+@pytest.mark.parametrize("other", ["config.runtime.toml", "config.toml"])
+def test_deliberate_empty_enabled_is_quiet_with_other_layers(env, caplog, other):
+    """``paths`` from another layer must not make a deliberate "none" warn."""
+    _plugins_migration._warned.clear()
+    env.user_cfg.write_text("")
+    (env.user_cfg.parent / other).write_text("[plugins]\npaths = []\n")
+    own = "config.local.toml" if other == "config.toml" else "config.toml"
+    (env.user_cfg.parent / own).write_text("[plugins]\nenabled = []\n")
+    with caplog.at_level("WARNING", logger="gptme.config._plugins_migration"):
+        assert load_user_config(str(env.user_cfg)).plugins.enabled == []
+    assert "enables no plugins" not in caplog.text
+
+
 def test_new_config_does_not_turn_plugins_off(env):
     """A freshly created config.toml must leave ``enabled`` out."""
     env.user_cfg.unlink(missing_ok=True)
@@ -233,6 +246,60 @@ def test_trusted_project_empty_enabled_loads_no_plugins(env, monkeypatch):
     cfg = env.load()
     assert cfg.project.plugins.enabled == []
     assert env.loaded(cfg) == []
+
+
+@pytest.fixture
+def approved_before_upgrade(env, monkeypatch):
+    """A project approved when ``enabled = []`` was not part of the trust hash."""
+    from gptme.config import trust as trust_mod
+
+    monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
+    env.write_user("")
+    toml = env.ws / "gptme.toml"
+    body = 'context_cmd = "true"\n[env]\nFOO = "bar"\n[plugins]\n'
+    toml.write_text(body)
+    project = trust_mod.trust_source(env.load().project)
+    trust_mod._record(
+        trust_mod.compute_project_hash(project), approved=True, workspace=env.ws
+    )
+    toml.write_text(body + "enabled = []\n")
+    trust_mod._session_decisions.clear()
+    return trust_mod
+
+
+def test_old_approval_survives_empty_enabled(env, approved_before_upgrade):
+    trust_mod = approved_before_upgrade
+    cfg = env.load()
+    assert cfg.project.env == {"FOO": "bar"}
+    assert trust_mod.check_project_trust(cfg.project, env.ws, interactive=False)
+    # Only the new meaning waits for approval, so plugins load as before.
+    assert cfg.project.plugins.enabled is None
+    assert "fake_folder" in env.loaded(cfg)
+    assert trust_mod.trust_source(cfg.project).plugins.enabled == []
+
+
+def test_old_approval_does_not_cover_other_changes(env, approved_before_upgrade):
+    trust_mod = approved_before_upgrade
+    toml = env.ws / "gptme.toml"
+    toml.write_text(toml.read_text().replace("bar", "changed"))
+    cfg = env.load()
+    assert cfg.project.env == {}
+    assert not trust_mod.check_project_trust(cfg.project, env.ws, interactive=False)
+
+
+def test_refusing_full_config_revokes_old_approval(
+    env, approved_before_upgrade, monkeypatch
+):
+    trust_mod = approved_before_upgrade
+    cfg = env.load()
+    assert cfg.project.env == {"FOO": "bar"}
+    monkeypatch.setattr(trust_mod, "_can_prompt", lambda interactive: True)
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **kw: False)
+    assert not trust_mod.approve_project_config(True, workspace=env.ws)
+    assert cfg.project.env == {}
+    # and stays revoked in later unattended runs
+    trust_mod._session_decisions.clear()
+    assert env.load().project.env == {}
 
 
 def test_doctor_reports_disabled(env):
