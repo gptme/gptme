@@ -54,13 +54,13 @@ def test_jobs_tool_controls_a_job_without_parsing_shell_text():
     assert "Finished" in job_wait(job.id, timeout="5s").content
 
 
-@pytest.mark.parametrize("timeout", [1e-05, 5e-07, 1e16])
+@pytest.mark.parametrize("timeout", [1e-05, 5e-07])
 def test_job_wait_accepts_floats_that_repr_in_scientific_notation(timeout):
     # str(1e-05) == '1e-05' is rejected by the wait grammar; the typed API
     # advertises float seconds, so any float must reach the wait itself.
     job = start_background_job("sleep 30")
     try:
-        text = job_wait(job.id, timeout=1e-05 if timeout > 1 else timeout).content
+        text = job_wait(job.id, timeout=timeout).content
         assert "Invalid timeout" not in text
         assert "still running" in text
     finally:
