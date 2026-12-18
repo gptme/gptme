@@ -313,7 +313,9 @@ details > details {
 /* Tables read as part of the answer: no grid or card, a clear header rule and
  * subtle row separators. `display: block` + `fit-content` keeps narrow tables
  * at their natural width, lets cells wrap to fit the message, and scrolls only
- * the table (not the chat) when it still doesn't fit. */
+ * the table (not the chat) when it still doesn't fit. Body rules use
+ * foreground (not --border): in .dark, --border is 13% on an 8% page, so
+ * border-border/60 composites to a 3-point lightness gap and disappears. */
 .chat-message table {
   @apply my-3 block w-fit max-w-full border-collapse overflow-x-auto text-[0.8125rem] leading-snug;
 }
@@ -323,7 +325,7 @@ details > details {
 }
 
 .chat-message td {
-  @apply border-b border-border/60 px-2.5 py-1.5 align-top;
+  @apply border-b border-foreground/15 px-2.5 py-1.5 align-top;
 }
 
 .chat-message th:first-child,
