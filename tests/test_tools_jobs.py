@@ -7,6 +7,7 @@ import pytest
 from gptme.hooks.confirm import ConfirmationResult
 from gptme.tools.jobs import job_output, job_stop, job_wait, jobs_list, tool
 from gptme.tools.shell import (
+    _legacy_job_control_pointer,
     _legacy_pointer_shown,
     execute_shell,
     reset_background_jobs,
@@ -160,6 +161,10 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "cat <<EOF\nkill 2\nEOF",
         "echo hi # kill 2",
         "kill -l 2",
+        "kill -l 9 2",  # greptile-apps on gptme/gptme#6413: listing takes many numbers
+        "kill -L 2 15",
+        "kill --list 1 2",
+        "kill -l 2; echo done",
         "kill -0 2",  # signal 0 only tests that the process exists
         "kill -s 0 2",
         "/bin/kill -0 2",
@@ -237,9 +242,32 @@ def test_promotion_and_background_messages_do_not_name_a_missing_jobs_tool(
     with patch("gptme.tools.has_tool", return_value=False):
         text = control_commands_help(3)
     assert "job_stop" not in text
-    assert "No job controls are loaded" in text
+    assert "No job controls are reachable" in text
     with patch("gptme.tools.has_tool", return_value=True):
         assert "job_stop(3)" in control_commands_help(3)
+
+
+@pytest.mark.parametrize("sandbox", ["docker", "wasmtime"])
+def test_jobs_calls_are_not_named_when_the_python_sandbox_cannot_reach_them(
+    monkeypatch, sandbox
+):
+    """Greptile P1 on gptme/gptme#6413: ipython under docker/wasmtime has no `jobs`."""
+    from gptme.tools.shell_background import control_commands_help
+
+    monkeypatch.setattr("gptme.tools.shell_selfkill.protected_pids", lambda: {999999})
+    start_background_job("sleep 30")
+    # Set after the job starts: the backend itself is not installed here.
+    monkeypatch.setenv("GPTME_SANDBOX", sandbox)
+    with patch("gptme.tools.has_tool", return_value=True):  # jobs and ipython loaded
+        text = control_commands_help(1)
+        pointer = _legacy_job_control_pointer("kill 1")
+    assert "job_stop" not in text
+    assert "No job controls are reachable" in text
+    assert pointer is None  # no pointer at an unreachable call
+
+    # Without ipython the direct-call path works even when GPTME_SANDBOX is set.
+    with patch("gptme.tools.has_tool", side_effect=lambda name: name == "jobs"):
+        assert "job_stop(1)" in control_commands_help(1)
 
 
 def test_pointer_memory_is_dropped_with_the_conversation(monkeypatch):

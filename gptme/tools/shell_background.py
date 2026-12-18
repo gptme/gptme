@@ -1365,13 +1365,32 @@ def _current_log_dir() -> Path | None:
     return Path(logdir) if logdir else None
 
 
-def control_commands_help(job_id: int) -> str:
-    """Describe the typed job controls for ``job_id``."""
+def jobs_controls_reachable() -> bool:
+    """Whether the model can actually call the ``jobs`` functions this session.
+
+    ``jobs`` has no ``execute`` handler of its own. It is called through ipython's
+    registered functions, or directly when ipython is absent (``_direct_call``).
+    With ipython loaded under the docker/wasmtime sandbox, Python runs outside the
+    host process and cannot reach them (same limit as ``_subagent_available``), so
+    naming ``job_stop(N)`` there would be a NameError.
+    """
     from . import has_tool  # fmt: skip
 
     if not has_tool("jobs"):
+        return False
+    sandboxed = os.environ.get("GPTME_SANDBOX", "none").lower() in (
+        "docker",
+        "wasmtime",
+    )
+    return not (sandboxed and has_tool("ipython"))
+
+
+def control_commands_help(job_id: int) -> str:
+    """Describe the typed job controls for ``job_id``."""
+    if not jobs_controls_reachable():
         return (
-            f"No job controls are loaded (the `jobs` tool is not in the tool allowlist), "
+            f"No job controls are reachable (the `jobs` tool is not in the tool allowlist, "
+            f"or Python runs in a docker/wasmtime sandbox that cannot call it), "
             f"so #{job_id} cannot be inspected or stopped before it finishes. "
             f"#{job_id} is a managed job ID, not a PID or Bash job number: Bash "
             f"`kill {job_id}` or `kill %{job_id}` do not reach it."
@@ -2340,7 +2359,6 @@ def background_job_wait_hook(
         limit = 1800.0
     deadline = time.monotonic() + limit
     unsubscribe = None
-    from . import has_tool  # fmt: skip
 
     logdir = getattr(manager, "logdir", None)
     if callable(subagent_notifications) and logdir is not None:
@@ -2393,9 +2411,10 @@ def background_job_wait_hook(
                             + (
                                 "Use `job_output(id)`, `job_wait(id, timeout)`, or "
                                 "`job_stop(id)` from the jobs tool as needed."
-                                if has_tool("jobs")
-                                else "No job controls are loaded (the `jobs` tool is "
-                                "not in the tool allowlist)."
+                                if jobs_controls_reachable()
+                                else "No job controls are reachable (the `jobs` tool "
+                                "is not in the tool allowlist, or Python runs in a "
+                                "docker/wasmtime sandbox)."
                             ),
                         )
                     ]

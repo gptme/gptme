@@ -139,6 +139,7 @@ from .shell_background import (
     control_commands_help,
     format_job_output,
     get_background_job,
+    jobs_controls_reachable,
     register_background_job,
 )
 from .shell_background import (
@@ -4016,9 +4017,7 @@ _LEGACY_CONTROL_RE = re.compile(
 
 
 def _jobs_tool_loaded() -> bool:
-    from . import has_tool  # fmt: skip
-
-    return has_tool("jobs")
+    return jobs_controls_reachable()
 
 
 def _legacy_job_control_pointer(cmd: str) -> str | None:
@@ -4028,9 +4027,7 @@ def _legacy_job_control_pointer(cmd: str) -> str | None:
     ``output N``, ``wait N`` and ``kill N`` are Bash's own: they are answered
     once when they name this conversation's managed jobs, then run as Bash.
     """
-    from . import has_tool  # fmt: skip
-
-    if not has_tool("jobs"):
+    if not jobs_controls_reachable():
         return None  # Nothing to point at: the command runs as Bash.
     always = False
     if cmd == "jobs":

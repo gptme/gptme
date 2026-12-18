@@ -18,7 +18,9 @@ import sys
 from pathlib import Path
 
 # kill options that take a value, so the value is not mistaken for a target.
-_KILL_VALUE_OPTS = frozenset({"-s", "-n", "-l", "-L", "--signal"})
+_KILL_VALUE_OPTS = frozenset({"-s", "-n", "--signal"})
+# Listing modes: their arguments are signal numbers or names, never targets.
+_KILL_LIST_OPTS = frozenset({"-l", "-L", "--list", "--table"})
 
 
 def _proc_ppid(pid: int) -> int | None:
@@ -58,6 +60,9 @@ def _kill_targets(args: list[str]) -> list[str]:
             skip = False
         elif arg == "--":
             in_targets = True
+        elif arg in _KILL_LIST_OPTS:
+            # `kill -l 9 2` prints signal names for every number: no signal is sent.
+            return []
         elif arg.startswith("-") and len(arg) > 1:
             if have_signal and re.fullmatch(r"-\d+", arg):
                 # `kill -9 -1`: the signal is already given, so this is a group.
