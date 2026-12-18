@@ -503,10 +503,25 @@ def setup_config_from_cli(
     # without turning that default into an operator boundary (which would
     # incorrectly disable ACP delegation). Only an explicit boundary is extended.
     if not interactive and not tool_preset_selected and config.chat.tools is not None:
-        tools = config.chat.tools
+        tools = list(config.chat.tools)
         if "complete" not in tools:
             # Copy rather than mutate saved lists; preserve hint/glob filters.
-            config.chat = replace(config.chat, tools=[*tools, "complete"])
-        logger.debug("Added 'complete' tool to allowlist for non-interactive mode")
+            tools.append("complete")
+        # watch is an interactive-only default. A non-interactive run has no
+        # listener for its events, so drop an inherited copy unless this CLI
+        # named it (+watch or an explicit list). Resume of +subagent/-patch
+        # must not keep the implicit add (gptme/gptme#6519).
+        named_watch = False
+        if allowlist_spec is not None and not allowlist_spec.startswith("-"):
+            named_watch = "watch" in {
+                token.strip()
+                for token in allowlist_spec.removeprefix("+").split(",")
+                if token.strip()
+            }
+        if "watch" in tools and not named_watch:
+            tools = [name for name in tools if name != "watch"]
+        if tools != list(config.chat.tools):
+            config.chat = replace(config.chat, tools=tools)
+        logger.debug("Adjusted non-interactive tool allowlist")
     set_config(config)
     return config

@@ -18,7 +18,9 @@ Sources include ``run``, ``until``, ``stream``, ``timer`` and ``tmux``, with
 Interactive sessions (``gptme`` and ``gptme-tui``) load it by default when
 ``shell`` is loaded; disable it with ``-t -watch``. Non-interactive runs, new
 server conversations and explicit tool lists only get it when asked for
-(``-t +watch``). A conversation saved with a tool list keeps that list on resume.
+(``-t +watch``). A conversation saved with a tool list keeps that list on
+resume, except that a non-interactive resume drops an implicit ``watch``
+unless this run asks for it.
 
 .. automodule:: gptme.tools.watch
     :members:

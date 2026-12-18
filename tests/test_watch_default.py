@@ -83,3 +83,37 @@ def test_explicit_saved_list_does_not_gain_watch(tmp_path):
     loaded = [t.name for t in init_tools(None, interactive=True)]
 
     assert "watch" not in loaded
+
+
+@pytest.mark.parametrize("allowlist", ["+subagent", "-patch"])
+def test_implicit_watch_dropped_on_noninteractive_resume(tmp_path, allowlist):
+    """``--tools +subagent`` / ``-patch`` must not leak watch into a
+    ``--non-interactive`` resume. The caller is setup_config_from_cli with
+    no ``--tools`` on the second run (gptme/gptme#6519)."""
+    first = _setup(tmp_path, allowlist, True)
+    assert first.chat
+    assert "watch" in (first.chat.tools or [])
+    loaded = [t.name for t in init_tools(first.chat.tools, interactive=True)]
+    assert "watch" in loaded
+
+    clear_tools()
+    resumed = _setup(tmp_path, None, False)
+    assert resumed.chat
+    loaded = [t.name for t in init_tools(resumed.chat.tools, interactive=False)]
+    assert "watch" not in loaded
+
+
+def test_plus_subagent_keeps_watch_on_interactive_resume(tmp_path):
+    _setup(tmp_path, "+subagent", True)
+    clear_tools()
+    resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    loaded = [t.name for t in init_tools(resumed.chat.tools, interactive=True)]
+    assert "watch" in loaded
+
+
+def test_explicit_plus_watch_noninteractive_keeps_watch(tmp_path):
+    config = _setup(tmp_path, "+watch", False)
+    assert config.chat
+    loaded = [t.name for t in init_tools(config.chat.tools, interactive=False)]
+    assert "watch" in loaded
