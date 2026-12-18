@@ -263,9 +263,9 @@ def test_plugin_list_shows_enabled_and_disabled_status(tmp_path, capsys):
     cmd_plugin(_ctx("list"))
     out = capsys.readouterr().out
     assert "Discovered 2 plugin(s) (1 enabled, 1 disabled):" in out
-    alpha_block, beta_block = out.split("  beta", 1)
-    assert "status: enabled" in alpha_block
-    assert "status: disabled (not in [plugins].enabled)" in beta_block
+    # Folder plugins are listed in filesystem order, so match each by name.
+    assert "\n  alpha\n    status: enabled\n" in out
+    assert "\n  beta\n    status: disabled (not in [plugins].enabled)\n" in out
 
 
 def test_plugin_info_shows_enabled_and_disabled_status(tmp_path, capsys):
