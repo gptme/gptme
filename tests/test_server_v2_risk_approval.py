@@ -581,12 +581,14 @@ def test_carriage_return_is_part_of_the_file_name(workspace):
         "cat -- a.py\ngrep -R private .",
         "cat -- a.py\ngrep -L private .",
         "cat -- a.py\ngrep -fpatterns a.py",
+        "cat -- a.py & grep -R private .",
+        "cat -- a.py |& grep -R private .",
     ],
 )
 def test_newline_resets_options_ended(workspace, command):
-    # A newline is a command boundary. After ``cat --``, treating the next
-    # line's ``-R``/``-L``/``-f`` as operands would auto-approve a command
-    # that follows ``link -> ..``.
+    # A newline, ``&``, or ``|&`` is a command boundary. After ``cat --``,
+    # treating the next command's ``-R``/``-L``/``-f`` as operands would
+    # auto-approve a command that follows ``link -> ..``.
     (workspace / "patterns").symlink_to(workspace.parent / "outside.txt")
     assert assess_tool_risk(shell(command), workspace) is None
 

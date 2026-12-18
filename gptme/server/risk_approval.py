@@ -171,7 +171,7 @@ def _assess_read(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | N
     return RiskAssessment(RISK_READ_ONLY, "reads files in the workspace")
 
 
-_SEPARATORS = ("|", "||", "&&", ";")
+_SEPARATORS = ("|", "||", "|&", "&&", "&", ";")
 
 
 def _shell_tokens(cmd: str, posix: bool) -> list[str]:
