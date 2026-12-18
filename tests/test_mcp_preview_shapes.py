@@ -1,5 +1,7 @@
 """Credential shapes in MCP load previews, and look-alikes that must stay visible."""
 
+import time
+
 import pytest
 
 from gptme.mcp import imports
@@ -26,6 +28,9 @@ SECRET = "hunter2Zq9xVt"
         [f"https://user:{SECRET}#tail@x.example/a"],
         [f"https://user:{SECRET}?tail@x.example/a"],
         [f"postgres://user:{SECRET}#tail@db.example:5432/app"],
+        [f"redis://:2024#{SECRET}@cache.example:6379/0"],
+        [f"redis://:#{SECRET}@cache.example/0"],
+        [f"redis://:?{SECRET}@cache.example/0"],
     ],
 )
 def test_preview_masks_credential(args: list[str]) -> None:
@@ -102,3 +107,11 @@ def test_preview_keeps_ruby_attached_code_visible() -> None:
     """Ruby runs everything after "-e" as code, even when it looks like a name."""
     arg = "-epgpassword=exec'reboot'"
     assert imports._shown_args("ruby", [arg]) == [arg]
+
+
+def test_preview_scheme_search_is_linear_on_a_long_run_of_letters() -> None:
+    """An open-ended scheme pattern was quadratic over the rest of the URL."""
+    url = "https://x.example/" + "a" * 100_000
+    start = time.perf_counter()
+    assert imports._shown_args("server", [url]) == [url]
+    assert time.perf_counter() - start < 2

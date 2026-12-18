@@ -1352,7 +1352,8 @@ _CONNECTION_KEY_WORDS = frozenset(
 # The second form is a password with an unencoded "#" or "?". It stops at the
 # first "@", and digits before a separator are a port: masking more than that
 # could hide the host from the user approving it.
-_URL_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+# bounded like _URL_RE: an open-ended scheme is quadratic over a long run of letters
+_URL_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,30}://")
 # WHATWG URL parsing ends the authority at a backslash only for the special
 # schemes, so "https://host\@evil" has no userinfo. Any other scheme keeps the
 # backslash in a password ("postgres://user:Zq9\x@db/app"): it stays masked.
@@ -1363,7 +1364,9 @@ def _userinfo_re(slashes: str) -> re.Pattern[str]:
     sep = slashes + "?#"
     return re.compile(
         rf"[^{sep}]+(?=@)"
-        rf"|[^{sep}@:\s\[\]]*:(?![0-9]*(?:[{sep},;]|$))[^{slashes}\s@]*(?=@)"
+        # no name before the colon: there is no host for a port to protect
+        rf"|:[^{slashes}\s@]*(?=@)"
+        rf"|[^{sep}@:\s\[\]]+:(?![0-9]*(?:[{sep},;]|$))[^{slashes}\s@]*(?=@)"
     )
 
 
