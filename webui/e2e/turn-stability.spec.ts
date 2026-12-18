@@ -1393,9 +1393,12 @@ test('native tool call inside a grouped step keeps the tail visible when expande
   await markChunk(page, 0, 'group-expanded');
   await nextFrames(page, 6);
   const expanded = await stopFrameOracle(page);
+  await expect(toggle).toBeFocused();
   expect(expanded.samples.length).toBeGreaterThan(3);
   expect(expanded.failures, describeFailures(expanded)).toEqual([]);
-  await toggle.click();
+  await page.keyboard.press('Enter');
+  await expect(message).toHaveCount(0);
+  await expect(toggle).toBeFocused();
   await expect(page.locator('[data-message-index="3"]')).toContainText('up to date');
 });
 
