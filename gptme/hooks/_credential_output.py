@@ -13,7 +13,12 @@ from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
-from ._credential_captured_stdin import captured_redirect_reason, captured_stdin_reason
+from ._credential_captured_stdin import (
+    _command_words_only,
+    captured_redirect_reason,
+    captured_stdin_reason,
+    last_command_piped,
+)
 from ._credential_shells import (
     CSH_SHELLS,
     csh_options,
@@ -75,11 +80,6 @@ _RUNNER_INPUT_REASON = (
 _STDIN_PATHS = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
 
 
-_REDIRECT_WORDS = frozenset(
-    {"<<<", "<<", "<<-", "<", ">", ">>", "<>", ">|", "&>", "&>>", ">&", "<&"}
-)
-
-
 # An explicit stdin descriptor on a redirect (`0<<EOF`, `00<<<x`, `00< f`).
 _STDIN_DESCRIPTOR = re.compile(rb"(?<![^\s;|&()])0+(?=<)")
 # Assignments before a heredoc that precedes its command (`X=1 <<EOF bash`):
@@ -90,25 +90,6 @@ _ASSIGNMENTS_BEFORE_HEREDOC = re.compile(
     rb"(?:'[^']*'|\"[^\"]*\"|\$\([^()]*\)|[^\s;|&()<>'\"])*[ \t]+)+"
     rb"(?=<<)"
 )
-
-
-def _command_words_only(words: list[str]) -> list[str]:
-    """Drop redirection operators and their operands from a command's words.
-
-    `_words` shlex-splits the whole node, so `bash <<< :` yields `["bash",
-    "<<<", ":"]` and the here-string operand looks like a script operand. A
-    shell only reads stdin when nothing after its options is a script, so the
-    redirect tokens must not count as one. Only the operator and its operand
-    go: the shell expands command substitutions before it applies redirects,
-    so `eval <<< x "$(cat)"` still evals what follows the redirect.
-    """
-    kept: list[str] = []
-    operand = False  # the previous word was a redirect operator
-    for word in words:
-        if not operand and word not in _REDIRECT_WORDS:
-            kept.append(word)
-        operand = not operand and word in _REDIRECT_WORDS
-    return kept
 
 
 def _glued_descriptors(node: "Node") -> list[tuple[int, int]]:
@@ -1961,8 +1942,7 @@ def credential_output_reason(
                     return reason
         if node.type == "redirected_statement":
             body = node.child_by_field_name("body")
-            # A pipeline's redirect attaches to its last command, which reads the pipe.
-            body_piped = piped or (body is not None and body.type == "pipeline")
+            body_piped = piped or (body is not None and last_command_piped(body))
             if body is not None:
                 body = _last_command(body)
                 redirected[(body.start_byte, body.end_byte, body.type)] = [
