@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 import time
@@ -246,6 +247,15 @@ def test_hook_path_imports_only_the_guards():
         [sys.executable, "-c", _PROBE], capture_output=True, text=True, check=True
     )
     assert result.stdout.strip() == "[]"
+
+
+def test_a_removed_process_cwd_is_not_a_rule_failure(monkeypatch):
+    def gone():
+        raise FileNotFoundError("cwd removed")
+
+    monkeypatch.setattr(os, "getcwd", gone)
+    assert guards.check("ls").action == "allow"
+    assert guards.check("tmux kill-server").action == "deny"
 
 
 def test_guard_check_help_reaches_the_click_command():

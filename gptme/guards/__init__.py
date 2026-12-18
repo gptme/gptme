@@ -118,10 +118,17 @@ def check(
     """
     _load_plugins()
     environ = os.environ if env is None else env
+    if cwd is None:
+        try:
+            cwd = Path(os.getcwd())
+        except OSError:
+            # The process cwd was removed. That says nothing about the command,
+            # so it must not make every rule fail closed.
+            cwd = Path(os.sep)
     result = ALLOW
     for name, rule in list(_rules.items()):
         try:
-            decision = rule(command, Path(cwd or os.getcwd()), environ)
+            decision = rule(command, cwd, environ)
         except Exception:
             _warn("Guard rule %r failed", name)
             decision = Decision(
