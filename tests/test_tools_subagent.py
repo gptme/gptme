@@ -26,6 +26,25 @@ def _wait_for_new_subagent_threads(initial_count: int, timeout: float = 30.0) ->
             )
 
 
+@pytest.fixture
+def offline_agent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
+    """Make it safe to start a real subagent: returns the model to pass to it.
+
+    A subagent runs with every tool and no confirmation. Without this it works in
+    the checkout the suite was started from, on whatever model the developer has
+    configured. conftest's ``isolate_user_config`` does not reach a subprocess
+    subagent, which reads the config file itself.
+    """
+    for var in ("CONFIG", "DATA", "STATE"):
+        monkeypatch.setenv(f"XDG_{var}_HOME", str(tmp_path / var.lower()))
+    monkeypatch.setenv("MODEL", "mock/echo")
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).parent.parent))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    return "mock/echo"
+
+
 def _new_subagents(initial_count: int):
     """Return subagents registered since the test started."""
     return _subagents[initial_count:]
@@ -564,13 +583,14 @@ def test_subagent_wait_short_result_not_truncated(
 
 
 @pytest.mark.slow
-@pytest.mark.eval
-def test_subagent_wait_basic():
+def test_subagent_wait_basic(offline_agent):
     """Test that subagent_wait can wait for completion."""
     from gptme.tools.subagent import subagent, subagent_wait
 
     # Create a simple subagent
-    subagent(agent_id="test-wait-agent", prompt="Simple quick task")
+    subagent(
+        agent_id="test-wait-agent", prompt="Simple quick task", model=offline_agent
+    )
 
     # Wait with a short timeout (subagent should complete quickly for simple prompt)
     # Note: This test may take up to timeout seconds
@@ -762,7 +782,7 @@ def test_subprocess_mode_completion_stored():
 
 
 @pytest.mark.slow
-def test_subprocess_actual_process_creation():
+def test_subprocess_actual_process_creation(offline_agent):
     """Test that _run_subagent_subprocess creates a real subprocess.Popen object."""
     import subprocess
     import tempfile
@@ -778,7 +798,7 @@ def test_subprocess_actual_process_creation():
         process = _run_subagent_subprocess(
             prompt="Say hello",
             logdir=logdir,
-            model=None,
+            model=offline_agent,
             workspace=Path(tmpdir),
         )
 
@@ -1495,7 +1515,7 @@ def test_drain_progress_file_partial_write_retry(tmp_path):
 
 
 @pytest.mark.slow
-def test_subprocess_working_directory():
+def test_subprocess_working_directory(offline_agent):
     """Test that subprocess runs in the specified working directory."""
     import subprocess
     import tempfile
@@ -1512,7 +1532,7 @@ def test_subprocess_working_directory():
         process = _run_subagent_subprocess(
             prompt="Test task",
             logdir=logdir,
-            model=None,
+            model=offline_agent,
             workspace=workspace,
         )
 
@@ -1532,7 +1552,7 @@ def test_subprocess_working_directory():
 
 
 @pytest.mark.slow
-def test_subprocess_full_flow_with_subagent_function():
+def test_subprocess_full_flow_with_subagent_function(offline_agent):
     """Test the full subprocess flow using the subagent() function."""
     import tempfile
     import time
@@ -1559,6 +1579,7 @@ def test_subprocess_full_flow_with_subagent_function():
                 agent_id="subprocess-test",
                 prompt="Print hello",
                 use_subprocess=True,
+                model=offline_agent,
             )
 
             # Verify subagent was created
@@ -1586,7 +1607,7 @@ def test_subprocess_full_flow_with_subagent_function():
 
 
 @pytest.mark.slow
-def test_subprocess_monitor_thread_started():
+def test_subprocess_monitor_thread_started(offline_agent):
     """Test that subprocess mode starts a monitor thread."""
     import tempfile
     import threading
@@ -1613,6 +1634,7 @@ def test_subprocess_monitor_thread_started():
                 agent_id="monitor-test",
                 prompt="Test",
                 use_subprocess=True,
+                model=offline_agent,
             )
 
             # Give the monitor thread time to start
@@ -1730,8 +1752,7 @@ def test_subprocess_timeout_passed_to_subagent():
 
 
 @pytest.mark.slow
-@pytest.mark.eval
-def test_subprocess_mode_execution_basic():
+def test_subprocess_mode_execution_basic(offline_agent):
     """Test that subprocess mode actually executes and completes a subagent.
 
     This test creates a real subagent in subprocess mode and waits for completion,
@@ -1747,6 +1768,7 @@ def test_subprocess_mode_execution_basic():
         agent_id="test-subprocess-exec",
         prompt="Reply with exactly: SUBPROCESS_TEST_SUCCESS",
         use_subprocess=True,
+        model=offline_agent,
     )
 
     # Verify the subagent was created with subprocess execution mode
@@ -1760,13 +1782,14 @@ def test_subprocess_mode_execution_basic():
     # Wait for completion with a reasonable timeout
     result = subagent_wait("test-subprocess-exec", timeout=60)
     assert isinstance(result, dict)
-    # Status should be either success or failure (not running if we waited enough)
-    assert result.get("status") in ["success", "failure", "timeout"]
+    # mock/echo replies but never calls `complete`, which is reported as a failure
+    assert result["status"] == "failure", result
+    assert "did not complete properly" in str(result["result"])
+    assert "Echo: " in (sa.logdir / "conversation.jsonl").read_text()
 
 
 @pytest.mark.slow
-@pytest.mark.eval
-def test_subprocess_mode_read_log():
+def test_subprocess_mode_read_log(offline_agent):
     """Test that we can read logs from a subprocess mode subagent."""
     from gptme.tools.subagent import (
         _subagents,
@@ -1782,6 +1805,7 @@ def test_subprocess_mode_read_log():
         agent_id="test-subprocess-log",
         prompt="Say hello",
         use_subprocess=True,
+        model=offline_agent,
     )
 
     # Wait for it to complete (or timeout)
