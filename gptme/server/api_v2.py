@@ -3662,25 +3662,38 @@ def api_conversation_fork(conversation_id: str):
         new_conversation_id = _generate_fork_conversation_id()
         new_logdir = get_logs_dir() / new_conversation_id
 
-        forked_messages = _copy_messages_for_fork(
-            source_messages[: after_message + 1], manager.logdir, new_logdir
-        )
-        fork_manager = LogManager.load(
-            logdir=new_logdir, initial_msgs=forked_messages, create=True, lock=False
-        )
-        fork_manager.write()
+        try:
+            forked_messages = _copy_messages_for_fork(
+                source_messages[: after_message + 1], manager.logdir, new_logdir
+            )
 
-        source_config = ChatConfig.from_logdir(manager.logdir)
-        fork_name = f"Fork of {manager.name} @ msg {after_message + 1}"
-        # A fork is a new conversation: it asks again until granted there.
-        replace(
-            source_config,
-            _logdir=new_logdir,
-            name=fork_name,
-            approval_policy=None,
-        ).save()
+            source_config = ChatConfig.from_logdir(manager.logdir)
+            fork_name = f"Fork of {manager.name} @ msg {after_message + 1}"
+            # A fork is a new conversation: it asks again until granted there.
+            # Save the config before the transcript so a failed save cannot
+            # publish a listed fork whose /config is missing.
+            replace(
+                source_config,
+                _logdir=new_logdir,
+                name=fork_name,
+                approval_policy=None,
+            ).save()
 
-        session = SessionManager.create_session(new_conversation_id)
+            fork_manager = LogManager.load(
+                logdir=new_logdir,
+                initial_msgs=forked_messages,
+                create=True,
+                lock=False,
+            )
+            fork_manager.write()
+
+            session = SessionManager.create_session(new_conversation_id)
+        except Exception:
+            # Do not leave a partially created fork behind: the client sees a
+            # 500, so the directory must not stay listed without its config.
+            shutil.rmtree(new_logdir, ignore_errors=True)
+            raise
+
         _invalidate_conversations_cache()
         return flask.jsonify(
             {
