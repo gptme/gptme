@@ -1173,7 +1173,6 @@ def test_load_prompt_keeps_attached_e_visible_for_code_runners(
         "-ePROXY_BYPASS=localhost.internal",
         "-ePGPASSWORD=$(./fetch-password.sh)",
         "-eDBPASS_FILE=/run/secrets/db",
-        "-epgpassword=sekrit123",
     ],
 )
 def test_load_prompt_keeps_attached_env_flag_lookalikes_visible(

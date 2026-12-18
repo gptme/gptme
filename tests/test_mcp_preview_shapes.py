@@ -21,6 +21,7 @@ SECRET = "hunter2Zq9xVt"
         [f"--awsaccesskey={SECRET}"],
         ["--geminiapikey", SECRET],
         [f"--rootpass={SECRET}"],
+        ["--usertoken", SECRET],
         [f"https://x.example/a?sig={SECRET}"],
         [f"https://x.example/a?code={SECRET}"],
         [f"https://x.example/#/callback?code={SECRET}"],
@@ -55,3 +56,18 @@ def test_preview_keeps_look_alikes_visible(arg: str) -> None:
 def test_preview_masks_only_up_to_the_first_at() -> None:
     url = "https://user:p?w@host.example?x=a@b"
     assert imports._shown_args("server", [url]) == ["https://***@host.example?x=a@b"]
+
+
+def test_preview_masks_lowercase_attached_container_env() -> None:
+    """A lowercase "-epgpassword=x" fuses the same credential word: hidden too."""
+    shown = imports._shown_args("docker", ["run", f"-epgpassword={SECRET}", "image"])
+    assert SECRET not in " ".join(shown)
+
+
+@pytest.mark.parametrize(
+    "flag",
+    ["--nopassword", "--skiptoken", "--withtoken", "--noSecret", "--disableapikey"],
+)
+def test_preview_keeps_operand_of_fused_switch_visible(flag: str) -> None:
+    """A fused switch takes no value, so the package it precedes is shown."""
+    assert imports._shown_args("npx", [flag, "my-pkg"]) == [flag, "my-pkg"]
