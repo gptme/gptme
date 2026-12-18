@@ -456,6 +456,7 @@ def test_redact_url_masks_ambiguous_components(url: str, shown: str) -> None:
     assert "SECRET" not in display.redact_url(url)
 
 
+@pytest.mark.perf
 def test_mask_url_is_linear_on_a_long_run_of_question_marks():
     """A run of "?" took ~80s per 200k before the name class excluded "?"."""
     import time
