@@ -699,6 +699,18 @@ _PROJECT_KEY_FIELDS = {
     "shell": "shell",
     "settings": "settings",
 }
+# Fields that hold a table of keys of their own, as opposed to a plain value.
+_SECTION_FIELDS = (
+    "hooks",
+    "rag",
+    "agent",
+    "lessons",
+    "context",
+    "plugins",
+    "mcp",
+    "subagent",
+    "shell",
+)
 _PROMPT_SECTION_FIELDS = (
     "prompt",
     "system",
@@ -728,10 +740,16 @@ def _explicit_project_fields(config_data: dict) -> frozenset[str]:
         for key, name in _PROJECT_KEY_FIELDS.items()
         if config_data.get(key) is not None and key not in flat_prompt_keys
     )
-    # from_dict only builds an MCPConfig for a non-empty table, so an empty
-    # ``mcp = {}`` declares nothing and must not clear inherited servers.
-    if not config_data.get("mcp"):
-        explicit.discard("mcp")
+    # An empty section table (``mcp = {}``, ``hooks = {}``) declares no key:
+    # from_dict builds plain defaults for it, which must not clear the
+    # inherited section.
+    for section in _SECTION_FIELDS:
+        if not any(
+            config_data.get(key)
+            for key, name in _PROJECT_KEY_FIELDS.items()
+            if name == section
+        ):
+            explicit.discard(section)
     return frozenset(explicit)
 
 

@@ -269,6 +269,33 @@ def test_empty_mcp_table_keeps_template_mcp(tmp_path: Path):
     assert _written(tmp_path) == expected
 
 
+@pytest.mark.parametrize(
+    "section", ["hooks", "context", "rag", "lessons", "plugins", "subagent", "shell"]
+)
+def test_empty_section_table_keeps_template_section(tmp_path: Path, section: str):
+    """``{"<section>": {}}`` declares no keys, so it clears nothing (like ``mcp``)."""
+    template = (
+        HOOKED_TEMPLATE_TOML + "\n[context]\nenabled = true\n\n[rag]\nenabled = true\n"
+    )
+    (tmp_path / "gptme.toml").write_text(template)
+    expected = ProjectConfig.from_dict(tomlkit.parse(template).unwrap()).to_dict()
+    expected["agent"]["name"] = "X"
+
+    _merge_project_config(
+        tmp_path,
+        "X",
+        ProjectConfig.from_dict(
+            {"agent": {"name": "X"}, section: {}}, workspace=tmp_path
+        ),
+    )
+
+    written = _written(tmp_path)
+    assert written == expected
+    assert written["hooks"]["scripts"][0]["command"] == "echo started"
+    assert written["context"]["enabled"] is True
+    assert written["rag"]["enabled"] is True
+
+
 def test_clear_survives_chained_merge_with_code_built_config():
     """A parsed ``exclude = []`` still clears after a programmatic merge."""
     cleared = ProjectConfig.from_dict({"exclude": []})
