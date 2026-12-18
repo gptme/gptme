@@ -1236,6 +1236,50 @@ def test_captured_stdin_used_as_data_is_allowed(command):
 @pytest.mark.parametrize(
     "command",
     [
+        # A redirect before the code word drops only itself and its operand.
+        'echo env | eval <<< x "$(cat)"',
+        'echo env | bash <<< x -c "$(cat)"',
+        'echo env | sh <<< x -c "$(cat)"',
+        # The same without a pipe: the redirect hid the `-c` command.
+        "bash <<< x -c env",
+        "sh <<< x -c env",
+        # A piped, captured here-string or expanding heredoc feeds a shell's stdin.
+        'echo env | bash <<< "$(cat)"',
+        'echo env | sh <<< "echo $(cat)"',
+        'echo env | bash -s <<< "$(cat)"',
+        'echo env | sudo bash <<< "$(cat)"',
+        "echo env | bash <<EOF\n$(cat)\nEOF",
+        "echo env | bash <<-EOF\n\t$(cat)\nEOF",
+    ],
+)
+def test_captured_stdin_behind_a_redirect_or_into_shell_stdin_is_refused(command):
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Quoted heredoc delimiter: nothing is expanded, nothing is captured.
+        "echo env | bash <<'EOF'\n$(cat)\nEOF",
+        # The reader is not a shell, or the shell runs a script/-c operand.
+        'echo env | cat <<< "$(cat)"',
+        'echo env | grep x <<< "$(cat)"',
+        'echo env | bash script.sh <<< "$(cat)"',
+        "echo env | bash -c 'echo $1' _ <<< \"$(cat)\"",
+        # The substitution reads a file, not the pipe.
+        'echo env | bash <<< "$(cat script.sh)"',
+        # Nothing is piped: `$(cat)` reads whatever stdin already was.
+        'bash <<< "$(cat)"',
+        "bash <<EOF\nhello\nEOF",
+    ],
+)
+def test_captured_stdin_into_non_code_reader_is_allowed(command):
+    assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "fakeroot sh -c env",
         "fakeroot -u -s /tmp/state -- env",
         "fakeroot --lib /x.so env",

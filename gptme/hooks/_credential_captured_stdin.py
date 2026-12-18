@@ -319,6 +319,60 @@ def _is_code(words: list[str]) -> bool:
     return False
 
 
+def _tab_stripped_heredoc_captures(redirect: "Node") -> bool:
+    """Whether a `<<-` heredoc body holds a captured substitution.
+
+    tree-sitter-bash leaves the body of a `<<-` heredoc unparsed, so reparse
+    it the way bash reads it: leading tabs removed, as a plain `<<` heredoc.
+    """
+    from ..tools.shell import _parse_bash
+
+    text = redirect.text or b""
+    if not text.startswith(b"<<-"):
+        return False
+    lines = [line.lstrip(b"\t") for line in text[len(b"<<-") :].split(b"\n")]
+    root = _parse_bash(b": <<" + b"\n".join(lines) + b"\n")
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.type == "heredoc_redirect" and _captured(node):
+            return True
+        pending.extend(node.named_children)
+    return False
+
+
+def captured_into_shell_stdin(redirects: "list[Node]", words: list[str]) -> bool:
+    """Whether a here-string or heredoc feeds piped, captured text to a shell.
+
+    `echo env | bash <<< "$(cat)"` expands `$(cat)` against the piped stdin,
+    then hands the result to `bash` on its own stdin, where it runs as code.
+    ``words`` are the command's words with redirects removed; ``redirects``
+    are its redirect nodes. A quoted heredoc delimiter has no substitutions,
+    so nothing is captured there.
+    """
+    from ._credential_output import _SHELLS, _shell_options, _unwrap
+
+    feeds = [
+        r
+        for r in redirects
+        if r.type in {"herestring_redirect", "heredoc_redirect"}
+        and (_captured(r) or _tab_stripped_heredoc_captures(r))
+    ]
+    if not feeds:
+        return False
+    words = _unwrap(words)
+    if not words or PurePosixPath(words[0]).name not in _SHELLS:
+        return False
+    _, _, stdin_code = _shell_options(PurePosixPath(words[0]).name, words[1:])
+    return stdin_code is True
+
+
+def captured_redirect_reason(node: "Node", words: list[str], piped: bool) -> str | None:
+    """REASON when a statement's here-string/heredoc feeds captured stdin to a shell."""
+    redirects = [c for c in node.named_children if c.type.endswith("_redirect")]
+    return REASON if piped and captured_into_shell_stdin(redirects, words) else None
+
+
 def captured_stdin_reason(node: "Node") -> str | None:
     """Refuse `eval "$(cat)"`, `sh -c "$(cat)"` and `source <(cat)` on a pipe."""
     captured = _captured(node)
@@ -326,5 +380,9 @@ def captured_stdin_reason(node: "Node") -> str | None:
         return None
     words = _words_with_markers(node, captured)
     if words is None or _is_code(words):
+        return REASON
+    if captured_into_shell_stdin(
+        [c for c in node.named_children if c.type.endswith("_redirect")], words
+    ):
         return REASON
     return None
