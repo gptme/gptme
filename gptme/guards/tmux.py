@@ -117,7 +117,12 @@ def _pattern_targets_tmux(pattern: str, tmux_env: str | None = None) -> bool:
     # another name (``tmuxinator``).
     hit = re.search(r"tmux(?![\w-])", pattern)
     if not hit:
-        return False
+        try:
+            if re.search(pattern, "tmux") is None:
+                return False
+        except re.error:
+            return False
+        return True
     # Only flags after "tmux" belong to it (``pkill -SIGTERM tmux`` names no socket).
     after = pattern[hit.start() :]
     named = re.search(r"(?:^|\s)-[A-Za-z0-9]*([LS])\s*(\S+)", after)
@@ -147,7 +152,12 @@ def detect(command: str, tmux_env: str | None = None) -> str | None:
     *tmux_env* is the session's ``$TMUX`` value, if any.
     """
     # Quotes and escapes can split the name (``t""mux``), so screen without them.
-    if "tmux" not in command.translate(str.maketrans("", "", "'\"\\\n")):
+    # Don't short-circuit pkill/killall/pgrep, whose regex patterns (e.g.
+    # ``tm[u]x``) can match ``tmux`` without containing the literal substring.
+    normalized = command.translate(str.maketrans("", "", "'\"\\\n"))
+    if "tmux" not in normalized and not any(
+        tool in normalized for tool in ("pkill", "killall", "pgrep")
+    ):
         return None
     tokens = tokenize(command)
     if tokens is None:  # unbalanced quoting: refuse if it spells the kill out

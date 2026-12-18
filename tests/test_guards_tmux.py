@@ -255,3 +255,9 @@ def test_scan_is_linear(command: str) -> None:
     start = time.perf_counter()
     guard.detect(command)
     assert time.perf_counter() - start < 1.0
+
+
+def test_pkill_regex_character_class_targets_tmux() -> None:
+    assert guard.detect("pkill 'tm[u]x'") is not None
+    assert guard.detect("pkill 't.ux'") is not None
+    assert guard.detect("pkill python") is None

@@ -228,6 +228,9 @@ ALLOWED_NON_GH = [
     r"IFS=$'\n' read -r a < f",
     r"printf $'hello\n' > out",
     'printf $"hello" > out',
+    "command -v gh",
+    "command -V gh",
+    "sudo apt install gh",
 ]
 
 

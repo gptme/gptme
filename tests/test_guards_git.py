@@ -1058,4 +1058,49 @@ def test_autostash_disabled_by_command_config_skips_the_config_query():
     assert run("git -c rebase.autoStash=false rebase origin/master") is None
     # Only the rebase key is disabled; a merging pull still reads merge.autoStash.
     assert run("git -c rebase.autoStash=false pull") is not None
+    assert run("git -c rebase.autoStash=false pull --rebase --no-rebase") is not None
     assert run("git pull --rebase") is not None
+    # Last-option-wins for --no-autostash --autostash.
+    assert run("git merge --no-autostash --autostash feature") is not None
+    assert run("git merge --autostash --no-autostash feature") is None
+
+
+def test_pipeline_export_does_not_escape_subshell() -> None:
+    def run(cmd: str):
+        return guard.detect(
+            cmd,
+            SHARED,
+            shared_checkout=lambda p: SHARED in (p, *p.parents),
+            stash_stack_shared=lambda p: False,
+            autostash=lambda p, sub: False,
+            broad_staging=lambda p: False,
+        )
+
+    assert run("export GIT_DIR=/repo/other/.git | cat; git reset --hard") is not None
+    assert (
+        run("false && GIT_DIR=/repo/other/.git; export GIT_DIR; git reset --hard")
+        is not None
+    )
+
+
+def test_scoped_git_add_variable_allowed_without_broad_flag() -> None:
+    assert (
+        guard.detect(
+            'git add "$f"',
+            SHARED,
+            shared_checkout=lambda p: False,
+            stash_stack_shared=lambda p: False,
+            autostash=lambda p, sub: False,
+            broad_staging=lambda p: True,
+        )
+        is None
+    )
+
+
+def test_separate_git_dir_marker_recognized(tmp_path: Path) -> None:
+    from gptme.guards.git import _git_dir_marker
+
+    meta = tmp_path / "metadata" / "repo"
+    (meta / "objects").mkdir(parents=True)
+    (meta / "HEAD").write_text("ref: refs/heads/master\n")
+    assert _git_dir_marker(meta) == meta

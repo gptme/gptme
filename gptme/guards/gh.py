@@ -189,6 +189,47 @@ def _gh_reason(words: tuple[Word, ...]) -> str | None:
     return None
 
 
+def _command_is_lookup(words: tuple[Word, ...]) -> bool:
+    """True for ``command -v ...`` / ``command -V ...`` (lookup, not exec)."""
+    for word in words[1:]:
+        if word.dynamic or word.value == "--":
+            return False
+        if not word.value.startswith("-") or word.value == "-":
+            return False
+        if "v" in word.value[1:] or "V" in word.value[1:]:
+            return True
+    return False
+
+
+_SUDO_VALUE_OPTS = frozenset({"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U"})
+
+
+def _sudo_runs_other_program(words: tuple[Word, ...]) -> bool:
+    """True when ``sudo``/``doas`` clearly invokes a non-gh, non-wrapper program."""
+    i = 1
+    while i < len(words):
+        word = words[i]
+        if word.dynamic:
+            return False
+        if word.value == "--":
+            i += 1
+            break
+        if word.value.startswith("-") and word.value != "-":
+            if word.value in _SUDO_VALUE_OPTS:
+                i += 2
+            else:
+                i += 1
+            continue
+        break
+    if i >= len(words):
+        return False
+    target = words[i]
+    if target.dynamic:
+        return False
+    base = _basename(target)
+    return base != "gh" and base not in _TRANSPARENT
+
+
 def _segment_reason(words: tuple[Word, ...]) -> str | None:
     """Judge one simple command (words separated by operators)."""
     lead = 0
@@ -197,11 +238,17 @@ def _segment_reason(words: tuple[Word, ...]) -> str | None:
     if lead == len(words):
         return None
     head = words[lead]
-    if _basename(head) == "gh":
+    head_base = _basename(head)
+    if head_base == "gh":
         return WRAPPER_REASON if lead else _gh_reason(words[lead:])
     if not any(_mentions_gh(word) for word in words):
         return None
-    if lead or head.dynamic or _basename(head) in _TRANSPARENT:
+    if not lead and not head.dynamic:
+        if head_base == "command" and _command_is_lookup(words[lead:]):
+            return None
+        if head_base in ("sudo", "doas") and _sudo_runs_other_program(words[lead:]):
+            return None
+    if lead or head.dynamic or head_base in _TRANSPARENT:
         return WRAPPER_REASON
     return None
 

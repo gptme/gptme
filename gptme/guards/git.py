@@ -66,7 +66,11 @@ def _query_env() -> dict[str, str]:
 
 
 def _git_dir_marker(start: Path) -> Path | None:
-    """The ``.git`` entry (dir or worktree file) of the repo containing *start*."""
+    """The ``.git`` entry (dir or worktree file) or git metadata dir for *start*."""
+    if (start / "HEAD").is_file() and (
+        (start / "objects").is_dir() or (start / "commondir").is_file()
+    ):
+        return start
     for directory in (start, *start.parents):
         dot_git = directory / ".git"
         if dot_git.exists():
@@ -467,7 +471,12 @@ def _all_glob(path: str) -> bool:
     return "*" in stripped and set(stripped) <= set("*/")
 
 
-def _whole_tree(paths: list[str], base: Path | None = None) -> bool:
+def _whole_tree(
+    paths: list[str],
+    base: Path | None = None,
+    *,
+    conservative_unresolvable: bool = True,
+) -> bool:
     """Whether a pathspec covers the whole tree: `.`, `:/`, ..., or (from
     *base*) a path that resolves to the repository root or above it.
 
@@ -477,7 +486,7 @@ def _whole_tree(paths: list[str], base: Path | None = None) -> bool:
     if any(
         path in _WHOLE_TREE
         or path.startswith(":")
-        or _unresolvable(path)
+        or (conservative_unresolvable and _unresolvable(path))
         or _all_glob(path)
         for path in paths
     ):
@@ -512,17 +521,37 @@ _AUTOSTASH_OFF_RE = re.compile(
 )
 
 
+def _autostash_flag(longs: list[str]) -> bool | None:
+    """Last-option-wins state of ``--autostash`` / ``--no-autostash``."""
+    state: bool | None = None
+    for flag in longs:
+        if flag == "--autostash":
+            state = True
+        elif flag == "--no-autostash":
+            state = False
+    return state
+
+
 def _autostash_overridden_off(sub: str, args: list[str], configs: tuple) -> bool:
     """Whether ``-c ...autoStash=false`` disables every autostash key *sub* reads."""
     off = {m.group(1).lower() for c in configs if (m := _AUTOSTASH_OFF_RE.match(c))}
-    rebasing = sub == "rebase" or (
-        sub == "pull"
-        and any(
-            a in ("-r", "--rebase")
-            or (a.startswith("--rebase=") and a.split("=", 1)[1] not in ("false", "no"))
-            for a in args
-        )
-    )
+    if sub == "rebase":
+        rebasing = True
+    elif sub == "pull":
+        rebasing = False
+        for a in args:
+            if a == "--":
+                break
+            if a in ("-r", "--rebase") or (
+                a.startswith("--rebase=") and a.split("=", 1)[1] not in ("false", "no")
+            ):
+                rebasing = True
+            elif a == "--no-rebase" or (
+                a.startswith("--rebase=") and a.split("=", 1)[1] in ("false", "no")
+            ):
+                rebasing = False
+    else:
+        rebasing = False
     needed = (
         {"rebase"}
         if rebasing
@@ -656,11 +685,11 @@ def _classify(
         if "--dry-run" in longs or "n" in shorts:
             return None, False
         every = any(len(flag) > 2 and "--all".startswith(flag) for flag in longs)
-        if ((every or "A" in shorts) and not paths) or _whole_tree(paths, base):
-            return _BROAD_STAGING_ADD, False
-        if (
-            any("--update".startswith(flag) for flag in longs) or "u" in shorts
-        ) and not paths:
+        update = any("--update".startswith(flag) for flag in longs) or "u" in shorts
+        broad_flag = every or "A" in shorts or update
+        if (broad_flag and not paths) or _whole_tree(
+            paths, base, conservative_unresolvable=broad_flag
+        ):
             return _BROAD_STAGING_ADD, False
         return None, False
     if sub == "commit":
@@ -671,10 +700,11 @@ def _classify(
         return None, False
     if sub in ("pull", "rebase", "merge"):
         longs, _p, _s = _split_args(args)
-        autostash = "--autostash" in longs or any(
-            _AUTOSTASH_CONFIG_RE.match(c) for c in configs
-        )
-        if autostash and "--no-autostash" not in longs:
+        cli_autostash = _autostash_flag(longs)
+        if cli_autostash is True or (
+            cli_autostash is None
+            and any(_AUTOSTASH_CONFIG_RE.match(c) for c in configs)
+        ):
             return "git pull/rebase/merge --autostash", False
         return None, False
     return None, False
@@ -765,6 +795,7 @@ def detect(
     previous = ""  # separator before the current command
     # Unexported assignments (`GIT_DIR=x;`) an `export GIT_DIR` can publish.
     shell_vars: dict[str, str] = {}
+    conditional_vars: set[str] = set()
     dir_stack: list[list[Path]] = []  # pushd/popd
     # Every known directory the command passes through: an unresolvable
     # path reached from any of them may be inside it.
@@ -791,6 +822,7 @@ def detect(
         conditional = previous in ("&&", "||") or bool(
             argv and argv[0] in ("then", "else", "elif", "do")
         )
+        in_pipeline = previous == "|" or separator == "|"
         previous = separator
         argv, env, chdirs, unset, clear = _strip_wrappers(argv)
         updates: dict[str, str | None] = {}  # None removes the variable
@@ -798,26 +830,43 @@ def detect(
         if not argv:
             # A bare assignment sets a shell variable (and updates it if it
             # is already exported).
-            for name, value in env.items():
-                shell_vars[name] = value
-                reassigned[name] = value
+            if not in_pipeline:
+                for name, value in env.items():
+                    shell_vars[name] = value
+                    if conditional:
+                        conditional_vars.add(name)
+                    else:
+                        conditional_vars.discard(name)
+                    reassigned[name] = value
         elif argv[0] == "export":
-            remove = "-n" in argv[1:]
-            for word in argv[1:]:
-                assignment = _ASSIGNMENT_RE.match(word)
-                if remove:
-                    updates[assignment.group(1) if assignment else word] = None
-                elif assignment:
-                    updates[assignment.group(1)] = assignment.group(2)
-                    shell_vars[assignment.group(1)] = assignment.group(2)
-                elif word in shell_vars:
-                    updates[word] = shell_vars[word]
+            if not in_pipeline:
+                remove = "-n" in argv[1:]
+                for word in argv[1:]:
+                    assignment = _ASSIGNMENT_RE.match(word)
+                    if remove:
+                        name = assignment.group(1) if assignment else word
+                        updates[name] = None
+                        conditional_vars.discard(name)
+                    elif assignment:
+                        name, val = assignment.group(1), assignment.group(2)
+                        updates[name] = val
+                        shell_vars[name] = val
+                        if conditional:
+                            conditional_vars.add(name)
+                        else:
+                            conditional_vars.discard(name)
+                    elif word in shell_vars:
+                        updates[word] = shell_vars[word]
+                        if word in conditional_vars:
+                            conditional = True
             argv = []
         elif argv[0] == "unset":
-            for word in argv[1:]:
-                if not word.startswith("-"):
-                    updates[word] = None
-                    shell_vars.pop(word, None)
+            if not in_pipeline:
+                for word in argv[1:]:
+                    if not word.startswith("-"):
+                        updates[word] = None
+                        shell_vars.pop(word, None)
+                        conditional_vars.discard(word)
             argv = []
         if updates or reassigned:
             changed = []
@@ -827,7 +876,7 @@ def detect(
                 new_state.update({k: v for k, v in reassigned.items() if k in state})
                 changed.append(new_state)
             merged = (states + changed) if conditional else changed
-            states = list({tuple(sorted(e.items())): e for e in merged}.values())
+            states = list({tuple(sorted(e.items())): e for e in merged}.values())[:16]
         if argv:
             word = argv[0]
             if word == "pushd":
@@ -903,7 +952,7 @@ def detect(
                 if (
                     rule is None
                     and sub in ("pull", "rebase", "merge")
-                    and "--no-autostash" not in args
+                    and _autostash_flag(_split_args(args)[0]) is not False
                     and UNKNOWN_DIR not in targets
                     and not _autostash_overridden_off(sub, args, configs)
                 ):
