@@ -60,6 +60,7 @@ from .models import (
     UserPromptConfig,
     _drop_malformed_env_entries,
     _pop_object_section,
+    _require_str_list,
     _stringify_env,
 )
 
@@ -777,6 +778,19 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
                     return layer_path
         return section_origin.get(section, str(path_with_tilde(config_file)))
 
+    def _str_list(section: str, key: str, data: dict[str, Any]) -> list[str]:
+        """Read a list-of-strings value, naming the layer that got it wrong.
+
+        Strict because a plain string would otherwise be iterated character by
+        character, and defaulting ``plugins.enabled`` to [] loads every plugin.
+        """
+        try:
+            return _require_str_list(f"{section}.{key}", data.get(key, []))
+        except ValueError as exc:
+            raise InvalidConfigError(
+                f"Invalid config {_blame(section, key)}: {exc}"
+            ) from exc
+
     def _blame_model_key(model_id: str, key: str) -> str:
         """Name the layer that supplies ``models.<id>.<key>``.
 
@@ -819,9 +833,9 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         # the other section-type mismatches: warn and fall back to defaults.
         logger.warning(f"[prompt] should be a table, got {type(prompt_data).__name__}")
         prompt_data = {}
-    prompt = UserPromptConfig(
-        **_filter_known_fields(UserPromptConfig, prompt_data, "prompt")
-    )
+    prompt_fields = _filter_known_fields(UserPromptConfig, prompt_data, "prompt")
+    prompt_fields["files"] = _str_list("prompt", "files", prompt_fields)
+    prompt = UserPromptConfig(**prompt_fields)
 
     # Parse [user] section (validate it's a dict in case of e.g. user = "Erik")
     user_data = config.pop("user", {})
@@ -976,7 +990,7 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     # Parse lessons config
     lessons_data = config.pop("lessons", None)
     lessons = (
-        LessonsConfig(dirs=lessons_data.get("dirs", []))
+        LessonsConfig(dirs=_str_list("lessons", "dirs", lessons_data))
         if lessons_data and isinstance(lessons_data, dict)
         else None
     )
@@ -999,8 +1013,8 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
             f"got {type(plugins_data).__name__}"
         )
     plugins = PluginsConfig(
-        paths=plugins_data.get("paths", []),
-        enabled=plugins_data.get("enabled", []),
+        paths=_str_list("plugins", "paths", plugins_data),
+        enabled=_str_list("plugins", "enabled", plugins_data),
     )
 
     # Extract plugin-prefixed keys (e.g., [plugin.retrieval] -> plugin["retrieval"])
