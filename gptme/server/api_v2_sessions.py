@@ -684,7 +684,7 @@ def api_conversation_step(conversation_id: str):
             return flask.jsonify(
                 {"error": "Cannot step while tools are waiting to run"}
             ), 409
-        chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+        chat_config = ChatConfig.load_or_create(logdir)
         effort_provided = req_json.get("reasoning_effort") is not None
         if effort_provided:
             try:
@@ -1136,7 +1136,7 @@ def api_conversation_tool_confirm(conversation_id: str):
                 )
             if tool_id not in session.pending_tools:
                 return flask.jsonify({"error": f"Tool not found: {tool_id}"}), 404
-            chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+            chat_config = ChatConfig.load_or_create(logdir)
             default_model = get_default_model()
             model = chat_config.model or (
                 default_model.full if default_model else "anthropic"
@@ -1191,7 +1191,7 @@ def api_conversation_tool_confirm(conversation_id: str):
 
             # Capture the continuation config only after the shared lock is held,
             # so a config PATCH that completed first cannot be silently ignored.
-            chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+            chat_config = ChatConfig.load_or_create(logdir)
             default_model = get_default_model()
             model = chat_config.model or (
                 default_model.full if default_model else "anthropic"
@@ -1394,7 +1394,7 @@ def api_conversation_rerun(conversation_id: str):
     # serialization preserves explicit vs. inherited settings.
     logdir = get_logs_dir() / conversation_id
     with SessionManager.conversation_lock(conversation_id):
-        chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+        chat_config = ChatConfig.load_or_create(logdir)
         chat_snapshot = chat_config.to_dict()
 
     # A fresh request thread needs its own tool registry to parse tool calls.
@@ -1440,7 +1440,7 @@ def api_conversation_rerun(conversation_id: str):
                 {"error": f"Conversation not found: {conversation_id}"}
             ), 404
 
-        current_chat = ChatConfig.load_or_create(logdir, ChatConfig())
+        current_chat = ChatConfig.load_or_create(logdir)
         if current_chat.to_dict() != chat_snapshot:
             return flask.jsonify(
                 {

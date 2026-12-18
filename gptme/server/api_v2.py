@@ -1400,7 +1400,7 @@ def api_sessions_list():
                 manager = LogManager.load(conversation_id, lock=False)
                 message_count = len(list(manager.log.messages))
                 logdir = get_logs_dir() / conversation_id
-                chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+                chat_config = ChatConfig.load_or_create(logdir)
                 model = chat_config.model
             except Exception:
                 pass
@@ -2566,7 +2566,7 @@ def api_conversation(conversation_id: str):
                 {"error": f"Conversation not found: {conversation_id}"}
             ), 404
         with chat_config_lock(logdir):
-            chat_config = ChatConfig.load_or_create(logdir, ChatConfig()).save()
+            chat_config = ChatConfig.load_or_create(logdir).save()
     log_dict = manager.to_dict(branches=True)
     log_dict["logdir"] = str(logdir)
 
@@ -4567,7 +4567,7 @@ def api_conversation_agent_avatar(conversation_id: str):
             404,
         )
 
-    chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+    chat_config = ChatConfig.load_or_create(logdir)
 
     agent_config = chat_config.agent_config
     if not agent_config or not agent_config.avatar:
