@@ -915,6 +915,8 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
                 raise ValueError(
                     f"[{section}] should be a table, got {type(value).__name__}"
                 )
+            if section == "context" and value is not None:
+                _require_bool("context.enabled", value.get("enabled"))
     mcp_raw = config.pop("mcp", {})
     _bools("mcp", mcp_raw, ("enabled", "auto_start"))
     mcp = _parse_mcp_config(mcp_raw, strict=False)

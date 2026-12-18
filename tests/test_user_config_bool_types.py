@@ -54,12 +54,16 @@ def test_error_names_the_local_layer_that_set_the_key(config_file: Path):
     assert "config.local.toml" in str(exc.value)
 
 
-def test_runtime_overlay_string_flag_fails_loud(config_file: Path):
-    config_file.write_text("[mcp]\nenabled = true\n", encoding="utf-8")
+@pytest.mark.parametrize("section", ["mcp", "context"])
+def test_runtime_overlay_string_flag_fails_loud(config_file: Path, section: str):
+    # The user file sets a valid value, so only the runtime check can catch it.
+    config_file.write_text(f"[{section}]\nenabled = true\n", encoding="utf-8")
     get_user_config_runtime_path(str(config_file)).write_text(
-        '[mcp]\nenabled = "false"\n', encoding="utf-8"
+        f'[{section}]\nenabled = "false"\n', encoding="utf-8"
     )
-    with pytest.raises(InvalidConfigError, match="mcp.enabled must be true or false"):
+    with pytest.raises(
+        InvalidConfigError, match=f"{section}.enabled must be true or false"
+    ):
         load_user_config(str(config_file))
 
 
