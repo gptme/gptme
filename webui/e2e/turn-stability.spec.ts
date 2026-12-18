@@ -90,13 +90,12 @@ async function streamTokens(page: Page, tokens: string[]) {
 // independent of frame callbacks. This exercises the real streaming renderer,
 // excluding transport, model latency and Markdown syntax buffering.
 for (const { width, height, fault } of [
-  { width: 1280, height: 800, fault: false },
-  { width: 390, height: 844, fault: false },
-  { width: 390, height: 844, fault: true },
-]) {
-  test(`stream UX at ${width}px${fault ? ' detects buffering, a jump and hidden text' : ''}`, async ({
-    page,
-  }, testInfo) => {
+  { width: 1280, height: 800, fault: null },
+  { width: 390, height: 844, fault: null },
+  { width: 390, height: 844, fault: 'buffer everything' },
+  { width: 390, height: 844, fault: 'buffer after mount' },
+] as const) {
+  test(`stream UX at ${width}px${fault ? ' detects ' + fault : ''}`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height });
     await page.addInitScript(() => {
       document.addEventListener('click', () => performance.mark('journey-click'), true);
@@ -125,14 +124,14 @@ for (const { width, height, fault } of [
           // times below so it never gets charged to the renderer.
           if (i) await new Promise((resolve) => setTimeout(resolve, delays[i]));
           times.push(performance.now());
-          if (fault && i === 3) {
+          if (fault === 'buffer everything' && i === 3) {
             const anchor = document.querySelector<HTMLElement>(prompt)!;
             anchor.style.translate = '0 32px';
             requestAnimationFrame(() =>
               requestAnimationFrame(() => anchor.style.removeProperty('translate'))
             );
           }
-          if (fault && i === 6) {
+          if (fault === 'buffer everything' && i === 6) {
             // Leave the wrapper and its geometry unchanged.
             const text = document.querySelector<HTMLElement>(prompt + ' .chat-message')!;
             text.style.visibility = 'hidden';
@@ -140,8 +139,9 @@ for (const { width, height, fault } of [
               requestAnimationFrame(() => text.style.removeProperty('visibility'))
             );
           }
-          if (fault && i < prefixes.length - 1) continue;
-          if (i === 0 || fault) {
+          const hold = fault === 'buffer everything' || (fault === 'buffer after mount' && i > 0);
+          if (hold && i < prefixes.length - 1) continue;
+          if (i === 0 || fault === 'buffer everything') {
             addMessage(id, {
               role: 'assistant',
               content: prefix + ' ',
@@ -178,6 +178,9 @@ for (const { width, height, fault } of [
       totalMs: visible.at(-1)! - arrivals[0],
       maxFrameGapMs: gaps(frames.map((f) => f.t)),
       updates: new Set(visible).size,
+      // The first word mounts a new row. Require in-place updates to have
+      // reached at least the fifth word before the final chunk can flush it.
+      streamedInPlace: frames.some((f) => f.visible >= 5 && f.t < arrivals.at(-1)!),
       hiddenPromptFrames: frames.filter((f) => f.anchorTop === null).length,
       maxJumpPx: Math.max(
         ...frames
@@ -205,14 +208,19 @@ for (const { width, height, fault } of [
     expect(frames.at(-1)?.anchorTop).not.toBeNull();
     expect(frames.at(-1)?.visible).toBe(words.length);
     expect(clicks.length).toBeGreaterThan(0);
-    if (fault) {
+    expect(metrics.streamedInPlace).toBe(fault === null);
+    if (fault === 'buffer everything') {
       expect(metrics.hiddenPromptFrames).toBeGreaterThan(0);
       expect(metrics.updates).toBe(1);
       expect(metrics.maxPendingMs).toBeGreaterThanOrEqual(arrivals.at(-1)! - arrivals[0]);
       expect(metrics.maxJumpPx).toBeGreaterThanOrEqual(31);
     } else {
       expect(metrics.hiddenPromptFrames).toBe(0);
-      expect(visible[0]).toBeLessThan(arrivals.at(-1)!);
+      if (fault === 'buffer after mount') {
+        expect(metrics.updates).toBe(2);
+        expect(visible[0]).toBeLessThan(arrivals.at(-1)!);
+        expect(visible[1]).toBeGreaterThanOrEqual(arrivals.at(-1)!);
+      }
       expect(metrics.maxJumpPx).toBeLessThanOrEqual(1);
     }
   });
