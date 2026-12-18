@@ -212,7 +212,14 @@ def _collect_plugin_entries(
             continue
 
         dist = getattr(ep, "dist", None)
-        ep_dist = f"{dist.name} {dist.version}" if dist is not None else None
+        ep_dist = None
+        if dist is not None:
+            # Distribution.name/.version read METADATA lazily and can raise for a
+            # damaged install; that must not hide every other plugin.
+            try:
+                ep_dist = f"{dist.name} {dist.version}"
+            except Exception:
+                ep_dist = None
 
         entries.append(
             _PluginEntry(
