@@ -1627,3 +1627,62 @@ def test_long_option_bypasses_are_refused(command):
 )
 def test_long_options_and_redirects_that_stay_allowed(command):
     assert credential_output_reason(command) is None
+
+
+class _SliceSpy(bytes):
+    """bytes that remembers the longest slice read from it."""
+
+    longest = 0
+
+    def __getitem__(self, key):
+        part = super().__getitem__(key)
+        if isinstance(key, slice):
+            type(self).longest = max(type(self).longest, len(part))
+        return part
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "set x = 1",
+        'set x = "a b" # trailing comment',
+        "set x = (a b) ; echo y",
+        "@ a = ( $i < 3 && $j )",
+        "set x = `echo a`",
+    ],
+)
+@pytest.mark.parametrize("pad", [0, 4000, 4090, 4096, 20000])
+def test_csh_statement_window_matches_the_whole_tail(statement, pad):
+    from gptme.hooks._credential_shells import (
+        csh_statement_args,
+        csh_statement_args_at,
+    )
+
+    # The statement straddles the first window edge (and the next ones) while
+    # text follows it, so a window that stopped early would see another word.
+    source = (f"{statement}\n" + "set z = 1\n" * (pad // 10 + 1)).encode()
+    shifted = (" " * pad).encode() + source
+    assert csh_statement_args_at(shifted, pad) == csh_statement_args(source.decode())
+
+
+def test_csh_statement_that_runs_past_the_window_is_read_whole():
+    from gptme.hooks._credential_shells import csh_statement_args_at
+
+    value = "a" * 50_000
+    assert csh_statement_args_at(f'set x = "{value}"\nset y = 1\n'.encode(), 0) == [
+        "set",
+        "x",
+        "=",
+        value,
+    ]
+    # An unclosed quote reaches the end of the source: still None.
+    assert csh_statement_args_at(f'set x = "{value}'.encode(), 0) is None
+
+
+def test_csh_set_lines_do_not_decode_the_rest_of_the_script():
+    from gptme.hooks._credential_shells import csh_statement_args_at
+
+    source = _SliceSpy(("set x = 1\n" * 50_000).encode())
+    _SliceSpy.longest = 0
+    assert csh_statement_args_at(source, 0) == ["set", "x", "=", "1"]
+    assert _SliceSpy.longest <= 4096
