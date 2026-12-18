@@ -5,7 +5,14 @@ from unittest.mock import patch
 import pytest
 
 from gptme.hooks.confirm import ConfirmationResult
-from gptme.tools.jobs import job_output, job_stop, job_wait, jobs_list, tool
+from gptme.tools.jobs import (
+    _timeout_text,
+    job_output,
+    job_stop,
+    job_wait,
+    jobs_list,
+    tool,
+)
 from gptme.tools.shell import (
     _legacy_job_control_pointer,
     _legacy_pointer_shown,
@@ -66,6 +73,20 @@ def test_job_wait_accepts_floats_that_repr_in_scientific_notation(timeout):
     finally:
         job_stop(job.id)
         job.process.wait(timeout=5)
+
+
+@pytest.mark.parametrize(
+    ("timeout", "text"),
+    [
+        (1e-05, "0.00001"),
+        (5e-07, "0.0000005"),
+        (1e16, "10000000000000000"),
+        (0.5, "0.5"),
+    ],
+)
+def test_float_timeouts_keep_every_digit_in_fixed_point(timeout, text):
+    assert _timeout_text(timeout) == text
+    assert _timeout_text("30s") == "30s"
 
 
 def test_unknown_job_is_reported():

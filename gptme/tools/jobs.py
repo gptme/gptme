@@ -12,6 +12,7 @@ Functions: ``jobs_list()``, ``job_output(job_id, new=False)``,
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from ..message import Message
@@ -44,6 +45,17 @@ def job_output(job_id: int, new: bool = False) -> Message:
     return _joined(execute_output_command(f"{int(job_id)}" + (" --new" if new else "")))
 
 
+def _timeout_text(timeout: str | float) -> str:
+    """Spell a timeout in the wait grammar (``\\d+(\\.\\d+)?`` plus a suffix).
+
+    ``str(1e-05)`` is ``'1e-05'`` and ``f"{5e-07:f}"`` rounds to ``'0.000000'``;
+    ``Decimal(repr(x))`` keeps every digit in fixed-point.
+    """
+    if isinstance(timeout, float):
+        return format(Decimal(repr(timeout)), "f")
+    return str(timeout)
+
+
 def job_wait(job_id: int, timeout: str | float | None = None) -> Message:
     """Wait for a job to finish, then show its output.
 
@@ -54,15 +66,7 @@ def job_wait(job_id: int, timeout: str | float | None = None) -> Message:
     """
     from .shell_background import execute_wait_command
 
-    # Floats go through fixed-point: str(1e-05) is '1e-05', which the wait
-    # parser's `\d+(\.\d+)?` grammar rejects.
-    timeout_text = (
-        None
-        if timeout is None
-        else f"{timeout:f}"
-        if isinstance(timeout, float)
-        else str(timeout)
-    )
+    timeout_text = None if timeout is None else _timeout_text(timeout)
     return _joined(execute_wait_command(str(int(job_id)), timeout_text))
 
 
