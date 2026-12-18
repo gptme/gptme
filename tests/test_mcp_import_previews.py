@@ -1519,6 +1519,12 @@ def test_tls_flag_with_ordinary_operand_stays_visible(args: list[str]) -> None:
         ("GPGKEY", True),
         ("JWTKEY", True),
         ("SSH_KEY", True),
+        # fused names with no word to match
+        ("TLSKEY", True),
+        ("PRIVKEY", True),
+        ("CLIENTKEY", True),
+        ("MYPRIVATEKEY", True),
+        ("GITHUB_OAUTH", True),
         ("MONKEY", False),
         ("HOTKEY", False),
         # no unrestricted substring search, and no key word that is not last
@@ -1569,7 +1575,8 @@ def test_use_hook_operand_with_secret_field_stays_visible() -> None:
     "value",
     [
         "host=h password='x" + " " * 40,
-        'Server=x;Password="x' + " " * 40 + "$;",
+        # no shell character: the segment parser has to run
+        'Server=x;Password="x' + " " * 40 + ";",
         "application_name='" + " " * 40,
     ],
 )
