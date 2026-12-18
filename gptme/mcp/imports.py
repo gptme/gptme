@@ -1587,7 +1587,8 @@ def _is_key_slot_name(name: str) -> bool:
     words = _name_words(name)
     if not words:
         return False
-    if not (_CREDENTIAL_WORDS | _KEY_WORDS).isdisjoint(words):
+    # "auth" as a whole word, as in _is_secret_env_name ("AUTH", "SERVICE_AUTH")
+    if "auth" in words or not (_CREDENTIAL_WORDS | _KEY_WORDS).isdisjoint(words):
         return True
     if words[-1] in _KEY_PROTOCOL_WORDS:
         return True
@@ -1763,6 +1764,12 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
     return shown
 
 
+# words that hold "key", "pass" or "auth" without naming a secret
+_NOT_KEY_WORDS = frozenset(
+    "monkey monkeypatch hotkey turnkey keymap keyboard compass bypass author".split()
+)
+
+
 def describe_launch(config: Config, name: str, override: object = None) -> str | None:
     """What ``/mcp load name`` would start, if a config file defines ``name``.
 
@@ -1835,8 +1842,16 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
             # a key is hidden only under a credential name, as in args (#6433)
             code_named = _is_code_named(key, value)
             runs = is_code_env(key) or is_package_source_env(key) or code_named
-            # by words, so that "MONKEY" holds no key
-            key_slot = not runs and _is_key_slot_name(key)
+            # a fused name ("TLSKEY", "PRIVKEY", "GITHUB_OAUTH") has no word to
+            # match: any credential substring counts unless a word says it is
+            # something else ("MONKEY", "COMPASS")
+            key_slot = not runs and (
+                _is_key_slot_name(key)
+                or (
+                    bool(_CREDENTIAL_NAME_RE.search(key))
+                    and _NOT_KEY_WORDS.isdisjoint(_name_words(key))
+                )
+            )
             if (secret_shapes and key_slot and _is_pem_blocks(value)) or (
                 key_slot and _is_key_material(value)
             ):

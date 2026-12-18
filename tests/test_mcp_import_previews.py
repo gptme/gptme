@@ -1501,6 +1501,17 @@ def test_tls_flag_with_ordinary_operand_stays_visible(args: list[str]) -> None:
         ("GPGKEY", True),
         ("JWTKEY", True),
         ("SSH_KEY", True),
+        # fused names with no word to match
+        ("TLSKEY", True),
+        ("PRIVKEY", True),
+        ("SSLKEY", True),
+        ("CLIENTKEY", True),
+        ("MASTERKEY", True),
+        ("MYPRIVATEKEY", True),
+        ("GITHUB_OAUTH", True),
+        # whole-word "auth", as _is_secret_env_name treats it
+        ("AUTH", True),
+        ("SERVICE_AUTH", True),
         ("MONKEY", False),
         ("HOTKEY", False),
         # no unrestricted substring search, and no key word that is not last
