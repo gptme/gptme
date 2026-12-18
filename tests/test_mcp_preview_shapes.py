@@ -50,10 +50,28 @@ def test_preview_masks_credential(args: list[str]) -> None:
         "https://evil.example\\@good.example/",
         "https://evil.example\\:x#@good.example/",
         "https://evil.example:443\\#@good.example/",
+        "ws://evil.example\\@good.example/",
     ],
 )
 def test_preview_keeps_look_alikes_visible(arg: str) -> None:
     assert imports._shown_args("server", [arg]) == [arg]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgres://user:Zq9\\xVt@db.example/app",
+        "postgresql://user:Zq9\\xVt@db.example/app",
+        "redis://:Zq9\\xVt@cache.example:6379/0",
+        "amqp://user:Zq9\\#xVt@mq.example/",
+    ],
+)
+def test_preview_masks_backslash_in_non_web_url_password(url: str) -> None:
+    """Only the special schemes end the authority at a backslash (WHATWG)."""
+    shown = imports._shown_args("server", [url])[0]
+    assert "xVt" not in shown
+    assert "Zq9" not in shown
+    assert shown.endswith("@" + url.split("@", 1)[1])
 
 
 def test_preview_masks_only_up_to_the_first_at() -> None:

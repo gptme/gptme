@@ -1351,12 +1351,24 @@ _CONNECTION_KEY_WORDS = frozenset(
 )
 # The second form is a password with an unencoded "#" or "?". It stops at the
 # first "@", and digits before a separator are a port: masking more than that
-# could hide the host from the user approving it. A backslash ends the
-# authority like "/" does (WHATWG URL parsing), so it is a separator here too.
-_URL_USERINFO_RE = re.compile(
-    r"(?<=://)(?:[^/\\?#]+(?=@)"
-    r"|[^/\\?#@:\s\[\]]*:(?![0-9]*(?:[/\\?#,;]|$))[^/\\\s@]*(?=@))"
-)
+# could hide the host from the user approving it.
+_URL_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+# WHATWG URL parsing ends the authority at a backslash only for the special
+# schemes, so "https://host\@evil" has no userinfo. Any other scheme keeps the
+# backslash in a password ("postgres://user:Zq9\x@db/app"): it stays masked.
+_URL_SPECIAL_SCHEMES = frozenset({"http", "https", "ws", "wss", "ftp", "file"})
+
+
+def _userinfo_re(slashes: str) -> re.Pattern[str]:
+    sep = slashes + "?#"
+    return re.compile(
+        rf"[^{sep}]+(?=@)"
+        rf"|[^{sep}@:\s\[\]]*:(?![0-9]*(?:[{sep},;]|$))[^{slashes}\s@]*(?=@)"
+    )
+
+
+_URL_USERINFO_RE = _userinfo_re("/")
+_URL_SPECIAL_USERINFO_RE = _userinfo_re("/\\\\")
 _URL_PARAM_RE = re.compile(r"([?&#])([^=&#]*)=([^&#]+)")
 # signature and OAuth code parameters: whole names only ("zipcode" stays visible)
 _URL_SECRET_PARAMS = frozenset({"sig", "code"})
@@ -1369,7 +1381,12 @@ def _mask(value: str) -> str:
 
 def _mask_url(url: str) -> str:
     """Mask a URL's userinfo and credential-named query or fragment values."""
-    url = _URL_USERINFO_RE.sub(lambda m: _mask(m[0]), url, count=1)
+    for scheme in _URL_SCHEME_RE.finditer(url):
+        special = scheme[0][:-3].lower() in _URL_SPECIAL_SCHEMES
+        pattern = _URL_SPECIAL_USERINFO_RE if special else _URL_USERINFO_RE
+        if userinfo := pattern.match(url, scheme.end()):
+            url = url[: userinfo.start()] + _mask(userinfo[0]) + url[userinfo.end() :]
+            break
     return _URL_PARAM_RE.sub(
         lambda m: (
             f"{m[1]}{m[2]}={_mask(m[3])}"
