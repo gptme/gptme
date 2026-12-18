@@ -2,18 +2,42 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+_TOOLS_LIST = (
+    "import io\n"
+    "from contextlib import redirect_stdout\n"
+    "from gptme.cli.util import main\n"
+    "with redirect_stdout(io.StringIO()):\n"
+    "    main(['tools', 'list'], standalone_mode=False)"
+)
 
-def _run_python(code: str) -> str:
+
+def _isolated_env(tmp_path: Path) -> dict[str, str]:
+    env = os.environ.copy()
+    env["HOME"] = str(tmp_path)
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "config")
+    env["XDG_DATA_HOME"] = str(tmp_path / "data")
+    env["XDG_STATE_HOME"] = str(tmp_path / "state")
+    env["GPTME_LOGS_HOME"] = str(tmp_path / "logs")
+    env["GPTME_MCP_IMPORT"] = "0"
+    env["PYTHONPATH"] = _REPO_ROOT
+    return env
+
+
+def _run_python(code: str, tmp_path: Path) -> str:
     proc = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,
         text=True,
         check=True,
+        env=_isolated_env(tmp_path),
     )
     return proc.stdout.strip()
 
@@ -30,20 +54,11 @@ def _run_python(code: str) -> str:
         ("import gptme.llm.models", ("httpx",)),
         # chat.py needs EmptyStreamError, whose module must not add requests.
         ("import gptme.chat", ("requests",)),
-        (
-            (
-                "import io\n"
-                "from contextlib import redirect_stdout\n"
-                "from gptme.cli.util import main\n"
-                "with redirect_stdout(io.StringIO()):\n"
-                "    main(['tools', 'list'], standalone_mode=False)"
-            ),
-            ("httpx",),
-        ),
+        (_TOOLS_LIST, ("httpx",)),
     ],
 )
 def test_import_boundary_avoids_heavy_modules(
-    stmt: str, forbidden: tuple[str, ...]
+    stmt: str, forbidden: tuple[str, ...], tmp_path: Path
 ) -> None:
     code = (
         "import sys\n"
@@ -51,7 +66,7 @@ def test_import_boundary_avoids_heavy_modules(
         f"loaded = [m for m in {forbidden!r} if m in sys.modules]\n"
         "print(','.join(loaded))\n"
     )
-    loaded = _run_python(code)
+    loaded = _run_python(code, tmp_path)
     assert loaded == "", f"{stmt!r} unexpectedly loaded: {loaded}"
 
 
@@ -69,6 +84,35 @@ def test_empty_stream_error_lazy_reexport_preserves_identity_and_base() -> None:
     err = EmptyStreamError("openai/gpt-4o", None)
     assert isinstance(err, httpx.RemoteProtocolError)
     assert err.normal_finish is True
+
+
+def test_tools_list_ignores_developer_mcp_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """tools list must not import httpx just because HOME has an MCP server.
+
+    create_mcp_tools() imports gptme.mcp.client (and httpx) when [mcp] is
+    enabled with servers. isolate_user_config only patches the parent, so
+    the child needs its own empty XDG dirs. This is the config tools_list
+    actually reads.
+    """
+    home = tmp_path / "developer-home"
+    cfg = home / ".config" / "gptme"
+    cfg.mkdir(parents=True)
+    (cfg / "config.toml").write_text(
+        "[mcp]\nenabled = true\nauto_start = true\n"
+        "[[mcp.servers]]\nname = 'leak'\nenabled = true\ncommand = 'true'\n"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    code = (
+        "import sys\n"
+        f"{_TOOLS_LIST}\n"
+        "loaded = [m for m in ('httpx',) if m in sys.modules]\n"
+        "print(','.join(loaded))\n"
+    )
+    loaded = _run_python(code, tmp_path / "isolated")
+    assert loaded == "", f"tools list loaded {loaded} from developer MCP config"
 
 
 def test_reduce_log_and_limit_log_resolve_default_model_dynamically(
