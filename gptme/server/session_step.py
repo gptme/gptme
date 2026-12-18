@@ -1510,7 +1510,7 @@ async def _acp_step(
         acp_runtime = session.acp_runtime  # snapshot to avoid TOCTOU races
 
         logdir = get_logs_dir() / conversation_id
-        chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+        chat_config = ChatConfig.load_or_create(logdir)
         effective_max_tokens = (
             max_tokens if max_tokens is not None else chat_config.max_tokens
         )
@@ -1952,7 +1952,7 @@ def step(
     from .tool_palette import capture_tool_palette, config_revision
 
     logdir = get_logs_dir() / conversation_id
-    chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+    chat_config = ChatConfig.load_or_create(logdir)
     palette_revision = config_revision(logdir)
     effective_max_tokens = (
         max_tokens if max_tokens is not None else chat_config.max_tokens
