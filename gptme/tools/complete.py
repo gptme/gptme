@@ -42,7 +42,7 @@ from ._stuck_detect import (  # noqa: F401  (re-exported for import compatibilit
     _turn_fingerprint,
     stuck_detect_hook,
 )
-from .base import ToolSpec, ToolUse
+from .base import Parameter, ToolSpec, ToolUse
 from .shell_validation import is_denylisted
 from .todo import get_incomplete_todos_summary, has_incomplete_todos
 
@@ -1288,6 +1288,19 @@ Call it in the same message as your final summary. By default, a final message w
 """,
     execute=execute_complete,
     block_types=["complete"],
+    parameters=[
+        # Read from the child's log by Subagent._read_log(), not by the executor.
+        # Without it a native call has nowhere to put the answer.
+        Parameter(
+            name="result",
+            type="string",
+            description=(
+                "Only when you are a subagent: your full answer for the parent. "
+                "Otherwise omit it and write your summary as normal text."
+            ),
+            required=False,
+        ),
+    ],
     available=True,
     hooks={
         "complete": (

@@ -188,13 +188,14 @@ _UNREAD_ALLOWLIST: dict[str, set[str]] = {
     "morph": {"path"},
     # read in a loop: kwargs.get(name) for each declared parameter
     "recall": {"max_chars", "result_id", "start_char"},
+    # read by the parent from the child's log, in Subagent._read_log()
+    "complete": {"result"},
     # read through an alias: values = kwargs or {}
     "request_tool_change": {"change_type", "reason", "tool_name", "urgency"},
 }
 
 # Executable tools that genuinely take no input, so declare no parameters.
 _INPUT_FREE_TOOLS = {
-    "complete",
     "restart",
     # Takes input but declares none; fixed by gptme/gptme#4467.
     "memory",

@@ -7,6 +7,7 @@ Contains the core type definitions used across the subagent package:
 - Module-level registries and locks
 """
 
+import json
 import logging
 import queue
 import re
@@ -1130,13 +1131,20 @@ class Subagent:
         if complete_tool:
             # Extract content from complete tool
             # Don't silently fall back - make it clear when no summary was provided
-            if complete_tool.content and complete_tool.content.strip():
-                result = complete_tool.content.strip()
+            answer = complete_tool.content
+            if not answer and complete_tool.kwargs:
+                answer = complete_tool.kwargs.get("result")
+                if answer is not None and not isinstance(answer, str):
+                    # A child with an output schema may pass the object itself.
+                    answer = json.dumps(answer)
+            if answer and answer.strip():
+                result = answer.strip()
                 result = self._normalize_json_result(result)
             else:
                 result = "Task completed (no summary provided)"
-                # Native complete has no summary parameter. Providers persist prose
-                # either before the call in this message or as a separate message.
+                # A native call may leave `result` out and answer in prose instead.
+                # Providers persist prose either before the call in this message
+                # or as a separate message.
                 # Only recover adjacent, tool-free prose from this child's history:
                 # never cross a user turn (harness nudges excepted), tool
                 # invocation, or fork boundary.
