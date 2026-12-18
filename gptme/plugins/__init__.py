@@ -119,15 +119,12 @@ def discover_plugins(plugin_paths: list[Path]) -> list[Plugin]:
         # Strategy 2: Check for src/ layout (pyproject.toml + src/ directory)
         if (search_path / "pyproject.toml").exists() and (search_path / "src").exists():
             logger.debug(f"Detected src/ layout in {search_path}")
-            src_dir = search_path / "src"
-            for plugin_dir in src_dir.iterdir():
-                if not plugin_dir.is_dir():
-                    continue
-                if _is_plugin_dir(plugin_dir):
-                    plugin = _load_plugin(plugin_dir)
-                    if plugin:
-                        plugins.append(plugin)
-                        logger.debug(f"Discovered plugin: {plugin.name}")
+            for package in _src_layout_packages(search_path):
+                plugin = _load_plugin(package)
+                if plugin:
+                    plugin.tool_modules = _src_package_tool_modules(package, plugin)
+                    plugins.append(plugin)
+                    logger.debug(f"Discovered plugin: {plugin.name}")
             continue
 
         # Strategy 3: Search for plugin directories in the path
@@ -180,6 +177,17 @@ def _is_src_layout_plugin(path: Path) -> bool:
     return bool(_src_layout_packages(path))
 
 
+def _src_package_tool_modules(package: Path, inner: Plugin) -> list[str]:
+    """Tool modules for a package of a src-layout plugin.
+
+    Tool discovery walks the package itself, which finds top-level ToolSpecs and
+    every regular subpackage. Only modules of a ``tools/`` directory without
+    ``__init__.py`` are invisible to that walk and have to be listed.
+    """
+    walked = f"{package.name}.tools"
+    return [package.name, *(m for m in inner.tool_modules if m != walked)]
+
+
 def _load_src_layout_plugin(plugin_path: Path) -> Plugin | None:
     """Load a src-layout plugin (``pyproject.toml`` + ``src/<package>/``).
 
@@ -198,13 +206,13 @@ def _load_src_layout_plugin(plugin_path: Path) -> Plugin | None:
 
     plugin = Plugin(name=plugin_path.name, path=plugin_path)
     for package in packages:
-        plugin.tool_modules.append(package.name)
         logger.debug(f"  Found src-layout package: {package.name}")
         # Also pick up the package's hooks/ and commands/ subpackages, as the
         # direct-path strategy does; otherwise hook-only or hook+tool plugins
         # (e.g. gptme-lsp's post-save hook) load without their hooks.
         inner = _load_plugin(package)
         if inner:
+            plugin.tool_modules.extend(_src_package_tool_modules(package, inner))
             plugin.hook_modules.extend(inner.hook_modules)
             plugin.command_modules.extend(inner.command_modules)
     return plugin

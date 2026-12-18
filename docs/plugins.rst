@@ -802,6 +802,7 @@ Troubleshooting
 **Plugin not enabled:**
 
 - If using ``plugins.enabled`` allowlist, ensure plugin name is included (case and hyphen/underscore differences are ignored, so ``gptme_tts`` also enables the folder ``gptme-tts``)
+- If ``plugins.paths`` points directly at a ``src/``-layout project, list the package name (``gptme_warp_grep``), not the directory name (``gptme-warpgrep``)
 - Remove ``enabled`` list to load all discovered plugins
 
 **Entry-point plugin not found:**
