@@ -211,12 +211,26 @@ def _render_signal_block(tool: str, content: str, tool_format: str | None) -> st
     return f"```{tool}\n{content}\n```"
 
 
+# A fork's history ends right before the parent launches it, so the obvious next
+# step in that history is the launch itself. Without this the child resumes the
+# parent's request and forks again instead of doing its task.
+_FORK_TASK_INSTRUCTION = (
+    "You are now a subagent, forked from the conversation above. That "
+    "conversation is your parent's, copied here as background: the parent is "
+    "still running and handles the requests in it itself. Do not continue or "
+    "repeat them, including any subagent launch they ask for.\n"
+    "Your only task is the user message that follows this one. It comes from "
+    "your parent."
+)
+
+
 def _get_complete_instruction(
     target: str = "orchestrator",
     *,
     supports_progress: bool = True,
     output_schema: "type | dict | None" = None,
     tool_format: str | None = "markdown",
+    text_signals: bool = False,
 ) -> str:
     """Get the standard instruction for using the complete tool.
 
@@ -236,7 +250,12 @@ def _get_complete_instruction(
             or ``None`` when it cannot be determined. Signal examples are
             rendered in this dialect so they stay parseable; ``None`` renders a
             dialect-free instruction instead of a wrong example.
+        text_signals: The signal tools are callable as fenced text blocks but
+            may be missing from the child's native tool schema (a fork keeps its
+            parent's schema), so say so and render every example as text.
     """
+    if text_signals:
+        tool_format = "markdown"
     if output_schema is not None:
         import json
 
@@ -272,6 +291,18 @@ def _get_complete_instruction(
             "\n"
             f"To send an intermediate progress update to the {target} (without stopping), use `progress`:\n"
             f"{_render_signal_block('progress', 'Brief status update: what you have done so far and what remains.', tool_format)}"
+        )
+    if text_signals:
+        instruction += (
+            "\n"
+            "If the remaining work waits on something external (CI, a review), use `yield`:\n"
+            + _render_signal_block(
+                "yield",
+                '{"wait_for": "...", "next_action": "...", "artifacts": []}',
+                tool_format,
+            )
+            + "\nWrite these as fenced text blocks in your reply, exactly as shown, "
+            "even though they may be missing from your native tool list."
         )
     return instruction
 

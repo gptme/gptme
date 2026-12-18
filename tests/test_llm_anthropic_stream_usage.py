@@ -11,7 +11,7 @@
 import json
 from copy import deepcopy
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import anthropic
 import httpx2 as httpx
@@ -22,6 +22,9 @@ from gptme.llm import llm_anthropic
 from gptme.message import Message
 from gptme.tools import get_tool_format, init_tools, set_tool_format
 from gptme.tools.base import ToolUse
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
 
 
 def _sse(events):
@@ -596,3 +599,98 @@ def test_stream_marks_truncated_response_incomplete(
         assert metadata.get("incomplete") is True
     else:
         assert not (metadata or {}).get("incomplete")
+
+
+@pytest.mark.parametrize("stop_reason", ["max_tokens", "model_context_window_exceeded"])
+def test_truncated_tool_reply_marked_incomplete_when_stream_closed_early(
+    monkeypatch, stop_reason
+):
+    """break_on_tooluse closes the stream at the finished call, before return."""
+    events = [
+        NOARG_EVENTS[0],
+        *_tool_block(0, "toolu_01", "shell", '{"command": "ls"}'),
+        *_tool_block(1, "toolu_02", "save", '{"path": "big.txt", "content": "ab'),
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+            "usage": {"output_tokens": 12},
+        },
+        {"type": "message_stop"},
+    ]
+
+    def handler(_request):
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=_sse(events),
+        )
+
+    client = anthropic.Anthropic(
+        api_key="sk-test",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        max_retries=0,
+    )
+    monkeypatch.setattr(llm_anthropic, "_anthropic", client)
+
+    partial: dict = {}
+    stream = llm._StreamWithMetadata(
+        llm_anthropic.stream(
+            [Message("system", "sys"), Message("user", "write files")],
+            "claude-sonnet-4-6",
+            None,
+            _partial=partial,
+        ),
+        "anthropic/claude-sonnet-4-6",
+        partial,
+    )
+    it = cast("Generator[str, None, None]", iter(stream))
+    next(it)  # what break_on_tooluse does: stop at the first finished call...
+    it.close()  # ...and close the stream, so the generator never returns
+    assert stream.metadata is not None
+    assert stream.metadata.get("incomplete") is True
+
+
+def test_tool_use_reply_keeps_output_tokens_when_stream_closed_early(monkeypatch):
+    """The common agent turn: native tool_use, stream closed at the first yield."""
+    events = [
+        NOARG_EVENTS[0],
+        *_tool_block(0, "toolu_01", "shell", '{"command": "ls"}'),
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "tool_use", "stop_sequence": None},
+            "usage": {"output_tokens": 12},
+        },
+        {"type": "message_stop"},
+    ]
+
+    def handler(_request):
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=_sse(events),
+        )
+
+    client = anthropic.Anthropic(
+        api_key="sk-test",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        max_retries=0,
+    )
+    monkeypatch.setattr(llm_anthropic, "_anthropic", client)
+
+    partial: dict = {}
+    stream = llm._StreamWithMetadata(
+        llm_anthropic.stream(
+            [Message("system", "sys"), Message("user", "run ls")],
+            "claude-sonnet-4-6",
+            None,
+            _partial=partial,
+        ),
+        "anthropic/claude-sonnet-4-6",
+        partial,
+    )
+    it = cast("Generator[str, None, None]", iter(stream))
+    next(it)
+    it.close()
+    assert stream.metadata is not None
+    assert stream.metadata["usage"]["output_tokens"] == 12
+    assert not stream.metadata.get("incomplete")

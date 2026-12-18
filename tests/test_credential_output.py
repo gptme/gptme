@@ -1338,11 +1338,71 @@ def test_fish_assignments_and_queries_are_allowed(command: str) -> None:
         "tcsh -c '@'",
         "tcsh -c '@ echo = 1'",
         "tcsh -c '@ echo++'",
+        "tcsh -c '@ echo+=1'",
+        # A computed target may name echo (gptme/gptme#5625); confirmed on
+        # tcsh 6.24 and bsd-csh: `set x = echo; set $x` enables echo.
+        "tcsh -c 'set x = echo; set $x; true $API_KEY'",
+        "tcsh -c 'set x = echo; set ${x} = 1'",
+        "csh -c 'set y = 1 $x'",
+        "tcsh -c '@ $x = 1'",
+        # `@` keeps assigning after each expression: later targets count.
+        "tcsh -c '@ x = 1 echo = 1'",
+        "tcsh -c '@ x = 1 echo=1'",
+        "tcsh -c '@ x++ echo++'",
+        "tcsh -c '@ x = 2 * 3 echo += 1'",
+        "tcsh -c '@ x = ! 0 echo = 1'",
+        "tcsh -c '@ x = -e /etc echo = 1'",
+        # tcsh's permission inquiry takes a mode: `-P22`, `-P22:`, `-P:`.
+        # Confirmed on tcsh 6.24.10 and 6.24.07: echo turns on.
+        "tcsh -c '@ x = -P22 /etc echo = 1'",
+        "tcsh -c '@ x = -P644: /etc echo = 1'",
+        "tcsh -c '@ x = -P: /etc echo = 1'",
+        "tcsh -c '@ x = 1 $e = 2'",
+        # tree-sitter-bash ends the command at a csh list or a parenthesis.
+        "tcsh -c '@ x = ( 1 + 2 ) echo = 1'",
+        "tcsh -c '@ a = ( $i < 3 && $j >= 1 ) echo = 1'",
+        "tcsh -c 'set x = (a b) echo'",
+        "csh -c 'set x=(a b) echo; true'",
+        "tcsh -c 'set x = (a ; b) echo'",
+        "tcsh -c 'set y = \"a;b\" echo'",
+        # A quoted or escaped "(" is a scalar value, not a list delimiter.
+        "tcsh -c 'set x = \"(\" echo; true $API_KEY'",
+        'tcsh -c \'set x = "(" echo y = ")"\'',
+        "tcsh -c 'set x = \\( echo'",
+        "tcsh -c 'set x = (a b) \\\necho'",
+        "tcsh -c '@ x = { true } echo = 1'",
+        "tcsh -c '@ x = 1 + { true } echo = 1'",
+        # dolet re-reads a glued value as the first expression word, so a
+        # glued prefix operator still owes an operand.
+        "tcsh -c '@ x=-e /etc echo=1; true $API_KEY'",
+        "tcsh -c '@ x=-P22 /etc echo=1; true $API_KEY'",
+        "tcsh -c '@ x=! 0 echo=1'",
+        "tcsh -c '@ x=- 1 echo=1'",
+        "tcsh -c '@ x =! 0 echo = 1'",
+        "tcsh -c '@ x+=! 0 echo=1'",
+        "tcsh -c '@ x={ true } echo=1'",
+        # A redirect outside parentheses takes only its filename.
+        "tcsh -c 'set x = (a b) > /dev/null echo; true $API_KEY'",
+        "tcsh -c '@ x = ( 1 ) >/dev/null echo = 1'",
+        "tcsh -c '>/dev/null set x = (a b) echo'",
+        "tcsh -c 'set x = (a b) >>&! log echo'",
+        "tcsh -c 'set x = (a b) < \"in file\" echo'",
         "echo setenv | csh -",
         "echo setenv | tcsh -",
         "csh - <<< setenv",
         "tcsh - <<EOF\nsetenv\nEOF",
         # -x/-X echo each command after substitution.
+        # `{ command }` ends at the first `}`, so the next word is a target.
+        "tcsh -c '@ x = { true { } echo = 1; true $API_KEY'",
+        "tcsh -c '@ x = { true \\{ } echo = 1; true $API_KEY'",
+        # `$<` as a value does not hide a later echo target.
+        "tcsh -c 'set x = $< echo; true $API_KEY'",
+        "tcsh -c 'set x=$< echo; true $API_KEY'",
+        "tcsh -c 'set x=$< echo'",
+        # A quoted or escaped backquote does not open a command.
+        "tcsh -c 'set x = \"`\" echo; true $API_KEY'",
+        'tcsh -c \'set x = "`" echo "`"; true $API_KEY\'',
+        "tcsh -c 'set x = \\` echo \\`; true $API_KEY'",
         "tcsh -x -c 'echo hi'",
         "csh -X -c 'echo hi'",
         "tcsh -c 'echo hi' -x",
@@ -1368,6 +1428,37 @@ def test_csh_dumps_tracing_and_stdin_code_are_refused(command: str) -> None:
         "tcsh -c 'set echo_style=bsd'",
         "tcsh -c '@ counter = 1'",
         "tcsh -c '@ counter++'",
+        # Computed indexes, values and expression operands are not targets.
+        "tcsh -c 'set list[$i] = 1'",
+        "tcsh -c 'set y = $x'",
+        "tcsh -c 'set y = `echo echo`'",
+        # A variable inside a backquoted value is part of the command.
+        "tcsh -c 'set files = `ls $dir`'",
+        "tcsh -c 'set files = `ls $dir $other`'",
+        "tcsh -c '@ n = `expr $n + 1`'",
+        # `$<` reads stdin; it is a value, not a redirect.
+        "tcsh -c 'set name = $<; echo \"Hello $name\"'",
+        "tcsh -c 'set name=$<; echo \"Hello $name\"'",
+        # A redirect inside a backquoted value belongs to that command.
+        "tcsh -c 'set n = `grep $pat < $file`'",
+        "tcsh -c 'set n = `grep $pat > $file`'",
+        "tcsh -c 'set name = $<\necho hi'",
+        "tcsh -c 'set list = (a echo b)'",
+        "tcsh -c 'set list=(a echo) y = 1; true'",
+        "tcsh -c 'set x = (a b); echo hi'",
+        "tcsh -c 'set x = (a b) && echo hi'",
+        "tcsh -c '@ i = $i + 1'",
+        "tcsh -c '@ i[$j] = $i[$j] * 2 + 1'",
+        "tcsh -c '@ a = 1 b = 2'",
+        "tcsh -c '@ x+=1 y++'",
+        "tcsh -c '@ a = ( $i <= $j ) && echo hi'",
+        "tcsh -c '@ a = ( $i < 3 && $j > 1 )'",
+        "tcsh -c 'set x = 1 # echo'",
+        'tcsh -c \'set x = "(" y = ")"\'',
+        "tcsh -c '@ x=-1 y=2'",
+        "tcsh -c '@ x=! 0 y=1'",
+        "tcsh -c 'set x = (a b) > echo'",
+        "tcsh -c 'set x = (a b) > /dev/null; echo hi'",
         "echo env | tcsh - script.csh",
         "tcsh -c cat - <<< setenv",
         "tcsh -fc 'echo hi'",
@@ -1536,3 +1627,70 @@ def test_long_option_bypasses_are_refused(command):
 )
 def test_long_options_and_redirects_that_stay_allowed(command):
     assert credential_output_reason(command) is None
+
+
+class _SliceSpy(bytes):
+    """bytes that remembers the longest slice read from it."""
+
+    longest = 0
+
+    def __getitem__(self, key):
+        part = super().__getitem__(key)
+        if isinstance(key, slice):
+            type(self).longest = max(type(self).longest, len(part))
+        return part
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        'set x = "{p}" ; echo y',
+        "set x = {p}\\ echo y",
+        "set x = {p} ; echo y",
+        "set x = {p} # echo y",
+        "set x = ({p} b) echo y",
+        "set x = `{p}` ; echo y",
+        "set x = {p}$< echo y",
+        "@ a = {p} < 3 && 1 ; echo y",
+        "set x = {p} > /dev/null echo y",
+    ],
+)
+@pytest.mark.parametrize("pad", range(4070, 4100))
+def test_csh_statement_window_matches_the_whole_tail(template, pad):
+    from gptme.hooks._credential_shells import (
+        csh_statement_args,
+        csh_statement_args_at,
+    )
+
+    # The padding is inside the statement, so its quote, escape, separator or
+    # comment lands on each byte around the first 4096-byte window edge, with
+    # more statements after it: a window that stopped early would see another
+    # word.
+    statement = template.format(p="a" * pad)
+    source = (f"{statement}\n" + "set z = 1\n" * 600).encode()
+    offset = 7
+    shifted = (" " * offset).encode() + source
+    assert csh_statement_args_at(shifted, offset) == csh_statement_args(source.decode())
+
+
+def test_csh_statement_that_runs_past_the_window_is_read_whole():
+    from gptme.hooks._credential_shells import csh_statement_args_at
+
+    value = "a" * 50_000
+    assert csh_statement_args_at(f'set x = "{value}"\nset y = 1\n'.encode(), 0) == [
+        "set",
+        "x",
+        "=",
+        value,
+    ]
+    # An unclosed quote reaches the end of the source: still None.
+    assert csh_statement_args_at(f'set x = "{value}'.encode(), 0) is None
+
+
+def test_csh_set_lines_do_not_decode_the_rest_of_the_script():
+    from gptme.hooks._credential_shells import csh_statement_args_at
+
+    source = _SliceSpy(("set x = 1\n" * 50_000).encode())
+    _SliceSpy.longest = 0
+    assert csh_statement_args_at(source, 0) == ["set", "x", "=", "1"]
+    assert _SliceSpy.longest <= 4096

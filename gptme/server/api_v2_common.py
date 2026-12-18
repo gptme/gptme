@@ -77,6 +77,19 @@ def _inherited_mcp(workspace: Path | None) -> dict | None:
     }
 
 
+def _execution_config_error(
+    chat_config: ChatConfig,
+) -> tuple[flask.Response, int] | None:
+    """Recovery defaults may serve metadata, never generation or tool execution."""
+    if chat_config._degraded or chat_config._logdir is None:
+        return flask.jsonify(
+            {
+                "error": "Chat config is degraded or unreadable; repair config.toml before continuing"
+            }
+        ), 400
+    return None
+
+
 def _conversation_config_response(
     chat_config: ChatConfig, conversation_id: str | None = None
 ) -> dict:
@@ -86,6 +99,12 @@ def _conversation_config_response(
     user/project config, so ``inherited_mcp`` reports what that resolves to.
     """
     config = _redact_conversation_config(chat_config.to_dict())
+    if chat_config._degraded or chat_config._logdir is None:
+        config["degraded"] = True
+        config["degraded_reason"] = (
+            "Saved chat config is read-only; repair config.toml before resuming "
+            "or changing settings"
+        )
     if conversation_id is None and chat_config._logdir is not None:
         conversation_id = Path(chat_config._logdir).name
     if conversation_id is not None and isinstance(config.get("chat"), dict):

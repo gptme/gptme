@@ -7,6 +7,7 @@ Contains the core type definitions used across the subagent package:
 - Module-level registries and locks
 """
 
+import json
 import logging
 import queue
 import re
@@ -17,14 +18,14 @@ import time
 from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, TypedDict, get_args
+from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, get_args
 
 if sys.version_info >= (3, 11):
     from typing import NotRequired
 else:
     from typing_extensions import NotRequired
 
-from ..base import ToolUse
+from ..base import ToolFormat, ToolUse
 
 if TYPE_CHECKING:
     from ...logmanager import LogManager  # fmt: skip
@@ -483,6 +484,17 @@ def clarification_result_from_content(content: str) -> ReturnType | None:
     )
 
 
+class ForkToolSchema(NamedTuple):
+    """What a fork must send to share its parent's prompt-cache prefix.
+
+    Providers cache tools ahead of the messages, so one extra or reordered tool
+    makes the fork's first request pay full price for the copied history.
+    """
+
+    tool_format: ToolFormat
+    native_tools: list[str]
+
+
 @dataclass(frozen=True)
 class Subagent:
     """Represents a running or completed subagent.
@@ -554,6 +566,9 @@ class Subagent:
     # _read_log() skips these when counting tool_uses so the count reflects only
     # the subagent's own tool invocations, not the inherited parent history.
     fork_message_count: int = 0
+    # Schema this fork was launched with, kept so a continuation sends the same
+    # tools its log's completion instruction describes. None: not matched.
+    fork_tool_schema: ForkToolSchema | None = None
     # Timestamp (seconds since epoch) when this subagent was created
     started_at: float = field(default_factory=time.time)
     # Wall-clock limit in seconds; when set, a watchdog auto-cancels after this time
@@ -1116,13 +1131,20 @@ class Subagent:
         if complete_tool:
             # Extract content from complete tool
             # Don't silently fall back - make it clear when no summary was provided
-            if complete_tool.content and complete_tool.content.strip():
-                result = complete_tool.content.strip()
+            answer = complete_tool.content
+            if not answer and complete_tool.kwargs:
+                answer = complete_tool.kwargs.get("result")
+                if answer is not None and not isinstance(answer, str):
+                    # A child with an output schema may pass the object itself.
+                    answer = json.dumps(answer)
+            if answer and answer.strip():
+                result = answer.strip()
                 result = self._normalize_json_result(result)
             else:
                 result = "Task completed (no summary provided)"
-                # Native complete has no summary parameter. Providers persist prose
-                # either before the call in this message or as a separate message.
+                # A native call may leave `result` out and answer in prose instead.
+                # Providers persist prose either before the call in this message
+                # or as a separate message.
                 # Only recover adjacent, tool-free prose from this child's history:
                 # never cross a user turn (harness nudges excepted), tool
                 # invocation, or fork boundary.
