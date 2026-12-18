@@ -801,6 +801,27 @@ def _shell_text_block_reason(
     return None
 
 
+def _watch_block_reason(tool_use: "ToolUse", preview: str | None) -> str | None:
+    """Return the block reason if a ``watch`` call runs a disallowed shell text.
+
+    ``watch run/until/stream`` hands its command to a shell, so it gets the same
+    rules as the ``shell`` tool. The other verbs run no caller-supplied command.
+    """
+    from ..tools.watch import _command_from_watch_content
+    from ..util.workspace import current_workspace
+
+    content = preview or tool_use.content or (tool_use.kwargs or {}).get("content", "")
+    command = _command_from_watch_content(content.strip())
+    if command is None:
+        return None
+    try:
+        # The watched child runs here, not in the hook's workspace (the logdir).
+        directory: Path | None = current_workspace()
+    except OSError:
+        directory = None
+    return _shell_text_block_reason(command, "watch command", directory)
+
+
 def _tmux_block_reason(tool_use: "ToolUse") -> str | None:
     """Return the block reason if a ``tmux`` call runs a disallowed shell text.
 
@@ -930,6 +951,9 @@ def _tool_block_reason(
 
     elif tool_use.tool == "tmux":
         block_reason = _tmux_block_reason(tool_use)
+
+    elif tool_use.tool == "watch":
+        block_reason = _watch_block_reason(tool_use, preview)
 
     elif tool_use.tool in _FILE_PATH_TOOLS:
         block_reason = _file_tool_secret_path_reason(tool_use)

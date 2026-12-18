@@ -37,7 +37,7 @@ from .base import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable, Collection, Generator
     from types import ModuleType
 
     from ..logmanager import Log
@@ -559,6 +559,16 @@ def _init_file_plugin_tools(
             changed = True
 
 
+def interactive_default_tools(toolset: Collection[str]) -> list[str]:
+    """Opt-in tools that an interactive session adds to the default ``toolset``.
+
+    ``watch`` needs someone to stay around for its events, which a
+    non-interactive run does not. It runs shell commands, so it only comes
+    along when ``shell`` is in the set. Explicit allowlists never get it.
+    """
+    return ["watch"] if "shell" in toolset and "watch" not in toolset else []
+
+
 def init_tools(
     allowlist: list[str] | None = None,
     *,
@@ -651,6 +661,13 @@ def init_tools(
             allowlist is None and config.chat is not None and not frontend_interactive
         )
         selected_tools = get_toolchain(name_allowlist, include_mcp=include_mcp)
+        if allowlist is None and config.chat is not None and frontend_interactive:
+            if extra := interactive_default_tools([t.name for t in selected_tools]):
+                selected_tools.extend(
+                    get_toolchain(
+                        extra, include_mcp=include_mcp, warn_skipped_mcp=False
+                    )
+                )
         if default_completion:
             # The lookup above already reported skipped MCP tools. Repeating the
             # warning for this internal `complete` probe would claim the operator

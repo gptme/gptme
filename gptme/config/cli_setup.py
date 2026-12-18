@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from ..context.config import parse_context_budget
-from ..tools import get_available_tools, get_toolchain
+from ..tools import get_available_tools, get_toolchain, interactive_default_tools
 from ..tools._allowlist import (
     TOOL_PRESETS,
     expand_tool_allowlist_presets,
@@ -307,6 +307,10 @@ def setup_config_from_cli(
             for tool in additional_tools:
                 if tool not in resolved_tool_allowlist:
                     resolved_tool_allowlist.append(tool)
+            if interactive:
+                resolved_tool_allowlist += interactive_default_tools(
+                    resolved_tool_allowlist
+                )
         elif allowlist_spec.startswith("-"):
             # Exclusion syntax: start with defaults, remove specified tools
             tool_list_str = allowlist_spec[1:]
@@ -323,10 +327,13 @@ def setup_config_from_cli(
                     f"'--tools {preset_exclusions[0]}' to select one."
                 )
             default_tools = [tool.name for tool in get_toolchain(None)]
+            interactive_tools = (
+                interactive_default_tools(default_tools) if interactive else []
+            )
             non_default = [
                 t
                 for t in excluded_tools
-                if t not in default_tools and t not in TOOL_PRESETS
+                if t not in default_tools + interactive_tools and t not in TOOL_PRESETS
             ]
             # Unknown exclusions warn like --tools does. Validating them here
             # would force a plugin-discovery pass during config setup, which
@@ -340,6 +347,13 @@ def setup_config_from_cli(
             resolved_tool_allowlist = [
                 tool for tool in default_tools if tool not in excluded_tools
             ]
+            if interactive:
+                # Recomputed after exclusion so that '-shell' drops watch too.
+                resolved_tool_allowlist += [
+                    tool
+                    for tool in interactive_default_tools(resolved_tool_allowlist)
+                    if tool not in excluded_tools
+                ]
         elif allowlist_spec == "":
             # Explicitly empty: disable all tools (--tools none)
             resolved_tool_allowlist = []
