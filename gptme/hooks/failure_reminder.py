@@ -6,8 +6,9 @@ models still claim the change landed and quote files that were never written
 the messages actually sent, including ACP's in-memory step log — and injects a
 short notice so the next reply cannot honestly ignore the failure.
 
-A return code of 1 with no error-like text is left alone: grep's "no match" and
-``test -f`` use that status without being a failed edit.
+A return code of 1 with no error-like text in the command's *output* is left
+alone: grep's "no match" and ``test -f`` use that status without being a
+failed edit. The echoed command line is not searched for those hints.
 """
 
 from __future__ import annotations
@@ -24,11 +25,16 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_SENTINEL = "The last action failed and did not take effect"
+_SENTINEL = "The listed actions failed"
 _MAX_FAILURES = 5
 _MAX_LINE = 160
 
 _RETURN_CODE_RE = re.compile(r"^Return code: (-?\d+)\s*$", re.MULTILINE)
+_FENCE_RE = re.compile(r"```[\w-]*\n.*?```", re.DOTALL)
+_SHELL_BLOCK_RE = re.compile(
+    r"(?=^Ran (?:allowlisted )?command)",
+    re.MULTILINE,
+)
 
 # First-line / body hints that a non-zero exit is a real failure, not grep.
 _ERROR_HINT_RE = re.compile(
@@ -41,11 +47,18 @@ _ERROR_HINT_RE = re.compile(
     r"|traceback \(most recent call"
     r"|error during execution"
     r"|error executing tool"
+    r"|atomic patch aborted"
     r"|^(?:error|fatal|usage):"
     r"|modulenotfounderror"
     r"|syntaxerror"
     r"|=+\s+failures\s+=+"
     r"|^\s*failed\s+"
+)
+
+_PATCH_FAIL_RE = re.compile(
+    r"^(?:Error during execution:|Error executing tool|Atomic patch aborted:|"
+    r"Invalid patch:).*$",
+    re.MULTILINE,
 )
 
 _STDERR_RE = re.compile(r"```stderr\n(.*?)```", re.DOTALL)
@@ -61,7 +74,11 @@ _SKIP_CAUSE_PREFIXES = (
 
 
 def _is_tool_result(msg: Message) -> bool:
-    """Whether *msg* is a tool's own result rather than a hook notice."""
+    """Whether *msg* is a tool's own result rather than a hook notice.
+
+    Adjacent markdown/XML results are merged before GENERATION_PRE, so identity
+    may live in the concatenated body rather than in metadata.
+    """
     if msg.role != "system":
         return False
     meta = msg.metadata or {}
@@ -70,21 +87,41 @@ def _is_tool_result(msg: Message) -> bool:
     if meta.get("tool_status") in ("failed", "denied"):
         return True
     content = msg.content or ""
-    return content.startswith(
-        ("Ran command", "Error during execution", "Error executing tool")
+    return (
+        "Ran command" in content
+        or "Error during execution" in content
+        or "Error executing tool" in content
+        or "Atomic patch aborted:" in content
+        or "Invalid patch:" in content
+        or _RETURN_CODE_RE.search(_unfenced(content)) is not None
     )
 
 
 def _last_step_results(messages: list[Message]) -> list[Message]:
-    """Tool-result messages after the most recent assistant turn."""
+    """Tool-result messages after the most recent assistant or user turn."""
     results: list[Message] = []
     for msg in reversed(messages):
-        if msg.role == "assistant":
+        if msg.role in ("assistant", "user"):
             break
         if _is_tool_result(msg):
             results.append(msg)
     results.reverse()
     return results
+
+
+def _unfenced(text: str) -> str:
+    """Drop fenced code blocks so status lines inside output are ignored."""
+    return _FENCE_RE.sub("\n", text)
+
+
+def _command_output(block: str) -> str:
+    """Command output only: drop the echoed ``Ran command`` header and bash fence."""
+    lines = block.splitlines()
+    if lines and lines[0].startswith("Ran "):
+        rest = "\n".join(lines[1:])
+    else:
+        rest = block
+    return re.sub(r"```bash\n.*?```", "", rest, count=1, flags=re.DOTALL)
 
 
 def _first_useful_line(text: str) -> str:
@@ -99,14 +136,15 @@ def _first_useful_line(text: str) -> str:
     return ""
 
 
-def _shell_cause(content: str) -> str:
+def _shell_cause(block: str) -> str:
+    output = _command_output(block)
     for pattern in (_STDERR_RE, _STDOUT_RE):
-        match = pattern.search(content)
+        match = pattern.search(output)
         if match:
             line = _first_useful_line(match.group(1))
             if line:
                 return line
-    return _first_useful_line(content)
+    return _first_useful_line(output)
 
 
 def _clip(text: str) -> str:
@@ -116,40 +154,70 @@ def _clip(text: str) -> str:
     return text[: _MAX_LINE - 1] + "…"
 
 
-def _looks_like_error(content: str) -> bool:
-    return bool(_ERROR_HINT_RE.search(content))
+def _looks_like_error(output: str) -> bool:
+    return bool(_ERROR_HINT_RE.search(output))
+
+
+def _shell_return_code(block: str) -> int | None:
+    """The shell's own status line, not a ``Return code:`` printed inside output."""
+    matches = list(_RETURN_CODE_RE.finditer(_unfenced(block)))
+    if not matches:
+        return None
+    return int(matches[-1].group(1))
+
+
+def _iter_shell_blocks(content: str) -> list[str]:
+    parts = _SHELL_BLOCK_RE.split(content)
+    return [part for part in parts if part.lstrip().startswith("Ran ")]
+
+
+def _failures_in_message(msg: Message) -> list[str]:
+    content = msg.content or ""
+    meta = msg.metadata or {}
+    summaries: list[str] = []
+
+    if meta.get("tool_status") == "denied":
+        cause = _first_useful_line(content) or content
+        summaries.append(_clip(f"tool denied: {cause}"))
+
+    summaries.extend(
+        _clip(match.group(0)) for match in _PATCH_FAIL_RE.finditer(content)
+    )
+
+    if meta.get("tool_status") == "failed" and not summaries:
+        summaries.append(_clip(_first_useful_line(content) or content))
+
+    blocks = _iter_shell_blocks(content)
+    if not blocks and _shell_return_code(content) is not None:
+        blocks = [content]
+    for block in blocks:
+        code = _shell_return_code(block)
+        if code is None or code == 0:
+            continue
+        output = _command_output(block)
+        if code == 1 and not _looks_like_error(output):
+            continue
+        cause = _shell_cause(block)
+        if cause:
+            summaries.append(_clip(f"command exited {code}: {cause}"))
+        else:
+            summaries.append(f"command exited {code}")
+    return summaries
 
 
 def failure_summaries(messages: list[Message]) -> list[str]:
     """Human-readable failure lines for the last tool step, if any."""
     summaries: list[str] = []
+    seen: set[str] = set()
     for msg in _last_step_results(messages):
-        content = msg.content or ""
-        meta = msg.metadata or {}
-        status = meta.get("tool_status")
-        if status == "denied":
-            cause = _first_useful_line(content) or content
-            summaries.append(_clip(f"tool denied: {cause}"))
-            continue
-        if status == "failed" or content.startswith(
-            ("Error during execution", "Error executing tool")
-        ):
-            summaries.append(_clip(_first_useful_line(content) or content))
-            continue
-        code_match = _RETURN_CODE_RE.search(content)
-        if not code_match:
-            continue
-        code = int(code_match.group(1))
-        if code == 0:
-            continue
-        if code == 1 and not _looks_like_error(content):
-            continue
-        cause = _shell_cause(content)
-        if cause:
-            summaries.append(_clip(f"command exited {code}: {cause}"))
-        else:
-            summaries.append(f"command exited {code}")
-    return summaries[:_MAX_FAILURES]
+        for item in _failures_in_message(msg):
+            if item in seen:
+                continue
+            seen.add(item)
+            summaries.append(item)
+            if len(summaries) >= _MAX_FAILURES:
+                return summaries
+    return summaries
 
 
 def format_failure_reminder(summaries: list[str]) -> str:
@@ -157,9 +225,9 @@ def format_failure_reminder(summaries: list[str]) -> str:
     lines = "\n".join(f"- {item}" for item in summaries)
     return (
         f"{_SENTINEL}:\n{lines}\n"
-        "Do not claim the change landed or that a file was written. "
-        "Repair the failure, or say that it did not succeed. "
-        "Quote generated file contents only after reading the file back."
+        "Do not claim those actions succeeded. Repair the failure, or say that "
+        "it did not succeed. Quote generated file contents only after reading "
+        "the file back."
     )
 
 

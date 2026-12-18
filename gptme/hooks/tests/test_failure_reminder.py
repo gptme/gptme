@@ -128,7 +128,7 @@ class TestFailureSummaries:
     def test_caps_listed_failures(self) -> None:
         tail = [
             _result(
-                f"Ran command: `cmd {i}`\n\n```stderr\nUnknown option: --x\n```\n\n"
+                f"Ran command: `cmd {i}`\n\n```stderr\nUnknown option: --opt{i}\n```\n\n"
                 "Return code: 1\n",
                 tool_call=i,
             )
@@ -136,6 +136,59 @@ class TestFailureSummaries:
         ]
         summaries = failure_summaries(_convo(*tail))
         assert len(summaries) == 5
+
+    def test_user_message_ends_the_scan(self) -> None:
+        msgs = [
+            Message("user", "add srt"),
+            Message("assistant", "I'll patch it."),
+            _result(
+                "Error during execution: Invalid patch: missing marker",
+                tool_status="failed",
+            ),
+            Message("user", "Never mind, just list the files."),
+        ]
+        assert failure_summaries(msgs) == []
+
+    def test_grep_for_error_string_is_silent(self) -> None:
+        msgs = _convo(
+            _result(
+                "Ran command: `grep 'unknown option' app.log`\n\n"
+                "No output\nReturn code: 1\n",
+            )
+        )
+        assert failure_summaries(msgs) == []
+
+    def test_return_code_inside_stdout_is_ignored(self) -> None:
+        msgs = _convo(
+            _result(
+                "Ran command: `cat build.log`\n\n"
+                "```stdout\nReturn code: 2\nbuild ok\n```\n",
+            )
+        )
+        assert failure_summaries(msgs) == []
+
+    def test_merged_success_then_rejected_patch(self) -> None:
+        msgs = _convo(
+            _result(
+                "Patch applied to captions.py\n\n"
+                "Error during execution: Invalid patch: invalid patch format: "
+                "missing >>>>>>> UPDATED"
+            )
+        )
+        summaries = failure_summaries(msgs)
+        assert len(summaries) == 1
+        assert "Invalid patch" in summaries[0]
+
+    def test_patch_many_abort(self) -> None:
+        msgs = _convo(
+            _result(
+                "Atomic patch aborted: patch failed for `captions.py`: "
+                "invalid patch format: missing >>>>>>> UPDATED. No files were written."
+            )
+        )
+        summaries = failure_summaries(msgs)
+        assert len(summaries) == 1
+        assert "Atomic patch aborted" in summaries[0]
 
 
 class TestReminderMessage:
@@ -164,7 +217,7 @@ class TestReminderMessage:
         assert "Invalid patch" in msg.content
         assert "Unknown option: --srt" in msg.content
         assert "Quote generated file contents only after reading" in msg.content
-        assert "Do not claim the change landed" in msg.content
+        assert "Do not claim those actions succeeded" in msg.content
 
     def test_no_message_when_nothing_failed(self) -> None:
         msgs = _convo(_result("Ran command: `ls`\n\n```stdout\nok\n```\n", tool_call=0))
