@@ -1978,6 +1978,26 @@ def _monitor_subprocess(
         logger.warning(f"Failed to notify subagent completion: {e}")
 
 
+def _lean_context_window(
+    profile: str | None, context_window: int | None, context_mode: str
+) -> int | None:
+    """Default ``context_window`` to 0 for ``lean_context`` profiles.
+
+    One-line children otherwise pay the full workspace prompt (~63k tokens
+    measured, gptme/gptme#6483). A caller-chosen ``context_window`` or a
+    non-"full" ``context_mode`` is left untouched.
+    """
+    if context_window is not None or context_mode != "full" or profile is None:
+        return context_window
+    from ...profiles import get_profile  # fmt: skip
+
+    resolved = get_profile(profile)
+    if resolved is not None and resolved.lean_context:
+        logger.info(f"Profile '{profile}' is lean_context: defaulting context_window=0")
+        return 0
+    return context_window
+
+
 def _run_planner(
     agent_id: str,
     prompt: str,
@@ -2066,6 +2086,11 @@ def _run_planner(
                 f"isolated={resolved_isolated}"
             )
 
+        # Lean default follows the subtask's own resolved profile, not the planner's.
+        executor_context_window = _lean_context_window(
+            resolved_profile, context_window, context_mode
+        )
+
         # Explicit workdir > session workspace. Capture before spawning
         # to avoid FileNotFoundError if cwd is deleted (e.g., tmpdir cleanup in tests)
         if workdir is not None:
@@ -2145,7 +2170,7 @@ def _run_planner(
                 worktree_path=worktree_path,
                 repo_path=repo_path,
                 role=subtask_role,
-                context_window=context_window,
+                context_window=executor_context_window,
                 parent_logdir=parent_logdir,
                 parent_branch=parent_branch,
             )
@@ -2158,6 +2183,7 @@ def _run_planner(
                 _workspace=workspace,
                 _profile=resolved_profile,
                 _tools_arg=tools_arg,
+                _context_window=executor_context_window,
             ):
                 # Bind retry generation at thread birth so test-teardown
                 # interrupts abort backoffs even post-teardown (see retry_abort).
@@ -2185,7 +2211,7 @@ def _run_planner(
                             context_include=context_include,
                             profile=_profile,
                             reasoning_effort=reasoning_effort,
-                            context_window=context_window,
+                            context_window=_context_window,
                         )
                     except Exception as e:
                         logger.error(
@@ -2252,6 +2278,7 @@ def _run_planner(
                 ws=workspace,
                 subtask_profile=resolved_profile,
                 cleanup_subagent=cleanup_sa,
+                subtask_context_window=executor_context_window,
             ):
                 # Bind retry generation at thread birth so test-teardown
                 # interrupts abort backoffs even post-teardown (see retry_abort).
@@ -2278,7 +2305,7 @@ def _run_planner(
                         profile_name=subtask_profile,
                         agent_id=executor_agent_id,
                         redact_secrets=redact_secrets,
-                        context_window=context_window,
+                        context_window=subtask_context_window,
                         reasoning_effort=reasoning_effort,
                     )
                 finally:

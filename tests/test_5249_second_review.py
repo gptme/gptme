@@ -182,7 +182,9 @@ def test_subprocess_tool_patterns_resolve_in_parent_context(tmp_path, monkeypatc
     monkeypatch.setattr(
         importlib.import_module("gptme.profiles"),
         "get_profile",
-        lambda name: SimpleNamespace(tools=["project.read"], model=None),
+        lambda name: SimpleNamespace(
+            tools=["project.read"], model=None, lean_context=False
+        ),
     )
     monkeypatch.setattr(
         importlib.import_module("gptme.cli.main"),
