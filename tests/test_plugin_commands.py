@@ -581,3 +581,99 @@ def test_plugin_info_does_not_borrow_another_entrypoints_plugin(
 
     cmd_plugin(_ctx("info", "aaa"))
     assert "no loaded plugin matches this name" in capsys.readouterr().out
+
+
+def test_plugin_list_and_info_show_entrypoint_capabilities(monkeypatch, capsys):
+    """Everything a loaded entry-point plugin provides is listed."""
+    ep = _make_ep("full", "full_pkg:plugin", dist_name="full-pkg")
+    monkeypatch.setattr(
+        "importlib.metadata.entry_points",
+        lambda group=None: [ep] if group == "gptme.plugins" else [],
+    )
+    provider = MagicMock()
+    provider.name = "full-llm"
+    plugin = GptmePlugin(
+        name="full",
+        provider=provider,
+        tools=[ToolSpec(name="full_tool", desc="test")],
+        tool_modules=["full_pkg.tools"],
+        register_hooks=lambda: None,
+        register_commands=lambda: None,
+    )
+    monkeypatch.setattr("gptme.plugins.get_all_plugins", lambda: [plugin])
+    set_config(Config(user=UserConfig(), project=None))
+
+    cmd_plugin(_ctx("list"))
+    out = capsys.readouterr().out
+    for line in (
+        "package: full-pkg 0.1.0",
+        "provider: full-llm",
+        "tools: 1 tool(s)",
+        "tool modules: 1 module(s)",
+        "hooks: provided",
+        "commands: provided",
+    ):
+        assert f"\n    {line}\n" in out
+
+    cmd_plugin(_ctx("info", "full"))
+    out = capsys.readouterr().out
+    for line in (
+        "  Package: full-pkg 0.1.0",
+        "  Provider: full-llm",
+        "  Tools (1):\n    - full_tool",
+        "  Tool modules (1):\n    - full_pkg.tools",
+        "  Hooks: provided",
+        "  Commands: provided",
+    ):
+        assert f"\n{line}\n" in out
+
+
+def test_plugin_list_and_info_show_folder_modules(tmp_path, capsys):
+    """Tool, hook and command modules of a folder plugin are listed."""
+    plugins_dir = tmp_path / "plugins"
+    plugin_dir = _make_plugin(plugins_dir, "alpha")
+    for kind in ("tools", "hooks", "commands"):
+        (plugin_dir / kind).mkdir(exist_ok=True)
+        (plugin_dir / kind / f"my_{kind}.py").write_text("")
+    (plugins_dir / "pyproject.toml").write_text('[project]\nname = "alpha"\n')
+    set_config(
+        Config(
+            user=UserConfig(plugins=PluginsConfig(paths=[str(plugins_dir)])),
+            project=None,
+        )
+    )
+
+    cmd_plugin(_ctx("list"))
+    out = capsys.readouterr().out
+    assert "Discovered 1 plugin(s):\n" in out
+    for kind in ("tools", "hooks", "commands"):
+        assert f"\n    {kind}: 1 module(s)\n" in out
+    assert "Has dependencies (needs installation)" in out
+
+    cmd_plugin(_ctx("info", "alpha"))
+    out = capsys.readouterr().out
+    for title, kind in (("Tool", "tools"), ("Hook", "hooks"), ("Command", "commands")):
+        assert f"\n  {title} modules (1):\n    - " in out
+        assert f"my_{kind}\n" in out
+    assert f"Plugin package: {plugins_dir}\n" in out
+    assert "To install dependencies" in out
+
+
+def test_plugin_list_survives_broken_package_metadata(tmp_path, monkeypatch, capsys):
+    """Folder plugins are still listed if entry points can't be read."""
+
+    def broken(**kwargs):
+        raise ValueError("bad metadata")
+
+    monkeypatch.setattr("importlib.metadata.entry_points", broken)
+    plugins_dir = tmp_path / "plugins"
+    _make_plugin(plugins_dir, "alpha")
+    set_config(
+        Config(
+            user=UserConfig(plugins=PluginsConfig(paths=[str(plugins_dir)])),
+            project=None,
+        )
+    )
+
+    cmd_plugin(_ctx("list"))
+    assert "\n  alpha\n    status: enabled\n" in capsys.readouterr().out
