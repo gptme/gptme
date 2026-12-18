@@ -45,6 +45,11 @@ def test_preview_masks_credential(args: list[str]) -> None:
         "https://[::1]:8080?email=a@other.example",
         "https://x.example?at=a@other.example",
         "postgresql://h1.example:5432,h2.example:5432?user=alice@h1",
+        # a backslash ends the authority (WHATWG), so the real host is the one
+        # before it and must stay visible
+        "https://evil.example\\@good.example/",
+        "https://evil.example\\:x#@good.example/",
+        "https://evil.example:443\\#@good.example/",
     ],
 )
 def test_preview_keeps_look_alikes_visible(arg: str) -> None:

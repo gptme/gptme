@@ -1351,10 +1351,11 @@ _CONNECTION_KEY_WORDS = frozenset(
 )
 # The second form is a password with an unencoded "#" or "?". It stops at the
 # first "@", and digits before a separator are a port: masking more than that
-# could hide the host from the user approving it.
+# could hide the host from the user approving it. A backslash ends the
+# authority like "/" does (WHATWG URL parsing), so it is a separator here too.
 _URL_USERINFO_RE = re.compile(
-    r"(?<=://)(?:[^/?#]+(?=@)"
-    r"|[^/?#@:\s\[\]]*:(?![0-9]*(?:[/?#,;]|$))[^/\s@]*(?=@))"
+    r"(?<=://)(?:[^/\\?#]+(?=@)"
+    r"|[^/\\?#@:\s\[\]]*:(?![0-9]*(?:[/\\?#,;]|$))[^/\\\s@]*(?=@))"
 )
 _URL_PARAM_RE = re.compile(r"([?&#])([^=&#]*)=([^&#]+)")
 # signature and OAuth code parameters: whole names only ("zipcode" stays visible)
