@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 from gptme.util import console
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection
+    from collections.abc import Callable
     from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -68,16 +68,6 @@ class Plugin:
     hook_modules: list[str] = field(default_factory=list)
     command_modules: list[str] = field(default_factory=list)
 
-    # Other names ``[plugins].enabled`` accepts for this plugin
-    aliases: tuple[str, ...] = ()
-
-    def is_listed(self, normalized: Collection[str]) -> bool:
-        """Whether an allowlist of *normalized* names contains this plugin."""
-        return any(
-            normalize_plugin_name(name) in normalized
-            for name in (self.name, *self.aliases)
-        )
-
 
 def discover_plugins(plugin_paths: list[Path]) -> list[Plugin]:
     """
@@ -100,9 +90,8 @@ def discover_plugins(plugin_paths: list[Path]) -> list[Plugin]:
     Returns:
         List of discovered Plugin instances
     """
-    # Check cache first. Keyed by the configured path as well as its target:
-    # plugin names come from the former, and a symlink can be repointed.
-    cache_key = tuple(q for p in plugin_paths for q in (p.absolute(), p.resolve()))
+    # Check cache first (keyed by resolved paths)
+    cache_key = tuple(p.resolve() for p in plugin_paths)
     if cache_key in _plugin_cache:
         return _plugin_cache[cache_key]
 
@@ -134,10 +123,6 @@ def discover_plugins(plugin_paths: list[Path]) -> list[Plugin]:
                 plugin = _load_plugin(package)
                 if plugin:
                     plugin.tool_modules = _src_package_tool_modules(package, plugin)
-                    # Keep the package name (documented for this form, and what
-                    # entry-point dedup compares), but accept the directory name
-                    # that enables the same plugin through its parent path.
-                    plugin.aliases = (search_path.absolute().name,)
                     plugins.append(plugin)
                     logger.debug(f"Discovered plugin: {plugin.name}")
             continue
@@ -336,7 +321,7 @@ def _mark_plugin_loaded(plugin: Plugin) -> bool:
     return False
 
 
-def _enabled_matcher(enabled_plugins: list[str] | None) -> Callable[[Plugin], bool]:
+def _enabled_matcher(enabled_plugins: list[str] | None) -> Callable[[str], bool]:
     """Return a predicate telling whether a folder plugin is in the allowlist.
 
     Folder plugins are matched like entry-point plugins: hyphen/underscore and
@@ -344,9 +329,9 @@ def _enabled_matcher(enabled_plugins: list[str] | None) -> Callable[[Plugin], bo
     An empty or missing allowlist enables every plugin, as before.
     """
     if not enabled_plugins:
-        return lambda plugin: True
+        return lambda name: True
     normalized = {normalize_plugin_name(n) for n in enabled_plugins}
-    return lambda plugin: plugin.is_listed(normalized)
+    return lambda name: normalize_plugin_name(name) in normalized
 
 
 def get_plugin_tool_modules(
@@ -377,7 +362,7 @@ def get_plugin_tool_modules(
     load_times: dict[str, float] = {}
     for plugin in plugins:
         # Apply allowlist if provided
-        if not is_enabled(plugin):
+        if not is_enabled(plugin.name):
             logger.debug(f"Skipping plugin {plugin.name}: not in allowlist")
             continue
 
@@ -434,7 +419,7 @@ def register_plugin_hooks(
     hooks_registered = 0
     for plugin in plugins:
         # Apply allowlist if provided
-        if not is_enabled(plugin):
+        if not is_enabled(plugin.name):
             logger.debug(f"Skipping plugin {plugin.name}: not in allowlist")
             continue
 
@@ -485,7 +470,7 @@ def register_plugin_commands(
     commands_registered = 0
     for plugin in plugins:
         # Apply allowlist if provided
-        if not is_enabled(plugin):
+        if not is_enabled(plugin.name):
             logger.debug(f"Skipping plugin {plugin.name}: not in allowlist")
             continue
 

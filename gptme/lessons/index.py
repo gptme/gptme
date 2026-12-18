@@ -457,12 +457,11 @@ class LessonIndex:
         if plugin_paths:
             from ..plugins import _enabled_matcher, discover_plugins
 
-            # Anchor without resolving: a symlink's own name is a plugin name.
-            plugin_paths = [current_workspace() / p for p in plugin_paths]
+            plugin_paths = [resolve_in_workspace(p) for p in plugin_paths]
             plugins = discover_plugins(plugin_paths)
             is_enabled = _enabled_matcher(enabled_plugins)
             for plugin in plugins:
-                if not is_enabled(plugin):
+                if not is_enabled(plugin.name):
                     continue
                 # Check for lessons/ directory in plugin
                 # For flat layout: lessons/ is directly in plugin.path

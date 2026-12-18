@@ -155,8 +155,9 @@ def _collect_plugin_entries(
         for plugin in discover_plugins(plugin_paths):
             # Folder plugins match like entry-point plugins: hyphen/underscore
             # and case differences are ignored.
-            is_enabled = enabled_normalized is None or plugin.is_listed(
-                enabled_normalized
+            is_enabled = (
+                enabled_normalized is None
+                or _normalize(plugin.name) in enabled_normalized
             )
             entries.append(
                 _PluginEntry(
@@ -263,10 +264,8 @@ def _find_plugin_entry(
     for entry in entries:
         if _normalize(entry.name) == norm:
             return entry
-    # Other accepted names last, so they never win over a plugin's own name.
+    # Module aliases last, so they never win over another plugin's own name.
     for entry in entries:
-        if entry.folder is not None and entry.folder.is_listed({norm}):
-            return entry
         if (
             entry.source == "entrypoint"
             and entry.ep_module
