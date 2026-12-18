@@ -42,6 +42,7 @@ except ImportError:  # pragma: no cover - POSIX
 
 from ..context.config import parse_context_budget as _parse_context_budget
 from ..util import path_with_tilde
+from ._plugins_migration import warn_legacy_empty_enabled
 from .models import (
     ContextConfig,
     HooksConfig,
@@ -782,7 +783,7 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         """Read a list-of-strings value, naming the layer that got it wrong.
 
         Strict because a plain string would otherwise be iterated character by
-        character, and defaulting ``plugins.enabled`` to [] loads every plugin.
+        character, and ignoring a bad ``plugins.enabled`` loads every plugin.
         """
         try:
             return _require_str_list(f"{section}.{key}", data.get(key, []))
@@ -1006,23 +1007,21 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     # Parse [plugins] section (search paths + enabled allowlist)
     plugins_data = config.pop("plugins", {})
     if not isinstance(plugins_data, dict):
-        # Strict, unlike hooks/context: defaulting gives an empty `enabled`
+        # Strict, unlike hooks/context: defaulting drops the `enabled`
         # allowlist, which means every discovered plugin loads.
         raise InvalidConfigError(
             f"Invalid config {_blame('plugins')}: [plugins] should be a table, "
             f"got {type(plugins_data).__name__}"
         )
-    plugins_disabled = plugins_data.get("disabled", False)
-    if not isinstance(plugins_disabled, bool):
-        raise InvalidConfigError(
-            f"Invalid config {_blame('plugins', 'disabled')}: plugins.disabled "
-            f"must be a boolean, got {type(plugins_disabled).__name__}"
-        )
     plugins = PluginsConfig(
         paths=_str_list("plugins", "paths", plugins_data),
-        enabled=_str_list("plugins", "enabled", plugins_data),
-        disabled=plugins_disabled,
+        enabled=(
+            _str_list("plugins", "enabled", plugins_data)
+            if "enabled" in plugins_data
+            else None
+        ),
     )
+    warn_legacy_empty_enabled(config_file, _blame("plugins", "enabled"), plugins_data)
 
     # Extract plugin-prefixed keys (e.g., [plugin.retrieval] -> plugin["retrieval"])
     # This allows plugins to have their own config sections without triggering warnings

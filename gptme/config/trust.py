@@ -129,14 +129,11 @@ def _sensitive_extras(project: ProjectConfig) -> dict:
         extras["env"] = dict(project.env)
     if project.plugins.paths:
         extras["plugin_paths"] = list(project.plugins.paths)
-    if project.plugins.enabled:
+    if project.plugins.enabled is not None:
         # The user allowlist and the project allowlist are unioned, so a project
-        # list can widen what the user opted into.
+        # list can widen what the user opted into. An empty one turns plugins
+        # off, which also changes what runs.
         extras["plugin_enabled"] = list(project.plugins.enabled)
-    if project.plugins.disabled:
-        # Switching plugins off changes what runs, so it is approved like the
-        # other plugin settings.
-        extras["plugin_disabled"] = True
     if project.rag.enabled:
         extras["rag"] = dataclasses.asdict(project.rag)
     return extras
@@ -161,7 +158,8 @@ def compute_project_hash(project: ProjectConfig) -> str:
 
 
 def _needs_trust(content: dict) -> bool:
-    return any(v for v in content.values())
+    # An empty plugin allowlist is falsy but still a setting: it turns plugins off.
+    return any(content.values()) or "plugin_enabled" in content
 
 
 def _project_lines(content: dict) -> list[str]:
@@ -197,8 +195,8 @@ def _project_lines(content: dict) -> list[str]:
         f"  plugin enabled (widens the allowlist): {name}"
         for name in content.get("plugin_enabled", [])
     )
-    if content.get("plugin_disabled"):
-        lines.append("  plugins disabled: true (loads no plugins)")
+    if content.get("plugin_enabled") == []:
+        lines.append("  plugin enabled: [] (no plugins, unless your config lists some)")
     lines.extend(
         f"  env: {key}={value}" for key, value in content.get("env", {}).items()
     )
@@ -620,9 +618,7 @@ def withhold_untrusted(project: ProjectConfig) -> ProjectConfig:
         project,
         env={},
         mcp=mcp,
-        plugins=dataclasses.replace(
-            project.plugins, paths=[], enabled=[], disabled=False
-        ),
+        plugins=dataclasses.replace(project.plugins, paths=[], enabled=None),
         rag=dataclasses.replace(project.rag, enabled=False),
         _untrusted_original=project,
     )

@@ -91,13 +91,6 @@ def _require_str_list(key: str, value):
     return value
 
 
-def _require_bool(key: str, value):
-    """Require a config value to be a boolean."""
-    if not isinstance(value, bool):
-        raise ValueError(f"{key} must be a boolean")
-    return value
-
-
 def _build_section(section_name: str, section_cls, section_data: dict):
     """Construct a config dataclass and normalize constructor errors."""
     try:
@@ -113,12 +106,9 @@ class PluginsConfig:
     # Plugin search paths (relative to config directory or absolute)
     paths: list[str] = field(default_factory=list)
 
-    # Optional: plugin allowlist (empty = all discovered plugins enabled)
-    enabled: list[str] = field(default_factory=list)
-
-    # Explicit off switch: ``disabled = true`` loads no plugins at all
-    # (folder, entry-point and legacy provider plugins).
-    disabled: bool = False
+    # Optional: plugin allowlist. None (key omitted) = all discovered plugins,
+    # [] = no plugins.
+    enabled: list[str] | None = None
 
 
 @dataclass
@@ -815,11 +805,10 @@ class ProjectConfig:
         plugins_data = _pop_object_section(config_data, "plugins")
         plugins = PluginsConfig(
             paths=_require_str_list("plugins.paths", plugins_data.get("paths", [])),
-            enabled=_require_str_list(
-                "plugins.enabled", plugins_data.get("enabled", [])
-            ),
-            disabled=_require_bool(
-                "plugins.disabled", plugins_data.get("disabled", False)
+            enabled=(
+                _require_str_list("plugins.enabled", plugins_data["enabled"])
+                if "enabled" in plugins_data
+                else None
             ),
         )
         env_source = (

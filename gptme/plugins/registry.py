@@ -100,7 +100,7 @@ def discover_all_plugins(
 
     # 3. Legacy provider entry points (gptme.providers)
     # Only include if not already registered via gptme.plugins
-    # An empty allowlist (``[plugins] disabled = true``) loads nothing, so skip
+    # An empty allowlist (``[plugins] enabled = []``) loads nothing, so skip
     # discovery: it imports every installed provider package via ``ep.load()``.
     if enabled_set is None or enabled_set:
         known_names = {p.name for p in plugins}
