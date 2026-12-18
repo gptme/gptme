@@ -113,3 +113,20 @@ def test_reachable_single_quoted_custom_property_used_by_content(tmp_path):
         ".icon { --fa: '\\f1e0'; }\n.icon::before { content: var(--fa); }\n",
     )
     assert 0xF1E0 in sdf.reachable(root)
+
+
+def test_reachable_does_not_split_commas_inside_not_is_where_has(tmp_path):
+    # Naive sel.split(",") would cut :not(.unused-a, .unused-b) in half; both
+    # fragments then fail ok() and U+F015 would be missing from the subset check.
+    root = _css_page(
+        tmp_path,
+        'a:not(.unused-a, .unused-b)::before { content: "\\f015"; }\n'
+        'span:is(.unused-a, .unused-b)::before { content: "\\f013"; }\n'
+        'button:where(.unused-a, .unused-b)::before { content: "\\f002"; }\n'
+        'p:has(.unused-a, .unused-b)::before { content: "\\f00d"; }\n'
+        '.icon::before, a:not(.unused-a, .unused-b)::after { content: "\\f019"; }\n'
+        '.unused-a, .unused-b::before { content: "\\f003"; }\n',
+    )
+    cps = set(sdf.reachable(root))
+    assert {0xF015, 0xF013, 0xF002, 0xF00D, 0xF019} <= cps
+    assert 0xF003 not in cps

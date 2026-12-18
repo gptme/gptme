@@ -143,13 +143,32 @@ def loaded_js(html_dir: Path, pages: list[Path]) -> set[Path]:
     return js
 
 
+def split_selectors(sel: str) -> list[str]:
+    """Split a selector list on commas that are not inside parentheses."""
+    out, buf, depth = [], [], 0
+    for c in sel:
+        if c == "(":
+            depth += 1
+        elif c == ")" and depth:
+            depth -= 1
+        elif c == "," and not depth:
+            out.append("".join(buf).strip())
+            buf = []
+            continue
+        buf.append(c)
+    out.append("".join(buf).strip())
+    return out
+
+
 def reachable(html_dir: Path) -> dict[int, str]:
     """Codepoints a built page can put in a ::before/::after, from the built CSS.
 
     A selector counts if all its class names occur in a page's class attributes or anywhere in the JS
-    those pages load (any identifier-like token, so classes added by script count). Class names inside
-    :is()/:where()/:not() are ignored, which errs towards keeping more. Values come from plain
-    content: "..." and from custom properties (--fa, --pst-icon-*) used by a reachable content: var().
+    those pages load (any identifier-like token, so classes added by script count). Selector lists
+    split on commas outside parentheses, so a comma inside :is()/:where()/:not()/:has() stays with
+    that function. Class names inside those functions are ignored, which errs towards keeping more.
+    Values come from plain content: "..." and from custom properties (--fa, --pst-icon-*) used by a
+    reachable content: var().
     """
     pages = [
         p
@@ -209,7 +228,7 @@ def reachable(html_dir: Path) -> dict[int, str]:
             r"@[\w-]+[^{};]*\{", "", css
         )  # unwrap @media/@supports/@layer blocks
         for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
-            rules.append((f.name, [s.strip() for s in sel.split(",")], body))
+            rules.append((f.name, split_selectors(sel), body))
     used_vars = {"fa"}
     for _, sels, body in rules:
         if any(ok(s) for s in sels):
