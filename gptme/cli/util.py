@@ -91,6 +91,7 @@ _LAZY_HELP: dict[str, str] = {
     "computer": "Computer-use tooling: audit, diagnostics.",
     "dataset": "Build fine-tuning datasets from gptme session trajectories.",
     "explain": "Explain a gptme concept, offline.",
+    "guard": "Pre-execution command guards.",
     "hooks": "Integrate gptme lessons with Claude Code via hooks.",
     "mcp": "Commands for managing MCP servers.",
     "memory": "Cross-harness memory store: CC-compatible entries, layered roots.",
