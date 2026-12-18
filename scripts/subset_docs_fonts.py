@@ -145,7 +145,9 @@ def loaded_js(html_dir: Path, pages: list[Path]) -> set[Path]:
 
 def split_selectors(sel: str) -> list[str]:
     """Split a selector list on commas that are not inside parentheses."""
-    out, buf, depth = [], [], 0
+    out: list[str] = []
+    buf: list[str] = []
+    depth = 0
     for c in sel:
         if c == "(":
             depth += 1
