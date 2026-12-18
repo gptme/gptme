@@ -1155,6 +1155,9 @@ def test_unknown_shells_and_wrappers_reading_a_pipe_are_refused(command):
         'echo env | eval "$(f() { echo "$(cat)"; }; f)"',
         # Quoting bash accepts but shlex cannot split must not fail open.
         "echo env | eval \"$(cat)\" $'#\\''",
+        # A negated copier and a copier reached through eval still read stdin.
+        'echo env | eval "$(! cat)"',
+        'echo env | eval "$(eval cat)"',
     ],
 )
 def test_captured_stdin_run_as_code_is_refused(command):
@@ -1199,6 +1202,9 @@ def test_captured_stdin_run_as_code_is_refused(command):
         "echo hello | source script.sh <(cat)",
         "echo hello | source -- script.sh <(cat)",
         "echo env | cat > out.txt",
+        # Unsplittable quoting on a data command is not a runner.
+        "echo hi | grep \"$(cat)\" $'it\\'s'",
+        "echo hi | printf '%s\\n' \"$(cat)\" $'don\\'t'",
     ],
 )
 def test_captured_stdin_used_as_data_is_allowed(command):

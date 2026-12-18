@@ -95,6 +95,17 @@ def _statement_copies_stdin(node: "Node") -> bool:
         words = _unwrap(_command_words_only(_words(node)))
         if _copies_stdin(words):
             return True
+        if words and PurePosixPath(words[0]).name == "eval":
+            # `eval cat` runs its remaining words as a command, so a copier
+            # reached through eval still reads the inherited stdin.
+            from ..tools.shell import _parse_bash
+
+            script = " ".join(words[1:])
+            if script:
+                return any(
+                    _statement_copies_stdin(child)
+                    for child in _parse_bash(script.encode()).named_children
+                )
         if words and PurePosixPath(words[0]).name in _SHELLS:
             from ..tools.shell import _parse_bash
 
@@ -125,6 +136,7 @@ def _statement_copies_stdin(node: "Node") -> bool:
             node.named_children[0]
         )
     if node.type in {
+        "negated_command",  # `! cat`
         "list",
         "subshell",
         "compound_statement",
@@ -206,8 +218,22 @@ def _words_with_markers(
         return _command_words_only(shlex.split(text.decode()))
     except ValueError:
         # bash accepts quoting shlex cannot split (e.g. ANSI-C ``$'\\''``).
-        # The command captures piped stdin, so refuse rather than fail open.
-        return None
+        # Only fail closed when the command name could run code; a data
+        # command such as `grep "$(cat)" $'it\\'s'` is not a runner.
+        from ._credential_output import _RUNNER_INPUT_PATTERN, _SHELLS
+
+        raw_name = name.text or b"" if name is not None else b""
+        first = raw_name.decode(errors="replace").strip().split()[:1]
+        if (
+            not first
+            or first[0] in _SHELLS
+            or first[0] in {"eval", "source", ".", "exec", "command", "builtin"}
+            or _RUNNER_INPUT_PATTERN.search(first[0])
+            or "$(" in first[0]
+            or "`" in first[0]
+        ):
+            return None
+        return []
 
 
 def _is_code(words: list[str]) -> bool:
