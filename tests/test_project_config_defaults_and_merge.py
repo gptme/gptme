@@ -133,3 +133,45 @@ def test_merge_explicit_empty_list_clears_inherited_value():
 
     assert override.to_dict() == {}  # sparse: the override is invisible here
     assert base.merge(override).exclude == []
+
+
+def test_merge_keeps_flat_system_prompt():
+    """A flat top-level ``system`` key must survive merge (it is not in [prompt])."""
+    merged = ProjectConfig.from_dict({"files": ["A"]}).merge(
+        ProjectConfig.from_dict({"system": "short"})
+    )
+    assert merged.system == "short"
+    assert merged.files == ["A"]
+
+
+def test_merged_context_stays_typed_and_serializable():
+    """Merging an override that sets only ``exclude`` must not turn ``context`` into a dict."""
+    merged = ProjectConfig(agent=AgentConfig(name="a")).merge(
+        ProjectConfig.from_dict({"exclude": ["x/**"]})
+    )
+    assert not isinstance(merged.context, dict)
+    assert merged.to_dict()["exclude"] == ["x/**"]
+
+
+@pytest.mark.parametrize("writer", ["write_agent_config", "_merge_project_config"])
+def test_failing_serialization_leaves_existing_gptme_toml_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writer: str
+):
+    """Both workspace writers serialize before truncating gptme.toml."""
+    from gptme.agent import workspace
+
+    original = '[agent]\nname = "keep"\n'
+    (tmp_path / "gptme.toml").write_text(original)
+
+    def boom(self):
+        raise RuntimeError("serialization failed")
+
+    monkeypatch.setattr(ProjectConfig, "to_dict", boom)
+    with pytest.raises(RuntimeError):
+        if writer == "write_agent_config":
+            workspace.write_agent_config(tmp_path, "keep", ProjectConfig())
+        else:
+            workspace._merge_project_config(
+                tmp_path, "keep", ProjectConfig(exclude=["x"])
+            )
+    assert (tmp_path / "gptme.toml").read_text() == original
