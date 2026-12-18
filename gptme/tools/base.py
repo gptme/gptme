@@ -668,6 +668,8 @@ class ToolSpec:
             this one (a tool whose docs or workflow depend on another tool).
         hooks: Hooks to register when this tool is loaded.
         commands: User slash-commands (/example) to register when this tool is loaded.
+        text_only: Leave the tool out of the native tool schema sent to the
+            provider. It stays callable as a text block (see ``get_native_tools``).
     """
 
     name: str
@@ -696,6 +698,7 @@ class ToolSpec:
     read_only: bool = False
     hooks: dict[str, tuple[str, HookFunc, int]] = field(default_factory=dict)
     commands: dict[str, Callable] = field(default_factory=dict)
+    text_only: bool = False
 
     def __init__(
         self,
@@ -719,6 +722,7 @@ class ToolSpec:
         read_only: bool = False,
         hooks: dict[str, tuple[str, HookFunc, int]] | None = None,
         commands: dict[str, Callable] | None = None,
+        text_only: bool = False,
     ):
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "desc", desc)
@@ -744,6 +748,7 @@ class ToolSpec:
         object.__setattr__(self, "read_only", read_only)
         object.__setattr__(self, "hooks", hooks or {})
         object.__setattr__(self, "commands", commands or {})
+        object.__setattr__(self, "text_only", text_only)
 
     @staticmethod
     def _normalize_functions(

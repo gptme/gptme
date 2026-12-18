@@ -22,8 +22,9 @@ import uuid
 from collections import Counter
 from collections.abc import Iterator
 from contextvars import copy_context
+from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO, Literal
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, NamedTuple
 
 from ...llm.retry_abort import bind_thread_generation, release_thread
 from ...message import Message
@@ -32,6 +33,7 @@ from ...util.workspace import current_workspace
 from .. import (
     clear_tools,
     get_available_tools,
+    get_native_tools,
     get_session_allowlist,
     get_tools,
     load_tool,
@@ -50,6 +52,7 @@ from .._allowlist import (
 from ..base import (
     ToolFormat,
     ToolSpec,
+    get_tool_format,
 )
 from ..shell_process import _proc_start_ticks, _process_start_marker
 from .concurrency import get_slot_sem
@@ -222,6 +225,62 @@ def _ensure_subagent_signal_tools_loaded() -> None:
         if tool_name not in loaded_names:
             load_tool(tool_name)
             loaded_names.add(tool_name)
+
+
+class ForkToolSchema(NamedTuple):
+    """What a fork must send to share its parent's prompt-cache prefix.
+
+    Providers cache tools ahead of the messages, so one extra or reordered tool
+    makes the fork's first request pay full price for the copied history.
+    """
+
+    tool_format: ToolFormat
+    native_tools: list[str]
+
+
+def _capture_fork_tool_schema(model: str | None) -> ForkToolSchema | None:
+    """Capture the calling session's schema, before the child thread starts.
+
+    ``None`` when the fork runs another model: no cache to share, and that
+    model may not support the parent's tool format.
+    """
+    from ...llm.models import get_default_model, get_model
+
+    parent_model = get_default_model()
+    if not model or not parent_model or get_model(model).full != parent_model.full:
+        return None
+    return ForkToolSchema(get_tool_format(), [t.name for t in get_native_tools()])
+
+
+def _match_fork_tool_schema(native_tools: list[str]) -> list[ToolSpec]:
+    """Return the child's tools arranged to send exactly ``native_tools``.
+
+    Tools the parent does not send (the signal tools) become text-only: their
+    hooks and fenced blocks keep working. Tools the parent loaded mid-session
+    are loaded here too, unless the session allowlist excludes them.
+    """
+    allowlist = get_session_allowlist()
+    loaded = {tool.name for tool in get_tools()}
+    for tool in get_available_tools():
+        if tool.name not in native_tools or tool.name in loaded:
+            continue
+        if allowlist is not None and not tool_matches_allowlist(
+            tool.name, allowlist, tool.hints
+        ):
+            continue
+        try:
+            load_tool(tool.name)
+        except ValueError as e:
+            logger.debug("Fork cannot load parent tool '%s': %s", tool.name, e)
+
+    by_name = {tool.name: tool for tool in get_tools()}
+    if missing := [name for name in native_tools if name not in by_name]:
+        logger.info(
+            "Fork lacks parent tools %s; its first request will miss the prompt cache",
+            ", ".join(missing),
+        )
+    matched = [by_name.pop(name) for name in native_tools if name in by_name]
+    return matched + [replace(tool, text_only=True) for tool in by_name.values()]
 
 
 def _subprocess_tools_arg(
@@ -576,6 +635,7 @@ def _create_subagent_thread(
     *,
     resume: bool = False,
     parent_tool_allowlist: list[str] | None = None,
+    fork_tool_schema: ForkToolSchema | None = None,
 ) -> None:
     """Shared function for running subagent threads.
 
@@ -611,6 +671,9 @@ def _create_subagent_thread(
             before the thread starts. The child thread starts with an empty
             context, so without this it would load the full default toolset
             and a profile could re-grant tools the operator excluded.
+        fork_tool_schema: The parent's tool format and native tools, for a fork
+            that should reuse the parent's prompt cache. Ignored when a profile
+            restricts the tools: enforcing the restriction comes first.
     """
     # Store agent_id in thread-local so the progress tool can identify this subagent
     if agent_id is not None:
@@ -671,6 +734,9 @@ def _create_subagent_thread(
     tool_allowlist = None
     if profile and profile.tools is not None:
         tool_allowlist = profile.tools
+        fork_tool_schema = None
+    if fork_tool_schema is not None:
+        tool_format = fork_tool_schema.tool_format
 
     prepare_execution_environment(
         workspace=workspace,
@@ -700,6 +766,9 @@ def _create_subagent_thread(
             profile.name if profile else None,
             read_only=bool(profile and profile.behavior.read_only),
         )
+        set_tools(available_tools)
+    elif fork_tool_schema is not None and tool_format == "tool":
+        available_tools = _match_fork_tool_schema(fork_tool_schema.native_tools)
         set_tools(available_tools)
     else:
         available_tools = get_tools()
@@ -873,7 +942,10 @@ def _create_subagent_thread(
         complete_instruction = Message(
             "system",
             _get_complete_instruction(
-                target, output_schema=output_schema, tool_format=tool_format
+                target,
+                output_schema=output_schema,
+                tool_format=tool_format,
+                text_signals=fork_tool_schema is not None and tool_format == "tool",
             ),
         )
         initial_msgs.append(complete_instruction)
@@ -903,8 +975,6 @@ def _create_subagent_thread(
     # clear_tools() note above) and get_config() would otherwise return the
     # parent's Config object.  The parent's Config is never mutated.
     if reasoning_effort:
-        from dataclasses import replace  # fmt: skip
-
         from ...config.core import get_config, set_config  # fmt: skip
 
         current = get_config()

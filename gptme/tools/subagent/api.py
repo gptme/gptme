@@ -616,6 +616,9 @@ def _spawn_subagent(
               Matches Claude Code's "fork" subagent type, thread mode only (ignored
               with a warning in subprocess/ACP/planner mode), and is mutually
               exclusive with context_turns (fork already includes the full history).
+              On the parent's model and without a tool-restricting profile, the
+              child also sends the parent's exact native tools, so its first
+              request can reuse the parent's prompt cache.
         context_include: For selective mode, list of context components to include:
             - Thread mode supports "agent" and "tools"
             - Subprocess mode also supports "workspace", which maps to the CLI's "files" context
@@ -1499,6 +1502,10 @@ def _spawn_subagent(
         # concurrent run (gptme/gptme#4990).
         _own_run: list[Subagent] = []
 
+        fork_tool_schema = (
+            _exec._capture_fork_tool_schema(model_name) if fork_messages else None
+        )
+
         # The operator boundary was captured before allocating isolation above.
         def run_subagent():
             # Bind retry generation at thread birth so test-teardown interrupts
@@ -1534,6 +1541,7 @@ def _spawn_subagent(
                         context_window=context_window,
                         parent_messages=parent_messages,
                         fork_messages=fork_messages,
+                        fork_tool_schema=fork_tool_schema,
                         reasoning_effort=reasoning_effort,
                         prompt_queue_closed=_pqc,
                         max_time=max_time,
@@ -2307,6 +2315,13 @@ def subagent_continue(
                 writer_lease.close()
             raise ValueError(blocker)
 
+    # A continued fork still carries the parent's history: keep the same schema.
+    fork_tool_schema = (
+        _exec._capture_fork_tool_schema(sa.model)
+        if sa.execution_mode == "thread" and sa.fork_message_count
+        else None
+    )
+
     prompt_queue_closed = threading.Event()
     start_gate = threading.Event()
     continuation_started_at = time.time()
@@ -2345,6 +2360,7 @@ def subagent_continue(
                         max_time=sa.max_time,
                         started_at=continuation_started_at,
                         resume=True,
+                        fork_tool_schema=fork_tool_schema,
                     )
                 elif sa.execution_mode == "subprocess":
                     process = _exec._run_subagent_subprocess(

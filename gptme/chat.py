@@ -49,8 +49,8 @@ from .tools import (
     ToolSpec,
     ToolUse,
     execute_msg,
+    get_native_tools,
     get_tool_format,
-    get_tools,
     has_tool,
 )
 from .tools._url_safety import set_session_allow_hosts
@@ -1817,7 +1817,7 @@ def step(
 
         tools = None
         if tool_format == "tool":
-            tools = [t for t in get_tools() if t.is_runnable]
+            tools = get_native_tools()
 
         # generate response — `reply()` tags only the provider call, after
         # GENERATION_PRE hooks, so tool/hook failures still propagate.
