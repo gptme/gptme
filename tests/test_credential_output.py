@@ -1343,6 +1343,12 @@ def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None
         "fish -c '\"for\" fish_trace in 1; true $API_KEY; end'",
         "fish -c \"'function' f -a fish_trace; true \\$API_KEY; end; f 1\"",
         "fish -c '# function \"\nfunction f -a fish_trace; true $API_KEY; end; f 1\n# \"'",
+        # fish decodes escapes in a name; shlex does not.
+        "fish -c 'setenv fish_\\x74race 1; true $API_KEY'",
+        "fish -c 'export fish_\\x74race=1; true $API_KEY'",
+        "fish -c 'set fish_\\x74race 1; true $API_KEY'",
+        "fish -c 'set -g fish_\\u0074race 1; true $API_KEY'",
+        "fish -c 'echo 1 | read f\\164ish_trace'",
     ],
 )
 def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:
@@ -1399,6 +1405,11 @@ def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:
         "fish -c 'echo \"ready for launch\"'",
         "fish -c 'function f -d \"a;b\" -a label; true $label; end; f 1'",
         "fish -c 'function f -d \"a\nb\" -a label; true $label; end; f 1'",
+        # A later substitution on another line or after `&&`/`|` is not a name.
+        "fish -c 'export FOO=1\necho (date)'",
+        "fish -c 'export FOO=1 && echo (date)'",
+        "fish -c 'export FOO=1 | string upper (date)'",
+        "fish -c 'set FOO 1; echo done'",
     ],
 )
 def test_fish_assignments_and_queries_are_allowed(command: str) -> None:

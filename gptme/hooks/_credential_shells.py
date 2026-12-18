@@ -191,7 +191,19 @@ _FISH_FUNCTION = re.compile(
 # `export (echo fish_trace)=1`: the bash parser reads `export` as a
 # declaration and drops a substitution that starts a name. `NAME=(...)` is a
 # value, so a name part (no `=`) must precede the `(`.
-_FISH_EXPORT_COMPUTED = re.compile(r"\bexport\s+(?:[^\s;()]+\s+)*[^\s=;()]*\(")
+# Stay on one command: `[ \t]` (not `\s`) keeps the match from crossing a
+# newline, and `&|` end it at `&&`/`||`/`|`, so a later `(date)` substitution
+# is not read as part of the name.
+_FISH_EXPORT_COMPUTED = re.compile(
+    r"\bexport[ \t]+(?:[^\s;()&|]+[ \t]+)*[^\s=;()&|]*\("
+)
+# fish decodes `\xHH`, `\uHHHH`, `\UHHHHHHHH` and octal escapes in an
+# unquoted word, but shlex does not (`fish_\x74race` reads as `fish_x74race`).
+# A name word holding one may spell `fish_trace`; refuse it for every command
+# that binds a name. Over-matching a value only adds a refusal.
+_FISH_ESCAPED_NAME = re.compile(
+    r"\b(?:set|setenv|export|read)(?:[ \t]+-\S*)*[ \t]+[^\s;|&-][^\s;|&]*\\[xXuU0-7]"
+)
 
 
 def fish_binds_trace(source: str) -> bool:
@@ -234,7 +246,7 @@ def _fish_binds_trace_scan(source: str) -> bool:
             names = [re.sub(r"[\"']", "", raw_name)]
         if any(map(_may_name_fish_trace, names)):
             return True
-    if _FISH_EXPORT_COMPUTED.search(source):
+    if _FISH_EXPORT_COMPUTED.search(source) or _FISH_ESCAPED_NAME.search(source):
         return True
     headers = [m.group(1) for m in _FISH_FUNCTION.finditer(source)]
     headers += _fish_function_headers(source)
