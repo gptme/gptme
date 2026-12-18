@@ -3836,6 +3836,75 @@ class TestLeanContextProfileDefault:
         )
         assert got == 5
 
+    def _run_planner_and_get_windows(self, monkeypatch, tmp_path, subtasks, **kwargs):
+        """Run subagent(mode="planner") and return {subtask id: context_window}."""
+        import importlib
+
+        cli_main = importlib.import_module("gptme.cli.main")
+        exec_mod = importlib.import_module("gptme.tools.subagent.execution")
+        llm_models = importlib.import_module("gptme.llm.models")
+        types_mod = importlib.import_module("gptme.tools.subagent.types")
+
+        monkeypatch.setattr(cli_main, "get_logdir", lambda name: tmp_path / name)
+        monkeypatch.setattr(llm_models, "get_default_model", lambda: None)
+        monkeypatch.setattr(
+            exec_mod, "get_slot_sem", lambda: __import__("threading").Semaphore(10)
+        )
+        windows: dict[str, int | None] = {}
+
+        def fake_create_subagent_thread(**kw):
+            windows[kw["agent_id"]] = kw["context_window"]
+
+        monkeypatch.setattr(
+            exec_mod, "_create_subagent_thread", fake_create_subagent_thread
+        )
+
+        from gptme.tools.subagent.api import subagent
+
+        subagent("lean-planner", "plan it", mode="planner", subtasks=subtasks, **kwargs)
+        with types_mod._subagents_lock:
+            types_mod._subagents[:] = [
+                s
+                for s in types_mod._subagents
+                if not s.agent_id.startswith("lean-planner")
+            ]
+        return {k.removeprefix("lean-planner-"): v for k, v in windows.items()}
+
+    def test_planner_subtasks_follow_their_own_role(self, monkeypatch, tmp_path):
+        """An unprofiled planner still gives explore subtasks the lean default."""
+        got = self._run_planner_and_get_windows(
+            monkeypatch,
+            tmp_path,
+            [
+                {"id": "e", "description": "look", "role": "explore"},
+                {"id": "i", "description": "build", "role": "implement"},
+            ],
+        )
+        assert got == {"e": 0, "i": None}
+
+    def test_lean_planner_profile_does_not_leak_to_implement_subtask(
+        self, monkeypatch, tmp_path
+    ):
+        """A lean planner profile must not strip workspace from implement children."""
+        got = self._run_planner_and_get_windows(
+            monkeypatch,
+            tmp_path,
+            [{"id": "i", "description": "build", "role": "implement"}],
+            profile="explorer",
+        )
+        assert got == {"i": None}
+
+    def test_planner_explicit_window_applies_to_every_subtask(
+        self, monkeypatch, tmp_path
+    ):
+        got = self._run_planner_and_get_windows(
+            monkeypatch,
+            tmp_path,
+            [{"id": "e", "description": "look", "role": "explore"}],
+            context_window=5,
+        )
+        assert got == {"e": 5}
+
     def test_non_full_context_mode_is_not_overridden(self, monkeypatch, tmp_path):
         got = self._spawn_and_get_context_window(
             monkeypatch,

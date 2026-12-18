@@ -919,23 +919,14 @@ def _spawn_subagent(
         current_model = get_default_model()
         model_name = current_model.full if current_model else None
 
-    # Lean-context profiles (explorer/researcher/verifier) don't need the parent
-    # workspace; default them to context_window=0 unless the caller chose a
-    # context_window or a non-"full" context_mode. One-line children otherwise
-    # pay the full workspace prompt (~63k tokens measured, gptme/gptme#6483).
-    # ACP agents own their context and warn on any context_window, so skip them.
-    if (
-        context_window is None
-        and context_mode == "full"
-        and profile is not None
-        and not use_acp
-    ):
-        _lean = _get_profile(profile)
-        if _lean is not None and _lean.lean_context:
-            context_window = 0
-            logger.info(
-                f"Profile '{profile}' is lean_context: defaulting context_window=0"
-            )
+    # Lean-context profiles (explorer/researcher/verifier) default to
+    # context_window=0 (gptme/gptme#6483); see _exec._lean_context_window. Planner
+    # mode applies it per subtask in _run_planner, after each role resolves its own
+    # profile, so the planner's own profile must not decide for its subtasks.
+    if mode != "planner" and not use_acp:
+        context_window = _exec._lean_context_window(
+            profile, context_window, context_mode
+        )
 
     # Resolve explicit workdir once, shared by the planner and executor paths.
     # A relative workdir is anchored at the session workspace, not the process
