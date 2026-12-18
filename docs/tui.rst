@@ -99,6 +99,43 @@ To switch without leaving the conversation, use ``/restart cli`` in the TUI or
 :doc:`web UI <webui>` of a running ``gptme-server``
 (see :doc:`commands`).
 
+Run an ACP agent
+----------------
+
+Use ``--acp`` to run the TUI as an :doc:`ACP client <acp>`. Install both
+extras and start a session with gptme or another installed agent::
+
+    pipx install 'gptme[tui,acp]'
+    gptme-tui --acp
+    gptme-tui --acp -- "Explain the project structure"
+    gptme-tui --acp "opencode acp" -w ~/project
+
+The optional value after ``--acp`` is a **command**. Quote the whole
+command, including its arguments. The TUI runs it without a shell.
+Use ``--`` before a startup prompt when using the default agent.
+
+Type a prompt and press :kbd:`Enter`. The TUI streams replies, shows tool
+calls and results, and queues further prompts. When the agent asks for
+permission, review the operation and press :kbd:`Ctrl+Y` to allow it once
+or :kbd:`Esc` to reject it. :kbd:`Ctrl+C` cancels the turn and clears queued
+prompts. :kbd:`Ctrl+Q` exits and prints the session ID.
+
+If the agent supports loading sessions, use the same agent and workspace
+with ``--resume`` and the ID it returned::
+
+    gptme-tui --acp --resume SESSION_ID
+    gptme-tui --acp "opencode acp" -w ~/project --resume SESSION_ID
+
+The agent manages its own history, slash commands, model and tools.
+Configure them in the agent. Native TUI options such as ``--tools``,
+``--model``, ``--no-confirm`` and ``--inline`` are unavailable in ACP mode.
+The default gptme agent inherits your environment. Other commands get
+the ACP SDK's limited environment, so configure credentials in the
+agent or use a wrapper script.
+
+Only start agents you trust. They can run tools directly in your account.
+The TUI only prompts when the agent requests permission.
+
 Inline mode (experimental)
 --------------------------
 

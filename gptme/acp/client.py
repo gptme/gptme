@@ -27,6 +27,7 @@ Typical usage
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import inspect
 import locale
@@ -82,7 +83,7 @@ class _MinimalClient:
             is the raw ACP update object.
         auto_confirm:
             When ``True`` (default) all permission requests are auto-approved
-            with an "allow_once" response.  Set to ``False`` to raise instead.
+            with an "allow_once" response.  Set to ``False`` to decline.
         """
         self._on_update = on_update
         self._auto_confirm = auto_confirm
@@ -259,6 +260,7 @@ class GptmeAcpClient:
         self._client_factory = client_factory
 
         # Set by __aenter__
+        self.can_load_session = False
         self._conn: Any = None
         self._process: Any = None
         self._ctx: Any = None
@@ -294,11 +296,19 @@ class GptmeAcpClient:
             *self.extra_args,
             cwd=self.workspace,
             env=self.env,
+            # No reader consumes stderr. A verbose child would block on a full pipe.
+            transport_kwargs={"stderr": asyncio.subprocess.DEVNULL},
         )
         self._conn, self._process = await self._ctx.__aenter__()
 
-        # Handshake
-        await self._conn.initialize(protocol_version=PROTOCOL_VERSION)
+        try:
+            init = await self._conn.initialize(protocol_version=PROTOCOL_VERSION)
+            caps = init.agent_capabilities
+            self.can_load_session = bool(caps and caps.load_session)
+        except BaseException:
+            # Failed or interrupted handshake: async with won't call __aexit__.
+            await self.__aexit__(None, None, None)
+            raise
         logger.debug(
             "ACP client connected to %s (pid=%s, workspace=%s)",
             self.command,
@@ -372,6 +382,12 @@ class GptmeAcpClient:
         )
         logger.debug("ACP load_session → session_id=%s", session_id)
         return response
+
+    async def cancel(self, session_id: str) -> None:
+        """Interrupt the active turn. The pending prompt returns its stop reason."""
+        if self._conn is None:
+            raise RuntimeError("ACP client is not connected")
+        await self._conn.cancel(session_id=session_id)
 
     async def prompt(
         self,

@@ -12,7 +12,7 @@ import logging
 import os
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import partial
 from itertools import islice
@@ -596,7 +596,11 @@ class GptmeAgent:
 
             result = await self._conn.request_permission(
                 session_id=session_id,
-                tool_call={"toolCallId": tool_call.tool_call_id},
+                tool_call={
+                    "toolCallId": tool_call.tool_call_id,
+                    "title": tool_call.title,
+                    "rawInput": tool_call.raw_input,
+                },
                 options=[opt.to_dict() for opt in options],
             )
 
@@ -706,6 +710,19 @@ class GptmeAgent:
             except Exception:
                 logger.debug("Failed to report tool call", exc_info=True)
 
+        # A progress preview can omit the target and truncate the command.
+        # Show the actual operation being confirmed, including nested calls.
+        tool_call = replace(
+            tool_call,
+            title=tool_use.confirmation_question or f"Execute {tool_use.tool}?",
+            raw_input={
+                "tool": tool_use.tool,
+                "args": tool_use.args,
+                "kwargs": tool_use.kwargs,
+                "content": tool_use.content,
+                "header": tool_use.confirmation_header,
+            },
+        )
         try:
             allowed = send(
                 partial(self._request_tool_permission, session_id, tool_call),

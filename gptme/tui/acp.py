@@ -1,0 +1,308 @@
+"""Interactive ACP client. The subprocess owns the conversation and tools."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from typing import TYPE_CHECKING, Any
+
+from acp.schema import AllowedOutcome, DeniedOutcome, RequestPermissionResponse
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import Static
+
+from ..acp.client import GptmeAcpClient
+from .app import ChatInput, ChatScroll
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from acp.schema import PermissionOption, ToolCallUpdate
+
+
+def _details(call: Any) -> str:
+    """Render agent-provided input, locations, text and diffs as plain text."""
+    parts = [
+        json.dumps(value, ensure_ascii=False, indent=2)
+        for value in (call.raw_input, call.raw_output)
+        if value is not None
+    ]
+    parts.extend(location.path for location in call.locations or [])
+    for block in call.content or []:
+        if block.type == "content":
+            parts.append(getattr(block.content, "text", f"[{block.content.type}]"))
+        else:
+            parts.append(
+                block.model_dump_json(by_alias=True, exclude_none=True, indent=2)
+            )
+    return "\n".join(parts)
+
+
+class PermissionScreen(ModalScreen[bool]):
+    """Only explicit one-shot approval. Typing into chat must never grant it."""
+
+    BINDINGS = [
+        ("ctrl+y", "allow", "Allow once"),
+        ("escape,enter,ctrl+n", "reject", "Reject"),
+        ("ctrl+c", "app.interrupt", "Cancel turn"),
+        ("ctrl+q", "app.quit", "Quit"),
+    ]
+    DEFAULT_CSS = """
+    PermissionScreen { align: center middle; }
+    PermissionScreen > Vertical {
+        width: 90%; height: auto; max-height: 85%;
+        background: $surface; border: round $warning; padding: 0 1;
+    }
+    PermissionScreen VerticalScroll { height: auto; max-height: 55vh; }
+    #decision { color: $warning; text-style: bold; }
+    """
+
+    def __init__(self, call_id: str, preview: str) -> None:
+        super().__init__()
+        self.call_id = call_id
+        self.preview = preview
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Static("Allow this tool call?", id="decision")
+            with VerticalScroll():
+                yield Static(self.preview, markup=False)
+            yield Static("Ctrl+Y allow once   Enter / Esc reject   Ctrl+C cancel turn")
+
+    def action_allow(self) -> None:
+        self.dismiss(True)
+
+    def action_reject(self) -> None:
+        self.dismiss(False)
+
+
+class AcpApp(App[None]):
+    """One ACP session, with the same composer and scrollback as the native TUI."""
+
+    BINDINGS = [
+        Binding("ctrl+c", "interrupt", "Cancel turn / quit", priority=True),
+        Binding("ctrl+q", "quit", "Quit", priority=True),
+    ]
+    CSS = """
+    #status { background: $boost; padding: 0 1; }
+    ChatScroll { height: 1fr; padding: 0 1; }
+    ChatScroll > Static { padding: 0 1; margin-top: 1; border-left: tall $primary; }
+    ChatScroll > .user { border-left: tall $success; }
+    ChatScroll > .tool { border-left: tall $warning; color: $text-muted; }
+    ChatInput { height: auto; min-height: 3; max-height: 8; }
+    """
+
+    def __init__(
+        self,
+        command: list[str],
+        workspace: Path,
+        resume: str | None,
+        prompts: list[str],
+    ) -> None:
+        super().__init__()
+        self.agent = command[0]
+        self.builtin = command == ["gptme-acp"]
+        # Use the same installation, including pipx environments. Only our own
+        # agent inherits the full environment (MODEL, provider keys, etc.).
+        self.client = GptmeAcpClient(
+            command=sys.executable if self.builtin else command[0],
+            extra_args=["-I", "-m", "gptme.acp"] if self.builtin else command[1:],
+            workspace=workspace,
+            env=dict(os.environ) if self.builtin else None,
+            client_factory=lambda: self,
+        )
+        self.session_id = resume
+        self.error: str | None = None
+        self.busy = False
+        self.cancelling = False
+        self._reloading = False
+        self._prompts: asyncio.Queue[str] = asyncio.Queue()
+        for prompt in prompts:
+            self._prompts.put_nowait(prompt)
+        self._permission_lock = asyncio.Lock()
+        self._dialog: PermissionScreen | None = None
+        self._calls: dict[str, tuple[Static, str, str]] = {}
+        self._message: Static | None = None
+        self._chat = ChatScroll()
+        self._composer = ChatInput()
+        self._status = Static(markup=False, id="status")
+
+    def compose(self) -> ComposeResult:
+        yield self._chat
+        yield self._composer
+        yield self._status
+
+    def _state(self, state: str) -> None:
+        queued = f" • {self._prompts.qsize()} queued" if self._prompts.qsize() else ""
+        self._status.update(
+            f"ACP • {self.agent} • {state}{queued} • Ctrl+C cancel • Ctrl+Q quit"
+            f" • {self.session_id or ''}"
+        )
+
+    def on_mount(self) -> None:
+        self._chat.anchor()
+        self._composer.focus()
+        self._state("Connecting")
+        self._session = asyncio.create_task(self._run_session())
+
+    async def on_unmount(self) -> None:
+        self._session.cancel()
+        await asyncio.gather(self._session, return_exceptions=True)
+
+    def on_chat_input_submitted(self, event: ChatInput.Submitted) -> None:
+        if event.value.strip():
+            self._composer._push_history(event.value)
+            self._composer.clear()
+            self._prompts.put_nowait(event.value)
+            if self.busy:
+                self._state("Working")
+
+    async def _load(self, session_id: str) -> None:
+        if not self.client.can_load_session:
+            raise RuntimeError(f"{self.agent} does not support session/load")
+        response = await self.client.load_session(session_id)
+        # gptme returns its mode list on success, null (decoded by the SDK
+        # as an empty response) for a missing or unavailable conversation.
+        if self.builtin and response.modes is None:
+            raise RuntimeError(f"Unable to load session {session_id!r}")
+
+    async def _run_session(self) -> None:
+        try:
+            async with self.client:
+                if self.session_id:
+                    await self._load(self.session_id)
+                else:
+                    self.session_id = await self.client.new_session()
+                self._state("Ready")
+                while True:
+                    prompt = await self._prompts.get()
+                    self._message = None
+                    self._append("user", prompt)
+                    self.busy = True
+                    self._state("Working")
+                    result = await self.client.prompt(self.session_id, prompt)
+                    self.busy = False
+                    self._dismiss_permission()
+                    self._calls.clear()
+                    if self.cancelling or result.stop_reason == "cancelled":
+                        # gptme releases its session on cancel. Restore it without
+                        # printing the same transcript twice.
+                        if self.builtin:
+                            self._reloading = True
+                            await self._load(self.session_id)
+                            self._reloading = False
+                        self.cancelling = False
+                    self._state(result.stop_reason)
+        except Exception as exc:
+            self.error = f"ACP agent {self.agent}: {exc}"
+            self.exit()
+
+    def _dismiss_permission(self) -> None:
+        if self._dialog is not None and self.screen is self._dialog:
+            self._dialog.dismiss(None)
+
+    async def action_interrupt(self) -> None:
+        if not self.busy or self.cancelling or not self.session_id:
+            self.exit()
+            return
+        self.cancelling = True
+        while not self._prompts.empty():
+            self._prompts.get_nowait()
+        self._state("Cancelling")
+        try:
+            await self.client.cancel(self.session_id)
+        except Exception as exc:
+            self.error = str(exc)
+            self.exit()
+        finally:
+            self._dismiss_permission()
+
+    def _append(self, role: str, text: str) -> None:
+        if self._message is None or not self._message.has_class(role):
+            self._message = Static(
+                "You\n" if role == "user" else "Agent\n", markup=False, classes=role
+            )
+            self._chat.mount(self._message)
+        self._message.update(str(self._message.content) + text)
+
+    async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
+        if self._reloading or (self.session_id and session_id != self.session_id):
+            return
+        kind = update.session_update
+        if kind in ("agent_message_chunk", "user_message_chunk"):
+            self._append(
+                "user" if kind == "user_message_chunk" else "agent",
+                getattr(update.content, "text", f"[{update.content.type}]"),
+            )
+        elif kind in ("tool_call", "tool_call_update"):
+            self._message = None
+            key = update.tool_call_id
+            # The agent can time out a permission request while the dialog is open.
+            if (
+                self._dialog
+                and self._dialog.call_id == key
+                and update.status in ("failed", "completed")
+            ):
+                self._dismiss_permission()
+            if key in self._calls:
+                row, title, details = self._calls[key]
+            else:
+                row = Static(markup=False, classes="tool")
+                self._chat.mount(row)
+                title, details = key, ""
+            title = update.title or title
+            details = _details(update) or details
+            self._calls[key] = row, title, details
+            row.update(f"{title} • {update.status or 'pending'}\n{details}")
+
+    async def request_permission(
+        self,
+        session_id: str,
+        tool_call: ToolCallUpdate,
+        options: list[PermissionOption],
+        **kwargs: Any,
+    ) -> RequestPermissionResponse:
+        cancelled = RequestPermissionResponse(
+            outcome=DeniedOutcome(outcome="cancelled")
+        )
+        choices = {o.kind: o.option_id for o in options}
+        async with self._permission_lock:
+            if (
+                not self.busy
+                or self.cancelling
+                or session_id != self.session_id
+                or "allow_once" not in choices
+            ):
+                return cancelled
+            prior = self._calls.get(tool_call.tool_call_id)
+            title = tool_call.title or (prior[1] if prior else "")
+            details = _details(tool_call) or (prior[2] if prior else "")
+            if not title and not details:
+                return cancelled
+            decision = asyncio.get_running_loop().create_future()
+
+            def respond(answer: bool | None) -> None:
+                if not decision.done():
+                    decision.set_result(answer)
+
+            self._dialog = PermissionScreen(
+                tool_call.tool_call_id, f"{title}\n{details}"
+            )
+            self.push_screen(self._dialog, respond)
+            try:
+                allowed = await decision
+            finally:
+                self._dismiss_permission()
+                self._dialog = None
+            if allowed is None or self.cancelling or not self.busy:
+                return cancelled
+            selected = choices.get("allow_once" if allowed else "reject_once")
+            if selected is None:
+                return cancelled
+            return RequestPermissionResponse(
+                outcome=AllowedOutcome(outcome="selected", option_id=selected)
+            )

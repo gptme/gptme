@@ -4010,7 +4010,8 @@ class TestPromptToolPermission:
         reported_id = agent._conn.session_update.call_args_list[0].kwargs["update"][
             "toolCallId"
         ]
-        assert request["tool_call"] == {"toolCallId": reported_id}
+        assert request["tool_call"]["toolCallId"] == reported_id
+        assert request["tool_call"]["rawInput"]["tool"] == "guarded"
         assert self._statuses(agent) == ["in_progress", "failed"]
 
     def test_allowed_call_runs_and_completes(self, monkeypatch):
@@ -4164,7 +4165,8 @@ class TestPromptToolPermission:
         reported_id = agent._conn.session_update.call_args_list[0].kwargs["update"][
             "toolCallId"
         ]
-        assert request["tool_call"] == {"toolCallId": reported_id}
+        assert request["tool_call"]["toolCallId"] == reported_id
+        assert request["tool_call"]["rawInput"]["tool"] == "owner"
         assert self._statuses(agent) == ["in_progress", "failed"]
 
     def test_timed_out_permission_is_cancelled_without_caching_policy(
