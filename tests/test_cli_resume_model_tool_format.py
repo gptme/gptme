@@ -140,6 +140,33 @@ def test_new_conversation_is_not_flagged_as_model_switch(tmp_path):
     logdir = tmp_path / "logs" / "new"
     cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=OPENAI)
     assert cfg.chat is not None and cfg.chat.tool_format == "tool"
+    # A new conversation has nothing to replace: no -m resume is recorded.
+    assert cfg._cli_resume_model_changed is None
+
+
+def test_resume_model_flag_distinguishes_switch_alias_and_absent_model(tmp_path):
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    assert (
+        setup_config_from_cli(workspace=ws, logdir=logdir)._cli_resume_model_changed
+        is None
+    )
+    same = setup_config_from_cli(workspace=ws, logdir=logdir, model=ANTHROPIC)
+    assert same._cli_resume_model_changed is False
+    other = setup_config_from_cli(workspace=ws, logdir=logdir, model=OPENAI)
+    assert other._cli_resume_model_changed is True
+
+
+def test_resume_with_alias_of_saved_model_keeps_explicit_saved_format(tmp_path):
+    # An alias spelling of the saved model is not a switch, so an explicitly
+    # chosen non-default format must survive (it would reset to "tool" if the
+    # raw strings were compared).
+    ws, logdir = _start(tmp_path, OPENAI)
+    saved = ChatConfig.from_logdir(logdir)
+    saved.tool_format = "markdown"
+    saved.save()
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model="gpt-4o")
+    assert cfg._cli_resume_model_changed is False
+    assert cfg.chat is not None and cfg.chat.tool_format == "markdown"
 
 
 # --- replacement system prompt on resume (end to end through the CLI) ---
@@ -224,6 +251,22 @@ def test_cli_resume_with_different_model_appends_replacement_prompt(tmp_path):
     assert _generations(_log_rows(tmp_path)) == gens
 
 
+def test_cli_resume_retry_after_failed_startup_still_appends_replacement(tmp_path):
+    # Startup saved the new model to config.toml, then failed before the
+    # replacement prompt was appended. Retrying the same command must not see
+    # "model == saved model" and skip the replacement.
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    config_path = tmp_path / "logs" / "resume-fmt" / "config.toml"
+    config_path.write_text(config_path.read_text().replace("mock/echo", "mock/static"))
+    assert _generations(_log_rows(tmp_path)) == []
+
+    retry = _run_cli(tmp_path, "-m", "mock/static", "hi again")
+    assert retry.returncode == 0, retry.stderr
+    rows = _log_rows(tmp_path)
+    assert len(_generations(rows)) == 1, retry.stderr
+
+
 def test_cli_resume_with_unchanged_model_keeps_prompt(tmp_path):
     first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
     assert first.returncode == 0, first.stderr
@@ -237,3 +280,130 @@ def test_cli_resume_with_unchanged_model_keeps_prompt(tmp_path):
         assert [r for r in rows if r["role"] == "system"] == [
             r for r in before if r["role"] == "system"
         ]
+
+
+# --- replacement prompt arguments and resume-only recognition ---
+
+
+def _stamped_log(model: str, tool_format: str):
+    from gptme.message import Message
+
+    return [
+        Message(
+            "system",
+            "startup",
+            pinned=True,
+            hide=True,
+            metadata={"prompt_model": model, "prompt_tool_format": tool_format},
+        )
+    ]
+
+
+def test_replacement_uses_this_runs_prompt_choices_and_mode(tmp_path, monkeypatch):
+    import gptme.commands.llm as llm_module
+    from gptme.commands.resume_prompt import (
+        ResumePromptArgs,
+        append_cli_resume_prompt,
+        context_selection,
+    )
+
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    # -n resume of a conversation: this run is headless, the saved one was not.
+    cfg = setup_config_from_cli(
+        workspace=ws, logdir=logdir, model=OPENAI, interactive=False
+    )
+    assert cfg.chat is not None
+    assert _saved(logdir).get("interactive", True) is True
+    cfg._cli_resume_prompt = ResumePromptArgs(
+        "custom-system", *context_selection(("a.md,b.md",), False)
+    )
+
+    seen: dict = {}
+
+    def fake_replacement(chat_config, **kwargs):
+        seen["interactive"] = chat_config.interactive
+        seen["system_prompt"] = chat_config.system_prompt
+        seen.update(kwargs)
+        return []
+
+    monkeypatch.setattr(llm_module, "_replacement_prompt", fake_replacement)
+
+    class Manager:
+        log = _stamped_log(ANTHROPIC, "markdown")
+
+        def append(self, msg):
+            raise AssertionError("fake replacement returns no messages")
+
+    append_cli_resume_prompt(Manager(), model=OPENAI, tool_format="tool")
+    assert seen["interactive"] is False
+    assert seen["system_prompt"] == "custom-system"
+    assert seen["context_mode"] == "selective"
+    assert seen["context_include"] == ["a.md", "b.md"]
+    assert seen["tool_format"] == "tool"
+
+
+def test_context_selection_matches_cli_flags():
+    from gptme.commands.resume_prompt import context_selection
+
+    assert context_selection((), False) == (None, None)
+    assert context_selection((), True) == ("selective", [])
+    assert context_selection(("a,b", "c"), False) == ("selective", ["a", "b", "c"])
+
+
+def test_no_replacement_when_stamped_prompt_already_matches(tmp_path, monkeypatch):
+    import gptme.commands.llm as llm_module
+    from gptme.commands.resume_prompt import (
+        ResumePromptArgs,
+        append_cli_resume_prompt,
+    )
+
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=OPENAI)
+    cfg._cli_resume_prompt = ResumePromptArgs()
+
+    def boom(*args, **kwargs):
+        raise AssertionError("prompt already targets the requested model/format")
+
+    monkeypatch.setattr(llm_module, "_replacement_prompt", boom)
+
+    class Manager:
+        log = _stamped_log(OPENAI, "tool")
+
+    append_cli_resume_prompt(Manager(), model=OPENAI, tool_format="tool")
+
+
+def test_trailing_replacement_prompt_does_not_decide_whether_to_prompt():
+    from gptme.chat import _should_prompt_for_input
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    def replacement():
+        return Message(
+            "system",
+            "replacement",
+            hide=True,
+            pinned=True,
+            metadata={"prompt_generation": "g1"},
+        )
+
+    startup = Message("system", "startup", hide=True, pinned=True)
+    # Unanswered user turn: crash recovery must still auto-generate.
+    unanswered = Log([startup, Message("user", "do it"), replacement()])
+    assert _should_prompt_for_input(unanswered) is False
+    # Interrupted turn (trailing tool result): still auto-continues.
+    tool_result = Message("system", "result", call_id="c1")
+    interrupted = Log(
+        [
+            startup,
+            Message("user", "do it"),
+            Message("assistant", "x"),
+            tool_result,
+            replacement(),
+        ]
+    )
+    assert _should_prompt_for_input(interrupted) is False
+    # Completed assistant turn: ask for input, no unsolicited generation.
+    completed = Log(
+        [startup, Message("user", "hi"), Message("assistant", "hello"), replacement()]
+    )
+    assert _should_prompt_for_input(completed) is True

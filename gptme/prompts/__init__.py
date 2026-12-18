@@ -619,6 +619,16 @@ from .workspace import (
 )
 
 
+def _full_model_name(model: str | None) -> str:
+    """Full model name, or "" when no model is set or it cannot be resolved."""
+    from ..llm.models import get_model  # fmt: skip
+
+    try:
+        return get_model(model).full if model else ""
+    except Exception:
+        return model or ""
+
+
 def get_prompt(
     tools: list[ToolSpec],
     tool_format: ToolFormat = "markdown",
@@ -764,6 +774,8 @@ def get_prompt(
         metadata = dict(msg.metadata) if msg.metadata else {}
         if i == 0:
             metadata["checkout_trust"] = checkout_trust
+            metadata["prompt_tool_format"] = tool_format
+            metadata["prompt_model"] = _full_model_name(model)
         if prompt_generation is not None:
             metadata["prompt_generation"] = prompt_generation
         result[i] = msg.replace(

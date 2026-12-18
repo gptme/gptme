@@ -63,6 +63,7 @@ from .meta import (
     _gen_help,
     action_descriptions,
 )
+from .resume_prompt import append_cli_resume_prompt, is_resume_only_prompt
 
 # Re-export completers from session
 from .session import (
@@ -111,6 +112,7 @@ __all__ = [
     "_gen_help",
     "_replay_tool",
     "action_descriptions",
+    "append_cli_resume_prompt",
     "command",
     "COMMANDS",
     "execute_cmd",
@@ -120,6 +122,7 @@ __all__ = [
     "get_user_commands",
     "handle_cmd",
     "init_commands",
+    "is_resume_only_prompt",
     "register_command",
     "unregister_command",
 ]

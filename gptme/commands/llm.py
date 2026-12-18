@@ -12,10 +12,10 @@ from .base import CommandContext, command
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterable
-    from pathlib import Path
 
     from ..config import ChatConfig
     from ..message import Message
+    from ..prompts import ContextMode
     from ..tools import ToolFormat
 
 
@@ -76,6 +76,8 @@ def _replacement_prompt(
     model: str,
     tool_format: "ToolFormat",
     previous_messages: "Iterable[Message]",
+    context_mode: "ContextMode | None" = None,
+    context_include: list[str] | None = None,
 ) -> list["Message"]:
     """Generate a replacement startup prompt after runtime configuration changes."""
     from ..config import (  # fmt: skip
@@ -109,33 +111,9 @@ def _replacement_prompt(
         workspace=chat_config.workspace,
         agent_path=chat_config.agent,
         profile=profile,
+        context_mode=context_mode,
+        context_include=context_include,
         prompt_generation=uuid4().hex,
-        previous_messages=previous_messages,
-    )
-
-
-def replacement_prompt_for_cli_resume(
-    logdir: "Path",
-    *,
-    model: str | None,
-    tool_format: "ToolFormat",
-    previous_messages: "Iterable[Message]",
-) -> list["Message"]:
-    """Replacement startup prompt for a CLI/TUI resume that switched models with ``-m``.
-
-    Mirrors what ``/model`` appends, including its model naming
-    (``model_meta.full``). ``previous_messages`` is the persisted log, so the
-    replacement keeps the checkout boundaries captured at startup.
-    """
-    from ..config import ChatConfig  # fmt: skip
-    from ..llm.models import get_model  # fmt: skip
-
-    chat_config = ChatConfig.from_logdir(logdir)
-    full_model = get_model(model).full if model else ""
-    return _replacement_prompt(
-        chat_config,
-        model=full_model,
-        tool_format=tool_format,
         previous_messages=previous_messages,
     )
 
