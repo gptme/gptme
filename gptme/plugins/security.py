@@ -8,6 +8,7 @@ it defeats the point of the check.
 from __future__ import annotations
 
 import ast
+import importlib.util
 import io
 import json
 import os
@@ -469,37 +470,6 @@ def _editable_source_dir(distribution: object) -> Path | None:
     return source if source.is_dir() else None
 
 
-def _editable_import_roots(distribution: object) -> frozenset[Path]:
-    """Return the directories an editable install's ``.pth`` files add to the path.
-
-    These say which copy of a module Python imports when a checkout holds more
-    than one. Returns an empty set when that cannot be read off the files: an
-    ``import`` line runs code (e.g. the setuptools finder) that can map modules
-    anywhere, so one such line makes every other entry inconclusive.
-    """
-    locate_file = getattr(distribution, "locate_file", None)
-    if locate_file is None:
-        return frozenset()
-    roots: set[Path] = set()
-    for package_path in getattr(distribution, "files", None) or ():
-        relative = Path(str(package_path))
-        # ``site`` only reads .pth files at the top of site-packages.
-        if relative.suffix != ".pth" or len(relative.parts) != 1:
-            continue
-        try:
-            pth = Path(locate_file(package_path))
-            lines = pth.read_text(encoding="utf-8-sig").splitlines()
-            for line in lines:
-                if not line.strip() or line.startswith("#"):
-                    continue
-                if line.startswith(("import ", "import\t")):
-                    return frozenset()
-                roots.add((pth.parent / line.rstrip()).resolve())
-        except (OSError, ValueError, RuntimeError):
-            return frozenset()
-    return frozenset(roots)
-
-
 # Tokens whose embedded line breaks are blanked rather than kept as statement
 # boundaries. FSTRING_MIDDLE only exists on Python 3.12+.
 _NEWLINE_BLANKED_TOKENS = frozenset(
@@ -751,10 +721,31 @@ def _iter_scannable_sources(directory: Path) -> list[Path]:
     return sources
 
 
+def _import_root(package: str) -> Path | None:
+    """Directory Python would import top-level ``package`` from, if it is certain.
+
+    Asks the import system, which does not import a top-level name to find it.
+    Reading the install's ``.pth`` files instead would have to match how each
+    Python version parses them, and would miss earlier ``sys.path`` entries.
+    """
+    try:
+        spec = importlib.util.find_spec(package)
+        if spec is None:
+            return None
+        locations = spec.submodule_search_locations
+        if locations is None:
+            return Path(spec.origin).parent.resolve() if spec.origin else None
+        # A namespace package can span several directories.
+        (location,) = locations
+        return Path(location).parent.resolve()
+    except Exception:
+        # Finders and loaded modules are third-party code; any failure leaves
+        # the module unresolved, so the plugin stays unverified.
+        return None
+
+
 def _find_editable_module(
-    source_dir: Path,
-    relative_paths: frozenset[str],
-    import_roots: frozenset[Path] = frozenset(),
+    source_dir: Path, relative_paths: frozenset[str]
 ) -> tuple[str, Path] | None:
     """Locate a distribution-relative module inside an editable checkout.
 
@@ -762,11 +753,10 @@ def _find_editable_module(
     root: flat, ``src/``, and arbitrary ``package_dir`` mappings are all valid
     editable layouts. Search all depths for competing copies: a bounded search
     can mistake a shallow stale copy for the actual, deeper import target.
-    Several copies are common (``build/lib`` is left behind by a wheel build),
-    and none may be dismissed by its directory name: ``package_dir`` can map the
-    import root to any of them. Only ``import_roots``, the directories the
-    install itself puts on the path, can pick one. Without a single match there,
-    reject the ambiguity instead of trusting a stale copy. This enumerates
+    Several copies are common (a wheel build leaves ``build/lib`` behind), and
+    none may be dismissed by its directory name: ``package_dir`` can map the
+    import root to any of them. Only the copy Python would import counts; reject
+    the ambiguity when that does not single one out. This enumerates
     candidates only; source inspection remains limited to the selected package.
     """
     # A module.py and a module/__init__.py are competing forms of the same
@@ -784,12 +774,14 @@ def _find_editable_module(
             if path.relative_to(source_dir).parts[-len(parts) :] == parts
             and path.is_file()
         )
-    if len(candidates) > 1 and import_roots:
+    if len(candidates) > 1:
+        # Every candidate is a form of the same module, so they share a top level.
+        root = _import_root(Path(candidates[0][0]).parts[0].removesuffix(".py"))
         try:
             candidates = [
                 (relative, path)
                 for relative, path in candidates
-                if path.parents[len(Path(relative).parts) - 1].resolve() in import_roots
+                if path.parents[len(Path(relative).parts) - 1].resolve() == root
             ]
         except (OSError, RuntimeError):
             return None
@@ -824,9 +816,7 @@ def _iter_import_root_sources(directory: Path) -> list[Path]:
 
 
 def _editable_scan_targets(
-    source_dir: Path,
-    relative_paths: frozenset[str],
-    import_roots: frozenset[Path] = frozenset(),
+    source_dir: Path, relative_paths: frozenset[str]
 ) -> tuple[Path | None, list[Path]]:
     """Resolve an editable install's entry point and every file it can import.
 
@@ -838,7 +828,7 @@ def _editable_scan_targets(
     standalone module is scanned together with its import root, since that is
     where ``import <sibling>`` resolves.
     """
-    resolved = _find_editable_module(source_dir, relative_paths, import_roots)
+    resolved = _find_editable_module(source_dir, relative_paths)
     if resolved is None:
         return None, []
     relative, candidate = resolved
@@ -928,9 +918,7 @@ def scan_plugin_entry_point(entry_point: object) -> PluginSecurityScan | None:
     if not entry_point_scanned:
         source_dir = _editable_source_dir(distribution)
         if source_dir is not None:
-            module_path, targets = _editable_scan_targets(
-                source_dir, entry_candidates, _editable_import_roots(distribution)
-            )
+            module_path, targets = _editable_scan_targets(source_dir, entry_candidates)
             for candidate in targets:
                 file_findings = _scan_source(candidate, candidate.as_posix(), budget)
                 if file_findings is None:
