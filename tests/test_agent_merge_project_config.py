@@ -296,6 +296,42 @@ def test_empty_section_table_keeps_template_section(tmp_path: Path, section: str
     assert written["rag"]["enabled"] is True
 
 
+@pytest.mark.parametrize(
+    ("section", "extra"),
+    [
+        ("env", '[env]\nFOO = "1"\n'),
+        ("plugin", "[plugin.retrieval]\nk = 3\n"),
+    ],
+)
+def test_empty_table_keeps_template_env_and_plugin(
+    tmp_path: Path, section: str, extra: str
+):
+    """``{"env": {}}`` / ``{"plugin": {}}`` declare no keys, like ``mcp = {}``.
+
+    Exact payloads from the review finding: a template with ``[env] FOO = "1"``
+    or ``[plugin.retrieval] k = 3``, plus an API object for the empty table.
+    """
+    template = HOOKED_TEMPLATE_TOML + extra
+    (tmp_path / "gptme.toml").write_text(template)
+    expected = ProjectConfig.from_dict(tomlkit.parse(template).unwrap()).to_dict()
+    expected["agent"]["name"] = "X"
+
+    _merge_project_config(
+        tmp_path,
+        "X",
+        ProjectConfig.from_dict(
+            {"agent": {"name": "X"}, section: {}}, workspace=tmp_path
+        ),
+    )
+
+    written = _written(tmp_path)
+    assert written == expected
+    if section == "env":
+        assert written["env"]["FOO"] == "1"
+    elif section == "plugin":
+        assert written["plugin"]["retrieval"]["k"] == 3
+
+
 def test_clear_survives_chained_merge_with_code_built_config():
     """A parsed ``exclude = []`` still clears after a programmatic merge."""
     cleared = ProjectConfig.from_dict({"exclude": []})

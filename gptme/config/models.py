@@ -707,9 +707,12 @@ _SECTION_FIELDS = (
     "lessons",
     "context",
     "plugins",
+    "plugin",
+    "env",
     "mcp",
     "subagent",
     "shell",
+    "settings",
 )
 _PROMPT_SECTION_FIELDS = (
     "prompt",
