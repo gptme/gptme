@@ -375,3 +375,49 @@ def test_reordered_tool_notices_preserve_ephemeral_cache_boundary(
     assert sent[3]["content"][0]["tool_use_id"] == "b"
     assert "batch notice" in str(sent[4])
     assert all(set(message) == {"role", "content"} for message in prepared)
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-4-6", "claude-opus-4-8"])
+def test_chat_passes_model_for_native_system_messages(
+    model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Non-streaming chat() forwards model so Opus 4.8 keeps native system messages."""
+    messages = [
+        Message("system", "Bootstrap"),
+        Message("user", "Hi"),
+        Message("system", "Mid-turn note"),
+        Message("assistant", "ok"),
+        Message("user", "Next"),
+    ]
+    payloads: list[_RequestPayload] = []
+    payload_parser = TypeAdapter(_RequestPayload)
+
+    def serve(request: httpx2.Request) -> httpx2.Response:
+        payloads.append(payload_parser.validate_json(request.content))
+        return httpx2.Response(
+            200,
+            json={
+                "id": "msg_chat",
+                "type": "message",
+                "role": "assistant",
+                "model": model,
+                "content": [{"type": "text", "text": "Done"}],
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 10, "output_tokens": 1},
+            },
+        )
+
+    with httpx2.Client(transport=httpx2.MockTransport(serve)) as http_client:
+        client = Anthropic(api_key="test-key", http_client=http_client)
+        monkeypatch.setattr(llm_anthropic, "_anthropic", client)
+        text, _ = llm_anthropic.chat(messages, model, None)
+        assert text == "Done"
+
+    sent = payloads[0]["messages"]
+    if model == "claude-opus-4-8":
+        assert [m["role"] for m in sent] == ["user", "system", "assistant", "user"]
+        assert sent[1]["content"][0]["text"] == "Mid-turn note"
+    else:
+        assert [m["role"] for m in sent] == ["user", "assistant", "user"]
+        assert "<system>Mid-turn note</system>" in str(sent[0]["content"])
