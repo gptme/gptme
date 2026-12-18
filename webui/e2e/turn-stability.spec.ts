@@ -38,6 +38,9 @@ async function nextFrames(page: Page, count = 2) {
 
 async function openTurn(page: Page, demo = false) {
   await page.goto(demo ? '/?demo=1' : '/');
+  if (page.viewportSize()!.width < 768) {
+    await page.getByRole('button', { name: 'Open navigation' }).click();
+  }
   await page.getByText('Introduction to gptme').click();
   await expect(page.locator('[data-message-index]').first()).toBeVisible();
   await page.evaluate(async (id) => {
@@ -79,6 +82,122 @@ async function streamTokens(page: Page, tokens: string[]) {
     );
     await nextFrames(page);
   }
+}
+
+// Displayable prose only. The source clock starts immediately before the store,
+// independent of frame callbacks. This exercises the real streaming renderer,
+// excluding transport, model latency and Markdown syntax buffering.
+for (const { width, height, fault } of [
+  { width: 1280, height: 800, fault: false },
+  { width: 390, height: 844, fault: false },
+  { width: 390, height: 844, fault: true },
+]) {
+  test(`stream UX at ${width}px${fault ? ' detects buffering and a transient jump' : ''}`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width, height });
+    await page.addInitScript(() => {
+      document.addEventListener('click', () => performance.mark('journey-click'), true);
+    });
+    await openTurn(page, true);
+    // Terminate each word with whitespace so the streaming parser can flush
+    // it without needing the first character of the next word.
+    const words = 'Read this short answer while the rest arrives in small steps.'.split(' ');
+    const prefixes = words.map((_, i) => words.slice(0, i + 1).join(' '));
+    const reply = '[data-message-index="1"]';
+    const prompt = '[data-message-index="0"]';
+    await installFrameOracle(page, {
+      messageSelector: reply,
+      tail: prefixes.at(-1)!,
+      leakMarkers: [],
+      progress: { prefixes, anchorSelector: prompt },
+    });
+    await nextFrames(page);
+    const delays = words.map((_, i) => (i === 0 ? 0 : i === 5 ? 400 : 60));
+    const arrivals = await page.evaluate(
+      async ({ id, prefixes, prompt, fault, delays }) => {
+        const { addMessage, conversations$ } = await import('/src/stores/conversations.ts');
+        const times: number[] = [];
+        for (const [i, prefix] of prefixes.entries()) {
+          // A genuine pause with nothing new to display. Use actual receipt
+          // times below so it never gets charged to the renderer.
+          if (i) await new Promise((resolve) => setTimeout(resolve, delays[i]));
+          times.push(performance.now());
+          if (fault && i === 3) {
+            const anchor = document.querySelector<HTMLElement>(prompt)!;
+            anchor.style.translate = '0 32px';
+            requestAnimationFrame(() =>
+              requestAnimationFrame(() => anchor.style.removeProperty('translate'))
+            );
+          }
+          if (fault && i < prefixes.length - 1) continue;
+          if (i === 0 || fault) {
+            addMessage(id, {
+              role: 'assistant',
+              content: prefix + ' ',
+              timestamp: '2026-01-01T00:00:01Z',
+              isComplete: false,
+            });
+          } else {
+            conversations$.get(id).data.log[1].content.set(prefix + ' ');
+          }
+        }
+        conversations$.get(id).data.log[1].isComplete.set(true);
+        return times;
+      },
+      { id: conversationId, prefixes, prompt, fault, delays }
+    );
+    await nextFrames(page, 5);
+    const { samples, failures } = await stopFrameOracle(page);
+    const clicks = await page.evaluate(() =>
+      performance.getEntriesByName('journey-click').map((e) => e.startTime)
+    );
+    const frames = samples.map((s) => ({ t: s.t, ...s.progress! }));
+    const firstSeen = arrivals.map((_, i) => frames.find((f) => f.visible > i)?.t);
+    const gaps = (times: number[]) => Math.max(0, ...times.slice(1).map((t, i) => t - times[i]));
+    const visible = firstSeen.filter((t): t is number => t !== undefined);
+    const metrics = {
+      width,
+      fault,
+      openConversationClicks: clicks.length,
+      firstWordMs: visible[0] - arrivals[0],
+      maxPendingMs: Math.max(...visible.map((t, i) => t - arrivals[i])),
+      lastWordMs: visible.at(-1)! - arrivals.at(-1)!,
+      maxSourceGapMs: gaps(arrivals),
+      maxVisibleGapMs: gaps([arrivals[0], ...visible]),
+      totalMs: visible.at(-1)! - arrivals[0],
+      maxFrameGapMs: gaps(frames.map((f) => f.t)),
+      updates: new Set(visible).size,
+      maxJumpPx: Math.max(...frames.map((f) => Math.abs(f.anchorTop! - frames[0].anchorTop!))),
+    };
+    process.stdout.write(`Stream UX ${JSON.stringify(metrics)}\n`);
+    await testInfo.attach('stream-ux.json', {
+      body: JSON.stringify(
+        { metrics, clicks, prefixes, delays, arrivals, firstSeen, frames },
+        null,
+        2
+      ),
+      contentType: 'application/json',
+    });
+    await testInfo.attach('completed-reply', {
+      body: await page.screenshot(),
+      contentType: 'image/png',
+    });
+    expect(failures).toEqual([]);
+    expect(frames.filter((f, i) => i && f.visible < frames[i - 1].visible)).toEqual([]);
+    expect(visible).toHaveLength(words.length);
+    expect(frames.every((f) => f.anchorTop !== null)).toBe(true);
+    expect(frames.at(-1)?.visible).toBe(words.length);
+    expect(clicks.length).toBeGreaterThan(0);
+    if (fault) {
+      expect(metrics.updates).toBe(1);
+      expect(metrics.maxPendingMs).toBeGreaterThanOrEqual(arrivals.at(-1)! - arrivals[0]);
+      expect(metrics.maxJumpPx).toBeGreaterThanOrEqual(31);
+    } else {
+      expect(visible[0]).toBeLessThan(arrivals.at(-1)!);
+      expect(metrics.maxJumpPx).toBeLessThanOrEqual(1);
+    }
+  });
 }
 
 test('streamed reply keeps its DOM when the server supplies the final timestamp', async ({
