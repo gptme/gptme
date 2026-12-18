@@ -190,6 +190,48 @@ class TestFailureSummaries:
         assert len(summaries) == 1
         assert "Invalid patch" in summaries[0]
 
+    def test_merged_success_then_denied_tool(self) -> None:
+        msgs = _convo(
+            _result(
+                "Saved captions.py\n\n"
+                "Tool execution denied: writes are confined to the workspace"
+            )
+        )
+        summaries = failure_summaries(msgs)
+        assert summaries == [
+            "Tool execution denied: writes are confined to the workspace"
+        ]
+
+    def test_nested_fence_in_stdout_is_ignored(self) -> None:
+        msgs = _convo(
+            _result(
+                "Ran command: `cat README.md`\n\n"
+                "````stdout\n"
+                "# Example\n"
+                "```txt\n"
+                "Invalid patch: missing marker\n"
+                "Tool execution denied: writes are confined to the workspace\n"
+                "```\n"
+                "````\n",
+            )
+        )
+        assert failure_summaries(msgs) == []
+
+    def test_nested_fence_in_stderr_extracts_cause(self) -> None:
+        msgs = _convo(
+            _result(
+                "Ran command: `python captions.py --srt`\n\n"
+                "````stderr\n"
+                "Unknown option: --srt\n"
+                "```txt\n"
+                "details\n"
+                "```\n"
+                "````\n\n"
+                "Return code: 1\n",
+            )
+        )
+        assert failure_summaries(msgs) == ["command exited 1: Unknown option: --srt"]
+
     def test_patch_many_abort(self) -> None:
         msgs = _convo(
             _result(
