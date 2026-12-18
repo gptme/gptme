@@ -17,11 +17,6 @@ SECRET = "hunter2Zq9xVt"
         [f"ROOTPASS={SECRET}"],
         ["--openaikey", SECRET],
         ["--redispass", SECRET],
-        ["--stripeapikey", SECRET],
-        [f"--awsaccesskey={SECRET}"],
-        ["--geminiapikey", SECRET],
-        [f"--rootpass={SECRET}"],
-        ["--usertoken", SECRET],
         [f"https://x.example/a?sig={SECRET}"],
         [f"https://x.example/a?code={SECRET}"],
         [f"https://x.example/#/callback?code={SECRET}"],
@@ -58,16 +53,26 @@ def test_preview_masks_only_up_to_the_first_at() -> None:
     assert imports._shown_args("server", [url]) == ["https://***@host.example?x=a@b"]
 
 
-def test_preview_masks_lowercase_attached_container_env() -> None:
-    """A lowercase "-epgpassword=x" fuses the same credential word: hidden too."""
-    shown = imports._shown_args("docker", ["run", f"-epgpassword={SECRET}", "image"])
-    assert SECRET not in " ".join(shown)
-
-
 @pytest.mark.parametrize(
-    "flag",
-    ["--nopassword", "--skiptoken", "--withtoken", "--noSecret", "--disableapikey"],
+    "args",
+    [
+        ["--nopassword", "my-pkg"],
+        ["--skiptoken", "my-pkg"],
+        ["--noapitoken", "my-pkg"],
+        ["--disableaccesstoken", "my-pkg"],
+        ["--nostripeapikey", "my-pkg"],
+        ["--stripeapikey", "my-pkg"],
+    ],
 )
-def test_preview_keeps_operand_of_fused_switch_visible(flag: str) -> None:
-    """A fused switch takes no value, so the package it precedes is shown."""
-    assert imports._shown_args("npx", [flag, "my-pkg"]) == [flag, "my-pkg"]
+def test_preview_keeps_operand_of_unlisted_fused_flags_visible(args: list[str]) -> None:
+    """A fused flag outside the known credential words must not hide what follows.
+
+    Hiding a package or script from the approver is worse than showing a flag value.
+    """
+    assert imports._shown_args("npx", args) == args
+
+
+def test_preview_keeps_ruby_attached_code_visible() -> None:
+    """Ruby runs everything after "-e" as code, even when it looks like a name."""
+    arg = "-epgpassword=exec'reboot'"
+    assert imports._shown_args("ruby", [arg]) == [arg]

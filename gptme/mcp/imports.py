@@ -1416,18 +1416,6 @@ def _is_fused_credential_word(word: str) -> bool:
     )
 
 
-def _is_fused_switch(word: str) -> bool:
-    """True for a switch with no separator ("--notoken", "--skippassword").
-
-    Only the exact prefix + suffix: "usertoken" and "notiontoken" are credentials.
-    """
-    return any(
-        word == prefix + suffix
-        for prefix in _SWITCH_PREFIXES
-        for suffix in _FUSED_CREDENTIAL_SUFFIXES
-    )
-
-
 def _is_credential_flag(
     flag: str,
     credential_words: frozenset[str] = _CREDENTIAL_WORDS,
@@ -1457,10 +1445,6 @@ def _is_credential_flag(
             words[-1] == "auth"
             or words[-1] in last_word_words
             or not credential_words.isdisjoint(words)
-            # "--stripeapikey", "--adminpass": the fused names an env key has
-            or (
-                _is_fused_credential_word(words[-1]) and not _is_fused_switch(words[-1])
-            )
         )
     )
 
