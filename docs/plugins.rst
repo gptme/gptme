@@ -801,7 +801,7 @@ Troubleshooting
 
 **Plugin not enabled:**
 
-- If using ``plugins.enabled`` allowlist, ensure plugin name is included
+- If using ``plugins.enabled`` allowlist, ensure plugin name is included (case and hyphen/underscore differences are ignored, so ``gptme_tts`` also enables the folder ``gptme-tts``)
 - Remove ``enabled`` list to load all discovered plugins
 
 **Entry-point plugin not found:**

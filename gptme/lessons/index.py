@@ -455,12 +455,13 @@ class LessonIndex:
         # Plugin lesson directories (auto-discovered from user + project [plugins])
         plugin_paths, enabled_plugins = config.get_plugin_config()
         if plugin_paths:
-            from ..plugins import discover_plugins
+            from ..plugins import _enabled_matcher, discover_plugins
 
             plugin_paths = [resolve_in_workspace(p) for p in plugin_paths]
             plugins = discover_plugins(plugin_paths)
+            is_enabled = _enabled_matcher(enabled_plugins)
             for plugin in plugins:
-                if enabled_plugins and plugin.name not in enabled_plugins:
+                if not is_enabled(plugin.name):
                     continue
                 # Check for lessons/ directory in plugin
                 # For flat layout: lessons/ is directly in plugin.path
