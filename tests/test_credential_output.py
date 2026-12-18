@@ -1250,6 +1250,13 @@ def test_captured_stdin_used_as_data_is_allowed(command):
         'echo env | sudo bash <<< "$(cat)"',
         "echo env | bash <<EOF\n$(cat)\nEOF",
         "echo env | bash <<-EOF\n\t$(cat)\nEOF",
+        # A redirect operand with whitespace inside a group is one operand.
+        "bash <<< ${x:-a b} -c env",
+        "bash <<< `a b` -c env",
+        "echo env | bash <<< $(cat)$(: x)",
+        # The pipe survives a list in front of the redirected pipeline.
+        "true && echo env | bash <<EOF\n$(cat)\nEOF",
+        "false || echo env | bash <<EOF\n$(cat)\nEOF",
     ],
 )
 def test_captured_stdin_behind_a_redirect_or_into_shell_stdin_is_refused(command):

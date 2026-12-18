@@ -98,6 +98,62 @@ def _statements_copy_stdin(parent: "Node") -> bool:
     return False
 
 
+_REDIRECT_WORDS = frozenset(
+    {"<<<", "<<", "<<-", "<", ">", ">>", "<>", ">|", "&>", "&>>", ">&", "<&"}
+)
+
+
+def _scan_groups(word: str, depth: int, tick: bool) -> tuple[int, bool]:
+    """Open `$(`/`${` depth and backtick state after ``word``."""
+    depth += word.count("$(") + word.count("${") - word.count(")") - word.count("}")
+    return max(depth, 0), tick != (word.count("`") % 2 == 1)
+
+
+def _command_words_only(words: list[str]) -> list[str]:
+    """Drop redirection operators and their operands from a command's words.
+
+    `_words` shlex-splits the whole node, so `bash <<< :` yields `["bash",
+    "<<<", ":"]` and the here-string operand looks like a script operand. A
+    shell only reads stdin when nothing after its options is a script, so the
+    redirect tokens must not count as one. Only the operator and its operand
+    go: the shell expands command substitutions before it applies redirects,
+    so `eval <<< x "$(cat)"` still evals what follows the redirect. shlex
+    splits `${x:-a b}` at the space, so an operand that leaves a `$(`, `${` or
+    backtick group open takes the following words up to where it closes (or
+    the rest, which keeps the shell reading stdin: the safe side).
+    """
+    kept: list[str] = []
+    operand = False  # the previous word was a redirect operator
+    depth, tick = 0, False  # groups the current operand has left open
+    for word in words:
+        if depth or tick:
+            depth, tick = _scan_groups(word, depth, tick)
+            continue
+        if operand:
+            operand = False
+            depth, tick = _scan_groups(word, 0, False)
+            continue
+        if word in _REDIRECT_WORDS:
+            operand = True
+        else:
+            kept.append(word)
+    return kept
+
+
+def last_command_piped(body: "Node") -> bool:
+    """Whether a redirect hoisted over ``body`` lands on a command that reads a pipe.
+
+    tree-sitter attaches a heredoc to a whole pipeline or list, but the
+    redirect belongs to the last command; it reads a pipe when the walk down
+    to it passes through a pipeline (`true && echo env | bash <<EOF`).
+    """
+    while body.type in {"pipeline", "list"} and body.named_children:
+        if body.type == "pipeline":
+            return True
+        body = body.named_children[-1]
+    return False
+
+
 def _reads_copying_substitution(node: "Node") -> bool:
     """Whether `<(cat)`, a file holding the inherited stdin, is under ``node``."""
     pending = [node]
@@ -117,7 +173,6 @@ def _statement_copies_stdin(node: "Node") -> bool:
     """Whether a statement in a substitution prints the stdin it inherited."""
     from ._credential_output import (
         _SHELLS,
-        _command_words_only,
         _is_stdin_operand,
         _shell_options,
         _stdin_after,
@@ -260,7 +315,7 @@ def _words_with_markers(
     node: "Node", captured: list[tuple[int, int, bytes]]
 ) -> list[str] | None:
     """`_words` with the captured substitutions replaced by their markers."""
-    from ._credential_output import _command_words_only, _glued_descriptors
+    from ._credential_output import _glued_descriptors
 
     name = node.child_by_field_name("name")
     name_start = name.start_byte if name is not None else node.start_byte
