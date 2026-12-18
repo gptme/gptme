@@ -6,6 +6,7 @@ Session management, tool execution, and agent creation are handled by separate m
 """
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -17,14 +18,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from base64 import b64encode
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path
-from typing import Literal, cast, get_args
+from typing import TYPE_CHECKING, Literal, cast, get_args
 
 import flask
 import tomlkit
@@ -66,6 +67,7 @@ from gptme.prompts import get_prompt
 
 from ..commands import handle_cmd
 from ..config import get_project_config
+from ..config.chat import chat_config_lock
 from ..config.models import (
     MCPConfig,
     MCPServerConfig,
@@ -74,7 +76,10 @@ from ..config.models import (
     mcp_servers_by_name,
 )
 from ..config.user import (
+    _back_up_before_reencoding,
     _parse_mcp_config,
+    _read_config_text,
+    _write_config_text,
     get_default_model_source,
     get_user_config_env_source,
     get_user_config_paths,
@@ -91,14 +96,15 @@ from ..logmanager import (
 )
 from ..logmanager import conversations as conversations_module
 from ..logmanager.fork import copy_messages_for_fork as _copy_messages_for_fork
+from ..logmanager.manager import UnreadableConversationError
 from ..logmanager.metadata import (
-    METADATA_READ_ERRORS,
+    MetadataUnreadableError,
     read_metadata,
     update_metadata,
     validate_metadata_patch,
 )
 from ..message import Message
-from ..prompt_queue import drain_prompt_queue
+from ..prompt_queue import drain_prompt_queue, drain_steer_prompts, queue_prompt
 from ..tools import get_toolchain, get_tools, init_tools
 from ..tools.base import ToolFormat
 from ..util.content import is_message_command
@@ -115,11 +121,27 @@ from .api_v2_common import (
     _tools_unset,
     _validate_branch,
     _validate_conversation_id,
+    client_file_hashes,
     msg2dict,
 )
-from .api_v2_sessions import SessionManager, sessions_api
+from .api_v2_sessions import (
+    SessionManager,
+    _discard_pending_approvals,
+    _has_queued_execution,
+    _publish_tool_state,
+    sessions_api,
+)
+from .approval_policy import clear_approval_policy
 from .auth import require_auth
-from .external_sessions import get_external_session_provider
+from .external_sessions import (
+    CLIExternalSessionProvider,
+    ExternalSessionProviderStatus,
+    ExternalSessionScanError,
+    SessionScan,
+    get_external_session_provider,
+    get_external_session_provider_status,
+    reset_external_session_provider_cache,
+)
 from .metrics import record_cache_result, update_conversation_metrics
 from .openapi_docs import (
     API_VERSION,
@@ -139,12 +161,15 @@ from .openapi_docs import (
     DeployStatusResponse,
     DeployTriggerResponse,
     ErrorResponse,
+    ExternalSessionErrorResponse,
     ExternalSessionListResponse,
     ExternalSessionResponse,
+    ExternalSessionSteerErrorResponse,
     ExternalSessionSteerResponse,
     MessageCreateRequest,
     SessionResponse,
     StatusResponse,
+    SteerRequest,
     SubscriptionConnectRequest,
     SubscriptionConnectStartResponse,
     SubscriptionConnectStatusResponse,
@@ -165,6 +190,9 @@ from .openapi_docs import (
     api_doc,
     api_doc_simple,
 )
+
+if TYPE_CHECKING:
+    from .session_catalog import ExternalScanCache, ExternalSessionInput, RuntimeState
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +231,35 @@ def _encode_conversation_cursor(conv: ConversationMeta) -> str:
 _TRUTHY_ENV_VALUES = {"1", "true", "yes", "on"}
 _DEFAULT_OPENROUTER_STT_MODEL = "openai/whisper-1"
 _MAX_TRANSCRIPTION_AUDIO_BYTES = 25 * 1024 * 1024
+# Attachment references per request, counted across every message in it.
+_DEFAULT_MAX_ATTACHMENTS = 1000
+
+
+def _max_attachments() -> int:
+    raw = os.environ.get("GPTME_SERVER_MAX_ATTACHMENTS", "").strip()
+    try:
+        value = int(raw) if raw else _DEFAULT_MAX_ATTACHMENTS
+    except ValueError:
+        value = 0
+    if value <= 0:
+        logger.warning("Ignoring invalid GPTME_SERVER_MAX_ATTACHMENTS=%r", raw)
+        return _DEFAULT_MAX_ATTACHMENTS
+    return value
+
+
+def _too_many_attachments(
+    count: int, limit: int | None = None
+) -> tuple[flask.Response, int] | None:
+    """413 when a request references more files than allowed (duplicates count)."""
+    if limit is None:
+        limit = _max_attachments()
+    if count <= limit:
+        return None
+    return flask.jsonify(
+        {"error": f"Too many file attachments: {count} (limit {limit} per request)"}
+    ), 413
+
+
 _SUPPORTED_TRANSCRIPTION_FORMATS = {"wav", "mp3", "flac", "m4a", "ogg", "webm", "aac"}
 
 
@@ -624,64 +681,200 @@ def _redact_secrets(content: str) -> str:
     return content
 
 
+_NAME_LINE_RE = re.compile(r"""^\s*name\s*=\s*(["'])(.*?)\1""")
+_INLINE_NAME_RE = re.compile(r"""\bname\s*=\s*(["'])(.*?)\1""")
+# `env = {`: the key an inline table is assigned to; tells unnamed siblings apart.
+_INLINE_OWNER_RE = re.compile(r"""([\w.-]+)\s*=\s*$""")
+# `env.` in `env.X_TOKEN = ...`: the dotted prefix of a secret key.
+_DOTTED_PREFIX_RE = re.compile(r"""((?:[\w-]+\.)+)$""")
+
+
+def _inline_entries(line: str) -> tuple[list[tuple[int, int, str | None]], int]:
+    """Return inline tables and the unquoted comment's start (or EOF).
+
+    Each table is (start, end, identity), outermost first.
+
+    An outermost table's identity is its own ``name``: the ``name = ...`` key
+    directly inside it (not in a nested table), wherever it appears, since
+    inline-table keys have no order. A nested table, and an unnamed outermost
+    one, is identified by the key it is assigned to (``=env``), so ``env`` and
+    ``headers`` inside one named entry stay apart.
+    """
+    depth_at: list[int] = []
+    in_string: list[bool] = []  # a `name = ...` inside a string is not a key
+    spans: list[list] = []  # [start, end, depth], in order of appearance
+    open_spans: list[list] = []
+    depth, quote = 0, ""
+    escaped = False
+    comment_start = len(line)
+    for i, ch in enumerate(line):
+        depth_at.append(depth)
+        in_string.append(bool(quote))
+        if quote:
+            if escaped:
+                escaped = False
+            elif quote == '"' and ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "#":
+            comment_start = i
+            break
+        elif ch == "{":
+            depth += 1
+            spans.append([i, len(line), depth])
+            open_spans.append(spans[-1])
+        elif ch == "}" and depth:
+            depth -= 1
+            open_spans.pop()[1] = i
+    entries: list[tuple[int, int, str | None]] = []
+    for start, end, span_depth in spans:
+        name = None
+        if span_depth == 1:
+            name = next(
+                (
+                    n.group(2)
+                    for n in _INLINE_NAME_RE.finditer(
+                        line, start, min(end, comment_start)
+                    )
+                    if depth_at[n.start()] == 1 and not in_string[n.start()]
+                ),
+                None,
+            )
+        if name is None and (owner := _INLINE_OWNER_RE.search(line[:start])):
+            name = f"={owner.group(1)}"
+        entries.append((start, end, name))
+    return entries, comment_start
+
+
+def _secret_slots(text: str) -> list[list[tuple[tuple, re.Match]]]:
+    """For each line, the secret values on it with a stable identity ("slot").
+
+    A slot is (table, inline entry name, key, occurrence). The table is its
+    header path plus, for ``[[array]]`` entries and their sub-tables, the
+    entry's ``name`` when it has one, so deleting or reordering named entries
+    (e.g. ``[[providers]]``) does not shift secrets onto another entry.
+    Unnamed entries fall back to their position. Every secret on a line gets
+    its own slot, including several in one inline table.
+    """
+    lines = text.splitlines(keepends=True)
+    # Pass 1: split into tables, and find each table's own `name = ...` line.
+    tables: list[list] = [["", None]]
+    table_of_line: list[int] = []
+    for line in lines:
+        sm = _SECTION_HEADER_RE.match(line)
+        if sm:
+            tables.append([sm.group(1).strip(), None])
+        elif tables[-1][1] is None and (nm := _NAME_LINE_RE.match(line)):
+            tables[-1][1] = nm.group(2)
+        table_of_line.append(len(tables) - 1)
+    # Pass 2: a stable identity per table.
+    ids: list[tuple] = []
+    seen: dict[tuple, int] = {}
+    current_entry: dict[str, tuple] = {}  # [[path]] -> identity of its open entry
+    for header, name in tables:
+        is_aot = header.startswith("[")
+        path = header.strip("[] ")
+        parent = next(
+            (
+                current_entry[p]
+                for p in sorted(current_entry, key=len, reverse=True)
+                if path.startswith(p + ".")
+            ),
+            None,
+        )
+        base = (path, is_aot, parent, name if is_aot else None)
+        ids.append((*base, seen.get(base, 0)))
+        seen[base] = seen.get(base, 0) + 1
+        if is_aot:
+            current_entry[path] = ids[-1]
+    # Pass 3: slots for every secret value on every non-header line.
+    result: list[list[tuple[tuple, re.Match]]] = []
+    occurrences: dict[tuple, int] = {}
+    for i, line in enumerate(lines):
+        slots: list[tuple[tuple, re.Match]] = []
+        if not _SECTION_HEADER_RE.match(line):
+            # Commented-out secrets get their own slots, so adding or deleting
+            # a comment does not shift the occurrence of a live key.
+            entries, comment_start = _inline_entries(line)
+            matches = sorted(
+                (m for pat in _SECRET_KEY_PATTERNS for m in pat.finditer(line)),
+                key=lambda m: m.start(),
+            )
+            end = 0
+            for m in matches:
+                if m.start() < end:
+                    # e.g. `token='x'` inside a double-quoted secret value
+                    continue
+                end = m.end()
+                key = m.group(1).split("=")[0].strip().strip("\"'").lower()
+                if prefix := _DOTTED_PREFIX_RE.search(line[: m.start()]):
+                    key = prefix.group(1).lower() + key
+                # The inline tables the secret sits in, outermost first, by
+                # name or owner key (several entries can share a line, and
+                # one entry can hold `env` and `headers`).
+                entry = tuple(n for a, b, n in entries if a < m.start() < b)
+                comment = m.start() >= comment_start
+                where = (ids[table_of_line[i]], entry, "#" * comment + key)
+                slots.append(((*where, occurrences.get(where, 0)), m))
+                occurrences[where] = occurrences.get(where, 0) + 1
+        result.append(slots)
+    return result
+
+
 def _restore_redacted_secrets(incoming: str, original: str) -> str:
     """Restore sentinel placeholders with the real values from the on-disk file.
 
     When the webui reads a redacted config and then submits it back via PUT,
     any field that still holds the sentinel should preserve the real on-disk
-    value rather than writing the placeholder.
+    value rather than writing the placeholder. Each sentinel is matched to the
+    on-disk secret with the same slot (see ``_secret_slots``): same table
+    (array entries by ``name``), same key, same position on its line.
 
-    Uses (section, occurrence_index, key_name) as the lookup key so that
-    repeated TOML array-of-tables (e.g. [[providers]]) restore each entry
-    to its own correct secret rather than the last-seen value.
+    Raises ValueError for a sentinel with no saved secret in its slot (e.g. a
+    renamed entry), rather than writing a literal ``***`` over the secret.
     """
-    # Build section-scoped map of real secret values from the on-disk file.
-    # Key: (section_header, occurrence_index, key_name)
-    originals: dict[tuple[str, int, str], str] = {}
-    section_counts: dict[str, int] = {}
-    current_section = ""
-    current_section_idx = 0
-    for line in original.splitlines():
-        sm = _SECTION_HEADER_RE.match(line)
-        if sm:
-            current_section = sm.group(1)
-            current_section_idx = section_counts.get(current_section, 0)
-            section_counts[current_section] = current_section_idx + 1
-            continue
-        for pat in _SECRET_KEY_PATTERNS:
-            km = pat.search(line)
-            if km:
-                key = km.group(1).split("=")[0].strip().lower()
-                originals[(current_section, current_section_idx, key)] = km.group(2)
-                break
-
-    def _make_restore(section: str, section_idx: int):
-        def _restore(m: re.Match) -> str:
-            key = m.group(1).split("=")[0].strip().lower()
-            if m.group(2) == _REDACT_SENTINEL:
-                real = originals.get((section, section_idx, key))
-                if real is not None:
-                    return m.group(1) + real + m.group(3)
-            return m.group(0)
-
-        return _restore
-
+    originals = {
+        slot: m.group(2)
+        for line_slots in _secret_slots(original)
+        for slot, m in line_slots
+    }
+    incoming_slots = _secret_slots(incoming)
+    # Live secrets still in the text; a live key the user commented out is not.
+    kept = {slot for line_slots in incoming_slots for slot, _ in line_slots}
+    lines = incoming.splitlines(keepends=True)
     result_lines: list[str] = []
-    current_section = ""
-    current_section_idx = 0
-    section_counts = {}
-    for line in incoming.splitlines(keepends=True):
-        sm = _SECTION_HEADER_RE.match(line)
-        if sm:
-            current_section = sm.group(1)
-            current_section_idx = section_counts.get(current_section, 0)
-            section_counts[current_section] = current_section_idx + 1
-            result_lines.append(line)
-            continue
-        for pat in _SECRET_KEY_PATTERNS:
-            line = pat.sub(_make_restore(current_section, current_section_idx), line)
-        result_lines.append(line)
-
+    for line, line_slots in zip(lines, incoming_slots):
+        out, pos = [], 0
+        for slot, m in line_slots:
+            if m.group(2) != _REDACT_SENTINEL:
+                continue
+            if slot not in originals and slot[2].startswith("#"):
+                # A live key commented out in the editor: keep its value in
+                # the comment so re-enabling it does not lose the secret.
+                live = next(
+                    (
+                        s
+                        for s in originals
+                        if s[:3] == (*slot[:2], slot[2][1:]) and s not in kept
+                    ),
+                    None,
+                )
+                if live is None:
+                    continue  # a stray comment: leave its `***` as written
+                kept.add(live)
+                slot = live
+            if slot not in originals:
+                table = slot[0][0] or "top level"
+                raise ValueError(
+                    f"[{table}] {slot[2]} is redacted but has no saved value "
+                    "to keep; enter the real value"
+                )
+            out.append(line[pos : m.start(2)] + originals[slot])
+            pos = m.end(2)
+        result_lines.append("".join(out) + line[pos:])
     return "".join(result_lines)
 
 
@@ -705,16 +898,35 @@ def _get_user_config_file_response(content: str) -> dict[str, str | bool]:
     }
 
 
+def _keep_user_config_if_loadable(config_file: Path, original: bytes | None) -> None:
+    """Restore ``original`` and raise ValueError if the strict loader rejects
+    the config just written; a rejected write must not stay on disk, where it
+    would fail every later config load (gptme/gptme#6190)."""
+    try:
+        load_user_config()
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        if original is None:
+            config_file.unlink(missing_ok=True)
+        else:
+            # Verbatim bytes: the original may not be valid UTF-8.
+            config_file.write_bytes(original)
+        raise ValueError(f"Invalid config: {exc}") from exc
+
+
 def _read_user_config_file_text() -> str:
     """Read config.toml, creating the default file first if it is missing."""
     config_file, _local_path = get_user_config_paths()
     if not config_file.exists():
         load_user_config()
-    return config_file.read_text()
+    return _read_config_text(config_file)
 
 
 # Serialises atomic read-modify-write of the user config file.
 _config_write_lock = threading.Lock()
+# Opaque revisions must detect secret edits without exposing an offline
+# password-guessing oracle. Restarting the server invalidates loaded revisions;
+# clients recover by reloading settings, just as for a concurrent edit.
+_mcp_revision_key = os.urandom(32)
 
 
 def _mcp_patch_is_inherit_default(mcp: MCPConfig | None) -> bool:
@@ -804,13 +1016,30 @@ def _mcp_secret_override_error(
 
 def _mcp_config_response(mcp: MCPConfig) -> dict:
     """Serialize ``[mcp]`` for the API, redacting secret env/header values."""
+    from ..credentials import get_stored_mcp_secrets
+
     _redact = _redact_mcp_secret_values
+    stored_secrets = {srv.name: get_stored_mcp_secrets(srv.name) for srv in mcp.servers}
+    revision_state = {
+        "settings": _mcp_config_to_toml(mcp).unwrap(),
+        "stored_secrets": stored_secrets,
+    }
 
     return {
         "enabled": mcp.enabled,
         "auto_start": mcp.auto_start,
+        "revision": hmac.new(
+            _mcp_revision_key,
+            json.dumps(revision_state, sort_keys=True).encode(),
+            hashlib.sha256,
+        ).hexdigest(),
         "servers": [
-            {**asdict(srv), "env": _redact(srv.env), "headers": _redact(srv.headers)}
+            {
+                **asdict(srv),
+                "env": _redact(srv.env),
+                "headers": _redact(srv.headers),
+                "has_stored_secrets": stored_secrets[srv.name] is not None,
+            }
             for srv in mcp.servers
         ],
         "path": get_user_config_runtime_info()["config_path"],
@@ -1000,7 +1229,15 @@ def _parse_mcp_request(body: dict, current: MCPConfig) -> MCPConfig:
 
     Raises ValueError with a client-facing message on invalid input.
     """
-    mcp = MCPConfig.from_dict(dict(body))
+    data = dict(body)
+    if isinstance(data.get("servers"), list):
+        data["servers"] = [
+            {k: v for k, v in srv.items() if k != "has_stored_secrets"}
+            if isinstance(srv, dict)
+            else srv
+            for srv in data["servers"]
+        ]
+    mcp = MCPConfig.from_dict(data)
     if not isinstance(mcp.enabled, bool) or not isinstance(mcp.auto_start, bool):
         raise ValueError("enabled and auto_start must be booleans")
     on_disk = {srv.name: srv for srv in current.servers}
@@ -1015,6 +1252,13 @@ def _parse_mcp_request(body: dict, current: MCPConfig) -> MCPConfig:
             raise ValueError(f"{srv.name}: enabled must be a boolean")
         if not isinstance(srv.command, str) or not isinstance(srv.url, str):
             raise ValueError(f"{srv.name}: command and url must be strings")
+        for field_name in ("oauth_client_id", "oauth_client_secret_env"):
+            if not isinstance(getattr(srv, field_name), str):
+                raise ValueError(f"{srv.name}: {field_name} must be a string")
+        if not isinstance(srv.oauth_redirect_port, int) or isinstance(
+            srv.oauth_redirect_port, bool
+        ):
+            raise ValueError(f"{srv.name}: oauth_redirect_port must be an integer")
         if not srv.command and not srv.url:
             raise ValueError(f"{srv.name}: set either command or url")
         if not isinstance(srv.args, list) or not all(
@@ -1056,7 +1300,17 @@ def _mcp_config_to_toml(mcp: MCPConfig) -> "tomlkit.items.Table":
         entry = tomlkit.table()
         entry["name"] = srv.name
         entry["enabled"] = srv.enabled
-        for key in ("command", "args", "url", "env", "headers", "transport"):
+        for key in (
+            "command",
+            "args",
+            "url",
+            "env",
+            "headers",
+            "transport",
+            "oauth_client_id",
+            "oauth_client_secret_env",
+            "oauth_redirect_port",
+        ):
             value = getattr(srv, key)
             if value:
                 entry[key] = value
@@ -1512,9 +1766,19 @@ def api_dev_deploy_staging_trigger():
 @v2_api.route("/api/v2/external-sessions")
 @require_auth
 @api_doc_simple(
-    responses={200: ExternalSessionListResponse},
+    responses={
+        200: ExternalSessionListResponse,
+        500: ExternalSessionErrorResponse,
+        503: ExternalSessionErrorResponse,
+    },
     tags=["external-sessions"],
     parameters=[
+        {
+            "name": "refresh",
+            "in": "query",
+            "schema": {"type": "boolean", "default": False},
+            "description": "Re-probe provider availability instead of reusing a cached failed detection",
+        },
         {
             "name": "limit",
             "in": "query",
@@ -1532,13 +1796,13 @@ def api_dev_deploy_staging_trigger():
 def api_external_sessions():
     """List read-only external sessions discovered by the server.
 
-    When no external session provider is configured, returns HTTP 200 with
-    an empty ``sessions`` list rather than an error.
+    An empty ``sessions`` list means discovery ran and found nothing. When no
+    provider is available the endpoint returns HTTP 503 with an error ``code``
+    (``not_installed``, ``import_failed``, ``cli_broken``, ``cli_outdated``),
+    a setup ``hint`` and safe ``diagnostics``; when discovery itself fails it
+    returns HTTP 500 with code ``scan_failed``. Pass ``refresh=1`` to re-probe
+    provider availability instead of reusing a cached failed detection.
     """
-    provider = get_external_session_provider()
-    if provider is None:
-        return flask.jsonify({"sessions": []})
-
     try:
         limit = int(request.args.get("limit", 100))
         days = int(request.args.get("days", 7))
@@ -1552,16 +1816,279 @@ def api_external_sessions():
         return flask.jsonify({"error": "days must be a positive integer"}), 400
     days = min(days, 365)
 
-    sessions = [
-        item.to_dict() for item in provider.list_sessions(limit=limit, days=days)
+    if request.args.get("refresh", "").lower() in ("1", "true", "yes"):
+        reset_external_session_provider_cache()
+
+    provider = get_external_session_provider()
+    if provider is None:
+        status = get_external_session_provider_status()
+        if status.provider is not None:
+            # Detection succeeded in the meantime (or provider lookup is
+            # patched); report a generic reason rather than a stale one.
+            status = ExternalSessionProviderStatus(None)
+        return flask.jsonify({"error": status.unavailable_error()}), 503
+
+    try:
+        items = provider.list_sessions(limit=limit, days=days)
+    except ExternalSessionScanError as e:
+        return _external_scan_failed_response(str(e))
+    except Exception as e:
+        logger.exception("External session discovery failed")
+        return _external_scan_failed_response(
+            f"External session discovery failed ({type(e).__name__})"
+        )
+
+    return flask.jsonify({"sessions": [item.to_dict() for item in items]})
+
+
+def _adapter_live_states() -> "dict[str, RuntimeState]":
+    """Runtime states of other harnesses' live sessions, from installed session
+    adapters (``gptme.session_adapters``); empty when none are installed."""
+    from ..session_adapters import external_peers
+
+    states: dict[str, RuntimeState] = {}
+    try:
+        peers = external_peers([])
+    except Exception:
+        logger.warning("Session adapters failed to list live sessions", exc_info=True)
+        return states
+    for peer in peers:
+        status = peer.get("status")
+        states[str(peer.get("conversation_id"))] = (
+            "running" if status == "busy" else "idle" if status == "idle" else "unknown"
+        )
+    return states
+
+
+def _external_scan_failed_response(message: str):
+    return flask.jsonify(
+        {
+            "error": {
+                "code": "scan_failed",
+                "message": message,
+                "hint": "Check the server logs for gptme-sessions errors, then retry.",
+            }
+        }
+    ), 500
+
+
+_SESSION_CATALOG_EXTERNAL_CAP = 1000
+_session_catalog_scan_cache: "ExternalScanCache[ExternalSessionInput] | None" = None
+_session_catalog_scan_cache_lock = threading.Lock()
+
+
+def _get_session_catalog_scan_cache() -> "ExternalScanCache[ExternalSessionInput]":
+    """Process-wide external scan cache for the session catalog (lazy)."""
+    global _session_catalog_scan_cache
+    with _session_catalog_scan_cache_lock:
+        if _session_catalog_scan_cache is None:
+            from .session_catalog import ExternalScanCache as _Cache
+
+            _session_catalog_scan_cache = _Cache()
+        return _session_catalog_scan_cache
+
+
+@v2_api.route("/api/v2/session-catalog")
+@require_auth
+@api_doc_simple(
+    tags=["external-sessions"],
+    parameters=[
+        {"name": n, "in": "query", "schema": {"type": "string"}, "description": d}
+        for n, d in [
+            ("workspace", "Canonical workspace path, or 'unknown'"),
+            ("agent", "Agent name or path, or 'unknown'"),
+            ("harness", "Harness id (gptme, claude-code, codex, agy, ...)"),
+            ("kind", "'native' or 'external'"),
+        ]
     ]
-    return flask.jsonify({"sessions": sessions})
+    + [
+        {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 50}},
+        {"name": "offset", "in": "query", "schema": {"type": "integer", "default": 0}},
+        {"name": "days", "in": "query", "schema": {"type": "integer", "default": 30}},
+        {
+            "name": "background",
+            "in": "query",
+            "schema": {"type": "boolean", "default": False},
+            "description": "Return partial results while discovering external sessions. "
+            "Refetch from offset zero while providers[].scan.loading is true.",
+        },
+        {
+            "name": "refresh",
+            "in": "query",
+            "schema": {"type": "boolean", "default": False},
+            "description": "Re-probe external provider availability instead of "
+            "reusing a cached failed detection.",
+        },
+    ],
+)
+def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
+    """Unified catalog of native and external sessions.
+
+    One row per session across harnesses, with independent agent and workspace
+    attribution (each with provenance), server-side filters, pagination and
+    inventory counts (``total``/``facets``) that do not depend on loaded pages.
+    ``providers`` distinguishes an unavailable or failing external provider
+    from a genuinely empty history; its ``scan`` object reports whether the
+    external scan came from the server's cache and how old it is (stale scans
+    are served while one background refresh runs). Contract:
+    ``gptme/server/session_catalog.py``.
+    """
+    from .session_catalog import (
+        AttributionConfig,
+        CatalogFilters,
+        ExternalSessionInput,
+        NativeSessionInput,
+        RuntimeState,
+        build_catalog,
+        query_catalog,
+    )
+
+    try:
+        limit = int(request.args.get("limit", 50))
+        offset = int(request.args.get("offset", 0))
+        days = int(request.args.get("days", 30))
+    except (ValueError, TypeError):
+        return flask.jsonify({"error": "limit, offset and days must be integers"}), 400
+    if limit <= 0 or offset < 0 or days <= 0:
+        return flask.jsonify(
+            {"error": "limit and days must be positive; offset non-negative"}
+        ), 400
+    limit = min(limit, 500)
+    days = min(days, 365)
+    cutoff = datetime.now(tz=timezone.utc).timestamp() - days * 86400
+
+    native: list[NativeSessionInput] = []
+    # Newest first, so stop at the first conversation older than the window.
+    for conv in get_user_conversations(detail=False):
+        if conv.modified < cutoff:
+            break
+        native.append(
+            NativeSessionInput(
+                id=conv.id,
+                name=conv.name,
+                workspace=conv.workspace,
+                agent_name=conv.agent_name,
+                agent_path=conv.agent_path,
+                model=conv.model,
+                created=conv.created,
+                modified=conv.modified,
+            )
+        )
+
+    live_states: dict[str, RuntimeState] = {}
+    for _sid, session in SessionManager.get_all_sessions():
+        conv_id = session.conversation_id
+        if not conv_id:
+            continue
+        if session.generating or session._executing_tools:
+            live_states[conv_id] = "running"
+        else:
+            live_states.setdefault(conv_id, "idle")
+    # Commands can reserve a stored conversation without a live session.
+    for native_session in native:
+        if SessionManager.command_is_active(native_session.id):
+            live_states[native_session.id] = "running"
+
+    external: list[ExternalSessionInput] = []
+    if request.args.get("refresh", "").lower() in ("1", "true", "yes"):
+        reset_external_session_provider_cache()
+    provider = get_external_session_provider()
+    if provider is None:
+        provider_info = {
+            **get_external_session_provider_status().to_dict(),
+            "truncated": False,
+            "scan": None,
+        }
+    else:
+        mode = "cli" if isinstance(provider, CLIExternalSessionProvider) else "python"
+        provider_info = {
+            "name": "gptme-sessions",
+            "status": "available",
+            "mode": mode,
+            "reason": None,
+            "truncated": False,
+            "scan": None,
+        }
+        cap = _SESSION_CATALOG_EXTERNAL_CAP
+
+        def scan() -> list[ExternalSessionInput]:
+            items = provider.list_sessions(limit=cap, days=days)
+            result: SessionScan[ExternalSessionInput] = SessionScan()
+            result.errors = list(getattr(items, "errors", []))
+            result.truncated = getattr(items, "truncated", False)
+            result.extend(
+                ExternalSessionInput(
+                    id=item.id,
+                    session_id=item.session_id,
+                    harness=item.harness,
+                    session_name=item.session_name,
+                    project=item.project,
+                    model=item.model,
+                    started_at=item.started_at,
+                    last_activity=item.last_activity,
+                )
+                for item in items
+            )
+            return result
+
+        try:
+            # The scan is the slow part (minutes on busy hosts): serve it from
+            # a single-flight stale-while-revalidate cache, and say how fresh.
+            scanned, freshness = _get_session_catalog_scan_cache().get(
+                provider,
+                days,
+                scan,
+                background=request.args.get("background", "").lower()
+                in ("1", "true", "yes"),
+            )
+            external.extend(scanned)
+            provider_info["scan"] = freshness
+            errors = list(freshness.get("errors", []))
+            if freshness.get("refresh_error"):
+                errors.append(freshness["refresh_error"])
+            if errors:
+                provider_info["status"] = "error"
+                provider_info["reason"] = "; ".join(errors)
+            # Either item or path budgets make counts lower bounds.
+            provider_info["truncated"] = freshness["truncated"]
+        except Exception as e:
+            logger.warning("External session discovery failed", exc_info=True)
+            provider_info = {
+                **provider_info,
+                "status": "error",
+                "reason": type(e).__name__,
+            }
+
+    rows = build_catalog(
+        native,
+        external,
+        attribution=AttributionConfig.from_config(),
+        live_states=live_states,
+        external_live_states=_adapter_live_states(),
+    )
+    filters = CatalogFilters(
+        workspace=request.args.get("workspace") or None,
+        agent=request.args.get("agent") or None,
+        harness=request.args.get("harness") or None,
+        kind=request.args.get("kind") or None,
+    )
+    result = query_catalog(rows, filters, offset=offset, limit=limit)
+    result["providers"] = [provider_info]
+    for row in result["sessions"]:
+        if row["route"]["kind"] == "external":
+            row["route"]["days"] = days
+    return flask.jsonify(result)
 
 
 @v2_api.route("/api/v2/external-sessions/<string:external_session_id>")
 @require_auth
 @api_doc_simple(
-    responses={200: ExternalSessionResponse, 404: ErrorResponse, 503: ErrorResponse},
+    responses={
+        200: ExternalSessionResponse,
+        404: ErrorResponse,
+        500: ExternalSessionErrorResponse,
+        503: ErrorResponse,
+    },
     tags=["external-sessions"],
     parameters=[
         {
@@ -1593,7 +2120,10 @@ def api_external_session(external_session_id: str):
     if provider is None:
         return flask.jsonify({"error": "external session provider unavailable"}), 503
 
-    session = provider.get_session(external_session_id, days=days)
+    try:
+        session = provider.get_session(external_session_id, days=days)
+    except ExternalSessionScanError as e:
+        return _external_scan_failed_response(str(e))
     if session is None:
         return flask.jsonify(
             {"error": f"External session not found: {external_session_id}"}
@@ -1609,9 +2139,11 @@ def api_external_session(external_session_id: str):
     responses={
         200: ExternalSessionSteerResponse,
         400: ErrorResponse,
+        403: ErrorResponse,
         404: ErrorResponse,
+        413: ErrorResponse,
         422: ErrorResponse,
-        501: ErrorResponse,
+        500: ExternalSessionSteerErrorResponse,
         503: ErrorResponse,
     },
     tags=["external-sessions"],
@@ -1632,11 +2164,11 @@ def api_external_session(external_session_id: str):
     ],
 )
 def api_steer_external_session(external_session_id: str):
-    """Inject a user message into a running external session (steer_inject).
+    """Queue a user message into a running external session (steer_inject).
 
-    Only works for sessions that advertise ``steer_inject`` in their capabilities.
-    Returns 422 if the session does not support steering, 501 if the server-side
-    steer implementation (gptme-sessions steer) is not available.
+    Works for live sessions owned by an installed session adapter
+    (``gptme.session_adapters``); those advertise ``steer_inject``. Returns 422
+    when no adapter has a live session for this transcript.
     """
     body = request.get_json(silent=True)
     if body is None:
@@ -1664,36 +2196,43 @@ def api_steer_external_session(external_session_id: str):
     if provider is None:
         return flask.jsonify({"error": "external session provider unavailable"}), 503
 
-    session = provider.get_session(external_session_id, days=days)
+    try:
+        session = provider.get_session(external_session_id, days=days)
+    except ExternalSessionScanError as e:
+        return _external_scan_failed_response(str(e))
     if session is None:
         return flask.jsonify(
             {"error": f"External session not found: {external_session_id}"}
         ), 404
 
-    capabilities = session.get("transcript", {}).get("capabilities") or []
-    if "steer_inject" not in capabilities:
+    trajectory_path = session.get("transcript", {}).get("trajectory_path")
+    if not trajectory_path:  # no transcript, so no adapter can own it
         return flask.jsonify({"error": "session does not support steer_inject"}), 422
 
-    trajectory_path = session.get("transcript", {}).get("trajectory_path")
-    if not trajectory_path:
-        return flask.jsonify({"error": "session has no trajectory_path"}), 500
+    # Steering goes through the installed session adapter that owns this
+    # transcript (gptme.session_adapters): the same path as `chats send` and the
+    # chats tool. The message is queued, not acted on.
+    from ..session_adapters import peer_for_transcript
 
+    peer = peer_for_transcript(str(trajectory_path))
+    if peer is None:
+        return flask.jsonify({"error": "session does not support steer_inject"}), 422
+    # The same send path and checks as `chats send` and the chats tool
+    # (read-only profile, empty, 16 KiB), with the same error messages.
+    from ..peers import MAX_PEER_MESSAGE_BYTES, send_external_peer_message
+
+    if len(raw_message.encode("utf-8")) > MAX_PEER_MESSAGE_BYTES:
+        return flask.jsonify({"error": "Peer message exceeds 16 KiB UTF-8 limit"}), 413
     try:
-        ok = provider.steer_session(str(trajectory_path), message)
+        send_external_peer_message(peer, message)
+    except PermissionError as exc:
+        return flask.jsonify({"error": str(exc)}), 403
+    except ValueError as exc:
+        status = 413 if "exceeds" in str(exc) else 422
+        return flask.jsonify({"error": str(exc)}), status
     except Exception as exc:
         logger.exception("steer_session failed for %s", external_session_id)
         return flask.jsonify({"error": f"steer_session error: {exc}"}), 500
-
-    if not ok:
-        return flask.jsonify(
-            {
-                "error": (
-                    "steer_inject not available — upgrade gptme-sessions "
-                    "to a version that includes the 'steer' subcommand"
-                )
-            }
-        ), 501
-
     return flask.jsonify({"status": "ok"})
 
 
@@ -1830,7 +2369,7 @@ def api_conversations():
         elif search:
             full_list = [
                 conv
-                for conv in get_user_conversations(detail=detail)
+                for conv in _search_source(logs_dir, detail=detail)
                 if (
                     search in conv.name.lower()
                     or search in conv.id.lower()
@@ -1908,7 +2447,7 @@ def api_conversations():
     # Pass detail=true to opt in to full cost/token stats (slower).
     if search:
         conversations = []
-        for conv in get_user_conversations(detail=detail):
+        for conv in _search_source(logs_dir, detail=detail):
             if (
                 search in conv.name.lower()
                 or search in conv.id.lower()
@@ -2017,8 +2556,17 @@ def api_conversation(conversation_id: str):
             {"error": f"Conversation not found: {conversation_id}"}
         ), 404
 
-    # Create and set config
-    chat_config = ChatConfig.load_or_create(logdir, ChatConfig()).save()
+    # Serialize the read-modify-write with approval changes and auto-naming;
+    # a polling GET must never save an older grant over a revocation.
+    with SessionManager.conversation_lock(conversation_id):
+        # DELETE may have won after the log load. Check before chat_config_lock,
+        # which creates its parent directory, or save could resurrect the chat.
+        if not (logdir / "conversation.jsonl").exists():
+            return flask.jsonify(
+                {"error": f"Conversation not found: {conversation_id}"}
+            ), 404
+        with chat_config_lock(logdir):
+            chat_config = ChatConfig.load_or_create(logdir, ChatConfig()).save()
     log_dict = manager.to_dict(branches=True)
     log_dict["logdir"] = str(logdir)
 
@@ -2029,6 +2577,10 @@ def api_conversation(conversation_id: str):
                 _abs_to_rel_workspace(f, chat_config.workspace, manager.logdir)
                 for f in files
             ]
+        if hashes := msg.get("file_hashes"):
+            msg["file_hashes"] = client_file_hashes(
+                hashes, chat_config.workspace, manager.logdir
+            )
 
     # Apply message pagination when limit is specified.
     # Only the active-branch log is paginated; branches dict is left intact
@@ -2084,6 +2636,28 @@ def api_conversation(conversation_id: str):
         resp.set_etag(etag_paged, weak=True)
         resp.cache_control.no_cache = True
     return resp
+
+
+def _validate_chat_config_types(chat: dict) -> str | None:
+    """Reject wrongly typed config.chat fields that would otherwise 500.
+
+    ChatConfig.from_dict does not type-check these, so a bad type surfaces
+    later as a TypeError/OSError inside model or tool resolution.
+    """
+    model = chat.get("model")
+    if model is not None and not isinstance(model, str):
+        return "'config.chat.model' must be a string"
+    tools = chat.get("tools")
+    if tools is not None and not (
+        isinstance(tools, list) and all(isinstance(t, str) for t in tools)
+    ):
+        return "'config.chat.tools' must be a list of strings"
+    workspace = chat.get("workspace")
+    if workspace is not None and (
+        not isinstance(workspace, str) or "\x00" in workspace or len(workspace) > 4096
+    ):
+        return "'config.chat.workspace' must be a path string (max 4096 chars)"
+    return None
 
 
 @v2_api.route("/api/v2/conversations/<string:conversation_id>", methods=["PUT"])
@@ -2181,6 +2755,8 @@ def api_conversation_put(conversation_id: str):
         validated_msgs.append(
             (cast(_RoleType, msg["role"]), msg["content"], ts, files_raw)
         )
+    if error := _too_many_attachments(sum(len(m[3]) for m in validated_msgs)):
+        return error
 
     config_raw = req_json.get("config", {})
     if not isinstance(config_raw, dict):
@@ -2208,6 +2784,11 @@ def api_conversation_put(conversation_id: str):
     if not isinstance(config_dict["chat"], dict):
         return flask.jsonify({"error": "'config.chat' must be an object"}), 400
     config_dict["chat"].setdefault("workspace", "@log")
+    if type_error := _validate_chat_config_types(config_dict["chat"]):
+        return flask.jsonify({"error": type_error}), 400
+    # A new conversation starts at Ask: session approval is granted per
+    # conversation through the approval-policy endpoint, never copied in.
+    config_dict["chat"].pop("approval_policy", None)
     try:
         request_config = ChatConfig.from_dict(config_dict, create_workspace=False)
         if isinstance(request_config.model, str):
@@ -2242,6 +2823,8 @@ def api_conversation_put(conversation_id: str):
             flask.jsonify({"error": f"Conversation already exists: {conversation_id}"}),
             409,
         )
+    # A reused id (e.g. a logdir removed outside the server) starts at Ask.
+    clear_approval_policy(conversation_id)
 
     normalized_tools, forbidden = _resolve_requested_tools(request_config.tools)
     if forbidden:
@@ -2396,6 +2979,16 @@ def api_conversation_post(conversation_id: str):
     if isinstance(tool_allowlist, tuple):
         return tool_allowlist
 
+    # Count attachments before any side effect: LogManager.load and init_tools
+    # mutate process-wide tool state, so an over-limit POST must be rejected
+    # before them. Path resolution still needs the log's workspace and stays
+    # below.
+    files_result = _get_optional_string_list_field(req_json, "files")
+    if isinstance(files_result, tuple):
+        return files_result
+    if files_result is not None and (error := _too_many_attachments(len(files_result))):
+        return error
+
     # Check conversation existence before branch to return accurate error messages.
     logdir = get_logs_dir() / conversation_id
     if not logdir.exists():
@@ -2433,6 +3026,10 @@ def api_conversation_post(conversation_id: str):
                 flask.jsonify({"error": f"Branch not found: {branch}"}),
                 404,
             )
+        except UnreadableConversationError as exc:
+            # The transcript has bytes but no readable rows. Appending would
+            # replace it, so refuse and leave it untouched.
+            return flask.jsonify({"error": str(exc)}), 409
 
         try:
             init_tools(tool_allowlist)
@@ -2442,9 +3039,6 @@ def api_conversation_post(conversation_id: str):
             return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
 
         # Validate and convert file paths from JSON strings to Path objects
-        files_result = _get_optional_string_list_field(req_json, "files")
-        if isinstance(files_result, tuple):
-            return files_result
         file_paths: list[FilePath] = []
         if files_result is not None:
             validated_files = _validate_message_file_references(
@@ -2474,7 +3068,18 @@ def api_conversation_post(conversation_id: str):
             # than promptly reject concurrent mutations and /step requests.
             SessionManager.start_command(conversation_id)
         else:
-            log.append(msg)
+            # A steering message the previous turn never reached was sent
+            # before this one, so it goes into the log first.
+            for steered in drain_steer_prompts(logdir, branch=log.current_branch):
+                steered = log.append(steered)
+                SessionManager.add_event(
+                    conversation_id,
+                    {
+                        "type": "message_added",
+                        "message": msg2dict(steered, log.workspace, log.logdir),
+                    },
+                )
+            msg = log.append(msg)
 
             # Notify all sessions that a new message was added
             SessionManager.add_event(
@@ -2499,11 +3104,11 @@ def api_conversation_post(conversation_id: str):
 
     responses: list[Message] = []
     try:
-        log.append(msg)
+        msg = log.append(msg)
         _len_after_cmd_append = len(log.log.messages)
 
         def _emit(m: Message) -> None:
-            log.append(m)
+            m = log.append(m)
             responses.append(m)
             SessionManager.add_event(
                 conversation_id,
@@ -2688,6 +3293,15 @@ def api_conversation_edit_message(conversation_id: str, index: int):
         files_changed = (
             files is not None and [str(f) for f in msgs[index].files] != files
         )
+        # Bound the references this request asks the server to resolve. A
+        # message written before the limit existed (or under a higher one)
+        # keeps its allowance, so editing its text does not force the client to
+        # strip attachments; only growth past that allowance is refused.
+        if files is not None:
+            allowance = max(_max_attachments(), len(msgs[index].files))
+            if error := _too_many_attachments(len(files), limit=allowance):
+                return error
+
         if (content_changed or files_changed) and msgs[index].role != "user":
             return flask.jsonify({"error": "Can only edit user messages"}), 400
 
@@ -2719,7 +3333,20 @@ def api_conversation_edit_message(conversation_id: str, index: int):
         else:
             return flask.jsonify({"error": "No changes requested"}), 400
 
+        if _has_queued_execution(conversation_id):
+            return (
+                flask.jsonify({"error": "Cannot edit while tools are waiting to run"}),
+                409,
+            )
+
         manager.edit(Log(new_msgs))
+
+        # The edited history supersedes any approval tied to the old messages.
+        # Drop it under the lock and publish the empty batch so every viewer
+        # clears its approval card, just as /step and /rerun do.
+        superseded = _discard_pending_approvals(
+            conversation_id, clear_reply_timestamps=True
+        )
 
         # Build response with updated conversation
         log_dict = manager.to_dict(branches=True)
@@ -2735,6 +3362,9 @@ def api_conversation_edit_message(conversation_id: str, index: int):
                 "branches": log_dict.get("branches", {}),
             },
         )
+
+        if superseded:
+            _publish_tool_state(conversation_id)
 
         _invalidate_conversations_cache()
         return flask.jsonify(log_dict)
@@ -2845,7 +3475,22 @@ def api_conversation_delete_message(conversation_id: str, index: int):
                 400,
             )
 
+        if _has_queued_execution(conversation_id):
+            return (
+                flask.jsonify(
+                    {"error": "Cannot delete while tools are waiting to run"}
+                ),
+                409,
+            )
+
         manager.edit(Log(new_msgs))
+
+        # The deleted history supersedes any approval tied to the old messages.
+        # Drop it under the lock and publish the empty batch so every viewer
+        # clears its approval card, just as /step and /rerun do.
+        superseded = _discard_pending_approvals(
+            conversation_id, clear_reply_timestamps=True
+        )
 
         # Build response with updated conversation
         log_dict = manager.to_dict(branches=True)
@@ -2862,8 +3507,72 @@ def api_conversation_delete_message(conversation_id: str, index: int):
             },
         )
 
+        if superseded:
+            _publish_tool_state(conversation_id)
+
         _invalidate_conversations_cache()
         return flask.jsonify(log_dict)
+
+
+@v2_api.route("/api/v2/conversations/<string:conversation_id>/steer", methods=["POST"])
+@require_auth
+@api_doc(
+    summary="Steer a running turn (V2)",
+    description=(
+        "Queue a user message for the turn in progress. It joins the log at the "
+        "next tool boundary, or is answered right after the current reply. "
+        "Returns 409 when there is no turn to steer; send a normal message then."
+    ),
+    request_body=SteerRequest,
+    responses={
+        200: StatusResponse,
+        400: ErrorResponse,
+        404: ErrorResponse,
+        409: ErrorResponse,
+    },
+    parameters=[CONVERSATION_ID_PARAM],
+    tags=["conversations-v2"],
+)
+def api_conversation_steer(conversation_id: str):
+    """Queue a steering message for the running turn."""
+    if error := _validate_conversation_id(conversation_id):
+        return error
+    req_json = request.get_json(silent=True)
+    if not isinstance(req_json, dict):
+        return flask.jsonify({"error": "JSON body must be an object"}), 400
+    content = req_json.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return flask.jsonify({"error": "content must be a non-empty string"}), 400
+    if is_message_command(content):
+        return flask.jsonify({"error": "Commands cannot steer a running turn"}), 400
+
+    logdir = get_logs_dir() / conversation_id
+    with SessionManager.conversation_lock(conversation_id):
+        if not logdir.exists():
+            return (
+                flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
+                404,
+            )
+        sessions = SessionManager.get_sessions_for_conversation(conversation_id)
+        # The WebUI steers main only. Conversation-wide busy state can belong
+        # to a different branch, which will never drain main's steer queue.
+        busy = any(
+            (session.generating and session.generating_branch == "main")
+            or any(tool.branch == "main" for tool in session.pending_tools.values())
+            or any(
+                session._executing_tool_branches.get(tool_id) == "main"
+                and session._executing_tool_epochs.get(tool_id, session.step_seq)
+                == session.step_seq
+                for tool_id in session._executing_tools
+            )
+            for session in sessions
+            # ACP sessions run their own loop, which never reads the queue.
+            if not session.use_acp
+        )
+        if not busy:
+            return flask.jsonify({"error": "No turn that can be steered"}), 409
+        queue_prompt(logdir, content, steer=True)
+    return flask.jsonify({"status": "ok"})
 
 
 @v2_api.route("/api/v2/conversations/<string:conversation_id>/fork", methods=["POST"])
@@ -2963,7 +3672,13 @@ def api_conversation_fork(conversation_id: str):
 
         source_config = ChatConfig.from_logdir(manager.logdir)
         fork_name = f"Fork of {manager.name} @ msg {after_message + 1}"
-        replace(source_config, _logdir=new_logdir, name=fork_name).save()
+        # A fork is a new conversation: it asks again until granted there.
+        replace(
+            source_config,
+            _logdir=new_logdir,
+            name=fork_name,
+            approval_policy=None,
+        ).save()
 
         session = SessionManager.create_session(new_conversation_id)
         _invalidate_conversations_cache()
@@ -3067,6 +3782,7 @@ def api_conversation_delete(conversation_id: str):
         except OSError as e:
             logger.error(f"Error deleting conversation {conversation_id}: {e}")
             return flask.jsonify({"error": f"Could not delete conversation: {e}"}), 500
+        clear_approval_policy(conversation_id)
 
         # Evict before releasing the lock. If this runs after the lock
         # drops, a recreate of the same id can bind a new window that this
@@ -3443,7 +4159,7 @@ def api_conversation_metadata_patch(conversation_id: str):
             return _conversation_not_found(conversation_id)
         try:
             meta = update_metadata(logdir, req_json)
-        except METADATA_READ_ERRORS:
+        except MetadataUnreadableError:
             # The sidecar exists but cannot be read: refuse to overwrite it and
             # tell the client why, instead of escaping as an opaque 500.
             logger.exception("Conversation metadata is unreadable: %s", conversation_id)
@@ -3492,7 +4208,9 @@ def api_conversation_config(conversation_id: str):
     chat_config_path = logdir / "config.toml"
     if chat_config_path.exists():
         chat_config = ChatConfig.from_logdir(logdir)
-        return flask.jsonify(_conversation_config_response(chat_config))
+        return flask.jsonify(
+            _conversation_config_response(chat_config, conversation_id)
+        )
     return (
         flask.jsonify({"error": f"Chat config not found: {conversation_id}"}),
         404,
@@ -3539,6 +4257,9 @@ def api_conversation_config_patch(conversation_id: str):
     patch_model: str | None = None
     chat_patch = req_json.get("chat")
     if isinstance(chat_patch, dict):
+        # Approval policy has its own endpoint, usable during generation. A
+        # settings form echoing a stale value must not re-grant or revoke it.
+        chat_patch.pop("approval_policy", None)
         if "tools" in chat_patch:
             raw_allowlist = _get_optional_string_list_field(chat_patch, "tools")
             if isinstance(raw_allowlist, tuple):
@@ -3588,12 +4309,16 @@ def api_conversation_config_patch(conversation_id: str):
         # Load under the lock. Loading before acquisition can leave a stale
         # snapshot that overwrites messages generated while PATCH waited.
         try:
-            manager = LogManager.load(conversation_id, lock=False)
+            # This route will write. Reject unreadable transcripts before saving
+            # config or changing process-global model/tool state.
+            manager = LogManager.load(conversation_id, lock=False, initial_msgs=[])
         except FileNotFoundError:
             return (
                 flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
                 404,
             )
+        except UnreadableConversationError as exc:
+            return flask.jsonify({"error": str(exc)}), 409
 
         if (
             SessionManager.conversation_generating(conversation_id)
@@ -3735,7 +4460,18 @@ def api_conversation_config_patch(conversation_id: str):
                     break
                 first_non_system += 1
             existing_system_msgs = manager.log.messages[:first_non_system]
-            remaining_msgs = list(manager.log.messages[first_non_system:])
+            # PATCH replaces the startup prompt in place. Drop appended runtime
+            # prompt generations too, or provider context and instruction dedup
+            # would still select their later markers over this replacement.
+            remaining_msgs = [
+                m
+                for m in manager.log.messages[first_non_system:]
+                if not (
+                    m.role == "system"
+                    and m.metadata
+                    and "prompt_generation" in m.metadata
+                )
+            ]
             had_webui_html_hint = any(
                 _WEBUI_HTML_HINT in m.content for m in existing_system_msgs
             )
@@ -3785,7 +4521,7 @@ def api_conversation_config_patch(conversation_id: str):
             {
                 "status": "ok",
                 "message": "Chat config updated",
-                "config": _conversation_config_response(chat_config),
+                "config": _conversation_config_response(chat_config, conversation_id),
                 "tools": [t.name for t in tools],
             }
         )
@@ -3960,6 +4696,8 @@ def api_agent_avatar():
     agent_path = request.args.get("path")
     if not agent_path:
         return flask.jsonify({"error": "path parameter required"}), 400
+    if "\x00" in agent_path:
+        return flask.jsonify({"error": "Invalid path parameter"}), 400
     return _serve_agent_avatar(agent_path)
 
 
@@ -4259,30 +4997,10 @@ def _persist_subscription_default_model(provider: str, app: flask.Flask) -> str 
 
 
 def _is_headless_server() -> bool:
-    """Return True if no interactive browser is available on the server host.
+    """Return True if no interactive browser is available on the server host."""
+    from ..util.headless import is_headless
 
-    ``BROWSER`` is an explicit override (the user named a browser command).
-    CI, ``GPTME_HEADLESS``, SSH without a display, Windows services, and
-    Unix hosts without ``DISPLAY``/``WAYLAND_DISPLAY`` are treated as
-    headless. macOS/Windows desktops are not assumed to always have a
-    browser — remote/service sessions still count as headless.
-    """
-    import sys
-
-    if os.environ.get("BROWSER"):
-        return False
-    if os.environ.get("CI") or os.environ.get("GPTME_HEADLESS"):
-        return True
-    has_display = any(os.environ.get(v) for v in ("DISPLAY", "WAYLAND_DISPLAY"))
-    if (
-        os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT")
-    ) and not has_display:
-        return True
-    if sys.platform == "win32":
-        return os.environ.get("SESSIONNAME", "").lower() == "services"
-    if sys.platform == "darwin":
-        return False
-    return not has_display
+    return is_headless()
 
 
 def _run_subscription_oauth(task_id: str, provider: str, app: flask.Flask) -> None:
@@ -4576,16 +5294,32 @@ def api_user_config_file_put():
     except Exception as exc:
         return flask.jsonify({"error": f"Invalid TOML: {exc}"}), 400
 
-    with _config_write_lock:
+    from ..config import user as user_config
+
+    with (
+        _config_write_lock,
+        user_config._config_write_lock(user_config.config_path),
+    ):
         config_file, _local_path = get_user_config_paths()
         config_file.parent.mkdir(parents=True, exist_ok=True)
 
         # If the submitted content contains redaction sentinels, restore the real
         # values from the on-disk file so the webui round-trip doesn't wipe secrets.
-        original = config_file.read_text() if config_file.exists() else ""
-        write_content = _restore_redacted_secrets(content, original)
+        original = _read_config_text(config_file) if config_file.exists() else ""
+        try:
+            write_content = _restore_redacted_secrets(content, original)
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
 
-        config_file.write_text(write_content)
+        original_bytes = config_file.read_bytes() if config_file.exists() else None
+        # _read_config_text above may have guessed a legacy codec for these bytes.
+        if config_file.exists():
+            _back_up_before_reencoding(config_file)
+        _write_config_text(config_file, write_content)
+        try:
+            _keep_user_config_if_loadable(config_file, original_bytes)
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
         from gptme.config.core import reload_config
 
         reload_config()
@@ -4633,9 +5367,21 @@ def api_user_config_file_patch():
     except ValueError as exc:
         return flask.jsonify({"error": str(exc)}), 400
 
+    from ..config import user as user_config
+
     try:
-        with _config_write_lock:
-            set_config_value(key, value, reload=reload_config)
+        with (
+            _config_write_lock,
+            user_config._config_write_lock(user_config.config_path),
+        ):
+            config_file, _local_path = get_user_config_paths()
+            original_bytes = config_file.read_bytes() if config_file.exists() else None
+            set_config_value(key, value, reload=False)
+            _keep_user_config_if_loadable(config_file, original_bytes)
+            if reload_config:
+                from gptme.config.core import reload_config as _reload
+
+                _reload()
     except ValueError as exc:
         return flask.jsonify({"error": str(exc)}), 400
     content = _read_user_config_file_text()
@@ -4682,8 +5428,20 @@ def api_user_mcp_config_put():
     if not isinstance(req_json, dict):
         return flask.jsonify({"error": "JSON body must be an object"}), 400
 
-    with _config_write_lock:
+    from ..config import user as user_config
+
+    with (
+        _config_write_lock,
+        user_config._config_write_lock(user_config.config_path),
+    ):
         doc, current = _read_user_mcp_config()
+        if (
+            "revision" in req_json
+            and req_json["revision"] != _mcp_config_response(current)["revision"]
+        ):
+            return flask.jsonify(
+                {"error": "MCP settings changed on the server; reload before saving."}
+            ), 409
 
         # Refuse to overwrite entries the non-strict parser could not represent.
         if "mcp" in doc:
@@ -4718,17 +5476,346 @@ def api_user_mcp_config_put():
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
 
-        doc["mcp"] = _mcp_config_to_toml(mcp)
+        dropped = {srv.name: srv for srv in current.servers}
+        for srv in mcp.servers:
+            dropped.pop(srv.name, None)
+        from ..credentials import get_stored_mcp_secrets
+
+        for old in dropped.values():
+            if get_stored_mcp_secrets(old.name) and any(
+                srv.name not in {s.name for s in current.servers}
+                and _mcp_server_signature(srv) == _mcp_server_signature(old)
+                for srv in mcp.servers
+            ):
+                return flask.jsonify(
+                    {
+                        "error": "Rename servers with stored secrets by removing and re-adding them with their credentials."
+                    }
+                ), 400
+        table = _mcp_config_to_toml(mcp)
+        # Keep [mcp] keys this version does not model (e.g. written by a newer
+        # gptme); the structured editor only replaces the keys it owns.
+        if "mcp" in doc:
+            for key, value in doc["mcp"].items():
+                if key not in ("enabled", "auto_start", "servers"):
+                    table[key] = value
+        doc["mcp"] = table
         config_file, _local_path = get_user_config_paths()
         config_file.parent.mkdir(parents=True, exist_ok=True)
-        config_file.write_text(tomlkit.dumps(doc))
+        # _read_user_mcp_config above read through _read_config_text, which may
+        # have guessed a legacy codec for these bytes. Keep the original before
+        # re-encoding the document as UTF-8.
+        if config_file.exists():
+            _back_up_before_reencoding(config_file)
+        _write_config_text(config_file, tomlkit.dumps(doc))
         from gptme.config.core import reload_config
 
         reload_config()
+        # A server dropped here must not leave its typed secrets behind.
+        for name, srv in dropped.items():
+            _forget_mcp_server(name, srv)
 
     response = _mcp_config_response(mcp)
     response["status"] = "ok"
     return flask.jsonify(response)
+
+
+def _forget_mcp_server(name: str, server: MCPServerConfig | None) -> bool:
+    """Delete the stored secrets and OAuth token of a server no longer configured.
+
+    Kept when another user config layer (config.local.toml) still defines it.
+    """
+    from ..credentials import delete_stored_mcp_secrets
+    from ..mcp.oauth import token_storage_path
+
+    user_mcp = load_user_config().mcp
+    if user_mcp and any(s.name == name for s in user_mcp.servers):
+        return False
+    forgot = delete_stored_mcp_secrets(name)
+    if server is not None and server.url:
+        token_storage_path(name, server.url).unlink(missing_ok=True)
+    return forgot
+
+
+def _mcp_plan_response(filled, name: str) -> dict:
+    """Describe what adding a server will run or contact, and what it asks."""
+    from ..config import Config
+    from ..mcp.connectors import enable_needs_confirmation
+    from ..mcp.display import display_target
+
+    config = Config(user=load_user_config())
+    enable, needs_confirmation = enable_needs_confirmation(config)
+    response: dict = {
+        "status": "preview",
+        "name": name,
+        "inputs": [
+            {
+                "key": prompt.label,
+                "label": prompt.label,
+                "description": prompt.description,
+                "secret": prompt.secret,
+                "required": prompt.required,
+            }
+            for prompt in filled.prompts
+        ],
+        "missing": filled.missing,
+        "mcp_enabled": not enable,
+        "enable_needs_confirmation": needs_confirmation,
+        "plan": None,
+        "preview_id": None,
+        "warnings": [],
+    }
+    plan = filled.plan
+    if plan is not None:
+        # Bind confirmation to the entire plan, including input templates and
+        # prompts, not just its display target. Typed secret answers are not in
+        # the plan and never returned. URL variables change the plan and need a
+        # fresh preview before confirmation.
+        response["preview_id"] = hashlib.sha256(
+            json.dumps(asdict(plan), sort_keys=True).encode()
+        ).hexdigest()
+        server = MCPServerConfig(**plan.config_entry())
+        response["plan"] = {
+            "kind": "url" if server.is_http else "command",
+            "target": display_target(server),
+            "transport": plan.transport,
+            "headers": plan.headers,
+            "env": plan.env,
+        }
+        if server.is_http and plan.url.split("#")[0].partition("?")[2]:
+            response["warnings"].append(
+                "The URL's query string is saved in config.toml as written."
+            )
+        if plan.url.startswith("http://") and plan.inputs:
+            response["warnings"].append("Plain http: headers are sent unencrypted.")
+    return response
+
+
+@v2_api.route("/api/v2/user/config/mcp/servers", methods=["POST"])
+@require_auth
+@api_doc_simple(tags=["user"])
+def api_user_mcp_server_add():
+    """Add an MCP server from the registry or by URL, without editing TOML.
+
+    The same flow as ``gptme-util mcp add``. Body: ``registry_id`` (exact
+    registry ID) or ``url`` (any HTTP server, with optional ``headers``: a list
+    of ``NAME`` to be asked for, or ``NAME=VALUE``), optional ``name``, and
+    ``values`` answering the listed inputs by ``key``.
+
+    Without ``confirm: true`` nothing is written: the response (status
+    ``preview``) shows the command or URL that would run and lists the inputs
+    to ask for. With it the server is added to the user config.toml, and typed
+    values go to credentials.toml, never to config.toml. MCP is enabled when
+    nothing else would start with it; otherwise only with ``enable: true``
+    (see ``enable_needs_confirmation`` in the preview). Use the ``test``
+    endpoint afterwards to connect.
+    """
+    from ..config import Config
+    from ..config import user as user_config
+    from ..config.user import add_mcp_server
+    from ..credentials import delete_stored_mcp_secrets, set_stored_mcp_secrets
+    from ..mcp.connectors import (
+        SERVER_NAME_RE,
+        ConnectorError,
+        default_server_name,
+        enable_needs_confirmation,
+        fill_plan,
+        name_from_url,
+        secret_destination,
+    )
+
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return flask.jsonify({"error": "JSON body must be an object"}), 400
+    registry_id = body.get("registry_id") or None
+    url = body.get("url") or None
+    headers = body.get("headers") or []
+    values = body.get("values") or {}
+    name = body.get("name") or None
+    if not all(isinstance(v, str | None) for v in (registry_id, url, name)):
+        return flask.jsonify(
+            {"error": "registry_id, url and name must be strings"}
+        ), 400
+    if not isinstance(headers, list) or not all(isinstance(h, str) for h in headers):
+        return flask.jsonify({"error": "headers must be a list of strings"}), 400
+    if not isinstance(values, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in values.items()
+    ):
+        return flask.jsonify({"error": "values must map strings to strings"}), 400
+    if bool(registry_id) == bool(url):
+        return flask.jsonify({"error": "Give either registry_id or url"}), 400
+    name = name or (
+        default_server_name(registry_id) if registry_id else name_from_url(url or "")
+    )
+    if not SERVER_NAME_RE.fullmatch(name):
+        return flask.jsonify(
+            {"error": "name may only contain letters, digits, '-' and '_'"}
+        ), 400
+
+    def exists_error():
+        return flask.jsonify(
+            {
+                "error": (
+                    f"A server named {name!r} already exists; choose another "
+                    "name or remove it first"
+                )
+            }
+        ), 409
+
+    user_mcp = load_user_config().mcp
+    if user_mcp and any(s.name == name for s in user_mcp.servers):
+        return exists_error()
+    try:
+        filled = fill_plan(
+            registry_id=registry_id,
+            url=url,
+            headers=tuple(headers),
+            name=name,
+            values=values,
+        )
+    except ConnectorError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+
+    preview = _mcp_plan_response(filled, name)
+    if body.get("confirm") is not True:
+        return flask.jsonify(preview)
+    if filled.plan is not None and body.get("preview_id") != preview["preview_id"]:
+        preview["error"] = (
+            "The plan changed or was not previewed; review it and confirm again"
+        )
+        return flask.jsonify(preview), 409
+    if filled.plan is None or filled.missing:
+        preview["error"] = "Some required values are missing"
+        return flask.jsonify(preview), 400
+
+    entry = filled.plan.config_entry()
+    secrets = filled.secrets
+    with (
+        _config_write_lock,
+        user_config._config_write_lock(user_config.config_path),
+    ):
+        current = load_user_config().mcp
+        if current and any(s.name == name for s in current.servers):
+            return exists_error()
+        enable, needs_confirmation = enable_needs_confirmation(
+            Config(user=load_user_config())
+        )
+        if needs_confirmation and body.get("enable") is not True:
+            enable = False
+        # also clears anything left over from an earlier server of this name
+        delete_stored_mcp_secrets(name)
+        stored = any(secrets.values())
+        if stored:
+            set_stored_mcp_secrets(
+                name, secret_destination(entry), secrets["headers"], secrets["env"]
+            )
+        try:
+            written = add_mcp_server(entry, enable=enable)
+        except ValueError as exc:
+            delete_stored_mcp_secrets(name)
+            return flask.jsonify({"error": str(exc)}), 409
+        except BaseException:
+            delete_stored_mcp_secrets(name)
+            raise
+
+    final_mcp = load_user_config().mcp
+    mcp_enabled = bool(final_mcp and final_mcp.enabled)
+    return flask.jsonify(
+        {
+            "status": "added",
+            "name": name,
+            "path": str(written),
+            "secrets_stored": stored,
+            "mcp_enabled": mcp_enabled,
+        }
+    ), 201
+
+
+@v2_api.route("/api/v2/user/config/mcp/servers/<string:name>", methods=["DELETE"])
+@require_auth
+@api_doc_simple(tags=["user"])
+def api_user_mcp_server_remove(name: str):
+    """Remove an MCP server from the user config, with its stored secrets.
+
+    The same as ``gptme-util mcp remove``: also deletes the server's typed
+    values in credentials.toml and its OAuth token.
+    """
+    from ..config import user as user_config
+    from ..config.user import remove_mcp_server
+
+    with (
+        _config_write_lock,
+        user_config._config_write_lock(user_config.config_path),
+    ):
+        user_mcp = load_user_config().mcp
+        server = next(
+            (s for s in (user_mcp.servers if user_mcp else []) if s.name == name),
+            None,
+        )
+        changed = remove_mcp_server(name)
+        forgot = _forget_mcp_server(name, server if changed else None)
+        remaining = load_user_config().mcp
+        if remaining and any(s.name == name for s in remaining.servers):
+            return flask.jsonify(
+                {
+                    "error": f"{name!r} is still defined in another user config layer; remove it there"
+                }
+            ), 409
+    if not changed and not forgot:
+        return flask.jsonify(
+            {"error": f"No server named {name!r} in your user config"}
+        ), 404
+    return flask.jsonify(
+        {
+            "status": "removed",
+            "name": name,
+            "paths": [str(p) for p in changed],
+            "secrets_deleted": forgot,
+        }
+    )
+
+
+@v2_api.route("/api/v2/user/config/mcp/servers/<string:name>/test", methods=["POST"])
+@require_auth
+@api_doc_simple(tags=["user"])
+def api_user_mcp_server_test(name: str):
+    """Connect to a server from the user config and list its tools.
+
+    Only the user's own config is used, never a project's gptme.toml, so this
+    cannot start a server a repository defines.
+    """
+    from ..config import Config
+    from ..mcp.client import MCPClient
+    from ..mcp.imports import scrub_error
+
+    config = Config(user=load_user_config())
+    server = next((s for s in config.mcp.servers if s.name == name), None)
+    if server is None:
+        return flask.jsonify(
+            {"error": f"No server named {name!r} in your user config"}
+        ), 404
+    if not config.mcp.enabled:
+        return flask.jsonify({"ok": False, "error": "MCP is disabled"}), 409
+    if not server.enabled:
+        return flask.jsonify({"ok": False, "error": f"{name!r} is disabled"}), 409
+    client: MCPClient | None = None
+    try:
+        client = MCPClient(config)
+        tools, _session = client.connect(name)
+        return flask.jsonify(
+            {
+                "ok": True,
+                "tools": [
+                    {"name": t.name, "description": t.description or ""}
+                    for t in tools.tools
+                ],
+            }
+        )
+    except Exception as exc:
+        return flask.jsonify({"ok": False, "error": scrub_error(exc, name)})
+    finally:
+        if client is not None:
+            client.close()
 
 
 @v2_api.route("/api/v2/audio/transcriptions", methods=["POST"])
@@ -4864,10 +5951,15 @@ def api_user_settings():
         for provider, auth_source in available
     }
     default_model = get_default_model()
+    config = Config()
+    llm_proxy_configured = bool(
+        config.get_env("LLM_PROXY_URL") and config.get_env("LLM_PROXY_API_KEY")
+    )
     return flask.jsonify(
         {
             "providers_configured": providers,
             "provider_sources": provider_sources,
+            "llm_proxy_configured": llm_proxy_configured,
             "default_model": default_model.full if default_model else None,
             "default_model_source": get_default_model_source(),
             "config_files": get_user_config_runtime_info(),
@@ -4893,6 +5985,31 @@ _conversations_cache_lock = threading.Lock()
 # Bumped by every invalidation and in-place update. A fill stores its scan only
 # if no save happened since the scan began, so it cannot publish stale entries.
 _conversations_cache_generation: int = 0
+
+
+def _search_source(logs_dir: Path, *, detail: bool) -> Iterable[ConversationMeta]:
+    """Conversations for a list search: the cached list when it can serve it.
+
+    A search with detail=false matches on name, id and last_message_preview,
+    which the cached fast-scan entries already hold (in-place updates refresh
+    them on every save). The web UI searches as the user types, so a warm cache
+    saves one full rescan per query. A detail search, or a cache that is
+    missing, stale, capped or for another logs dir, scans the logs as before.
+    """
+    if not detail:
+        with _conversations_cache_lock:
+            cached = _conversations_cache
+            complete = _conversations_cache_complete
+            cached_logs_dir = _conversations_cache_logs_dir
+            cached_time = _conversations_cache_time
+        if (
+            cached is not None
+            and complete
+            and cached_logs_dir == logs_dir
+            and (time.monotonic() - cached_time) < _CONVERSATIONS_CACHE_TTL
+        ):
+            return cached
+    return get_user_conversations(detail=detail)
 
 
 def _invalidate_conversations_cache() -> None:
@@ -4957,4 +6074,8 @@ def _update_conversation_in_cache(conv_id: str) -> None:
         # its complete flag wins. An invalidation leaves no list to update.
         current = _conversations_cache
         if current is not None and any(c is stale_entry for c in current):
-            _conversations_cache = [updated if c is stale_entry else c for c in current]
+            _conversations_cache = sorted(
+                (updated if c is stale_entry else c for c in current),
+                key=lambda c: (c.modified, c.id),
+                reverse=True,
+            )

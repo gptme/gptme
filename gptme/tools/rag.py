@@ -5,9 +5,11 @@ The RAG tool provides context-aware assistance by indexing and semantically sear
 
 .. rubric:: Installation
 
-The RAG tool requires the ``gptme-rag`` CLI to be installed::
+The RAG tool requires the ``gptme-rag`` CLI to be installed. The ``gptme-rag``
+release on PyPI predates the gptme-contrib package and lacks options this tool
+passes, so install it from gptme-contrib with the ``full`` extra::
 
-    pipx install gptme-rag
+    uv tool install "gptme-rag[full] @ git+https://github.com/gptme/gptme-contrib#subdirectory=packages/gptme-rag"
 
 .. rubric:: Configuration
 
@@ -299,6 +301,24 @@ def rag_status(project: str | None = None) -> str:
     return result.stdout.strip()
 
 
+_CONVERSATION_EXPORT_MARKER = "<!-- gptme:conversation-export:v1 -->\n"
+
+
+def _is_conversation_export(path: Path) -> bool:
+    """Recognise marked exports without claiming unmarked user transcripts.
+
+    Legacy exports have no ownership marker and cannot be distinguished from
+    user-written Markdown. Preserve them rather than guessing ownership.
+    """
+    marker = _CONVERSATION_EXPORT_MARKER.encode("utf-8")
+    try:
+        with path.open("rb") as f:
+            head = f.read(len(marker))
+    except OSError:
+        return False
+    return head == marker
+
+
 def rag_index_conversations(
     n: int = 100,
     output_dir: str | None = None,
@@ -312,6 +332,8 @@ def rag_index_conversations(
         n: Maximum number of recent conversations to index (default: 100).
         output_dir: Directory to write exported conversation files.
             Defaults to a temporary directory managed by gptme-rag.
+            Existing files without a gptme export marker are preserved,
+            including legacy exports; use a new directory to regenerate them.
 
     Returns:
         Status message from the indexing operation.
@@ -340,9 +362,11 @@ def rag_index_conversations(
         cleanup = True
 
     exported = 0
+    skipped: list[str] = []
     try:
         for conv_file in conv_files:
             conv_id = conv_file.parent.name
+            out_file = export_path / f"{conv_id}.md"
             msgs = list(_gen_read_jsonl(conv_file))
             # Index dialogue, not system prompts or injected configuration data.
             content_msgs = [
@@ -351,8 +375,6 @@ def rag_index_conversations(
                 if m.role in ("user", "assistant")
                 and not (m.metadata or {}).get("context_only")
             ]
-            if not content_msgs:
-                continue
 
             lines = []
             for msg in content_msgs:
@@ -370,15 +392,43 @@ def rag_index_conversations(
                     lines.append(f"**{role_label}**: {text.strip()}")
 
             if lines:
-                out_file = export_path / f"{conv_id}.md"
-                out_file.write_text("\n\n".join(lines), encoding="utf-8")
+                # Conversation ids are user-chosen log directory names, so a
+                # reused output_dir may hold the user's own {conv_id}.md.
+                # Only overwrite files this exporter wrote.
+                if out_file.exists() and not _is_conversation_export(out_file):
+                    logger.warning(
+                        "Not overwriting %s: it exists and is not a gptme "
+                        "conversation export",
+                        out_file,
+                    )
+                    skipped.append(conv_id)
+                    continue
+                out_file.write_text(
+                    _CONVERSATION_EXPORT_MARKER + "\n" + "\n\n".join(lines),
+                    encoding="utf-8",
+                    newline="\n",
+                )
                 exported += 1
+            else:
+                # A reused output_dir may hold an export from a previous run
+                # (e.g. a conversation that now has no dialogue). Only
+                # remove it if gptme wrote it; the user's own files must survive.
+                if _is_conversation_export(out_file):
+                    out_file.unlink(missing_ok=True)
 
+        skipped_note = (
+            f"\nSkipped {len(skipped)} conversation(s) whose export file in "
+            f"{export_path} is not a gptme export: {', '.join(skipped)}"
+            if skipped
+            else ""
+        )
         if exported == 0:
-            return "No conversation content to index."
+            return f"No conversation content to index.{skipped_note}"
 
         result = _run_rag_cmd(["gptme-rag", "index", str(export_path)])
-        return f"Indexed {exported} conversations.\n{result.stdout.strip()}"
+        return (
+            f"Indexed {exported} conversations.{skipped_note}\n{result.stdout.strip()}"
+        )
     finally:
         if cleanup:
             shutil.rmtree(export_path, ignore_errors=True)

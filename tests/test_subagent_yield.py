@@ -737,6 +737,7 @@ CONTINUATION_CHILD = textwrap.dedent(
 )
 
 
+@pytest.mark.slow
 def test_real_subprocess_yield_survives_parent_restart(tmp_path, monkeypatch):
     """Artifact → yield → blocked_external → restart → continue the same conversation."""
     logdir = tmp_path / "conv"
@@ -857,6 +858,7 @@ def _run_to_deadline(logdir: Path, payload: dict | None, **kwargs) -> ReturnType
         return _subagent_results["yielder"]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("child_commits_before_popen_returns", [False, True])
 def test_real_subprocess_timeout_reports_checkpoint_from_this_attempt(
     tmp_path, monkeypatch, child_commits_before_popen_returns
@@ -887,6 +889,7 @@ def test_real_subprocess_timeout_reports_checkpoint_from_this_attempt(
     assert str(tmp_path / CHECKPOINT_FILENAME) in text
 
 
+@pytest.mark.slow
 def test_real_subprocess_timeout_labels_earlier_attempt_checkpoint(
     tmp_path, monkeypatch
 ):
@@ -902,6 +905,7 @@ def test_real_subprocess_timeout_labels_earlier_attempt_checkpoint(
     assert (tmp_path / CHECKPOINT_FILENAME).read_bytes() == before
 
 
+@pytest.mark.slow
 def test_real_subprocess_timeout_without_checkpoint_manufactures_none(tmp_path):
     result = _run_to_deadline(tmp_path, None)
 

@@ -8,8 +8,7 @@ import atexit
 import tempfile
 from contextlib import suppress
 from pathlib import Path
-
-from PIL import Image, ImageOps
+from typing import TYPE_CHECKING
 
 from ..message import Message
 from ..util.workspace import current_workspace, resolve_in_workspace
@@ -17,6 +16,9 @@ from .base import (
     ToolFunction,
     ToolSpec,
 )
+
+if TYPE_CHECKING:
+    import PIL.Image
 
 # Track temp files for cleanup on exit
 _temp_files: list[Path] = []
@@ -68,8 +70,10 @@ def _vision_path_denied(path: Path) -> str | None:
     )
 
 
-def view_image(image_path: "Path | str | Image.Image") -> Message:
+def view_image(image_path: "Path | str | PIL.Image.Image") -> Message:
     """View an image. Large images (>1MB) will be automatically scaled down."""
+    from PIL import Image, ImageOps
+
     # Handle PIL Image objects
     if isinstance(image_path, Image.Image):
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
@@ -236,16 +240,15 @@ Use vision when you have a local image file (screenshot, photo, diagram, chart,
 or plot) that needs visual inspection or analysis. Prefer vision over guessing
 from filenames — pass the actual pixels to the model.
 
-Do **not** use vision for:
 {% if tools: read, browser %}
-- Images at a URL — fetch with `read` or visit with `browser` instead
+Do **not** use vision for images at a URL — fetch with `read` or visit with `browser` instead.
 {% elif tools: read %}
-- Images at a URL — fetch with `read` first, then pass the local path
+Do **not** use vision for images at a URL — fetch with `read` first, then pass the local path.
 {% elif tools: browser %}
-- Images at a URL — visit with `browser` instead
+Do **not** use vision for images at a URL — visit with `browser` instead.
 {% endif %}
 {% if tools: screenshot %}
-- Taking a new screenshot — use the `screenshot` tool, then pass the path to vision
+Do **not** use vision to take a new screenshot — use the `screenshot` tool, then pass the path to vision.
 {% endif %}
 
 Use the `view_image` Python function with `ipython` tool to view an image file.

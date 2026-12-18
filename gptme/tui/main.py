@@ -22,11 +22,16 @@ from ..config import setup_config_from_cli
 from ..dirs import get_logs_dir
 from ..init import init, init_logging
 from ..logmanager import LogManager
+from ..logmanager.manager import UnreadableConversationError
 from ..message import set_output_format
 from ..prompts import get_prompt
 from ..tools import get_tools
 from ..util.auto_naming import generate_conversation_id
-from ..util.multiprompt import group_prompt_args
+from ..util.conversation_ids import (
+    conversation_id_error,
+    conversation_id_lookup_error,
+)
+from ..util.multiprompt import group_prompt_args, parse_args_keeping_dash_text
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +40,15 @@ def _get_logdir(name: str) -> Path:
     logs_dir = get_logs_dir()
     if name == "random":
         name = generate_conversation_id(name="random", logs_dir=logs_dir)
+    elif conversation_id_lookup_error(name) is None and (logs_dir / name).is_dir():
+        # An existing chat opens under the looser lookup rule: older TUI
+        # versions created names (joined emoji, ``draft..notes``) that the
+        # naming rule below rejects.
+        return logs_dir / name
+    elif error := conversation_id_error(name):
+        # Same rule as ``gptme --name``; without it ``--name ../x`` created a
+        # directory outside the logs dir.
+        raise click.UsageError(f"Invalid --name {name!r}: {error}")
     logdir = logs_dir / name
     logdir.mkdir(parents=True, exist_ok=True)
     return logdir
@@ -42,6 +56,8 @@ def _get_logdir(name: str) -> Path:
 
 def _get_logdir_resume(name: str) -> Path:
     """Get the named conversation, which must exist."""
+    if error := conversation_id_lookup_error(name):
+        raise click.UsageError(f"Invalid conversation name {name!r}: {error}")
     logdir = get_logs_dir() / name
     if not (logdir / "conversation.jsonl").exists():
         raise click.UsageError(f"No conversation named '{name}' to resume.")
@@ -315,6 +331,9 @@ def _current_dir() -> Path:
 
 class _TuiCommand(click.Command):
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        return parse_args_keeping_dash_text(self, ctx, args, self._parse_args)
+
+    def _parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         """Reject unknown options before the first prompt, like ``gptme`` does.
 
         Option-like text after the first prompt (or ``--``) stays prompt text.
@@ -473,7 +492,10 @@ def main(
 
     try:
         manager = LogManager.load(logdir, initial_msgs=initial_msgs, create=True)
-    except RuntimeError as e:  # e.g. the conversation is open in another process
+    except (RuntimeError, UnreadableConversationError) as e:
+        # RuntimeError: e.g. the conversation is open in another process.
+        # UnreadableConversationError (a ValueError): the transcript has bytes
+        # but no readable rows; it was left untouched.
         raise click.ClickException(str(e)) from e
     os.chdir(workspace_path)
 

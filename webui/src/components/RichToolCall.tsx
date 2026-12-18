@@ -24,7 +24,7 @@ import {
   isKnownTool,
 } from '@/utils/toolCallParser';
 import { CodeDisplay } from '@/components/CodeDisplay';
-import { detectToolLanguage } from '@/utils/highlightUtils';
+import { ToolPreview } from './ToolPreview';
 
 /**
  * Map tool names to Lucide icons. Covers all common gptme tools.
@@ -86,11 +86,7 @@ export const RichToolCall: FC<RichToolCallProps> = ({
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
   const category = getToolCategory(toolUse.tool);
   const summary = getToolSummary(toolUse);
-  const language = detectToolLanguage(
-    toolUse.tool,
-    toolUse.args ?? undefined,
-    toolUse.content ?? undefined
-  );
+
   const Icon = getToolIcon(toolUse.tool);
   const borderClass = CATEGORY_BORDER_ONLY[category];
 
@@ -105,21 +101,14 @@ export const RichToolCall: FC<RichToolCallProps> = ({
 
   return (
     <div className="my-2">
-      <div
-        className={`rounded-md border bg-card ${borderClass} border-l-4`}
-        role="button"
-        tabIndex={0}
-        onClick={() => setIsExpanded(!isExpanded)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            setIsExpanded(!isExpanded);
-          }
-        }}
-        aria-expanded={isExpanded}
-      >
-        {/* Summary header */}
-        <div className="flex items-center gap-2 px-3 py-2">
+      <div className={`rounded-md border bg-card ${borderClass} border-l-4`}>
+        {/* Only the header toggles the card; preview controls remain independent. */}
+        <button
+          type="button"
+          className="flex w-full items-center gap-2 px-3 py-2 text-left"
+          onClick={() => setIsExpanded(!isExpanded)}
+          aria-expanded={isExpanded}
+        >
           {isExpanded ? (
             <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           ) : (
@@ -134,7 +123,7 @@ export const RichToolCall: FC<RichToolCallProps> = ({
             </span>
           )}
           {statusBadge}
-        </div>
+        </button>
 
         {/* Expandable details */}
         {isExpanded && (
@@ -155,17 +144,7 @@ export const RichToolCall: FC<RichToolCallProps> = ({
               )}
 
             {/* Content / code body */}
-            {toolUse.content && toolUse.content.trim().length > 0 && (
-              <div className="space-y-1">
-                <span className="text-xs font-medium text-muted-foreground">Content:</span>
-                <CodeDisplay
-                  code={toolUse.content}
-                  maxHeight="300px"
-                  showLineNumbers={true}
-                  language={language}
-                />
-              </div>
-            )}
+            <ToolPreview toolUse={toolUse} />
           </div>
         )}
       </div>

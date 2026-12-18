@@ -1,0 +1,137 @@
+import '@testing-library/jest-dom';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { StepPanel, countLines } from '../StepPanel';
+import { conversations$ } from '@/stores/conversations';
+import {
+  openStepInPanel,
+  rightSidebarActiveTab$,
+  rightSidebarVisible$,
+  selectedStep$,
+  selectedToolBlock$,
+  stepGroupMembers$,
+} from '@/stores/sidebar';
+
+jest.mock('../ChatMessage', () => ({
+  ChatMessage: ({
+    message$,
+    messageIndex,
+    conversationId,
+    serverId,
+  }: {
+    message$: { content: { get: () => string } };
+    messageIndex: number;
+    conversationId: string;
+    serverId?: string;
+  }) => (
+    <div
+      data-testid={`msg-${messageIndex}`}
+      data-conversation={conversationId}
+      data-server={serverId}
+    >
+      {message$.content.get()}
+    </div>
+  ),
+}));
+
+describe('StepPanel', () => {
+  beforeEach(() => {
+    selectedStep$.set(null);
+    selectedToolBlock$.set(null);
+    stepGroupMembers$.set({});
+    conversations$.set(new Map());
+  });
+
+  it('openStepInPanel selects the group and shows the step tab', () => {
+    rightSidebarVisible$.set(false);
+    openStepInPanel('c1', 4);
+    expect(selectedStep$.get()).toEqual({ conversationId: 'c1', groupId: 4 });
+    expect(rightSidebarVisible$.get()).toBe(true);
+    expect(rightSidebarActiveTab$.get()).toBe('step');
+  });
+
+  it('shows a selected tool block and closing clears it', () => {
+    selectedToolBlock$.set({
+      conversationId: 'c1',
+      blockIndex: 0,
+      lang: 'result',
+      text: 'first\nsecond',
+    });
+    render(<StepPanel conversationId="c1" />);
+    expect(screen.getByText('Tool output — result')).toBeInTheDocument();
+    expect(screen.getByTestId('step-panel-tool-block')).toHaveTextContent('first');
+    expect(screen.getByText('2 lines')).toBeInTheDocument();
+    screen.getByRole('button', { name: 'Close' }).click();
+    expect(selectedToolBlock$.get()).toBeNull();
+  });
+
+  it.each([
+    ['', 0],
+    ['one', 1],
+    ['a\nb', 2],
+    ['a\nb\n', 2],
+    ["cat <<'EOF'\na; b\nEOF\nprintf done\n", 4],
+    ['a\n\n', 2],
+    ['a\n\n\n', 3],
+  ])('countLines(%j) is %i (a terminal newline is not an extra line)', (text, n) => {
+    expect(countLines(text)).toBe(n);
+  });
+
+  it.each([
+    ['first\nsecond\n', 2],
+    ["cat <<'EOF'\na; b\nEOF\nprintf done\n", 4],
+    ['first\nsecond\n\n', 3],
+  ])('counts %j as %i lines while preserving preview and Copy bytes', async (text, n) => {
+    // Avoid mounting Radix's hover scrollbar: jsdom has no ResizeObserver.
+    const user = userEvent.setup({ skipHover: true });
+    const writeText = jest.spyOn(navigator.clipboard, 'writeText');
+    selectedToolBlock$.set({ conversationId: 'c1', blockIndex: 0, lang: 'result', text });
+    render(<StepPanel conversationId="c1" />);
+    expect(screen.getByText(`${n} lines`)).toBeInTheDocument();
+    expect(screen.getByTestId('step-panel-tool-block').querySelector('pre')?.textContent).toBe(
+      text
+    );
+    await user.click(screen.getByRole('button', { name: 'Copy output' }));
+    expect(writeText).toHaveBeenCalledWith(text);
+  });
+
+  it('shows an empty state when nothing is selected', () => {
+    render(<StepPanel conversationId="c1" />);
+    expect(screen.getByText(/Select a step/)).toBeInTheDocument();
+  });
+
+  it('renders the selected group members at their window-relative log positions', () => {
+    conversations$.set('c1', {
+      data: {
+        id: 'c1',
+        log: [
+          { role: 'user', content: 'older' },
+          { role: 'assistant', content: 'step A' },
+          { role: 'system', content: 'result A' },
+          { role: 'assistant', content: 'final' },
+        ],
+      },
+      logOffset: 10,
+    } as never);
+    stepGroupMembers$['c1'].set({ 11: [11, 12] });
+    selectedStep$.set({ conversationId: 'c1', groupId: 11 });
+    render(<StepPanel conversationId="c1" />);
+    expect(screen.getByTestId('msg-11')).toHaveTextContent('step A');
+    expect(screen.getByTestId('msg-12')).toHaveTextContent('result A');
+    expect(screen.queryByTestId('msg-13')).not.toBeInTheDocument();
+  });
+
+  it('follows the clicked split-pane conversation and its server, not the layout conversation', () => {
+    conversations$.set('c2', {
+      data: { id: 'c2', log: [{ role: 'assistant', content: 'Second pane step' }] },
+      logOffset: 1,
+      serverId: 'secondary',
+    } as never);
+    stepGroupMembers$['c2'].set({ 1: [1] });
+    openStepInPanel('c2', 1);
+    render(<StepPanel conversationId="c1" />);
+    expect(screen.getByTestId('msg-1')).toHaveTextContent('Second pane step');
+    expect(screen.getByTestId('msg-1')).toHaveAttribute('data-conversation', 'c2');
+    expect(screen.getByTestId('msg-1')).toHaveAttribute('data-server', 'secondary');
+  });
+});

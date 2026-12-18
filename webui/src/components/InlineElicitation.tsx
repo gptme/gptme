@@ -184,7 +184,9 @@ export function InlineElicitation({
 
               <div className="space-y-3 p-3">
                 {pending.description && (
-                  <p className="text-xs text-muted-foreground">{pending.description}</p>
+                  <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                    {pending.description}
+                  </p>
                 )}
 
                 {pending.type === 'choice' && (

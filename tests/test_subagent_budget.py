@@ -7,17 +7,25 @@ All tests are pure-unit (no LLM calls, no subprocess spawning).
 import threading
 import time
 from dataclasses import asdict
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
+from gptme.tools.subagent import batch
 from gptme.tools.subagent.batch import (
     BatchJob,
     subagent_batch,
     subagent_parallel,
     subagent_pipeline,
 )
-from gptme.tools.subagent.types import ReturnType, SubagentBudget
+from gptme.tools.subagent.types import (
+    ReturnType,
+    Subagent,
+    SubagentBudget,
+    _subagents,
+    _subagents_lock,
+)
 
 # ---------------------------------------------------------------------------
 # SubagentBudget unit tests
@@ -795,6 +803,7 @@ class TestSubagentParallelMaxConcurrent:
         assert any(r["status"] == "failure" for r in results)
         assert "slow" in cancelled_ids
 
+    @pytest.mark.slow
     def test_timeout_cancels_inflight_agents(self):
         """Overall timeout cancels in-flight agents via subagent_cancel() and
         stops queued workers from starting, rather than letting them run to their
@@ -846,6 +855,7 @@ class TestSubagentParallelMaxConcurrent:
             f"Unexpected statuses: {statuses}"
         )
 
+    @pytest.mark.slow
     def test_timeout_does_not_block_shutdown(self):
         """Non-blocking shutdown: subagent_parallel returns shortly after the
         overall timeout even when a worker's subagent_wait() hasn't returned yet.
@@ -889,6 +899,139 @@ class TestSubagentParallelMaxConcurrent:
         # Should return within 2× the overall timeout, not wait for the 5s worker
         assert elapsed < 3.0, f"shutdown blocked for {elapsed:.1f}s (expected <3s)"
         assert results[0]["status"] in {"timeout", "cancelled"}
+
+    @pytest.mark.slow
+    def test_max_concurrent_timeout_reports_timeout_and_cancels(self, tmp_path):
+        """A capped agent that exceeds the overall timeout reports "timeout" and
+        is cancelled, matching the uncapped path.
+
+        Regression for the capped path calling subagent_wait() with a rounded-down
+        timeout: the worker's wait expired before the outer deadline, the live
+        agent's "running" status was stored as the final result, and the timeout
+        handler that cancels never ran.
+        """
+        spawned: dict[str, tuple[Subagent, threading.Event]] = {}
+        cancelled_ids: list[str] = []
+        real_cancel = batch.subagent_cancel
+
+        def fake_subagent(agent_id, prompt, **kwargs):
+            stop = threading.Event()
+            thread = threading.Thread(target=lambda: stop.wait(30), daemon=True)
+            logdir = tmp_path / agent_id
+            logdir.mkdir()
+            sa = Subagent(
+                agent_id=agent_id,
+                prompt=prompt,
+                thread=thread,
+                logdir=logdir,
+                model=None,
+            )
+            with _subagents_lock:
+                _subagents.append(sa)
+            thread.start()
+            spawned[agent_id] = (sa, stop)
+
+        def spy_cancel(agent_id):
+            cancelled_ids.append(agent_id)
+            return real_cancel(agent_id)
+
+        try:
+            with (
+                patch.object(batch, "subagent", side_effect=fake_subagent),
+                patch.object(batch, "subagent_cancel", side_effect=spy_cancel),
+            ):
+                start = time.monotonic()
+                results = subagent_parallel(
+                    [("slow-capped", "task")], timeout=3, max_concurrent=2
+                )
+                elapsed = time.monotonic() - start
+
+            result = results[0]
+            sa = spawned["slow-capped"][0]
+            assert result["status"] == "timeout", (
+                f"expected timeout, got status={result['status']!r} "
+                f"result={result['result']!r} after {elapsed:.1f}s"
+            )
+            assert result["result"] == "Timed out after 3s"
+            assert "slow-capped" in cancelled_ids, "timed-out agent was not cancelled"
+            assert sa.status().status == "cancelled"
+        finally:
+            for _, stop in spawned.values():
+                stop.set()
+            for sa, _ in spawned.values():
+                if sa.thread is not None:
+                    sa.thread.join(timeout=5)
+
+    @pytest.mark.parametrize("worker_first", [True, False])
+    def test_timeout_race_cancels_agent_once(self, worker_first):
+        """Worker cleanup and the outer sweep must neither miss nor double-cancel."""
+        caller = threading.current_thread()
+        waiting = threading.Event()
+        release_wait = threading.Event()
+        worker_cleanup = threading.Event()
+        caller_returned = threading.Event()
+        worker_futures = []
+
+        class PausingInflightLock:
+            def __init__(self):
+                self.lock = threading.Lock()
+
+            def __enter__(self):
+                self.lock.acquire()
+
+            def __exit__(self, *_):
+                self.lock.release()
+                if worker_first and threading.current_thread() is not caller:
+                    if release_wait.is_set():
+                        # Force the outer sweep between deregistering the
+                        # timed-out worker's ID and any later cancellation.
+                        worker_cleanup.set()
+                        assert caller_returned.wait(timeout=5)
+
+        # The capped batch creates the results, in-flight, then budget lock.
+        locks = iter((threading.Lock(), PausingInflightLock(), threading.Lock()))
+
+        def wait_running(*args, **kwargs):
+            waiting.set()
+            assert release_wait.wait(timeout=5)
+            return {"status": "running", "result": None}
+
+        def expire_outer_wait(futures, *, timeout):
+            worker_futures.extend(futures)
+            assert waiting.wait(timeout=5)
+            if worker_first:
+                release_wait.set()
+                assert worker_cleanup.wait(timeout=5)
+            raise batch.FuturesTimeoutError
+
+        def monotonic():
+            return 20 if release_wait.is_set() else 0
+
+        with (
+            patch.object(
+                batch,
+                "threading",
+                SimpleNamespace(Lock=locks.__next__, Event=threading.Event),
+            ),
+            patch.object(batch, "time", SimpleNamespace(monotonic=monotonic)),
+            patch.object(batch, "as_completed", side_effect=expire_outer_wait),
+            patch.object(batch, "subagent"),
+            patch.object(batch, "subagent_wait", side_effect=wait_running),
+            patch.object(batch, "subagent_cancel") as cancel,
+        ):
+            try:
+                results = subagent_parallel(
+                    [("race", "task")], timeout=10, max_concurrent=1
+                )
+                assert results[0]["status"] == "timeout"
+                cancel.assert_called_once_with("race")
+            finally:
+                caller_returned.set()
+                release_wait.set()
+                for future in worker_futures:
+                    future.result(timeout=5)
+
+        cancel.assert_called_once_with("race")
 
     def test_cancel_on_failure_race_between_check_and_inflight_registration(self):
         """cancel_on_failure race: an agent spawns after the initial cancel_event check
@@ -934,3 +1077,92 @@ class TestSubagentParallelMaxConcurrent:
         assert "success" not in statuses_list, (
             f"slow-spawner should have been cancelled, got statuses: {statuses_list}"
         )
+
+    @pytest.mark.parametrize("fail_during", ["spawn", "wait"])
+    def test_capped_failure_sweep_releases_other_workers(self, fail_during):
+        """A failed cancellation must not stop the sweep of registered siblings."""
+        siblings = {"first": threading.Event(), "second": threading.Event()}
+        released = threading.Event()
+
+        def fail():
+            assert all(entered.wait(timeout=5) for entered in siblings.values())
+            raise RuntimeError(f"{fail_during} failed")
+
+        def spawn(agent_id, **kwargs):
+            if agent_id == "failing" and fail_during == "spawn":
+                fail()
+
+        def wait(agent_id, **kwargs):
+            if agent_id == "failing":
+                fail()
+            siblings[agent_id].set()
+            assert released.wait(timeout=5)
+            return {"status": "cancelled", "result": "cancelled"}
+
+        # Every cancellation must be attempted regardless of order or errors.
+        cancelled = set()
+
+        def cancel(agent_id):
+            cancelled.add(agent_id)
+            if siblings.keys() <= cancelled:
+                released.set()
+            raise RuntimeError("cancel receipt failed")
+
+        with (
+            patch.object(batch, "subagent", side_effect=spawn),
+            patch.object(batch, "subagent_wait", side_effect=wait),
+            patch.object(batch, "subagent_cancel", side_effect=cancel),
+        ):
+            results = subagent_parallel(
+                [("first", "p1"), ("second", "p2"), ("failing", "p3")],
+                max_concurrent=3,
+                cancel_on_failure=True,
+                timeout=10,
+            )
+
+        assert [r["status"] for r in results] == ["cancelled", "cancelled", "failure"]
+        assert results[-1]["result"] == f"{fail_during} failed"
+        assert cancelled == (
+            {*siblings, "failing"} if fail_during == "wait" else set(siblings)
+        )
+
+    @pytest.mark.parametrize("cancel_raises", [False, True])
+    def test_capped_cancels_late_spawn_after_sweep(self, cancel_raises):
+        """A job still starting during the sweep cancels itself once it registers."""
+        starting = threading.Event()
+        finish_spawn = threading.Event()
+        worker_futures = []
+
+        def spawn(**kwargs):
+            starting.set()
+            assert finish_spawn.wait(timeout=5)
+
+        def expire_caller(futures, *, timeout):
+            worker_futures.extend(futures)
+            assert starting.wait(timeout=5)
+            raise batch.FuturesTimeoutError
+
+        with (
+            patch.object(batch, "as_completed", side_effect=expire_caller),
+            patch.object(batch, "subagent", side_effect=spawn),
+            patch.object(batch, "subagent_wait") as wait,
+            patch.object(
+                batch,
+                "subagent_cancel",
+                side_effect=RuntimeError("cancel failed") if cancel_raises else None,
+            ) as cancel,
+        ):
+            try:
+                results = subagent_parallel(
+                    [("late-spawn", "task")], timeout=10, max_concurrent=1
+                )
+                assert results[0]["status"] == "timeout"
+                cancel.assert_not_called()
+            finally:
+                finish_spawn.set()
+                for future in worker_futures:
+                    future.result(timeout=5)
+
+        assert worker_futures[0].result()[1]["status"] == "cancelled"
+        cancel.assert_called_once_with("late-spawn")
+        wait.assert_not_called()

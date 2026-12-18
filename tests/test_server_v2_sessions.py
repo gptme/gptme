@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 # Skip if flask not installed
 pytest.importorskip(
@@ -62,6 +63,123 @@ def conv_pair(client: FlaskClient):
     conv1 = create_conversation(client)
     conv2 = create_conversation(client)
     return conv1, conv2
+
+
+class TestSteerValidation:
+    @pytest.mark.parametrize(
+        "body", [[], None, {}, {"content": 7}, {"content": " "}, {"content": "/help"}]
+    )
+    def test_bad_body(self, conv, client: FlaskClient, body):
+        response = client.post(
+            f"/api/v2/conversations/{conv['conversation_id']}/steer", json=body
+        )
+        assert response.status_code == 400
+
+    def test_new_message_keeps_undelivered_steer_first(self, conv, client: FlaskClient):
+        from gptme.dirs import get_logs_dir
+        from gptme.prompt_queue import queue_prompt
+
+        cid = conv["conversation_id"]
+        queue_prompt(get_logs_dir() / cid, "earlier steer", steer=True)
+        response = client.post(
+            f"/api/v2/conversations/{cid}",
+            json={"role": "user", "content": "next message"},
+        )
+        assert response.status_code == 200
+        history = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
+        assert [m["content"] for m in history if m["role"] == "user"][-2:] == [
+            "earlier steer",
+            "next message",
+        ]
+
+    def test_final_reply_delivers_steer_despite_revoked_worker(
+        self, conv, client: FlaskClient, tmp_path, monkeypatch
+    ):
+        """Fast regression: no-api PR CI must exercise the old-epoch path too."""
+        from datetime import datetime, timedelta, timezone
+
+        from gptme.dirs import get_logs_dir
+        from gptme.message import Message
+        from gptme.prompt_queue import drain_steer_prompts, queue_prompt
+        from gptme.server import session_step
+
+        monkeypatch.chdir(tmp_path)
+        cid = conv["conversation_id"]
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        started_before = datetime.now(timezone.utc)
+        old_generation = started_before - timedelta(hours=1)
+        session.step_seq = 2
+        session.generating = True
+        session.generating_since = old_generation
+        session.generating_branch = "main"
+        session._executing_tools.add("revoked-worker")
+        session._executing_tool_epochs["revoked-worker"] = 1
+
+        def reply(*args, **kwargs):
+            queue_prompt(get_logs_dir() / cid, "steer after reply", steer=True)
+            return iter(["First answer."])
+
+        with (
+            patch.object(session_step, "_stream", side_effect=reply),
+            patch.object(session_step, "prepare_execution_environment"),
+            patch.object(session_step, "trigger_hook", return_value=[]),
+            patch.object(
+                session_step,
+                "prepare_messages",
+                return_value=[Message("user", "start")],
+            ),
+            patch.object(session_step, "_try_auto_name_and_notify"),
+            patch.object(session_step, "start_cwd"),
+            patch.object(
+                session_step, "_start_step_thread", return_value=True
+            ) as start,
+            patch("gptme.llm.models.set_default_model"),
+            patch("gptme.model_attestation.record_runtime_selection"),
+        ):
+            session_step.step(cid, session, "mock/model", tmp_path, step_seq=2)
+        assert start.call_count == 1
+        assert start.call_args.kwargs["step_seq"] == 3
+        assert session.generating_since is not None
+        assert session.generating_since >= started_before
+        assert not drain_steer_prompts(get_logs_dir() / cid)
+        history = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
+        assert history[-1]["content"] == "steer after reply"
+
+    def test_missing_conversation(self, client: FlaskClient):
+        response = client.post(
+            "/api/v2/conversations/not-a-real-conversation/steer",
+            json={"content": "hello"},
+        )
+        assert response.status_code == 404
+
+    def test_invalid_conversation_id(self, client: FlaskClient):
+        response = client.post(
+            "/api/v2/conversations/../steer", json={"content": "hello"}
+        )
+        assert response.status_code == 400
+
+    @pytest.mark.parametrize("current_epoch", [False, True])
+    def test_executing_tool_must_own_epoch(
+        self, conv, client: FlaskClient, current_epoch
+    ):
+        from gptme.dirs import get_logs_dir
+        from gptme.prompt_queue import drain_steer_prompts
+
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        session._executing_tools.add("worker")
+        session._executing_tool_branches["worker"] = "main"
+        session._executing_tool_epochs["worker"] = session.step_seq - int(
+            not current_epoch
+        )
+        response = client.post(
+            f"/api/v2/conversations/{conv['conversation_id']}/steer",
+            json={"content": "hello"},
+        )
+        assert response.status_code == (200 if current_epoch else 409)
+        prompts = drain_steer_prompts(get_logs_dir() / conv["conversation_id"])
+        assert bool(prompts) == current_epoch
 
 
 # --- Cross-conversation ownership tests ---
@@ -240,6 +358,7 @@ class TestInterruptNonexistentConversation:
 class TestStepEndpoint:
     """Test POST /api/v2/conversations/<id>/step validation."""
 
+    @pytest.mark.slow
     @pytest.mark.parametrize("peer_session", [False, True])
     def test_step_supersedes_unanswered_approvals(
         self, conv, client: FlaskClient, peer_session
@@ -334,6 +453,55 @@ class TestStepEndpoint:
         snapshot = cast(ToolStateEvent, events[-1])
         assert [tool["tool_id"] for tool in snapshot["pending_tools"]] == ["approval"]
         assert snapshot["generating"] is True
+
+    def test_snapshots_list_executing_tools_across_sessions(
+        self, conv, client: FlaskClient
+    ):
+        """Both snapshots name every executing tool, whichever session runs it."""
+        conversation_id = conv["conversation_id"]
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        peer = SessionManager.create_session(conversation_id)
+        session._executing_tools.add("run-a")
+        peer._executing_tools.update({"run-b", "revoked"})
+        peer._revoked_tools.add("revoked")
+        try:
+            cursor = session.events_count
+            client.post(f"/api/v2/conversations/{conversation_id}/events/refresh")
+            events, _ = session.read_events(cursor)
+            (snapshot,) = [e for e in events if e["type"] == "tool_state"]
+            assert cast("dict", snapshot)["executing_tools"] == ["run-a", "run-b"]
+
+            stream = client.get(
+                f"/api/v2/conversations/{conversation_id}/events"
+                f"?session_id={session.id}",
+                buffered=False,
+            )
+            try:
+                connected = json.loads(
+                    next(stream.iter_encoded()).decode().removeprefix("data: ")
+                )
+            finally:
+                stream.close()
+            assert connected["type"] == "connected"
+            assert connected["executing_tools"] == ["run-a", "run-b"]
+        finally:
+            session._executing_tools.clear()
+            peer._executing_tools.clear()
+            peer._revoked_tools.clear()
+
+    def test_snapshots_report_empty_executing_set_when_idle(
+        self, conv, client: FlaskClient
+    ):
+        """An empty list is authoritative: nothing is running."""
+        conversation_id = conv["conversation_id"]
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        cursor = session.events_count
+        client.post(f"/api/v2/conversations/{conversation_id}/events/refresh")
+        events, _ = session.read_events(cursor)
+        (snapshot,) = [e for e in events if e["type"] == "tool_state"]
+        assert cast("dict", snapshot)["executing_tools"] == []
 
     def test_missing_session_id(self, conv, client: FlaskClient):
         """Step without session_id returns 400."""
@@ -447,6 +615,42 @@ class TestStepEndpoint:
         assert data is not None
         assert "model" in data["error"]
         assert session.generating is False
+
+    def test_unroutable_model_rejected_and_not_saved(self, conv, client: FlaskClient):
+        """An unknown provider gets 400 and is not saved (gptme/gptme#6193).
+
+        Saving it would make every later step fail on the stored model.
+        """
+        cid = conv["conversation_id"]
+        response = client.post(
+            f"/api/v2/conversations/{cid}/step",
+            json={"session_id": conv["session_id"], "model": "nonexistent/zz"},
+        )
+
+        assert response.status_code == 400
+        data = response.get_json()
+        assert data == {"error": "Unknown provider: nonexistent"}
+        saved = client.get(f"/api/v2/conversations/{cid}/config").get_json()
+        assert saved["chat"].get("model") != "nonexistent/zz"
+
+    def test_stored_unroutable_model_returns_400(self, conv, client: FlaskClient):
+        """A model already stored on the conversation gets 400, not a worker 500."""
+        from gptme.config import ChatConfig
+        from gptme.dirs import get_logs_dir
+
+        cid = conv["conversation_id"]
+        logdir = get_logs_dir() / cid
+        cfg = ChatConfig.load_or_create(logdir, ChatConfig())
+        cfg.model = "nonexistent/zz"
+        cfg.save()
+
+        response = client.post(
+            f"/api/v2/conversations/{cid}/step",
+            json={"session_id": conv["session_id"]},
+        )
+
+        assert response.status_code == 400
+        assert response.get_json() == {"error": "Unknown provider: nonexistent"}
 
     def test_no_model_returns_400(self, conv, client: FlaskClient):
         """Step without model when no default model set returns 400."""
@@ -754,7 +958,7 @@ class TestStepEndpoint:
                 return_value=[Message("user", "test")],
             ),
             patch("gptme.server.session_step._try_auto_name_and_notify"),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -815,7 +1019,7 @@ class TestStepEndpoint:
                 return_value=[Message("user", "test")],
             ),
             patch("gptme.server.session_step._try_auto_name_and_notify"),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -1025,6 +1229,53 @@ class TestInterruptEndpoint:
         assert session.generating is False
         assert len(session.pending_tools) == 0
 
+    def test_idle_acp_sibling_does_not_block_steering(self, conv, client: FlaskClient):
+        cid = conv["conversation_id"]
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        session.use_acp = True
+        sibling = SessionManager.create_session(cid)
+        sibling.generating = True
+        sibling.generating_branch = "main"
+        response = client.post(
+            f"/api/v2/conversations/{cid}/steer", json={"content": "change course"}
+        )
+        assert response.status_code == 200
+
+    def test_interrupt_persists_steer_before_unlocking(self, conv, client: FlaskClient):
+        """A replacement step must not load a snapshot before steer preservation."""
+        from contextlib import contextmanager
+
+        from gptme.dirs import get_logs_dir
+        from gptme.logmanager import LogManager
+        from gptme.prompt_queue import queue_prompt
+
+        cid = conv["conversation_id"]
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        session.generating = True
+        queue_prompt(get_logs_dir() / cid, "keep this steer", steer=True)
+        real_lock = SessionManager.conversation_lock
+        released = []
+
+        @contextmanager
+        def observe_unlock(conversation_id):
+            with real_lock(conversation_id):
+                yield
+                if conversation_id == cid and not session.generating:
+                    log = LogManager.load(cid, lock=False).log.messages
+                    released.append(any(m.content == "keep this steer" for m in log))
+
+        with patch.object(
+            SessionManager, "conversation_lock", side_effect=observe_unlock
+        ):
+            response = client.post(
+                f"/api/v2/conversations/{cid}/interrupt",
+                json={"session_id": session.id},
+            )
+        assert response.status_code == 200
+        assert released and all(released)
+
     @pytest.mark.parametrize("generating", [False, True])
     def test_interrupt_cancels_pending_elicitations(
         self, conv_pair, client: FlaskClient, generating: bool
@@ -1190,7 +1441,7 @@ class TestInterruptEndpoint:
                 return_value=[Message("user", "test")],
             ),
             patch("gptme.server.session_step._try_auto_name_and_notify"),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -1297,7 +1548,7 @@ class TestInterruptEndpoint:
                 return_value=[Message("user", "test")],
             ),
             patch("gptme.server.session_step._try_auto_name_and_notify"),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -1383,7 +1634,7 @@ class TestInterruptEndpoint:
                 "gptme.server.session_step.prepare_messages",
                 return_value=[Message("user", "test")],
             ),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -1556,7 +1807,7 @@ class TestInterruptEndpoint:
                 "gptme.server.session_step._try_auto_name_and_notify",
                 side_effect=auto_name,
             ),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -1729,7 +1980,7 @@ class TestInterruptEndpoint:
                 return_value=[Message("user", "test")],
             ),
             patch("gptme.server.session_step._try_auto_name_and_notify"),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -3138,6 +3389,114 @@ class TestRerunEndpoint:
         finally:
             session.pending_tools.clear()
 
+    def test_rerun_initializes_tools_before_taking_locks(
+        self, conv: dict[str, str], client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from gptme import tools
+
+        conversation_id = conv["conversation_id"]
+        url = f"/api/v2/conversations/{conversation_id}"
+        added = client.post(
+            url, json={"role": "assistant", "content": "```shell\necho hi\n```"}
+        )
+        assert added.status_code == 200
+
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        conversation_lock = SessionManager.conversation_lock(conversation_id)
+        init_tools = tools.init_tools
+        lock_states: list[tuple[bool, bool]] = []
+
+        def check_locks() -> None:
+            conversation_free = conversation_lock.acquire(blocking=False)
+            if conversation_free:
+                conversation_lock.release()
+            step_free = session.step_lock.acquire(blocking=False)
+            if step_free:
+                session.step_lock.release()
+            lock_states.append((conversation_free, step_free))
+
+        def verify_unlocked(tool_names: list[str] | None = None) -> None:
+            # The conversation lock is reentrant; probe it on another thread.
+            probe = threading.Thread(target=check_locks, daemon=True)
+            probe.start()
+            probe.join(timeout=2)
+            assert not probe.is_alive()
+            init_tools(tool_names)
+
+        monkeypatch.setattr(tools, "init_tools", verify_unlocked)
+        try:
+            response = client.post(
+                f"{url}/rerun", json={"session_id": conv["session_id"]}
+            )
+            assert response.status_code == 200
+            assert lock_states == [(True, True)]
+        finally:
+            session.pending_tools.clear()
+
+    @pytest.mark.parametrize("changed", [False, True], ids=["unchanged", "changed"])
+    def test_rerun_config_snapshot_before_parsing(
+        self, client: FlaskClient, monkeypatch: pytest.MonkeyPatch, changed: bool
+    ) -> None:
+        from gptme import tools
+        from gptme.config import ChatConfig
+        from gptme.dirs import get_logs_dir
+        from gptme.logmanager import LogManager
+        from gptme.message import Message
+
+        conversation_id = f"test-rerun-snapshot-{uuid.uuid4().hex[:8]}"
+        logdir = get_logs_dir() / conversation_id
+        assistant_text = "Ordinary assistant metadata."
+        manager = LogManager.load(
+            logdir=logdir,
+            initial_msgs=[Message("assistant", assistant_text)],
+            create=True,
+        )
+        manager.write()
+        workspace = logdir / "workspace"
+        workspace.mkdir(exist_ok=True)
+        ChatConfig(_logdir=logdir, workspace=workspace, name="First name").save()
+
+        session = SessionManager.create_session(conversation_id)
+        parser = MagicMock(return_value=iter(()))
+        monkeypatch.setattr(ToolUse, "iter_from_content", parser)
+
+        def update_name() -> None:
+            with SessionManager.conversation_lock(conversation_id), session.step_lock:
+                current = ChatConfig.from_logdir(logdir, create_workspace=False)
+                dataclasses.replace(current, name="Second name").save()
+
+        def initialize(_: list[str] | None = None) -> None:
+            if changed:
+                writer = threading.Thread(target=update_name, daemon=True)
+                writer.start()
+                writer.join(timeout=2)
+                assert not writer.is_alive(), "tool initialization held a writer lock"
+
+        initializer = MagicMock(side_effect=initialize)
+        monkeypatch.setattr(tools, "init_tools", initializer)
+
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/rerun",
+            json={"session_id": session.id},
+        )
+        initializer.assert_called_once()
+        assert not session.pending_tools
+        if changed:
+            assert ChatConfig.from_logdir(logdir).name == "Second name"
+            assert response.status_code == 409
+            assert response.get_json() == {
+                "error": "Conversation config changed while preparing rerun; retry the request",
+                "retry": True,
+            }
+            parser.assert_not_called()
+        else:
+            assert response.status_code == 400
+            assert response.get_json() == {
+                "error": "No tool uses found in the last assistant message"
+            }
+            parser.assert_called_once_with(assistant_text, tool_format_override=None)
+
     def test_rerun_previews_project_mcp_server(
         self, conv, client: FlaskClient, tmp_path: Path
     ):
@@ -3200,6 +3559,66 @@ class TestRerunEndpoint:
             json={"session_id": conv["session_id"]},
         )
         assert response.status_code == 404
+
+    @pytest.mark.slow
+    @pytest.mark.timeout(20)
+    def test_rerun_initializes_tools_in_fresh_request_thread(
+        self, server_thread: int, auth_headers: dict[str, str]
+    ):
+        """Rerun parses tool blocks in a live server's request thread.
+
+        Loaded tools live in ContextVars, so a live server handles this request
+        on a thread that has none loaded. The rerun handler must initialize the
+        conversation's allowlist before parsing, like /step does.
+        """
+        conversation_id = f"test-rerun-tools-{uuid.uuid4().hex[:8]}"
+        url = f"http://localhost:{server_thread}/api/v2/conversations/{conversation_id}"
+
+        created = requests.put(
+            url,
+            headers=auth_headers,
+            json={
+                "prompt": "You are an AI assistant for testing.",
+                "config": {
+                    "chat": {
+                        "tools": ["shell"],
+                        "tool_format": "markdown",
+                        "workspace": "@log",
+                    }
+                },
+            },
+            timeout=5,
+        )
+        assert created.status_code == 200, created.text
+        session_id = created.json()["session_id"]
+
+        added = requests.post(
+            url,
+            headers=auth_headers,
+            json={
+                "role": "assistant",
+                "content": "Let me run that:\n```shell\necho hi\n```",
+            },
+            timeout=5,
+        )
+        assert added.status_code == 200, added.text
+
+        rerun = requests.post(
+            f"{url}/rerun",
+            headers=auth_headers,
+            json={"session_id": session_id},
+            timeout=5,
+        )
+        assert rerun.status_code == 200, rerun.text
+        data = rerun.json()
+        assert data["status"] == "ok"
+        assert len(data["tool_ids"]) == 1
+        session = SessionManager.get_session(session_id)
+        assert session is not None
+        try:
+            assert session.pending_tools[data["tool_ids"][0]].tooluse.tool == "shell"
+        finally:
+            session.pending_tools.clear()
 
 
 # --- Elicit respond endpoint tests ---
@@ -3674,7 +4093,7 @@ def test_step_parses_native_tool_calls_with_conversation_tool_format(
             return_value=[Message("user", "test")],
         ),
         patch("gptme.server.session_step._try_auto_name_and_notify"),
-        patch("gptme.server.session_step.set_workspace_cwd"),
+        patch("gptme.server.session_step.start_cwd"),
         patch(
             "gptme.server.session_step.ChatConfig.load_or_create",
             return_value=MagicMock(
@@ -3744,7 +4163,7 @@ def test_step_collects_all_native_tool_calls_not_just_first(
             return_value=[Message("user", "test")],
         ),
         patch("gptme.server.session_step._try_auto_name_and_notify"),
-        patch("gptme.server.session_step.set_workspace_cwd"),
+        patch("gptme.server.session_step.start_cwd"),
         patch(
             "gptme.server.session_step.ChatConfig.load_or_create",
             return_value=MagicMock(
@@ -3816,7 +4235,7 @@ def test_native_kwargs_tool_pending_sse_and_snapshot_keep_arguments(
             return_value=[Message("user", "test")],
         ),
         patch("gptme.server.session_step._try_auto_name_and_notify"),
-        patch("gptme.server.session_step.set_workspace_cwd"),
+        patch("gptme.server.session_step.start_cwd"),
         patch(
             "gptme.server.session_step.ChatConfig.load_or_create",
             return_value=MagicMock(
@@ -3949,7 +4368,7 @@ def test_memory_step_initial_approval_has_destination(conv, tmp_path, monkeypatc
             return_value=[Message("user", "test")],
         ),
         patch("gptme.server.session_step._try_auto_name_and_notify"),
-        patch("gptme.server.session_step.set_workspace_cwd"),
+        patch("gptme.server.session_step.start_cwd"),
         patch(
             "gptme.server.session_step.ChatConfig.load_or_create",
             return_value=MagicMock(

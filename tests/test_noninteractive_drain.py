@@ -10,7 +10,7 @@ import shlex
 import sys
 import threading
 import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -23,6 +23,7 @@ from gptme.tools.subagent.drain import (
     DrainWindow,
     drain_timeout,
     has_owned_completion,
+    has_pending_owned_work,
     unfinished_owned_subagents,
     wait_for_owned_completion,
 )
@@ -275,6 +276,7 @@ def test_progress_neither_generates_nor_extends_window(tmp_path, monkeypatch):
     assert 0.5 <= elapsed < 3.0
 
 
+@pytest.mark.slow
 def test_new_delegation_does_not_reset_deadline(tmp_path, monkeypatch):
     monkeypatch.setenv(DRAIN_TIMEOUT_ENV, "2.0")
     manager = manager_at(tmp_path)
@@ -358,6 +360,31 @@ def test_wait_returns_on_signal_without_waiting_out_window(tmp_path):
     # The record is enqueued before the child thread exits; wait for exit.
     child.thread.join(5)
     assert unfinished_owned_subagents(manager.logdir) == []
+
+
+@pytest.mark.parametrize("execution_mode", ["thread", "subprocess", "monitor"])
+def test_pending_work_only_counts_active_branch(tmp_path, execution_mode):
+    manager = manager_at(tmp_path)
+    child = Child("side-child", manager)
+    with _subagents_lock:
+        agent = next(sa for sa in _subagents if sa.agent_id == child.agent_id)
+    object.__setattr__(agent, "parent_branch", "side")
+    if execution_mode in {"subprocess", "monitor"}:
+        object.__setattr__(agent, "execution_mode", "subprocess")
+        returncode = 0 if execution_mode == "monitor" else None
+        object.__setattr__(agent, "process", Mock(poll=lambda: returncode))
+        assert agent.is_running() == (execution_mode == "subprocess")
+        assert agent.thread is not None and agent.thread.is_alive()
+    try:
+        assert has_pending_owned_work(manager.logdir)
+        assert has_pending_owned_work(manager.logdir, "side")
+        assert not has_pending_owned_work(manager.logdir, "main")
+        # Legacy children without a branch belong to main, as do their records.
+        object.__setattr__(agent, "parent_branch", None)
+        assert has_pending_owned_work(manager.logdir, "main")
+        assert not has_pending_owned_work(manager.logdir, "side")
+    finally:
+        child.release()
 
 
 def test_wait_skips_completion_for_other_branch(tmp_path):
@@ -792,6 +819,7 @@ def test_stopped_child_notification_grace_at_exit(tmp_path, monkeypatch):
         child.release()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("closing", [False, True])
 def test_shell_wait_delivers_only_timely_children(tmp_path, monkeypatch, closing):
     from gptme.hooks import current_conversation_id
@@ -871,6 +899,7 @@ def test_closing_continuation_preserves_unrelated_loop_hooks(tmp_path, monkeypat
     assert any(m.content == "next independent task" for m in manager.log)
 
 
+@pytest.mark.slow
 def test_steering_interrupts_drain_without_child_completion(tmp_path, monkeypatch):
     from gptme.prompt_queue import queue_prompt
 
@@ -894,6 +923,7 @@ def test_steering_interrupts_drain_without_child_completion(tmp_path, monkeypatc
         child.release()
 
 
+@pytest.mark.slow
 def test_regular_prompt_resumes_with_pending_steering(tmp_path, monkeypatch):
     from gptme.prompt_queue import queue_prompt
 
@@ -1040,3 +1070,57 @@ def test_cancel_during_drain_does_not_run_queued_steering(
         grandchild.release()
         with _subagent_results_lock:
             _subagent_results.pop(agent.agent_id, None)
+
+
+@pytest.mark.parametrize("execution_mode", ["thread", "subprocess"])
+def test_complete_auto_reply_defers_to_drain_window(
+    tmp_path, monkeypatch, execution_mode
+):
+    """With `complete` loaded, its auto-reply must not end the run before the
+    drain wait: a plain-text final turn reaches the window (#5192 item 11)."""
+    monkeypatch.setenv(DRAIN_TIMEOUT_ENV, "0.3")
+    clear_hooks()
+    clear_tools()
+    init_tools(["subagent", "complete"], include_mcp=False)
+    manager = manager_at(tmp_path)
+    child = Child("kid", manager)
+    if execution_mode == "subprocess":
+        # The process exited, but its launcher/monitor thread has not queued
+        # the result yet (e.g. it is joining progress or cleaning up isolation).
+        with _subagents_lock:
+            agent = next(sa for sa in _subagents if sa.agent_id == "kid")
+        object.__setattr__(agent, "execution_mode", "subprocess")
+        object.__setattr__(agent, "process", Mock(poll=lambda: 0))
+        assert not agent.is_running()
+        assert agent.thread is not None and agent.thread.is_alive()
+    timer = later(0.1, child.finish)
+    calls: list[int] = []
+
+    def step(*_a, **_kw):
+        calls.append(1)
+        yield Message("assistant", f"plain text {len(calls)}")
+
+    monkeypatch.setattr(chat, "step", step)
+    monkeypatch.setattr(chat, "get_default_model", lambda: None)
+    monkeypatch.setattr(chat, "_run_post_tool_compaction", lambda *_a: False)
+    from gptme.tools.complete import SessionCompleteException
+
+    # Once the child is delivered and nothing is pending, the auto-reply's
+    # normal exit after two nudges ends the run.
+    try:
+        with (
+            patch("gptme.tools.subagent.api.subagent_cancel"),
+            pytest.raises(SessionCompleteException),
+        ):
+            chat._run_chat_loop(
+                manager,
+                [Message("user", "go")],
+                False,
+                interactive=False,
+                logdir=manager.logdir,
+            )
+    finally:
+        timer.join(5)
+        child.release()
+    # The child's result reached the parent instead of being cancelled.
+    assert completions_in(manager, "kid") == 1

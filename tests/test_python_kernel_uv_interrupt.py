@@ -66,6 +66,7 @@ def uv_backend(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         backend.shutdown()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("worker", ["popen", "system"])
 def test_uv_cancellation_interrupts_workers(uv_backend: KernelBackend, worker: str):
     setup = uv_backend.execute(
@@ -94,6 +95,7 @@ def test_uv_cancellation_interrupts_workers(uv_backend: KernelBackend, worker: s
             pass
 
 
+@pytest.mark.slow
 def test_uv_timeout_does_not_interrupt_next_cell(uv_backend: KernelBackend):
     for _ in range(3):
         result = uv_backend.execute("import time; time.sleep(60)", timeout=0.3)
@@ -103,6 +105,7 @@ def test_uv_timeout_does_not_interrupt_next_cell(uv_backend: KernelBackend):
         assert result.result_text == "42"
 
 
+@pytest.mark.slow
 def test_drain_retries_empty_polls(monkeypatch: pytest.MonkeyPatch):
     backend = KernelBackend()
     backend._kc = Mock()
@@ -129,6 +132,7 @@ def test_drain_retries_empty_polls(monkeypatch: pytest.MonkeyPatch):
         backend.shutdown()
 
 
+@pytest.mark.slow
 def test_drain_never_polls_past_the_deadline(monkeypatch: pytest.MonkeyPatch):
     """pyzmq treats a negative timeout as "block forever"."""
     backend = KernelBackend()
@@ -148,6 +152,7 @@ def test_drain_never_polls_past_the_deadline(monkeypatch: pytest.MonkeyPatch):
         backend.shutdown()
 
 
+@pytest.mark.slow
 def test_drain_without_active_request_does_not_poll():
     backend = KernelBackend()
     backend._kc = Mock()
@@ -159,6 +164,7 @@ def test_drain_without_active_request_does_not_poll():
         backend.shutdown()
 
 
+@pytest.mark.slow
 def test_setup_interrupt_drains_the_setup_request():
     backend = KernelBackend()
     backend._kc = Mock()
@@ -181,6 +187,7 @@ def test_setup_interrupt_drains_the_setup_request():
         backend.shutdown()
 
 
+@pytest.mark.slow
 def test_interrupt_without_kernel_spec():
     backend = KernelBackend()
     backend._km = Mock(kernel_spec=None)
@@ -191,6 +198,7 @@ def test_interrupt_without_kernel_spec():
         backend.shutdown()
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")
 def test_uv_workers_use_live_group_when_provisioner_has_no_pgid(monkeypatch):
     from types import SimpleNamespace
@@ -211,6 +219,7 @@ def test_uv_workers_use_live_group_when_provisioner_has_no_pgid(monkeypatch):
         backend.shutdown()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("reply_status", ["ok", "error", "missing"])
 def test_interrupt_waits_for_its_control_reply(reply_status, monkeypatch):
     """Old execute-idle cannot acknowledge a delayed control interrupt."""
@@ -257,6 +266,7 @@ def test_interrupt_waits_for_its_control_reply(reply_status, monkeypatch):
         backend._bridge.stop()
 
 
+@pytest.mark.slow
 def test_silent_setup_timeout_drains_before_reuse(monkeypatch):
     backend = KernelBackend()
     backend._kc = Mock()
@@ -279,6 +289,7 @@ def test_silent_setup_timeout_drains_before_reuse(monkeypatch):
         backend.shutdown()
 
 
+@pytest.mark.slow
 def test_uv_worker_idle_before_control_interrupt(uv_backend, monkeypatch):
     """Force worker cancellation to finish the cell before sending control."""
     assert (
@@ -323,6 +334,7 @@ def test_uv_worker_idle_before_control_interrupt(uv_backend, monkeypatch):
     assert followup.result_text == f"({-signal.SIGINT}, 42)"
 
 
+@pytest.mark.slow
 def test_control_interrupt_deadline_replaces_kernel(monkeypatch: pytest.MonkeyPatch):
     backend = KernelBackend()
     backend._kc = Mock()
@@ -340,6 +352,7 @@ def test_control_interrupt_deadline_replaces_kernel(monkeypatch: pytest.MonkeyPa
         backend._bridge.stop()
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")
 @pytest.mark.parametrize(
     "case", ["no_pid", "gone", "own_group", "unlistable", "denied"]
@@ -375,6 +388,7 @@ def test_uv_worker_enumeration_failures_are_safe(
         backend.shutdown()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("failure", [KeyboardInterrupt, RuntimeError])
 def test_failed_control_wait_reports_state_loss(monkeypatch, failure):
     backend = KernelBackend()
@@ -396,6 +410,7 @@ def test_failed_control_wait_reports_state_loss(monkeypatch, failure):
         backend._bridge.stop()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("stage", ["channels", "kernel"])
 def test_restart_retries_interrupted_cleanup_before_replacing_manager(
     monkeypatch, stage
@@ -435,6 +450,7 @@ def test_restart_retries_interrupted_cleanup_before_replacing_manager(
         backend.shutdown()
 
 
+@pytest.mark.slow
 def test_reset_preserves_pending_memory_notice(monkeypatch):
     backend = KernelBackend()
     backend._kc = Mock()
@@ -464,6 +480,7 @@ def _running_members(pgid: int) -> list[str]:
     ]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("failure", [OSError, ValueError])
 def test_uv_enumeration_failure_retires_group(uv_backend, monkeypatch, failure):
     """Without worker enumeration, fail closed rather than reuse a busy kernel."""
@@ -486,6 +503,7 @@ def test_uv_enumeration_failure_retires_group(uv_backend, monkeypatch, failure):
     assert uv_backend._km is not manager
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(sys.platform != "linux", reason="procfs")
 def test_uv_interrupt_keeps_state_without_ps(uv_backend, monkeypatch):
     """Slim container images ship without procps."""

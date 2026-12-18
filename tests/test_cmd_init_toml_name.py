@@ -26,8 +26,11 @@ def test_template_name_roundtrips_through_toml(tmp_path: Path, name: str):
     target = tmp_path / "proj"
 
     def fake_clone(cmd, **kwargs):
-        target.mkdir()
-        (target / "gptme.toml").write_text('[agent]\nname = "template"\n')
+        # The template is cloned into a temporary dir (the last argument),
+        # then copied into the target.
+        clone_dir = Path(cmd[-1])
+        clone_dir.mkdir()
+        (clone_dir / "gptme.toml").write_text('[agent]\nname = "template"\n')
 
         class R:
             returncode = 0

@@ -22,7 +22,6 @@ from ..message import Message
 from .confirm import ToolConfirmHook
 from .elicitation import ElicitationHook
 from .types import (
-    UNFIRED_HOOK_TYPES,
     CacheInvalidatedHook,
     CwdChangedHook,
     FilePostSaveHook,
@@ -44,6 +43,21 @@ from .types import (
 )
 
 logger = logging.getLogger(__name__)
+
+_REMOVED_HOOK_NAMES = ("message.transform", "tool.transform", "generation.interrupt")
+
+
+def registration_hook_type(value: str | HookType) -> HookType:
+    """Give plugins a migration path for the three retired hook names."""
+    try:
+        return HookType(value)
+    except ValueError:
+        if value in _REMOVED_HOOK_NAMES:
+            raise ValueError(
+                f"hook type {value!r} was removed. See "
+                "https://gptme.org/docs/hooks.html#unfired-hook-types"
+            ) from None
+        raise ValueError(f"unknown hook type {value!r}") from None
 
 
 def _filter_kwargs_for_hook(hook: Hook, kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -134,14 +148,12 @@ class HookRegistry:
             enabled: Whether the hook is enabled (default True)
             async_mode: If True, run in background thread without blocking (default False)
         """
-        if reason := UNFIRED_HOOK_TYPES.get(hook_type):
-            logger.warning(
-                "Hook '%s' registered for %s, which gptme never triggers "
-                "(%s); it will not run.",
-                name,
-                hook_type.value,
-                reason,
-            )
+        # Untyped plugins may bypass ToolSpec and pass string values directly.
+        try:
+            hook_type = registration_hook_type(hook_type)
+        except ValueError as exc:
+            logger.warning("Skipping hook '%s': %s", name, exc)
+            return
         with self._lock:
             if hook_type not in self.hooks:
                 self.hooks[hook_type] = []
@@ -583,6 +595,7 @@ def register_hook(
     name: str,
     hook_type: Literal[
         HookType.STEP_PRE,
+        HookType.STEP_POST,
         HookType.TURN_POST,
     ],
     func: MessageProcessHook,

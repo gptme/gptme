@@ -340,6 +340,17 @@ Proceed directly with the most appropriate actions to complete the task.
     # next_step_guidance is applied uniformly even when a project overrides
     # base_prompt, so the concrete-next-step instruction is not silently dropped.
     full_prompt += "\n\n" + next_step_guidance
+    if (
+        tool_format == "tool"
+        and model_meta
+        and model_meta.supports_parallel_tool_calls
+        and any(tool.read_only for tool in tools or [])
+    ):
+        full_prompt += (
+            "\n\nWhen you need several independent read-only tool calls, send them "
+            "together in one response. Wait for results before dependent calls, "
+            "and keep actions that change state separate."
+        )
     if _needs_tool_use_enforcement(model_meta):
         full_prompt += _TOOL_USE_ENFORCEMENT_PROMPT
     if tool_format == "xml":

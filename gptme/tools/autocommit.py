@@ -152,17 +152,23 @@ def autocommit_on_message_complete(
 
     # Check if there are modifications
 
-    if not check_for_modifications(manager.log):
+    if not check_for_modifications(manager.log, ignore_precommit_success=True):
         logger.debug("No modifications detected, skipping autocommit")
         return
 
     try:
         # Get autocommit message (asks LLM to review and commit)
-        yield autocommit()
+        msg = autocommit()
+        yield msg.replace(metadata={**(msg.metadata or {}), "modification_check": True})
 
     except Exception as e:
         logger.exception(f"Error during autocommit: {e}")
-        yield Message("system", f"Autocommit failed: {e}", hide=True)
+        yield Message(
+            "system",
+            f"Autocommit failed: {e}",
+            hide=True,
+            metadata={"modification_check": True},
+        )
 
 
 # Tool specification

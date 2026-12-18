@@ -219,6 +219,20 @@ def _compact_summarize(
     except Exception as e:
         # Include exception type for better debugging when message is empty
         error_msg = str(e).strip() or f"({type(e).__name__})"
+        if getattr(e, "status_code", None) == 413 or any(
+            marker in error_msg.lower()
+            for marker in (
+                "request body exceeds",
+                "request entity too large",
+                "payload too large",
+            )
+        ):
+            error_msg += (
+                "\nThe compaction request exceeds the provider's payload limit. "
+                "Retrying unchanged will not help. Use /edit to remove large "
+                "messages or attachments before retrying. "
+                "/edit preserves a backup branch."
+            )
         yield Message("system", f"❌ Failed to generate resume: {error_msg}")
 
 

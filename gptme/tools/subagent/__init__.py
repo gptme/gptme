@@ -464,6 +464,9 @@ you need tighter control over what the subagent sees:
 
 - `context_window=None` (default): The subagent sees your full workspace (files,
   tools, recent conversation). Best for tasks that benefit from maximum awareness.
+  Exception: the `explorer`, `researcher` and `verifier` profiles default to
+  `context_window=0` (a full workspace costs ~60k tokens per child); pass
+  `context_window=N` to give them workspace context back.
 - `context_window=0`: **Strongest isolation** — the subagent gets only agent
   identity and tool descriptions, no workspace files or context_cmd output. Use
   this when the subagent handles sensitive data (secrets, prompts) that should

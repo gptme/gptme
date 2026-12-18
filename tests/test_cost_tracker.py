@@ -249,6 +249,7 @@ class TestCostTracker:
             "summary-controls", 0.75, 300, 150, 900, 250, 900 / 1450, 2
         )
 
+    @pytest.mark.slow
     def test_summary_is_coherent_during_concurrent_record(self) -> None:
         """One returned summary must describe one population of entries."""
         session_id = "concurrent-summary"

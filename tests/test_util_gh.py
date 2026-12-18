@@ -973,6 +973,7 @@ class TestGetGithubRunLogs:
         assert "chars omitted" in result
         assert "shell `gh run view 12345 --log-failed`" in result
 
+    @pytest.mark.slow
     @pytest.mark.parametrize("fallback", [False, True])
     @patch("gptme.util.gh.shutil.which", return_value="/usr/bin/gh")
     @patch("gptme.util.gh.subprocess.run")

@@ -1,6 +1,7 @@
 import type { Message } from '@/types/conversation';
 import { nativeToolCalls } from './nativeToolCalls';
 import { isKnownTool, parseToolCalls, getToolSummary } from './toolCallParser';
+import { viewedImages, type ViewedImage } from './viewedImages';
 
 /** Detail about a single tool call within a step group */
 export interface ToolStepDetail {
@@ -21,6 +22,8 @@ export type StepRole =
       /** Rich detail for each tool call step (in order). Present when we have assistant
        *  messages with codeblock content to parse. */
       steps?: ToolStepDetail[];
+      /** Images the agent looked at in this group, previewed while it is collapsed. */
+      viewed?: ViewedImage[];
       /** True when the group-start message is itself a tool output (e.g. a bare tool
        *  result with no preceding assistant step). When expanded, indent it like other
        *  tool-result rows so the first and remaining rows share consistent indentation. */
@@ -203,11 +206,13 @@ export function buildStepRoles(
       const toolSet = new Set<string>();
       let toolCallCount = 0;
       const allSteps: ToolStepDetail[] = [];
+      const viewed: ViewedImage[] = [];
 
       for (const idx of stepIndices) {
         const msg = messages[idx];
         if (msg.role === 'system') {
           toolCallCount++;
+          viewed.push(...viewedImages(msg));
           const tool = detectTool(msg.content);
           if (tool) toolSet.add(tool);
         } else if (msg.role === 'assistant' && msg.content) {
@@ -234,6 +239,9 @@ export function buildStepRoles(
       // Only include steps when we have useful detail (don't bloat the object)
       if (allSteps.length > 0) {
         groupStart.steps = allSteps;
+      }
+      if (viewed.length > 0) {
+        groupStart.viewed = viewed;
       }
 
       // When the first step is itself a tool-output system message (no leading
@@ -270,4 +278,25 @@ export function buildStepRoles(
   }
 
   return roles;
+}
+
+/**
+ * Invert a step-role map into `groupId -> absolute message indices` (ascending).
+ * Lets the side panel render exactly the messages a collapsed group hides,
+ * without re-deriving visibility rules from settings.
+ */
+export function groupMemberIndices(
+  roles: Iterable<[number, StepRole]> | Record<number, StepRole>
+): Record<number, number[]> {
+  const entries: [number, StepRole][] =
+    Symbol.iterator in roles
+      ? Array.from(roles as Iterable<[number, StepRole]>)
+      : Object.entries(roles).map(([k, v]) => [Number(k), v]);
+  const groups: Record<number, number[]> = {};
+  for (const [idx, role] of entries) {
+    if (role.type === 'response') continue;
+    (groups[role.groupId] ??= []).push(idx);
+  }
+  for (const members of Object.values(groups)) members.sort((a, b) => a - b);
+  return groups;
 }

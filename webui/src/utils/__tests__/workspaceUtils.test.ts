@@ -54,3 +54,60 @@ describe('agent identity', () => {
     expect(agents.map((agent) => agent.conversationCount)).toEqual([1, 1, 1]);
   });
 });
+
+describe('agent avatars', () => {
+  it('keeps external avatar URLs so they load directly, not workspace files', () => {
+    const agents = extractAgentsFromConversations([
+      {
+        id: 'a',
+        name: 'A',
+        modified: 2,
+        agent_path: '/agents/remote',
+        agent_avatar: 'https://images.example.com/bob.png',
+      },
+      { id: 'b', name: 'B', modified: 1, agent_path: '/agents/local', agent_avatar: 'avatar.png' },
+      { id: 'c', name: 'C', modified: 0, agent_path: '/agents/none' },
+    ]);
+    expect(
+      agents.map(({ path, hasAvatar, avatarUrl }) => ({ path, hasAvatar, avatarUrl }))
+    ).toEqual([
+      {
+        path: '/agents/remote',
+        hasAvatar: true,
+        avatarUrl: 'https://images.example.com/bob.png',
+      },
+      { path: '/agents/local', hasAvatar: true, avatarUrl: undefined },
+      { path: '/agents/none', hasAvatar: false, avatarUrl: undefined },
+    ]);
+  });
+
+  it('takes the avatar from the most recent conversation, whichever order they arrive in', () => {
+    const older = {
+      id: 'old',
+      name: 'Old',
+      modified: 1,
+      agent_path: '/agents/bob',
+      agent_avatar: 'https://old.example.com/a.png',
+    };
+    const newer = {
+      id: 'new',
+      name: 'New',
+      modified: 2,
+      agent_path: '/agents/bob',
+      agent_avatar: 'avatar.png',
+    };
+    for (const order of [
+      [newer, older],
+      [older, newer],
+    ]) {
+      const [agent] = extractAgentsFromConversations(order);
+      expect(agent.hasAvatar).toBe(true);
+      expect(agent.avatarUrl).toBeUndefined();
+    }
+    const [agent] = extractAgentsFromConversations([
+      { ...newer, agent_avatar: 'https://new.example.com/b.png' },
+      older,
+    ]);
+    expect(agent.avatarUrl).toBe('https://new.example.com/b.png');
+  });
+});

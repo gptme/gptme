@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import stat
+import tempfile
 import threading
 import time
 import uuid
@@ -24,7 +25,7 @@ from typing import IO, TYPE_CHECKING, Any, cast
 
 import tomlkit
 from tomlkit import TOMLDocument
-from tomlkit.items import AoT
+from tomlkit.items import AoT, InlineTable
 
 if TYPE_CHECKING:
     from tomlkit.container import Container
@@ -201,6 +202,14 @@ def _back_up_before_reencoding(path: str | Path) -> None:
     )
 
 
+class InvalidConfigError(ValueError, tomlkit.exceptions.TOMLKitError):
+    """A config file failed to parse or validate; the message names the file.
+
+    Subclasses both ValueError and TOMLKitError so existing handlers for either
+    (onboard recovery, ChatConfig.from_logdir, ...) keep working.
+    """
+
+
 def _read_config_text(path: str | Path) -> str:
     """Read a TOML config file as text.
 
@@ -229,6 +238,8 @@ def _read_config_text(path: str | Path) -> str:
     only the backup can undo it.
     """
     data = Path(path).read_bytes()
+    # Windows editors may prepend a UTF-8 BOM; tomlkit rejects it as an empty key.
+    data = data.removeprefix(b"\xef\xbb\xbf")
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
@@ -259,6 +270,29 @@ def _read_config_text(path: str | Path) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+def _private_temp_config_dir() -> Path:
+    """A per-user 0700 directory under the temp dir, reused across processes.
+
+    A fresh ``mkdtemp`` per start would leak one directory per process. The
+    stable name is only trusted when it is a real directory (not a symlink)
+    owned by this user and private; anything else (another user squatting the
+    name, or no ``getuid`` as on Windows) gets a private fresh directory.
+    """
+    getuid = getattr(os, "getuid", None)
+    if getuid is not None:
+        uid = getuid()
+        path = Path(tempfile.gettempdir()) / f"gptme-config-{uid}"
+        try:
+            path.mkdir(mode=0o700, exist_ok=True)
+            st = path.lstat()
+        except OSError:
+            pass
+        else:
+            if stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o077:
+                return path.resolve()
+    return Path(tempfile.mkdtemp(prefix="gptme-config-")).resolve()
+
+
 def _default_config_path() -> str:
     """``$XDG_CONFIG_HOME/gptme/config.toml``, defaulting to ``~/.config``.
 
@@ -267,8 +301,27 @@ def _default_config_path() -> str:
     process run with its own config directory, e.g. a dev server that must not
     load the user's personal prompt files.
     """
-    base = os.environ.get("XDG_CONFIG_HOME") or "~/.config"
-    return os.path.join(os.path.expanduser(base), "gptme", "config.toml")
+    # An empty, padded or relative XDG_CONFIG_HOME is invalid per the XDG spec;
+    # using it as-is would put the user config under the current directory.
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    try:
+        base = Path(xdg).expanduser() if xdg else None
+    except RuntimeError:  # ~user that does not resolve
+        base = None
+    if base is None or not base.is_absolute():
+        try:
+            base = Path.home() / ".config"
+        except RuntimeError:
+            # No HOME and no passwd entry (e.g. an arbitrary container UID).
+            # A private temporary directory avoids CWD writes. Set
+            # XDG_CONFIG_HOME for persistent config.
+            base = _private_temp_config_dir()
+            logger.warning(
+                "No home directory; using temporary config at %s. "
+                "Set XDG_CONFIG_HOME to an absolute path for persistent config.",
+                base,
+            )
+    return str(base / "gptme" / "config.toml")
 
 
 # Define the path to the config file
@@ -383,11 +436,13 @@ def _load_runtime_config_doc(path: str | None = None) -> TOMLDocument | None:
     """Read runtime defaults without creating, repairing, or rewriting the file."""
     runtime_path = get_user_config_runtime_path(path)
     try:
-        text = runtime_path.read_text(encoding="utf-8")
-    except FileNotFoundError:
+        # utf-8-sig: accept a BOM, as _read_config_text does for the other layers.
+        text = runtime_path.read_text(encoding="utf-8-sig")
+    except (FileNotFoundError, NotADirectoryError):
+        # NotADirectoryError: a parent component is a file, so no runtime file exists.
         return None
     except (OSError, UnicodeError) as exc:
-        raise ValueError(
+        raise InvalidConfigError(
             f"Could not read runtime config {runtime_path}: {exc}"
         ) from exc
     try:
@@ -399,7 +454,9 @@ def _load_runtime_config_doc(path: str | None = None) -> TOMLDocument | None:
             UserPromptConfig(fragments=prompt["fragments"])
         return doc
     except (tomlkit.exceptions.TOMLKitError, ValueError) as exc:
-        raise ValueError(f"Invalid runtime config {runtime_path}: {exc}") from exc
+        raise InvalidConfigError(
+            f"Invalid runtime config {runtime_path}: {exc}"
+        ) from exc
 
 
 def _get_nested_config_value(doc: TOMLDocument, *keys: str) -> Any | None:
@@ -518,9 +575,11 @@ def load_user_config(path: str | None = None) -> UserConfig:
     try:
         return _load_user_config(path, runtime_doc)
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
-        if runtime_doc is None:
+        # An InvalidConfigError already names its file; re-wrapping it would
+        # blame the runtime defaults for a broken config.toml.
+        if runtime_doc is None or isinstance(exc, InvalidConfigError):
             raise
-        raise ValueError(
+        raise InvalidConfigError(
             "Invalid merged user configuration with runtime defaults from "
             f"{get_user_config_runtime_path(path)}: {exc}"
         ) from exc
@@ -690,6 +749,51 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         writable_keys.update(local_config)
         config = _merge_config_data(config, local_config)
 
+    # Record which layer supplied each section. Validation below runs on the
+    # merged config, where the runtime overlay hides the user file that
+    # actually introduced a bad section; naming the layer keeps the error
+    # attributable (lowest precedence first, so local overrides main overrides
+    # runtime).
+    layers: list[tuple[str, dict[str, Any]]] = []
+    if runtime_doc is not None:
+        # Label the layer: operators need to know the operator-owned runtime
+        # defaults are at fault, not just which file path that is.
+        runtime_path = path_with_tilde(get_user_config_runtime_path(config_file_path))
+        layers.append((f"{runtime_path} (runtime defaults)", runtime_doc.unwrap()))
+    layers.append((str(path_with_tilde(config_file)), main_config))
+    if has_local:
+        layers.append((str(path_with_tilde(local_path)), local_config))
+    section_origin: dict[str, str] = {}
+    for layer_path, layer_doc in layers:
+        for section in layer_doc:
+            section_origin[str(section)] = layer_path
+
+    def _blame(section: str, key: str | None = None) -> str:
+        """Name the layer that supplies ``section`` (or ``section.key``)."""
+        if key is not None:
+            for layer_path, layer_doc in reversed(layers):
+                table = layer_doc.get(section)
+                if isinstance(table, dict) and key in table:
+                    return layer_path
+        return section_origin.get(section, str(path_with_tilde(config_file)))
+
+    def _blame_model_key(model_id: str, key: str) -> str:
+        """Name the layer that supplies ``models.<id>.<key>``.
+
+        ``_blame('models')`` only finds the topmost layer with any
+        ``[models]`` table, which can blame a file that does not define the
+        failing override at all. The merged value must originate in exactly
+        one layer, so search for the layer that sets this key.
+        """
+        for layer_path, layer_doc in reversed(layers):
+            table = layer_doc.get("models")
+            if not isinstance(table, dict):
+                continue
+            model = table.get(model_id)
+            if isinstance(model, dict) and key in model:
+                return layer_path
+        return _blame("models", model_id)
+
     if runtime_doc is not None:
         config = _with_builtin_defaults(config)
 
@@ -752,6 +856,14 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         runtime_raw = runtime_doc.unwrap()
         if "mcp" in runtime_raw:
             _parse_mcp_config(runtime_raw["mcp"], strict=True)
+        # The user-layer warn-and-default below must not hide a broken
+        # operator file: load_user_config names the runtime path on this error.
+        for section in ("hooks", "context", "plugins"):
+            value = runtime_raw.get(section)
+            if value is not None and not isinstance(value, dict):
+                raise ValueError(
+                    f"[{section}] should be a table, got {type(value).__name__}"
+                )
     mcp = _parse_mcp_config(config.pop("mcp", {}), strict=False)
     providers = _parse_providers(config.pop("providers", []), strict=False)
 
@@ -773,16 +885,21 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     tui = _parse_tui_config(config.pop("tui", {}))
     hooks_data = config.pop("hooks", {})
     if not isinstance(hooks_data, dict):
-        raise ValueError("hooks must be an object")
+        logger.warning(f"[hooks] should be a table, got {type(hooks_data).__name__}")
+        hooks_data = {}
     scripts_data = hooks_data.pop("scripts", [])
     if not isinstance(scripts_data, list):
-        raise ValueError("hooks.scripts must be a list")
+        raise InvalidConfigError(
+            f"Invalid config {_blame('hooks', 'scripts')}: hooks.scripts must be a list"
+        )
     if hooks_data:
         logger.warning(
             f"Unknown keys in [hooks] config: {sorted(hooks_data)} (ignored)"
         )
     if not all(isinstance(item, dict) for item in scripts_data):
-        raise ValueError("each hooks.scripts entry must be an object")
+        raise InvalidConfigError(
+            f"Invalid config {_blame('hooks', 'scripts')}: each hooks.scripts entry must be an object"
+        )
     hooks = HooksConfig(
         scripts=[
             ScriptHookConfig(
@@ -839,11 +956,15 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
                     f"[models.{model_id!r}] has no recognized overrides (ignored)"
                 )
             continue
-        overrides[model_id] = ModelConfig(
-            context_budget=_parse_context_budget(
+        try:
+            context_budget = _parse_context_budget(
                 budget, f'models."{model_id}".context_budget'
             )
-        )
+        except ValueError as exc:
+            raise InvalidConfigError(
+                f"Invalid config {_blame_model_key(model_id, 'context_budget')}: {exc}"
+            ) from exc
+        overrides[model_id] = ModelConfig(context_budget=context_budget)
 
     models_config = ModelsConfig(
         default=default_model,
@@ -862,13 +983,21 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
 
     context_data = config.pop("context", {})
     if not isinstance(context_data, dict):
-        raise ValueError("context must be an object")
+        logger.warning(
+            f"[context] should be a table, got {type(context_data).__name__}"
+        )
+        context_data = {}
     context = ContextConfig.from_dict(context_data)
 
     # Parse [plugins] section (search paths + enabled allowlist)
     plugins_data = config.pop("plugins", {})
     if not isinstance(plugins_data, dict):
-        raise ValueError("plugins must be an object")
+        # Strict, unlike hooks/context: defaulting gives an empty `enabled`
+        # allowlist, which means every discovered plugin loads.
+        raise InvalidConfigError(
+            f"Invalid config {_blame('plugins')}: [plugins] should be a table, "
+            f"got {type(plugins_data).__name__}"
+        )
     plugins = PluginsConfig(
         paths=plugins_data.get("paths", []),
         enabled=plugins_data.get("enabled", []),
@@ -1366,45 +1495,89 @@ def _write_config_doc(path: str | Path, doc: "TOMLDocument | Container") -> None
     _write_config_text(path, tomlkit.dumps(doc))
 
 
+def _diff_non_default_config(
+    data: dict[str, Any], baseline: dict[str, Any]
+) -> dict[str, Any]:
+    """Return only keys whose values differ from dataclass defaults."""
+    out: dict[str, Any] = {}
+    for key, value in data.items():
+        base = baseline.get(key)
+        if isinstance(value, dict) and isinstance(base, dict):
+            sub = _diff_non_default_config(value, base)
+            if sub:
+                out[key] = sub
+        elif value != base:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
 def _initial_config_data(path: str) -> dict[str, Any]:
     """The content a config layer starts with when it has no content yet.
 
-    The main config gets the built-in defaults written out. Built-in defaults
-    written into an operator-supplied runtime layer would become explicit user
-    overrides of it (notably empty lists), so that layer starts sparse. The
-    local override layer always starts empty: defaults written there would
-    shadow the main config instead of being overridden by it.
+    The main config writes only the starter values that differ from
+    UserConfig() dataclass defaults (plus [user].name when [user] is
+    populated). Writing every dataclass default (empty lists like
+    [plugins].enabled = [] / [hooks].scripts = [] or [context] tuning)
+    would shadow an operator-supplied config.runtime.toml added later and
+    freeze users on old code defaults. The local override layer and a main
+    config beneath a pre-existing runtime layer always start empty.
     """
     if _is_private_config(Path(path)) or _is_private_config(Path(path).resolve()):
         return {}
     if get_user_config_runtime_path(path).exists():
         return {}
-    return _serialize_user_config(default_config)
+    starter = _diff_non_default_config(
+        _serialize_user_config(default_config),
+        _serialize_user_config(UserConfig()),
+    )
+    if "user" in starter and "name" not in starter["user"] and default_config.user.name:
+        starter["user"] = {"name": default_config.user.name, **starter["user"]}
+    return starter
 
 
 def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
     if path is None:
         path = config_path
-    # Check if the config file exists
-    if not os.path.exists(path):
+    # Do not mistake an inaccessible existing config for a missing one.
+    try:
+        os.stat(path)
+        missing = False
+    except (FileNotFoundError, NotADirectoryError):
+        missing = not os.path.lexists(path)
+        # A dangling ancestor can hide a configured volume, not a first run.
+        for parent in Path(path).parents:
+            if parent.is_symlink():
+                parent.stat()
+    if missing:
         # If not, create it and write some default settings
-        os.makedirs(os.path.dirname(path), exist_ok=True)
         # A pre-existing runtime layer makes the built-in defaults its business,
         # not this file's: writing them here would turn runtime defaults into
         # explicit user overrides (notably empty lists).
         toml = tomlkit.dumps(_initial_config_data(path))
-        if _write_config_text(path, toml, exclusive=True):
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            created = _write_config_text(path, toml, exclusive=True)
+        except OSError as e:
+            # Read-only HOME / XDG_CONFIG_HOME that is a file: run with the
+            # built-in defaults instead of failing every command (even --help).
+            logger.warning(
+                f"Could not create default config at {path}: {e}; using built-in defaults"
+            )
+            return tomlkit.loads(toml)
+        if created:
             logger.info(f"Created config file at {path}")
             return tomlkit.loads(toml)
         # Another process created it after our check; read theirs instead.
     text = _read_config_text(path)
     try:
         return tomlkit.loads(text)
-    except tomlkit.exceptions.TOMLKitError:
+    except tomlkit.exceptions.TOMLKitError as exc:
         repaired = _repair_providers_corruption(text, path)
         if repaired is not None:
             return repaired
-        raise
+        # Name the file: a bare "Empty key at line 1 col 0" does not say which
+        # of config.toml / config.local.toml / gptme.toml is broken.
+        raise InvalidConfigError(f"Invalid config {path}: {exc}") from exc
 
 
 def set_config_value(
@@ -1545,6 +1718,118 @@ def _add_provider_to_doc(
             break
     else:
         providers.append(provider_table)
+
+
+def mcp_explicitly_disabled() -> bool:
+    """Whether a user layer or operator runtime defaults explicitly disable MCP."""
+    runtime_doc = _load_runtime_config_doc()
+    docs = [runtime_doc] if runtime_doc is not None else []
+    docs.extend(
+        _load_config_doc(str(path)) for path in get_user_config_paths() if path.exists()
+    )
+    return any(
+        isinstance(mcp := doc.get("mcp"), MutableMapping)
+        and mcp.get("enabled") is False
+        for doc in docs
+    )
+
+
+def add_mcp_server(server: dict[str, Any], *, enable: bool) -> Path:
+    """Append an ``[[mcp.servers]]`` entry to the user config.toml.
+
+    With ``enable``, also set ``[mcp] enabled = true``. Secrets do not belong in
+    ``server``; see `gptme.credentials.set_stored_mcp_secrets`.
+    """
+    _, local_path = get_user_config_paths()
+    with _config_write_lock(config_path), _config_write_lock(local_path):
+        doc = _load_config_doc()
+        if "mcp" not in doc:
+            doc["mcp"] = tomlkit.table()
+        mcp = doc["mcp"]
+        if not isinstance(mcp, MutableMapping):
+            raise ValueError("Cannot add MCP server: 'mcp' is not a table")
+        if enable:
+            mcp["enabled"] = True
+        servers = mcp.get("servers")
+        if servers is not None and not isinstance(servers, list):
+            raise ValueError("Cannot add MCP server: 'mcp.servers' is not a list")
+        if servers and any(s.get("name") == server["name"] for s in servers):
+            raise ValueError(f"A server named {server['name']!r} already exists")
+        if isinstance(servers, AoT) or (
+            not servers and not isinstance(mcp, InlineTable)
+        ):
+            if not isinstance(servers, AoT):
+                # replaces a missing key or an empty inline `servers = []`
+                mcp.pop("servers", None)
+                mcp["servers"] = tomlkit.aot()
+            table = tomlkit.table()
+            table.update(server)
+            cast("AoT", mcp["servers"]).append(table)
+        else:
+            inline = tomlkit.inline_table()
+            inline.update(server)
+            if servers is None:
+                mcp["servers"] = [inline]
+            else:
+                cast("list", servers).append(inline)
+        _back_up_before_reencoding(config_path)
+        # Save the controlling override first. If that fails there is no server
+        # entry; if the main save fails, restore the override while still locked.
+        local_before = None
+        if enable and local_path.exists():
+            local_doc = _load_config_doc(str(local_path))
+            local_mcp = local_doc.get("mcp")
+            if isinstance(local_mcp, MutableMapping) and "enabled" in local_mcp:
+                local_before = _read_config_text(str(local_path))
+                local_mcp["enabled"] = True
+                _back_up_before_reencoding(local_path)
+                _write_config_doc(local_path, local_doc)
+        try:
+            _write_config_doc(config_path, doc)
+        except BaseException:
+            if local_before is not None:
+                _write_config_text(local_path, local_before)
+            raise
+
+    from .core import reload_config
+
+    reload_config()
+    return Path(config_path)
+
+
+def remove_mcp_server(name: str) -> list[Path]:
+    """Remove ``name`` from config.toml and config.local.toml.
+
+    Returns the files changed. The operator-owned runtime layer is not touched.
+    """
+    changed: list[Path] = []
+    for path in get_user_config_paths():
+        if not path.exists():
+            continue
+        with _config_write_lock(path):
+            doc = _load_config_doc(str(path))
+            mcp = doc.get("mcp")
+            servers = mcp.get("servers") if isinstance(mcp, MutableMapping) else None
+            if not isinstance(servers, list):
+                continue
+            matches = [
+                i
+                for i, entry in enumerate(servers)
+                if isinstance(entry, dict) and entry.get("name") == name
+            ]
+            if not matches:
+                continue
+            for i in reversed(matches):
+                del servers[i]
+            _back_up_before_reencoding(str(path))
+            _write_config_doc(path, doc)
+            changed.append(path)
+
+    if changed:
+        from .core import reload_config
+
+        reload_config()
+    return changed
 
 
 def _merge_config_data(

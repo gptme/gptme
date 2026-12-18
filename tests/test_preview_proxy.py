@@ -192,6 +192,81 @@ class TestPreviewProxyHTTP:
         resp = client.get(f"/preview/{closed_port}/")
         assert resp.status_code == 502
 
+    @staticmethod
+    def _closed_port() -> int:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    def test_unreachable_target_browser_gets_retrying_html_page(
+        self, client: FlaskClient
+    ):
+        """A browser navigation gets a readable, self-retrying page, not JSON."""
+        port = self._closed_port()
+        resp = client.get(
+            f"/preview/{port}/",
+            headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+        )
+        assert resp.status_code == 502
+        assert resp.mimetype == "text/html"
+        body = resp.get_data(as_text=True)
+        assert f"Preview unavailable on port {port}" in body
+        assert "may not be running" in body
+        assert "location.reload()" in body
+        assert resp.headers["Cache-Control"] == "private, no-store"
+        assert "default-src 'none'" in resp.headers["Content-Security-Policy"]
+        # Exception details (which could leak internals) are not rendered.
+        assert "Errno" not in body
+
+    @pytest.mark.slow
+    def test_listening_target_disconnect_does_not_claim_nothing_listens(
+        self, client: FlaskClient
+    ):
+        """A listening HTTP service can close the socket without a response."""
+
+        class _DisconnectHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.close_connection = True
+
+            def log_message(self, *args):
+                pass
+
+        srv = HTTPServer(("127.0.0.1", 0), _DisconnectHandler)
+        port = srv.server_address[1]
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            resp = client.get(f"/preview/{port}/", headers={"Accept": "text/html"})
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            thread.join(timeout=3)
+        assert resp.status_code == 502
+        assert resp.mimetype == "text/html"
+        body = resp.get_data(as_text=True)
+        assert f"Preview unavailable on port {port}" in body
+        assert "not responding correctly" in body
+        assert "Nothing is listening" not in body
+        assert "no app is accepting connections" not in body
+
+    @pytest.mark.parametrize("accept", [None, "*/*", "application/json"])
+    def test_unreachable_target_api_clients_keep_json(
+        self, client: FlaskClient, accept: str | None
+    ):
+        port = self._closed_port()
+        headers = {"Accept": accept} if accept else {}
+        resp = client.get(f"/preview/{port}/", headers=headers)
+        assert resp.status_code == 502
+        assert resp.is_json
+        assert resp.get_json()["error"].startswith("target unreachable")
+
+    def test_unreachable_target_non_get_keeps_json(self, client: FlaskClient):
+        """A self-reloading page must not replace the response to a POST."""
+        port = self._closed_port()
+        resp = client.post(f"/preview/{port}/", headers={"Accept": "text/html"})
+        assert resp.status_code == 502
+        assert resp.is_json
+
     def test_proxy_forwards_path_and_query(self, client: FlaskClient):
         """The subpath and query-string are forwarded to the upstream server."""
         received: list[str] = []

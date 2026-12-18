@@ -93,6 +93,7 @@ def test_execute_msg_collects_tool_timings():
     assert tool_timings["shell"] > 0, "timing should be positive"
 
 
+@pytest.mark.slow
 def test_execute_msg_accumulates_repeated_tool():
     """Multiple calls to the same tool accumulate correctly in tool_timings."""
     from gptme.tools import execute_msg, init_tools

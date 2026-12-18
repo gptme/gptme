@@ -15,6 +15,7 @@ import { ShortcutsDialog } from './components/ShortcutsDialog';
 import { SetupWizard } from './components/SetupWizard';
 import { ActiveVoiceCallBar } from './components/ActiveVoiceCallBar';
 import { appRoutes } from './appRoutes';
+import { ChatNavigationProvider } from './contexts/ChatNavigationContext';
 
 // Lazy-loaded route pages — code-split at route boundaries for smaller initial bundle
 const Index = lazy(() => import('./pages/Index'));
@@ -75,35 +76,40 @@ const App: FC = () => {
               <ApiProvider queryClient={queryClient}>
                 <VoiceCallProvider>
                   <BrowserRouter basename={import.meta.env.BASE_URL}>
-                    <ErrorBoundary>
-                      <Suspense fallback={<RouteLoader />}>
-                        <Routes>
-                          <Route path={appRoutes.root} element={<Index />} />
-                          <Route path={appRoutes.chat} element={<Index />} />
-                          <Route path={appRoutes.chatConversation} element={<Index />} />
-                          <Route path={appRoutes.tasks} element={<Tasks />} />
-                          <Route path={appRoutes.taskDetails} element={<Tasks />} />
-                          <Route path={appRoutes.skills} element={<Skills />} />
-                          <Route path={appRoutes.agents} element={<Agents />} />
-                          <Route path={appRoutes.agentOverview} element={<Agents />} />
-                          <Route path={appRoutes.workspaces} element={<Workspaces />} />
-                          <Route path={appRoutes.history} element={<History />} />
-                          <Route path={appRoutes.externalSessions} element={<ExternalSessions />} />
-                          <Route path={appRoutes.admin} element={<Admin />} />
-                          <Route path={appRoutes.health} element={<Health />} />
-                          <Route path={appRoutes.settings} element={<SettingsPage />} />
-                          <Route path={appRoutes.settingsCategory} element={<SettingsPage />} />
-                          <Route path={appRoutes.workspace} element={<Workspace />} />
-                          <Route path="*" element={<NotFound />} />
-                        </Routes>
-                      </Suspense>
-                    </ErrorBoundary>
-                    <SetupWizard />
-                    <ActiveVoiceCallBar />
-                    <CommandPalette />
-                    <ShortcutsDialog />
-                    <Toaster />
-                    <Sonner />
+                    <ChatNavigationProvider>
+                      <ErrorBoundary>
+                        <Suspense fallback={<RouteLoader />}>
+                          <Routes>
+                            <Route path={appRoutes.root} element={<Index />} />
+                            <Route path={appRoutes.chat} element={<Index />} />
+                            <Route path={appRoutes.chatConversation} element={<Index />} />
+                            <Route path={appRoutes.tasks} element={<Tasks />} />
+                            <Route path={appRoutes.taskDetails} element={<Tasks />} />
+                            <Route path={appRoutes.skills} element={<Skills />} />
+                            <Route path={appRoutes.agents} element={<Agents />} />
+                            <Route path={appRoutes.agentOverview} element={<Agents />} />
+                            <Route path={appRoutes.workspaces} element={<Workspaces />} />
+                            <Route path={appRoutes.history} element={<History />} />
+                            <Route
+                              path={appRoutes.externalSessions}
+                              element={<ExternalSessions />}
+                            />
+                            <Route path={appRoutes.admin} element={<Admin />} />
+                            <Route path={appRoutes.health} element={<Health />} />
+                            <Route path={appRoutes.settings} element={<SettingsPage />} />
+                            <Route path={appRoutes.settingsCategory} element={<SettingsPage />} />
+                            <Route path={appRoutes.workspace} element={<Workspace />} />
+                            <Route path="*" element={<NotFound />} />
+                          </Routes>
+                        </Suspense>
+                      </ErrorBoundary>
+                      <SetupWizard />
+                      <ActiveVoiceCallBar />
+                      <CommandPalette />
+                      <ShortcutsDialog />
+                      <Toaster />
+                      <Sonner />
+                    </ChatNavigationProvider>
                   </BrowserRouter>
                 </VoiceCallProvider>
               </ApiProvider>

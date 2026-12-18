@@ -9,6 +9,7 @@ short to outlast a brief upstream rate-limit.
 from email.utils import format_datetime
 
 import httpx
+import httpx2
 import pytest
 
 from gptme.llm.retry_policy import (
@@ -34,10 +35,10 @@ def _status_error_with_retry_after(value: str | None):
     from openai import RateLimitError
 
     headers = {"Retry-After": value} if value is not None else {}
-    response = httpx.Response(
+    response = httpx2.Response(
         429,
         headers=headers,
-        request=httpx.Request("POST", "https://example.test/v1/chat/completions"),
+        request=httpx2.Request("POST", "https://example.test/v1/chat/completions"),
     )
     return RateLimitError("rate limited", response=response, body=None)
 
@@ -165,7 +166,6 @@ def test_openai_compat_providers_disable_sdk_retries(
 
 
 def test_streaming_provider_error_records_whether_output_was_emitted(monkeypatch):
-    import httpx
 
     from gptme.llm import did_llm_reply_emit_visible_output, reply
     from gptme.message import Message
@@ -215,7 +215,6 @@ def test_streaming_provider_error_records_whether_output_was_emitted(monkeypatch
 
 
 def test_headless_stream_error_does_not_mark_buffered_output_visible(monkeypatch):
-    import httpx
 
     from gptme.llm import did_llm_reply_emit_visible_output, reply
     from gptme.message import Message
@@ -252,7 +251,6 @@ def test_is_provider_error_requires_reply_origin_tag():
     """Untagged SDK/httpx errors (tools, hooks) do not recover; tagged ones do."""
     from unittest.mock import MagicMock
 
-    import httpx
     from openai import RateLimitError
 
     from gptme.llm import is_provider_error, mark_llm_reply_origin
@@ -290,7 +288,6 @@ def test_is_provider_error_requires_reply_origin_tag():
 
 def test_reply_does_not_tag_generation_pre_hook_errors(monkeypatch):
     """httpx from GENERATION_PRE must not look like a recoverable LLM failure."""
-    import httpx
 
     from gptme.llm import is_provider_error, reply
     from gptme.message import Message
@@ -305,9 +302,9 @@ def test_reply_does_not_tag_generation_pre_hook_errors(monkeypatch):
     assert not is_provider_error(ei.value)
 
 
+@pytest.mark.slow
 def test_reply_tags_provider_call_errors(monkeypatch):
     """httpx/SDK errors from the provider call after hooks are recoverable."""
-    import httpx
 
     from gptme.llm import is_provider_error, reply
     from gptme.message import Message

@@ -398,6 +398,214 @@ def test_json_config_symlink_and_bom(isolated_home: Path):
     assert json.loads(target.read_text())["mcpServers"]["gptme"] == AGENT_ENTRY
 
 
+@pytest.mark.skipif(os.name == "nt", reason="hard links need NTFS privileges")
+def test_install_refuses_hard_linked_config(isolated_home: Path):
+    path = _write(_path(isolated_home, "cursor"), '{"mcpServers": {}}')
+    alias = path.with_name("alias.json")
+    os.link(path, alias)
+    result = _run("install", "--client", "cursor")
+    assert result.exit_code != 0
+    assert "hard-linked" in result.output
+    assert path.read_text() == '{"mcpServers": {}}'
+    assert os.path.samefile(path, alias)
+
+
+@pytest.mark.parametrize(
+    "initial_hit", ["claude.EXE", os.path.join("bin", "claude.EXE")]
+)
+def test_which_ignores_binaries_in_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, initial_hit: str
+):
+    """Neither a cwd hit nor a relative subdirectory hit may bypass the guard."""
+    cwd = tmp_path / "repo"
+    trusted = tmp_path / "trusted"
+    _executable(cwd / "claude.EXE")
+    _executable(cwd / "bin" / "claude.EXE")
+    _executable(trusted / "claude")  # Unix shell script from the same package
+    _executable(trusted / "claude.CMD")
+    monkeypatch.chdir(cwd)
+    monkeypatch.setattr(install, "_WINDOWS", True)
+    monkeypatch.setenv("PATHEXT", ".EXE;.CMD;.BAT")
+
+    def windows_which(cmd: str, path: str | None = None) -> str | None:
+        return initial_hit
+
+    monkeypatch.setattr(install.shutil, "which", windows_which)
+    assert install._which("claude", path=str(trusted)) == str(trusted / "claude.CMD")
+    assert install._which("claude.CMD", path=str(trusted)) == str(
+        trusted / "claude.CMD"
+    )
+    # Relative entries resolve against the working directory: still refused.
+    assert install._which("claude", path=".") is None
+    assert install._which("claude", path=os.pathsep.join(["", "bin"])) is None
+    # An absolute entry the caller asked for is honoured even when it is the cwd,
+    # e.g. `gptme-util mcp install` run from inside `.venv\Scripts`.
+    assert install._which("claude", path=str(cwd)) == str(cwd / "claude.EXE")
+    # Cover the environment PATH as well as an explicit search path.
+    monkeypatch.setenv("PATH", os.pathsep.join(["bin", str(trusted)]))
+    assert install._which("claude") == str(trusted / "claude.CMD")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="exercises real Windows shutil.which")
+def test_which_rejects_relative_subdirectory_with_real_windows_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cwd = tmp_path / "repo"
+    trusted = tmp_path / "trusted"
+    _executable(cwd / "bin" / "claude.EXE")
+    _executable(trusted / "claude.EXE")
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("PATHEXT", ".EXE;.CMD;.BAT")
+    # No binary directly in cwd: the real initial hit comes from relative bin.
+    assert install.shutil.which("claude", path="bin") == os.path.join(
+        "bin", "claude.EXE"
+    )
+    assert install._which("claude", path="bin") is None
+    assert install._which("claude", path=os.pathsep.join(["bin", str(trusted)])) == str(
+        trusted / "claude.EXE"
+    )
+
+
+@pytest.mark.parametrize("verb", ["install", "uninstall"])
+def test_config_edit_preserves_security_metadata_inode(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, verb: str
+):
+    """The Windows/macOS writer must keep the inode that holds explicit ACLs."""
+    from gptme.util import file_write
+
+    # macOS takes the same in-place branch as Windows, without changing os.name
+    # (which would break pathlib on the Linux test runner).
+    monkeypatch.setattr(file_write.sys, "platform", "darwin")
+    path = _write(
+        _path(isolated_home, "cursor"),
+        json.dumps({"mcpServers": {"gptme": {**AGENT_ENTRY, "args": []}}}),
+    )
+    before = path.stat()
+    options = ["--tools", "shell"] if verb == "install" else []
+    result = _run(verb, "--client", "cursor", *options)
+    assert result.exit_code == 0, result.output
+    after = path.stat()
+    assert (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
+    servers = json.loads(path.read_text())["mcpServers"]
+    assert servers == (
+        {"gptme": {**AGENT_ENTRY, "args": ["--tools", "shell"]}}
+        if verb == "install"
+        else {}
+    )
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux xattrs")
+@pytest.mark.parametrize("verb", ["install", "uninstall"])
+def test_config_edit_refuses_unpreservable_metadata(isolated_home: Path, verb: str):
+    path = _write(
+        _path(isolated_home, "cursor"),
+        json.dumps({"mcpServers": {"gptme": {**AGENT_ENTRY, "args": []}}}),
+    )
+    try:
+        os.setxattr(path, "user.gptme-test", b"retain")
+    except OSError:
+        pytest.skip("filesystem does not support user xattrs")
+    original = path.read_bytes()
+    before = path.stat()
+    options = ["--tools", "shell"] if verb == "install" else []
+    result = _run(verb, "--client", "cursor", *options)
+    assert result.exit_code == 1
+    assert "extended metadata" in result.output
+    assert path.read_bytes() == original
+    assert path.stat().st_ino == before.st_ino
+    assert os.getxattr(path, "user.gptme-test") == b"retain"
+
+
+@pytest.mark.parametrize("verb", ["install", "uninstall"])
+def test_config_edit_handles_bind_mount(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, verb: str
+):
+    import errno
+
+    from gptme.util import file_write
+
+    path = _write(
+        _path(isolated_home, "cursor"),
+        json.dumps({"mcpServers": {"gptme": {**AGENT_ENTRY, "args": []}}}),
+    )
+    before = path.stat()
+
+    def busy_replace(src, dst):
+        raise OSError(errno.EBUSY, "Device or resource busy")
+
+    monkeypatch.setattr(file_write.os, "replace", busy_replace)
+    options = ["--tools", "shell"] if verb == "install" else []
+    result = _run(verb, "--client", "cursor", *options)
+    assert result.exit_code == 0, result.output
+    assert path.stat().st_ino == before.st_ino
+    servers = json.loads(path.read_text())["mcpServers"]
+    assert servers == (
+        {"gptme": {**AGENT_ENTRY, "args": ["--tools", "shell"]}}
+        if verb == "install"
+        else {}
+    )
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0,
+    reason="POSIX directory permissions; root bypasses them",
+)
+@pytest.mark.parametrize("symlink", [False, True])
+@pytest.mark.parametrize("verb", ["install", "uninstall"])
+def test_config_edit_in_read_only_directory(
+    isolated_home: Path, verb: str, symlink: bool
+):
+    """A writable config in a directory we cannot write is updated in place."""
+    config_dir = isolated_home / ("dotfiles" if symlink else ".cursor")
+    target = _write(
+        config_dir / "mcp.json",
+        json.dumps({"mcpServers": {"gptme": {**AGENT_ENTRY, "args": []}}}),
+    )
+    target.chmod(0o640)
+    path = _path(isolated_home, "cursor")
+    if symlink:
+        path.parent.mkdir()
+        path.symlink_to(target)
+    before = target.stat()
+    config_dir.chmod(0o555)
+    try:
+        options = ["--tools", "shell"] if verb == "install" else []
+        result = _run(verb, "--client", "cursor", *options)
+        assert result.exit_code == 0, result.output
+        after = target.stat()
+        assert (after.st_ino, after.st_mode) == (before.st_ino, before.st_mode)
+        assert path.is_symlink() == symlink
+        servers = json.loads(target.read_text())["mcpServers"]
+        assert servers == (
+            {"gptme": {**AGENT_ENTRY, "args": ["--tools", "shell"]}}
+            if verb == "install"
+            else {}
+        )
+        assert sorted(p.name for p in config_dir.iterdir()) == ["mcp.json"]
+    finally:
+        config_dir.chmod(0o755)
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0,
+    reason="POSIX file permissions; root bypasses them",
+)
+@pytest.mark.parametrize("dir_mode", [0o755, 0o555])
+def test_config_edit_refuses_read_only_file(isolated_home: Path, dir_mode: int):
+    """The in-place fallback must not make a read-only config writable."""
+    path = _write(_path(isolated_home, "cursor"), '{"mcpServers": {}}')
+    path.chmod(0o444)
+    path.parent.chmod(dir_mode)
+    try:
+        result = _run("install", "--client", "cursor")
+        assert result.exit_code == 1
+        assert "Could not write" in result.output
+        assert stat.S_IMODE(path.stat().st_mode) == 0o444
+        assert path.read_text() == '{"mcpServers": {}}'
+    finally:
+        path.parent.chmod(0o755)
+
+
 CODEX_CONFIG = """\
 # my settings
 model = "x"  # keep
@@ -519,6 +727,76 @@ def test_codex_refuses_edit_that_changes_other_settings(
     assert result.exit_code == 1
     assert "by hand" in result.output
     assert path.read_text() == CODEX_CONFIG
+
+
+CODEX_NAN_CONFIG = """\
+# my settings
+model = "x"  # keep
+custom_value = nan
+plus_nan = +nan
+minus_nan = -nan
+inf_value = inf
+neg_inf = -inf
+finite = 1.5
+
+[nested]
+inner_nan = nan
+arr = [nan, +nan, -nan, inf, -inf, 1]
+
+[mcp_servers.other]
+command = "foo"  # why
+
+[features]
+a = true
+"""
+
+
+def test_codex_install_uninstall_preserves_nan_values(isolated_home: Path):
+    path = _write(_path(isolated_home, "codex"), CODEX_NAN_CONFIG)
+
+    assert "Registered" in _install("codex").output
+    data = tomllib.loads(path.read_text())
+    assert data["mcp_servers"]["gptme"] == AGENT_ENTRY
+    for comment in ("# my settings", "# keep", "# why"):
+        assert comment in path.read_text()
+
+    assert _run("uninstall", "--client", "codex").exit_code == 0
+    assert path.read_text() == CODEX_NAN_CONFIG
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        ('model = "x"', 'model = "y"'),
+        ("custom_value = nan", "custom_value = 1.5"),
+        ("finite = 1.5", "finite = nan"),
+        ("inf_value = inf", "inf_value = -inf"),
+        ("inner_nan = nan", "inner_nan = 1.5"),
+        (
+            "arr = [nan, +nan, -nan, inf, -inf, 1]",
+            "arr = [nan, +nan, -nan, inf, -inf, 2]",
+        ),
+        ("arr = [nan, +nan, -nan, inf, -inf, 1]", "arr = [nan]"),
+        ("a = true", "b = true"),
+    ],
+)
+def test_codex_still_refuses_unrelated_change_when_nan_present(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    original: str,
+    replacement: str,
+) -> None:
+    path = _write(_path(isolated_home, "codex"), CODEX_NAN_CONFIG)
+    real_dumps = install.tomlkit.dumps
+    monkeypatch.setattr(
+        install.tomlkit,
+        "dumps",
+        lambda doc: real_dumps(doc).replace(original, replacement, 1),
+    )
+    result = _run("install", "--client", "codex")
+    assert result.exit_code == 1
+    assert "by hand" in result.output
+    assert path.read_text() == CODEX_NAN_CONFIG
 
 
 def test_codex_home(isolated_home: Path, monkeypatch: pytest.MonkeyPatch):

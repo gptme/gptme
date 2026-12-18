@@ -30,7 +30,7 @@ from .core import (
 )
 
 if TYPE_CHECKING:
-    from ..tools.base import ToolFormat, ToolSpec
+    from ..tools.base import ToolFormat
 
 logger = logging.getLogger(__name__)
 
@@ -72,44 +72,31 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
 
     allowlist = expand_tool_allowlist_presets(allowlist)
     assert allowlist is not None
-    normalized: list[str] = []
-    seen: set[str] = set()
-    # Resolve availability at most once for this function's own filter, and only
-    # when a named item needs it. Deferring the call keeps an empty or
-    # file-path-only allowlist (e.g. a child sent `--tools none`) from paying
-    # for discovery, which may attempt MCP connections, when no item reads the
-    # result. Note that get_toolchain() below resolves availability again per
-    # item, so this filter and that expansion can still disagree if a plugin's
-    # availability changes between the two reads; the hoist only removes the
-    # duplicate reads *within* this function.
-    available: list[ToolSpec] | None = None
-    availability_resolved = False
-
+    # Validate file paths before named discovery, which may connect to MCP
+    # servers or obscure a missing-file error with an unknown-tool error.
+    resolved_paths: dict[str, str] = {}
+    named_entries: list[str] = []
     for item in allowlist:
-        if _is_tool_file_path(item):
-            resolved = Path(item).expanduser().resolve()
-            if not resolved.exists():
-                raise ValueError(f"Tool file does not exist: {item}")
-            if not resolved.is_file():
-                raise ValueError(f"Tool path is not a file: {item}")
-            if resolved.suffix != ".py":
-                raise ValueError(f"Tool file must be a .py file: {item}")
-            normalized_item = str(resolved)
-            if normalized_item not in seen:
-                normalized.append(normalized_item)
-                seen.add(normalized_item)
+        if not _is_tool_file_path(item):
+            named_entries.append(item)
             continue
+        resolved = Path(item).expanduser().resolve()
+        if not resolved.exists():
+            raise ValueError(f"Tool file does not exist: {item}")
+        if not resolved.is_file():
+            raise ValueError(f"Tool path is not a file: {item}")
+        if resolved.suffix != ".py":
+            raise ValueError(f"Tool file must be a .py file: {item}")
+        resolved_paths[item] = str(resolved)
 
-        # A managed subprocess subagent gets its allowlist from the parent, which
-        # cannot see this workspace's dependencies, credentials or plugins. A
-        # permitted tool that this workspace does not discover, or discovers but
-        # cannot run, is skipped, not a startup failure. Skipping only narrows
-        # the allowlist; it never adds a tool.
-        if not availability_resolved:
-            available = get_available_tools() if tool_allowlist_deferral() else None
-            availability_resolved = True
-
-        if available is not None:
+    # A managed subprocess subagent gets its allowlist from a parent that
+    # cannot see the child's dependencies, credentials or plugins. Skipping
+    # unavailable entries only narrows that allowlist. Empty or file-only
+    # allowlists never need discovery.
+    if named_entries and tool_allowlist_deferral():
+        available = get_available_tools()
+        permitted_entries: list[str] = []
+        for item in named_entries:
             matched = matching_allowlist_tools(item, available)
             if not matched and not is_hint_pattern(item):
                 logger.warning(
@@ -119,15 +106,25 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
             if matched and not any(tool.is_available for tool in matched):
                 logger.warning("Tool '%s' is unavailable here, skipping", item)
                 continue
+            permitted_entries.append(item)
+        named_entries = permitted_entries
 
-        # Per-item resolution would warn about "excluded" MCP tools once per item
-        for tool in get_toolchain([item], warn_skipped_mcp=False):
-            if tool.name in seen:
-                continue
-            normalized.append(tool.name)
-            seen.add(tool.name)
+    # Resolve named entries together so companions can match any permitted
+    # entry. Keep get_toolchain's strict validation and permission checks.
+    tools = (
+        get_toolchain(named_entries, warn_skipped_mcp=False) if named_entries else []
+    )
+    named_patterns = set(named_entries)
+    normalized: list[str] = []
+    for item in allowlist:
+        if item in resolved_paths:
+            normalized.append(resolved_paths[item])
+        elif item in named_patterns:
+            normalized.extend(
+                tool.name for tool in matching_allowlist_tools(item, tools)
+            )
 
-    return normalized
+    return list(dict.fromkeys(normalized))
 
 
 def parse_tool_specs(specs: Iterable[str]) -> str | None:
@@ -201,6 +198,10 @@ def setup_config_from_cli(
     allow_hosts: list[str] | None = None,
     context_budget: float | int | None = None,
     agent_profile: str | None = None,
+    discover_plugins: bool = False,
+    # True when the workspace came from an explicit -w/--workspace flag, so a
+    # resume honours it even when it equals the cwd (gptme/gptme#5182).
+    workspace_explicit: bool = False,
 ) -> Config:
     """
     Initialize and return a complete config from CLI arguments and workspace.
@@ -223,16 +224,29 @@ def setup_config_from_cli(
 
     approve_project_config(interactive, workspace=workspace)
 
-    # Check if we're resuming an existing conversation
+    # Check if we're resuming an existing conversation. Plugin factories need
+    # its environment before they compute tool availability during discovery.
     existing_chat_config = None
     if logdir.exists() and (logdir / "config.toml").exists():
         existing_chat_config = ChatConfig.from_logdir(logdir)
+    if discover_plugins:
+        config.chat = existing_chat_config
+
+    # The plain CLI initializes tools before init(), and validates additive
+    # allowlists below. Discover plugins after trust approval but before either
+    # lookup. Other frontends keep discovery in init().
+    if discover_plugins:
+        from ..init import _init_plugins
+        from ..util.env_file import load_user_dotenv
+
+        load_user_dotenv()
+        _init_plugins()
 
     # Resolve the model through the shared layered resolver, so this path and
     # init_model() cannot drift apart again (see #3814).
     #
-    # The existing chat config is not attached to `config` yet (that happens
-    # below, via load_or_create), so hand the resolver a copy that carries it.
+    # Frontends that defer plugin discovery have not attached the existing
+    # chat config yet, so hand the resolver a copy that carries it.
     # Otherwise the chat's own [env].MODEL — a more specific layer than the
     # global default — is invisible, and resuming a conversation that sets it
     # without a saved model would fall through to [models].default.
@@ -359,7 +373,19 @@ def setup_config_from_cli(
     else:
         # Fall back to env/config, then model default, then "markdown"
         env_tool_format = config.get_env("TOOL_FORMAT")
-        model_tool_format = _get_model_default_tool_format(resolved_model)
+        format_model = resolved_model
+        if format_model is None:
+            # No configured model: init_model() will auto-detect the provider
+            # from available credentials, so pick the format from that same
+            # provider. Only the format is derived here; the model itself is
+            # still left for init_model() to choose.
+            # Same first-available rule as guess_provider_from_config(),
+            # without its "Found ... API key" log (init_model() emits it).
+            from ..llm import list_available_providers
+
+            available = list_available_providers()
+            format_model = available[0][0] if available else None
+        model_tool_format = _get_model_default_tool_format(format_model)
         if env_tool_format:
             resolved_tool_format = cast("ToolFormat", env_tool_format)
         elif model_tool_format:
@@ -367,7 +393,7 @@ def setup_config_from_cli(
             logger.info(
                 "Using model default tool_format=%s for %s",
                 model_tool_format,
-                resolved_model,
+                format_model,
             )
         else:
             resolved_tool_format = "markdown"
@@ -409,6 +435,7 @@ def setup_config_from_cli(
             context_budget=context_budget,
             agent_profile=agent_profile,
         ),
+        workspace_explicit=workspace_explicit,
     )
     # stream/interactive/no_confirm describe this run, not the conversation.
     # load_or_create only applies CLI values that differ from the dataclass
@@ -432,6 +459,15 @@ def setup_config_from_cli(
     if config.chat.tools is None or tool_allowlist is not None:
         config.chat.tools = _normalize_tool_allowlist(resolved_tool_allowlist)
 
+    if tool_format is None and ("chat", "tool_format") in config.chat._preserved:
+        # The saved format is unknown to this version. The resolved runtime
+        # default is its new stand-in, not an intentional change. Keep that
+        # distinction on the live config too: auto-naming can save it later.
+        config.chat._preserved = {
+            **config.chat._preserved,
+            ("chat", "tool_format"): config.chat.tool_format,
+        }
+
     # Persist the user's tool boundary, not this run's completion mechanism.
     # On resume, write the conversation's own run modes back: this run's modes
     # are already applied in memory and were not requested as a change to the
@@ -445,6 +481,10 @@ def setup_config_from_cli(
             no_confirm=saved_run_modes[2],
         )
     persist_chat.save()
+    # save() retires preservation for concrete replacements. Resume writes a
+    # run-mode copy, so carry that successful-write metadata back to the live
+    # object as well (otherwise clearing an explicit format keeps the old one).
+    config.chat._preserved = dict(persist_chat._preserved)
     # Leave unrestricted defaults as None: tool initialization adds 'complete'
     # without turning that default into an operator boundary (which would
     # incorrectly disable ACP delegation). Only an explicit boundary is extended.

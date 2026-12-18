@@ -29,6 +29,35 @@ atexit.register(_gptme_path_ctx.__exit__, None, None, None)
 # Largest request body the server reads. One upload request carries all its
 # files (50 MiB each), so this leaves room for several.
 MAX_REQUEST_BYTES = 256 * 1024 * 1024
+# Largest JSON body. JSON is parsed whole into memory, so it gets a tighter
+# bound than uploads; override with GPTME_SERVER_MAX_JSON_BYTES.
+DEFAULT_MAX_JSON_BYTES = 32 * 1024 * 1024
+
+# Endpoints whose handler legitimately reads a multipart body; they keep the
+# upload-sized MAX_REQUEST_BYTES. Matched by Flask endpoint (the route rule),
+# not by the request's Content-Type, which any client can set.
+MULTIPART_ENDPOINTS = frozenset(
+    {
+        "v2_api.api_audio_transcriptions",
+        "workspace_api.upload_files",
+    }
+)
+
+
+def max_json_request_bytes() -> int:
+    """JSON body cap in bytes, from GPTME_SERVER_MAX_JSON_BYTES or the default."""
+    raw = os.environ.get("GPTME_SERVER_MAX_JSON_BYTES", "").strip()
+    if not raw:
+        return DEFAULT_MAX_JSON_BYTES
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning("Ignoring invalid GPTME_SERVER_MAX_JSON_BYTES=%r", raw)
+        return DEFAULT_MAX_JSON_BYTES
+    if value <= 0:
+        logger.warning("Ignoring non-positive GPTME_SERVER_MAX_JSON_BYTES=%r", raw)
+        return DEFAULT_MAX_JSON_BYTES
+    return min(value, MAX_REQUEST_BYTES)
 
 
 _WEBUI_MISSING_PAGE = """<!doctype html>
@@ -143,12 +172,40 @@ def create_app(
             Docker container) where every session should use a specific
             backend-selection policy without requiring the client to set it.
     """
+    # Fail startup on an invalid operator-set A2A public URL instead of
+    # advertising an unsafe endpoint on the agent card.
+    from .a2a_proxy import validate_configured_public_url
+
+    validate_configured_public_url()
+
     # Before any request: trust prompts must never reach the server's console.
     disable_prompts()
 
     static_folder = _resolve_static_folder(webui_dir)
     app = flask.Flask(__name__, static_folder=static_folder)
     app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
+    json_cap = max_json_request_bytes()
+
+    @app.before_request
+    def limit_json_body() -> None:
+        # Registered first so no hook reads the stream before the cap is set.
+        # Flask enforces it while reading, so a chunked body without
+        # Content-Length is cut off too (413 before any parsing).
+        req = flask.request
+        # Keyed on the route, never on the client-supplied Content-Type: a
+        # ``multipart/form-data`` header on a JSON route would otherwise skip
+        # the cap while the handler's ``get_data`` fallback buffers the whole
+        # stream up to MAX_REQUEST_BYTES. A JSON route reached with no
+        # Content-Type (or text/plain) still parses its body and must be
+        # capped for the same reason.
+        if req.endpoint in MULTIPART_ENDPOINTS:
+            return
+        # The preview proxy forwards arbitrary request bodies (dev-server
+        # uploads) and keeps the upload-sized limit.
+        if req.blueprint == "preview_proxy_api":
+            return
+        req.max_content_length = json_cap
+
     webui_available = static_folder is not None
 
     # Enable gzip compression on API responses (reduces bandwidth ~5-10x for JSON).
@@ -202,6 +259,7 @@ def create_app(
     from .artifacts_api import artifacts_api  # fmt: skip
     from .auth import auth_api  # fmt: skip
     from .computer_api import computer_api  # fmt: skip
+    from .gptodo_api import gptodo_api  # fmt: skip
     from .panels_api import panels_api  # fmt: skip
     from .preview_proxy_api import preview_proxy_api  # fmt: skip
     from .skills_api import skills_api  # fmt: skip
@@ -216,6 +274,7 @@ def create_app(
     app.register_blueprint(auth_api)
     app.register_blueprint(workspace_api)
     app.register_blueprint(tasks_api)
+    app.register_blueprint(gptodo_api)
     app.register_blueprint(skills_api)
     app.register_blueprint(artifacts_api)
     app.register_blueprint(panels_api)

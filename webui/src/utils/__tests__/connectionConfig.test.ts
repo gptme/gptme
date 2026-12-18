@@ -241,14 +241,14 @@ describe('processConnectionFromHash', () => {
     );
 
     expect(global.fetch).not.toHaveBeenCalled();
-    expect(mockFindOrCreateServerByUrl).toHaveBeenCalledWith('https://legacy.example.com', {
+    expect(mockFindOrCreateServerByUrl).toHaveBeenCalledWith('https://legacy.example.com/', {
       authToken: 'legacy-token',
       useAuthToken: true,
     });
     expect(mockConnectServer).toHaveBeenCalledWith('server-1');
     expect(mockSetActiveServer).toHaveBeenCalledWith('server-1');
     expect(result).toEqual({
-      baseUrl: 'https://legacy.example.com',
+      baseUrl: 'https://legacy.example.com/',
       authToken: 'legacy-token',
       useAuthToken: true,
     });
@@ -275,7 +275,7 @@ describe('processConnectionFromHash', () => {
   it('an explicit fragment destination takes precedence over the serving origin', () => {
     mockSameOriginServer$.set('http://serving.example:5700');
     getConnectionConfigFromSources('baseUrl=https://chosen.example&userToken=chosen-token');
-    expect(mockFindOrCreateServerByUrl).toHaveBeenCalledWith('https://chosen.example', {
+    expect(mockFindOrCreateServerByUrl).toHaveBeenCalledWith('https://chosen.example/', {
       authToken: 'chosen-token',
       useAuthToken: true,
     });

@@ -49,8 +49,9 @@ jobs:
       run: uv sync --frozen
 
     - name: Install hyperfine
-      run: |
-        sudo apt-get install -y hyperfine
+      uses: ./.github/actions/apt-install
+      with:
+        packages: hyperfine
 
     - name: Benchmark cold startup
       id: cold
@@ -188,3 +189,33 @@ jobs:
           echo "Performance regression detected! Please investigate."
           exit 1
         fi
+
+    - name: Benchmark headless tool turn
+      # Runs even if a startup threshold failed, so both signals are visible,
+      # but not after a setup failure (the cold step never started).
+      if: ${{ !cancelled() && steps.cold.outcome != 'skipped' }}
+      # A fresh `gptme -n` per sample against a local streaming stub: three
+      # parallel reads, a final answer and (default mode) a completion turn,
+      # plus a tool-less control. Request counts, tool results and zero egress
+      # are hard assertions; timings are reported as medians with no
+      # thresholds until runner variance is understood (#6315).
+      run: |
+        VENV_PATH=$(uv run python -c "import sys, os; print(os.path.dirname(os.path.dirname(sys.executable)))")
+        "$VENV_PATH/bin/python" scripts/bench_headless_tool_turn.py \
+          --samples 5 \
+          --timeout 30 \
+          --output headless.json \
+          --markdown "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload benchmark measurements
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: benchmark-results
+        path: |
+          cold.json
+          warm.json
+          help.json
+          cycle.json
+          headless.json
+        if-no-files-found: ignore

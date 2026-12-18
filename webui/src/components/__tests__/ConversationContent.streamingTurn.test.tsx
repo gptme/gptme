@@ -1,0 +1,330 @@
+/**
+ * Streams a whole tool turn through the real store, hook and conversation view
+ * and records DOM churn: text blocks added to the DOM and removed again during
+ * the turn (gptme/gptme#5736, "text popping in and out").
+ */
+import '@testing-library/jest-dom';
+import { act, render, waitFor } from '@testing-library/react';
+import { observable } from '@legendapp/state';
+import type { Message } from '@/types/conversation';
+import { conversations$, initConversation } from '@/stores/conversations';
+import { ConversationContent } from '../ConversationContent';
+
+jest.mock('@tanstack/react-virtual', () => ({
+  // Render every row with the keys the component asks for, like the real one.
+  useVirtualizer: (opts: { count: number; getItemKey?: (index: number) => string | number }) => {
+    const items = Array.from({ length: opts.count }, (_, i) => ({
+      index: i,
+      key: opts.getItemKey ? opts.getItemKey(i) : i,
+      start: i * 150,
+      size: 150,
+      end: (i + 1) * 150,
+      lane: 0,
+    }));
+    return {
+      getTotalSize: () => opts.count * 150,
+      getVirtualItems: () => items,
+      scrollToIndex: jest.fn(),
+      measureElement: () => {},
+    };
+  },
+}));
+
+type Handlers = {
+  onMessageStart: () => void;
+  onToken: (token: string) => void;
+  onMessageComplete: (message: Message) => void;
+  onMessageAdded: (message: Message) => void;
+  onStepComplete: () => void;
+  onToolPending: (id: string, tooluse: { tool: string; content: string }, auto: boolean) => void;
+  onToolExecuting: (id: string) => void;
+  onToolOutput: (id: string, content: string) => void;
+  onToolComplete: (id: string, durationMs: number, success: boolean) => void;
+};
+let handlers: Handlers | undefined;
+
+const isConnected$ = observable(true);
+const client = {
+  isConnected$,
+  lastConnectionResult$: observable(null),
+  sessions$: observable(new Map<string, string>()),
+  userInfo$: observable(null),
+  baseUrl: 'http://localhost:5700',
+  authHeader: null,
+  getUserInfo: jest.fn().mockResolvedValue({}),
+  checkConnection: jest.fn().mockResolvedValue(true),
+  subscribeToEvents: jest.fn((_id: string, h: Handlers) => {
+    handlers = h;
+    return Promise.resolve();
+  }),
+  closeEventStream: jest.fn(),
+  step: jest.fn().mockResolvedValue(undefined),
+  getChatConfig: jest.fn().mockResolvedValue(null),
+  getConversation: jest.fn(),
+  refreshEventState: jest.fn(),
+  reconcileLateUploadOrder: jest.fn().mockResolvedValue(undefined),
+  resyncLogAfterReconnect: jest.fn().mockResolvedValue(undefined),
+  waitForConversationCreation: jest.fn().mockResolvedValue(undefined),
+};
+
+jest.mock('@/contexts/ApiContext', () => ({
+  useApi: () => ({
+    api: client,
+    isConnected$,
+    connect: jest.fn(),
+    getClient: () => client,
+    connectionConfig: { baseUrl: 'http://localhost:5700', authToken: null, useAuthToken: false },
+  }),
+}));
+jest.mock('@/stores/serverClients', () => ({ getClientForServer: () => null }));
+jest.mock('@/contexts/SettingsContext', () => ({
+  useSettings: () => ({
+    settings: { showHiddenMessages: false, showInitialSystem: false, blocksDefaultOpen: true },
+    updateSettings: jest.fn(),
+  }),
+}));
+jest.mock('@/hooks/useModels', () => ({ useModels: () => ({ defaultModel: undefined }) }));
+jest.mock('@tanstack/react-query', () => ({
+  useQueryClient: () => ({ cancelQueries: jest.fn(), invalidateQueries: jest.fn() }),
+}));
+jest.mock('react-router-dom', () => ({
+  ...jest.requireActual('react-router-dom'),
+  useNavigate: () => jest.fn(),
+  useSearchParams: () => [new URLSearchParams(), jest.fn()],
+}));
+jest.mock('../ChatInput', () => ({ ChatInput: () => <div data-testid="chat-input" /> }));
+jest.mock('../OpenConversationPathButton', () => ({ OpenConversationPathButton: () => null }));
+jest.mock('../BranchIndicator', () => ({ BranchIndicator: () => null }));
+jest.mock('@/components/ui/use-toast', () => ({ useToast: () => ({ toast: jest.fn() }) }));
+jest.mock('@/utils/audio', () => ({ playChime: jest.fn().mockResolvedValue(undefined) }));
+jest.mock('@/utils/tts', () => ({ ...jest.requireActual('@/utils/tts'), speakText: jest.fn() }));
+jest.mock('@/utils/notifications', () => ({
+  notifyGenerationComplete: jest.fn().mockResolvedValue(undefined),
+  notifyToolConfirmation: jest.fn().mockResolvedValue(undefined),
+}));
+
+const ID = 'stream-turn';
+const FRAME_MS = 16;
+
+type Transient = { text: string; frames: number };
+
+/**
+ * Measures DOM churn the way the session-replay analysis did: a node (element
+ * or text) added during the turn and removed again, carrying 20+ characters
+ * of text when it goes. `frames` is its lifetime in simulated frames.
+ */
+function trackChurn(root: Node) {
+  let frame = 0;
+  const addedAt = new Map<Node, number>();
+  const transient: Transient[] = [];
+  const process = (records: MutationRecord[]) => {
+    for (const record of records) {
+      record.addedNodes.forEach((node) => {
+        // A subtree counts as added with its root, as in a replay recording.
+        const walker = document.createTreeWalker(node);
+        for (let n: Node | null = node; n; n = walker.nextNode()) {
+          if (!addedAt.has(n)) addedAt.set(n, frame);
+        }
+      });
+      record.removedNodes.forEach((node) => {
+        const start = addedAt.get(node);
+        if (start === undefined) return;
+        addedAt.delete(node);
+        const text = (node.textContent ?? '').trim();
+        if (text.length >= 20) transient.push({ text, frames: frame - start });
+      });
+    }
+  };
+  const observer = new MutationObserver(process);
+  observer.observe(root, { childList: true, subtree: true });
+  return {
+    tick: () => {
+      process(observer.takeRecords());
+      frame++;
+    },
+    transient: () => {
+      process(observer.takeRecords());
+      return transient;
+    },
+    disconnect: () => observer.disconnect(),
+  };
+}
+
+/** Elements carrying data-message-index, by index, as first rendered. */
+function trackRows(root: HTMLElement) {
+  const first = new Map<string, Element>();
+  const remounted = new Set<string>();
+  return {
+    tick: () => {
+      root.querySelectorAll('[data-message-index]').forEach((element) => {
+        const index = element.getAttribute('data-message-index')!;
+        const seen = first.get(index);
+        if (!seen) first.set(index, element);
+        else if (seen !== element) remounted.add(index);
+      });
+    },
+    remounted: () => [...remounted],
+  };
+}
+
+type Tool = { id: string; tool: string; content: string; output: string; runMs: number };
+
+async function streamToolTurn(
+  container: HTMLElement,
+  tools: Tool[],
+  onRunning: (tool: Tool) => void = () => {}
+) {
+  const h = handlers!;
+  const churn = trackChurn(container);
+  const rows = trackRows(container);
+  const at = (ms: number) => {
+    act(() => {
+      jest.advanceTimersByTime(ms);
+    });
+    churn.tick();
+    rows.tick();
+  };
+  const emit = (fn: () => void) => {
+    act(fn);
+    at(FRAME_MS);
+  };
+  const streamReply = (content: string, timestamp: string) => {
+    emit(() => h.onMessageStart());
+    for (const token of content.match(/.{1,8}/gs)!) emit(() => h.onToken(token));
+    const message: Message = { role: 'assistant', content, timestamp };
+    // The server persists (message_added) before it acknowledges completion.
+    emit(() => h.onMessageAdded(message));
+    emit(() => h.onMessageComplete(message));
+  };
+
+  const calls = tools.map((tool) => '```' + tool.tool + '\n' + tool.content + '\n```').join('\n');
+  streamReply('Let me look at the workspace before answering.\n\n' + calls, '2026-12-07T10:00:01Z');
+  for (const tool of tools) {
+    emit(() => h.onToolPending(tool.id, { tool: tool.tool, content: tool.content }, true));
+  }
+  // Auto-confirmed tools run serially, without any approval from the client.
+  tools.forEach((tool, i) => {
+    emit(() => h.onToolExecuting(tool.id));
+    at(Math.max(0, tool.runMs - FRAME_MS));
+    onRunning(tool);
+    emit(() => h.onToolOutput(tool.id, tool.output));
+    emit(() =>
+      h.onMessageAdded({
+        role: 'system',
+        content: tool.output,
+        timestamp: `2026-12-07T10:00:0${2 + i}Z`,
+      })
+    );
+    emit(() => h.onToolComplete(tool.id, tool.runMs, true));
+  });
+  streamReply(
+    'The workspace holds a single README.md file and nothing else.',
+    '2026-12-07T10:00:09Z'
+  );
+  emit(() => h.onStepComplete());
+  at(5000); // let completion badges and timers settle
+  const result = { transient: churn.transient(), remounted: rows.remounted() };
+  churn.disconnect();
+  return result;
+}
+
+const shell = (id: string, command: string, runMs: number): Tool => ({
+  id,
+  tool: 'shell',
+  content: command,
+  output: `Ran command: \`${command}\`\n\n\`\`\`stdout\ntotal 0\nREADME.md\n\`\`\``,
+  runMs,
+});
+
+describe('streaming a tool turn (gptme/gptme#5736)', () => {
+  let warn: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    handlers = undefined;
+    conversations$.set(new Map());
+    initConversation(ID, {
+      id: ID,
+      name: 'Streaming',
+      log: [{ role: 'user', content: 'List the files', timestamp: '2026-12-07T10:00:00Z' }],
+      logfile: ID,
+      branches: {},
+      workspace: '.',
+    });
+    conversations$.get(ID)!.isWindowHydrated.set(true);
+    warn = jest.spyOn(console, 'warn');
+  });
+
+  afterEach(() => {
+    warn.mockRestore();
+    jest.useRealTimers();
+  });
+
+  const renderView = async () => {
+    const view = render(<ConversationContent conversationId={ID} />);
+    await waitFor(() => expect(handlers).toBeDefined());
+    return view;
+  };
+
+  const staleToolWarnings = () =>
+    warn.mock.calls.filter((call) =>
+      /No matching pending tool|ignoring stale event/.test(String(call[0]))
+    );
+  // Step grouping folds the first reply into the "N steps" summary once its
+  // tool result arrives. That is the one expected removal; it keeps its row.
+  const stepCollapse = expect.stringContaining('Let me look at the workspace');
+
+  it('shows no flashing tool UI for a fast auto-confirmed tool', async () => {
+    const view = await renderView();
+    const { transient, remounted } = await streamToolTurn(view.container, [
+      shell('t1', 'ls -la', 40),
+    ]);
+
+    // Before the fix an approval card ("Run shell? … Execute") mounted for one
+    // frame and the executing card, with "Ran command" output, for four.
+    expect(transient.map((node) => node.text)).toEqual([stepCollapse]);
+    expect(remounted).toEqual([]);
+    expect(staleToolWarnings()).toEqual([]);
+  });
+
+  it('runs every tool of an auto-confirmed batch through executing state', async () => {
+    const view = await renderView();
+    const executed: string[] = [];
+    const stop = conversations$.get(ID)!.executingTool.onChange(({ value }) => {
+      // tool_output updates the same entry; count each tool once.
+      if (value && executed.at(-1) !== value.id) executed.push(value.id);
+    });
+    const { transient, remounted } = await streamToolTurn(view.container, [
+      shell('t1', 'ls -la', 40),
+      shell('t2', 'git status --short', 40),
+    ]);
+    stop();
+
+    // Before the fix t2's tool_pending replaced t1's card, so t1 never became
+    // executing and both of its events were dropped as stale.
+    expect(executed).toEqual(['t1', 't2']);
+    expect(staleToolWarnings()).toEqual([]);
+    expect(transient.map((node) => node.text)).toEqual([stepCollapse]);
+    expect(remounted).toEqual([]);
+  });
+
+  it('shows the executing card for a slow auto-confirmed tool, and no approval card', async () => {
+    const view = await renderView();
+    const running: string[] = [];
+    const { transient, remounted } = await streamToolTurn(
+      view.container,
+      [shell('t1', 'make test', 2000)],
+      () => running.push(view.container.textContent ?? '')
+    );
+
+    expect(running).toHaveLength(1);
+    expect(running[0]).toContain('Running shell');
+    expect(running[0]).not.toContain('Run shell?');
+    expect(transient.some((node) => node.text.includes('Run shell?'))).toBe(false);
+    // The card was up for the tool's run, not a flash.
+    const card = transient.find((node) => node.text.startsWith('Running shell'));
+    expect(card?.frames).toBeGreaterThanOrEqual(2);
+    expect(remounted).toEqual([]);
+    expect(staleToolWarnings()).toEqual([]);
+  });
+});

@@ -180,7 +180,7 @@ class TestRoots:
         (agent / "memory").mkdir(parents=True)
         cfg = tmp_path / "cfg"
         monkeypatch.setattr(
-            "gptme.memory.roots.get_cc_memory_dir", lambda _ws: tmp_path / "cc"
+            "gptme.memory.roots.get_cc_memory_dir", lambda _ws, **_kw: tmp_path / "cc"
         )
         roots = resolve_roots(
             ws, env={"GPTME_AGENT_WORKSPACE": str(agent)}, config_dir=cfg
@@ -194,7 +194,7 @@ class TestRoots:
         ws = tmp_path / "ws"
         (ws / "memory").mkdir(parents=True)
         monkeypatch.setattr(
-            "gptme.memory.roots.get_cc_memory_dir", lambda _ws: ws / "memory"
+            "gptme.memory.roots.get_cc_memory_dir", lambda _ws, **_kw: ws / "memory"
         )
         roots = resolve_roots(ws, env={}, config_dir=tmp_path / "cfg")
         assert [r.scope for r in roots] == ["project", "user"]
@@ -230,7 +230,7 @@ class TestRoots:
 
     def test_cc_is_default_write_root_without_project_dir(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
-            "gptme.memory.roots.get_cc_memory_dir", lambda _ws: tmp_path / "cc"
+            "gptme.memory.roots.get_cc_memory_dir", lambda _ws, **_kw: tmp_path / "cc"
         )
         roots = resolve_roots(tmp_path / "ws", env={}, config_dir=tmp_path / "cfg")
         assert default_write_root(roots).scope == "cc"
@@ -793,6 +793,7 @@ class TestStore:
         with pytest.raises(ValueError, match="not living"):
             store.supersede("one", "three", scope="project")
 
+    @pytest.mark.slow
     def test_supersede_waits_for_held_root_lock(self, tmp_path):
         from gptme.memory.store import _locked_root
 

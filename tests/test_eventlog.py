@@ -826,6 +826,7 @@ if _HYPOTHESIS_AVAILABLE:
         ["truncate", "garbage", "partial_json", "dup_last_line"]
     )
 
+    @pytest.mark.slow
     @given(
         operations=st.lists(_h_operation, min_size=1, max_size=15),
         damage_type=_h_damage_type,

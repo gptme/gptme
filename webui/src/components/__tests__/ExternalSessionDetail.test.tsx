@@ -1,11 +1,12 @@
 import '@testing-library/jest-dom';
 import userEvent from '@testing-library/user-event';
 import { render, screen } from '@testing-library/react';
-import { ExternalSessionDetail } from '../ExternalSessionDetail';
+import { ExternalSessionDetail, externalSessionSource } from '../ExternalSessionDetail';
 
 const mockUseQuery = jest.fn();
 const mockMutate = jest.fn();
 const mockUseMutation = jest.fn();
+let mockAuthHeader: string | null = null;
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
@@ -20,6 +21,8 @@ jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
     api: {
       isConnected$: {},
+      baseUrl: 'http://server',
+      authHeader: mockAuthHeader,
       getExternalSession: jest.fn(),
       steerExternalSession: jest.fn(),
     },
@@ -56,6 +59,17 @@ function setupQueryAndMutation(
 describe('ExternalSessionDetail', () => {
   beforeEach(() => {
     mockMutate.mockReset();
+  });
+
+  it('clears inline steering drafts when credentials change for the same opaque ID', async () => {
+    setupQueryAndMutation({ capabilities: ['steer_inject'] });
+    const user = userEvent.setup();
+    const view = render(<ExternalSessionDetail sessionId="same-opaque-id" />);
+    await user.type(screen.getByLabelText('Steer message'), 'private account A draft');
+    mockAuthHeader = 'Bearer account-b';
+    view.rerender(<ExternalSessionDetail sessionId="same-opaque-id" />);
+    expect(screen.getByLabelText('Steer message')).toHaveValue('');
+    mockAuthHeader = null;
   });
 
   it('renders transcript messages', () => {
@@ -153,5 +167,70 @@ describe('ExternalSessionDetail', () => {
     });
     render(<ExternalSessionDetail sessionId="abc123" />);
     expect(screen.getByText('Failed to load session details')).toBeInTheDocument();
+  });
+});
+
+describe('externalSessionSource', () => {
+  it('uses the transcript source harness and full source session id', () => {
+    expect(
+      externalSessionSource({
+        id: 'opaque-catalog-id',
+        transcript: { harness: 'claude-code', session_id: 'abc-123', session_name: 'Fix it' },
+      })
+    ).toEqual({ harness: 'claude-code', sessionId: 'abc-123', title: 'Fix it' });
+  });
+
+  it('omits an empty or missing title', () => {
+    expect(
+      externalSessionSource({
+        id: 'x',
+        transcript: { harness: 'codex', session_id: 'r1', session_name: null },
+      })
+    ).toEqual({ harness: 'codex', sessionId: 'r1' });
+  });
+
+  it.each([
+    [undefined],
+    [{ id: 'x', transcript: {} }],
+    [{ id: 'x', transcript: { harness: 'codex' } }],
+    [{ id: 'x', transcript: { session_id: 'r1' } }],
+    [{ id: 'x', transcript: { harness: '', session_id: 'r1' } }],
+    [{ id: 'x', transcript: { harness: 'codex', session_id: 42 } }],
+  ])('returns null without a complete source identity (%p)', (detail) => {
+    expect(externalSessionSource(detail)).toBeNull();
+  });
+});
+
+describe('useExternalSessionDetail cache key', () => {
+  it('scopes the detail query by server as well as session id', () => {
+    setupQueryAndMutation();
+    const { use$ } = jest.requireMock('@legendapp/state/react') as { use$: jest.Mock };
+    const { serverRegistry$ } = jest.requireActual('@/stores/servers') as {
+      serverRegistry$: { activeServerId: unknown };
+    };
+    let serverId = 'server-a';
+    use$.mockImplementation((obs: unknown) =>
+      obs === serverRegistry$.activeServerId ? serverId : true
+    );
+    const { rerender } = render(<ExternalSessionDetail sessionId="opaque-1" />);
+    expect(mockUseQuery.mock.calls.at(-1)?.[0].queryKey).toEqual([
+      'external-session-detail',
+      'server-a',
+      'opaque-1',
+      undefined,
+      'http://server',
+      'anon',
+    ]);
+    serverId = 'server-b';
+    rerender(<ExternalSessionDetail sessionId="opaque-1" />);
+    expect(mockUseQuery.mock.calls.at(-1)?.[0].queryKey).toEqual([
+      'external-session-detail',
+      'server-b',
+      'opaque-1',
+      undefined,
+      'http://server',
+      'anon',
+    ]);
+    use$.mockReturnValue(true);
   });
 });

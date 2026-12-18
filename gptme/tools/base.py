@@ -519,6 +519,11 @@ def _note_long_description(tool_name: str, length: int) -> None:
     )
 
 
+# A single MCP server can expose many tools, so cap the combined text from its
+# descriptions as well as each description individually.
+MAX_MCP_SERVER_DESCRIPTION_LENGTH = MAX_TOOL_DESCRIPTION_LENGTH * 16
+
+
 def truncate_tool_description(
     description: str,
     tool_name: str = "",
@@ -572,6 +577,70 @@ def truncate_tool_description_xml(
     return truncated
 
 
+# Parameter metadata has the same untrusted origin as tool descriptions: MCP
+# servers supply it in ``inputSchema``. Bound each description and enum so a
+# single parameter cannot flood every native tool definition.
+MAX_PARAMETER_DESCRIPTION_LENGTH = 1024
+MAX_PARAMETER_ENUM_VALUES = 100
+MAX_PARAMETER_ENUM_LENGTH = 4096
+MAX_PARAMETER_ENUM_VALUE_LENGTH = 256
+
+
+def truncate_parameter_description(
+    description: str | None,
+    parameter_name: str = "",
+    *,
+    limit: int = MAX_PARAMETER_DESCRIPTION_LENGTH,
+) -> str | None:
+    """Cap a parameter description at ``limit`` characters."""
+    if description is None or len(description) <= limit:
+        return description
+    logger.warning(
+        "Description for parameter `%s` is too long (%d > %d chars). Truncating...",
+        parameter_name,
+        len(description),
+        limit,
+    )
+    return description[:limit]
+
+
+def bounded_parameter_enum(
+    values: list[Any] | None,
+    parameter_name: str = "",
+    *,
+    max_values: int = MAX_PARAMETER_ENUM_VALUES,
+    max_length: int = MAX_PARAMETER_ENUM_LENGTH,
+    max_value_length: int = MAX_PARAMETER_ENUM_VALUE_LENGTH,
+) -> list[Any] | None:
+    """Return the complete enum if it fits; otherwise omit the constraint.
+
+    A partial enum can rule out valid server choices, and shortening a value
+    can advertise a choice the server never declared.
+    """
+    if not values:
+        return None
+
+    if len(values) <= max_values:
+        used = 2  # JSON brackets
+        for i, value in enumerate(values):
+            if isinstance(value, str) and len(value) > max_value_length:
+                break
+            try:
+                used += len(json.dumps(value, allow_nan=False)) + (2 if i else 0)
+            except (TypeError, ValueError, RecursionError):
+                break
+            if used > max_length:
+                break
+        else:
+            return values
+
+    logger.warning(
+        "Enum for parameter `%s` exceeds metadata limits; omitting it.",
+        parameter_name,
+    )
+    return None
+
+
 # init=False is intentional: ToolSpec needs a wide constructor input type while
 # storing normalized fields. Dataclasses will not call __post_init__ here.
 @dataclass(frozen=True, eq=False, init=False)
@@ -599,6 +668,8 @@ class ToolSpec:
             this one (a tool whose docs or workflow depend on another tool).
         hooks: Hooks to register when this tool is loaded.
         commands: User slash-commands (/example) to register when this tool is loaded.
+        text_only: Leave the tool out of the native tool schema sent to the
+            provider. It stays callable as a text block (see ``get_native_tools``).
     """
 
     name: str
@@ -627,6 +698,7 @@ class ToolSpec:
     read_only: bool = False
     hooks: dict[str, tuple[str, HookFunc, int]] = field(default_factory=dict)
     commands: dict[str, Callable] = field(default_factory=dict)
+    text_only: bool = False
 
     def __init__(
         self,
@@ -650,6 +722,7 @@ class ToolSpec:
         read_only: bool = False,
         hooks: dict[str, tuple[str, HookFunc, int]] | None = None,
         commands: dict[str, Callable] | None = None,
+        text_only: bool = False,
     ):
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "desc", desc)
@@ -675,6 +748,7 @@ class ToolSpec:
         object.__setattr__(self, "read_only", read_only)
         object.__setattr__(self, "hooks", hooks or {})
         object.__setattr__(self, "commands", commands or {})
+        object.__setattr__(self, "text_only", text_only)
 
     @staticmethod
     def _normalize_functions(
@@ -698,11 +772,12 @@ class ToolSpec:
     def register_hooks(self) -> None:
         """Register all hooks defined in this tool with the global hook registry."""
         # Avoid circular import
-        from ..hooks import HookType, register_hook
+        from ..hooks import register_hook
+        from ..hooks.registry import registration_hook_type
 
         for hook_name, (hook_type_str, func, priority) in self.hooks.items():
             try:
-                hook_type = HookType(hook_type_str)
+                hook_type = registration_hook_type(hook_type_str)
                 full_hook_name = f"{self.name}.{hook_name}"
                 register_hook(full_hook_name, hook_type, func, priority)
             except (ValueError, KeyError) as e:
@@ -773,6 +848,11 @@ class ToolSpec:
         return bool(self.execute)
 
     @property
+    def is_native(self) -> bool:
+        """Whether ``tool`` format offers this tool in the provider's schema."""
+        return self.is_runnable and not self.text_only
+
+    @property
     def is_function_only(self) -> bool:
         """Whether the tool is only usable through Python functions.
 
@@ -793,7 +873,8 @@ class ToolSpec:
             # A format-specific override replaces the auto-generated function listing
             # for that format. This is intentional: if a tool defines
             # instructions_format["tool"], it takes responsibility for providing a
-            # concise summary (needed to stay within OpenAI's 1024-char limit, #1697).
+            # concise summary (needed to stay within the provider-independent
+            # tool description cap, #1697).
             # The same applies to any other format that has an override.
             instructions.append(
                 render_tool_conditionals(self.instructions_format[tool_format], loaded)
@@ -806,13 +887,22 @@ class ToolSpec:
     def get_tool_prompt(self, examples: bool, tool_format: ToolFormat):
         if tool_format == "xml":
             return self._get_tool_prompt_xml(examples, tool_format)
+        instructions = self.get_instructions(tool_format)
+        # Native providers carry this text in their schema description. Only
+        # omit text actually present there: compact overrides and truncation can
+        # leave base instructions (or a distinct short purpose) prompt-only.
+        schema_description = ""
+        if tool_format == "tool" and self.is_native:
+            schema_description = truncate_tool_description(
+                self.instructions_format.get("tool") or instructions or self.desc or "",
+                self.name,
+            )
         prompt = ""
-        prompt += f"\n\n## {self.name}"
         if self.desc:
             desc = truncate_tool_description(self.desc, self.name)
-            prompt += f"\n\n**Description:** {desc}"
-        instructions = self.get_instructions(tool_format)
-        if instructions:
+            if desc not in schema_description:
+                prompt += f"\n\n**Description:** {desc}"
+        if instructions and instructions not in schema_description:
             prompt += f"\n\n**Instructions:** {instructions}"
         if examples and (
             examples_content := self.get_examples(
@@ -820,7 +910,9 @@ class ToolSpec:
             ).strip()
         ):
             prompt += f"\n\n### Examples\n\n{examples_content}"
-        return prompt
+        if prompt or tool_format != "tool" or not self.is_native:
+            return f"\n\n## {self.name}{prompt}"
+        return ""
 
     def _get_tool_prompt_xml(self, examples: bool, tool_format: ToolFormat):
         """Generate tool prompt with XML-sectioned structure."""
@@ -1068,11 +1160,12 @@ class ToolUse:
                         yield denial
                         return
 
-                    # Play tool sound if enabled
-                    from ..util.sound import get_tool_sound_for_tool, play_tool_sound
+                    # IPython resolves the owning tool of registered helpers
+                    # when it parses the cell for confirmation.
+                    if tool.name != "ipython":
+                        from ..util.sound import play_tool_start
 
-                    if sound_type := get_tool_sound_for_tool(self.tool):
-                        play_tool_sound(sound_type)
+                        play_tool_start(tool.name)
 
                     # Measure tool execution time
                     start_time = time.time()
@@ -1602,7 +1695,9 @@ class ToolUse:
     def _to_markdown(self) -> str:
         assert self.args is not None
         args = " ".join(self.args)
-        return f"```{self.tool}{' ' if args else ''}{args}\n{self.content}\n```"
+        # Match _to_xml: a call without a body renders an empty block, not "None".
+        content = self.content or ""
+        return f"```{self.tool}{' ' if args else ''}{args}\n{content}\n```"
 
     def _to_xml(self) -> str:
         """Converts ToolUse to XML with proper escaping."""
@@ -1610,17 +1705,24 @@ class ToolUse:
         wrapper_tag = "tool-use"
         # Use quoteattr for args attribute to handle quotes and special chars safely
         args = " ".join(self.args)
-        if (
-            self.tool == "memory"
-            and self._format != "xml"
-            and (
-                (len(self.args) == 3 and self.args[1] == "--scope")
-                or (len(self.args) == 1 and "--scope" in self.args[0].split())
-            )
-        ):
-            # Parsed XML already contains the complete quoted attribute. Quote
-            # only tokenized calls, not that attribute again on each round trip.
-            args = shlex.join(self.args)
+        if self.tool == "memory" and self._format != "xml" and self.args:
+            from .memory import _is_memory_flag
+
+            if any(_is_memory_flag(a) for a in self.args) or (
+                len(self.args) == 1
+                and any(
+                    _is_memory_flag(tok.strip("\"'")) for tok in self.args[0].split()
+                )
+            ):
+                # Parsed XML already contains the complete quoted attribute.
+                # Quote only tokenized calls, not that attribute again on each
+                # round trip.
+                args = shlex.join(self.args)
+                if len(self.args) == 1 and _is_memory_flag(self.args[0]):
+                    # shlex.join leaves shell-safe flag-looking names unquoted.
+                    # Force a literal name marker so parsing can reject a bare
+                    # flag-only call without breaking legacy name round trips.
+                    args = "'" + self.args[0].replace("'", "'\"'\"'") + "'"
         args_str = "" if not args else f" args={quoteattr(args)}"
         # Use xml_escape for content to handle <, >, & characters
         escaped_content = xml_escape(self.content) if self.content else ""
@@ -1647,12 +1749,14 @@ class ToolUse:
                 if self.tool == "memory":
                     from .memory import _parse_memory_call
 
-                    name, content, scope, _ = _parse_memory_call(
+                    name, content, scope, type_, _ = _parse_memory_call(
                         self.content, args, None, self._format == "xml"
                     )
                     params = {"name": name, "content": content}
                     if scope is not None:
                         params["scope"] = scope
+                    if type_ is not None:
+                        params["type"] = type_
                     return params
                 # Only append content as a positional parameter if the next
                 # parameter slot is *required*. This prevents display-only
@@ -1718,7 +1822,11 @@ def file_newline(path: Path) -> str:
     and should write back with ``newline=file_newline(path)`` so that CRLF files
     aren't rewritten as LF (and LF files aren't rewritten as CRLF on Windows).
     """
-    data = path.read_bytes()
+    return detect_newline(path.read_bytes())
+
+
+def detect_newline(data: bytes) -> str:
+    """Return the dominant line ending from already-inspected file bytes."""
     crlf = data.count(b"\r\n")
     return "\r\n" if crlf and crlf >= data.count(b"\n") - crlf else "\n"
 

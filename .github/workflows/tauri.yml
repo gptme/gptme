@@ -39,6 +39,7 @@ jobs:
   validate-macos-recovery:
     if: inputs.macos_only
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     env:
       TAG: ${{ inputs.tag }}
     steps:
@@ -367,39 +368,6 @@ jobs:
       - name: Install webui deps and build
         run: cd webui && npm install && npm run build
 
-      - name: Create placeholder icons for tauri::generate_context!
-        shell: bash
-        run: |
-          mkdir -p tauri/src-tauri/icons
-          printf '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82' > tauri/src-tauri/icons/32x32.png
-          cp tauri/src-tauri/icons/32x32.png tauri/src-tauri/icons/128x128.png
-          cp tauri/src-tauri/icons/32x32.png "tauri/src-tauri/icons/128x128@2x.png"
-          touch tauri/src-tauri/icons/icon.icns
-          touch tauri/src-tauri/icons/icon.ico
-
-      - name: Generate Tauri icons
-        shell: bash
-        run: cd tauri && npm run tauri icon app-icon.png || true
-
-      - name: Fix ICO for Windows Resource Compiler
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          # tauri icon may produce PNG-inside-ICO which Windows RC rejects (RC2176).
-          # Regenerate as BMP-based ICO that RC can compile.
-          python3 -c "
-          import struct
-          s = 32
-          bpp = 32
-          px = s * s * 4
-          mask = ((s + 31) // 32) * 4 * s
-          bmp = struct.pack('<IiiHHIIiiII', 40, s, s*2, 1, bpp, 0, px + mask, 0, 0, 0, 0)
-          img = bmp + (b'\x00\x80\x00\xff' * s * s) + (b'\x00' * mask)
-          hdr = struct.pack('<HHH', 0, 1, 1)
-          entry = struct.pack('<BBBBHHII', s, s, 0, 0, 1, bpp, len(img), 22)
-          open('tauri/src-tauri/icons/icon.ico', 'wb').write(hdr + entry + img)
-          "
-
       - name: Build the app
         uses: tauri-apps/tauri-action@v1
         env:
@@ -584,37 +552,6 @@ jobs:
         shell: bash
         run: chmod +x tauri/bins/gptme-server-* || true
 
-      - name: Create placeholder icons for tauri::generate_context!
-        shell: bash
-        run: |
-          mkdir -p tauri/src-tauri/icons
-          printf '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82' > tauri/src-tauri/icons/32x32.png
-          cp tauri/src-tauri/icons/32x32.png tauri/src-tauri/icons/128x128.png
-          cp tauri/src-tauri/icons/32x32.png "tauri/src-tauri/icons/128x128@2x.png"
-          touch tauri/src-tauri/icons/icon.icns
-          touch tauri/src-tauri/icons/icon.ico
-
-      - name: Generate Tauri icons
-        shell: bash
-        run: cd tauri && npm run tauri icon app-icon.png || true
-
-      - name: Fix ICO for Windows Resource Compiler
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          python3 -c "
-          import struct
-          s = 32
-          bpp = 32
-          px = s * s * 4
-          mask = ((s + 31) // 32) * 4 * s
-          bmp = struct.pack('<IiiHHIIiiII', 40, s, s*2, 1, bpp, 0, px + mask, 0, 0, 0, 0)
-          img = bmp + (b'\x00\x80\x00\xff' * s * s) + (b'\x00' * mask)
-          hdr = struct.pack('<HHH', 0, 1, 1)
-          entry = struct.pack('<BBBBHHII', s, s, 0, 0, 1, bpp, len(img), 22)
-          open('tauri/src-tauri/icons/icon.ico', 'wb').write(hdr + entry + img)
-          "
-
       # macOS code signing setup
       - name: Import Apple Developer Certificate (macOS)
         if: matrix.platform == 'macos-latest'
@@ -775,8 +712,9 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_INPUT: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="$TAG_INPUT"
           if ! RELEASE_ID=$(gh api "repos/${{ github.repository }}/releases/tags/${TAG}" --jq '.id'); then
             echo "::error::No GitHub release found for tag ${TAG}. The release must be created first (release.yml does this before triggering builds)."
             exit 1
@@ -884,6 +822,15 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+          # Serve Gradle/Kotlin deps from cache: cold resolution against Maven
+          # Central has hit HTTP 429 (Too Many Requests) and failed the build.
+          # Cargo.lock is in the key because tauri/tauri-plugin Android library
+          # gradle files live in ~/.cargo/registry, not gen/android.
+          cache: 'gradle'
+          cache-dependency-path: |
+            tauri/src-tauri/gen/android/**/*.gradle*
+            tauri/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties
+            tauri/src-tauri/Cargo.lock
 
       - name: Install Android NDK 27
         run: |
@@ -926,15 +873,6 @@ jobs:
 
       - name: Install webui deps and build
         run: cd webui && npm install && npm run build
-
-      - name: Create placeholder icons for tauri::generate_context!
-        run: |
-          mkdir -p tauri/src-tauri/icons
-          printf '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82' > tauri/src-tauri/icons/32x32.png
-          cp tauri/src-tauri/icons/32x32.png tauri/src-tauri/icons/128x128.png
-          cp tauri/src-tauri/icons/32x32.png "tauri/src-tauri/icons/128x128@2x.png"
-          touch tauri/src-tauri/icons/icon.icns
-          touch tauri/src-tauri/icons/icon.ico
 
       - name: Build Android APK (aarch64 only for CI checks)
         if: "!startsWith(github.ref, 'refs/tags/v') && inputs.tag == ''"
@@ -1150,3 +1088,26 @@ jobs:
             echo "Uploading $new"
             gh release upload "$TAG" "$(dirname "$f")/$new" --clobber
           done
+
+  # gptme.org/downloads/ serves a releases.json snapshot taken at docs build
+  # time. Installers land here long after the release commit triggered that
+  # build, so rebuild the docs once this run's uploads are done (succeeded or
+  # not: a partial upload is still newer than the snapshot). The deploy always
+  # runs from master, whatever ref dispatched this run. A GITHUB_TOKEN
+  # workflow_dispatch is one of the events that may start another workflow.
+  refresh-downloads:
+    name: Refresh downloads snapshot
+    needs: [release, release-android]
+    if: >-
+      !cancelled() &&
+      (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Rebuild docs on master
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run docs.yml --ref master

@@ -260,6 +260,16 @@ def _build_core_prompt_sections(
     return sections
 
 
+def _same_resolved_path(left: Path | None, right: Path | None) -> bool:
+    """True when both paths name the same filesystem location."""
+    if left is None or right is None:
+        return False
+    try:
+        return left.resolve() == right.resolve()
+    except OSError:
+        return left == right
+
+
 def _build_prompt_sections(
     *,
     tools: list[ToolSpec],
@@ -335,6 +345,31 @@ def _build_prompt_sections(
         )
 
     cacheable_sections: list[tuple[str, list[Message]]] = []
+    loaded_paths: set[str] = set()
+    distinct_workspace = bool(
+        include_workspace
+        and workspace
+        and not _same_resolved_path(workspace, agent_path)
+    )
+    # A project's instruction target may also be selected as ordinary context
+    # by the agent config or user prompt files. Reserve it for the project walk
+    # so the earlier attachment cannot strip its directive framing and metadata.
+    project_instruction_paths: set[str] = set()
+    if (
+        include_agent_config
+        and distinct_workspace
+        and include_user_context
+        and workspace is not None
+    ):
+        project_instruction_paths = {
+            str(path.resolve())
+            for path in find_agent_files_in_tree(
+                workspace,
+                checkout=_checkout_for_workspace(checkout_trust, workspace)
+                if checkout_trust is not None
+                else _trusted_checkout(workspace),
+            )
+        }
     if include_agent_config:
         cacheable_sections.append(
             (
@@ -348,6 +383,8 @@ def _build_prompt_sections(
                         include_user_context=include_user_context,
                         include_runtime_context=False,
                         checkout_trust=checkout_trust,
+                        seen_paths=loaded_paths,
+                        reserved_instruction_paths=project_instruction_paths,
                     )
                 ),
             )
@@ -362,7 +399,7 @@ def _build_prompt_sections(
             dynamic_sections.append(
                 ("prompt_agent_workspace_runtime", agent_runtime_msgs)
             )
-    if include_workspace and workspace and workspace != agent_path:
+    if distinct_workspace:
         cacheable_sections.append(
             (
                 "prompt_workspace",
@@ -373,6 +410,7 @@ def _build_prompt_sections(
                         include_user_context=include_user_context,
                         include_runtime_context=False,
                         checkout_trust=checkout_trust,
+                        seen_paths=loaded_paths,
                     )
                 ),
             )
@@ -391,7 +429,7 @@ def _build_prompt_sections(
                 "prompt_context_cmd_agent",
             ),
             (
-                workspace if include_workspace and workspace != agent_path else None,
+                workspace if distinct_workspace else None,
                 "Project",
                 "prompt_context_cmd_project",
             ),
@@ -570,7 +608,9 @@ from .templates import (
 )
 from .workspace import (
     _capture_checkout_trust,
+    _checkout_for_workspace,
     _recorded_checkout_trust,
+    _trusted_checkout,
     find_agent_files_in_tree,
     prompt_workspace,
     prompt_workspace_runtime,
@@ -621,8 +661,8 @@ def get_prompt(
 
     3. **Agent config** (implicit when ``--agent-path`` is provided):
 
-       - Separate agent identity workspace. If ``agent_path == workspace``,
-         workspace is skipped to avoid duplication.
+       - Separate agent identity workspace. If ``agent_path`` and ``workspace``
+         resolve to the same directory, workspace is skipped to avoid duplication.
 
     ``--context`` selects which context components to include.
     Without it, all context is included (full mode).

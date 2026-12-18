@@ -48,6 +48,7 @@ def _run_isolated_pytest(tmp_path: Path, ini_body: str) -> subprocess.CompletedP
     )
 
 
+@pytest.mark.slow
 def test_retry_delay_does_not_internalerror_with_func_only_timeout(tmp_path):
     """A retried failure must report as a plain failure, not crash the session."""
     result = _run_isolated_pytest(tmp_path, "timeout_func_only = true\n")
@@ -78,6 +79,7 @@ def test_protocol_scoped_timeout_still_reproduces_the_crash(tmp_path):
     )
 
 
+@pytest.mark.slow
 def test_hanging_test_body_is_still_caught(tmp_path):
     """func_only must not disable timeouts for the thing they exist to catch."""
     (tmp_path / "test_hang.py").write_text(

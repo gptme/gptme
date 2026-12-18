@@ -482,7 +482,6 @@ def _apply_operations(content: str, ops: list[HashlineOp]) -> str:
     Raises :class:`ValueError` on out-of-range line references, incompatible
     overlapping mutations, or a missing register.
     """
-    had_trailing_newline = content.endswith("\n")
     # Line boundaries match str.splitlines() (and therefore the read tool's line
     # numbers), but every original line keeps its own terminator. Rejoining with
     # "\n" would turn untouched "\f", "\v", "\x85", lone "\r", ... into newlines.
@@ -677,7 +676,9 @@ def _apply_operations(content: str, ops: list[HashlineOp]) -> str:
             endings[e:e] = new_endings
 
     if not file_lines:
-        return "\n" if had_trailing_newline else ""
+        # Deleting every line (including a file whose only line is blank) leaves
+        # no content at all, not a lone newline.
+        return ""
     parts: list[str] = []
     last = len(file_lines) - 1
     for idx, (line, ending) in enumerate(zip(file_lines, endings, strict=True)):
@@ -997,8 +998,13 @@ def execute_hashline_edit(
 
     if code is None and kwargs:
         code = kwargs.get("edit")
-    body = (code or "").strip()
-    if not body:
+    # Trim leading whitespace/blank lines and trailing line breaks, but keep
+    # trailing spaces on the final content line: they may be significant (e.g.
+    # Markdown hard line breaks or string literals).
+    body = (code or "").lstrip()
+    if body:
+        body = body.rstrip("\r\n")
+    if not body.strip():
         yield Message("system", "hashline_edit: empty edit block")
         return
 

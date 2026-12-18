@@ -40,6 +40,7 @@ def _child(tmp_path: Path) -> SubagentSnapshot:
     )
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.parametrize("inline", [False, True])
 async def test_indicator_and_completion_acknowledgement(
@@ -122,6 +123,7 @@ async def test_indicator_and_completion_acknowledgement(
         await pilot.press("escape")
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_acknowledgement_does_not_cross_parent_branch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -266,6 +268,7 @@ async def test_real_snapshots_keep_unread_and_progress_after_model_delivery(
         assert take_queued_completions(owner, branch=branch) == []
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.parametrize("inline", [False, True])
 async def test_parent_can_finish_while_child_transcript_is_open(

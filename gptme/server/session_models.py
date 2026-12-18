@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ..hooks import HookType, trigger_hook
 from ..lessons.skill_events import SkillPhase, record_skill_phase
@@ -95,6 +95,10 @@ class ToolExecution:
     # newer turn must not block that turn's reply, and a stale tool must not
     # start one.
     step_seq: int | None = None
+    # Why this tool needs no manual confirmation: "turn" (request flag or
+    # count grant) or "session_policy" (the saved conversation policy, which
+    # an explicit revocation withdraws while the tool has not started).
+    approval_source: str | None = None
 
     def __post_init__(self) -> None:
         if self.tooluse.tool == "memory":
@@ -122,6 +126,7 @@ class ToolExecution:
             "tool_id": self.tool_id,
             "tooluse": tooluse,
             "auto_confirm": self.auto_confirm,
+            "approval_source": self.approval_source,
         }
 
 
@@ -164,6 +169,11 @@ class ConversationSession(BaseSession):
 
     # Server-specific fields (all have defaults, required for dataclass inheritance)
     generating: bool = False
+    # Branch of the current generation reservation; None until one is admitted.
+    generating_branch: str | None = None
+    # Plain serialized metadata from the generation worker, replaced atomically
+    # under step_lock. Request threads must not introspect their own toolchain.
+    tool_palette: dict[str, Any] | None = field(default=None, repr=False)
     generating_since: datetime | None = (
         None  # When generation started (for stuck detection)
     )
@@ -171,6 +181,12 @@ class ConversationSession(BaseSession):
     # user-authorized generation chain is successfully dispatched. Tells tool
     # workers not to continue the agent loop after their current tool completes.
     interrupted: bool = False
+    # Set on every session by a user stop, idle or not, and cleared on every
+    # session when a new turn is reserved (step, rerun, tool confirm, A2A or
+    # watch wake). Unlike ``interrupted``, step start does not reset it, so a
+    # stop on an idle session still blocks a later background-shell completion
+    # or peer wake from restarting the conversation (#5617).
+    shell_wake_stopped: bool = False
     last_error: str | None = None
     events: list[EventType] = field(default_factory=list)
     _events_offset: int = 0  # number of events trimmed from front of list
@@ -209,6 +225,9 @@ class ConversationSession(BaseSession):
     # Lock guarding append, trim and read of events list to prevent concurrent
     # modifications from losing events or giving inconsistent indices.
     _events_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    # Condition over _events_lock. Pollers (/step startup, A2A SendMessage) wait
+    # on it instead of clearing event_flag, which SSE streams share.
+    _events_cond: threading.Condition = field(init=False, repr=False)
     # Monotonically increasing generation epoch. Interrupts revoke the current
     # epoch; successful user dispatches and tool continuations claim a new one.
     # Tool workers compare their captured epoch before releasing or continuing.
@@ -311,6 +330,9 @@ class ConversationSession(BaseSession):
                 )
         self.skill_invocation_ids.clear()
 
+    def __post_init__(self) -> None:
+        self._events_cond = threading.Condition(self._events_lock)
+
     @property
     def events_count(self) -> int:
         """Absolute event count (including trimmed events)."""
@@ -351,13 +373,29 @@ class ConversationSession(BaseSession):
 
     def append_event(self, event: EventType) -> None:
         """Append an event and trim if needed."""
-        with self._events_lock:
+        with self._events_cond:
             self.events.append(event)
             # Call trim while holding the lock to ensure atomic append+trim
             if len(self.events) > self._MAX_EVENTS:
                 trim_count = len(self.events) - self._KEEP_EVENTS
                 self._events_offset += trim_count
                 self.events = self.events[trim_count:]
+            self._events_cond.notify_all()
+
+    def wait_for_events(self, abs_index: int, timeout: float) -> bool:
+        """Wait until the absolute event count exceeds ``abs_index``, or time out.
+
+        Returns whether it did. Unlike ``event_flag.clear(); event_flag.wait()``,
+        this leaves the flag alone, so it cannot swallow a wake-up meant for an
+        SSE stream.
+        """
+        with self._events_cond:
+            # The condition already holds _events_lock, so read the count
+            # directly; events_count would try to take the lock again.
+            return self._events_cond.wait_for(
+                lambda: self._events_offset + len(self.events) > abs_index,
+                timeout=timeout,
+            )
 
 
 class SessionManager:
@@ -395,6 +433,42 @@ class SessionManager:
     def set_server_default_model(cls, model: str | None) -> None:
         """Record the process-wide server default model for watch-wake."""
         cls._server_default_model_full = model
+
+    @classmethod
+    def release_shell_wake_hold(
+        cls, conversation_id: str
+    ) -> list[tuple["ConversationSession", bool]]:
+        """Clear the idle-stop shell-wake hold on every session (#5617).
+
+        A stop sets the hold conversation-wide and shell wakes are keyed on the
+        job's origin session, so a resume from any tab must release it on all
+        of them. Caller holds ``conversation_lock``. Returns the previous
+        values so a failed dispatch can restore them.
+        """
+        previous = []
+        for sess in cls.get_sessions_for_conversation(conversation_id):
+            previous.append((sess, sess.shell_wake_stopped))
+            sess.shell_wake_stopped = False
+        return previous
+
+    @classmethod
+    def clear_interrupted(
+        cls, conversation_id: str
+    ) -> list[tuple["ConversationSession", bool]]:
+        """Clear the stale interrupt marker on every session (#6179).
+
+        ``/interrupt`` sets ``interrupted`` on the generating session, but a
+        resume from any tab is a conversation-wide decision.  Leaving the
+        sibling marker set makes a later peer wake refuse to dispatch when it
+        happens to pick that session as the most recently active one.  Caller
+        holds ``conversation_lock``.  Returns the previous values so a failed
+        dispatch can restore them.
+        """
+        previous = []
+        for sess in cls.get_sessions_for_conversation(conversation_id):
+            previous.append((sess, sess.interrupted))
+            sess.interrupted = False
+        return previous
 
     @classmethod
     def conversation_lock(cls, conversation_id: str) -> threading.RLock:
@@ -536,6 +610,22 @@ class SessionManager:
         )
 
     @classmethod
+    def conversation_executing_tool_ids(cls, conversation_id: str) -> list[str]:
+        """Return the IDs of every tool the conversation is actively executing.
+
+        Spans all sessions: a reconnecting viewer sits on a different session
+        than the one running the tool. Revoked tools are left out, because an
+        interrupt already answered their call. Caller holds
+        ``conversation_lock``; the result is sorted for a stable payload.
+        """
+        return sorted(
+            tool_id
+            for session in cls.get_sessions_for_conversation(conversation_id)
+            for tool_id in list(session._executing_tools)
+            if tool_id not in session._revoked_tools
+        )
+
+    @classmethod
     def conversation_executing_current_tools(cls, conversation_id: str) -> bool:
         """Return whether a tool that can still start a reply is executing.
 
@@ -613,6 +703,10 @@ class SessionManager:
             session.append_event(event)
             session.touch()
             session.event_flag.set()
+        if event.get("type") == "step_complete":
+            from .a2a_peers import on_step_complete
+
+            on_step_complete(conversation_id)
 
     @classmethod
     def conversation_pending_call_cleanup(cls, conversation_id: str) -> bool:
@@ -781,7 +875,9 @@ class SessionManager:
                     return False
                 # An explicit stop suppresses shell wakes, without changing
                 # the separate watch and subagent completion policy.
-                if shell_session_id is not None and session.interrupted:
+                if shell_session_id is not None and (
+                    session.interrupted or session.shell_wake_stopped
+                ):
                     return False
                 config = ChatConfig.load_or_create(
                     get_logs_dir() / conversation_id, ChatConfig()
@@ -824,8 +920,17 @@ class SessionManager:
                 session.step_seq += 1
                 step_seq = session.step_seq
                 session.generating = True
+                session.generating_branch = branch
                 session.generating_since = datetime.now(tz=timezone.utc)
-                session.interrupted = False
+                if shell_session_id is None:
+                    cls.clear_interrupted(conversation_id)
+                else:
+                    # Shell wakes are origin-scoped: a sibling's stop still
+                    # suppresses that sibling's own job completions.
+                    session.interrupted = False
+                # A watch wake restarts the conversation, so jobs launched by
+                # the resumed turn must be able to wake it again.
+                cls.release_shell_wake_hold(conversation_id)
         return cls._dispatch_reserved_step(
             conversation_id,
             session,
@@ -842,6 +947,7 @@ class SessionManager:
         from ..dirs import get_logs_dir
         from ..tools.subagent.hooks import (
             _completion_message,
+            _play_completion_cue,
             take_queued_completions,
         )
         from ..tools.subagent.types import _completion_queue
@@ -880,7 +986,8 @@ class SessionManager:
                 requeue_watch_event(
                     logdir, watch_id, text, branch=branch, status=status
                 )
-        queued = take_queued_completions(logdir)
+        # Only one result can be accepted here. Requeued items stay silent.
+        queued = take_queued_completions(logdir, play_cues=False)
         if not queued:
             # Background shell jobs that finished while busy stay queued for
             # STEP_PRE; retry their idle wake now. Subagent completions keep
@@ -903,13 +1010,18 @@ class SessionManager:
         for agent_id, status, summary, parent_branch in rest:
             _completion_queue.put((logdir, agent_id, status, summary, parent_branch))
         agent_id, status, summary, parent_branch = first
-        delivered = cls.request_watch_wake(
-            conversation_id,
-            _completion_message(agent_id, status, summary),
-            branch=parent_branch,
-        )
-        if not delivered:
-            _completion_queue.put((logdir, agent_id, status, summary, parent_branch))
+        delivered = False
+        try:
+            delivered = cls.request_watch_wake(
+                conversation_id,
+                _completion_message(agent_id, status, summary),
+                branch=parent_branch,
+            )
+        finally:
+            if delivered:
+                _play_completion_cue(status)
+            else:
+                _completion_queue.put((logdir, *first))
 
     @classmethod
     def request_peer_wake(cls, conversation_id: str, *, branch: str = "main") -> bool:
@@ -951,7 +1063,14 @@ class SessionManager:
                 # in-process and deliver the same input again on the next ACP step.
                 # ACP ownership is per conversation: a newer plain observer
                 # (e.g. a web UI tab) does not release it.
-                if session.interrupted or any(item.use_acp for item in sessions):
+                # An idle stop sets only the shell-wake hold, so check it too.
+                # The hold is conversation-wide (release clears every session),
+                # so a tab opened after the stop must not lift it.
+                if (
+                    session.interrupted
+                    or any(item.shell_wake_stopped for item in sessions)
+                    or any(item.use_acp for item in sessions)
+                ):
                     return False
                 config = ChatConfig.load_or_create(logdir, ChatConfig())
                 # Same autowake policy as watch wake and the TUI: an explicit
@@ -977,6 +1096,7 @@ class SessionManager:
                     session.step_seq += 1
                     step_seq = session.step_seq
                     session.generating = True
+                    session.generating_branch = branch
                     session.generating_since = datetime.now(tz=timezone.utc)
                     if session.writer_manager is None:
                         session.writer_manager = manager
@@ -1049,6 +1169,8 @@ class SessionManager:
         disconnected (``clients`` empty) are evicted once idle past the cutoff,
         including any tool still awaiting confirmation: its owned skill
         invocation is marked abandoned rather than pinning the session forever.
+        Registered A2A peer workers awaiting approval are retained so the owner
+        can approve them without orphaning their durable reservation.
 
         Sessions with an executing tool are retained until the worker exits,
         even past the generating timeout, so cleanup cannot kill a live kernel.
@@ -1066,6 +1188,8 @@ class SessionManager:
         Side-effects (hook triggers, ACP cleanup) run after the lock is
         released.
         """
+        from .a2a_peers import awaiting_approval
+
         now = datetime.now(tz=timezone.utc)
         cutoff = now - timedelta(minutes=max_age_minutes)
         stuck_cutoff = now - timedelta(minutes=cls._STUCK_GENERATING_TIMEOUT_MINUTES)
@@ -1081,7 +1205,7 @@ class SessionManager:
                 # A tool worker can outlive both the idle and generating
                 # timeouts. Keep its session (and interpreter) until it exits;
                 # resetting generating here could also admit an overlapping step.
-                if session._executing_tools:
+                if session._executing_tools or awaiting_approval(session):
                     continue
                 # Failed interruption cleanup must remain retryable after the
                 # last client and worker leave. Explicit deletion still owns
@@ -1267,6 +1391,9 @@ class SessionManager:
             if conversation_id in cls._active_commands:
                 return
             cls._pending_continuations.pop(conversation_id, None)
+            from .session_cwd import clear_cwd
+
+            clear_cwd(conversation_id)
             if logdir is None:
                 logdir = get_logs_dir() / conversation_id
             CostTracker.end_session(session_id_for_logdir(logdir))

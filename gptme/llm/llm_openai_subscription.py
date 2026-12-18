@@ -51,6 +51,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import requests
 
+from ..credentials import get_credentials_dir
 from ..message import Message, MessageMetadata
 from ..telemetry import record_llm_request
 from ..util.file_write import write_private_text
@@ -91,8 +92,7 @@ CODEX_INSTRUCTIONS_MAX_CHARS = 1_048_576
 
 def _get_token_storage_path() -> Path:
     """Get path to store OAuth tokens."""
-    config_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    token_dir = config_dir / "gptme" / "oauth"
+    token_dir = get_credentials_dir() / "oauth"
     token_dir.mkdir(parents=True, exist_ok=True)
     return token_dir / "openai_subscription.json"
 
@@ -218,13 +218,26 @@ class _OAuthCallbackHandler(http.server.BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         params = parse_qs(parsed.query)
 
-        # Validate state parameter to prevent CSRF attacks
+        # Browsers also ask for /favicon.ico and similar; only the callback path counts.
+        if parsed.path != OAUTH_CALLBACK_PATH:
+            self.send_response(404)
+            self.end_headers()
+            return
+
+        # Validate the state parameter (CSRF protection). A mismatch is rejected
+        # but doesn't end the flow: it's usually a tab left over from an earlier
+        # attempt, and the real callback may still arrive.
         received_state = params.get("state", [None])[0]
         if received_state != _OAuthCallbackHandler.expected_state:
-            _OAuthCallbackHandler.error = (
-                "Invalid state parameter (possible CSRF attack)"
+            print(
+                "   Ignored a sign-in callback from a different attempt "
+                "(state mismatch). Use the URL printed most recently.",
+                flush=True,
             )
-            self._send_error_response("Security error: Invalid state parameter")
+            self._send_error_response(
+                "This sign-in link belongs to a different attempt. "
+                "Use the URL printed most recently in your terminal."
+            )
             return
 
         if "code" in params:
@@ -494,6 +507,19 @@ def get_auth(timeout: float | tuple[float, float] = 30) -> SubscriptionAuth:
                 last_refresh_error = e
 
     if last_refresh_error is not None:
+        # A transport error from the OAuth endpoint is transient, like any other
+        # provider connection failure. Re-raise it unchanged so reply() tags it
+        # as a provider error, retries it, and lets an interactive session
+        # continue; wrapping it in a bare ValueError would end the session.
+        # Non-transport failures (invalid refresh token, malformed response)
+        # stay non-retryable below.
+        if isinstance(last_refresh_error, (requests.ConnectionError, requests.Timeout)):
+            last_refresh_error.add_note(
+                "OpenAI subscription token refresh failed. "
+                "If this persists, re-authenticate with: "
+                "gptme auth openai-subscription"
+            )
+            raise last_refresh_error
         raise ValueError(
             f"OpenAI subscription token refresh failed: {last_refresh_error}\n"
             "This may be a temporary issue (network, OAuth server). "
@@ -607,6 +633,48 @@ def _parse_sse_response(line: bytes | str) -> dict[str, Any] | None:
         return json.loads(data)
     except json.JSONDecodeError:
         return None
+
+
+def _drain_completed_response(response: requests.Response) -> bool:
+    """Finish a small response tail so urllib3 can reuse the connection."""
+    raw = getattr(response, "raw", None)
+    if raw is None:
+        return False
+    connection = getattr(raw, "connection", None)
+    sock = getattr(connection, "sock", None)
+    if sock is None:
+        return False
+
+    # The generation read timeout can be several minutes. Allow only a short
+    # idle wait and a small tail after the terminal SSE event has arrived.
+    drain_timeout = 0.25
+    deadline = time.monotonic() + drain_timeout
+    remaining_bytes = 8192
+    drained = False
+    try:
+        previous_timeout = sock.gettimeout()
+        sock.settimeout(
+            drain_timeout
+            if previous_timeout is None
+            else min(previous_timeout, drain_timeout)
+        )
+        # Continue through urllib3's decoder and chunk framing. A direct read
+        # from the underlying HTTPResponse can start inside an HTTP chunk.
+        with closing(raw.stream(amt=remaining_bytes, decode_content=True)) as tail:
+            for chunk in tail:
+                remaining_bytes -= len(chunk)
+                if remaining_bytes <= 0 or time.monotonic() >= deadline:
+                    break
+            else:
+                drained = True
+    except Exception:
+        logger.debug("Could not drain completed Codex response", exc_info=True)
+    try:
+        sock.settimeout(previous_timeout)
+    except Exception:
+        logger.debug("Could not restore Codex response socket timeout", exc_info=True)
+        return False
+    return drained
 
 
 def _conversation_id_for_codex() -> str | None:
@@ -773,7 +841,15 @@ def stream(
                         if data.get("done"):
                             # Preserve the subscription sentinel contract while
                             # giving the shared parser an explicit terminal event.
-                            yield {"type": "response.done"}
+                            data = {"type": "response.done"}
+                        if data.get("type") in (
+                            "response.completed",
+                            "response.done",
+                            "response.incomplete",
+                        ):
+                            if _drain_completed_response(response):
+                                response = None
+                            yield data
                             return
                         yielded_any = True
                         yield data

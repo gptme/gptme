@@ -18,6 +18,7 @@ Findings pinned here:
   interrupted session.
 """
 
+import datetime
 import sys
 import threading
 import unittest.mock
@@ -181,6 +182,67 @@ def test_interrupted_watch_wake_restarts_conversation_today(
         SessionManager.remove_session(session.id)
 
 
+def test_watch_wake_after_idle_stop_releases_shell_hold(
+    logs_dir, armed, monkeypatch
+) -> None:
+    """A resumed conversation must hear from the jobs its new turn starts.
+
+    The hold is released on every session, since shell wakes are keyed on the
+    job's origin session, not the one the watch wake picked.
+    """
+    cid = "matrix-idle-stop-release-watch"
+    wake = _make_waker("watch", monkeypatch, logs_dir, cid)
+    origin = SessionManager.create_session(cid)
+    session = SessionManager.create_session(cid)
+    origin.shell_wake_stopped = True
+    session.shell_wake_stopped = True
+    try:
+        assert wake() is True
+        assert session.shell_wake_stopped is False
+        assert origin.shell_wake_stopped is False
+    finally:
+        SessionManager.remove_session(session.id)
+        SessionManager.remove_session(origin.id)
+
+
+def test_peer_wake_after_idle_stop_stays_queued(logs_dir, armed, monkeypatch) -> None:
+    """Peer mail does not restart, or release, an idle conversation the user stopped."""
+    _, started = armed
+    cid = "matrix-idle-stop-peer"
+    wake = _make_waker("peer", monkeypatch, logs_dir, cid)
+    session = SessionManager.create_session(cid)
+    session.shell_wake_stopped = True
+    try:
+        assert wake() is False
+        started.assert_not_called()
+        assert session.generating is False
+        assert session.shell_wake_stopped is True
+    finally:
+        SessionManager.remove_session(session.id)
+
+
+def test_peer_wake_after_idle_stop_stays_queued_with_newer_tab(
+    logs_dir, armed, monkeypatch
+) -> None:
+    """A tab opened after an idle stop does not lift the hold for peer mail."""
+    _, started = armed
+    cid = "matrix-idle-stop-peer-new-tab"
+    wake = _make_waker("peer", monkeypatch, logs_dir, cid)
+    stopped = SessionManager.create_session(cid)
+    stopped.shell_wake_stopped = True
+    observer = SessionManager.create_session(cid)
+    observer.last_activity = stopped.last_activity + datetime.timedelta(seconds=5)
+    try:
+        assert observer.shell_wake_stopped is False
+        assert wake() is False
+        started.assert_not_called()
+        assert observer.generating is False
+        assert stopped.shell_wake_stopped is True
+    finally:
+        SessionManager.remove_session(observer.id)
+        SessionManager.remove_session(stopped.id)
+
+
 def _run_job(
     cid: str, session_id: str | None = None, *, branch: str = "main"
 ) -> "BackgroundJob":
@@ -254,6 +316,28 @@ def test_shell_background_completion_wakes_idle_conversation(logs_dir, armed) ->
         assert session.generating is True
     finally:
         SessionManager.remove_session(observer.id)
+        SessionManager.remove_session(session.id)
+        _cleanup_job(cid, job)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses printf")
+def test_shell_completion_after_idle_stop_stays_queued(logs_dir, armed) -> None:
+    """An idle session the user stopped is not woken by a shell job (#5617)."""
+    from gptme.tools import shell_background as sb
+
+    _manager, started = armed
+    cid = "matrix-shell-idle-stopped"
+    session = SessionManager.create_session(cid)
+    session.shell_wake_stopped = True
+    job = None
+    try:
+        job = _run_job(cid, session.id, branch="main")
+        sb._notify_completion(job)
+        started.assert_not_called()
+        assert session.generating is False
+        # Left for the next explicit step instead of being dropped.
+        assert _queued(job)
+    finally:
         SessionManager.remove_session(session.id)
         _cleanup_job(cid, job)
 

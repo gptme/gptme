@@ -11,6 +11,7 @@ from gptme.tools import ToolUse
 logger = logging.getLogger(__name__)
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(60)
 def test_tool_confirmation_flow(
     init_,
@@ -132,6 +133,7 @@ def test_tool_confirmation_flow(
     assert "Done" in messages[-1]["content"]
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(60)
 def test_tool_confirmation_without_session_id(
     init_,

@@ -49,6 +49,7 @@ def test_current_workspace_prefers_session(workspaces):
     assert _in_session(a, current_workspace) == a.resolve()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "operation", ["workspace", "precommit", "save", "python", "auto_include"]
 )

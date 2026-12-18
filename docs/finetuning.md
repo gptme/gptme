@@ -289,9 +289,8 @@ The paired `xml` and `tool` adapters on the same 3,080 sessions took 609 s and
 1,465 s and reached eval loss 1.656 and 1.722. **Do not compare loss across
 formats** — the token mixes differ. `gptme-eval` is the comparison.
 
-Public artifacts for `q08b-markdown-v5` (adapter weights plus the generated
-model card that embeds the Axolotl config):
-https://s3.bob.gptme.org/training/runs/q08b-markdown-v5/README.md
+The `q08b-markdown-v5` adapter was trained on private session data, so its
+weights and model card are kept private rather than published.
 
 It took five paid attempts (~$5 of debugging) to get one clean run, and every
 single failure was plumbing, not learning: a missing tmux in the training

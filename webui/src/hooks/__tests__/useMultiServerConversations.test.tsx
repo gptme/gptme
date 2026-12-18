@@ -10,6 +10,14 @@ jest.mock('@/stores/serverClients', () => ({
   getClientForServer: jest.fn(),
 }));
 
+let mockIsEmbeddedMode = false;
+jest.mock('@/utils/viteEnv', () => ({
+  isViteDev: false,
+  get isEmbeddedMode() {
+    return mockIsEmbeddedMode;
+  },
+}));
+
 const mockGetClientForServer = getClientForServer as jest.MockedFunction<typeof getClientForServer>;
 
 /** A pooled client that, like the real ApiClient, refuses to list until probed. */
@@ -137,5 +145,67 @@ describe('useSecondaryServerConversations', () => {
     expect(client.checkConnection).toHaveBeenCalledTimes(1);
     expect(client.getConversationsPaginated).not.toHaveBeenCalled();
     expect(result.current.secondaryConversations).toEqual([]);
+  });
+
+  describe('implicit Local preset after another server becomes primary', () => {
+    function setRegistry(authToken: string | null = null) {
+      serverRegistry$.set({
+        servers: [
+          { ...DEFAULT_SERVER_CONFIG, authToken, id: 'local', createdAt: 0, lastUsedAt: 0 },
+          {
+            id: 'cloud',
+            name: 'Cloud',
+            baseUrl: 'https://fleet.example.com',
+            authToken: 'token',
+            useAuthToken: true,
+            createdAt: 1,
+            lastUsedAt: 1,
+          },
+        ],
+        activeServerId: 'cloud',
+        connectedServerIds: ['local', 'cloud'],
+      });
+    }
+
+    function renderSecondary() {
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      return renderHook(() => useSecondaryServerConversations(), {
+        wrapper: wrapperFor(queryClient),
+      });
+    }
+
+    beforeEach(() => mockGetClientForServer.mockReset());
+    afterEach(() => {
+      mockIsEmbeddedMode = false;
+    });
+
+    it('is neither probed nor counted in a hosted embed', async () => {
+      mockIsEmbeddedMode = true;
+      setRegistry();
+
+      const { result } = renderSecondary();
+
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      expect(mockGetClientForServer).not.toHaveBeenCalled();
+      expect(result.current.connectedServerCount).toBe(1);
+    });
+
+    it.each([
+      ['outside embedded mode', false, null],
+      ['in a hosted embed once the user gave it a token', true, 'secret'],
+    ])('is still listed %s', async (_label, embedded, authToken) => {
+      mockIsEmbeddedMode = embedded;
+      setRegistry(authToken);
+      const client = makeClient(true);
+      mockGetClientForServer.mockReturnValue(
+        client as unknown as ReturnType<typeof getClientForServer>
+      );
+
+      const { result } = renderSecondary();
+
+      await waitFor(() => expect(result.current.secondaryConversations).toHaveLength(1));
+      expect(client.checkConnection).toHaveBeenCalled();
+      expect(result.current.connectedServerCount).toBe(2);
+    });
   });
 });

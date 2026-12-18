@@ -250,6 +250,29 @@ function getExchangeUrl(): string {
   return `${getCloudExchangeBaseUrl()}/api/v1/operator/auth/exchange`;
 }
 
+/**
+ * Ask the user to trust a server named by a link. The raw decoded value may
+ * hold newlines that forge extra lines under the real host, and a non-http(s)
+ * scheme could never be a gptme server, so only a parsed http(s) URL is shown
+ * (normalized, with control characters percent-encoded or stripped).
+ */
+function confirmUnregisteredBaseUrl(baseUrl: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+  return window.confirm(
+    `This link wants to connect gptme to a server you have not added:\n\n${parsed.href}\n\nOnly continue if you trust it.`
+  )
+    ? parsed.href
+    : null;
+}
+
 export function getConnectionConfigFromSources(hash?: string): ConnectionConfig {
   const params = new URLSearchParams(hash || '');
 
@@ -259,23 +282,25 @@ export function getConnectionConfigFromSources(hash?: string): ConnectionConfig 
   // token-only links origin-bound. Failed discovery cannot distinguish a LAN
   // server from a custom static frontend; retain selected-server routing there.
   const pageOrigin = !isTauriEnvironment() ? getBundledLoopbackOrigin() : null;
-  const fragmentBaseUrl =
+  let fragmentBaseUrl =
     params.get('baseUrl') || (fragmentUserToken ? (sameOriginServer$.peek() ?? pageOrigin) : null);
 
   // A link naming a server the user has never added could point the UI (and any
   // prompts typed into it) at someone else's server. Ask first; the page's own
   // server and already-registered servers keep switching silently (#5223).
   const explicitBaseUrl = params.get('baseUrl');
-  if (
+  const needsConfirmation =
     explicitBaseUrl &&
     !findServerByUrl(explicitBaseUrl) &&
     explicitBaseUrl !== sameOriginServer$.peek() &&
     explicitBaseUrl !== pageOrigin &&
-    typeof window !== 'undefined' &&
-    !window.confirm(
-      `This link wants to connect gptme to a server you have not added:\n\n${explicitBaseUrl}\n\nOnly continue if you trust it.`
-    )
-  ) {
+    typeof window !== 'undefined';
+  const approvedBaseUrl = needsConfirmation ? confirmUnregisteredBaseUrl(explicitBaseUrl) : null;
+  if (approvedBaseUrl) {
+    // Persist exactly the parsed URL the user approved, not its raw link spelling.
+    fragmentBaseUrl = approvedBaseUrl;
+  }
+  if (needsConfirmation && !approvedBaseUrl) {
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
     const active = getActiveServer();
     if (active) {

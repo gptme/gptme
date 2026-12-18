@@ -13,7 +13,9 @@ Tests cover:
 
 import base64
 import json
+import subprocess
 import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -690,6 +692,14 @@ class TestPdfSourceIsRemote:
 class TestPdfToImages:
     """Tests for pdf_to_images — PDF conversion to image files."""
 
+    @staticmethod
+    def _write_mock_pdf_page(
+        _pdf_path: Path, output_prefix: Path, _pages: tuple[int, int] | None, _dpi: int
+    ) -> list[Path]:
+        image = output_prefix.with_name(f"{output_prefix.name}-1.png")
+        image.write_bytes(b"png")
+        return [image]
+
     def test_no_tools_raises(self, tmp_path):
         from gptme.tools.browser import pdf_to_images
 
@@ -718,7 +728,7 @@ class TestPdfToImages:
 
         pdf_file = tmp_path / "test.pdf"
         pdf_file.write_bytes(b"%PDF-fake")
-        mock_convert.return_value = [tmp_path / "page-1.png"]
+        mock_convert.side_effect = self._write_mock_pdf_page
 
         result = pdf_to_images(str(pdf_file), output_dir=tmp_path)
 
@@ -733,7 +743,7 @@ class TestPdfToImages:
 
         pdf_file = tmp_path / "test.pdf"
         pdf_file.write_bytes(b"%PDF-fake")
-        mock_convert.return_value = [tmp_path / "page-1.png"]
+        mock_convert.side_effect = self._write_mock_pdf_page
 
         pdf_to_images(str(pdf_file), output_dir=tmp_path)
 
@@ -897,6 +907,151 @@ class TestPdfToImages:
         pdf_to_images(str(pdf_file), output_dir=out_dir)
 
         assert out_dir.exists()
+
+    @patch("gptme.tools.browser._has_pdftoppm", return_value=True)
+    @patch("gptme.tools.browser.subprocess.run")
+    def test_pdftoppm_reused_output_dir_excludes_stale_pages(
+        self, mock_run, _, tmp_path
+    ):
+        from gptme.tools.browser import pdf_to_images
+
+        pages_for = {"a.pdf": 12, "b.pdf": 3}
+        for name in pages_for:
+            (tmp_path / name).write_bytes(b"%PDF-fake")
+
+        def fake_pdftoppm(cmd, **kwargs):
+            pdf, prefix = Path(cmd[-2]), cmd[-1]
+            n = pages_for[pdf.name]
+            width = len(str(n))
+            for i in range(1, n + 1):
+                Path(f"{prefix}-{i:0{width}d}.png").write_bytes(b"")
+            return MagicMock(returncode=0)
+
+        mock_run.side_effect = fake_pdftoppm
+
+        first = pdf_to_images(str(tmp_path / "a.pdf"), output_dir=tmp_path)
+        assert len(first) == 12
+
+        second = pdf_to_images(str(tmp_path / "b.pdf"), output_dir=tmp_path)
+
+        assert [p.name for p in second] == [
+            "page-1.png",
+            "page-2.png",
+            "page-3.png",
+        ]
+
+    @patch("gptme.tools.browser._has_pdftoppm", return_value=True)
+    @patch("gptme.tools.browser.subprocess.run")
+    def test_pdftoppm_reused_output_dir_pages_range_excludes_stale_pages(
+        self, mock_run, _, tmp_path
+    ):
+        from gptme.tools.browser import pdf_to_images
+
+        pdf_file = tmp_path / "doc.pdf"
+        pdf_file.write_bytes(b"%PDF-fake")
+
+        def fake_pdftoppm(cmd, **kwargs):
+            prefix = cmd[-1]
+            first = 1
+            last = 12
+            if "-f" in cmd:
+                first = int(cmd[cmd.index("-f") + 1])
+                last = int(cmd[cmd.index("-l") + 1])
+            width = len("12")
+            for i in range(first, last + 1):
+                Path(f"{prefix}-{i:0{width}d}.png").write_bytes(b"")
+            return MagicMock(returncode=0)
+
+        mock_run.side_effect = fake_pdftoppm
+
+        assert len(pdf_to_images(str(pdf_file), output_dir=tmp_path)) == 12
+
+        subset = pdf_to_images(str(pdf_file), pages=(5, 6), output_dir=tmp_path)
+
+        assert [p.name for p in subset] == ["page-05.png", "page-06.png"]
+
+    @patch("gptme.tools.browser._has_pdftoppm", return_value=True)
+    @patch("gptme.tools.browser.subprocess.run")
+    def test_pdftoppm_rerun_same_pdf_returns_overwritten_pages(
+        self, mock_run, _, tmp_path
+    ):
+        from gptme.tools.browser import pdf_to_images
+
+        pdf_file = tmp_path / "doc.pdf"
+        pdf_file.write_bytes(b"%PDF-fake")
+        staging_dirs: list[Path] = []
+
+        def fake_pdftoppm(cmd, **kwargs):
+            prefix = Path(cmd[-1])
+            staging_dirs.append(prefix.parent)
+            for i in range(1, 4):
+                prefix.with_name(f"{prefix.name}-{i}.png").write_bytes(b"same bytes")
+            return MagicMock(returncode=0)
+
+        mock_run.side_effect = fake_pdftoppm
+
+        expected = [tmp_path / f"page-{i}.png" for i in range(1, 4)]
+        assert pdf_to_images(str(pdf_file), output_dir=tmp_path) == expected
+        assert pdf_to_images(str(pdf_file), output_dir=tmp_path) == expected
+        assert [image.read_bytes() for image in expected] == [b"same bytes"] * 3
+        assert len(set(staging_dirs)) == 2
+        assert all(directory.parent == tmp_path for directory in staging_dirs)
+        assert all(not directory.exists() for directory in staging_dirs)
+
+    @patch("gptme.tools.browser._has_pdftoppm", return_value=True)
+    @patch("gptme.tools.browser.subprocess.run")
+    def test_pdftoppm_failure_leaves_existing_images_unchanged(
+        self, mock_run, _, tmp_path
+    ):
+        from gptme.tools.browser import pdf_to_images
+
+        pdf_file = tmp_path / "doc.pdf"
+        pdf_file.write_bytes(b"%PDF-fake")
+        existing_page = tmp_path / "page-1.png"
+        existing_page.write_bytes(b"existing page")
+
+        def fake_pdftoppm(cmd, **kwargs):
+            prefix = Path(cmd[-1])
+            prefix.with_name(f"{prefix.name}-1.png").write_bytes(b"partial result")
+            raise subprocess.CalledProcessError(1, cmd, stderr="conversion failed")
+
+        mock_run.side_effect = fake_pdftoppm
+
+        with pytest.raises(RuntimeError, match="conversion failed"):
+            pdf_to_images(str(pdf_file), output_dir=tmp_path)
+
+        assert existing_page.read_bytes() == b"existing page"
+        assert set(tmp_path.iterdir()) == {pdf_file, existing_page}
+
+    @patch("gptme.tools.browser._has_imagemagick", return_value=True)
+    @patch("gptme.tools.browser._has_pdftoppm", return_value=False)
+    @patch("gptme.tools.browser.subprocess.run")
+    def test_imagemagick_reused_output_dir_excludes_stale_pages(
+        self, mock_run, _, __, tmp_path
+    ):
+        from gptme.tools.browser import pdf_to_images
+
+        pages_for = {"a.pdf": 12, "b.pdf": 3}
+        for name in pages_for:
+            (tmp_path / name).write_bytes(b"%PDF-fake")
+
+        def fake_convert(cmd, **kwargs):
+            pdf, pattern = Path(cmd[-2]), cmd[-1]
+            for i in range(pages_for[pdf.name]):
+                Path(pattern % i).write_bytes(b"")
+            return MagicMock(returncode=0)
+
+        mock_run.side_effect = fake_convert
+
+        assert len(pdf_to_images(str(tmp_path / "a.pdf"), output_dir=tmp_path)) == 12
+
+        second = pdf_to_images(str(tmp_path / "b.pdf"), output_dir=tmp_path)
+
+        assert [p.name for p in second] == [
+            "page-0.png",
+            "page-1.png",
+            "page-2.png",
+        ]
 
 
 # ── GitHub reading ────────────────────────────────────────────────────
@@ -1551,7 +1706,7 @@ class TestOpenPageSessionReuse:
         close.assert_not_called()
         ctx.close.assert_not_called()
         ctx.new_page.assert_called_once_with()
-        new_page.set_extra_http_headers.assert_called_once_with(bp._OPEN_PAGE_HEADERS)
+        new_page.set_extra_http_headers.assert_not_called()
         new_page.goto.assert_called_once_with(
             "https://example.com/account",
             wait_until="commit",
@@ -2250,3 +2405,25 @@ class TestPlaywrightReadLogsIsolation:
             assert "PRIVATE-LOG" in pw.read_logs()
         finally:
             current_conversation_id.reset(token)
+
+
+@pytest.mark.skipif(not has_playwright(), reason="playwright not installed")
+def test_search_duckduckgo_url_encodes_query(monkeypatch):
+    from gptme.tools import _browser_playwright as bp
+
+    managed = MagicMock()
+    managed.page.url = (
+        "https://html.duckduckgo.com/html?q=c%2B%2B+%26+python+%231%3Fa%3Db"
+    )
+    monkeypatch.setattr(bp, "_validate_entry_url", lambda url: None)
+    monkeypatch.setattr(bp, "_validate_page_url", lambda url: None)
+    monkeypatch.setattr(bp, "_create_page", lambda browser, **kwargs: managed)
+    monkeypatch.setattr(bp, "_list_results_duckduckgo", lambda page: "results")
+
+    result = bp._search_duckduckgo(MagicMock(), "c++ & python #1?a=b")
+
+    assert result == "results"
+    managed.page.goto.assert_called_once_with(
+        "https://html.duckduckgo.com/html?q=c%2B%2B+%26+python+%231%3Fa%3Db"
+    )
+    managed.close.assert_called_once()

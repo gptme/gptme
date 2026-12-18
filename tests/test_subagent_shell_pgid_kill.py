@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+import gptme.tools.shell_process as shell_process
 from gptme.tools.subagent.execution import (
     _kill_recorded_shell_groups,
     _process_start_marker,
@@ -51,6 +52,7 @@ def _wait_dead(pid: int, timeout: float = 5.0) -> bool:
     return False
 
 
+@pytest.mark.slow
 def test_sigkill_escalation_kills_recorded_shell_and_detached_child(tmp_path: Path):
     pgid_file = tmp_path / "shell-pgids"
     pid_file = tmp_path / "detached.pid"
@@ -112,6 +114,7 @@ def test_kill_recorded_groups_reaches_group_with_dead_leader(tmp_path: Path):
     assert _wait_dead(detached), "group with a dead leader survived the kill"
 
 
+@pytest.mark.slow
 def test_kill_recorded_groups_skips_when_start_cannot_be_verified(tmp_path: Path):
     pgid_file = tmp_path / "shell-pgids"
     # macOS has no procfs: neither the recorded entry nor the CLI carries a
@@ -213,6 +216,7 @@ def test_process_start_marker_falls_back_to_ps(monkeypatch):
     proc = subprocess.Popen(["bash", "-c", "sleep 30"], start_new_session=True)
     try:
         monkeypatch.setattr(execution, "_proc_start_ticks", lambda pid: None)
+        monkeypatch.setattr(shell_process, "_proc_start_ticks", lambda pid: None)
         marker = execution._process_start_marker(proc.pid)
         assert marker is not None
         assert marker == execution._process_start_marker(proc.pid)
@@ -231,6 +235,7 @@ def test_kill_recorded_groups_uses_portable_marker_without_procfs(
     shell = subprocess.Popen(["bash", "-c", "sleep 60"], start_new_session=True)
     try:
         monkeypatch.setattr(execution, "_proc_start_ticks", lambda pid: None)
+        monkeypatch.setattr(shell_process, "_proc_start_ticks", lambda pid: None)
         marker = execution._process_start_marker(shell.pid)
         assert marker is not None
         pgid_file.write_text(f"{shell.pid} {marker}\n")

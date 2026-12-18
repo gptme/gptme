@@ -11,9 +11,10 @@ import threading
 import time
 import uuid
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import pytest
+from pydantic import BaseModel
 
 pytest.importorskip(
     "flask", reason="flask not installed, install server extras (-E server)"
@@ -194,6 +195,89 @@ def test_runtime_prompt_returns_streamed_text_when_response_has_none(
     text, raw = _run(runtime.prompt("hi there"))
     assert text == "hello world"
     assert raw.stop_reason == "end_turn"
+
+
+class _TextBlock(BaseModel):  # shape of acp.schema.TextContentBlock
+    type: Literal["text"] = "text"
+    text: str
+
+
+class _AgentMessageChunk(BaseModel):  # shape of acp.schema.AgentMessageChunk
+    session_update: Literal["agent_message_chunk"] = "agent_message_chunk"
+    content: _TextBlock
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        # What GptmeAcpClient delivers for gptme's own agent
+        # (``update_agent_message(text_block(...))``): one content block object.
+        _AgentMessageChunk(content=_TextBlock(text="hello")),
+        # The same update as plain JSON.
+        {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "hello"},
+        },
+    ],
+    ids=["object", "dict"],
+)
+def test_iter_text_reads_single_content_block(update):
+    from gptme.server.acp_session_runtime import iter_text_from_acp_update
+
+    assert list(iter_text_from_acp_update(update)) == ["hello"]
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        _AgentMessageChunk.model_construct(
+            session_update="agent_thought_chunk", content=_TextBlock(text="hmm")
+        ),
+        {
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": "hi"},
+        },
+        {
+            "session_update": "agent_thought_chunk",  # model_dump() without by_alias
+            "content": {"type": "text", "text": "private thought"},
+        },
+    ],
+    ids=["thought-object", "user-dict", "thought-dict-snake-case"],
+)
+def test_iter_text_skips_non_reply_chunks(update):
+    from gptme.server.acp_session_runtime import iter_text_from_acp_update
+
+    assert list(iter_text_from_acp_update(update)) == []
+
+
+def test_iter_text_reads_real_acp_agent_message_chunk():
+    schema = pytest.importorskip("acp.schema")
+    from gptme.server.acp_session_runtime import iter_text_from_acp_update
+
+    update = schema.AgentMessageChunk(
+        session_update="agent_message_chunk",
+        content=schema.TextContentBlock(type="text", text="hello"),
+    )
+    assert list(iter_text_from_acp_update(update)) == ["hello"]
+
+
+def test_runtime_prompt_returns_agent_message_chunk_text(monkeypatch, tmp_path):
+    """A reply streamed as AgentMessageChunk objects must not be saved empty."""
+    import gptme.server.acp_session_runtime as mod
+
+    class _ChunkClient(_StreamingOnlyClient):
+        async def prompt(self, session_id, message, max_tokens=None):
+            assert self._on_update is not None
+            await self._on_update(
+                session_id, _AgentMessageChunk(content=_TextBlock(text="REPLY"))
+            )
+            return SimpleNamespace(stop_reason="end_turn")
+
+    monkeypatch.setattr(mod, "GptmeAcpClient", _ChunkClient)
+    runtime = mod.AcpSessionRuntime(workspace=tmp_path)
+
+    text, _ = _run(runtime.prompt("hi"))
+    assert text == "REPLY"
 
 
 def test_runtime_prompt_text_survives_callback_replacement(monkeypatch, tmp_path):
@@ -393,7 +477,10 @@ def _make_v2_conversation(client: FlaskClient, name: str | None = None) -> dict:
     return {"conversation_id": convname, "session_id": data["session_id"]}
 
 
-def test_acp_step_emits_events(monkeypatch, client: FlaskClient, tmp_path):
+@pytest.mark.parametrize("stop", [False, True])
+def test_acp_step_emits_events(
+    monkeypatch, client: FlaskClient, tmp_path, stop: bool
+) -> None:
     """_acp_step() should emit generation_started + generation_complete events."""
     import gptme.server.acp_session_runtime as rt_mod
     import gptme.server.session_step as sessions_mod
@@ -430,12 +517,39 @@ def test_acp_step_emits_events(monkeypatch, client: FlaskClient, tmp_path):
         SessionManager._sessions["sid-evt"] = session
         SessionManager._conversation_sessions[conversation_id].add("sid-evt")
 
+    turns = []
+    names = []
+    monkeypatch.setattr(
+        sessions_mod, "_try_auto_name_and_notify", lambda *args: names.append(args[-1])
+    )
+    if stop:
+        from gptme.hooks import HookType
+        from gptme.tools.complete import SessionCompleteException
+
+        def trigger(kind, *args, **kwargs):
+            if kind == HookType.STEP_POST:
+                raise SessionCompleteException("done")
+            if kind == HookType.TURN_POST:
+                turns.append(kind)
+            return []
+
+        monkeypatch.setattr(sessions_mod, "get_hooks", lambda kind: [trigger])
+        monkeypatch.setattr(sessions_mod, "trigger_hook", trigger)
+
     try:
         _run(sessions_mod._acp_step(conversation_id, session, tmp_path))
 
         event_types = [e["type"] for e in session.events]
         assert "generation_started" in event_types
-        assert "generation_complete" in event_types
+        assert event_types.count("generation_complete") == 1
+        assert event_types.count("step_complete") == 1
+        assert event_types.index("generation_complete") < event_types.index(
+            "step_complete"
+        )
+        assert "error" not in event_types and session.last_error is None
+        if stop:
+            assert turns == [HookType.TURN_POST]
+            assert names == [conversation_id]
 
         # The ACP runtime should have been called with the user message
         assert len(created) == 1
@@ -2084,6 +2198,7 @@ def test_cancelled_start_keeps_a_waiting_start_alive(monkeypatch, tmp_path):
     asyncio.run(_scenario())
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(20)
 def test_cancelled_start_release_cannot_interleave_loop_finally(monkeypatch, tmp_path):
     """The caller-side release and the loop-side ``finally`` are serialized.
@@ -2281,6 +2396,7 @@ def test_start_after_failed_start_reaches_a_live_session(monkeypatch, tmp_path):
     assert runtime._loop_thread is not None and runtime._loop_thread.is_alive()
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(
     sys.platform == "win32", reason="needs POSIX signals and os.WNOHANG"
 )
@@ -3836,6 +3952,56 @@ def test_acp_answered_indices_mixed_tagged_and_untagged_replies():
     assert _acp_answered_indices(pending) == {0, 1, 2}
 
 
+@pytest.mark.parametrize(
+    ("interrupted", "has_output"), [(True, False), (True, True), (False, True)]
+)
+def test_acp_step_only_publishes_post_hook_output_while_owned(
+    monkeypatch: pytest.MonkeyPatch,
+    client: FlaskClient,
+    tmp_path: Path,
+    interrupted: bool,
+    has_output: bool,
+) -> None:
+    from gptme.hooks import HookType
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.server import session_step
+
+    sid = "sid-revoked-post-hook"
+    conversation_id, session, _ = _acp_session_over_log(
+        monkeypatch, client, tmp_path, sid, [("user", "question", None)]
+    )
+
+    def post_hook(hook_type: HookType, **kwargs: object) -> list[Message]:
+        if hook_type is HookType.TURN_POST:
+            if interrupted:
+                with session.step_lock:
+                    session.step_seq += 1
+                    session.generating = True
+            if has_output:
+                return [Message("system", "post-hook output")]
+        return []
+
+    monkeypatch.setattr(session_step, "trigger_hook", post_hook)
+    try:
+        _run(session_step._acp_step(conversation_id, session, tmp_path))
+
+        messages = LogManager.load(conversation_id, lock=False).log.messages
+        assert any((m.metadata or {}).get("acp_answered_user_id") for m in messages)
+        hook_outputs = [m.content for m in messages if m.content == "post-hook output"]
+        events = [event["type"] for event in session.events]
+        if interrupted:
+            assert not hook_outputs
+            assert session.generating
+            assert "generation_complete" not in events
+            assert "step_complete" not in events
+        else:
+            assert hook_outputs == ["post-hook output"]
+            assert events.count("generation_complete") == 1
+    finally:
+        _drop_acp_session(conversation_id, sid)
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_acp_step_clears_sent_mark_unless_interrupted(
     monkeypatch, client: FlaskClient, tmp_path, fails
@@ -4116,6 +4282,39 @@ def test_acp_prompt_ids_reach_inactive_views(tmp_path, monkeypatch):
     (prompt_id,) = _ids(manager.log.messages, "q0")
     manager.switch_view("compacted-001")
     assert _ids(manager.log.messages, "q0") == [prompt_id]
+
+
+def test_acp_sent_mark_skips_ambiguous_untagged_copies(tmp_path, monkeypatch):
+    """An imported pair of identical prompts stays untagged in full history, so
+    the sent mark lands only on the view's tagged copy. Guessing a copy could
+    skip a prompt the agent never saw; a re-send is the safe failure (#5500)."""
+    from datetime import datetime, timezone
+
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    ts = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    manager.append(Message("user", "same", timestamp=ts))
+    later = Message("user", "same", timestamp=ts)
+    manager.append(later)
+    manager.create_view("compacted-001", Log([Message("system", "summary"), later]))
+    manager.switch_view("compacted-001")
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (view_id,) = _ids(manager.log.messages, "same")
+
+    sessions_mod._set_acp_prompt_sent(manager, view_id, True)
+
+    (view_prompt,) = [m for m in manager.log.messages if m.content == "same"]
+    assert (view_prompt.metadata or {}).get("acp_prompt_sent") is True
+    manager.switch_to_master()
+    assert _ids(manager.log.messages, "same") == [None, None]
+    assert not any(
+        (m.metadata or {}).get("acp_prompt_sent")
+        for m in manager.log.messages
+        if m.content == "same"
+    )
 
 
 def test_acp_prompt_sent_clear_is_saved_with_the_reply(tmp_path, monkeypatch):
@@ -4522,3 +4721,51 @@ def test_revoked_reply_dropped_after_explicit_delete_in_compacted_main(
     )
     assert "unwanted" not in [m.content for m in manager.log]
     assert "unwanted" not in [m.content for m in manager.full_log]
+
+
+@pytest.mark.parametrize("compacted", [False, True])
+def test_restored_acp_prompt_clears_deletion_marker(tmp_path, monkeypatch, compacted):
+    """Deleting a prompt and restoring it with the same ACP ID must clear the
+    deletion marker, so the revoked reply is kept instead of dropped (#5657)."""
+    import gptme.server.session_step as sessions_mod
+    from gptme.logmanager import Log, LogManager
+    from gptme.message import Message
+    from gptme.server.session_models import SessionManager
+
+    monkeypatch.setattr(SessionManager, "add_event", lambda *a, **k: None)
+    manager = _acp_view_manager(tmp_path, monkeypatch)
+    manager.append(Message("user", "early"))
+    prompt = Message("user", "restore me")
+    manager.append(prompt)
+    if compacted:
+        manager.create_view(
+            "compacted-001", Log([Message("system", "summary"), prompt])
+        )
+        manager.switch_view("compacted-001")
+    sessions_mod._persist_acp_prompt_ids(manager)
+    (prompt_id,) = _ids(manager.log.messages, "restore me")
+    before = list(manager.log.messages)
+
+    manager.edit([m for m in before if m.content != "restore me"])
+    # Only a lossless archive keeps (and marks) the deleted prompt.
+    assert compacted == any(
+        (m.metadata or {}).get("acp_prompt_deleted") for m in manager.full_log
+    )
+    # Restore from a copy that still carries the marker: the flag must not
+    # come back with the message.
+    restored = [
+        m.replace(metadata={**(m.metadata or {}), "acp_prompt_deleted": True})
+        if m.content == "restore me"
+        else m
+        for m in before
+    ]
+    manager.edit(restored)
+
+    for log in (manager.log, manager.full_log):
+        assert not any((m.metadata or {}).get("acp_prompt_deleted") for m in log)
+    manager = LogManager.load(manager.logdir.name, lock=False)
+    reply = Message("assistant", "kept", metadata={"acp_answered_user_id": prompt_id})
+    sessions_mod._save_revoked_acp_reply(
+        manager, cast(Any, SimpleNamespace(conversation_id="conv")), prompt_id, reply
+    )
+    assert "kept" in [m.content for m in manager.log]

@@ -3,6 +3,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts/build_changelog.py"
 _SPEC = importlib.util.spec_from_file_location("build_changelog", _SCRIPT)
 assert _SPEC and _SPEC.loader
@@ -218,6 +220,7 @@ def test_unpublished_commit_falls_back_to_older_published_commit(tmp_path, monke
     )
 
 
+@pytest.mark.slow
 def test_commit_lookups_are_capped_per_email(tmp_path, monkeypatch):
     # An email linked to no GitHub account returns a null author for every
     # commit, so an uncapped loop would burn the whole API budget on one

@@ -1593,6 +1593,7 @@ _SAVE_60_LINES = (
 )
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_finalize_stream_height_does_not_collapse(tmp_path):
     """Content height must not drop by more than 2 rows when a streaming preview
@@ -2421,6 +2422,7 @@ async def test_confirm_help_precedes_preview(tmp_path):
         assert ids.index("confirm-help") < ids.index("confirm-preview")
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["tool", "url"])
 async def test_dialog_docks_above_input_and_keeps_chat_visible(tmp_path, kind):
@@ -2508,6 +2510,7 @@ def test_restart_runs_session_end_before_reexec(tmp_path, monkeypatch):
     assert order == ["end", ("restart", "conv")]
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX process-liveness checks")
 @pytest.mark.timeout(30)
 def test_configured_mcp_server_stops_before_conversation_saved(
@@ -3022,6 +3025,41 @@ async def test_paste_placeholder_survives_other_edits(tmp_path):
         )
 
 
+@pytest.mark.timeout(30)
+def test_unreadable_conversation_exits_with_message(
+    tmp_path: Path, isolate_user_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transcript with bytes but no readable rows exits cleanly, untouched."""
+    from click.testing import CliRunner
+
+    from gptme.tools import clear_tools
+    from gptme.tui import main as tui_main
+
+    logs = tmp_path / "logs"
+    logfile = logs / "torn" / "conversation.jsonl"
+    logfile.parent.mkdir(parents=True)
+    unreadable = b'{"role": "user", "content": '  # torn first line
+    logfile.write_bytes(unreadable)
+
+    clear_tools()
+    monkeypatch.setattr("gptme.init._init_done", False)
+    monkeypatch.setattr("gptme.init.init_model", lambda *_: None)
+    monkeypatch.setattr(tui_main, "get_logs_dir", lambda: logs)
+    monkeypatch.setattr(GptmeApp, "run", lambda self: pytest.fail("TUI started"))
+
+    result = CliRunner().invoke(
+        tui_main.main, ["--name", "torn", "--workspace", str(tmp_path)]
+    )
+
+    assert result.exit_code == 1, (result.output, result.exception)
+    assert isinstance(result.exception, SystemExit)  # ClickException, not traceback
+    assert "No valid messages" in result.output
+    assert str(logfile) in result.output
+    assert "Restore a readable copy or start a new conversation" in result.output
+    assert "mv " not in result.output
+    assert logfile.read_bytes() == unreadable
+
+
 def test_tui_accepts_prompt_arguments():
     from gptme.tui.main import main
     from gptme.util.multiprompt import group_prompt_args
@@ -3234,6 +3272,37 @@ def test_select_logdir(tmp_path, monkeypatch):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     with pytest.raises(click.UsageError, match="needs a terminal"):
         select("random", "")
+
+
+def test_select_logdir_validates_name(tmp_path, monkeypatch):
+    """--name can't create a directory outside the logs dir; existing chats open."""
+    import click
+
+    from gptme.tui import main as tui_main
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    monkeypatch.setattr(tui_main, "get_logs_dir", lambda: logs)
+    select = tui_main._select_logdir
+
+    for bad in ("../escaped", "a/b", "..", "."):
+        with pytest.raises(click.UsageError, match="Invalid --name"):
+            select(bad, None)
+        with pytest.raises(click.UsageError, match="Invalid conversation name"):
+            select("random", bad)
+    assert not (tmp_path / "escaped").exists()
+    assert sorted(p.name for p in logs.iterdir()) == []
+
+    # a new chat still gets created under the naming rule
+    assert select("my-chat", None) == logs / "my-chat"
+    assert (logs / "my-chat").is_dir()
+    # names older TUI versions created stay openable, but aren't created anew
+    for legacy in ("\U0001f469\u200d\U0001f4bb", "draft..notes"):
+        with pytest.raises(click.UsageError, match="Invalid --name"):
+            select(legacy, None)
+        _make_conv(logs, legacy)
+        assert select(legacy, None) == logs / legacy
+        assert select("random", legacy) == logs / legacy
 
 
 @pytest.mark.asyncio
@@ -3702,6 +3771,7 @@ async def test_exit_command_does_not_submit_queued_prompt(tmp_path, monkeypatch)
     assert [m.content for m in app.manager.log if m.role == "user"] == ["/exit"]
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_stream_updates_are_batched(tmp_path, monkeypatch):
     """Chunks from the worker are buffered and rendered at most STREAM_FPS
@@ -3843,6 +3913,7 @@ def test_statusline_log_stats():
     assert (stats.turns, stats.steps) == (1, 1)
 
 
+@pytest.mark.slow
 def test_statusline_timeout_kills_command_and_bad_output_is_tolerated(
     tmp_path, monkeypatch
 ):
@@ -4371,6 +4442,7 @@ async def test_hook_output_in_a_turn_keeps_its_place_and_block(tmp_path):
         assert steps[2].has_class("turn-step")  # and continues from there
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_display_grouping_off_shows_one_block_per_message(tmp_path):
     app = GptmeApp(make_manager(tmp_path, _turn_history()), workspace=tmp_path)
@@ -4387,6 +4459,7 @@ async def test_display_grouping_off_shows_one_block_per_message(tmp_path):
         assert len(_visible_names(app)) == 2
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_display_change_during_a_turn_waits_for_it_to_end(tmp_path):
     """Re-rendering the chat mid-turn would remove the live stream widget from

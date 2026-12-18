@@ -200,6 +200,7 @@ def test_version_verbose(runner: CliRunner):
     assert __version__ in result.output
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(sys.platform == "win32", reason="cannot remove an active cwd")
 @pytest.mark.parametrize("extra_args", [(), ("--profile",)], ids=["plain", "profile"])
 def test_cli_reports_removed_cwd_with_explicit_workspace(
@@ -366,6 +367,7 @@ def test_no_workspace_and_context_mutually_exclusive(runner):
     assert "mutually exclusive" in result.output
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(os.name == "nt", reason="SIGALRM-based pipe guard is POSIX-only")
 def test_read_stdin_open_pipe_without_data_returns_empty(monkeypatch):
     """An idle pipe should not block forever waiting for stdin bytes."""
@@ -896,6 +898,91 @@ def test_get_logdir_resume_named_conversation_skips_conversation_scan(
     )
 
     assert cli.get_logdir_resume(conv_id) == conv_dir
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [b"not json\n", b"\xff\n", b"[]\n", b'{"role":"system"}\n'],
+)
+def test_resume_turn_scan_skips_invalid_or_non_turn_rows(
+    tmp_path: Path, prefix: bytes
+) -> None:
+    log_file = tmp_path / "conversation.jsonl"
+    content = prefix + b'{"role":"user","content":"hello"}\n'
+    log_file.write_bytes(content)
+
+    assert cli._has_conversation_turn(log_file)
+    assert log_file.read_bytes() == content
+
+
+@pytest.mark.parametrize("path_kind", ["missing", "directory"])
+def test_resume_turn_scan_handles_unreadable_log(
+    tmp_path: Path, path_kind: str
+) -> None:
+    log_file = tmp_path / "conversation.jsonl"
+    if path_kind == "directory":
+        log_file.mkdir()
+
+    assert not cli._has_conversation_turn(log_file)
+    assert log_file.is_dir() if path_kind == "directory" else not log_file.exists()
+
+
+@pytest.mark.parametrize("workspace_scoped", [False, True])
+def test_get_logdir_resume_skips_startup_stubs(
+    tmp_path: Path, runid: int, workspace_scoped: bool
+) -> None:
+    workspace = tmp_path / "workspace"
+    real = _write_conversation(f"resume-real-{runid}", workspace=workspace)
+    stub = _write_conversation(f"resume-stub-{runid}", workspace=workspace)
+    stub_file = stub / "conversation.jsonl"
+    stub_file.write_text(
+        json.dumps({"role": "system", "content": "You are an assistant."})
+        + "\n"
+        + json.dumps({"role": "system", "content": "error: missing API key"})
+        + "\n"
+    )
+    os.utime(real / "conversation.jsonl", (1, 1))
+    os.utime(stub_file, (2, 2))
+    before = stub_file.read_bytes()
+
+    assert (
+        cli.get_logdir_resume(workspace=workspace if workspace_scoped else None) == real
+    )
+    # Keep diagnostic evidence and explicit recovery of failed startups.
+    assert cli.get_logdir_resume(stub.name) == stub
+    assert stub_file.read_bytes() == before
+
+
+@pytest.mark.parametrize("role", ["user", "assistant"])
+def test_get_logdir_resume_keeps_turn_before_large_system_message(
+    runid: int, role: str
+) -> None:
+    real = _write_conversation(f"resume-large-{runid}")
+    log_file = real / "conversation.jsonl"
+    log_file.write_text(
+        json.dumps({"role": role, "content": ""})
+        + "\n"
+        + json.dumps({"role": "system", "content": "context " * 2000})
+        + "\n"
+    )
+
+    assert cli.get_logdir_resume() == real
+
+
+@pytest.mark.parametrize("workspace_scoped", [False, True])
+def test_get_logdir_resume_only_startup_stubs_errors(
+    tmp_path: Path, runid: int, workspace_scoped: bool
+) -> None:
+    workspace = tmp_path / "workspace"
+    stub = _write_conversation(f"resume-only-stub-{runid}", workspace=workspace)
+    (stub / "conversation.jsonl").write_text(
+        json.dumps({"role": "system", "content": 'Quoted roles: "user", "assistant"'})
+        + "\n"
+    )
+
+    with pytest.raises(ValueError, match="No previous conversations to resume"):
+        cli.get_logdir_resume(workspace=workspace if workspace_scoped else None)
+    assert cli.get_logdir_resume(stub.name) == stub
 
 
 def test_get_logdir_resume_random_filters_by_workspace(tmp_path: Path, runid: int):
@@ -1524,6 +1611,7 @@ def test_fileblock(args: list[str], runner: CliRunner):
     assert content == 'print("hello world")\n'
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(30)
 def test_shell(args: list[str], runner: CliRunner):
     args.append("/shell echo 'yes'")
@@ -1987,6 +2075,197 @@ def test_tools_unknown_hint_fails_cli_validation(runner: CliRunner):
 
     assert result.exit_code != 0
     assert "invalid choice: hint:red-only" in result.output
+
+
+@pytest.mark.parametrize("pattern", ["p*", "?ead", "[ps]ave"])
+def test_tools_glob_matching_a_tool_is_valid_cli_choice(
+    runner: CliRunner, pattern: str
+):
+    """Documented fnmatch globs in --tools pass like TOOL_ALLOWLIST (#5192)."""
+    result = runner.invoke(cli.main, ["-t", pattern, "--version"])
+
+    assert result.exit_code == 0, result.output
+    assert __version__ in result.output
+
+
+@pytest.mark.parametrize("pattern", ["zz*", "n*", "read-*"])
+def test_tools_glob_matching_no_tool_fails_cli_validation(
+    runner: CliRunner, pattern: str
+):
+    """A glob that matches no tool, or only `none`/a preset, is still a typo."""
+    result = runner.invoke(cli.main, ["-t", pattern, "--version"])
+
+    assert result.exit_code != 0
+    assert f"invalid choice: {pattern}" in result.output
+
+
+@pytest.mark.parametrize(
+    ("tool_args", "tool_env", "expected"),
+    [
+        pytest.param(
+            ["--tools", "read,hashline_edit"],
+            None,
+            ["read", "hashline_edit"],
+            id="explicit",
+        ),
+        pytest.param(
+            ["--tools", "+hashline_edit,read"],
+            None,
+            ["hashline_edit", "read"],
+            id="additive",
+        ),
+        pytest.param(
+            [],
+            "hashline_edit,read",
+            ["hashline_edit", "read"],
+            id="environment",
+        ),
+        pytest.param(
+            [],
+            "hashline_*,read,hashline_edit",
+            ["hashline_edit", "read"],
+            id="environment-glob",
+        ),
+        pytest.param(
+            ["--tools", "hashline_*,read"],
+            None,
+            ["hashline_edit", "read"],
+            id="cli-glob",
+        ),
+        pytest.param(["--tools", "hashline_edit"], None, None, id="missing-companion"),
+        pytest.param(["--tools", "read"], None, ["read"], id="read-alone"),
+    ],
+)
+def test_startup_allowlist_with_tool_companions(
+    runner: CliRunner,
+    args: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tool_args: list[str],
+    tool_env: str | None,
+    expected: list[str] | None,
+) -> None:
+    from gptme.config.chat import ChatConfig
+    from gptme.tools import clear_tools, get_tools
+
+    monkeypatch.delenv("GPTME_TOOL_ALLOWLIST", raising=False)
+    if tool_env is None:
+        monkeypatch.delenv("TOOL_ALLOWLIST", raising=False)
+    else:
+        monkeypatch.setenv("TOOL_ALLOWLIST", tool_env)
+
+    loaded: set[str] = set()
+
+    def capture_tools(*_: object, **__: object) -> None:
+        loaded.update(tool.name for tool in get_tools())
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", capture_tools)
+    # The autouse fixture initializes the default tools. Start with a fresh CLI registry.
+    clear_tools()
+    result = runner.invoke(
+        cli.main,
+        [
+            *args,
+            "-n",
+            "--model",
+            "local/test",
+            "--system",
+            "short",
+            *tool_args,
+            "hello",
+        ],
+    )
+
+    if expected is None:
+        assert result.exit_code == 2, result.output
+        assert (
+            "Tool 'hashline_edit' requires 'read', which is not permitted by the tool allowlist"
+            in result.output
+        )
+        assert not loaded
+        return
+
+    assert result.exit_code == 0, result.output
+    saved = ChatConfig.from_logdir(cli.get_logs_dir() / args[-1]).tools
+    assert saved is not None
+    # Non-interactive completion is loaded for this run but not persisted.
+    assert "complete" not in saved
+    if tool_args and tool_args[-1].startswith("+"):
+        assert saved[-len(expected) :] == expected
+        assert "shell" in loaded
+    else:
+        assert saved == expected
+    assert loaded == {*saved, "complete"}
+
+
+def test_startup_additive_entrypoint_tool(
+    runner: CliRunner, args: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.plugins.registry import clear_registry
+    from gptme.tools import clear_tools, get_tools
+    from gptme.tools.base import ToolSpec
+
+    plugin = GptmePlugin(
+        name="startup_plugin",
+        tools=[ToolSpec(name="startup_entrypoint_tool", desc="works")],
+    )
+    entrypoint = SimpleNamespace(
+        name=plugin.name, module=plugin.name, load=lambda: plugin
+    )
+    loaded: set[str] = set()
+
+    def capture_tools(*_: object, **__: object) -> None:
+        loaded.update(tool.name for tool in get_tools())
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", capture_tools)
+    monkeypatch.setattr(
+        "gptme.plugins.entrypoints.entry_points", lambda **_: [entrypoint]
+    )
+    clear_registry()
+    clear_tools()
+    try:
+        result = runner.invoke(
+            cli.main,
+            [
+                *args,
+                "-n",
+                "--model",
+                "local/test",
+                "--system",
+                "short",
+                "--tools",
+                "+startup_entrypoint_tool",
+                "hello",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "startup_entrypoint_tool" in loaded
+        assert "shell" in loaded
+    finally:
+        clear_registry()
+        clear_tools()
+
+
+def test_missing_environment_tool_file_precedes_named_tool_discovery(
+    runner: CliRunner, args: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.config import cli_setup
+
+    tool_file = "./definitely-missing-custom-tool.py"
+    monkeypatch.delenv("GPTME_TOOL_ALLOWLIST", raising=False)
+    monkeypatch.setenv("TOOL_ALLOWLIST", f"{tool_file},unknown_tool_name")
+
+    def unexpected_discovery(*_: object, **__: object) -> None:
+        pytest.fail("Named tool discovery ran before file validation")
+
+    monkeypatch.setattr(cli_setup, "get_toolchain", unexpected_discovery)
+    monkeypatch.setattr(cli_setup, "get_available_tools", unexpected_discovery)
+    result = runner.invoke(
+        cli.main, [*args, "-n", "--model", "local/test", "--system", "short", "hello"]
+    )
+
+    assert result.exit_code == 2, result.output
+    assert f"Tool file does not exist: {tool_file}" in result.output
 
 
 @pytest.mark.parametrize(
@@ -2481,3 +2760,40 @@ def test_resume_reapplies_agent_profile(
     assert seen["initial_msgs"] == []
     assert seen["resume_msgs"] is not None
     assert seen["resume_msgs"][0].content.startswith("# Agent Profile: explorer")
+
+
+def test_stop_on_answer_requires_non_interactive(runner: CliRunner) -> None:
+    result = runner.invoke(
+        cli.main,
+        ["--stop-on-answer", "hello"],
+        input="context",
+        env={"PYTEST_CURRENT_TEST": None},
+    )
+    assert result.exit_code == 2
+    assert "--stop-on-answer requires --non-interactive" in result.output
+
+
+def test_stop_on_answer_env_allows_version(runner: CliRunner) -> None:
+    result = runner.invoke(cli.main, ["--version"], env={"GPTME_STOP_ON_ANSWER": "1"})
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_stop_on_answer_auto_noninteractive(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, explicit: bool
+) -> None:
+    seen = []
+
+    def fake_chat(*args: Any, **kwargs: Any) -> None:
+        seen.append(kwargs["stop_on_answer"])
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", fake_chat)
+    monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **kwargs: None)
+    result = runner.invoke(
+        cli.main,
+        [*(["--stop-on-answer"] if explicit else []), "hello"],
+        env={"PYTEST_CURRENT_TEST": None, "GPTME_STOP_ON_ANSWER": "1"},
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 0, result.output
+    assert seen == [explicit]

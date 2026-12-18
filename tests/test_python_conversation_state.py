@@ -16,6 +16,7 @@ def _context(conversation: str) -> Context:
     return context
 
 
+@pytest.mark.slow
 def test_kernel_variables_are_private_to_conversation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -44,6 +45,7 @@ def test_kernel_variables_are_private_to_conversation(
             context.run(reset_backend)
 
 
+@pytest.mark.slow
 def test_conversations_and_cli_have_separate_backends() -> None:
     a, b, cli = _context("python-owner-a"), _context("python-owner-b"), Context()
     try:
@@ -84,6 +86,7 @@ def test_backend_choice_is_frozen_per_conversation(
             context.run(reset_backend)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("guard", ["idle", "live_session", "active_command"])
 def test_conversation_kernel_cleanup_respects_live_owners(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, guard: str
@@ -120,6 +123,7 @@ def test_conversation_kernel_cleanup_respects_live_owners(
             context.run(reset_backend)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("generating", [False, True])
 def test_idle_cleanup_preserves_executing_kernel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, generating: bool

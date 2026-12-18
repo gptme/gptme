@@ -187,6 +187,7 @@ class TestIPythonOutputDedup:
         assert "42" in output
         assert output.count("42") == 1
 
+    @pytest.mark.slow
     def test_synthesized_exception_remains_visible(self, tmp_path: Path) -> None:
         with _capture_tool_display(tmp_path) as (stdout, manager):
             messages = list(

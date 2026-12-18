@@ -8,7 +8,9 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 
 HEAVY_TEST_JOBS = (
+    "test-no-api-shard",
     "test-no-api",
+    "test-minimal-shard",
     "test-minimal",
     "test-py315",
     "test-windows",
@@ -183,7 +185,13 @@ def test_draft_skip_does_not_drop_merge_queue_or_nightly() -> None:
     nightly = (
         "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
     )
-    for job_id in ("test-no-api", "test-minimal", "test-uv"):
+    for job_id in (
+        "test-no-api-shard",
+        "test-no-api",
+        "test-minimal-shard",
+        "test-minimal",
+        "test-uv",
+    ):
         expr = _job_if(text, job_id)
         assert nightly in expr, job_id
         assert "github.event_name == 'merge_group'" in expr, job_id
@@ -229,5 +237,5 @@ def test_master_push_trigger_is_gone_and_slow_runs_outside_prs() -> None:
     text = (ROOT / ".github/workflows/test.yml").read_text()
     assert "github.event_name == 'push'" not in text
     assert "\n  push:" not in text
-    block = _job_block(text, "test-no-api")
+    block = _job_block(text, "test-no-api-shard")
     assert block.count("github.event_name != 'pull_request' && 'SLOW=true'") == 2

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from contextlib import ExitStack
@@ -214,13 +213,11 @@ def _write_terminal_error_to_log(
                         except OSError:
                             if candidate_fd is not None:
                                 candidate_fd.close()
-                            try:
-                                pid_str = lockfile.read_text(encoding="utf-8").strip()
-                                lock_pid = int(pid_str) if pid_str.isdigit() else None
-                            except (OSError, ValueError):
-                                lock_pid = None
-                            if lock_pid != os.getpid():
-                                return
+                            # Another holder has the lock. In-process owners were
+                            # handled above; never trust the PID text in .lock to
+                            # identify us (containers sharing a logs dir can both
+                            # be PID 1).
+                            return
                 with open(log_file, "a", encoding="utf-8") as f:
                     f.write(json.dumps(event) + "\n")
             finally:

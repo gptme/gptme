@@ -1,0 +1,6 @@
+# zizmor config for the Lint workflow's high-severity gate.
+# SHA-pinning (unpinned-uses) is a separate decision; reasoned per-location
+# ignores live inline next to each finding.
+rules:
+  unpinned-uses:
+    disable: true

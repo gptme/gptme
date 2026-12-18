@@ -30,6 +30,8 @@ interface Props {
   onNavigateLeft?: (id: string, serverId?: string) => void;
   /** Called when the right pane switches to a different conversation. */
   onNavigateRight?: (id: string, serverId?: string) => void;
+  /** Called when a pane receives pointer or keyboard focus (0 = left/top, 1 = right/bottom). */
+  onFocusPane?: (pane: 0 | 1) => void;
 }
 
 function ConversationSelector({
@@ -95,6 +97,7 @@ export const SplitConversationView: FC<Props> = ({
   allConversations = [],
   onNavigateLeft,
   onNavigateRight,
+  onFocusPane,
 }) => {
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -123,7 +126,12 @@ export const SplitConversationView: FC<Props> = ({
           className="min-h-0 flex-1"
         >
           <ResizablePanel defaultSize={50} minSize={20}>
-            <div className="flex h-full flex-col">
+            <div
+              className="flex h-full flex-col"
+              data-testid="split-pane-left"
+              onPointerDownCapture={() => onFocusPane?.(0)}
+              onFocusCapture={() => onFocusPane?.(0)}
+            >
               <div className="flex flex-shrink-0 items-center border-b px-2 py-0.5">
                 <ConversationSelector
                   currentId={leftId}
@@ -143,7 +151,12 @@ export const SplitConversationView: FC<Props> = ({
           </ResizablePanel>
           <ResizableHandle withHandle />
           <ResizablePanel defaultSize={50} minSize={20}>
-            <div className="flex h-full flex-col">
+            <div
+              className="flex h-full flex-col"
+              data-testid="split-pane-right"
+              onPointerDownCapture={() => onFocusPane?.(1)}
+              onFocusCapture={() => onFocusPane?.(1)}
+            >
               <div className="flex flex-shrink-0 items-center border-b px-2 py-0.5">
                 <ConversationSelector
                   currentId={rightId}

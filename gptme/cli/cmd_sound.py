@@ -78,7 +78,7 @@ def _play(path: Path, volume: float = DEFAULT_VOLUME) -> bool:
 
 @click.group()
 def sound() -> None:
-    """Play gptme notification sounds (e.g. from other harnesses' hooks)."""
+    """Play gptme notification sounds from other harnesses' hooks."""
 
 
 @sound.command("play")

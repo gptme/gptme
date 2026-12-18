@@ -2,7 +2,12 @@ from pathlib import Path
 
 import pytest
 
-from gptme.codeblock import Codeblock, _extract_codeblocks
+from gptme.codeblock import (
+    Codeblock,
+    UnterminatedHeredoc,
+    _extract_codeblocks,
+    find_unterminated_heredocs,
+)
 
 EXAMPLES_DIR = Path(__file__).parent / "data"
 
@@ -855,6 +860,242 @@ prose
     blocks = Codeblock.iter_from_markdown(markdown)
     assert blocks == [
         Codeblock("shell", "result=${v:-$(cat <<'EOF'\n```\nEOF\n)}"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Fix layout handling",
+        'Support 27" monitors in the layout',
+        "Don't crash on empty input",
+        'Escape \\" in output',
+    ],
+)
+def test_extract_codeblocks_heredoc_in_double_quoted_command_substitution(body: str):
+    """A heredoc inside ``"$(...)"`` is real even when its body contains ``"``.
+
+    ``git commit -m "$(cat <<'EOF' ... EOF)"`` is valid bash. The quote scan
+    ran before ``<<`` and did not treat ``$(`` as a substitution, so one ``"``
+    in the body closed the outer string. The heredoc was never opened, the
+    closing fence was swallowed, and the next block disappeared.
+    ``find_unterminated_heredocs`` stayed empty too, because nothing had
+    registered the operator. Regression for gptme/gptme#6021.
+    """
+    fence = "```"
+    cmd = f"git commit -m \"$(cat <<'EOF'\n{body}\nEOF\n)\""
+    markdown = (
+        f"Committing:\n{fence}shell\n{cmd}\n{fence}\n\n"
+        f"Then:\n{fence}shell\ngit log -1\n{fence}\n"
+    )
+    blocks = Codeblock.iter_from_markdown(markdown)
+    assert [block.content for block in blocks] == [cmd, "git log -1"]
+    assert find_unterminated_heredocs(markdown) == []
+
+
+def test_extract_codeblocks_fence_and_quote_inside_quoted_command_substitution():
+    """A bare fence and a ``"`` inside the heredoc body stay in the block."""
+    shell = 'git commit -m "$(cat <<\'EOF\'\n```\nSupport 27" monitors\nEOF\n)"'
+    markdown = f"```shell\n{shell}\n```\nprose\n"
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("shell", shell)]
+    assert find_unterminated_heredocs(markdown) == []
+
+
+def test_extract_codeblocks_quoted_command_substitution_nested_and_parens():
+    """Nested ``"$(...)"`` and a subshell inside it still close at the fence."""
+    shells = [
+        """echo "$(echo "$(cat <<'EOF'
+Support 27" monitors in the layout
+EOF
+)")\"""",
+        """echo "$( ( cat <<'EOF'
+Support 27" monitors in the layout
+EOF
+) )\"""",
+        """echo "${v:-$(cat <<'EOF'
+Support 27" monitors in the layout
+EOF
+)}\"""",
+    ]
+    for shell in shells:
+        markdown = f"```shell\n{shell}\n```\n\n```python\nprint(1)\n```\n"
+        assert Codeblock.iter_from_markdown(markdown) == [
+            Codeblock("shell", shell),
+            Codeblock("python", "print(1)"),
+        ]
+
+
+def test_extract_codeblocks_unterminated_heredoc_in_quoted_command_substitution():
+    """An open heredoc inside ``"$(...)"`` is reported, not dropped silently."""
+    fence = "```"
+    markdown = (
+        f"{fence}shell\n"
+        "git commit -m \"$(cat <<'EOF'\n"
+        'Support 27" monitors\n'
+        f"{fence}\n\n"
+        f"{fence}shell\ngit log -1\n{fence}\n"
+    )
+    assert Codeblock.iter_from_markdown(markdown) == []
+    assert find_unterminated_heredocs(markdown) == [
+        UnterminatedHeredoc(lang="shell", line=1, delimiter="EOF")
+    ]
+
+
+def test_extract_codeblocks_arithmetic_and_quoted_shift_inside_double_quotes():
+    """``<<`` in ``"$((...))"`` or after a finished ``"$(...)"`` is not a heredoc."""
+    shells = [
+        'echo "$((1 << 2))"',
+        'echo "$(echo $((1 << 2)))"',
+        'echo "$(echo hi) << not"',
+        'echo "$(echo "a << b")"',
+    ]
+    for shell in shells:
+        markdown = (
+            f"```shell\n{shell}\n```\n\nnot\n\n2\n\nb\n\n```python\nprint(1)\n```\n"
+        )
+        assert Codeblock.iter_from_markdown(markdown) == [
+            Codeblock("shell", shell),
+            Codeblock("python", "print(1)"),
+        ]
+
+
+def test_extract_codeblocks_hash_glued_to_quoted_command_substitution():
+    """``#`` glued to ``"$(...)"`` stays in the word, so a later heredoc is real.
+
+    The closing ``)`` of the substitution cleared ``in_word`` while the scanner
+    was still inside that double-quoted word. The matching ``"`` does not set
+    ``in_word``, so ``#`` ended the line and ``<<`` was never registered. A bare
+    fence in the heredoc then closed the block early. In bash,
+    ``echo "$(date)"#tag <<'EOF'`` is one word plus a heredoc. Regression from
+    the review on gptme/gptme#6045.
+    """
+    shell = "echo \"$(date)\"#tag <<'EOF'\n```\ninside\nEOF"
+    markdown = f"```shell\n{shell}\n```\nprose\n"
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("shell", shell)]
+    assert find_unterminated_heredocs(markdown) == []
+
+
+def test_extract_codeblocks_comment_after_quoted_command_substitution():
+    """A ``#`` after whitespace is still a comment, so its ``<<`` stays inert."""
+    markdown = """```shell
+echo "$(date)" # note <<'EOF'
+```
+prose
+
+```python
+print(1)
+```
+"""
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", "echo \"$(date)\" # note <<'EOF'"),
+        Codeblock("python", "print(1)"),
+    ]
+
+
+def test_extract_codeblocks_hash_glued_to_nested_command_substitution():
+    """``#`` glued to a nested ``$(...)`` stays in the word; a grouping ``)`` does not.
+
+    ``echo "$(echo $(date)#tag <<'EOF' ...)"`` is one word plus a heredoc, same
+    as bash (``$(date)#tag`` prints the tag). ``(echo hi)#note`` starts a
+    comment, so ``<<`` on that line is inert and the next fence closes the block.
+    """
+    shell = "echo \"$(echo $(date)#tag <<'EOF'\n```\ninside\nEOF\n)\""
+    markdown = f"```shell\n{shell}\n```\nprose\n"
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("shell", shell)]
+    assert find_unterminated_heredocs(markdown) == []
+
+    commented = """```shell
+echo "$( (echo hi)#note <<'EOF'
+```
+prose
+
+```python
+print(1)
+```
+"""
+    assert Codeblock.iter_from_markdown(commented) == [
+        Codeblock("shell", "echo \"$( (echo hi)#note <<'EOF'"),
+        Codeblock("python", "print(1)"),
+    ]
+
+
+def test_extract_codeblocks_multiline_expansion_shift_is_not_a_heredoc():
+    """``<<`` inside a ``${...}`` that spans lines is literal, not a heredoc.
+
+    Bash prints ``<<MARK`` for ``value=${v:-<<MARK`` / ``}``. Reading it as a
+    heredoc opener let a later bare ``MARK`` line confirm it, so the closing
+    fence and the prose after it were swallowed (gptme/gptme#5435 review).
+    """
+    markdown = """```shell
+value=${v:-<<MARK
+}
+echo "$value"
+```
+
+Some prose here.
+
+MARK
+
+```python
+print(1)
+```
+"""
+    blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [
+        Codeblock("shell", 'value=${v:-<<MARK\n}\necho "$value"'),
+        Codeblock("python", "print(1)"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "default",
+    [
+        '<<MARK "a\nb"',
+        "<<MARK $(printf x)\n",
+        "<<MARK `printf x`\n",
+        '\n<<MARK "a\nb"',
+        '"hello `printf x`"',
+    ],
+)
+def test_extract_codeblocks_expansion_bailout_keeps_literal_prefix(default: str):
+    """Falling back at a quote/substitution must not rescan literal ``<<``."""
+    shell = f'value=${{v:-{default}}}\necho "$value"'
+    markdown = f"```shell\n{shell}\n```\nprose\n\nMARK\n\n```python\nprint(1)\n```\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", shell),
+        Codeblock("python", "print(1)"),
+    ]
+
+
+@pytest.mark.parametrize("default", ["{", "${other:-{", r"\${literal"])
+def test_extract_codeblocks_literal_brace_in_expansion_then_heredoc(default: str):
+    """Only nested ``${`` opens another parameter expansion, not literal ``{``."""
+    close = "}}" if default.startswith("${") else "}"
+    shell = f"value=${{v:-{default}\n{close}\ncat <<'EOF'\n```\nafter fence\nEOF"
+    markdown = f"```shell\n{shell}\n```\nprose\n"
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("shell", shell)]
+
+
+def test_extract_codeblocks_pending_heredoc_waits_for_expansion():
+    """A pending heredoc body starts after the multiline expansion closes."""
+    shell = ": <<FIRST ${v:-a\nb}\nfirst body\nFIRST\ncat <<'SECOND'\n```\nafter fence\nSECOND"
+    markdown = f"```shell\n{shell}\n```\nprose\n"
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("shell", shell)]
+
+
+def test_extract_codeblocks_multiline_expansion_then_real_heredoc():
+    """After a multiline ``${...}`` closes, a real heredoc still opens."""
+    markdown = """```shell
+value=${v:-a
+b}; cat <<EOF
+```
+EOF
+```
+prose
+"""
+    blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [
+        Codeblock("shell", "value=${v:-a\nb}; cat <<EOF\n```\nEOF"),
     ]
 
 
@@ -2078,6 +2319,106 @@ def test_wide_markdown_after_blank_line_preserves_literal_thinking(
         ("previous block", "```"),
         (content, "``````"),
     ]
+
+
+def test_save_blocks_round_trip_across_fence_widths() -> None:
+    """Changing the fence widths or intervening prose must not change file contents."""
+    from itertools import product
+
+    gaps = ["\n", "\n\n", "\nA note.\n", "\nSee `</think>`.\n", "\n" + "Text.\n" * 30]
+    tails = ["", "\nA note.", "\n<think>\nPlanning.\n</think>", "\nSee `</think>`."]
+    for first, second, gap, tail in product(range(3, 7), range(3, 7), gaps, tails):
+        a = Codeblock("save a.md", "a", fence="`" * first)
+        b = Codeblock("append b.md", "b", fence="`" * second)
+        markdown = a.to_markdown() + gap + b.to_markdown() + tail
+        actual = Codeblock.iter_from_markdown(markdown)
+        assert [x.to_markdown() for x in actual] == [
+            a.to_markdown(),
+            b.to_markdown(),
+        ], markdown
+
+
+@pytest.mark.parametrize("gap", ["\n", "\nA note.\n"])
+@pytest.mark.parametrize(
+    "content",
+    [
+        "```text\nexample\n```\n<think>\nliteral\n</think>",
+        "x\n```\ny",
+        "x\n```\ny\n```\nz",
+        "x\n````\ny\n`````\nz",
+        "x\n```\n```text\nexample\n```\n```\nz",
+    ],
+)
+def test_wide_save_after_triple_preserves_inner_fences(gap: str, content: str) -> None:
+    a = Codeblock("save a.md", "a")
+    b = Codeblock("save b.md", content, fence="``````")
+    markdown = a.to_markdown() + gap + b.to_markdown()
+    assert Codeblock.iter_from_markdown(markdown) == [a, b]
+
+
+@pytest.mark.parametrize("gap", ["\n", "\n\nOutput:\n"])
+@pytest.mark.parametrize("wide", [False, True])
+def test_triple_followed_by_unrelated_wide_output(gap: str, wide: bool) -> None:
+    a = Codeblock("save a.md", "x")
+    output = Codeblock("", "z", fence="``````")
+    if wide:
+        b = Codeblock("save b.md", "y\n```\n\ntail", fence="``````")
+        middle = b.to_markdown()
+    else:
+        b = Codeblock("save b.md", "y")
+        middle = "```" + b.to_markdown()  # duplicated closer
+    markdown = a.to_markdown() + "\n" + middle + gap + output.to_markdown()
+    assert Codeblock.iter_from_markdown(markdown) == [a, b, output]
+
+
+@pytest.mark.parametrize("width", range(3, 7))
+@pytest.mark.parametrize("output", ["", "\n\nOutput:\n``````\nz\n``````"])
+@pytest.mark.parametrize("wide", [False, True])
+def test_later_exec_closer_cannot_change_earlier_saves(
+    width: int, output: str, wide: bool
+) -> None:
+    a = Codeblock("save a.md", "x")
+    b = Codeblock("save b.md", "y\n```\n\ntail", fence="``````")
+    if not wide:
+        b = Codeblock("save b.md", "y")
+    middle = b.to_markdown() if wide else "```" + b.to_markdown()
+    prefix = a.to_markdown() + "\n" + middle + output
+    expected = [a, b]
+    if output:
+        expected.append(Codeblock("", "z", fence="``````"))
+    markdown = prefix + "\n\n```py\n1\n" + "`" * width + "\n"
+    assert Codeblock.iter_from_markdown(markdown) == [*expected, Codeblock("py", "1")]
+
+
+@pytest.mark.parametrize("body", ["y", "<think>\nliteral\n</think>"])
+def test_missing_closer_before_wide_save(body: str) -> None:
+    a = Codeblock("save a.md", "x")
+    b = Codeblock("save b.md", body, fence="``````")
+    markdown = a.to_markdown().removesuffix("```") + b.to_markdown()
+    assert [x.to_markdown() for x in Codeblock.iter_from_markdown(markdown)] == [
+        a.to_markdown(),
+        b.to_markdown(),
+    ]
+
+
+@pytest.mark.parametrize("separator", ["\n", ""])
+@pytest.mark.parametrize(
+    "tag", ["save b.md", "append b.md", "patch b.md", "patch_many"]
+)
+def test_streaming_wide_file_never_yields_truncated_body(
+    separator: str, tag: str
+) -> None:
+    # An exec block can close without a blank line in streaming mode.
+    first = Codeblock("py", "1")
+    second = Codeblock(tag, "y\n```\n\ntail", fence="``````")
+    prefix = first.to_markdown() + separator
+    if not separator:
+        prefix = prefix.removesuffix("```")
+    markdown = prefix + second.to_markdown() + "\n\n"
+    for end in range(len(prefix), len(markdown)):
+        blocks = Codeblock.iter_from_markdown(markdown[:end], streaming=True)
+        assert not any(block.lang == tag for block in blocks), end
+    assert Codeblock.iter_from_markdown(markdown, streaming=True) == [first, second]
 
 
 @pytest.mark.parametrize("streaming", [False, True])
@@ -3966,3 +4307,298 @@ def test_shell_expansion_shift_keeps_later_blocks(
         Codeblock("shell", command),
         Codeblock("shell", "echo next"),
     ]
+
+
+GREP = "```shell\ngrep -rn think src/\n```\n"
+
+
+@pytest.mark.parametrize("tag", ["</think>", "</thinking>"])
+@pytest.mark.parametrize(
+    "prefix",
+    ["Let me grep:\n", "<think>\nI should search.\n</think>\nLet me grep:\n"],
+)
+@pytest.mark.parametrize("ticks", ["`", "``"])
+def test_inline_code_closer_mention_keeps_tool_call(
+    prefix: str, tag: str, ticks: str
+) -> None:
+    """A closer mentioned in an inline code span is prose, not end of reasoning (#6019).
+
+    CommonMark also allows double-backtick spans, so the span length must match.
+    """
+    markdown = (
+        prefix + GREP + f"That finds where we handle the {ticks}{tag}{ticks} tag.\n"
+    )
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", "grep -rn think src/")
+    ]
+
+
+def test_inline_code_closer_mention_after_unmatched_backtick_run() -> None:
+    """An unmatched earlier backtick run is literal; it must not hide the real span."""
+    markdown = GREP + "Search for ``` fences and the `</think>` tag.\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", "grep -rn think src/")
+    ]
+    # Same while the closing backtick has not streamed in yet.
+    partial = GREP + "Search for ``` fences and the `</think>"
+    assert Codeblock.iter_from_markdown(partial, streaming=True) == [
+        Codeblock("shell", "grep -rn think src/")
+    ]
+
+
+@pytest.mark.parametrize("tag", ["</think>", "</thinking>"])
+def test_inline_code_closer_mention_survives_partial_stream(tag: str) -> None:
+    """Every streamed prefix keeps the finished tool call while the span is open."""
+    full = GREP + f"That finds where we handle the `{tag}` tag.\n"
+    start = full.index("`" + tag)
+    for end in range(start + 1, len(full) + 1):
+        assert Codeblock.iter_from_markdown(full[:end], streaming=True) == [
+            Codeblock("shell", "grep -rn think src/")
+        ], full[:end]
+
+
+def test_inline_code_closer_mentions_reuse_fence_scan() -> None:
+    """Many inline mentions must not rescan the fences once per mention."""
+    from unittest.mock import patch
+
+    from gptme.codeblock import _line_fence_states
+
+    markdown = GREP + "see `</think>` and `</think>`\n" * 50
+    with patch("gptme.codeblock._line_fence_states", wraps=_line_fence_states) as scan:
+        blocks = Codeblock.iter_from_markdown(markdown)
+    assert blocks == [Codeblock("shell", "grep -rn think src/")]
+    assert scan.call_count <= 3
+
+
+@pytest.mark.parametrize(
+    "reasoning", ["Reasoning without opener.\n</think>\n", "Reasoning.</think>\n"]
+)
+def test_openerless_closer_still_strips_reasoning(reasoning: str) -> None:
+    """A real closer with no opener still strips the reasoning before it."""
+    markdown = "```shell\nrm -rf x\n```\n" + reasoning + "```shell\nls\n```\n"
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("shell", "ls")]
+
+
+def test_escaped_backtick_does_not_open_inline_span() -> None:
+    """A backslash-escaped backtick is literal, so it cannot hide a real closer."""
+    markdown = (
+        "```shell\nrm -rf x\n```\n"
+        "Reasoning uses \\` literally </think> then ` prose.\n"
+        "```shell\nls\n```\n"
+    )
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("shell", "ls")]
+    # An escaped backslash leaves the backtick unescaped: still a span.
+    markdown = GREP + "Search \\\\`</think>` here.\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", "grep -rn think src/")
+    ]
+
+
+def test_escaped_first_backtick_of_run_opens_shorter_span() -> None:
+    """Escaping the first backtick of a run leaves the rest as a shorter opener."""
+    markdown = GREP + "See \\``</think>` tag.\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock("shell", "grep -rn think src/")
+    ]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_stray_backtick_run_before_openerless_closer_strips(streaming: bool) -> None:
+    """A stray run before a real closer does not hide it mid-stream (#6040)."""
+    markdown = "```shell\nrm -rf x\n```\nDon't use ``` here.</think>"
+    assert Codeblock.iter_from_markdown(markdown, streaming=streaming) == []
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        (
+            "```npm install``` installs the deps, so:\n```shell\nnpm install\n```\n",
+            [Codeblock("shell", "npm install")],
+        ),
+        (
+            "Note:\n```ls``` lists files.\n\n```shell\nls -la\n```\n",
+            [Codeblock("shell", "ls -la")],
+        ),
+        (
+            "```shell\nls\n```\n```pwd``` is next:\n```shell\npwd\n```\n",
+            [Codeblock("shell", "ls"), Codeblock("shell", "pwd")],
+        ),
+        (
+            "```save a.md\nhello\n```\nNote:\n```ls``` lists files.\n",
+            [Codeblock("save a.md", "hello")],
+        ),
+        (
+            "```save README.md\nRun:\n```ls``` lists files.\n```\n",
+            [Codeblock("save README.md", "Run:\n```ls``` lists files.")],
+        ),
+    ],
+)
+def test_inline_triple_backtick_span_is_not_a_fence(
+    markdown: str, expected: list[Codeblock]
+) -> None:
+    """A backtick fence's info string cannot contain backticks (#6022)."""
+    assert Codeblock.iter_from_markdown(markdown) == expected
+
+
+def test_line_fence_states_ignores_inline_span_in_nested_lookahead() -> None:
+    """`_line_fence_states` must not treat ```ls``` prose as a tagged opener (#6022).
+
+    The nested-fence lookahead mirrors extraction, which skips inline spans.
+    """
+    from gptme.codeblock import _line_fence_states
+
+    with_span = "```save a.md\nexample\n```\nmore\n```ls``` runs ls\nmore\n```\nend\n"
+    plain = with_span.replace("```ls``` runs ls", "runs ls")
+    assert [d for d, _, _ in _line_fence_states(with_span)] == [
+        d for d, _, _ in _line_fence_states(plain)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("lang", "code"),
+    [
+        ("powershell", 'Get-ChildItem "C:\\Users\\"'),
+        ("ps1", "Set-Location C:\\Users\\"),
+        ("powershell", 'Write-Output "Quote: `""'),
+        ("fish", "echo 'it\\'s fine'"),
+    ],
+)
+def test_non_posix_shell_quotes_do_not_swallow_later_blocks(
+    lang: str, code: str
+) -> None:
+    """PowerShell and fish quoting is not POSIX; later blocks survive (#6020)."""
+    markdown = f"```{lang}\n{code}\n```\n\n```shell\nls\n```\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock(lang, code),
+        Codeblock("shell", "ls"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("lang", "code"),
+    [
+        ("powershell", "$text = '\n```\nexample\n'\nWrite-Output $text"),
+        ("fish", "set s '\n```\n'\necho $s"),
+        ("powershell", "Set-Content a.md @'\n```\ncode\n```\n'@"),
+    ],
+)
+def test_non_posix_shell_multiline_quotes_keep_embedded_fence(
+    lang: str, code: str
+) -> None:
+    """Quoted fences in PowerShell/fish stay inside the block (#6020 follow-up)."""
+    markdown = f"```{lang}\n{code}\n```\n\n```shell\nls\n```\n"
+    assert Codeblock.iter_from_markdown(markdown) == [
+        Codeblock(lang, code),
+        Codeblock("shell", "ls"),
+    ]
+
+
+def test_inline_span_after_nested_unclosed_think_save_still_extracts() -> None:
+    """A later ```ls``` prose line is not a tagged fence for thinking recovery."""
+    content = "intro\n```\n<think>\nexample\n```\nDone"
+    markdown = f"```save a.md\n{content}\n```\n\n```ls``` lists files.\n"
+    for streaming in (False, True):
+        assert list(_extract_codeblocks(markdown, streaming=streaming)) == [
+            Codeblock("save a.md", content)
+        ]
+
+
+@pytest.mark.parametrize(
+    "pattern", ["x", "(esac|x", "(esac", "(x|esac", "@(x|y)", "x|y", "$(echo x)"]
+)
+@pytest.mark.parametrize("subject", ["x", '"$value"', "$(echo x)", "日本語"])
+def test_case_pattern_heredoc_inside_substitution(pattern: str, subject: str) -> None:
+    command = f"""echo "$(case {subject} in {pattern}) cat <<'EOF'
+27" monitor
+EOF
+;; esac)" """
+    command = command.rstrip()
+    markdown = f'```shell\n{command}\n```\n```python\nprint("after")\n```'
+    assert [b.content for b in Codeblock.iter_from_markdown(markdown)] == [
+        command,
+        'print("after")',
+    ]
+    assert not find_unterminated_heredocs(markdown)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if true; then :; fi",
+        "for i in x; do :; done",
+        "while false; do :; done",
+        "{ :; }",
+        "[[ x == x ]]",
+        "case y in y) echo ok;; esac",
+        "f() { :; }; f",
+    ],
+)
+def test_case_final_compound_arm(body: str) -> None:
+    command = f'echo "$(case x in x) {body} esac)"'
+    markdown = f"```bash\n{command}\n```\n```python\npass\n```"
+    assert [b.content for b in Codeblock.iter_from_markdown(markdown)] == [
+        command,
+        "pass",
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "[[ x == x || case == in ]]",
+        "<case echo in y",
+        "a=(case x in y); echo ok",
+        "words=(case x in y); echo ${#words[@]}",
+        "echo 'case x in x)'",
+    ],
+)
+def test_case_as_data_inside_substitution(body: str) -> None:
+    command = f'echo "$({body})"'
+    markdown = f"```shell\n{command}\n```\n```python\npass\n```"
+    assert [b.content for b in Codeblock.iter_from_markdown(markdown)] == [
+        command,
+        "pass",
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "cat <<'EOF'\n```\n27\" monitor\nEOF\n",
+        "cat <<'EOF'\n```python\n27\" monitor\n```\nEOF\n",
+        "echo 'one\n```\ntwo' ",
+        'echo "one\n```\ntwo" ',
+    ],
+)
+def test_case_pattern_with_literal_fences(body: str) -> None:
+    from gptme.codeblock import _line_fence_states
+
+    command = f'echo "$(case x in x) {body};; esac)"'
+    markdown = f"```shell\n{command}\n```\n```python\npass\n```"
+    assert [b.content for b in Codeblock.iter_from_markdown(markdown)] == [
+        command,
+        "pass",
+    ]
+    assert not find_unterminated_heredocs(markdown)
+    assert _line_fence_states(markdown)[2] == (1, False, "shell")
+
+
+def test_literal_fence_before_case_in_substitution() -> None:
+    from gptme.codeblock import _line_fence_states
+
+    command = """echo "$(cat <<'A'
+```
+A
+case x in x) cat <<'EOF'
+27" monitor
+EOF
+;; esac)" """
+    command = command.rstrip()
+    markdown = f"```shell\n{command}\n```\n```python\npass\n```"
+    assert [b.content for b in Codeblock.iter_from_markdown(markdown)] == [
+        command,
+        "pass",
+    ]
+    assert not find_unterminated_heredocs(markdown)
+    assert _line_fence_states(markdown)[2] == (1, False, "shell")

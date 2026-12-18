@@ -6,6 +6,10 @@ import type { ConversationSummary } from '@/types/conversation';
 
 const mockNavigate = jest.fn();
 const mockExtractWorkspaces = jest.fn();
+const mockSetWorkspace = jest.fn();
+jest.mock('@/hooks/useWorkspaceSelection', () => ({
+  useWorkspaceSelection: () => ({ setWorkspace: mockSetWorkspace }),
+}));
 
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),

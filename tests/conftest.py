@@ -6,7 +6,9 @@ import json
 import logging
 import os
 import queue
+import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -18,6 +20,7 @@ from pathlib import Path
 
 import pytest
 import requests
+import slow_budget
 
 # Hook implementation lives in its own module so the regression test can load
 # the exact shipped code via `-p retry_compat` instead of a copy.
@@ -38,6 +41,8 @@ from gptme.tools import clear_tools
 from gptme.tools import shell as shell_module
 from gptme.tools.rag import _has_gptme_rag
 from gptme.tools.subagent import (
+    _completion_queue,
+    _progress_queue,
     _shadowed_subagents,
     _subagent_results,
     _subagent_results_lock,
@@ -162,6 +167,9 @@ def pytest_configure(config):
         "markers",
         "requires_api: mark test as requiring an API key",
     )
+    # Lists unmarked slow tests when GPTME_UNMARKED_SLOW_SECONDS is set (#5622).
+    if not config.pluginmanager.is_registered(slow_budget):
+        config.pluginmanager.register(slow_budget, "slow_budget")
     # Disable pre-commit checks during tests to avoid interference
     os.environ["GPTME_CHECK"] = "false"
     # Disable chat history context during tests for predictable prompts
@@ -356,6 +364,20 @@ def clear_session_deadline_env(monkeypatch: pytest.MonkeyPatch) -> None:
     from gptme.hooks.time_awareness import DEADLINE_ENV_VARS
 
     for name in DEADLINE_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def clear_lesson_dropout_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the host's randomized lesson-dropout rate out of every test.
+
+    Agent hosts that measure lesson effects export ``LESSON_DROPOUT_EPSILON``
+    (and ``LESSON_DROPOUT_EPSILON_VALIDATED_CORE``). Inherited by the suite,
+    ``auto_include_lessons`` withholds a random share of matched lessons, so
+    tests that count included lessons fail intermittently. Tests that exercise
+    dropout set these variables explicitly with ``monkeypatch.setenv``.
+    """
+    for name in ("LESSON_DROPOUT_EPSILON", "LESSON_DROPOUT_EPSILON_VALIDATED_CORE"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -561,6 +583,51 @@ def isolate_logs_home(
 
 
 @pytest.fixture(autouse=True)
+def isolate_worktree_base(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[None]:
+    """Keep even retained or mock-cleaned test worktrees out of the live base."""
+    from gptme.util import git_worktree
+
+    # Separate from tmp_path: some tests inspect all entries in that directory.
+    root = tmp_path_factory.getbasetemp() / "worktree-bases"
+    root.mkdir(exist_ok=True)
+    base = Path(tempfile.mkdtemp(dir=root))
+    monkeypatch.setattr(git_worktree, "DEFAULT_WORKTREE_BASE", base)
+    try:
+        yield
+    finally:
+        # Tests may retain worktrees or mock the execution layer's cleanup.
+        # Remove git registrations as well as directories, but only in our base.
+        try:
+            for worktree in base.iterdir():
+                # Failed creation can leave a plain directory; don't let Git
+                # walk up and mistake an enclosing checkout for its owner.
+                if not (worktree / ".git").is_file():
+                    continue
+                try:
+                    common_dir = subprocess.run(
+                        ["git", "rev-parse", "--git-common-dir"],
+                        cwd=worktree,
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                        timeout=10,
+                    ).stdout.strip()
+                    # The worktree disappears before branch deletion; use its
+                    # stable common Git directory for both cleanup operations.
+                    repo_path = (worktree / common_dir).resolve()
+                    git_worktree.cleanup_worktree(worktree, repo_path=repo_path)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    logger.warning(
+                        "Could not unregister test worktree %s: %s", worktree, exc
+                    )
+        finally:
+            # Orphaned worktrees can point to an already-deleted temporary repo.
+            shutil.rmtree(base, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
 def clear_tools_before(isolate_user_config):
     # Clear all tools and cache to prevent test conflicts
     clear_tools()
@@ -586,7 +653,11 @@ def cleanup_shell_after():
     This is critical for CI where orphaned bash processes can cause
     the test runner to hang during cleanup (Issue #910).
     """
-    from gptme.util.workspace import _sandbox_root
+    from gptme.util.workspace import (
+        _promoted_next_cwd,
+        _promoted_next_state,
+        _sandbox_root,
+    )
 
     sandbox_token = _sandbox_root.set(None)
     yield
@@ -606,6 +677,11 @@ def cleanup_shell_after():
     # synchronously in one thread/context, so a bare `ContextVar.set()` with
     # no matching `.reset()` persists past the test that made it.
     shell_module._workspace_cwd.set(None)
+    # Foreground promotion seeds the next shell's cwd/state here; a leaked
+    # seed makes `get_workspace_cwd()` resolve later tests' relative paths
+    # into the promoting test's tmp_path.
+    _promoted_next_cwd.set(None)
+    _promoted_next_state.set(None)
     _sandbox_root.reset(sandbox_token)
 
 
@@ -667,7 +743,7 @@ def cleanup_session_health_monitor(detect_leaked_threads):
 
 
 @pytest.fixture(autouse=True)
-def cleanup_subagents_after():
+def cleanup_subagents_after(isolate_worktree_base):
     """Clean up subagent threads and subprocesses after each test.
 
     Subagent threads are daemon threads that should die with the parent,
@@ -733,11 +809,38 @@ def cleanup_subagents_after():
         # cached result as "already completed" and skip the new launch.
         with _subagent_results_lock:
             _subagent_results.clear()
+        # Drain stale subagent notification queues so leftover completions or
+        # progress events from one test cannot short-circuit background-wait
+        # tests running later on the same xdist worker.
+        for subagent_queue in (_completion_queue, _progress_queue):
+            while True:
+                try:
+                    subagent_queue.get_nowait()
+                except queue.Empty:
+                    break
         # Reset the concurrency semaphore so monitor threads from this test
         # don't starve the next test when running under xdist.  Monitor threads
         # capture the old semaphore object in their closure, so they release the
         # old sem (harmless) while the next test gets a fresh one.
         _reset_slot_sem()
+
+
+@pytest.fixture(autouse=True)
+def cleanup_confirm_hooks():
+    """Clear leaked interactive confirmation hooks before and after each test.
+
+    ``gptme/hooks/tests/test_cli_confirm.py`` lives outside ``tests/`` and
+    registers ``cli_confirm`` on ``HookType.TOOL_CONFIRM``.  When it runs
+    before ``tests/test_guardrail_hook.py`` on the same xdist worker, the
+    leaked interactive hook prompts stdin and fails with ``EOFError``.
+    """
+    from gptme.hooks import HookType, unregister_hook
+
+    for name in ("cli_confirm", "server_confirm"):
+        unregister_hook(name, HookType.TOOL_CONFIRM)
+    yield
+    for name in ("cli_confirm", "server_confirm"):
+        unregister_hook(name, HookType.TOOL_CONFIRM)
 
 
 @pytest.fixture

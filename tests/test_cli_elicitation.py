@@ -105,6 +105,21 @@ def test_confirmation_explicit_override(backend, monkeypatch, answer, expected):
     assert response.value == expected
 
 
+@pytest.mark.parametrize("fields", [None, []])
+def test_empty_form_description_printed_once(backend, monkeypatch, capsys, fields):
+    inputs(monkeypatch, ["answer"])
+    spec = {
+        "type": "form",
+        "prompt": "Details?",
+        "description": "Context shown once\nwith a second line",
+    }
+    if fields is not None:
+        spec["fields"] = fields
+    response = run_spec(spec)
+    assert response.value == "answer"
+    assert capsys.readouterr().out.count("Context shown once\nwith a second line") == 1
+
+
 def test_fallback_invalid_confirmation_retries(monkeypatch):
     monkeypatch.setitem(sys.modules, "questionary", None)
     inputs(monkeypatch, ["maybe", "no"])

@@ -9,7 +9,7 @@
  *     sidebar (the "native chat view" integration introduced in gptme#3217)
  */
 
-import { type FC, useState } from 'react';
+import { type FC, useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { AlertCircle, Send } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -17,21 +17,100 @@ import { Textarea } from '@/components/ui/textarea';
 import { useApi } from '@/contexts/ApiContext';
 import { use$ } from '@legendapp/state/react';
 import { SessionReplayMessages } from '@/components/SessionReplayMessages';
+import { serverRegistry$ } from '@/stores/servers';
+import type { ExternalSessionDetail as ExternalSessionDetailData } from '@/types/api';
+import { useSettings } from '@/contexts/SettingsContext';
+import { APP_TITLE, applyWindowTitle, formatWindowTitle } from '@/utils/title';
+import { conversationsCredentialsScope } from '@/hooks/useConversationsInfiniteQuery';
+
+/**
+ * Detail query for one external session on the active server. Shared by the
+ * transcript panel and the window-title owner, so both read one cache entry.
+ * The key is scoped by server: catalog IDs are opaque per server, and a
+ * transcript cached from one server must never be attributed to another.
+ */
+export function useExternalSessionDetail(sessionId: string | null | undefined, days?: number) {
+  const { api } = useApi();
+  const isConnected = use$(api.isConnected$);
+  const serverId = use$(serverRegistry$.activeServerId);
+  const credentials = conversationsCredentialsScope({
+    useAuthToken: !!api.authHeader,
+    authToken: api.authHeader?.replace(/^Bearer /, '') ?? null,
+  });
+  return useQuery({
+    queryKey: ['external-session-detail', serverId, sessionId, days, api.baseUrl, credentials],
+    queryFn: () => api.getExternalSession(sessionId as string, days),
+    enabled: isConnected && !!sessionId,
+  });
+}
+
+/**
+ * The source identity of an external transcript: the harness that produced it
+ * and its full source session ID, never the viewer's opaque catalog ID.
+ * Null when the transcript lacks either field.
+ */
+export function externalSessionSource(
+  detail: ExternalSessionDetailData | undefined
+): { harness: string; sessionId: string; title?: string } | null {
+  const transcript = detail?.transcript;
+  const harness = transcript?.harness;
+  const sessionId = transcript?.session_id;
+  if (typeof harness !== 'string' || !harness || typeof sessionId !== 'string' || !sessionId) {
+    return null;
+  }
+  const name = transcript?.session_name;
+  return { harness, sessionId, ...(typeof name === 'string' && name ? { title: name } : {}) };
+}
+
+/**
+ * Window-title owner for a view whose only session is an external transcript
+ * (the standalone external-sessions page). Attributes the selected transcript
+ * to its source identity on the active server; no selection, a loading
+ * transcript or an incomplete identity gives no marker. The caller passes no
+ * session when the panel is hidden or replaced by a catalog error. Resets on unmount.
+ */
+export function useExternalSessionWindowTitle(sessionId: string | null, days?: number) {
+  const { settings } = useSettings();
+  const serverId = use$(serverRegistry$.activeServerId);
+  const { data, isLoading, error } = useExternalSessionDetail(sessionId, days);
+  const source = sessionId && !isLoading && !error ? externalSessionSource(data) : null;
+  const title = formatWindowTitle(
+    settings.windowTitleMode ?? 'title',
+    source && typeof serverId === 'string' && serverId ? { ...source, serverId } : null
+  );
+  useEffect(() => {
+    void applyWindowTitle(title);
+  }, [title]);
+  useEffect(() => () => void applyWindowTitle(APP_TITLE), []);
+}
 
 interface Props {
   sessionId: string;
+  /** Discovery window shared with the catalog and title lookup. */
+  days?: number;
 }
 
-export const ExternalSessionDetail: FC<Props> = ({ sessionId }) => {
+// Isolate local steering drafts and mutation results as well as fetched data.
+// This also covers the inline /chat?external= viewer, not only Sessions.
+export const ExternalSessionDetail: FC<Props> = (props) => {
   const { api } = useApi();
-  const isConnected = use$(api.isConnected$);
+  const credentials = conversationsCredentialsScope({
+    useAuthToken: !!api.authHeader,
+    authToken: api.authHeader?.replace(/^Bearer /, '') ?? null,
+  });
+  return (
+    <ExternalSessionDetailContent
+      key={`${api.baseUrl}:${credentials}:${props.sessionId}`}
+      {...props}
+    />
+  );
+};
+
+const ExternalSessionDetailContent: FC<Props> = ({ sessionId, days }) => {
+  const { api } = useApi();
   const [steerMessage, setSteerMessage] = useState('');
 
-  const { data, isLoading, error } = useQuery({
-    queryKey: ['external-session-detail', sessionId],
-    queryFn: () => api.getExternalSession(sessionId),
-    enabled: isConnected && !!sessionId,
-  });
+  const { data, isLoading, error } = useExternalSessionDetail(sessionId, days);
 
   const steerMutation = useMutation({
     mutationFn: (message: string) => api.steerExternalSession(sessionId, message),

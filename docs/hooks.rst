@@ -18,9 +18,18 @@ Turn And Step Lifecycle Hooks
 
 - ``TURN_PRE``: Once per submitted user prompt, before the turn starts
 - ``STEP_PRE``: Before each generation/tool-execution step within a turn
-- ``STEP_POST``: *Not fired yet* (see :ref:`unfired-hook-types`)
+- ``STEP_POST``: After a completed step, with ``manager`` containing the reply
+  and any tool results. Yielded messages are appended before the next step.
+  A tool-free reply fires immediately. For automatic or manual tool batches
+  the server fires once when the continuation is reserved, including a final
+  skip, never while approvals are outstanding. A queued continuation fires
+  when dispatched. A tool error returned as a result counts as resolved.
+  Aborted generation, interruptions, CLI declines that stop the turn and
+  exceptions that prevent completion do not fire this hook.
+  Keep ``STEP_POST`` hooks fast. When a user skips the final tool, the server
+  runs these hooks on the request thread before returning the confirmation.
+  A stop here also runs ``TURN_POST`` on that thread, outside the conversation lock.
 - ``TURN_POST``: After the whole turn completes
-- ``MESSAGE_TRANSFORM``: *Deprecated, never fired* (see :ref:`unfired-hook-types`)
 
 ``TURN_PRE`` is the clean "user prompt submitted" surface. ``STEP_PRE`` may run
 multiple times inside one turn if the assistant keeps calling tools.
@@ -30,8 +39,11 @@ Tool Lifecycle Hooks
 
 - ``TOOL_EXECUTE_PRE``: Before executing any tool; a hook can deny the call
   (see :ref:`pre-execution-deny-seam`)
-- ``TOOL_EXECUTE_POST``: After executing any tool
-- ``TOOL_TRANSFORM``: *Deprecated, never fired* (see :ref:`unfired-hook-types`)
+- ``TOOL_EXECUTE_POST``: After a tool call returns normally. It does not run
+  for a call that was denied at ``TOOL_EXECUTE_PRE``, that raised, or that was
+  interrupted, so a ``TOOL_EXECUTE_PRE`` is not always followed by a
+  ``TOOL_EXECUTE_POST``. Hooks that pair the two (timers, cwd snapshots) must
+  tolerate an unmatched pre
 - ``TOOL_CONFIRM``: Blocking confirmation/deny decision before execution
   (see :ref:`confirmation-hooks-and-deny-decisions`)
 - ``TURN_BLOCKED``: Observation event fired just *before* the agent blocks on
@@ -102,22 +114,21 @@ Generation Hooks
 - ``GENERATION_PRE``: Before generating response
 - ``GENERATION_POST``: After generating response
 - ``GENERATION_CHUNK``: On each streamed response line
-- ``GENERATION_INTERRUPT``: *Deprecated, never fired* (see :ref:`unfired-hook-types`)
 
 .. _unfired-hook-types:
 
-Declared But Unfired Hook Types
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Migrating deprecated hooks
+~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``gptme.hooks.UNFIRED_HOOK_TYPES`` lists the hook types gptme declares but never
-triggers, each with a reason. Registering a hook for one of them logs a warning,
-because the hook will not run:
+Remove references to ``HookType.MESSAGE_TRANSFORM``, ``HookType.TOOL_TRANSFORM``
+and ``HookType.GENERATION_INTERRUPT`` from plugins. These members were removed
+after deprecation because they never fired. Direct attribute access now raises
+``AttributeError``. Direct and tool-based registrations with their string values
+log a warning and skip the obsolete hook, leaving other registrations intact.
 
-- ``STEP_POST``: not wired in any loop yet. Use ``TOOL_EXECUTE_POST`` (after
-  each tool) or ``TURN_POST`` (after the turn).
-- ``MESSAGE_TRANSFORM``, ``TOOL_TRANSFORM``, ``GENERATION_INTERRUPT``: deprecated.
-  They were never implemented, have no defined signature, and will be removed.
-  Use ``TOOL_EXECUTE_PRE`` to inspect or deny a tool call.
+Use ``TOOL_EXECUTE_PRE`` to inspect or deny a tool call. There is no direct
+replacement for message transformation or generation interruption.
+The compatibility export ``gptme.hooks.UNFIRED_HOOK_TYPES`` is now empty.
 
 Usage
 -----
@@ -658,6 +669,31 @@ gptme ships with several built-in hooks that provide core functionality:
 - ``elicitation``: Structured user input (forms, choices) in CLI (the TUI answers in a dialog docked above the prompt)
 - ``server_elicit``: Elicitation via WebUI/API for server mode
 - ``form_autodetect``: Detects when assistant output contains form-like choices
+
+**Loop Control**
+
+- ``stuck_detect``: Before each step, nudges the model when it repeats the same
+  tool call(s) ``GPTME_STUCK_REPEAT_THRESHOLD`` times (default 3) since the last
+  real user message; non-interactive sessions end after
+  ``GPTME_STUCK_ESCALATE_MAX`` nudges (default 2). Interactive sessions are never
+  force-ended. A repeat is an identical call that also returns an identical
+  result: polling a command whose output keeps changing (``sleep 60; gh pr
+  checks N``, tailing a build log) is not stuck. Only the calls' own output
+  counts: hook notices (token/time awareness) are ignored. Identifiable run timings
+  (the duration in a pytest summary such as ``2 failed in 0.53s`` or ``no tests
+  ran in 0.01s``, ``timing: 12ms``, shell ``time`` output, Go test result
+  timings) and explicitly labelled clocks (``timing: 19:20:10``) are blanked.
+  Other ``in <duration>`` text is not normalized: generic prose such as
+  ``Deployment starts in 30s``, ``Done in 3.42s.`` or ``compiled in 1234 ms``
+  counts as changing output, so a countdown keeps reading as progress.
+  Unlabelled elapsed-time columns and timestamp data (including watermarks and
+  bracketed log timestamps) remain progress too: ambiguous values are preserved
+  rather than risking a false forced exit. A poll that returns the same
+  output every time still trips the detector, and in a non-interactive session
+  the second nudge is followed by a forced exit; raise the threshold or disable
+  with ``GPTME_STUCK_DETECT=0`` if needed. The hook runs after the subagent
+  steer and peer-message drains so a pending steer is delivered first. An
+  explicit ``HOOK_ALLOWLIST`` must include ``stuck_detect`` to enable it.
 
 **Code Quality**
 

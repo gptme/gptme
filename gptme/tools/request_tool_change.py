@@ -11,6 +11,7 @@ for them without altering the enable/disable paths.
 
 from __future__ import annotations
 
+import json
 import logging
 
 from ..message import Message
@@ -124,9 +125,25 @@ def execute_request_tool_change(
     ``enable_tool`` and ``disable_tool`` requests are applied immediately by
     mutating the session-local tool list returned by ``get_tools()``.
     ``configure_tool`` requests are still audit-only.
+
+    Native tool calls pass the fields as ``kwargs``. A fenced block (markdown,
+    xml) carries them as a JSON object in its body.
     """
-    del code, args
-    values = kwargs or {}
+    del args
+    values: dict = kwargs or {}
+    if not kwargs and code and code.strip():
+        try:
+            body = json.loads(code)
+        except json.JSONDecodeError:
+            body = None
+        if not isinstance(body, dict):
+            return Message(
+                "system",
+                "request_tool_change: the block body must be a JSON object with "
+                "change_type, tool_name, reason and urgency",
+                quiet=True,
+            )
+        values = body
 
     change_type = values.get("change_type", "")
     tool_name = values.get("tool_name", "")
@@ -206,6 +223,9 @@ Use this tool to adjust which tools are available mid-session.
 - ``configure_tool``: records a configuration change request (audit-only for now).
 
 Changes take effect immediately; the next LLM turn will see the updated tool list.
+
+In a fenced block, the body is a JSON object with all four fields, e.g.
+``{"change_type": "enable_tool", "tool_name": "browser", "reason": "...", "urgency": "low"}``.
 """.strip(),
     execute=execute_request_tool_change,
     block_types=["request_tool_change"],

@@ -2,6 +2,7 @@ import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import { SettingsProvider } from '@/contexts/SettingsContext';
+import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { WelcomeView } from '../WelcomeView';
 import { setupWizard$ } from '@/stores/setupWizard';
 import { settingsModal$ } from '@/stores/settingsModal';
@@ -205,6 +206,37 @@ describe('WelcomeView', () => {
       writable: true,
       value: mockFetch,
     });
+  });
+
+  it('lets the host replace help for the default local preset', () => {
+    seedReturningUser();
+    setLocation('https://managed.example.test/chat');
+    isConnected$.set(false);
+    render(
+      <EmbeddedContextProvider hideLocalConnectionHelp>
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      </EmbeddedContextProvider>
+    );
+
+    expect(screen.queryByText('No gptme server connected')).not.toBeInTheDocument();
+    expect(screen.queryByText('Retry connection')).not.toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps connection help for a configured server in an embedded host', () => {
+    mockBaseUrl = 'https://remote.example.test';
+    isConnected$.set(false);
+    render(
+      <EmbeddedContextProvider hideLocalConnectionHelp>
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      </EmbeddedContextProvider>
+    );
+
+    expect(screen.getByText(/Cannot reach/i)).toBeInTheDocument();
   });
 
   it('navigates immediately but refreshes the sidebar only after server creation, even after unmount', async () => {
@@ -660,6 +692,34 @@ describe('WelcomeView', () => {
 
     await waitFor(() => expect(mockRetryConnection).toHaveBeenCalledTimes(1));
     expect(mockConnect).not.toHaveBeenCalled();
+  });
+
+  // Status alerts appear after first paint; anything rendered after them moves.
+  it.each([
+    ['disconnected', false, 'No gptme server connected'],
+    ['provider-required', true, 'Provider setup required'],
+  ])('renders the %s alert below the composer', async (_name, connected, title) => {
+    isConnected$.set(connected);
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ provider_configured: false }),
+    });
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    const alertTitle = await screen.findByText(title);
+    expect(
+      screen.getByTestId('chat-input').compareDocumentPosition(alertTitle) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    // jsdom has no layout, so guard the top anchor by class: a vertically
+    // centred card would move the composer again when the alert appears.
+    expect(screen.getByTestId('chat-input').closest('.mb-auto')).not.toBeNull();
+    expect(screen.getByTestId('chat-input').closest('.my-auto')).toBeNull();
   });
 
   it('shows a finish-setup banner when the server has no provider configured', async () => {

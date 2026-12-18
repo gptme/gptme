@@ -72,6 +72,7 @@ def direct_job(tmp_path, monkeypatch):
         reset_background_jobs()
 
 
+@pytest.mark.slow
 def test_preview_names_both_stream_files(direct_job) -> None:
     preview = format_job_output(direct_job, *direct_job.get_output(), complete=True)
     assert direct_job._stderr_spool is not None
@@ -83,6 +84,7 @@ def test_preview_names_both_stream_files(direct_job) -> None:
     assert direct_job._stderr_buffer_start > 0
 
 
+@pytest.mark.slow
 def test_preview_reports_ram_evicted_prefix(direct_job) -> None:
     """The spool is complete, but the preview tail must not look complete."""
     preview = format_job_output(direct_job, *direct_job.get_output(), complete=True)
@@ -95,6 +97,7 @@ def test_preview_reports_ram_evicted_prefix(direct_job) -> None:
     assert "omitted text may also be missing" not in preview
 
 
+@pytest.mark.slow
 def test_incremental_preview_does_not_report_global_ram_eviction(
     direct_job, monkeypatch
 ) -> None:
@@ -114,6 +117,7 @@ def test_incremental_preview_does_not_report_global_ram_eviction(
     )
 
 
+@pytest.mark.slow
 def test_reader_closes_files_while_job_remains_reachable(direct_job) -> None:
     for stream in (direct_job._stdout_spool, direct_job._stderr_spool):
         assert stream is not None
@@ -159,6 +163,7 @@ def test_partial_spool_never_claims_full_output(tmp_path, final: bool) -> None:
         stream.close()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("operation", ["write", "fsync"])
 @pytest.mark.parametrize("evicted", [False, True])
 def test_failed_final_snapshot_does_not_break_later_output(
@@ -194,6 +199,7 @@ def test_failed_final_snapshot_does_not_break_later_output(
     assert job.log_path.read_text() == saved
 
 
+@pytest.mark.slow
 def test_registered_pipe_process_preserves_supplied_final_output(
     tmp_path, monkeypatch
 ) -> None:
@@ -442,6 +448,7 @@ def test_stream_quota_stops_persistence_and_marks_partial(
         stream.close()
 
 
+@pytest.mark.slow
 def test_receipt_published_after_direct_job_finalize(direct_job) -> None:
     assert direct_job.receipt_path is not None
     receipt = json.loads(direct_job.receipt_path.read_text())
@@ -458,6 +465,7 @@ def test_receipt_published_after_direct_job_finalize(direct_job) -> None:
     assert "cursor_bytes" not in receipt["stderr"]
 
 
+@pytest.mark.slow
 def test_incremental_read_survives_unreadable_spool_file(direct_job) -> None:
     assert direct_job.stderr_log_path is not None
     direct_job.stderr_log_path.unlink()
@@ -467,6 +475,7 @@ def test_incremental_read_survives_unreadable_spool_file(direct_job) -> None:
     assert direct_job.get_output(incremental=True)[1] == ""
 
 
+@pytest.mark.slow
 def test_byte_cursors_are_independent_of_ram_offsets(direct_job) -> None:
     assert direct_job._stderr_buffer_start > 0
     first_out, first_err = direct_job.get_output(incremental=True)
@@ -642,6 +651,7 @@ def _assert_raw_conserved(counts: dict) -> None:
     )
 
 
+@pytest.mark.slow
 def test_receipt_reports_raw_pipe_bytes_separately_from_representation(
     direct_job,
 ) -> None:

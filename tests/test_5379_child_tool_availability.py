@@ -13,6 +13,8 @@ from gptme.tools.subagent.execution import _subprocess_tools_arg
 MORPH_UNAVAILABLE = ToolSpec(name="morph", desc="edit", available=False)
 SHELL = ToolSpec(name="shell", desc="shell")
 PATCH = ToolSpec(name="patch", desc="patch")
+READ = ToolSpec(name="read", desc="read")
+HASHLINE_EDIT = ToolSpec(name="hashline_edit", desc="edit", requires_tools=["read"])
 
 
 def _discover(tools):
@@ -27,18 +29,6 @@ def _reset_deferral(monkeypatch):
     """Each test starts with the one-shot deferral flag unconsumed."""
     monkeypatch.setattr(_allowlist, "_deferral", None)
     monkeypatch.delenv("GPTME_SUBAGENT_TOOL_DEFERRAL", raising=False)
-
-
-def _strict_toolchain(*available: str):
-    """Mimic a strict ``get_toolchain``: raise for anything it cannot resolve."""
-
-    def strict(items, **_):
-        name = items[0]
-        if name in available:
-            return [SHELL]
-        raise ValueError(f"Tool '{name}' is not available")
-
-    return strict
 
 
 def test_parent_sends_a_permitted_tool_it_cannot_run_itself():
@@ -66,33 +56,49 @@ def test_parent_still_applies_parent_and_profile_exclusions():
 
 @pytest.fixture
 def child_tools():
-    with patch(
-        "gptme.config.cli_setup.get_available_tools",
-        side_effect=_discover([SHELL, MORPH_UNAVAILABLE]),
+    tools = [SHELL, MORPH_UNAVAILABLE, READ, HASHLINE_EDIT]
+    with (
+        patch(
+            "gptme.config.cli_setup.get_available_tools", side_effect=_discover(tools)
+        ),
+        patch("gptme.tools.get_available_tools", side_effect=_discover(tools)),
     ):
         yield
 
 
 def test_managed_child_skips_an_unavailable_permitted_tool(child_tools, monkeypatch):
     monkeypatch.setenv("GPTME_SUBAGENT_TOOL_DEFERRAL", "1")
-    # A strict init raises on 'morph' (discovered but unavailable), which is the
-    # failure #5379 is about. If the skip branch were removed, this test fails.
-    with patch(
-        "gptme.config.cli_setup.get_toolchain",
-        side_effect=_strict_toolchain("shell"),
-    ):
-        assert _normalize_tool_allowlist(["shell", "morph"]) == ["shell"]
+    assert _normalize_tool_allowlist(["shell", "morph"]) == ["shell"]
 
 
 def test_managed_child_skips_a_tool_it_cannot_discover(child_tools, monkeypatch):
     """A parent-only plugin is unknown here, not merely unavailable (#5379)."""
     monkeypatch.setenv("GPTME_SUBAGENT_TOOL_DEFERRAL", "1")
+    assert _normalize_tool_allowlist(["shell", "parent_only_plugin"]) == ["shell"]
 
-    with patch(
-        "gptme.config.cli_setup.get_toolchain",
-        side_effect=_strict_toolchain("shell"),
-    ):
-        assert _normalize_tool_allowlist(["shell", "parent_only_plugin"]) == ["shell"]
+
+def test_managed_child_resolves_companions_across_retained_entries(
+    child_tools, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("GPTME_SUBAGENT_TOOL_DEFERRAL", "1")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "custom.py").touch()
+    assert _normalize_tool_allowlist(
+        [
+            "hashline_edit",
+            "./custom.py",
+            "morph",
+            "read",
+            "parent_only_plugin",
+            "custom.py",
+        ]
+    ) == ["hashline_edit", str((tmp_path / "custom.py").resolve()), "read"]
+
+
+def test_managed_child_rejects_unpermitted_companion(child_tools, monkeypatch):
+    monkeypatch.setenv("GPTME_SUBAGENT_TOOL_DEFERRAL", "1")
+    with pytest.raises(ValueError, match="not permitted by the tool allowlist"):
+        _normalize_tool_allowlist(["hashline_edit", "morph"])
 
 
 def test_deferral_is_consumed_so_nested_processes_stay_strict(monkeypatch):
@@ -207,13 +213,7 @@ def test_interactive_session_still_rejects_an_unknown_named_tool(monkeypatch):
 
 
 def test_interactive_session_still_rejects_an_unavailable_named_tool(child_tools):
-    with (
-        patch(
-            "gptme.config.cli_setup.get_toolchain",
-            side_effect=_strict_toolchain("shell"),
-        ),
-        pytest.raises(ValueError, match="morph"),
-    ):
+    with pytest.raises(ValueError, match="morph"):
         _normalize_tool_allowlist(["shell", "morph"])
 
 

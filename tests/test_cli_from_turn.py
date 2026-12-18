@@ -551,19 +551,21 @@ def test_chats_fork_unreadable_policy_fails_closed(
         assert config.read_text() == '[chat]\ntools = ["read"\n'
 
 
-def test_chats_fork_rejected_source_config_is_clean_error(
-    source_session: Path, monkeypatch
-):
-    """An unknown [chat] key in the source config fails without a traceback (#5214)."""
+def test_chats_fork_ignores_unknown_saved_chat_key(
+    source_session: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fork preserves known settings even if a newer client saved an extra key."""
     from gptme.cli.cmd_chats import chats_fork
+    from gptme.config.chat import ChatConfig
 
-    logs_dir = source_session
-    monkeypatch.setattr("gptme.cli.cmd_chats.get_logs_dir", lambda: logs_dir)
-    (logs_dir / "my-session" / "config.toml").write_text("[chat]\nfuture_key = 1\n")
+    monkeypatch.setattr("gptme.cli.cmd_chats.get_logs_dir", lambda: source_session)
+    config = source_session / "my-session" / "config.toml"
+    original = '[chat]\ntools = ["read"]\nfuture_key = 1\n'
+    config.write_text(original)
     result = CliRunner().invoke(
         chats_fork, ["my-session", "--at-turn", "1", "--name", "my-fork"]
     )
-    assert result.exit_code == 1, result.output
-    assert "Error: Cannot fork unreadable source config.toml" in result.output
-    assert "future_key" in result.output
-    assert not (logs_dir / "my-fork").exists()
+
+    assert result.exit_code == 0, result.output
+    assert ChatConfig.from_logdir(source_session / "my-fork").tools == ["read"]
+    assert config.read_text() == original

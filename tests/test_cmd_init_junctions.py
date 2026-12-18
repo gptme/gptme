@@ -41,6 +41,49 @@ def test_force_rejects_junction_directories(tmp_path, directory):
 
 
 @requires_windows
+@pytest.mark.slow
+@pytest.mark.parametrize("directory_source", [False, True])
+def test_template_force_rejects_junction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directory_source: bool
+) -> None:
+    import gptme.cli.cmd_init as cmd_init
+
+    target = tmp_path / "proj"
+    target.mkdir()
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "README.md").write_text("preserve me\n")
+    link = target / "tasks"
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+        check=True,
+        capture_output=True,
+    )
+
+    def fake_clone(cmd, **kwargs):
+        clone = Path(cmd[-1])
+        clone.mkdir()
+        if directory_source:
+            (clone / "tasks").mkdir()
+            (clone / "tasks/README.md").write_text("template\n")
+        else:
+            (clone / "tasks").write_text("template\n")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(cmd_init.subprocess, "run", fake_clone)
+    try:
+        result = CliRunner().invoke(
+            main, [str(target), "--force", "--template", "org/tmpl"]
+        )
+        assert result.exit_code != 0
+        assert "junction directory" in result.output
+        assert (outside / "README.md").read_text() == "preserve me\n"
+        assert sorted(p.name for p in outside.iterdir()) == ["README.md"]
+    finally:
+        link.rmdir()
+
+
+@requires_windows
 def test_force_preserves_junction_to_unwritten_directory(tmp_path):
     target = tmp_path / "proj"
     target.mkdir()

@@ -81,10 +81,12 @@ def test_two_conversations_get_distinct_shells() -> None:
     assert _shell("conv-a") is not _shell("conv-b")
 
 
+@pytest.mark.slow
 def test_same_conversation_reuses_its_shell() -> None:
     assert _shell("conv-a") is _shell("conv-a")
 
 
+@pytest.mark.slow
 def test_variables_do_not_leak_between_conversations() -> None:
     _run("conv-a", "leak_marker = 'from-a'")
 
@@ -103,12 +105,14 @@ def _registered_helper() -> str:
     return "ok"
 
 
+@pytest.mark.slow
 def test_registered_functions_present_in_every_conversation() -> None:
     python_tool.register_function(_registered_helper, tool_name="testtool")
     assert "_registered_helper" in _shell("conv-a").user_ns
     assert "_registered_helper" in _shell("conv-b").user_ns
 
 
+@pytest.mark.slow
 def test_existing_conversation_shells_receive_new_helpers() -> None:
     shells = [_shell("conv-a"), _shell("conv-b"), _shell(None)]
     python_tool.register_function(_registered_helper, tool_name="testtool")
@@ -118,6 +122,7 @@ def test_existing_conversation_shells_receive_new_helpers() -> None:
         assert result.result == "ok"
 
 
+@pytest.mark.slow
 def test_python_tool_owns_its_session_cleanup(tmp_path: Path) -> None:
     first = _shell("conv-a")
     first.push({"cleanup_marker": object()})
@@ -146,6 +151,7 @@ def test_python_tool_owns_its_session_cleanup(tmp_path: Path) -> None:
         list(hook(manager))
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("live_state", ["session", "command", "idle"])
 def test_server_cleanup_rechecks_conversation_liveness(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_state: str
@@ -179,6 +185,7 @@ def test_server_cleanup_rechecks_conversation_liveness(
         assert first.user_ns["reconnect_marker"] == "kept"
 
 
+@pytest.mark.slow
 def test_server_cleanup_closes_detached_shell_outside_manager_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -241,6 +248,7 @@ def test_plot_snapshot_matches_execution_directory(
     assert Path.cwd() == execution_dir
 
 
+@pytest.mark.slow
 def test_server_relative_cell_lands_in_own_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -261,6 +269,7 @@ def test_server_relative_cell_lands_in_own_workspace(
     assert Path.cwd() == host
 
 
+@pytest.mark.slow
 def test_server_cell_os_chdir_does_not_stick(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -277,6 +286,7 @@ def test_server_cell_os_chdir_does_not_stick(
     assert Path.cwd() == host
 
 
+@pytest.mark.slow
 def test_server_cell_exception_restores_host_cwd(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -293,6 +303,7 @@ def test_server_cell_exception_restores_host_cwd(
     assert Path.cwd() == host
 
 
+@pytest.mark.slow
 def test_server_cell_interrupt_restores_host_cwd(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -313,6 +324,7 @@ def test_server_cell_interrupt_restores_host_cwd(
     assert Path.cwd() == host
 
 
+@pytest.mark.slow
 def test_concurrent_server_cells_stay_isolated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -348,6 +360,7 @@ def test_concurrent_server_cells_stay_isolated(
     assert Path.cwd() == host
 
 
+@pytest.mark.slow
 def test_blocking_helper_releases_cwd_lock_for_child_python(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -394,6 +407,7 @@ def test_blocking_helper_releases_cwd_lock_for_child_python(
     assert Path.cwd() == host
 
 
+@pytest.mark.slow
 def test_suspend_restores_the_cell_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -415,6 +429,7 @@ def test_suspend_restores_the_cell_directory(
     _in_server_session("conv-a", workspace, parent)
 
 
+@pytest.mark.slow
 def test_suspend_does_not_capture_child_stdout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -459,6 +474,7 @@ def test_suspend_does_not_capture_child_stdout(
     assert Path.cwd() == host
 
 
+@pytest.mark.slow
 def test_cli_relative_cell_uses_process_cwd(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -474,6 +490,7 @@ def test_cli_relative_cell_uses_process_cwd(
     assert Path.cwd() == host
 
 
+@pytest.mark.slow
 def test_cli_cell_os_chdir_persists(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -508,18 +525,21 @@ def test_inprocess_plot_snapshot_uses_session_workspace(
     assert Path.cwd() == host
 
 
+@pytest.mark.slow
 def test_cli_context_keeps_the_process_global_shell() -> None:
     # Without a conversation id (CLI ``chat``) there is one shell per process.
     assert _shell(None) is _shell(None)
     assert _shell(None) is python_tool._ipython
 
 
+@pytest.mark.slow
 def test_reset_drops_the_conversation_shell() -> None:
     first = _shell("conv-a")
     python_tool.reset_conversation_ipython("conv-a")
     assert _shell("conv-a") is not first
 
 
+@pytest.mark.slow
 def test_reused_context_follows_conversation_and_reset() -> None:
     def switch_and_reset() -> None:
         current_conversation_id.set("conv-a")

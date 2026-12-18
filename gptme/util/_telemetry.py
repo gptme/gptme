@@ -382,9 +382,6 @@ def init_telemetry(
         from opentelemetry.exporter.otlp.proto.http.metric_exporter import (
             OTLPMetricExporter,  # fmt: skip
         )
-        from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
-            OTLPSpanExporter,  # fmt: skip
-        )
         from opentelemetry.instrumentation.anthropic import (
             AnthropicInstrumentor,  # fmt: skip
         )
@@ -407,6 +404,8 @@ def init_telemetry(
         from opentelemetry.sdk.resources import Resource  # fmt: skip
         from opentelemetry.sdk.trace import TracerProvider  # fmt: skip
         from opentelemetry.sdk.trace.export import BatchSpanProcessor  # fmt: skip
+
+        from ._telemetry_privacy import ErrorSafeOTLPSpanExporter
     except ImportError as e:
         logger.warning(
             "OpenTelemetry dependencies not fully available (install with: "
@@ -465,7 +464,7 @@ def init_telemetry(
         # OTEL_EXPORTER_OTLP_TIMEOUT so operators can fast-fail a wedged collector.
         export_timeout = _otlp_timeout_seconds(default=10.0)
 
-        otlp_exporter = OTLPSpanExporter(
+        otlp_exporter = ErrorSafeOTLPSpanExporter(
             endpoint=trace_endpoint,
             # round() returns int (SDK requires int); max(1, ...) avoids truncating
             # sub-second values to 0 (which causes immediate timeout).

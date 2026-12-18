@@ -321,6 +321,7 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
       eventCallbacks.delete(conversationId);
     },
     interruptGeneration: async () => {},
+    steerConversation: async () => {},
 
     // User / server identity — serve demo stubs.
     getUserInfo: async () => DEMO_USER_INFO,
@@ -359,6 +360,14 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
       nextCursor: undefined,
     }),
     getExternalSessions: async () => [],
+    getSessionCatalog: async () => ({
+      sessions: [],
+      total: 0,
+      offset: 0,
+      limit: 50,
+      facets: { workspace: {}, agent: {}, harness: {}, kind: {} },
+      providers: [],
+    }),
     getSkills: async (): Promise<SkillListResponse> => ({ skills: [] }),
     getSessions: async () => [],
 
@@ -422,6 +431,7 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
     // Config — return a minimal demo config.
     getChatConfig: async () => DEMO_CHAT_CONFIG,
     updateChatConfig: async () => {},
+    setApprovalPolicy: async () => {},
 
     // Conversation creation — store in-memory so the UI can navigate to them.
     createConversation: async (logfile, messages) => {

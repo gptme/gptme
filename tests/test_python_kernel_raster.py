@@ -175,6 +175,7 @@ def _assert_provider_roundtrip(messages: list[Message], manager: LogManager) -> 
     assert [base64.b64decode(source["data"]) for source in anthropic_images] == expected
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("output", ["display(image)", "image"])
 def test_kernel_ipython_png(raster_kernel: LogManager, output: str) -> None:
     data = _png("red")
@@ -209,6 +210,7 @@ def test_kernel_multiple_pngs(raster_kernel: LogManager) -> None:
     _assert_provider_roundtrip(messages, raster_kernel)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("wait", [False, True])
 @pytest.mark.parametrize("replacement", [False, True])
 def test_kernel_clear_rasters(
@@ -224,6 +226,7 @@ def test_kernel_clear_rasters(
     assert _assert_rasters(messages, raster_kernel, len(expected)) == expected
 
 
+@pytest.mark.slow
 def test_kernel_deferred_clear_on_stream(raster_kernel: LogManager) -> None:
     messages = _execute(
         _image_code(_png("red"))
@@ -234,6 +237,7 @@ def test_kernel_deferred_clear_on_stream(raster_kernel: LogManager) -> None:
     assert "replacement stream" in "\n".join(message.content for message in messages)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("budget", ["count", "bytes"])
 def test_kernel_clear_preserves_cell_raster_budget(
     raster_kernel: LogManager, monkeypatch: pytest.MonkeyPatch, budget: str
@@ -255,6 +259,7 @@ def test_kernel_clear_preserves_cell_raster_budget(
     assert f"image {limit} limit" in "\n".join(message.content for message in messages)
 
 
+@pytest.mark.slow
 def test_kernel_matplotlib_inline(raster_kernel: LogManager) -> None:
     pytest.importorskip("matplotlib", reason="requires Matplotlib for inline plotting")
     messages = _execute(
@@ -273,6 +278,7 @@ def test_kernel_matplotlib_inline(raster_kernel: LogManager) -> None:
     assert not any(message.files for message in followup)
 
 
+@pytest.mark.slow
 def test_kernel_text_and_reuse_control(raster_kernel: LogManager) -> None:
     messages = _execute(
         'raster_control = 40\nprint("ordinary stdout")\nraster_control + 2'
@@ -286,6 +292,7 @@ def test_kernel_text_and_reuse_control(raster_kernel: LogManager) -> None:
     )
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("with_raster", [False, True])
 def test_kernel_message_helper_with_image_only_output(
     raster_kernel: LogManager, with_raster: bool
@@ -317,6 +324,7 @@ def test_kernel_message_helper_with_image_only_output(
         assert not messages[0].files
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("replacement", ["image", "text", "invalid"])
 def test_kernel_display_id_update(raster_kernel: LogManager, replacement: str) -> None:
     first, second, independent = _png("red"), _png("blue"), _png("green")
@@ -333,6 +341,7 @@ def test_kernel_display_id_update(raster_kernel: LogManager, replacement: str) -
     assert _assert_rasters(messages, raster_kernel, len(expected)) == expected
 
 
+@pytest.mark.slow
 def test_kernel_invalid_rasters_exhaust_decode_budget(
     raster_kernel: LogManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -358,6 +367,7 @@ def test_kernel_invalid_rasters_exhaust_decode_budget(
     assert "image byte limit" in "\n".join(message.content for message in messages)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("budget", ["count", "bytes"])
 def test_kernel_display_update_budget_omits_stale_image(
     raster_kernel: LogManager, monkeypatch: pytest.MonkeyPatch, budget: str
@@ -380,6 +390,7 @@ def test_kernel_display_update_budget_omits_stale_image(
     assert f"image {limit} limit" in "\n".join(message.content for message in messages)
 
 
+@pytest.mark.slow
 def test_kernel_display_updates_all_matching_visible_slots(
     raster_kernel: LogManager,
 ) -> None:
@@ -395,6 +406,7 @@ def test_kernel_display_updates_all_matching_visible_slots(
     assert _assert_rasters(messages, raster_kernel, 2) == [second, second]
 
 
+@pytest.mark.slow
 def test_kernel_display_update_does_not_revive_cleared_slot(
     raster_kernel: LogManager,
 ) -> None:
@@ -409,6 +421,7 @@ def test_kernel_display_update_does_not_revive_cleared_slot(
     assert _assert_rasters(messages, raster_kernel, 0) == []
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("update_text_id", [False, True])
 def test_kernel_text_display_ids_do_not_block_rasters(
     raster_kernel: LogManager, update_text_id: bool
@@ -430,6 +443,7 @@ def test_kernel_text_display_ids_do_not_block_rasters(
     assert not any("image count limit" in message.content for message in messages)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("budget", ["count", "bytes"])
 def test_kernel_shared_updates_bound_retained_attachments(
     raster_kernel: LogManager, monkeypatch: pytest.MonkeyPatch, budget: str
@@ -466,6 +480,7 @@ def test_kernel_shared_updates_bound_retained_attachments(
     assert f"image {limit} limit" in "\n".join(message.content for message in messages)
 
 
+@pytest.mark.slow
 def test_kernel_shared_raster_update_bounds_storage(
     raster_kernel: LogManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -492,6 +507,7 @@ def test_kernel_shared_raster_update_bounds_storage(
     assert "image byte limit" in "\n".join(message.content for message in messages)
 
 
+@pytest.mark.slow
 def test_kernel_text_tracking_limit_keeps_raster_allowance(
     raster_kernel: LogManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -316,6 +316,7 @@ def test_script_hook_output_is_spooled_to_disk(tmp_path, caplog, monkeypatch):
     temporary_file.assert_called_once_with(mode="w+t")
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process-group regression")
 def test_timeout_is_bounded_when_detached_descendant_inherits_output(tmp_path, caplog):
     logdir = tmp_path / "session-detached-child"

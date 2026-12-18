@@ -1,5 +1,6 @@
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { ConversationList } from '../ConversationList';
+import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import '@testing-library/jest-dom';
 import { observable } from '@legendapp/state';
 import type { ConversationSummary } from '@/types/conversation';
@@ -9,6 +10,7 @@ import { conversations$ } from '@/stores/conversations';
 
 // Mock the ApiContext
 const mockDeleteConversation = jest.fn().mockResolvedValue(undefined);
+let mockBaseUrl = 'http://localhost:5700';
 const mockGetChatConfig = jest.fn().mockResolvedValue({
   chat: {
     name: 'Test Chat',
@@ -31,9 +33,14 @@ jest.mock('@/contexts/ApiContext', () => ({
       getChatConfig: mockGetChatConfig,
       updateChatConfig: mockUpdateChatConfig,
     },
-    connectionConfig: { baseUrl: 'http://localhost:5700', apiKey: '' },
+    connectionConfig: { baseUrl: mockBaseUrl, apiKey: '' },
     isConnected$: observable(true),
   }),
+}));
+
+const mockConnectionStatus = jest.fn(() => 'connected');
+jest.mock('@/hooks/useConnectionStatus', () => ({
+  useConnectionStatus: () => mockConnectionStatus(),
 }));
 
 // Mock sonner toast
@@ -96,6 +103,7 @@ describe('ConversationList', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockBaseUrl = 'http://localhost:5700';
     conversations$.set(new Map());
   });
 
@@ -135,6 +143,39 @@ describe('ConversationList', () => {
     const item = screen.getByTestId('conversation-title');
     fireEvent.click(item);
     expect(defaultProps.onSelect).toHaveBeenCalledWith('test-conv-1', undefined);
+  });
+
+  it('leaves disconnected guidance to the embedded host when configured', () => {
+    mockConnectionStatus.mockReturnValue('disconnected');
+    try {
+      const view = renderWithProviders(<ConversationList {...defaultProps} conversations={[]} />);
+      expect(screen.getByText(/pick a server from the selector/i)).toBeInTheDocument();
+      view.unmount();
+
+      renderWithProviders(
+        <EmbeddedContextProvider hideLocalConnectionHelp>
+          <ConversationList {...defaultProps} conversations={[]} />
+        </EmbeddedContextProvider>
+      );
+      expect(screen.queryByText(/pick a server from the selector/i)).not.toBeInTheDocument();
+    } finally {
+      mockConnectionStatus.mockReturnValue('connected');
+    }
+  });
+
+  it('keeps disconnected guidance for a custom server inside an embedded host', () => {
+    mockBaseUrl = 'https://remote.example.test';
+    mockConnectionStatus.mockReturnValue('disconnected');
+    try {
+      renderWithProviders(
+        <EmbeddedContextProvider hideLocalConnectionHelp>
+          <ConversationList {...defaultProps} conversations={[]} />
+        </EmbeddedContextProvider>
+      );
+      expect(screen.getByText(/pick a server from the selector/i)).toBeInTheDocument();
+    } finally {
+      mockConnectionStatus.mockReturnValue('connected');
+    }
   });
 
   it('strips date prefix from conversation id', () => {
@@ -277,9 +318,70 @@ describe('ConversationList', () => {
     document.body.removeChild(messageInput);
   });
 
-  it('shows end-of-list message when no more pages', () => {
+  const END_MESSAGE = "You've reached the end of your conversations.";
+  const manyConversations = (n: number) =>
+    Array.from({ length: n }, (_, i) =>
+      createConversation({ id: `conv-${i}`, name: `Conversation ${i}` })
+    );
+
+  it('shows end-of-list message for a long list with no more pages', () => {
+    renderWithProviders(
+      <ConversationList
+        {...defaultProps}
+        conversations={manyConversations(51)}
+        hasNextPage={false}
+      />
+    );
+    expect(screen.getByText(END_MESSAGE)).toBeInTheDocument();
+  });
+
+  it('hides end-of-list message when the list fits on one page', () => {
     renderWithProviders(<ConversationList {...defaultProps} hasNextPage={false} />);
-    expect(screen.getByText("You've reached the end of your conversations.")).toBeInTheDocument();
+    expect(screen.queryByText(END_MESSAGE)).not.toBeInTheDocument();
+  });
+
+  it('hides end-of-list message at the 50-conversation page boundary', () => {
+    renderWithProviders(
+      <ConversationList
+        {...defaultProps}
+        conversations={manyConversations(50)}
+        hasNextPage={false}
+      />
+    );
+    expect(screen.queryByText(END_MESSAGE)).not.toBeInTheDocument();
+  });
+
+  it('hides end-of-list message in a long starred-only list', () => {
+    renderWithProviders(
+      <ConversationList
+        {...defaultProps}
+        conversations={manyConversations(51).map((conv) => ({ ...conv, starred: true }))}
+        hasNextPage={false}
+      />
+    );
+    expect(screen.getByText(END_MESSAGE)).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Show starred only'));
+    expect(screen.getAllByTestId('conversation-title')).toHaveLength(51);
+    expect(screen.queryByText(END_MESSAGE)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Show all conversations'));
+    expect(screen.getByText(END_MESSAGE)).toBeInTheDocument();
+  });
+
+  it('hides end-of-list message while more pages exist', () => {
+    const originalObserver = globalThis.IntersectionObserver;
+    globalThis.IntersectionObserver = class {
+      observe = jest.fn();
+      unobserve = jest.fn();
+      disconnect = jest.fn();
+    } as unknown as typeof IntersectionObserver;
+    try {
+      renderWithProviders(
+        <ConversationList {...defaultProps} conversations={manyConversations(51)} hasNextPage />
+      );
+      expect(screen.queryByText(END_MESSAGE)).not.toBeInTheDocument();
+    } finally {
+      globalThis.IntersectionObserver = originalObserver;
+    }
   });
 
   it('shows fetching indicator for infinite scroll', () => {

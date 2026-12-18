@@ -1,3 +1,52 @@
+/* Keep pages from scrolling sideways on phones (check: scripts/check_docs_mobile_overflow.py).
+   A chat example's answer column may shrink below its widest code block, which then scrolls in its
+   own box (that <pre> is overflow: scroll) instead of widening the table and the page. */
+table.chat-example td:last-child {
+  max-width: 0;
+}
+/* genindex entries are long dotted names in links (pydata sets `a { overflow-wrap: break-word }`) */
+table.genindextable td,
+table.genindextable td a {
+  overflow-wrap: anywhere;
+}
+/* Ordinary tables sit in pydata's .pst-scrollable-table-container (overflow-x: auto). A long inline
+   literal (Sphinx's span.pre is white-space: nowrap) sets the table's min width, so columns slide under
+   a scrollbar that can be thousands of pixels below the table's top. Let those literals wrap. */
+.bd-article table:not(.chat-example):not(.genindextable) span.pre {
+  white-space: normal;
+}
+.bd-article table:not(.chat-example):not(.genindextable) code {
+  overflow-wrap: anywhere;
+}
+/* Many-column comparison tables (alternatives.rst): slightly smaller text so the last column fits */
+.bd-article table.wide-comparison {
+  font-size: 0.9em;
+}
+/* System fonts vary by reader (the docs use system-ui), and with wider fallbacks such as DejaVu Sans the
+   9 header words still need ~38 px more than the column. Tighter cell padding fits every font tested. */
+.bd-article table.wide-comparison :is(td, th) {
+  padding-left: 0.35rem;
+  padding-right: 0.35rem;
+}
+/* Below pydata-sphinx-theme's lg breakpoint only, so desktop rendering is unchanged: break long
+   URLs, hashes and identifiers. Sphinx's `span.pre { white-space: nowrap }` makes inline literals
+   and autodoc signatures unbreakable, heading literals are inline-block, and field-list grid
+   items default to min-width: auto. */
+@media (max-width: 959.98px) {
+  .bd-article {
+    overflow-wrap: break-word;
+  }
+  .bd-article span.pre {
+    white-space: normal;
+  }
+  .bd-article :is(h1, h2, h3, h4, h5, h6) code {
+    max-width: 100%;
+  }
+  .bd-article dl.field-list > :is(dt, dd) {
+    min-width: 0;
+  }
+}
+
 /* Make attributes less spacy */
 dl.py.attribute {
   margin-bottom: 1rem;
@@ -15,4 +64,20 @@ dl.py.attribute + dl.py.method {
 /* Doesn't work reliable, since size is variable */
 .asciicast iframe {
   height: 470px !important;
+}
+
+/* sphinx-book-theme sizes header icons with `.bd-header-article .btn svg { width: 1.3rem }`, which
+   only matches Font Awesome's SVG/JS kit; an SVG icon also scales down to fit that width (so the
+   fa-lg theme-switch icon renders at 1.3rem). The docs load the webfont icons instead
+   (docs/_templates/layout.html), so size those the same way. */
+.bd-header-article .btn :is(.fa, .fas, .far, .fab, .fa-solid, .fa-regular, .fa-brands) {
+  width: 1.3rem;
+}
+.bd-header-article .btn .fa-lg {
+  font-size: 1.3rem;
+}
+/* pydata-sphinx-theme's `.prev-next-area i { font-size: 1.2em }` never applied to the SVG icons,
+   so keep the prev/next arrows at the size they have always rendered at. */
+.prev-next-area i {
+  font-size: 1em;
 }

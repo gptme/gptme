@@ -234,6 +234,7 @@ def test_openrouter_inline_fallback_cannot_weaken_parameter_enforcement(
     assert json.loads(sent[0].content)["provider"]["require_parameters"] is True
 
 
+@pytest.mark.slow
 def test_two_request_allowance_bounds_retries(provider_client):
     _, model, sent, _ = provider_client
     with pytest.raises(Exception, match="unavailable"):
@@ -294,6 +295,7 @@ def test_context_selector_threads_strict_bounds():
     assert send.call_args.kwargs["max_tokens"] == 64
 
 
+@pytest.mark.slow
 def test_normal_calls_keep_existing_retry_policy(provider_client, monkeypatch):
     _, model, sent, _ = provider_client
     monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)

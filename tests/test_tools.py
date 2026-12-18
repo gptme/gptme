@@ -3,7 +3,8 @@ import sys
 import tempfile
 import types
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -388,6 +389,343 @@ def test_plugin_init_failure_is_skipped(tmp_path):
 
     assert "good_tool" in tool_names, "working plugin tool must be loaded"
     assert "bad_tool" not in tool_names, "broken plugin tool must be skipped"
+
+
+def _entry_point(name: str, load):
+    """Minimal importlib.metadata.EntryPoint stand-in (no dist → skip security scan)."""
+    return SimpleNamespace(name=name, module=name, load=load)
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("dependent", [False, True, "module"])
+def test_entrypoint_plugin_bad_init_is_skipped_and_sibling_loaded(explicit, dependent):
+    """Entry-point plugin tools with a bad init() must skip, not abort (#5214 item 6).
+
+    File-path plugins already go through ``_init_single_tool(on_error="skip")``.
+    Direct ``GptmePlugin.tools`` specs take the named-tool path, which used
+    ``on_error="raise"`` and crashed ``gptme.init.init`` on ``init() is None``.
+    """
+    from gptme.plugins.entrypoints import clear_entrypoint_cache
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.plugins.registry import clear_registry, discover_all_plugins
+    from gptme.tools.base import ToolSpec
+
+    def bad_init():
+        return None
+
+    def good_init():
+        return ToolSpec(name="issue5214_goodtool", desc="works")
+
+    plugin = GptmePlugin(
+        name="issue5214_plugin",
+        tools=[
+            ToolSpec(name="issue5214_badtool", desc="broken", init=bad_init),
+            ToolSpec(name="issue5214_goodtool", desc="works", init=good_init),
+        ],
+    )
+    if dependent:
+        plugin.tools.append(
+            ToolSpec(
+                name="issue5214_dependent",
+                desc="needs broken companion",
+                requires_tools=["issue5214_badtool"],
+            )
+        )
+    mock_ep = _entry_point("issue5214_plugin", MagicMock(return_value=plugin))
+
+    clear_tools()
+    clear_registry()
+    clear_entrypoint_cache()
+    try:
+        with patch("gptme.plugins.entrypoints.entry_points", return_value=[mock_ep]):
+            discover_all_plugins()
+            allowlist = [t.name for t in plugin.tools] if explicit else None
+            if dependent == "module":
+                # A module-exported spec takes the ordinary named-tool path,
+                # not the direct GptmePlugin.tools path.
+                module_tool = plugin.tools.pop()
+                get_available_tools().append(module_tool)
+            tools = init_tools(allowlist)
+        names = {t.name for t in tools}
+        assert "issue5214_goodtool" in names
+        assert "issue5214_badtool" not in names
+        assert "issue5214_dependent" not in names
+    finally:
+        clear_registry()
+        clear_entrypoint_cache()
+        clear_tools()
+
+
+@pytest.mark.parametrize("source", ["entrypoint", "folder"])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_module_plugin_bad_init_is_skipped(source, explicit, monkeypatch):
+    from gptme.config import get_config
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.plugins.registry import clear_registry, discover_all_plugins
+    from gptme.tools.base import ToolSpec
+
+    def bad_init():
+        return None
+
+    module = types.ModuleType("issue5214_module")
+    module.__dict__.update(
+        bad=ToolSpec(name="module_bad", desc="broken", init=bad_init),
+        good=ToolSpec(name="module_good", desc="works"),
+    )
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    plugin = GptmePlugin(name="module_plugin", tool_modules=[module.__name__])
+    monkeypatch.setattr(
+        "gptme.plugins.entrypoints.entry_points",
+        lambda **_: (
+            [_entry_point(plugin.name, lambda: plugin)]
+            if source == "entrypoint"
+            else []
+        ),
+    )
+    if source == "folder":
+        monkeypatch.setattr(
+            get_config(), "get_plugin_config", lambda: ([Path("plugins")], None)
+        )
+        monkeypatch.setattr(
+            "gptme.tools.get_plugin_tool_modules", lambda *a, **kw: [module.__name__]
+        )
+    clear_registry()
+    clear_tools()
+    try:
+        discover_all_plugins()
+        tools = init_tools(["module_bad", "module_good"] if explicit else None)
+        names = {t.name for t in tools}
+        assert "module_good" in names
+        assert "module_bad" not in names
+    finally:
+        clear_registry()
+        clear_tools()
+
+
+def test_plugin_name_collision_does_not_hide_builtin_init_failure(monkeypatch):
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.plugins.registry import clear_registry, discover_all_plugins
+    from gptme.tools.base import ToolSpec
+
+    def broken_init():
+        raise RuntimeError("builtin init failed")
+
+    builtin = ToolSpec(name="shell", desc="builtin", init=broken_init)
+    plugin = GptmePlugin(
+        name="collision", tools=[ToolSpec(name="shell", desc="plugin")]
+    )
+    monkeypatch.setattr(
+        "gptme.plugins.entrypoints.entry_points",
+        lambda **_: [_entry_point(plugin.name, lambda: plugin)],
+    )
+    clear_registry()
+    clear_tools()
+    try:
+        discover_all_plugins()
+        # Preserve normal discovery order: builtins precede direct plugin specs.
+        monkeypatch.setattr(
+            "gptme.tools._discover_tools",
+            lambda modules: [builtin] if "gptme.tools" in modules else [],
+        )
+        with pytest.raises(RuntimeError, match="builtin init failed"):
+            init_tools(["shell"])
+    finally:
+        clear_registry()
+        clear_tools()
+
+
+@pytest.mark.parametrize(
+    "allowlist", [None, "+issue5214_cached_good", "issue5214_cached_good"]
+)
+def test_cli_setup_get_toolchain_does_not_hide_later_plugin_tools(tmp_path, allowlist):
+    """``setup_config_from_cli`` must not freeze a plugin-less tool cache (#5214).
+
+    CLI setup calls ``get_toolchain(None)`` before ``_init_plugins()``. Caching
+    that snapshot hid entry-point tools from later ``init_tools()`` / ``/tools``.
+    """
+    from gptme.config import setup_config_from_cli
+    from gptme.init import _init_plugins
+    from gptme.plugins.entrypoints import clear_entrypoint_cache
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.plugins.registry import clear_registry
+    from gptme.tools.base import ToolSpec
+
+    def good_init():
+        return ToolSpec(name="issue5214_cached_good", desc="works")
+
+    plugin = GptmePlugin(
+        name="issue5214_cached",
+        tools=[ToolSpec(name="issue5214_cached_good", desc="works", init=good_init)],
+    )
+    mock_ep = _entry_point("issue5214_cached", MagicMock(return_value=plugin))
+
+    clear_tools()
+    clear_registry()
+    clear_entrypoint_cache()
+    try:
+        # Phase 1: CLI setup's get_toolchain(None) with no plugins discovered yet.
+        mcp_spec = ToolSpec(name="existing_server.tool", desc="existing", is_mcp=True)
+        with (
+            patch("gptme.plugins.entrypoints.entry_points", return_value=[]),
+            patch("gptme.tools.mcp_adapter.create_mcp_tools", return_value=[mcp_spec]),
+        ):
+            names_before = {t.name for t in get_toolchain(None)}
+        assert "issue5214_cached_good" not in names_before
+
+        # Phase 2: real init() order — discover plugins, then init_tools.
+        with (
+            patch("gptme.plugins.entrypoints.entry_points", return_value=[mock_ep]),
+            patch(
+                "gptme.tools.mcp_adapter.create_mcp_tools", return_value=[]
+            ) as create_mcp,
+        ):
+            config = setup_config_from_cli(
+                workspace=tmp_path,
+                logdir=tmp_path / "logs",
+                tool_allowlist=allowlist,
+                discover_plugins=True,
+            )
+            assert config.chat is not None
+            tools = init_tools(config.chat.tools)
+            _init_plugins()
+            init_tools(config.chat.tools)
+        names = {t.name for t in tools}
+        assert "issue5214_cached_good" in names
+        create_mcp.assert_not_called()  # Reuse the initial MCP discovery snapshot.
+        assert next(t for t in get_available_tools() if t.is_mcp) is mcp_spec
+    finally:
+        clear_registry()
+        clear_entrypoint_cache()
+        clear_tools()
+
+
+def test_mixed_plugin_companions_initialize_before_consumers():
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.plugins.registry import clear_registry, discover_all_plugins
+    from gptme.tools.base import ToolSpec
+
+    provider = ToolSpec(name="a_provider", desc="provider")
+
+    def init_consumer():
+        assert has_tool("a_provider")
+        return ToolSpec(
+            name="z_consumer", desc="consumer", requires_tools=["a_provider"]
+        )
+
+    consumer = ToolSpec(
+        name="z_consumer",
+        desc="consumer",
+        init=init_consumer,
+        requires_tools=["a_provider"],
+    )
+    plugin = GptmePlugin(name="mixed_plugin", tools=[provider])
+    clear_registry()
+    clear_tools()
+    try:
+        with patch(
+            "gptme.plugins.entrypoints.entry_points",
+            return_value=[_entry_point("mixed_plugin", lambda: plugin)],
+        ):
+            discover_all_plugins()
+            get_available_tools().append(consumer)
+            tools = init_tools(["a_provider", "z_consumer"])
+        assert {t.name for t in tools} == {"a_provider", "z_consumer"}
+    finally:
+        clear_registry()
+        clear_tools()
+
+
+def test_cli_plugin_discovery_sees_resumed_chat_env(tmp_path, monkeypatch):
+    from gptme.config import ChatConfig, get_config, setup_config_from_cli
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.plugins.registry import clear_registry
+    from gptme.tools.base import ToolSpec
+
+    key = "ISSUE5214_CHAT_CREDENTIAL"
+    monkeypatch.delenv(key, raising=False)
+    monkeypatch.delenv(f"GPTME_{key}", raising=False)
+    logdir = tmp_path / "logs"
+    logdir.mkdir()
+    ChatConfig(_logdir=logdir, env={key: "saved"}).save()
+
+    def load_plugin():
+        return GptmePlugin(
+            name="chat_env_plugin",
+            tools=[
+                ToolSpec(
+                    name="chat_env_tool",
+                    desc="needs saved credential",
+                    available=bool(get_config().get_env(key)),
+                )
+            ],
+        )
+
+    monkeypatch.setattr(
+        "gptme.plugins.entrypoints.entry_points",
+        lambda **_: [_entry_point("chat_env_plugin", load_plugin)],
+    )
+    clear_registry()
+    clear_tools()
+    try:
+        config = setup_config_from_cli(
+            workspace=tmp_path,
+            logdir=logdir,
+            tool_allowlist="+chat_env_tool",
+            discover_plugins=True,
+        )
+        assert config.chat is not None
+        assert "chat_env_tool" in {t.name for t in init_tools(config.chat.tools)}
+    finally:
+        clear_registry()
+        clear_tools()
+
+
+def test_cli_plugin_discovery_loads_user_dotenv_first(tmp_path, monkeypatch):
+    import os
+
+    from gptme.config import setup_config_from_cli
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.plugins.registry import clear_registry
+    from gptme.tools.base import ToolSpec
+
+    key = "GPTME_TEST_PLUGIN_CREDENTIAL"
+    monkeypatch.delenv(key, raising=False)
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+    dotenv = tmp_path / "user.env"
+    dotenv.write_text(f"{key}=configured\n")
+    monkeypatch.setattr("gptme.util.env_file._candidates", lambda: [dotenv])
+
+    def load_plugin():
+        return GptmePlugin(
+            name="dotenv_plugin",
+            tools=[
+                ToolSpec(
+                    name="dotenv_tool",
+                    desc="credential",
+                    available=bool(os.getenv(key)),
+                )
+            ],
+        )
+
+    clear_registry()
+    clear_tools()
+    try:
+        with patch(
+            "gptme.plugins.entrypoints.entry_points",
+            return_value=[_entry_point("dotenv_plugin", load_plugin)],
+        ):
+            config = setup_config_from_cli(
+                workspace=tmp_path,
+                logdir=tmp_path / "logs",
+                tool_allowlist="+dotenv_tool",
+                discover_plugins=True,
+            )
+            assert config.chat is not None
+            assert "dotenv_tool" in {t.name for t in init_tools(config.chat.tools)}
+    finally:
+        clear_registry()
+        clear_tools()
+        os.environ.pop(key, None)
 
 
 def test_plugin_init_failure_unregisters_partial_hooks(tmp_path):

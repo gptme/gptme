@@ -13,13 +13,15 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar
 
 from ...llm.retry_abort import bind_thread_generation, release_thread
 
 _F = TypeVar("_F", bound=Callable[..., Any])
+_P = ParamSpec("_P")
 
 
 def _without_inprocess_cwd_pin(fn: _F) -> _F:
@@ -80,6 +82,12 @@ _ACP_SUBAGENT_ENV = {"GPTME_MCP_IMPORT": "0"}
 
 
 _CALLER = object()
+
+# A pipeline must own the exact subprocess attempt before the launcher can
+# create a child, even if this spawn call has not yet returned to its worker.
+_pipeline_subprocess_registration: ContextVar[Callable[[Subagent], None] | None] = (
+    ContextVar("pipeline_subprocess_registration", default=None)
+)
 
 
 def _caller_owner() -> Path | None:
@@ -518,7 +526,11 @@ def _write_cancel_op(logdir: Path, agent_id: str) -> None:
 
 
 def _wait_for_cached_subagent_result(
-    sa: Subagent, timeout: float = 0.5, poll_interval: float = 0.005
+    sa: Subagent,
+    timeout: float = 0.5,
+    poll_interval: float = 0.005,
+    *,
+    exact: bool = False,
 ) -> ReturnType | None:
     """Briefly wait for a concurrent watchdog/cancel result to hit the cache.
 
@@ -527,7 +539,7 @@ def _wait_for_cached_subagent_result(
     """
     deadline = time.monotonic() + timeout
     while True:
-        cached_result = sa._cached_result()
+        cached_result = sa._cached_result(exact=True) if exact else sa._cached_result()
         if cached_result is not None:
             return cached_result
 
@@ -537,7 +549,7 @@ def _wait_for_cached_subagent_result(
         time.sleep(min(poll_interval, remaining))
 
 
-def subagent(
+def _spawn_subagent(
     agent_id: str,
     prompt: str,
     mode: Literal["executor", "planner"] = "executor",
@@ -604,6 +616,9 @@ def subagent(
               Matches Claude Code's "fork" subagent type, thread mode only (ignored
               with a warning in subprocess/ACP/planner mode), and is mutually
               exclusive with context_turns (fork already includes the full history).
+              On the parent's model and without a tool-restricting profile, the
+              child also sends the parent's exact native tools, so its first
+              request can reuse the parent's prompt cache.
         context_include: For selective mode, list of context components to include:
             - Thread mode supports "agent" and "tools"
             - Subprocess mode also supports "workspace", which maps to the CLI's "files" context
@@ -665,7 +680,10 @@ def subagent(
             Controls how much of the workspace context (files from gptme.toml
             [prompt] files, context_cmd output) is shared with the subagent.
 
-            - ``None`` (default): no limit — full workspace context is shared.
+            - ``None`` (default): no limit — full workspace context is shared,
+              except for lean-context profiles (``explorer``, ``researcher``,
+              ``verifier``), which default to ``0``. Pass ``N > 0`` to give
+              such a profile workspace context back (thread mode).
             - ``0``: minimal context — only agent identity and tools; no workspace
               files or context_cmd output. Equivalent to
               ``context_mode="selective", context_include=["agent", "tools"]``.
@@ -794,6 +812,7 @@ def subagent(
     # LogManager.get_current_log() reads a ContextVar set by the chat loop, so
     # this works when subagent() is called from within an ipython tool execution.
     from ...logmanager import LogManager  # fmt: skip
+    from ...util.sound import play_tool_sound  # fmt: skip
 
     parent_log = LogManager.get_current_log()
     parent_logdir = (
@@ -903,6 +922,15 @@ def subagent(
         current_model = get_default_model()
         model_name = current_model.full if current_model else None
 
+    # Lean-context profiles (explorer/researcher/verifier) default to
+    # context_window=0 (gptme/gptme#6483); see _exec._lean_context_window. Planner
+    # mode applies it per subtask in _run_planner, after each role resolves its own
+    # profile, so the planner's own profile must not decide for its subtasks.
+    if mode != "planner" and not use_acp:
+        context_window = _exec._lean_context_window(
+            profile, context_window, context_mode
+        )
+
     # Resolve explicit workdir once, shared by the planner and executor paths.
     # A relative workdir is anchored at the session workspace, not the process
     # cwd (a server runs several conversations in one process). When workdir is
@@ -975,7 +1003,8 @@ def subagent(
             _timer.start()
 
         try:
-            return _exec._run_planner(
+            play_tool_sound("dispatch")
+            _exec._run_planner(
                 agent_id,
                 prompt,
                 subtasks,
@@ -991,6 +1020,7 @@ def subagent(
                 parent_branch=parent_branch,
                 reasoning_effort=reasoning_effort,
             )
+            return None
         finally:
             if _timer is not None:
                 _timer.cancel()
@@ -1143,7 +1173,10 @@ def subagent(
             _sem.acquire()
             try:
                 own_run = _own_acp_run[0]
-                if own_run._cached_result() is not None:
+                if (
+                    own_run.cancel_event.is_set()
+                    or own_run._cached_result() is not None
+                ):
                     logger.info(f"Skipping cancelled queued ACP subagent {agent_id}")
                     _exec._cleanup_isolation(own_run)
                     return
@@ -1329,31 +1362,53 @@ def subagent(
             _sem = get_slot_sem()
             _sem.acquire()
             try:
-                if sa._cached_result() is not None:
+                skip_launch = (
+                    sa.cancel_event.is_set() or sa._cached_result() is not None
+                )
+                launch_ready = threading.Event()
+                with sa._cancel_lock:
+                    skip_launch = skip_launch or sa.cancel_event.is_set()
+                    if not skip_launch:
+                        object.__setattr__(sa, "_launch_ready", launch_ready)
+                if skip_launch:
                     logger.info(
                         f"Skipping cancelled queued subprocess subagent {agent_id}"
                     )
                     _exec._cleanup_isolation(sa)
                     return
-                process = _exec._run_subagent_subprocess(
-                    tools_arg=tools_arg,
-                    parent_tool_allowlist=parent_tool_allowlist,
-                    prompt=prompt,
-                    logdir=logdir,
-                    model=model_name,
-                    workspace=workspace,
-                    context_mode=context_mode,
-                    context_include=context_include,
-                    output_schema=output_schema_str,
-                    output_schema_dict=output_schema_dict,
-                    profile=profile,
-                    reasoning_effort=reasoning_effort,
-                    context_window=context_window,
-                )
+                try:
+                    process = _exec._run_subagent_subprocess(
+                        tools_arg=tools_arg,
+                        parent_tool_allowlist=parent_tool_allowlist,
+                        prompt=prompt,
+                        logdir=logdir,
+                        model=model_name,
+                        workspace=workspace,
+                        context_mode=context_mode,
+                        context_include=context_include,
+                        output_schema=output_schema_str,
+                        output_schema_dict=output_schema_dict,
+                        profile=profile,
+                        reasoning_effort=reasoning_effort,
+                        context_window=context_window,
+                    )
+                except BaseException:
+                    # No handle will be published. Do not keep shutdown waiting
+                    # on result persistence or isolation cleanup.
+                    sa._pipeline_reap_done.set()
+                    launch_ready.set()
+                    raise
                 # Subagent is a frozen dataclass; install the live process on the
                 # pre-registered object so queued agents become inspectable once
                 # they leave the semaphore.
-                object.__setattr__(sa, "process", process)
+                with sa._cancel_lock:
+                    object.__setattr__(sa, "process", process)
+                    cancelled_before_publish = sa.cancel_event.is_set()
+                    if cancelled_before_publish:
+                        object.__setattr__(sa, "_reap_started", True)
+                    launch_ready.set()
+                if cancelled_before_publish:
+                    _exec._reap_pipeline_subprocess(sa, process)
                 # Monitor blocks until the process finishes (slot stays acquired)
                 _exec._monitor_subprocess(sa)
             except Exception as e:
@@ -1439,6 +1494,8 @@ def subagent(
             with _subagent_results_lock:
                 _subagent_results.pop(agent_id, None)
         persist_subagent_meta(sa)
+        if register := _pipeline_subprocess_registration.get():
+            register(sa)
         launcher.start()
     else:
         # Thread mode: original behavior, gated by the concurrency semaphore.
@@ -1457,6 +1514,10 @@ def subagent(
         # concurrent run (gptme/gptme#4990).
         _own_run: list[Subagent] = []
 
+        fork_tool_schema = (
+            _exec._capture_fork_tool_schema(model_name) if fork_messages else None
+        )
+
         # The operator boundary was captured before allocating isolation above.
         def run_subagent():
             # Bind retry generation at thread birth so test-teardown interrupts
@@ -1466,7 +1527,10 @@ def subagent(
             _sem.acquire()
             try:
                 own_run = _own_run[0]
-                if own_run._cached_result() is not None:
+                if (
+                    own_run.cancel_event.is_set()
+                    or own_run._cached_result() is not None
+                ):
                     logger.info(f"Skipping cancelled queued thread subagent {agent_id}")
                     sa = _own_run[0] if _own_run else None
                     if sa:
@@ -1489,6 +1553,7 @@ def subagent(
                         context_window=context_window,
                         parent_messages=parent_messages,
                         fork_messages=fork_messages,
+                        fork_tool_schema=fork_tool_schema,
                         reasoning_effort=reasoning_effort,
                         prompt_queue_closed=_pqc,
                         max_time=max_time,
@@ -1619,6 +1684,7 @@ def subagent(
             parent_branch=parent_branch,
             prompt_queue_closed=_pqc,
             fork_message_count=len(fork_messages) if fork_messages is not None else 0,
+            fork_tool_schema=fork_tool_schema,
         )
         _own_run.append(sa)
         with _subagents_lock:
@@ -1637,6 +1703,25 @@ def subagent(
         )
         _timer.daemon = True
         _timer.start()
+
+    play_tool_sound("dispatch")
+    return sa
+
+
+def _public_subagent(fn: Callable[_P, Subagent | None]) -> Callable[_P, None]:
+    """Preserve the typed parameters without exposing the attempt handle."""
+
+    # Both inspect.signature and __annotations__ are used by tool registration
+    # and prompt formatting. Keep the public name rather than "_spawn_subagent".
+    @functools.wraps(fn, assigned=("__module__", "__doc__", "__annotations__"))
+    def subagent(*args: _P.args, **kwargs: _P.kwargs) -> None:
+        fn(*args, **kwargs)
+
+    subagent.__qualname__ = subagent.__name__
+    return subagent
+
+
+subagent = _public_subagent(_spawn_subagent)
 
 
 def _timeout_subagent(
@@ -1711,6 +1796,60 @@ def subagent_cancel(agent_id: str) -> str:
     Returns:
         A human-readable status message
     """
+    from ..base import get_current_tool_use
+
+    # Session teardown also calls this function. Only an explicit tool call
+    # should play the cancellation cue.
+    return _cancel_subagent(agent_id, _play_cue=get_current_tool_use() is not None)
+
+
+def _cancel_pipeline_attempt(sa: Subagent) -> str:
+    """Stop the owned run even if its ID now names a different attempt."""
+    if not sa.cancel_event.is_set() and not sa.is_running():
+        return f"Subagent '{sa.agent_id}' is not running (already finished)."
+
+    # The launcher may already own the reap if it published after the request.
+    # Claim the handle under the same (attempt-local) lock as publication.
+    with sa._cancel_lock:
+        sa.cancel_event.set()
+        process = None if sa._reap_started else sa.process
+        if process is not None:
+            object.__setattr__(sa, "_reap_started", True)
+
+    # The shared slot is best effort: a replacement owns it after handoff.
+    # A persistence failure must not prevent shutdown of the captured child.
+    try:
+        cancelled = set_subagent_result_if_absent(
+            sa.agent_id,
+            ReturnType("cancelled", "Cancelled by orchestrator"),
+            attempt=sa,
+        )
+    finally:
+        if sa.execution_mode == "subprocess" and process is not None:
+            _exec._reap_pipeline_subprocess(sa, process)
+    if sa.execution_mode == "thread" and cancelled:
+        with _subagents_lock:
+            current = next(
+                (s for s in reversed(_subagents) if s.agent_id == sa.agent_id), None
+            )
+            if current is sa:
+                try:
+                    append_control_op(sa.logdir, "cancel", agent_id=sa.agent_id)
+                except OSError:
+                    # The attempt's checkpoint already observes cancel_event.
+                    logger.debug("Could not queue cancel for '%s'", sa.agent_id)
+    return f"Subagent '{sa.agent_id}' marked cancelled."
+
+
+def _cancel_subagent(
+    agent_id: str, *, _attempt: Subagent | None = None, _play_cue: bool = False
+) -> str:
+    from ...util.sound import play_tool_sound
+
+    if _attempt is not None:
+        if _attempt.agent_id != agent_id:
+            raise ValueError(f"Subagent with ID {agent_id} not found.")
+        return _cancel_pipeline_attempt(_attempt)
     sa = _find_subagent(agent_id, control=True)
 
     if sa is None:
@@ -1746,6 +1885,8 @@ def subagent_cancel(agent_id: str) -> str:
                 sa.process, sa.logdir / _exec._SHELL_PGIDS_FILENAME
             )
         logger.info(f"Subagent '{agent_id}' subprocess terminated.")
+        if _play_cue:
+            play_tool_sound("cancel")
         return f"Subagent '{agent_id}' cancelled."
     if sa.execution_mode == "thread":
         # Thread mode: mark result BEFORE writing the control file (same race fix).
@@ -1775,6 +1916,8 @@ def subagent_cancel(agent_id: str) -> str:
         logger.info(
             f"Subagent '{agent_id}' marked cancelled (thread will stop at next checkpoint)."
         )
+        if _play_cue:
+            play_tool_sound("cancel")
         return (
             f"Subagent '{agent_id}' marked as cancelled. "
             "The background thread will stop at its next cooperative checkpoint."
@@ -1785,6 +1928,8 @@ def subagent_cancel(agent_id: str) -> str:
     logger.info(
         f"Subagent '{agent_id}' (ACP) marked cancelled (no cooperative checkpoint)."
     )
+    if _play_cue:
+        play_tool_sound("cancel")
     return (
         f"Subagent '{agent_id}' marked as cancelled. "
         "The background thread will stop at its next step boundary."
@@ -2221,6 +2366,7 @@ def subagent_continue(
                         max_time=sa.max_time,
                         started_at=continuation_started_at,
                         resume=True,
+                        fork_tool_schema=sa.fork_tool_schema,
                     )
                 elif sa.execution_mode == "subprocess":
                     process = _exec._run_subagent_subprocess(
@@ -2356,6 +2502,7 @@ def subagent_continue(
         context_turns=sa.context_turns,
         reasoning_effort=sa.reasoning_effort,
         fork_message_count=sa.fork_message_count,
+        fork_tool_schema=sa.fork_tool_schema,
         parent_logdir=sa.parent_logdir,
         parent_branch=sa.parent_branch,
         prompt_queue_closed=prompt_queue_closed,
@@ -2414,6 +2561,10 @@ def subagent_continue(
         )
         timer.daemon = True
         timer.start()
+
+    from ...util.sound import play_tool_sound
+
+    play_tool_sound("dispatch")
 
 
 def subagent_reply(agent_id: str, reply: str) -> None:
@@ -2759,14 +2910,14 @@ def subagent_status(agent_id: str) -> dict:
 
 
 def _wait_for_subprocess_outcome(
-    sa: Subagent, launcher: threading.Thread, timeout: float
+    sa: Subagent, launcher: threading.Thread, timeout: float, *, exact: bool = False
 ) -> ReturnType:
     """Wait for publication of the outcome, independently of launcher cleanup."""
     deadline = time.monotonic() + timeout
     while True:
         if not launcher.is_alive():
-            return sa.status()
-        cached = sa._cached_result()
+            return sa.status(_exact=True) if exact else sa.status()
+        cached = sa._cached_result(exact=True) if exact else sa._cached_result()
         if cached is not None:
             return cached
         remaining = deadline - time.monotonic()
@@ -2775,7 +2926,6 @@ def _wait_for_subprocess_outcome(
         launcher.join(timeout=min(remaining, 0.05))
 
 
-@_without_inprocess_cwd_pin
 def subagent_wait(
     agent_id: str, timeout: int = 60, max_result_chars: int = 2000
 ) -> dict:
@@ -2791,18 +2941,34 @@ def subagent_wait(
     Returns:
         Status dict with 'status' and 'result' keys
     """
-    # Use the most recently spawned entry — _subagents is append-only, so
-    # reversed() finds the newest match when the same agent_id is reused.
-    sa = _find_subagent(agent_id, newest=True)
+    return _wait_subagent(agent_id, timeout, max_result_chars)
 
-    if sa is None:
+
+@_without_inprocess_cwd_pin
+def _wait_subagent(
+    agent_id: str,
+    timeout: int = 60,
+    max_result_chars: int = 2000,
+    *,
+    _attempt: Subagent | None = None,
+) -> dict:
+    # Public waits resolve the newest attempt. The pipeline can supply its
+    # original handle instead, including when an ID is reused mid-wait.
+    sa = _attempt if _attempt is not None else _find_subagent(agent_id, newest=True)
+    exact = _attempt is not None
+
+    if sa is None or sa.agent_id != agent_id:
         raise ValueError(f"Subagent with ID {agent_id} not found.")
 
     logger.info(f"Waiting for subagent {agent_id} to finish...")
 
     status = None
     if sa.execution_mode == "subprocess" and sa.thread:
-        status = _wait_for_subprocess_outcome(sa, sa.thread, timeout)
+        status = (
+            _wait_for_subprocess_outcome(sa, sa.thread, timeout, exact=True)
+            if exact
+            else _wait_for_subprocess_outcome(sa, sa.thread, timeout)
+        )
     elif sa.execution_mode == "subprocess" and sa.process:
         try:
             sa.process.wait(timeout=timeout)
@@ -2825,12 +2991,16 @@ def subagent_wait(
         sa.thread.join(timeout=timeout)
 
     if status is None:
-        # A shadowed run must not read the agent_id-keyed cache; sa.status()
-        # reports its own outcome.
+        # Shadowed runs report their own outcome via sa.status() instead of
+        # polling the agent_id-keyed cache.
         if sa.is_running() and not sa.shadowed:
-            status = _wait_for_cached_subagent_result(sa)
+            status = (
+                _wait_for_cached_subagent_result(sa, exact=True)
+                if exact
+                else _wait_for_cached_subagent_result(sa)
+            )
         if status is None:
-            status = sa.status()
+            status = sa.status(_exact=True) if exact else sa.status()
     result_dict = asdict(status)
 
     # Apply output_schema parsing before truncation — the parsed object may be
@@ -2879,7 +3049,7 @@ def subagent_wait_any(
         ``"failure"`` / ``"clarification_needed"``) and ``"result"`` keys.
 
     Raises:
-        ValueError: If ``agent_ids`` is empty.
+        ValueError: If ``agent_ids`` is empty or contains an unknown ID.
         TimeoutError: If no agent completes within ``timeout`` seconds.
 
     Example::
@@ -2900,7 +3070,8 @@ def subagent_wait_any(
     # Waiting is a read: BatchJob's workers inherit this conversation's context,
     # so each ID resolves to this conversation's run (or its shadowed copy).
     for aid in agent_ids:
-        _find_subagent(aid, newest=True)
+        if _find_subagent(aid, newest=True) is None:
+            raise ValueError(f"Subagent with ID {aid} not found.")
     from .batch import BatchJob
 
     job = BatchJob(agent_ids=list(agent_ids))

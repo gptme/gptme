@@ -7,6 +7,14 @@ from xml.etree import ElementTree
 from xml.sax.saxutils import escape as xml_escape
 from xml.sax.saxutils import quoteattr
 
+from ._codeblock_fences import (
+    _EXEC_LANGS,
+    _JOINED_FENCE,
+    _is_valid_lang_tag,
+    _match_fence_opener,
+    _recover_repeated_closer,
+    _wide_fence_openers,
+)
 from .telemetry import trace_function
 
 
@@ -186,28 +194,34 @@ def _decode_ansi_c_quote(value: str) -> str:
     return raw.partition(b"\0")[0].decode(errors="surrogateescape")
 
 
-def _skip_expansion_on_line(line: str, opener_index: int) -> int | None:
-    """Return the index just past a ``${...}``/``$[...]`` expansion's closer.
+def _scan_expansion(
+    line: str, start: int, opener: str, nesting: int
+) -> tuple[int | None, int]:
+    """Scan a ``${...}``/``$[...]`` expansion from ``start`` at depth ``nesting``.
 
-    ``opener_index`` points at the opening ``{`` or ``[`` (the character after
-    ``$``).  Returns ``None`` when the expansion does not close on this line or
-    contains a command substitution (``$(`` or a backtick), signalling the
-    caller to fall back to its normal character scan.
+    ``start`` points at the opening ``{``/``[`` (depth 0), or at the start of a
+    continuation line of a multiline expansion (its open depth). Returns
+    ``(end, depth)``: ``end`` is the index just past the closer, or ``None``
+    with the nesting still open at end of line. If scanning bails out at a
+    command substitution or unclosed quote, ``end`` instead points at that
+    construct so the caller scans it as shell without rescanning the literal
+    prefix of the expansion.
 
     Quotes are honoured, so ``${v:-"}"}`` and ``${v:-'}'}`` find the *real*
     closer instead of stopping at the first ``}`` inside the quoted default.
     Nested ``${...}`` is counted, so ``${a/${b}/c}`` skips correctly.
 
     Command substitution inside the expansion can legitimately contain a
-    heredoc (``${v:-$(cat <<'EOF' ...)}``), so it is deliberately *not* skipped
-    here: the caller scans it as shell and picks up the heredoc opener.
+    heredoc (``${v:-$(cat <<'EOF' ...)}``), so it bails out: the caller scans
+    it as shell and picks up the heredoc opener. A quote left open at end of
+    line bails out too, since the ordinary scan tracks quotes across lines.
     """
     n = len(line)
-    opener = line[opener_index]
     closer = "}" if opener == "{" else "]"
-    nesting = 0
     in_single = in_double = in_ansi_c = False
-    j = opener_index
+    quote_start = start
+    j = start if nesting else start + 1
+    nesting = nesting or 1
     while j < n:
         ch = line[j]
         if in_ansi_c:
@@ -226,14 +240,19 @@ def _skip_expansion_on_line(line: str, opener_index: int) -> int | None:
             nxt = line[j + 1]
             if nxt == "'":
                 in_ansi_c = True
+                quote_start = j
                 j += 2
                 continue
             if nxt == "(":
-                # Command substitution: may contain a real heredoc.
-                return None
+                # Resume at the substitution, not at the expansion's start.
+                return j, 0
+            if nxt == "{" and opener == "{":
+                nesting += 1
+                j += 2
+                continue
         if ch == "`" and not in_single:
-            # Backtick command substitution: same reasoning as ``$(``.
-            return None
+            # Replay the enclosing quote too, so its closer cannot open one.
+            return quote_start if in_double else j, 0
         if in_single:
             if ch == "'":
                 in_single = False
@@ -242,16 +261,21 @@ def _skip_expansion_on_line(line: str, opener_index: int) -> int | None:
                 in_double = False
         elif ch == "'":
             in_single = True
+            quote_start = j
         elif ch == '"':
             in_double = True
-        elif ch == opener:
+            quote_start = j
+        elif ch == "[" and opener == "[":
+            # Bare braces are literal; legacy arithmetic brackets balance.
             nesting += 1
         elif ch == closer:
             nesting -= 1
             if nesting == 0:
-                return j + 1
+                return j + 1, 0
         j += 1
-    return None
+    if in_single or in_double or in_ansi_c:
+        return quote_start, 0
+    return None, nesting
 
 
 @dataclass(frozen=True)
@@ -259,6 +283,22 @@ class _Heredoc:
     delimiter: str
     strip_tabs: bool
     quoted: bool
+
+
+@dataclass
+class _CmdSub:
+    """A ``$(...)`` opened while a double quote was active.
+
+    ``depth`` counts parentheses still open in that substitution. ``quote`` is
+    restored when the depth returns to 0. ``continues_word`` records, for each
+    parenthesis opened inside the substitution, whether closing it continues
+    the current word (the ``(`` of a nested ``$(``) or starts a new one (a
+    grouping subshell).
+    """
+
+    depth: int
+    quote: str
+    continues_word: list[bool] = field(default_factory=list)
 
 
 @dataclass
@@ -271,10 +311,27 @@ class _ShellFenceState:
     continued: bool = False
     heredocs: deque[_Heredoc] = field(default_factory=deque)
     heredoc_fragments: list[str] = field(default_factory=list)
+    # An unclosed multiline ``${...}``/``$[...]``: (opener, depth). Its ``<<``
+    # is a pattern or a shift, never a heredoc operator.
+    expansion: tuple[str, int] | None = None
+    # ``$(...)`` opened inside double quotes. The body is shell, so a heredoc
+    # there is real and a ``"`` in that body does not close the outer string.
+    cmdsubs: list[_CmdSub] = field(default_factory=list)
+    # posix: backslash escapes except inside single quotes.
+    # powershell: backtick escapes except inside single quotes; backslash is literal.
+    # fish: POSIX double/unquoted escapes, plus \\ and \\' inside single quotes.
+    quoting: str = "posix"
+    case_ends: set[tuple[int, int]] = field(default_factory=set)
 
     def consume_heredoc_line(self, line: str) -> bool:
         """Consume one body line, including the terminator itself."""
-        if not self.heredocs or self.quote or self.arithmetic_depth or self.continued:
+        if (
+            not self.heredocs
+            or self.quote
+            or self.arithmetic_depth
+            or self.continued
+            or self.expansion is not None
+        ):
             return False
         heredoc = self.heredocs[0]
         if not heredoc.quoted and _line_ends_with_continuation(line):
@@ -288,19 +345,26 @@ class _ShellFenceState:
             self.heredocs.popleft()
         return True
 
-    def scan(self, line: str, *, allow_heredoc: bool) -> None:
+    def scan(self, line: str, *, allow_heredoc: bool, row: int) -> None:
         if not self.continued and not self.quote and not self.arithmetic_depth:
             self.in_word = False
         self.continued = False
         i = 0
+        if self.expansion is not None:
+            opener, depth = self.expansion
+            self.expansion = None
+            end, depth = _scan_expansion(line, 0, opener, depth)
+            if end is None and depth:
+                self.expansion = (opener, depth)
+                return
+            if end is not None:
+                self.in_word = True
+                i = end
         while i < len(line):
             char = line[i]
-            if char == "\\" and self.quote != "'":
-                if i + 1 == len(line):
-                    self.continued = True
-                else:
-                    self.in_word = True
-                i += 2
+            escaped_to = self._consume_escape(line, i)
+            if escaped_to is not None:
+                i = escaped_to
                 continue
             if (
                 char == "$"
@@ -308,13 +372,33 @@ class _ShellFenceState:
                 and line[i + 1 : i + 2] in ("{", "[")
             ):
                 # `<<` inside `${...}` or `$[...]` is a pattern or a bit-shift,
-                # never a heredoc operator. When the helper declines (multiline
-                # expansion or command substitution), scan it as ordinary shell.
-                end = _skip_expansion_on_line(line, i + 1)
+                # never a heredoc operator. Resume at a command substitution
+                # or open quote when the helper cannot skip the whole expansion.
+                end, depth = _scan_expansion(line, i + 1, line[i + 1], 0)
                 if end is not None:
                     self.in_word = True
                     i = end
                     continue
+                if depth:
+                    # Multiline expansion: its later lines are literal too.
+                    self.expansion = (line[i + 1], depth)
+                    self.in_word = True
+                    return
+            # ``$(...)`` inside double quotes is a command substitution, not
+            # quoted text. Scan it as shell so ``<<`` is a heredoc and a ``"``
+            # in its body cannot close the outer string (gptme/gptme#6021).
+            # ``$((`` stays quoted: ``<<`` there is an arithmetic shift.
+            if (
+                self.quote == '"'
+                and char == "$"
+                and line.startswith("$(", i)
+                and not line.startswith("$((", i)
+            ):
+                self.cmdsubs.append(_CmdSub(1, self.quote))
+                self.quote = ""
+                self.in_word = False
+                i += 2
+                continue
             if self.quote:
                 if char == self.quote[-1]:
                     self.quote = ""
@@ -352,12 +436,63 @@ class _ShellFenceState:
                     i = self._read_heredoc(line, i)
                 self.in_word = False
                 continue
+            elif self.cmdsubs and char in "()":
+                if char == ")" and (row, i) in self.case_ends:
+                    self.in_word = False
+                    i += 1
+                    continue
+                frame = self.cmdsubs[-1]
+                if char == "(":
+                    frame.depth += 1
+                    # The ``(`` of a nested ``$(`` continues the surrounding
+                    # word when it closes (``$(date)#tag``). A grouping ``(``
+                    # does not: ``(echo hi)#note`` starts a comment.
+                    frame.continues_word.append(
+                        i > 0
+                        and line[i - 1] == "$"
+                        and not line.startswith("$((", i - 1)
+                    )
+                    self.in_word = False
+                else:
+                    frame.depth -= 1
+                    if frame.depth == 0:
+                        # Back in the double-quoted word that opened this
+                        # substitution. ``"$(date)"#tag`` is still one word.
+                        self.quote = self.cmdsubs.pop().quote
+                        self.in_word = True
+                    else:
+                        self.in_word = (
+                            frame.continues_word.pop()
+                            if frame.continues_word
+                            else False
+                        )
+                i += 1
+                continue
             elif char in " \t" or char in _SHELL_OPERATORS:
                 self.in_word = False
                 i += 1
                 continue
             self.in_word = True
             i += 1
+
+    def _consume_escape(self, line: str, i: int) -> int | None:
+        """Advance past a dialect-specific escape, or None if this char is not one."""
+        char = line[i]
+        if self.quoting == "powershell":
+            if char != "`" or self.quote == "'":
+                return None
+        elif self.quoting == "fish" and self.quote == "'":
+            if char != "\\" or line[i + 1 : i + 2] not in ("'", "\\"):
+                return None
+            self.in_word = True
+            return i + 2
+        elif char != "\\" or self.quote == "'":
+            return None
+        if i + 1 == len(line):
+            self.continued = True
+        else:
+            self.in_word = True
+        return i + 2
 
     def _read_heredoc(self, line: str, start: int) -> int:
         strip_tabs = line.startswith("-", start)
@@ -505,10 +640,45 @@ def _scan_ipython_triple_quote(
     return in_triple_double, in_triple_single, in_single, in_double
 
 
-def _is_valid_lang_tag(potential_lang: str) -> bool:
-    return bool(potential_lang) and (
-        potential_lang[0].isalnum() or potential_lang[0] in "_/.~"
-    )
+def _in_inline_code_span(before: str, after: str, may_continue: bool = False) -> bool:
+    """True if ``before`` ends inside an inline code span that ``after`` closes.
+
+    CommonMark spans open and close on backtick runs of the same length, so
+    ``code`` and ``` ``code`` ``` both count (a lone parity check misses the latter).
+    ``may_continue`` means the line is still streaming in, so an open span
+    counts even though its closing run has not arrived yet.
+    """
+    # Pair runs left to right the CommonMark way: a run with no later run of the
+    # same length is literal text, so skip it and try the next run as an opener.
+    # Outside a span, a backslash escapes the first backtick of a run, so the run
+    # opens with one backtick fewer. Inside a span backslashes are literal, so a
+    # closer keeps its full length.
+    runs = [
+        (len(m.group(2)), len(m.group(1)) % 2, in_before, m.end() == len(text))
+        for text, in_before in ((before, True), (after, False))
+        for m in re.finditer(r"(\\*)(`+)", text)
+    ]
+    i = 0
+    while i < len(runs):
+        length, escaped, in_before, at_tag = runs[i]
+        opener = length - escaped
+        if not opener:
+            i += 1
+            continue
+        j = next((k for k in range(i + 1, len(runs)) if runs[k][0] == opener), None)
+        if j is None:
+            # While streaming, count an unmatched run as still open only when it
+            # sits right before the tag (`</think>): wrongly keeping a span runs
+            # a reasoning-only tool call, wrongly closing one only delays the
+            # break until the line completes (#6040).
+            if in_before and may_continue and at_tag:
+                return True
+            i += 1
+            continue
+        if in_before and not runs[j][2]:
+            return True
+        i = j + 1
+    return False
 
 
 def _is_thinking_lang(lang: str) -> bool:
@@ -518,39 +688,84 @@ def _is_thinking_lang(lang: str) -> bool:
     return first in ("thinking", "think")
 
 
-def _recover_repeated_closer(line: str, after_triple_closer: bool) -> str:
-    """Recognize a duplicated triple closer using only prior parser state."""
-    if after_triple_closer and re.match(r"^`{6}[^`\s]", line):
-        return line[3:]
-    return line
-
-
-# Languages where a bare fence at depth 1 is never a nested opener.
-# Shell/ipython have no triple-backtick syntax; the look-ahead heuristic
-# only produces false positives (swallowing prose + output blocks into
-# the command). See gptme/gptme#3697.
-_EXEC_LANGS = frozenset(
-    {
-        "shell",
-        "sh",
-        "bash",
-        "zsh",
-        "fish",
-        "ksh",
-        "nu",
-        "ps1",
-        "powershell",
-        "ipython",
-        "py",  # python tool block type, executed like ipython
-    }
-)
-# Keep shell quote tracking for executable shell tags. Heredocs use Bourne
-# shell syntax, which other executable tags such as fish and PowerShell lack.
+# Quote tracking for languages whose fences can sit inside quoted strings.
+# POSIX shells use backslash escapes; PowerShell uses backtick; fish allows
+# \' inside single quotes. Applying POSIX rules to PowerShell/fish left a
+# quote open and swallowed later blocks (#6020). Heredocs use Bourne syntax.
 _SHELL_LANGS = _EXEC_LANGS - {"ipython", "py"}
 _HEREDOC_LANGS = frozenset({"shell", "sh", "bash", "zsh", "ksh"})
 
-# A bare run cannot be both a closer and a tagged opener.
-_JOINED_FENCE = re.compile(r"^`{3,}[^`\s]")
+
+def _case_terminators(
+    lines: list[str], start: int, width: int, lang: str
+) -> set[tuple[int, int]]:
+    """Find unpaired case closers, skipping literal fences before the first pattern."""
+    if lang not in _HEREDOC_LANGS:
+        return set()
+    end = start
+    fence = "`" * width
+    shell = _ShellFenceState()
+    has_case = has_sub = False
+    while end < len(lines):
+        line = lines[end]
+        if not shell.consume_heredoc_line(line):
+            if line.startswith(fence) and (has_case and has_sub or not shell.quote):
+                break
+            has_case |= "case" in line
+            has_sub |= "$(" in line
+            if not (has_case and has_sub):
+                shell.scan(line, row=end, allow_heredoc=True)
+        end += 1
+    if not (has_case and has_sub):
+        return set()
+
+    from ._shell_patterns import parse_case_patterns
+
+    positions, incomplete = parse_case_patterns(lines[start:end], start)
+    if not incomplete or end == len(lines):
+        return positions
+
+    # A literal fence can interrupt the first parse inside a heredoc or
+    # multiline string. Look ahead for the end of the case, then verify each
+    # crossed fence with the real shell scanner before trusting that parse.
+    # Only mask the leading ticks for the grammar, preserving byte offsets.
+    candidate = lines[start:end]
+    saw_esac = False
+    for row in range(end, len(lines)):
+        line = lines[row]
+        if line.startswith(fence):
+            ticks = len(line) - len(line.lstrip("`"))
+            line = " " * ticks + line[ticks:]
+        candidate.append(line)
+        saw_esac |= "esac" in line
+        if not saw_esac or (
+            row + 1 < len(lines) and not lines[row + 1].startswith(fence)
+        ):
+            continue
+        saw_esac = False
+        recovered, _ = parse_case_patterns(candidate, start)
+        if not recovered:
+            return positions
+        shell = _ShellFenceState(case_ends=recovered)
+        for index in range(start, row + 1):
+            original = lines[index]
+            if shell.consume_heredoc_line(original):
+                continue
+            if original.startswith(fence) and not shell.quote:
+                return positions
+            shell.scan(original, row=index, allow_heredoc=True)
+        if not shell.heredocs and not shell.quote:
+            return recovered
+    return positions
+
+
+def _shell_quoting(lang: str) -> str:
+    """Quote dialect for fence tracking in ``lang`` blocks."""
+    if lang in ("ps1", "powershell"):
+        return "powershell"
+    if lang == "fish":
+        return "fish"
+    return "posix"
 
 
 def _line_fence_states(
@@ -567,6 +782,9 @@ def _line_fence_states(
     language-tagged nested openers so thinking-tag checks agree with extraction.
     """
     lines = text.split("\n")
+    wide_openers = (
+        _wide_fence_openers(lines, streaming=streaming) if "``````" in text else set()
+    )
     outer_closer_scans: dict[int, tuple[dict[int, bool | None], list[bool | None]]] = {}
     # Suffix queries only need to know whether a tagged fence remains. Compute
     # its last position once rather than rescanning for every literal example.
@@ -574,7 +792,7 @@ def _line_fence_states(
         (
             i
             for i in range(len(lines) - 1, -1, -1)
-            if re.match(r"^`{3,}\s*[^`\s]", lines[i])
+            if _match_fence_opener(lines[i]) and re.match(r"^`{3,}\s*[^`\s]", lines[i])
         ),
         -1,
     )
@@ -601,9 +819,11 @@ def _line_fence_states(
     after_triple_closer = False
     for i, line in enumerate(lines):
         if depth == 0:
-            scan = _recover_repeated_closer(line, after_triple_closer)
+            scan = _recover_repeated_closer(
+                line, after_triple_closer and i not in wide_openers
+            )
             after_triple_closer = False
-            fence_match = re.match(r"^(`{3,})", scan)
+            fence_match = _match_fence_opener(scan)
             if fence_match:
                 fence_len = len(fence_match.group(1))
                 outer_lang = scan[fence_len:].strip()
@@ -611,7 +831,10 @@ def _line_fence_states(
                 depth = 1
                 ambiguous_fence_kept = False
                 ipy_td = ipy_ts = ipy_s = ipy_d = False
-                shell = _ShellFenceState()
+                shell = _ShellFenceState(
+                    quoting=_shell_quoting(outer_lang),
+                    case_ends=_case_terminators(lines, i + 1, fence_len, outer_lang),
+                )
                 continue
             states.append((0, False, ""))
             continue
@@ -623,6 +846,10 @@ def _line_fence_states(
         if depth == 1 and line.startswith("`" * fence_len):
             rest = line[fence_len:]
             if _JOINED_FENCE.match(rest):
+                # A confirmed wide block after a missing closer starts
+                # at the full width, not at the remaining three ticks.
+                if i in wide_openers:
+                    rest = line
                 rest_match = re.match(r"^(`{3,})", rest)
                 if not rest_match:
                     states.append((1, False, outer_lang))
@@ -633,7 +860,10 @@ def _line_fence_states(
                 depth = 1
                 ambiguous_fence_kept = False
                 ipy_td = ipy_ts = ipy_s = ipy_d = False
-                shell = _ShellFenceState()
+                shell = _ShellFenceState(
+                    quoting=_shell_quoting(outer_lang),
+                    case_ends=_case_terminators(lines, i + 1, fence_len, outer_lang),
+                )
                 continue
             if rest.startswith(("<think>", "<thinking>")):
                 states.append((1, True, outer_lang))
@@ -643,7 +873,7 @@ def _line_fence_states(
                 continue
 
         if outer_lang in _SHELL_LANGS:
-            shell.scan(line, allow_heredoc=outer_lang in _HEREDOC_LANGS)
+            shell.scan(line, row=i, allow_heredoc=outer_lang in _HEREDOC_LANGS)
         elif outer_lang in ("ipython", "py"):
             ipy_td, ipy_ts, ipy_s, ipy_d = _scan_ipython_triple_quote(
                 line, ipy_td, ipy_ts, ipy_s, ipy_d
@@ -708,7 +938,7 @@ def _line_fence_states(
                                 for k in range(j + 1, min(j + 5, len(lines)))
                             )
                             break
-                        if re.match(r"^`{3,}", lines[j]) and len(lines[j].strip()) > 3:
+                        if _match_fence_opener(lines[j]) and len(lines[j].strip()) > 3:
                             has_following_tagged_fence = True
                             following_tagged_idx = j
                             break
@@ -728,7 +958,7 @@ def _line_fence_states(
                     ):
                         if fence_len not in outer_closer_scans:
                             outer_closer_scans[fence_len] = _outer_closer_scan(
-                                lines, fence_len
+                                lines, fence_len, wide_openers
                             )
                         verdicts, suffix = outer_closer_scans[fence_len]
                         no_outer_closer_after = (
@@ -978,11 +1208,11 @@ def _unclosed_standalone_after(
 
 def _outer_closer_index(lines: list[str]) -> dict[int, bool | None]:
     """Index outer-closer verdicts for tagged fence lines in linear time."""
-    return _outer_closer_scan(lines)[0]
+    return _outer_closer_scan(lines, 3, _wide_fence_openers(lines))[0]
 
 
 def _outer_closer_scan(
-    lines: list[str], outer_fence_len: int = 3
+    lines: list[str], outer_fence_len: int, wide_openers: set[int]
 ) -> tuple[dict[int, bool | None], list[bool | None]]:
     """Index outer-closer verdicts in linear time for one outer fence length.
 
@@ -1013,7 +1243,7 @@ def _outer_closer_scan(
         # Extraction splits a closer joined to the next opener ("``````shell")
         # into both: the line closes the open block, then opens a tagged one.
         rest = line[outer_fence_len:]
-        joined = bool(_JOINED_FENCE.match(rest))
+        joined = i not in wide_openers and bool(_JOINED_FENCE.match(rest))
         # Extraction also accepts a closer concatenated with a reasoning tag.
         # It closes the outer block but does not open another fenced block.
         thinking_close = rest.startswith(("<think>", "<thinking>"))
@@ -1022,7 +1252,12 @@ def _outer_closer_scan(
             # outer-width fence (or a joined closer) can continue the save.
             if len(fence.group(1)) == outer_fence_len or joined or thinking_close:
                 bare.add(i)
-            if openers:
+            # A bare triple inside a confirmed wide block must not end it
+            # early: a second literal triple would then look like an outer
+            # closer and pull intervening prose into the preceding save.
+            if openers and (
+                openers[-1] not in wide_openers or len(fence.group(1)) == 6
+            ):
                 matching[openers.pop()] = i
         if tag and (joined or _is_valid_lang_tag(tag)):
             openers.append(i)
@@ -1102,6 +1337,10 @@ def _extract_codeblocks(
         )
         for _think_end_tag in ["</thinking>", "</think>"]:
             _search_from = 0
+            # ``markdown`` only changes in the strip branch, which breaks, so
+            # the line split and fence states are reusable across closers.
+            _lines_cache: list[str] | None = None
+            _states_cache: list | None = None
             while True:
                 _think_end = markdown.find(_think_end_tag, _search_from)
                 if _think_end == -1:
@@ -1121,10 +1360,13 @@ def _extract_codeblocks(
                 _gemini_fence_start = None
                 _has_any = False
                 _offset = 0
+                if _states_cache is None or _lines_cache is None:
+                    _lines_cache = markdown.split("\n")
+                    _states_cache = list(
+                        _line_fence_states(markdown, streaming=streaming)
+                    )
                 for _line, (_depth, _delim, _outer) in zip(
-                    markdown.split("\n"),
-                    _line_fence_states(markdown, streaming=streaming),
-                    strict=True,
+                    _lines_cache, _states_cache, strict=True
                 ):
                     if _offset >= _think_end:
                         break
@@ -1161,6 +1403,25 @@ def _extract_codeblocks(
                             _gemini_fence_start = _offset
                     _offset += len(_line) + 1
                 _has_standalone = _standalone_start is not None
+                # With no opener, a closer inside an inline code span is prose
+                # mentioning the tag, not the end of reasoning. Stripping from
+                # offset 0 would delete every tool call before it.
+                _line_start = markdown.rfind("\n", 0, _think_end) + 1
+                _after_tag = _think_end + len(_think_end_tag)
+                _line_end = markdown.find("\n", _after_tag)
+                if _line_end == -1:
+                    _line_end = len(markdown)
+                if (
+                    not _has_any
+                    and _gemini_fence_start is None
+                    and _in_inline_code_span(
+                        markdown[_line_start:_think_end],
+                        markdown[_after_tag:_line_end],
+                        may_continue=streaming and _line_end == len(markdown),
+                    )
+                ):
+                    _search_from = _think_end + 1
+                    continue
                 # Strip if standalone opening exists, concatenated ```<think>
                 # is closed, or there is no real opening tag outside literal
                 # file content (Gemini ```thinking>).
@@ -1230,17 +1491,24 @@ def _extract_codeblocks(
         return
 
     lines = markdown.split("\n")
+    wide_openers = (
+        _wide_fence_openers(lines, streaming=streaming)
+        if "``````" in markdown
+        else set()
+    )
     outer_closer_scans: dict[int, tuple[dict[int, bool | None], list[bool | None]]] = {}
     i = 0
     after_triple_closer = False
 
     while i < len(lines):
-        line = _recover_repeated_closer(lines[i], after_triple_closer)
+        line = _recover_repeated_closer(
+            lines[i], after_triple_closer and i not in wide_openers
+        )
         after_triple_closer = False
 
         # Look for code block start (3+ backticks)
         # Count the backticks at the start of the line
-        fence_match = re.match(r"^(`{3,})", line)
+        fence_match = _match_fence_opener(line)
         if fence_match:
             fence_len = len(fence_match.group(1))
             start_line = i  # Track the starting line number
@@ -1255,7 +1523,10 @@ def _extract_codeblocks(
             # heuristic. After such a guess, a final fence before prose is no
             # longer a trustworthy closer (it may merge several blocks).
             ambiguous_fence_kept = False
-            shell = _ShellFenceState()
+            shell = _ShellFenceState(
+                quoting=_shell_quoting(lang),
+                case_ends=_case_terminators(lines, i, fence_len, lang),
+            )
             # For IPython blocks: track whether we are inside a Python triple-quoted
             # string (``"""`` or ``'''``).  A bare fence inside such a string is
             # literal Python source, not a markdown block delimiter.
@@ -1287,7 +1558,10 @@ def _extract_codeblocks(
                             start=start_line,
                             fence="`" * fence_len,
                         )
-                        lines[i] = rest
+                        # Keep a confirmed wide opener intact when the
+                        # preceding block is missing its own closer.
+                        if i not in wide_openers:
+                            lines[i] = rest
                         reprocess_current_line = True
                         break
 
@@ -1306,7 +1580,7 @@ def _extract_codeblocks(
                         break
 
                 if lang in _SHELL_LANGS:
-                    shell.scan(line, allow_heredoc=lang in _HEREDOC_LANGS)
+                    shell.scan(line, row=i, allow_heredoc=lang in _HEREDOC_LANGS)
                 elif lang in ("ipython", "py"):
                     # Update triple-quoted-string state line-by-line so that
                     # bare fences inside ``"""..."""`` or ``'''...'''`` are
@@ -1463,7 +1737,7 @@ def _extract_codeblocks(
                                             has_closing_fence = True
                                         break
                                     elif (
-                                        re.match(r"^`{3,}", lines[j])
+                                        _match_fence_opener(lines[j])
                                         and len(lines[j].strip()) > 3
                                     ):
                                         # Hit a language-tagged fence before any bare inner fence.
@@ -1488,7 +1762,9 @@ def _extract_codeblocks(
                                     #           bare fence at i IS the outer closer; yield now.
                                     if fence_len not in outer_closer_scans:
                                         outer_closer_scans[fence_len] = (
-                                            _outer_closer_scan(lines, fence_len)
+                                            _outer_closer_scan(
+                                                lines, fence_len, wide_openers
+                                            )
                                         )
                                     outer_has_closer = outer_closer_scans[fence_len][
                                         0
@@ -1554,7 +1830,9 @@ def _extract_codeblocks(
                                     # later bare closer exists, so this one is content.
                                     if fence_len not in outer_closer_scans:
                                         outer_closer_scans[fence_len] = (
-                                            _outer_closer_scan(lines, fence_len)
+                                            _outer_closer_scan(
+                                                lines, fence_len, wide_openers
+                                            )
                                         )
                                     if (
                                         not was_ambiguous
@@ -1664,9 +1942,7 @@ def _extract_codeblocks(
                         # They should NOT start with quotes or other special characters
                         # Examples of valid: python, js, save path/to/file.py, .env
                         # Examples of invalid: ''', "", ===
-                        is_valid_lang = bool(potential_lang) and (
-                            potential_lang[0].isalnum() or potential_lang[0] in "_/.~"
-                        )
+                        is_valid_lang = _is_valid_lang_tag(potential_lang)
                         if is_valid_lang:
                             # This starts a nested block (has valid language tag)
                             nesting_depth += 1

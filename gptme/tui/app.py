@@ -2309,6 +2309,8 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
                 hint = "[y] yes   [n] no   [enter] " + (
                     "yes" if self._confirm_default else "no"
                 )
+                if req.description:
+                    hint += "   [↑/↓] scroll"
             elif req.type == "choice" and options:
                 hint = "[↑/↓ or 1-9] select   [enter] choose   [esc] cancel"
             elif req.type == "multi_choice" and options:
@@ -2317,7 +2319,11 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
                 hint = "[enter] submit   [esc] cancel"
             yield Static(Text(hint), id="confirm-help")
             if req.description:
-                yield Static(Text(req.description), id="confirm-header")
+                if req.type == "confirmation":
+                    with VerticalScroll(id="elicit-preview"):
+                        yield Static(Text(req.description))
+                else:
+                    yield Static(Text(req.description), id="confirm-header")
             if req.type == "choice" and options:
                 # Labels are markup-enabled by default: an option containing
                 # "[bold]x[/bold]" would render differently from its value, and
@@ -2343,7 +2349,12 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
     def on_mount(self) -> None:
         super().on_mount()
         cast("GptmeApp", self.app)._report_program_status("blocked", "question")
-        for widget_id in ("#elicit-choice", "#elicit-multi", "#elicit-input"):
+        for widget_id in (
+            "#elicit-preview",
+            "#elicit-choice",
+            "#elicit-multi",
+            "#elicit-input",
+        ):
             for widget in self.query(widget_id):
                 widget.focus()
         for widget in self.query("#elicit-choice"):
@@ -2354,6 +2365,11 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
                 )
             else:
                 cast(OptionList, widget).highlighted = 0
+
+    def _dock_above_input(self) -> None:
+        # A consent preview needs room to scroll even when the composer wraps.
+        if self.request.type != "confirmation" or not self.request.description:
+            super()._dock_above_input()
 
     def on_unmount(self) -> None:
         super().on_unmount()
@@ -3291,6 +3307,10 @@ class GptmeApp(App):
         height: auto;
         max-height: 20;
         margin: 1 0 0 0;
+    }
+    #elicit-preview {
+        height: 1fr;
+        margin-top: 1;
     }
     #confirm-help {
         color: $text-muted;

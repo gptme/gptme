@@ -2,6 +2,7 @@ import '@testing-library/jest-dom';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { BrowserRouter } from 'react-router-dom';
 import { SidebarIcons } from '../SidebarIcons';
+import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 
 // Mock stores
 jest.mock('@/stores/sidebar', () => ({
@@ -198,5 +199,31 @@ describe('SidebarIcons', () => {
       .getByTestId('toggle-conversations-sidebar')
       .querySelector('span.flex-1');
     expect(chatLabel).toHaveClass('opacity-0');
+  });
+});
+
+describe('SidebarIcons Admin entry', () => {
+  beforeEach(() => {
+    mockLocalStorage.clear();
+    window.history.replaceState(null, '', '/chat');
+    Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+  });
+
+  it('shows the Admin entry by default', () => {
+    renderSidebar();
+    expect(screen.getByRole('button', { name: 'Admin' })).toBeInTheDocument();
+  });
+
+  it('hides the Admin entry when the host sets hideAdminNav', () => {
+    render(
+      <BrowserRouter>
+        <EmbeddedContextProvider hideAdminNav>
+          <SidebarIcons tasks={[]} />
+        </EmbeddedContextProvider>
+      </BrowserRouter>
+    );
+    expect(screen.queryByRole('button', { name: 'Admin' })).not.toBeInTheDocument();
+    // Other entries are untouched
+    expect(screen.getByRole('button', { name: 'Agents' })).toBeInTheDocument();
   });
 });

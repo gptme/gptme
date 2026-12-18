@@ -175,6 +175,7 @@ class TestJobLifecycle:
         killpg.assert_not_called()
         assert not job.is_running()
 
+    @pytest.mark.slow
     @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups only")
     def test_kill_uses_process_group_captured_at_start(self):
         """Termination must not resolve a possibly reused leader PID."""
@@ -242,6 +243,7 @@ class TestOutputCapture:
         stdout, _ = job.get_output()
         assert len(stdout) >= 100_000
 
+    @pytest.mark.slow
     def test_direct_job_spool_keeps_prefix_beyond_buffer(
         self, tmp_path, monkeypatch: pytest.MonkeyPatch
     ):
@@ -268,6 +270,7 @@ class TestOutputCapture:
         assert "Full output" in preview
         assert "not retained" not in preview
 
+    @pytest.mark.slow
     @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups only")
     def test_descendant_holding_pipes_does_not_stall_completion(self):
         """A detached descendant must not suppress the direct child's completion."""
@@ -834,6 +837,7 @@ class TestThreadSafety:
             j._reader_thread.join(timeout=2)
             assert not j._reader_thread.is_alive()
 
+    @pytest.mark.slow
     def test_concurrent_get_output(self):
         """Reading output while writer thread is active should not crash."""
         job = start_background_job(

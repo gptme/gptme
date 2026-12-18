@@ -7,6 +7,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 # Reviewed process-cwd operations. Counts prevent adding calls inside an exception.
@@ -111,6 +113,7 @@ def test_workspace_leaf_import_is_lightweight(tmp_path: Path) -> None:
     assert Path(result.stdout.strip()) == tmp_path.resolve()
 
 
+@pytest.mark.slow
 def test_file_tools_from_hostile_host_cwd(tmp_path: Path) -> None:
     """Run in another process: never chdir the pytest process to test isolation."""
     host = tmp_path / "host"

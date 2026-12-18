@@ -146,6 +146,26 @@ def test_auth_disabled_via_env():
         gptme.server.auth._auth_enabled = original_auth_enabled
 
 
+def test_session_catalog_rejects_anonymous_requests_before_discovery(
+    auth_token, monkeypatch
+):
+    from gptme.server.app import create_app
+
+    def unexpected_provider_lookup():
+        pytest.fail("Catalog resolved its provider before checking authorization")
+
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_external_session_provider", unexpected_provider_lookup
+    )
+
+    with create_app().test_client() as client:
+        response = client.get("/api/v2/session-catalog?days=7")
+
+    assert response.status_code == 401
+    assert response.json is not None
+    assert "error" in response.json
+
+
 def test_health_endpoint_unauthenticated(auth_token):
     """Health endpoint is reachable without credentials even when auth is on.
 

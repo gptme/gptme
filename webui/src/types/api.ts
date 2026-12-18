@@ -80,6 +80,63 @@ export interface ExternalSessionCatalogItem {
   trajectory_path: string;
 }
 
+export type SessionAttributionSource = 'metadata' | 'override' | 'default' | 'unknown';
+
+// One row of the unified native + external catalog (from /api/v2/session-catalog).
+// Identity contract: gptme/server/session_catalog.py (gptme/gptme#5693).
+export interface SessionCatalogItem {
+  source: { key: string; harness: string; session_id: string };
+  // Viewer route, not source identity. External routes carry the discovery window.
+  route: { kind: 'native' | 'external'; id: string; days?: number };
+  harness: string;
+  name: string | null;
+  model: string | null;
+  started_at: string | null;
+  last_activity: string | null;
+  workspace: { path: string | null; source: SessionAttributionSource };
+  agent: { name: string | null; path: string | null; source: SessionAttributionSource };
+  runtime_state: 'running' | 'idle' | 'unknown';
+}
+
+export interface SessionCatalogProvider {
+  name: string;
+  status: 'available' | 'unavailable' | 'error';
+  mode?: string;
+  reason: string | null;
+  truncated: boolean;
+  scan: Record<string, unknown> | null;
+}
+
+export interface SessionCatalogFacets {
+  workspace: Record<string, number>;
+  agent: Record<string, number>;
+  harness: Record<string, number>;
+  kind: Record<string, number>;
+}
+
+export interface SessionCatalogResponse {
+  sessions: SessionCatalogItem[];
+  total: number;
+  offset: number;
+  limit: number;
+  facets: SessionCatalogFacets;
+  providers: SessionCatalogProvider[];
+}
+
+export interface SessionCatalogQuery {
+  background?: boolean;
+  workspace?: string;
+  agent?: string;
+  harness?: string;
+  kind?: 'native' | 'external';
+  limit?: number;
+  offset?: number;
+  days?: number;
+  // Ask the server to re-probe external provider availability (recovery after
+  // an install) instead of serving a cached failed detection.
+  refresh?: boolean;
+}
+
 // Normalized transcript message (see gptme_sessions.transcript.NormalizedMessage)
 export interface NormalizedMessage {
   role: 'user' | 'assistant' | 'system' | 'tool_result';
@@ -211,6 +268,8 @@ export interface InheritedMcpConfig {
   servers: Pick<McpServerConfig, 'name' | 'enabled'>[];
 }
 
+export type ApprovalPolicy = 'ask' | 'session';
+
 export interface ChatConfig {
   chat: {
     name: string | null;
@@ -227,6 +286,8 @@ export interface ChatConfig {
     top_p?: number | null;
     max_tokens?: number | null;
     context_budget?: number | null;
+    // Read-only here: saved tool approval policy, set via setApprovalPolicy.
+    approval_policy?: ApprovalPolicy | null;
   };
   env: Record<string, string>;
   mcp: McpConfig;

@@ -1,4 +1,6 @@
 import { isLocalUrl, withLocalAddressSpace } from '../addressSpace';
+import { isLikelyChromeCorsPna } from '../api';
+import { setLocation } from '@/test-utils/location';
 
 describe('isLocalUrl', () => {
   it.each([
@@ -9,6 +11,8 @@ describe('isLocalUrl', () => {
     'http://192.168.1.100:5700',
     'http://172.16.0.1:5700',
     'http://172.31.255.255:5700',
+    'http://tauri.localhost', // Windows desktop app origin
+    'http://app.dev.localhost:5700',
   ])('returns true for local/private address %s', (url) => {
     expect(isLocalUrl(url)).toBe(true);
   });
@@ -19,6 +23,8 @@ describe('isLocalUrl', () => {
     'https://api.example.com:8080',
     'http://172.15.0.1:5700', // 172.15 is public (outside 172.16-31)
     'http://172.32.0.1:5700', // 172.32 is public
+    'https://notlocalhost.com',
+    'https://localhost.example.com',
   ])('returns false for remote/public address %s', (url) => {
     expect(isLocalUrl(url)).toBe(false);
   });
@@ -84,5 +90,14 @@ describe('withLocalAddressSpace', () => {
     expect((init as RequestInit & { targetAddressSpace?: string }).targetAddressSpace).toBe(
       'loopback'
     );
+  });
+});
+
+describe('isLikelyChromeCorsPna from the Windows desktop origin', () => {
+  it('does not treat http://tauri.localhost as a public origin', () => {
+    // A refused fetch there is a server still starting, not a PNA block:
+    // classifying it as CORS stopped auto-connect on every Windows first run.
+    setLocation('http://tauri.localhost/');
+    expect(isLikelyChromeCorsPna('http://127.0.0.1:5700')).toBe(false);
   });
 });

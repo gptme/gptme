@@ -155,10 +155,22 @@ def _register_core_compaction_hook() -> None:
 def _init_plugins():
     """Discover and initialize all plugins (folder-based + entry-point)."""
     from .plugins import discover_all_plugins
+    from .tools import (
+        _get_available_tools_cache,
+        _set_available_tools_cache,
+        get_available_tools,
+    )
 
     config = get_config()
     folder_paths, enabled = config.get_plugin_config()
     discover_all_plugins(folder_paths=folder_paths or None, enabled_plugins=enabled)
+    # Refresh a pre-discovery snapshot without reconnecting MCP servers. Their
+    # specs retain the existing clients and dynamically loaded server tools.
+    cached = _get_available_tools_cache()
+    if cached is not None:
+        _set_available_tools_cache(
+            [*get_available_tools(include_mcp=False), *(t for t in cached if t.is_mcp)]
+        )
 
 
 def init_model(
@@ -577,6 +589,7 @@ def init_logging(verbose, *, stderr: bool = True, compact: bool = True):
     logging.getLogger("openai").setLevel(logging.INFO)
     # set httpx logging to WARNING
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
     # Apply deduplication filter for OpenTelemetry connection errors

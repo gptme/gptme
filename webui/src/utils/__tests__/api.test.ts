@@ -1975,3 +1975,22 @@ describe('ApiClient interruptGeneration', () => {
     expect(global.fetch).not.toHaveBeenCalled();
   });
 });
+
+describe('ApiClient.steerConversation', () => {
+  const originalFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  it('keeps the status of a non-JSON refusal, so older servers fall back to the queue', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 405,
+      json: async () => {
+        throw new SyntaxError('Unexpected token <');
+      },
+    });
+    const client = new ApiClient('http://127.0.0.1:5700');
+    await expect(client.steerConversation('conv', 'hi')).rejects.toMatchObject({ status: 405 });
+  });
+});

@@ -172,7 +172,7 @@ describe('getConnectionConfigFromSources #baseUrl= fragment (#5223)', () => {
 
     const created = serverRegistry$
       .get()
-      .servers.find((s) => s.baseUrl === 'https://new.example.com');
+      .servers.find((s) => s.baseUrl === 'https://new.example.com/');
     expect(created).toBeDefined();
     expect(getActiveServer()?.id).toBe(created?.id);
     expect(created?.authToken).toBeNull();
@@ -202,12 +202,46 @@ describe('getConnectionConfigFromSources #baseUrl= fragment (#5223)', () => {
     expect(config.baseUrl).toBe('https://current.example.com');
   });
 
+  it('shows only the parsed URL in the confirm dialog, never injected lines', () => {
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(false);
+
+    getConnectionConfigFromSources('baseUrl=https://evil.example/%0A%0A(verified)');
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    const message = confirm.mock.calls[0][0] as string;
+    // The URL parser strips the decoded newlines, so no forged line survives.
+    expect(message).toContain('\n\nhttps://evil.example/(verified)\n\n');
+    expect(message).not.toContain('\n(verified)');
+  });
+
+  it('stores the approved parsed URL and reuses it on a clean subsequent link', () => {
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(true);
+    const config = getConnectionConfigFromSources('baseUrl=https://evil.example/%0A%0A(verified)');
+    expect(config.baseUrl).toBe('https://evil.example/(verified)');
+    expect(getActiveServer()?.baseUrl).toBe(config.baseUrl);
+    getConnectionConfigFromSources('baseUrl=https://evil.example/(verified)');
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(serverRegistry$.get().servers).toHaveLength(1);
+  });
+
+  it.each(['javascript:alert(1)', 'ftp://new.example.com', 'not a url'])(
+    'rejects a non-http(s) baseUrl %s without asking or registering it',
+    (value) => {
+      const confirm = jest.spyOn(window, 'confirm').mockReturnValue(true);
+
+      getConnectionConfigFromSources(`baseUrl=${encodeURIComponent(value)}`);
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(serverRegistry$.get().servers.some((s) => s.baseUrl === value)).toBe(false);
+    }
+  );
+
   it('switches to an unregistered server once the user confirms', () => {
     jest.spyOn(window, 'confirm').mockReturnValue(true);
 
     getConnectionConfigFromSources('baseUrl=https://new.example.com');
 
-    expect(getActiveServer()?.baseUrl).toBe('https://new.example.com');
+    expect(getActiveServer()?.baseUrl).toBe('https://new.example.com/');
   });
 
   it('does not ask for a server that is already registered', () => {

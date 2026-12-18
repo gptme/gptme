@@ -47,6 +47,11 @@ Edit the conversation in your default editor.
 Opens the conversation as TOML in ``$EDITOR``, allowing you to modify, delete, or reorder messages.
 After saving and closing, the edited conversation is loaded.
 
+The pre-edit conversation is preserved in the conversation's ``branches/`` directory
+as ``<branch>-edit-<n>.jsonl`` (for example, ``branches/main-edit-0.jsonl`` for the
+first edit on ``main``). Removing a message from the edited conversation does not
+remove it from that backup.
+
 .. code-block:: text
 
    /edit
@@ -111,6 +116,20 @@ Generate an LLM-powered summary of the conversation.
 .. code-block:: text
 
    /summarize
+
+/btw
+^^^^
+
+Ask a quick side question without derailing the conversation.
+
+.. code-block:: text
+
+   /btw what was the name of that config file again?
+
+The model answers using the current conversation as context, but neither the
+question nor the answer is added to the conversation log, and no tools are
+offered or executed (a tool block in the answer is shown but not run). Useful
+for clarifying something mid-task without polluting the context.
 
 /replay
 ^^^^^^^
@@ -561,6 +580,11 @@ Two strategies are available:
 - **summarize** (default) — LLM-powered: asks the model to produce a ``RESUME.md``
   capturing key decisions, open tasks, and relevant file paths, then starts a fresh
   context from that summary. More thorough but requires a model call.
+  Generic summarization sends attachment paths and recorded text observations,
+  not binary attachment contents, so accumulated screenshots do not inflate the
+  request with base64 data. Originals remain on disk, and attachments in the
+  retained recent history are unchanged. The summary cannot recover visual details
+  that were never described in the transcript; reopen the referenced files when needed.
 
 - **trim** — rule-based: strips old reasoning blocks, truncates massive tool
   results, and compresses long assistant messages. Fast and deterministic; no LLM call.

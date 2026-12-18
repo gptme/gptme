@@ -481,17 +481,32 @@ def run_full_precommit_checks(
         success, failed_check_message = run_precommit_checks(all_files=False)
 
         if not success and failed_check_message:
-            yield Message("system", failed_check_message, quiet=False)
+            yield Message(
+                "system",
+                failed_check_message,
+                quiet=False,
+                metadata={"modification_check": True},
+            )
             # Stop propagation to prevent autocommit from running with failed checks
             yield StopPropagation()
         elif success:
-            yield Message("system", "Pre-commit checks passed", hide=True)
+            yield Message(
+                "system",
+                "Pre-commit checks passed",
+                hide=True,
+                metadata={"precommit_success": True},
+            )
 
     except KeyboardInterrupt:
         raise
     except Exception as e:
         logger.exception(f"Error running pre-commit checks: {e}")
-        yield Message("system", f"Pre-commit check failed: {e}", hide=True)
+        yield Message(
+            "system",
+            f"Pre-commit check failed: {e}",
+            hide=True,
+            metadata={"modification_check": True},
+        )
 
 
 # Tool specification

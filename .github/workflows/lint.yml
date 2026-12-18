@@ -46,6 +46,24 @@ jobs:
         SKIP: mypy
       run: pre-commit run --all-files
 
+  # High-severity GitHub Actions findings (template injection, dangerous
+  # triggers, app-token scope, cache poisoning). Each accepted finding carries
+  # an inline `# zizmor: ignore[rule]` with its reason.
+  zizmor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: astral-sh/setup-uv@v7
+      with:
+        enable-cache: false
+    - name: zizmor (high severity)
+      run: uvx zizmor@1.33.1 --offline --min-severity high --config .github/zizmor.yml .github
+
   typecheck:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -56,6 +74,14 @@ jobs:
         python-version: '3.11'
     - name: Install dependencies
       run: uv sync --extra server --extra browser --extra telemetry --extra dspy --extra tui --frozen
+    - name: Cache mypy
+      uses: actions/cache@v6
+      with:
+        path: .mypy_cache
+        key: mypy-${{ runner.os }}-py311-${{ hashFiles('uv.lock', 'mypy.ini', 'pyproject.toml') }}-${{ github.sha }}
+        restore-keys: |
+          mypy-${{ runner.os }}-py311-${{ hashFiles('uv.lock', 'mypy.ini', 'pyproject.toml') }}-
+          mypy-${{ runner.os }}-py311-
     # The OpenAPI check needs the same install (server extra), so it runs here,
     # in parallel with mypy, instead of in its own job.
     - name: Typecheck and check OpenAPI spec

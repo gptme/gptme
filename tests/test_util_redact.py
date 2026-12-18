@@ -252,3 +252,39 @@ def test_live_literal_does_not_leave_url_password_remainder():
         "GET postgres://admin:[REDACTED]@db/app",
         1,
     )
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "\r\n",
+        "\n",
+        "\r",
+        "\v",
+        "\f",
+        "\x1c",
+        "\x1d",
+        "\x1e",
+        "\x85",
+        "\u2028",
+        "\u2029",
+        "",
+    ],
+)
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("API_KEY=" + VENDOR_KEY, "API_KEY=[REDACTED]"),
+        ("export TOKEN=abc123", "export TOKEN=[REDACTED]"),
+        ("github_token: " + VENDOR_KEY, "github_token: [REDACTED]"),
+        ("https://user:" + URL_PASSWORD + "@host/x", "https://user:[REDACTED]@host/x"),
+    ],
+)
+def test_redaction_preserves_the_original_line_ending(line, expected, ending):
+    """A redacted CRLF (or lone CR) line used to lose its carriage return."""
+    assert redact_secrets_from_text(line + ending) == expected + ending
+    # A neighbouring untouched line keeps its own ending as well.
+    assert (
+        redact_secrets_from_text(f"{line}{ending or chr(10)}plain\r\n")
+        == f"{expected}{ending or chr(10)}plain\r\n"
+    )

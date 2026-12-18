@@ -9,6 +9,15 @@ A fancy web UI for [gptme][gptme].
 - **Multi-backend**: connect to multiple servers simultaneously and see all conversations in a unified view
 - Read bundled demo conversations without running gptme locally (useful for sharing)
 
+### Reviewing messages during a voice call
+
+With an operator-enabled sidecar, a proposed session message follows the call
+as you browse. Verify the operator, host, target and text before choosing
+**Queue message**. A queued note may not have been read yet. If the connection
+drops before confirmation, check the target session before retrying.
+
+![Voice message review panel with a synthetic target](docs/voice-session-review.png)
+
 ## Deployment Modes
 
 The web UI is used in several different configurations:
@@ -117,6 +126,26 @@ interface ConversationSummary {
   // ... existing fields
 }
 ```
+
+## Host analytics events
+
+The web UI has no analytics and sends nothing anywhere. A page that embeds it in
+its own window (such as gptme.ai) can listen for `gptme:analytics` events on
+`window` and forward the ones it wants:
+
+```ts
+window.addEventListener('gptme:analytics', (e) => {
+  const { event, properties } = (e as CustomEvent).detail;
+});
+```
+
+| Event                        | Properties                                                                                                                                                                 |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tool_confirmation_resolved` | `conversation_id`, `tool`, `decision` (`accept_once` \| `accept_turn` \| `accept_session` \| `skip` \| `edit`), `approval_source` (`prompt` \| `turn` \| `session_policy`) |
+| `user_message_sent`          | `conversation_id`, `has_files`, `new_conversation`, `source` (`composer` \| `queue` \| `seed` \| `retry`)                                                                  |
+
+Properties never contain message content, tool arguments or file contents. See
+`src/lib/hostAnalytics.ts` for the exact semantics.
 
 ## Tech stack
 

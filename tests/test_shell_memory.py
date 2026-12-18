@@ -210,6 +210,7 @@ _WORKER = (
 )
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "command",
     [

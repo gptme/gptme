@@ -6,11 +6,19 @@
  * connection state and demo mode.
  */
 import '@testing-library/jest-dom';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import type { Message } from '@/types/conversation';
 import type { ExecutingTool, PendingElicitation } from '@/stores/conversations';
+import {
+  rightSidebarActiveTab$,
+  rightSidebarVisible$,
+  selectedStep$,
+  stepGroupMembers$,
+} from '@/stores/sidebar';
 import { ConversationContent } from '../ConversationContent';
+import { EXECUTING_CARD_DELAY_MS } from '../InlineToolExecution';
 import { CONNECTION_GRACE_MS } from '@/hooks/useConnectionStatus';
 
 // Control how many items the virtualizer "renders" (simulates viewport size).
@@ -99,7 +107,7 @@ const secondaryCheckConnection = jest.fn().mockResolvedValue(true);
 // Minimal ConversationState observable for the component to reach the banner
 function makeConversationState() {
   return observable({
-    loadError: null,
+    loadError: null as string | null,
     data: {
       log: [] as Message[],
       logdir: 'demo/test',
@@ -138,6 +146,8 @@ function makeConversationState() {
 }
 
 const mockConversation$ = makeConversationState();
+// Per-conversationId overrides, so a test can put one split pane in an error view.
+const mockConversationOverrides: Record<string, ReturnType<typeof makeConversationState>> = {};
 
 // Allow tests to control which server IDs are "registered" in the server registry.
 const mockGetClientForServer = jest.fn((serverId?: string) => {
@@ -245,8 +255,8 @@ jest.mock('@/hooks/useModels', () => ({
 }));
 
 jest.mock('@/hooks/useConversation', () => ({
-  useConversation: () => ({
-    conversation$: mockConversation$,
+  useConversation: (conversationId: string) => ({
+    conversation$: mockConversationOverrides[conversationId] ?? mockConversation$,
     retryLoad: jest.fn(),
     sendMessage: jest.fn(),
     retryMessage: jest.fn(),
@@ -313,6 +323,122 @@ jest.mock('@tanstack/react-query', () => ({
 }));
 
 // --- Tests ---
+
+describe('unavailable conversation recovery', () => {
+  it('can enter and leave the load-error view without changing hook order', () => {
+    mockConversation$.set(makeConversationState().peek());
+    mockNavigate.mockClear();
+    window.history.replaceState(null, '', '/chat/demo%2Ftest');
+    render(<ConversationContent conversationId="demo/test" />);
+    act(() => mockConversation$.loadError.set('Conversation not found'));
+    expect(screen.getByText('Conversation not found')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/chat');
+    act(() => mockConversation$.loadError.set(null));
+    expect(screen.queryByText('Conversation not found')).not.toBeInTheDocument();
+  });
+});
+
+describe('pane activation after load recovery', () => {
+  beforeEach(() => {
+    mockConversation$.set(makeConversationState().peek());
+  });
+
+  it.each([false, true])(
+    'activates exactly one recovered split pane (initially mounted: %s)',
+    (initiallyMounted) => {
+      if (!initiallyMounted) mockConversation$.loadError.set('Load failed');
+      render(
+        <>
+          <ConversationContent conversationId="demo/left" />
+          <ConversationContent conversationId="demo/right" />
+        </>
+      );
+      if (initiallyMounted) {
+        act(() => mockConversation$.loadError.set('Load failed'));
+      }
+      expect(document.querySelectorAll('[data-conversation-pane]')).toHaveLength(0);
+
+      act(() => mockConversation$.loadError.set(null));
+      const panes = document.querySelectorAll('[data-conversation-pane]');
+      expect(panes).toHaveLength(2);
+      expect(document.querySelectorAll('[data-conversation-pane-active="true"]')).toHaveLength(1);
+      expect(panes[0]).toHaveAttribute('data-conversation-pane-active', 'true');
+
+      // The real isActivePane callback must now route keyboard shortcuts to one pane.
+      fireEvent.keyDown(document.body, { key: 'f', ctrlKey: true });
+      expect(screen.getAllByRole('textbox')).toHaveLength(1);
+      expect(panes[0].querySelector('[data-search-input]')).not.toBeNull();
+      expect(panes[1].querySelector('[data-search-input]')).toBeNull();
+    }
+  );
+
+  it('keeps the active pane active while it shows a load error', () => {
+    const leftState$ = makeConversationState();
+    leftState$.set(makeConversationState().peek());
+    mockConversationOverrides['demo/left'] = leftState$;
+    try {
+      render(
+        <>
+          <ConversationContent conversationId="demo/left" />
+          <ConversationContent conversationId="demo/right" />
+        </>
+      );
+      const [left, right] = Array.from(document.querySelectorAll('[data-conversation-pane]'));
+      expect(left).toHaveAttribute('data-conversation-pane-active', 'true');
+
+      // Left (active) pane swaps to its error view; only the right <main> stays attached.
+      act(() => leftState$.loadError.set('Load failed'));
+      expect(document.querySelectorAll('[data-conversation-pane]')).toHaveLength(1);
+
+      // The right pane must not inherit shortcuts/approvals as the "lone" pane.
+      fireEvent.keyDown(document.body, { key: 'f', ctrlKey: true });
+      expect(right.querySelector('[data-search-input]')).toBeNull();
+
+      // Once the left pane recovers it is still the active one.
+      act(() => leftState$.loadError.set(null));
+      const panes = document.querySelectorAll('[data-conversation-pane]');
+      expect(panes).toHaveLength(2);
+      expect(panes[0]).toHaveAttribute('data-conversation-pane-active', 'true');
+      expect(panes[1]).not.toHaveAttribute('data-conversation-pane-active');
+    } finally {
+      delete mockConversationOverrides['demo/left'];
+    }
+  });
+
+  it('routes shortcuts to exactly one pane after StrictMode effect replay', () => {
+    render(
+      <StrictMode>
+        <ConversationContent conversationId="demo/left" />
+        <ConversationContent conversationId="demo/right" />
+      </StrictMode>
+    );
+    fireEvent.keyDown(document.body, { key: 'f', ctrlKey: true });
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-conversation-pane-active="true"]')).toHaveLength(1);
+  });
+
+  it('hands ownership to the surviving pane before a split is reopened', () => {
+    const left = render(<ConversationContent conversationId="demo/left" />);
+    const right = render(<ConversationContent conversationId="demo/right" />);
+    const survivingPane = right.container.querySelector('[data-conversation-pane]');
+    left.unmount();
+    render(<ConversationContent conversationId="demo/new" />);
+
+    expect(document.querySelector('[data-conversation-pane-active="true"]')).toBe(survivingPane);
+    fireEvent.keyDown(document.body, { key: 'f', ctrlKey: true });
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    expect(survivingPane?.querySelector('[data-search-input]')).not.toBeNull();
+  });
+
+  it('does not steal activation from an existing pane when another pane mounts', () => {
+    const left = render(<ConversationContent conversationId="demo/left" />);
+    const activePane = left.container.querySelector('[data-conversation-pane]');
+    render(<ConversationContent conversationId="demo/right" />);
+    expect(document.querySelectorAll('[data-conversation-pane-active="true"]')).toHaveLength(1);
+    expect(document.querySelector('[data-conversation-pane-active="true"]')).toBe(activePane);
+  });
+});
 
 function renderComponent() {
   return render(<ConversationContent conversationId="demo/test" />);
@@ -502,6 +628,78 @@ describe('group turns setting', () => {
     view.unmount();
   });
 
+  it('opens a step group in the side panel without growing the transcript', () => {
+    mockStepRoles = new Map([
+      [0, { type: 'group-start', groupId: 0, count: 1, tools: [] }],
+      [1, { type: 'tool-result', groupId: 0 }],
+    ]);
+    act(() => {
+      mockConversation$.data.log.set([
+        message('assistant', 'Working'),
+        message('system', 'Tool result'),
+      ]);
+    });
+    selectedStep$.set(null);
+    rightSidebarActiveTab$.set(null);
+
+    const view = renderComponent();
+    expect(document.querySelectorAll('[data-index]')).toHaveLength(1);
+
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: /step/i }));
+    });
+    // Panel opened, transcript row count (scroll height driver) unchanged.
+    expect(selectedStep$.get()).toEqual({ conversationId: 'demo/test', groupId: 0 });
+    expect(rightSidebarActiveTab$.get()).toBe('step');
+    expect(document.querySelectorAll('[data-index]')).toHaveLength(1);
+
+    view.unmount();
+  });
+
+  it('keeps shared step membership until the last split view unmounts', async () => {
+    mockStepRoles = new Map([
+      [0, { type: 'group-start', groupId: 0, count: 1, tools: [] }],
+      [1, { type: 'tool-result', groupId: 0 }],
+    ]);
+    mockConversation$.data.log.set([
+      message('assistant', 'Working'),
+      message('system', 'Tool result'),
+    ]);
+    const first = renderComponent();
+    const second = renderComponent();
+    expect(stepGroupMembers$['demo/test'].get()).toEqual({ 0: [0, 1] });
+    first.unmount();
+    expect(stepGroupMembers$['demo/test'].get()).toEqual({ 0: [0, 1] });
+    second.unmount();
+    // Last-view cleanup waits for same-commit responsive/StrictMode remounts.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(stepGroupMembers$['demo/test'].get()).toBeUndefined();
+  });
+
+  it('only marks the step pressed while its panel is visible', () => {
+    mockStepRoles = new Map([
+      [0, { type: 'group-start', groupId: 0, count: 1, tools: [] }],
+      [1, { type: 'tool-result', groupId: 0 }],
+    ]);
+    mockConversation$.data.log.set([
+      message('assistant', 'Working'),
+      message('system', 'Tool result'),
+    ]);
+    const view = renderComponent();
+    const button = screen.getByRole('button', { name: /step/i });
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    act(() => rightSidebarActiveTab$.set('workspace'));
+    expect(button).toHaveAttribute('aria-pressed', 'false');
+    act(() => rightSidebarActiveTab$.set('step'));
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    act(() => rightSidebarVisible$.set(false));
+    expect(button).toHaveAttribute('aria-pressed', 'false');
+    view.unmount();
+  });
+
   it('discards expansion state when grouping is turned off and back on', () => {
     // Index 0 is the group header; index 1 is the collapsed tool-result row.
     mockStepRoles = new Map([
@@ -521,7 +719,7 @@ describe('group turns setting', () => {
 
     // Expand the group → the collapsed tool-result row appears.
     act(() => {
-      fireEvent.click(screen.getByRole('button', { name: /step/i }));
+      fireEvent.click(screen.getByRole('button', { name: /step/i }), { shiftKey: true });
     });
     expect(document.querySelectorAll('[data-index]')).toHaveLength(2);
 
@@ -1075,10 +1273,11 @@ describe('virtual message list', () => {
 // bottom and sets autoScrollAborted = true, silently killing auto-scroll for
 // the remainder of the tool run.
 describe('scroll stability during tool execution (gptme#3440)', () => {
-  const makeExecutingTool = () => ({
+  // Running long enough for its card to be up (see EXECUTING_CARD_DELAY_MS).
+  const makeExecutingTool = (startedAt = Date.now() - EXECUTING_CARD_DELAY_MS) => ({
     id: 'tool-1',
     tooluse: { tool: 'shell', args: [], content: 'ls -la' },
-    startedAt: Date.now(),
+    startedAt,
     partialOutput: '',
   });
 
@@ -1099,6 +1298,32 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
     // The card header text appears when executingTool is set
     expect(screen.getByText(/running/i)).toBeInTheDocument();
     expect(screen.getByText(/shell/i)).toBeInTheDocument();
+  });
+
+  it('scrolls to the executing card again when it appears after the show delay', () => {
+    jest.useFakeTimers();
+    mockConversation$.data.log.set([message('user', 'Run it'), message('assistant', 'Sure')]);
+    renderComponent();
+
+    act(() => {
+      mockConversation$.executingTool.set(makeExecutingTool(Date.now()));
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    expect(screen.queryByText(/running/i)).not.toBeInTheDocument();
+    mockScrollToIndex.mockClear();
+
+    act(() => {
+      jest.advanceTimersByTime(EXECUTING_CARD_DELAY_MS + 50);
+    });
+    expect(screen.getByText(/running/i)).toBeInTheDocument();
+    expect(mockScrollToIndex).toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.objectContaining({ align: 'end' })
+    );
+
+    jest.useRealTimers();
   });
 
   it('InlineToolExecution is absent when executingTool$ is null', () => {
@@ -1362,6 +1587,301 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
     });
     expect(mockScrollToIndex).not.toHaveBeenCalled();
 
+    jest.useRealTimers();
+  });
+});
+
+describe('floating composer clearance (gptme-cloud#1474)', () => {
+  // jsdom has no ResizeObserver; capture each observer so a test can fire it
+  // the way the browser does after the composer's height changes.
+  let observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
+  const originalResizeObserver = globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    mockConversation$.set(makeConversationState().peek());
+    observers = [];
+    globalThis.ResizeObserver = class {
+      private entry: { callback: ResizeObserverCallback; targets: Element[] };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, targets: [] };
+        observers.push(this.entry);
+      }
+      observe(target: Element) {
+        this.entry.targets.push(target);
+      }
+      unobserve() {}
+      disconnect() {
+        this.entry.targets = [];
+      }
+    } as unknown as typeof ResizeObserver;
+  });
+
+  afterEach(() => {
+    globalThis.ResizeObserver = originalResizeObserver;
+  });
+
+  function resizeComposer(composer: HTMLElement, height: number) {
+    Object.defineProperty(composer, 'offsetHeight', { configurable: true, get: () => height });
+    act(() => {
+      for (const o of observers) {
+        if (o.targets.includes(composer)) o.callback([], {} as ResizeObserver);
+      }
+    });
+  }
+
+  it('reserves room for the composer by its measured height, not a fixed 10rem', () => {
+    const { container, getByTestId } = renderComponent();
+    const pane = container.querySelector<HTMLElement>('[data-conversation-pane]')!;
+    const spacer = getByTestId('composer-spacer');
+
+    // The spacer and the composer both read the pane's measured height.
+    expect(spacer.getAttribute('style')).toContain('var(--composer-height');
+
+    resizeComposer(getByTestId('floating-composer'), 480);
+    expect(pane.style.getPropertyValue('--composer-height')).toBe('480px');
+
+    resizeComposer(getByTestId('floating-composer'), 120);
+    expect(pane.style.getPropertyValue('--composer-height')).toBe('120px');
+  });
+
+  it('keeps a reader at the bottom pinned to the bottom when the composer grows', () => {
+    mockConversation$.data.log.set([message('user', 'hello'), message('assistant', 'world')]);
+    const { getByTestId } = renderComponent();
+    const viewport = getByTestId('message-scroll-viewport');
+
+    let scrollHeight = 600;
+    let scrollTop = 200; // 600 - 400: at the bottom
+    Object.defineProperty(viewport, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 400 });
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    });
+
+    const composer = getByTestId('floating-composer');
+    // The grown spacer adds 320px of scrollable height.
+    Object.defineProperty(composer, 'offsetHeight', { configurable: true, get: () => 480 });
+    const pane = viewport.closest<HTMLElement>('[data-conversation-pane]')!;
+    const setProperty = pane.style.setProperty.bind(pane.style);
+    jest.spyOn(pane.style, 'setProperty').mockImplementation((name, value, priority) => {
+      setProperty(name, value, priority);
+      if (name === '--composer-height') scrollHeight = 920;
+    });
+
+    resizeComposer(composer, 480);
+    expect(scrollTop).toBe(520);
+  });
+
+  it('leaves a reader who scrolled up where they are', () => {
+    mockConversation$.data.log.set([message('user', 'hello'), message('assistant', 'world')]);
+    const { getByTestId } = renderComponent();
+    const viewport = getByTestId('message-scroll-viewport');
+
+    let scrollTop = 50; // well above the bottom (200)
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, get: () => 600 });
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 400 });
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    });
+
+    resizeComposer(getByTestId('floating-composer'), 480);
+    expect(scrollTop).toBe(50);
+  });
+
+  it('keeps auto-scroll on when sending a long draft shrinks the composer mid-scroll', () => {
+    jest.useFakeTimers();
+    mockConversation$.data.log.set([message('user', 'hello'), message('assistant', 'world')]);
+    const { getByTestId } = renderComponent();
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+
+    const viewport = getByTestId('message-scroll-viewport');
+    const composer = getByTestId('floating-composer');
+    const pane = viewport.closest<HTMLElement>('[data-conversation-pane]')!;
+    // A tall draft: composer 368px, spacer 368px, reader at the bottom.
+    let scrollHeight = 900;
+    let scrollTop = 500;
+    Object.defineProperty(viewport, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 400 });
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      // The browser clamps scrollTop when the content gets shorter.
+      get: () => Math.min(scrollTop, scrollHeight - 400),
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    });
+    const setProperty = pane.style.setProperty.bind(pane.style);
+    jest.spyOn(pane.style, 'setProperty').mockImplementation((name, value, priority) => {
+      setProperty(name, value, priority);
+      // The spacer falls from 368px to its 160px floor.
+      if (name === '--composer-height' && value === '120px') scrollHeight = 692;
+    });
+
+    // Sending clears the textarea. The composer shrinks after scrollToBottom
+    // took its snapshot and before its next frame checks for a user scroll.
+    mockScrollToIndex.mockImplementationOnce(() => resizeComposer(composer, 120));
+    act(() => {
+      mockConversation$.data.log.push(message('user', 'a very long draft'));
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    expect(mockScrollToIndex).toHaveBeenCalled();
+
+    // The reply streams in: auto-scroll must still follow it.
+    mockScrollToIndex.mockClear();
+    act(() => {
+      mockConversation$.data.log.push(message('assistant', 'streamed reply'));
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    expect(mockScrollToIndex).toHaveBeenCalled();
+
+    jest.useRealTimers();
+  });
+
+  it('stops observing the composer when the pane unmounts', () => {
+    const { getByTestId, unmount } = renderComponent();
+    const composer = getByTestId('floating-composer');
+    expect(observers.some((o) => o.targets.includes(composer))).toBe(true);
+    unmount();
+    expect(observers.some((o) => o.targets.includes(composer))).toBe(false);
+  });
+});
+
+describe('turn minimap jump vs streaming auto-scroll', () => {
+  beforeEach(() => {
+    mockConversation$.set(makeConversationState().peek());
+    mockConversation$.data.log.set([
+      message('user', 'first question'),
+      message('assistant', 'first answer'),
+      message('user', 'second question'),
+      message('assistant', 'second answer'),
+    ]);
+  });
+
+  it('a jump cancels a queued streamed scroll frame instead of snapping back to the tail', () => {
+    // Regression test for the Greptile/AI-review P1 on gptme#6428: a streamed
+    // update queues a bottom-scroll frame just before the user clicks a tick.
+    // The frame's callback snapshotted the post-jump position and scrolled back
+    // to the tail unless the jump cancels it and rechecks the abort flag.
+    jest.useFakeTimers();
+    const { getByTestId, getAllByTestId } = renderComponent();
+    const viewport = getByTestId('message-scroll-viewport');
+
+    // Tall conversation, reader at the tail.
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, get: () => 3000 });
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 800 });
+    let scrollTop = 2200;
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    });
+
+    // Drain the initial-mount scroll frame.
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    scrollTop = 2200;
+
+    // A streamed token queues a bottom-scroll frame, then the user jumps to the
+    // first turn before that frame runs.
+    act(() => {
+      mockConversation$.data.log[3].content.set('second answer, still streaming');
+    });
+
+    const ticks = getAllByTestId('minimap-tick');
+    expect(ticks.length).toBeGreaterThan(1);
+    act(() => {
+      fireEvent.click(ticks[0]);
+    });
+    scrollTop = 500; // where the jump landed
+
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+
+    // The queued frame must not have scrolled back to the tail (2200).
+    expect(scrollTop).toBe(500);
+    jest.useRealTimers();
+  });
+
+  it('only the ticks capture pointer events, so the rest of the strip scrolls and selects', () => {
+    // The nav spans the pane's left edge and is not a descendant of the scroll
+    // viewport; if it took pointer events, wheel and clicks over the empty rail
+    // would never reach the conversation (AI-review P2 on gptme#6428).
+    const { getByTestId } = renderComponent();
+    const nav = getByTestId('conversation-minimap');
+    expect(nav.className).toContain('pointer-events-none');
+    expect(within(nav).getByRole('toolbar').className).toContain('pointer-events-auto');
+  });
+
+  it('a jump also wins over a bottom-scroll frame already in flight, even if the tail grew', () => {
+    // AI-review P1 on gptme#6428: scrollToBottom snapshots scrollTop (2200), then
+    // the tail grows and the user jumps to a row at 2400. 2400 is not below the
+    // snapshot, so the in-flight frame's regression check passed and it snapped
+    // the viewport back to the bottom.
+    jest.useFakeTimers();
+    const { getByTestId, getAllByTestId } = renderComponent();
+    const viewport = getByTestId('message-scroll-viewport');
+    let scrollHeight = 3000;
+    Object.defineProperty(viewport, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 800 });
+    let scrollTop = 2200;
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    scrollTop = 2200;
+
+    // A streamed token: the queued frame runs scrollToBottom (snapshot 2200),
+    // which leaves its inner frame pending.
+    act(() => {
+      mockConversation$.data.log[3].content.set('second answer, still streaming');
+    });
+    act(() => {
+      jest.advanceTimersByTime(16);
+    });
+
+    // The tail grows and the user jumps before the inner frame runs.
+    scrollHeight = 3400;
+    act(() => {
+      fireEvent.click(getAllByTestId('minimap-tick')[0]);
+    });
+    scrollTop = 2400; // where the jump landed
+
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    expect(scrollTop).toBe(2400);
     jest.useRealTimers();
   });
 });

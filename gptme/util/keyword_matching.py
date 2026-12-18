@@ -55,7 +55,15 @@ def _keyword_to_pattern(keyword: str) -> re.Pattern[str] | None:
     return _keyword_to_pattern_cached(keyword.lower().strip())
 
 
-@lru_cache(maxsize=4096)
+# Lesson matching scans the corpus cyclically. If it outgrows either LRU,
+# entries are evicted before reuse and every scan recompiles them. Non-ASCII
+# messages send even literal keywords through the regex path. Keep bounded
+# headroom for large corpora (~3k lessons / ~2k patterns).
+_KEYWORD_CACHE_SIZE = 16384
+_PATTERN_CACHE_SIZE = 2048
+
+
+@lru_cache(maxsize=_KEYWORD_CACHE_SIZE)
 def _keyword_to_pattern_cached(keyword: str) -> re.Pattern[str]:
     """Internal cached implementation - receives normalized keyword."""
     if "*" in keyword:
@@ -91,7 +99,7 @@ def _compile_pattern(pattern: str) -> re.Pattern[str] | None:
     return _compile_pattern_cached(pattern.strip())
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=_PATTERN_CACHE_SIZE)
 def _compile_pattern_cached(pattern: str) -> re.Pattern[str] | None:
     """Internal cached implementation - receives normalized pattern."""
     try:

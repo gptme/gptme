@@ -16,6 +16,8 @@ def reasoning_effort_levels(model: ModelMeta) -> list[str]:
             "opus-4-7" in name
             or "opus-4-8" in name
             or "opus-5-5" in name
+            or "sonnet-5-5" in name
+            or "haiku-5-5" in name
             or "fable-5" in name
         ):
             return ["low", "medium", "high", "xhigh", "max"]

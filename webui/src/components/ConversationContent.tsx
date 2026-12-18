@@ -6,12 +6,23 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ChatMessage, isSystemErrorContent } from './ChatMessage';
 import { MergedUserMessage } from './MergedUserMessage';
 import { mergeUserRuns } from '@/utils/messageUtils';
+import { deriveTurnTicks, turnPreview, type TurnTick } from '@/utils/turnMinimap';
+import { ConversationMinimap } from './ConversationMinimap';
 import { ChatInput, type ChatOptions } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
+import { ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { useConversation } from '@/hooks/useConversation';
 import { BranchIndicator } from './BranchIndicator';
 import { computeForkPoints } from '@/utils/branchUtils';
-import { buildStepRoles, type StepRole } from '@/utils/stepGrouping';
+import { buildStepRoles, groupMemberIndices, type StepRole } from '@/utils/stepGrouping';
+import {
+  openStepInPanel,
+  selectedStep$,
+  stepGroupMembers$,
+  retainStepGroupView,
+  rightSidebarActiveTab$,
+  rightSidebarVisible$,
+} from '@/stores/sidebar';
 import type { Message } from '@/types/conversation';
 
 import { InlineToolConfirmation } from './InlineToolConfirmation';
@@ -25,7 +36,7 @@ import { useApi } from '@/contexts/ApiContext';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useModels } from '@/hooks/useModels';
-import { chatRoute } from '@/utils/routes';
+import { appRoute, chatRoute } from '@/utils/routes';
 import { AlertTriangle, ArrowDown, ChevronUp, RefreshCw, WifiOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { isDemoMode } from '@/utils/connectionConfig';
@@ -38,11 +49,18 @@ interface Props {
   isReadOnly?: boolean;
 }
 
+// Which ConversationContent instance owns keyboard shortcuts. Kept outside the DOM so a
+// pane that swaps to a loading/error view (its <main> detaches) stays the active pane
+// instead of handing shortcuts and tool approvals to the remaining split pane.
+let activePaneOwner: symbol | null = null;
+const mountedPanes = new Map<symbol, () => void>();
+
 export const ConversationContent: FC<Props> = ({ conversationId, serverId, isReadOnly }) => {
   const {
     conversation$,
     retryLoad,
     sendMessage,
+    steerMessage,
     retryMessage,
     editMessage,
     deleteMessage,
@@ -71,7 +89,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const shouldFocus$ = useObservable(false);
   // Store the previous conversation ID to detect changes
   const prevConversationIdRef = useRef<string | null>(null);
-  const paneRef = useRef<HTMLElement>(null);
+  const paneRef = useRef<HTMLElement | null>(null);
+  const paneOwnerRef = useRef<symbol>(Symbol('conversation-pane'));
 
   const { api, connectionConfig, connect, getClient } = useApi();
   // When a conversation's server is removed from the registry, getClient(serverId) silently
@@ -97,6 +116,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     const pane = paneRef.current;
     if (!pane) return;
 
+    activePaneOwner = paneOwnerRef.current;
     document
       .querySelectorAll<HTMLElement>('[data-conversation-pane-active="true"]')
       .forEach((activePane) => {
@@ -108,18 +128,26 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   }, []);
 
   const isActivePane = useCallback(() => {
-    const pane = paneRef.current;
-    if (!pane) return false;
-
-    const activePane = document.querySelector<HTMLElement>(
-      '[data-conversation-pane-active="true"]'
-    );
-    if (activePane) {
-      return activePane === pane;
-    }
+    if (!paneRef.current) return false;
+    if (activePaneOwner) return activePaneOwner === paneOwnerRef.current;
 
     return document.querySelectorAll('[data-conversation-pane]').length <= 1;
   }, []);
+
+  // Transfer ownership on unmount, not when <main> temporarily detaches for an error.
+  useEffect(() => {
+    const owner = paneOwnerRef.current;
+    mountedPanes.set(owner, activatePane);
+    if (!activePaneOwner) activatePane();
+    return () => {
+      mountedPanes.delete(owner);
+      if (activePaneOwner === owner) {
+        const nextPane = mountedPanes.entries().next().value;
+        activePaneOwner = nextPane?.[0] ?? null;
+        nextPane?.[1]();
+      }
+    };
+  }, [activatePane]);
 
   // Fetch user identity for the conversation's server (cached on the client).
   // ChatMessage reads userInfo$ from getClient(serverId), so a secondary
@@ -191,20 +219,18 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     return () => window.removeEventListener('keydown', handleSearchKeyDown);
   }, [isActivePane, searchVisible$]);
 
-  useEffect(() => {
-    const pane = paneRef.current;
-    if (!pane) return;
-
-    if (!document.querySelector('[data-conversation-pane-active="true"]')) {
-      activatePane();
-    }
-
-    return () => {
-      if (pane.dataset.conversationPaneActive === 'true') {
-        pane.removeAttribute('data-conversation-pane-active');
+  // The pane can mount after a loading/error view, without this component remounting.
+  const attachPane = useCallback(
+    (pane: HTMLElement | null) => {
+      paneRef.current?.removeAttribute('data-conversation-pane-active');
+      paneRef.current = pane;
+      // A pane that was active before its <main> detached reclaims the marker on re-attach.
+      if (pane && (!activePaneOwner || activePaneOwner === paneOwnerRef.current)) {
+        activatePane();
       }
-    };
-  }, [activatePane]);
+    },
+    [activatePane]
+  );
 
   const firstNonSystemIndex$ = useObservable(() => {
     return conversation$?.get()?.data?.log?.findIndex((msg) => msg.role !== 'system') ?? 0;
@@ -299,6 +325,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
 
     if (!messageCount) {
       stepRoles$.set({});
+      stepGroupMembers$[conversationId].set({});
       return;
     }
 
@@ -306,6 +333,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     const messages = conversation$?.data.log.peek() as Message[] | undefined;
     if (!messages?.length) {
       stepRoles$.set({});
+      stepGroupMembers$[conversationId].set({});
       return;
     }
 
@@ -324,11 +352,16 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // rows subscribe to stepRoles$[absoluteIndex] and only re-render on their key changing.
     if (!doGroupTurns) {
       stepRoles$.set({});
+      stepGroupMembers$[conversationId].set({});
       return;
     }
     const roles = buildStepRoles(messages as Message[], isHidden, logOffset);
     stepRoles$.set(Object.fromEntries(roles) as Record<number, StepRole>);
+    stepGroupMembers$[conversationId].set(groupMemberIndices(roles));
   });
+
+  // Split panes share membership; only the last view may remove it.
+  useEffect(() => retainStepGroupView(conversationId), [conversationId]);
 
   // Create a ref for the scroll container
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -338,6 +371,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const expandedGroups = use$(expandedGroups$);
   const logOffsetValue = use$(() => conversation$?.logOffset?.get() ?? 0);
   const stepRolesValue = use$(stepRoles$);
+  const selectedStepValue = use$(selectedStep$);
+  const stepPanelVisible = use$(
+    () => rightSidebarVisible$.get() && rightSidebarActiveTab$.get() === 'step'
+  );
 
   // Virtualize only rows that can render content. Hidden messages otherwise
   // reserve their estimate until ResizeObserver measures a zero-height wrapper,
@@ -443,6 +480,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // The inner rAF checks that its captured gen still matches before clearing
   // isAutoScrolling$, so an older cycle cannot kill a newer one mid-flight.
   const scrollGenRef = useRef(0);
+  // Bumped by each minimap jump so in-flight bottom-scroll frames can stand down.
+  const jumpGenRef = useRef(0);
 
   // Observable for if the conversation is auto-scrolling
   const isAutoScrolling$ = useObservable(false);
@@ -453,6 +492,47 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // Observable for if the user is scrolled away from the bottom
   // (used to show the scroll-to-bottom button)
   const isScrolledUp$ = useObservable(false);
+
+  // The composer floats over the bottom of the message list and grows with a
+  // long draft (the textarea alone reaches 400px). Publish its measured height
+  // on the pane as --composer-height so the bottom spacer and scroll-to-bottom
+  // button clear it; a fixed spacer let a tall composer cover the last
+  // messages with no way to scroll them into view (gptme-cloud#1474).
+  // Written straight to the DOM, so typing does not re-render the message list.
+  const composerObserverRef = useRef<ResizeObserver | null>(null);
+  // Running total of scrollTop moves caused by composer resizes. Sending a long
+  // draft shrinks the composer and spacer, which lowers scrollTop; scrollToBottom
+  // subtracts this so it does not read that move as the user scrolling up.
+  const composerScrollShiftRef = useRef(0);
+  const composerRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      composerObserverRef.current?.disconnect();
+      composerObserverRef.current = null;
+      if (!el || typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(() => {
+        const pane = paneRef.current;
+        if (!pane) return;
+        const container = scrollContainerRef.current;
+        // Measure before the spacer changes: a reader at the bottom stays at
+        // the bottom, so the newest message rises above the grown composer.
+        const scrollTopBefore = container?.scrollTop ?? 0;
+        const wasAtBottom =
+          !!container && container.scrollHeight - scrollTopBefore - container.clientHeight <= 1;
+        pane.style.setProperty('--composer-height', `${el.offsetHeight}px`);
+        if (container) {
+          if (wasAtBottom) {
+            container.scrollTop = container.scrollHeight - container.clientHeight;
+          }
+          // Reading scrollTop here also catches the browser clamping it when
+          // a shrinking spacer pulls the bottom up past the viewport.
+          composerScrollShiftRef.current += container.scrollTop - scrollTopBefore;
+        }
+      });
+      observer.observe(el);
+      composerObserverRef.current = observer;
+    },
+    [paneRef, scrollContainerRef]
+  );
 
   // Reset the autoScrollAborted flag when generation is complete or starts again
   useObserveEffect(conversation$?.isGenerating, () => {
@@ -470,11 +550,15 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // the newest cycle reaches the true bottom, causing onScroll to classify
     // the ongoing programmatic scroll as manual and abort auto-scroll.
     const gen = ++scrollGenRef.current;
+    const jumpGen = jumpGenRef.current;
     // Snapshot position before programmatic scroll.  scrollToIndex only moves the
     // viewport downward (toward the last item); if scrollTop drops below this value
     // in the first rAF, the user dragged the viewport up while isAutoScrolling$
     // blocked onScroll — honour their position instead of snapping to the bottom.
     const scrollTopSnapshot = scrollContainerRef.current?.scrollTop ?? 0;
+    // Composer resizes move scrollTop without the user (gptme-cloud#1474);
+    // discount those moves when comparing against the snapshot.
+    const composerShiftAtSnapshot = composerScrollShiftRef.current;
     // scrollToIndex ensures the last virtual item is rendered before measuring.
     virtualizerRef.current.scrollToIndex(count - 1, { align: 'end' });
     // A second rAF scrolls the container to its true bottom so elements below
@@ -483,11 +567,18 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // onScroll handler does not mistake the intermediate position for a manual
     // scroll and abort auto-scroll.
     requestAnimationFrame(() => {
+      // A minimap jump after this frame was queued wins: do not snap to the
+      // bottom over it, even when the tail grew past the snapshot.
+      if (jumpGenRef.current !== jumpGen) {
+        if (scrollGenRef.current === gen) isAutoScrolling$.set(false);
+        return;
+      }
       const container = scrollContainerRef.current;
       if (container) {
         // If scrollTop regressed below where we started, the user scrolled up
         // during the isAutoScrolling$ lock window.  Abort without snapping.
-        if (container.scrollTop < scrollTopSnapshot) {
+        const composerShift = composerScrollShiftRef.current - composerShiftAtSnapshot;
+        if (container.scrollTop - composerShift < scrollTopSnapshot) {
           autoScrollAborted$.set(true);
           if (scrollGenRef.current === gen) isAutoScrolling$.set(false);
           return;
@@ -510,6 +601,53 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     });
   }, [autoScrollAborted$, isAutoScrolling$, scrollContainerRef]);
 
+  // Turn minimap: one tick per user row. Roles of rendered rows do not change
+  // while streaming, so ticks only recompute when the row list does.
+  const minimapTicks = useMemo(
+    () =>
+      deriveTurnTicks(
+        visibleMessageIndices,
+        (index) => conversation$?.data.log[index]?.peek()?.role === 'user'
+      ),
+    [conversation$, visibleMessageIndices]
+  );
+  const getMinimapPreview = useCallback(
+    (tick: TurnTick) =>
+      turnPreview(
+        (conversation$?.data.log.peek() ?? []) as Message[],
+        userRunsRef.current.get(tick.logIndex) ?? [tick.logIndex],
+        settings.showHiddenMessages
+      ),
+    [conversation$, settings.showHiddenMessages]
+  );
+  const jumpToTurn = useCallback(
+    (tick: TurnTick) => {
+      // A streamed update may have queued a bottom-scroll frame a moment ago.
+      // Cancel it before jumping: its callback would run after this call,
+      // snapshot the jumped position and scroll straight back to the tail.
+      if (scrollRAFRef.current !== null) {
+        cancelAnimationFrame(scrollRAFRef.current);
+        scrollRAFRef.current = null;
+      }
+      jumpGenRef.current++;
+      // Abort synchronously so no log update between the jump and its settle
+      // frame can schedule another scroll to the tail.
+      autoScrollAborted$.set(true);
+      virtualizerRef.current.scrollToIndex(tick.virtualIndex, { align: 'start' });
+      // Settle the scroll flags from where the jump landed, as onScroll does. A
+      // jump that lands at the tail (or does not move) must not leave streaming
+      // auto-scroll aborted or the scroll-to-bottom button showing.
+      requestAnimationFrame(() => {
+        const el = scrollContainerRef.current;
+        if (!el) return;
+        const atBottom = Math.abs(el.scrollHeight - (el.scrollTop + el.clientHeight)) <= 1;
+        autoScrollAborted$.set(!atBottom);
+        isScrolledUp$.set(!atBottom);
+      });
+    },
+    [autoScrollAborted$, isScrolledUp$, scrollContainerRef]
+  );
+
   // Auto-scroll when the conversation is updated (e.g., streaming response).
   // Cancel any pending rAF before scheduling a new one so rapid log updates
   // (one per streaming token) collapse to at most one scroll per animation frame
@@ -521,6 +659,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       }
       scrollRAFRef.current = requestAnimationFrame(() => {
         scrollRAFRef.current = null;
+        // Re-check inside the frame: a manual scroll or a minimap jump can land
+        // between scheduling and this callback, and without the recheck the
+        // queued scrollToBottom would override it.
+        if (autoScrollAborted$.get()) return;
         scrollToBottom();
       });
     }
@@ -542,6 +684,13 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       });
     }
   });
+  // The card itself appears only after a show delay, so follow it again then.
+  const followExecutingCard = useCallback(() => {
+    if (autoScrollAborted$.peek()) return;
+    requestAnimationFrame(() => {
+      if (!autoScrollAborted$.peek()) scrollToBottom();
+    });
+  }, [autoScrollAborted$, scrollToBottom]);
 
   // Scroll to bottom when switching conversations so the latest response is visible
   useEffect(() => {
@@ -755,17 +904,28 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     await confirmTool('auto', { count });
   };
 
-  // When no-confirm mode is on, silently auto-confirm any pending tool without showing the dialog.
-  const AUTO_CONFIRM_ALL = 999999;
-  const pendingToolId = use$(() => conversation$?.pendingTool.get()?.id ?? null);
-  useEffect(() => {
-    if (pendingToolId && settings.noConfirmMode) {
-      void handleAutoConfirmTool(AUTO_CONFIRM_ALL);
+  // Session-wide approval is saved server-side per conversation (gptme/gptme#5695),
+  // so it survives turns, reconnects and restarts and never leaks to another chat.
+  const approvalPolicy = use$(
+    () => conversation$?.chatConfig.get()?.chat?.approval_policy ?? 'ask'
+  );
+  const [policyUpdating, setPolicyUpdating] = useState(false);
+
+  const handleAcceptSession = async () => {
+    await serverClient.setApprovalPolicy(conversationId, 'session');
+    await confirmTool('confirm', { decision: 'accept_session' });
+  };
+
+  const handleRevokeSession = async () => {
+    setPolicyUpdating(true);
+    try {
+      await serverClient.setApprovalPolicy(conversationId, 'ask');
+    } catch (error) {
+      console.error('Error revoking session tool approval:', error);
+    } finally {
+      setPolicyUpdating(false);
     }
-    // Safe to omit handleAutoConfirmTool: confirmTool reads pendingTool fresh from the
-    // observable store on each call, so a stale closure does not cause incorrect behaviour.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingToolId, settings.noConfirmMode]);
+  };
 
   const handleScrollToBottom = () => {
     const count = visibleMessageIndicesRef.current.length;
@@ -882,6 +1042,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     return () => clearInterval(interval);
   }, [connectionStatus, reconnectRetryInMs, conversation$]);
 
+  const isScrolledUp = use$(isScrolledUp$);
+
   if (!conversation$) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -901,6 +1063,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             <RefreshCw className="mr-2 h-4 w-4" />
             Retry
           </Button>
+          <Button variant="ghost" size="sm" onClick={() => navigate(appRoute('/chat'))}>
+            New chat
+          </Button>
         </div>
       </div>
     );
@@ -908,7 +1073,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
 
   return (
     <main
-      ref={paneRef}
+      ref={attachPane}
       data-conversation-pane
       className="relative flex h-full flex-col"
       onFocus={activatePane}
@@ -956,6 +1121,12 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           )}
         </div>
       )}
+
+      <ConversationMinimap
+        ticks={minimapTicks}
+        getPreview={getMinimapPreview}
+        onJump={jumpToTurn}
+      />
 
       <div
         className="flex-1 overflow-y-auto"
@@ -1031,8 +1202,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           {virtualizer.getVirtualItems().map((virtualItem) => {
             const index = visibleMessageIndices[virtualItem.index];
             // Guard against count/log getting briefly out of sync.
+            // Indexing an observable array always returns a proxy: check the value.
             const msg$ = conversation$?.data.log[index];
-            if (!msg$) return null;
+            if (!msg$?.peek()) return null;
 
             // absoluteIndex is the position in the full conversation (server-space).
             // All server-bound operations and index-keyed maps use absoluteIndex.
@@ -1121,7 +1293,21 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                   steps={stepRole.steps}
                   isExpanded={expandedGroups.has(stepRole.groupId)}
                   onToggle={() => toggleGroup(stepRole.groupId)}
-                />
+                  onOpenInPanel={() => openStepInPanel(conversationId, stepRole.groupId)}
+                  isSelected={
+                    stepPanelVisible &&
+                    selectedStepValue?.conversationId === conversationId &&
+                    selectedStepValue.groupId === stepRole.groupId
+                  }
+                >
+                  {stepRole.viewed && (
+                    <ViewedImageThumbnails
+                      images={stepRole.viewed}
+                      conversationId={conversationId}
+                      serverId={serverId}
+                    />
+                  )}
+                </CollapsedStepGroup>
               ) : null;
 
             if (stepRole?.type === 'group-start' && !expandedGroups.has(stepRole.groupId)) {
@@ -1139,7 +1325,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
 
             const baseUrl = connectionConfig.baseUrl.replace(/\/+$/, '');
             const agentAvatarUrl = conversation$.data.agent?.avatar?.peek()
-              ? `${baseUrl}/api/v2/conversations/${conversationId}/agent/avatar`
+              ? `${baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/agent/avatar`
               : undefined;
             const agentName = conversation$.data.agent?.name?.peek();
             const agentColor = conversation$.data.agent?.color?.peek();
@@ -1217,16 +1403,37 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           })}
         </div>
 
-        {/* Inline Tool Confirmation — hidden when no-confirm mode is active */}
-        {!settings.noConfirmMode && (
-          <InlineToolConfirmation
-            pendingTool$={conversation$?.pendingTool}
-            onConfirm={handleConfirmTool}
-            onEdit={handleEditTool}
-            onSkip={handleSkipTool}
-            onAuto={handleAutoConfirmTool}
-          />
+        {/* Effective approval policy, revocable at any time (also mid-generation) */}
+        {approvalPolicy === 'session' && !isReadOnly && (
+          <div className="mx-auto max-w-3xl px-4 md:px-12">
+            <div
+              className="flex items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
+              data-testid="approval-policy-indicator"
+            >
+              <span>Tools are auto-approved for this conversation.</span>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-6 px-2 text-xs"
+                onClick={handleRevokeSession}
+                disabled={policyUpdating}
+              >
+                Ask again
+              </Button>
+            </div>
+          </div>
         )}
+
+        {/* Inline Tool Confirmation */}
+        <InlineToolConfirmation
+          pendingTool$={conversation$?.pendingTool}
+          onConfirm={handleConfirmTool}
+          onEdit={handleEditTool}
+          onSkip={handleSkipTool}
+          onAuto={handleAutoConfirmTool}
+          onAcceptSession={isReadOnly ? undefined : handleAcceptSession}
+          isActivePane={isActivePane}
+        />
 
         {/* Agent question (elicit tool): text, choice, form, ... */}
         {!isReadOnly && (
@@ -1239,27 +1446,40 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         )}
 
         {/* Inline Tool Execution */}
-        <InlineToolExecution executingTool$={conversation$?.executingTool} />
+        <InlineToolExecution
+          executingTool$={conversation$?.executingTool}
+          onShown={followExecutingCard}
+        />
 
         {/* Tool completion badge — briefly shows after tool finishes */}
         <ToolCompletionBadge lastCompletedTool$={conversation$?.lastCompletedTool} />
 
-        {/* Add padding at the bottom to account for the floating input */}
-        <div className="mb-40" />
+        {/* Reserve room for the floating composer: never less than the old
+            fixed 10rem, and as tall as the composer once a long draft grows it. */}
+        <div
+          data-testid="composer-spacer"
+          aria-hidden="true"
+          style={{ height: 'max(10rem, var(--composer-height, 0px))' }}
+        />
       </div>
 
       {/* Scroll-to-bottom button — appears when user scrolls up from bottom */}
-      {use$(isScrolledUp$) && (
+      {isScrolledUp && (
         <button
           onClick={handleScrollToBottom}
-          className="absolute bottom-44 right-6 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/50 bg-background/90 text-muted-foreground shadow-md transition-colors hover:bg-accent hover:text-accent-foreground"
+          style={{ bottom: 'calc(max(10rem, var(--composer-height, 0px)) + 1rem)' }}
+          className="absolute right-6 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/50 bg-background/90 text-muted-foreground shadow-md transition-colors hover:bg-accent hover:text-accent-foreground"
           aria-label="Scroll to bottom"
         >
           <ArrowDown className="h-4 w-4" />
         </button>
       )}
 
-      <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-background via-background/80 to-transparent">
+      <div
+        ref={composerRef}
+        data-testid="floating-composer"
+        className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-background via-background/80 to-transparent"
+      >
         <div className="mx-auto max-w-2xl p-4">
           {/* In flow, not absolute: an overlay covered the queued-message badge and
               its inline editor and swallowed clicks on Save while reconnecting. */}
@@ -1289,6 +1509,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             serverId={serverId}
             onSend={handleSendMessage}
             onInterrupt={interruptGeneration}
+            onSteer={steerMessage}
             isReadOnly={isReadOnly}
             defaultModel={defaultModel || undefined}
             autoFocus$={shouldFocus$}

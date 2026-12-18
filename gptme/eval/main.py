@@ -4,6 +4,8 @@ Evals for code generation tools.
 Inspired by a document by Anton Osika and Axel Theorell.
 """
 
+from __future__ import annotations
+
 import csv
 import importlib.util
 import json
@@ -14,24 +16,16 @@ import subprocess
 import sys
 import tempfile
 from collections import defaultdict
-from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import cast, get_args
+from typing import TYPE_CHECKING, cast, get_args
 
 import click
-import multiprocessing_logging
-from tabulate import tabulate
 
-from ..config import get_config
-from ..llm.models import get_model
-from ..message import len_tokens
-from ..tools import ToolFormat
 from ..util.git_cmd import GIT_CMD
-from .run import run_evals
-from .suites import suites, tests_default, tests_default_ids, tests_map
 from .types import (
+    TOOL_FORMATS,
     CaseResult,
     EvalResult,
     EvalSpec,
@@ -40,14 +34,82 @@ from .types import (
     get_effective_format,
 )
 
-# Configure logging, including fully-qualified module names
-logging.basicConfig(
-    level=logging.INFO,
-    # helpful in debugging: %(processName)s
-    format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
-)
-logging.getLogger("httpx").setLevel(logging.WARNING)
+if TYPE_CHECKING:
+    from collections.abc import Generator
+
+    from ..tools import ToolFormat
+
 logger = logging.getLogger(__name__)
+
+
+def configure_logging() -> bool:
+    """Configure root logging for the ``gptme-eval`` CLI and its workers.
+
+    Logging policy: entry points own logging configuration; importing
+    ``gptme.eval`` or any of its submodules must not touch the root logger.
+    This is called from :func:`main` (``gptme-eval`` / ``python -m gptme.eval``)
+    and from explicitly opted-in eval workers (``execute`` / ``act_process``).
+    Spawn and forkserver workers never call ``main()``, so they need that
+    opt-in to restore CLI logging. Returns whether the CLI owns logging;
+    existing host handlers disable worker configuration as well.
+    Applies INFO level with fully-qualified logger names, and quiets
+    ``httpx`` to WARNING when this function is the one installing handlers.
+    ``logging.basicConfig`` is a no-op if the root logger already has handlers,
+    so an embedding application's setup wins — including its ``httpx`` level.
+
+    The handler is bound to ``sys.__stderr__`` rather than the current
+    ``sys.stderr``: embedders such as ``click.testing.CliRunner`` temporarily
+    swap ``sys.stderr`` for a capture buffer and then discard it. Binding to
+    that buffer would leave the root logger writing later records into a dead
+    stream, losing them once the invocation returns.
+
+    Other entry points configure their own logging: ``gptme-dspy`` in its group
+    callback (``-v`` for DEBUG), ``gptme-eval-swebench`` at import of its CLI
+    module, while ``gptme-eval-trends`` and ``gptme-eval-tbench`` only write
+    user-facing output via ``print``/``click.echo``.
+    """
+    already_configured = bool(logging.getLogger().handlers)
+    logging.basicConfig(
+        level=logging.INFO,
+        # helpful in debugging: %(processName)s
+        format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
+        stream=sys.__stderr__,
+    )
+    if not already_configured:
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+    return not already_configured
+
+
+# Heavy dependencies are resolved on first call so that `gptme-eval --help`
+# does not load the model registry, config, eval runner/agents or the suites.
+# They stay module-level names because tests patch them on this module; type
+# checkers see the real signatures.
+if TYPE_CHECKING:
+    from ..config import get_config
+    from ..llm.models import get_model
+    from ..message import len_tokens
+    from .run import run_evals
+else:
+
+    def get_config(*args, **kwargs):
+        from ..config import get_config as _get_config
+
+        return _get_config(*args, **kwargs)
+
+    def get_model(*args, **kwargs):
+        from ..llm.models import get_model as _get_model
+
+        return _get_model(*args, **kwargs)
+
+    def len_tokens(*args, **kwargs):
+        from ..message import len_tokens as _len_tokens
+
+        return _len_tokens(*args, **kwargs)
+
+    def run_evals(*args, **kwargs):
+        from .run import run_evals as _run_evals
+
+        return _run_evals(*args, **kwargs)
 
 
 def in_docker() -> bool:
@@ -172,14 +234,22 @@ def docker_reexec(argv: list[str]) -> None:
         os.chmod(env_file_path, 0o600)
         env_file_args = ["--env-file", env_file_path]
 
+    # Resolve relative overrides against the caller's cwd, as write_results does.
+    # Mount the selected host directory at a stable path inside the container.
+    results_dir = Path(
+        os.environ.get("EVAL_RESULTS_DIR", str(Path(git_root) / "eval_results"))
+    ).resolve()
+
     # Construct docker run command
     docker_cmd = [
         "docker",
         "run",
         "--rm",
         *env_file_args,
+        "-e",
+        "EVAL_RESULTS_DIR=/app/eval_results",
         "-v",
-        f"{git_root}/eval_results:/app/eval_results",
+        f"{results_dir}:/app/eval_results",
         "-v",
         f"{git_root}:/app",
         "-w",
@@ -216,6 +286,8 @@ project_dir = Path(__file__).parent.parent.parent
 
 
 def sort_tests(test_names):
+    from .suites import tests_map  # deferred
+
     # sorts a list of test names by the order they appear in the default tests
     return sorted(
         test_names,
@@ -231,6 +303,8 @@ def resolve_eval_names(eval_names: list[str]) -> list[EvalSpec]:
 
     Raises ValueError if an eval name is not found.
     """
+    from .suites import suites, tests_map  # deferred
+
     evals: list[EvalSpec] = []
     for eval_name in eval_names:
         if eval_name == "all":
@@ -263,6 +337,8 @@ def resolve_eval_names(eval_names: list[str]) -> list[EvalSpec]:
 
 def print_available_tests():
     """Print available eval suites and their tests."""
+    from .suites import suites, tests_default_ids  # deferred
+
     default_names = set(tests_default_ids)
     total_tests = 0
 
@@ -293,6 +369,8 @@ def print_available_tests():
 
 def list_available_tests_json() -> dict:
     """Return available eval suites and tests as a JSON-serializable dict."""
+    from .suites import suites, tests_default_ids  # deferred
+
     default_names = set(tests_default_ids)
     suites_data = []
     total = 0
@@ -357,6 +435,8 @@ def print_model_results(model_results: dict[ModelConfig, list[EvalResult]]):
 
 
 def print_model_results_table(model_results: dict[ModelConfig, list[EvalResult]]):
+    from tabulate import tabulate  # deferred: only needed to print tables
+
     test_names = sort_tests(
         {result.name for results in model_results.values() for result in results}
     )
@@ -393,6 +473,8 @@ def print_model_results_table(model_results: dict[ModelConfig, list[EvalResult]]
 
 
 def aggregate_and_display_results(result_files: list[str]):
+    from tabulate import tabulate  # deferred: only needed to print tables
+
     all_results: dict[ModelConfig, dict[str, dict]] = {}
     for file in result_files:
         for config, model_results in read_results_from_csv(file).items():
@@ -474,7 +556,7 @@ def aggregate_and_display_results(result_files: list[str]):
 )
 @click.option(
     "--tool-format",
-    type=click.Choice(get_args(ToolFormat)),
+    type=click.Choice(TOOL_FORMATS),
     help="Tool format to use. Can also be specified per model with @format.",
 )
 @click.option(
@@ -548,6 +630,13 @@ def aggregate_and_display_results(result_files: list[str]):
     is_flag=True,
     help="Disable lesson auto-inclusion during eval runs (for no-context baselines).",
 )
+@click.option(
+    "--system",
+    "system_prompt",
+    default=None,
+    help="Base system prompt for gptme agents [full|full-noexamples|short|<custom>]. "
+    "Defaults to 'full'. Use a separate EVAL_RESULTS_DIR per value to compare arms.",
+)
 def main(
     eval_names_or_result_files: list[str],
     _model: list[str],
@@ -566,6 +655,7 @@ def main(
     trend_days: int = 90,
     adversarial: bool = False,
     no_lessons: bool = False,
+    system_prompt: str | None = None,
 ):
     """
     Run evals for gptme.
@@ -575,6 +665,8 @@ def main(
 
     Output from evals will be captured, unless a single eval is run, and saved to the results directory.
     """
+    cli_logging = configure_logging()
+
     if leaderboard:
         results_dir = Path(
             os.environ.get("EVAL_RESULTS_DIR", project_dir / "eval_results")
@@ -684,7 +776,7 @@ def main(
 
         # No format specified (or @ was part of model name): use provided default or test all formats
         formats: list[ToolFormat] = (
-            [cast(ToolFormat, tool_format)]
+            [cast("ToolFormat", tool_format)]
             if tool_format
             else ["markdown", "xml", "tool"]
         )
@@ -823,6 +915,8 @@ def main(
             )
 
     if not evals_to_run:
+        from .suites import tests_default  # deferred
+
         evals_to_run = tests_default
 
     if not json_output:
@@ -837,6 +931,8 @@ def main(
             include_user_context=user_context,
             adversarial=adversarial,
             no_lessons=no_lessons,
+            system_prompt=system_prompt,
+            cli_logging=cli_logging,
         )
     if not json_output:
         print("=== Finished ===")
@@ -871,6 +967,8 @@ def _multiprocessing_logging() -> Generator[None, None, None]:
     and strip ``exc_info`` from every later record before other handlers see it.
     Scope the wrappers to the eval run and restore the original handlers after.
     """
+    import multiprocessing_logging  # deferred: only needed while evals run
+
     root = logging.getLogger()
     before = list(root.handlers)
     multiprocessing_logging.install_mp_handler(root)
@@ -940,13 +1038,13 @@ def read_results_from_csv(filename: str) -> dict[ModelConfig, list[EvalResult]]:
 
             if tool_format:
                 # New format: separate columns
-                if tool_format not in get_args(ToolFormat):
+                if tool_format not in TOOL_FORMATS:
                     logger.warning(
                         f"Unknown tool format '{tool_format}' in CSV, skipping row"
                     )
                     continue
                 config = ModelConfig(
-                    model=model_name, tool_format=cast(ToolFormat, tool_format)
+                    model=model_name, tool_format=cast("ToolFormat", tool_format)
                 )
                 test_dir = results_dir / model_name / tool_format / row["Test"]
                 if not test_dir.exists():

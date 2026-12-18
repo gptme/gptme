@@ -51,6 +51,7 @@ async def settle(app, pilot):
         await asyncio.sleep(0.01)
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.parametrize("when", ["before-mount", "active", "idle"])
 async def test_completion_wakes_once_preserving_draft(tmp_path, monkeypatch, when):
@@ -250,6 +251,7 @@ async def test_modal_defers_wake_and_unmount_unsubscribes(tmp_path, monkeypatch)
     assert not any("after-exit" in m.content for m in manager.log)
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_final_worker_exit_window_and_interrupt(tmp_path, monkeypatch):
     """Queue in the worker's last instruction, then retry only after context exit."""
@@ -391,6 +393,7 @@ async def test_progress_waits_for_originating_branch(tmp_path, monkeypatch):
             _subagents.remove(child)
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_real_confirmation_defers_completion(tmp_path, monkeypatch):
     from gptme.tools.base import ToolUse

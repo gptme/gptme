@@ -131,13 +131,21 @@ def has_pending_owned_work(logdir: Path, branch: str | None = None) -> bool:
 
     A child caches its result just before enqueueing it, so a still-alive
     owned thread/process counts as pending even when its result is cached.
+    A subprocess's launcher/monitor thread also counts: it can still be
+    collecting and notifying the result after the process has exited.
+    When a branch is specified, only count children whose results it can receive.
     """
-    if has_owned_completion(logdir, branch) or unfinished_owned_subagents(logdir):
+    if has_owned_completion(logdir, branch):
         return True
     parent = Path(logdir).resolve()
     with _subagents_lock:
         snapshot = list(_subagents)
-    return any(_same(sa.parent_logdir, parent) and sa.is_running() for sa in snapshot)
+    return any(
+        _same(sa.parent_logdir, parent)
+        and (branch is None or (sa.parent_branch or "main") == branch)
+        and (sa.is_running() or (sa.thread is not None and sa.thread.is_alive()))
+        for sa in snapshot
+    )
 
 
 @dataclass

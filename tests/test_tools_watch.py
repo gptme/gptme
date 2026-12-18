@@ -227,6 +227,7 @@ def test_until_bounds_output_before_retaining_it(monkeypatch, fd):
     assert peak < 4 * 1024 * 1024
 
 
+@pytest.mark.slow
 def test_until_waits_for_exit_after_output_eof(monkeypatch):
     monkeypatch.setattr(_watch_mod, "_deliver", lambda *_: None)
     command = "exec " + shlex.join(
@@ -594,6 +595,7 @@ def test_run_honors_timeout(tmp_path: Path):
     assert "expired" in w.events[-1]
 
 
+@pytest.mark.slow
 def test_run_reaps_child_after_sigkill_on_timeout(tmp_path: Path):
     """A child ignoring SIGTERM is reaped on explicit timeout, not on EOF."""
     import os
@@ -651,6 +653,7 @@ def test_run_reaps_child_after_sigkill_on_timeout(tmp_path: Path):
         t.join(timeout=3)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("returncode", [0, 7])
 def test_run_waits_for_exit_after_stdout_eof(tmp_path: Path, returncode: int):
     """EOF is not permission to terminate quiet work after two seconds."""
@@ -1279,6 +1282,7 @@ def test_tmux_invalid_pattern_is_valueerror(tmp_path: Path):
         _watch_cli("tmux sess --pattern '['", tmp_path)
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(not hasattr(__import__("os"), "fork"), reason="requires fork")
 @pytest.mark.parametrize("with_deadline", [False, True])
 def test_run_exits_when_grandchild_holds_pipe(tmp_path: Path, with_deadline: bool):

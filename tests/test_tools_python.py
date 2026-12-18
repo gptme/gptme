@@ -242,8 +242,8 @@ def test_make_plot_artifacts_new_file(tmp_path):
     """A file present in *after* but not *before* produces a descriptor."""
     path = tmp_path / "plot.png"
     path.write_bytes(b"")
-    before: dict[Path, float] = {}
-    after = {path: path.stat().st_mtime}
+    before: dict[Path, tuple[int, int]] = {}
+    after = {path: (path.stat().st_mtime_ns, path.stat().st_size)}
     artifacts = _make_plot_artifacts(before, after)
     assert len(artifacts) == 1
     assert artifacts[0]["kind"] == "image"
@@ -253,21 +253,21 @@ def test_make_plot_artifacts_new_file(tmp_path):
 
 
 def test_make_plot_artifacts_modified_file(tmp_path):
-    """A file whose mtime changed produces a descriptor."""
+    """A file whose signature changed produces a descriptor."""
     path = tmp_path / "plot.png"
     path.write_bytes(b"v1")
-    before = {path: 1000.0}
-    after = {path: 2000.0}
+    before = {path: (1000, 2)}
+    after = {path: (2000, 2)}
     artifacts = _make_plot_artifacts(before, after)
     assert len(artifacts) == 1
 
 
 def test_make_plot_artifacts_unchanged_file(tmp_path):
-    """A file with the same mtime in before and after → no descriptor."""
+    """A file with the same signature in before and after → no descriptor."""
     path = tmp_path / "old.png"
     path.write_bytes(b"")
-    mtime = path.stat().st_mtime
-    snap = {path: mtime}
+    st = path.stat()
+    snap = {path: (st.st_mtime_ns, st.st_size)}
     assert _make_plot_artifacts(snap, snap) == []
 
 
@@ -281,12 +281,13 @@ def test_make_plot_artifacts_mime_types(tmp_path):
         "e.gif": "image/gif",
         "f.pdf": "application/pdf",
     }
-    before: dict[Path, float] = {}
-    after: dict[Path, float] = {}
+    before: dict[Path, tuple[int, int]] = {}
+    after: dict[Path, tuple[int, int]] = {}
     for name in cases:
         p = tmp_path / name
         p.write_bytes(b"")
-        after[p] = p.stat().st_mtime
+        st = p.stat()
+        after[p] = (st.st_mtime_ns, st.st_size)
     artifacts = _make_plot_artifacts(before, after)
     by_path = {Path(a["path"]).name: a["mime_type"] for a in artifacts}
     for name, expected_mime in cases.items():
@@ -395,6 +396,7 @@ from gptme.message import Message
     assert "not-a-message" in msgs[0].content
 
 
+@pytest.mark.slow
 def test_cap_output_large_stdout():
     """Test that huge stdout is truncated with head+tail shown."""
     from gptme.tools.python import _cap_output
@@ -410,6 +412,7 @@ def test_cap_output_large_stdout():
     assert capped.endswith("xxx")  # tail preserved
 
 
+@pytest.mark.slow
 def test_cap_output_spills_full_output_to_tool_outputs(tmp_path):
     """Dropped bytes must stay recoverable: full text saved, marker names the file."""
     from types import SimpleNamespace
@@ -430,6 +433,7 @@ def test_cap_output_spills_full_output_to_tool_outputs(tmp_path):
     assert len(capped.encode("utf-8")) <= _DEFAULT_MAX_OUTPUT_BYTES
 
 
+@pytest.mark.slow
 def test_cap_output_survives_surrogate_in_saved_path(tmp_path):
     """A logdir with an undecodable filename byte (surrogateescape) must not
     break the marker sizing: the preview and pointer still come back."""
@@ -445,6 +449,7 @@ def test_cap_output_survives_surrogate_in_saved_path(tmp_path):
     assert "full output saved to" in capped
 
 
+@pytest.mark.slow
 def test_cap_output_without_logdir_keeps_plain_marker():
     from unittest.mock import patch
 
@@ -457,6 +462,7 @@ def test_cap_output_without_logdir_keeps_plain_marker():
     assert "saved" not in capped
 
 
+@pytest.mark.slow
 def test_cap_output_survives_spill_failure(tmp_path):
     """A failing save must not break the truncation it accompanies."""
     from types import SimpleNamespace
@@ -486,6 +492,7 @@ def test_cap_output_small_output():
     assert _cap_output(small) == small
 
 
+@pytest.mark.slow
 def test_cap_output_multibyte_chars():
     """Byte cap must count bytes, not characters — 5M four-byte chars = ~20 MiB."""
     from gptme.tools.python import _DEFAULT_MAX_OUTPUT_BYTES, _cap_output
@@ -498,6 +505,7 @@ def test_cap_output_multibyte_chars():
     assert "omitted" in capped
 
 
+@pytest.mark.slow
 def test_teeio_truncation_marker():
     """TeeIO must add an omission marker when it silently drops output past the cap."""
     import io
@@ -522,6 +530,7 @@ def test_teeio_truncation_marker():
     )
 
 
+@pytest.mark.slow
 def test_teeio_spills_overflow_to_tool_outputs(tmp_path):
     """Bytes past the capture cap stream to disk; the marker names the file."""
     import io
@@ -642,6 +651,7 @@ def test_teeio_without_logdir_has_no_spill_pointer():
     assert "saved" not in captured
 
 
+@pytest.mark.slow
 def test_teeio_single_oversized_write_keeps_head():
     """One write crossing the cap must keep the part that fits, not drop it all."""
     import io
@@ -671,6 +681,7 @@ def test_cap_output_and_teeio_accept_lone_surrogates():
     assert tee.get_captured() == s
 
 
+@pytest.mark.slow
 def test_cap_output_result_within_cap():
     """Truncated output (marker included) must not exceed the byte cap."""
     from gptme.tools.python import _DEFAULT_MAX_OUTPUT_BYTES, _cap_output
@@ -694,6 +705,7 @@ def test_teeio_write_reports_full_length_when_truncating():
 
 # Run timeout delivery outside coverage's thread+greenlet C tracer: it can
 # swallow SetAsyncExc during sliced sleep, including on Python 3.12.
+@pytest.mark.slow
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process handling")
 @pytest.mark.parametrize(
     "code",
@@ -812,6 +824,7 @@ def test_cap_output_redacts_secrets_in_small_output():
     assert "hello" in capped
 
 
+@pytest.mark.slow
 def test_cap_output_redacts_secrets_before_spilling_to_tool_outputs(tmp_path):
     """The retained file must be the same redacted representation as the preview.
 
@@ -1215,3 +1228,18 @@ def test_teeio_spill_line_limit_at_eof(monkeypatch, tmp_path, length):
         assert "overlong line omitted" not in saved
     else:
         assert saved.endswith("[... overlong line omitted before redaction ...]\n")
+
+
+def test_snapshot_images_sees_same_tick_overwrite(tmp_path):
+    """An overwrite that keeps st_mtime_ns (coarse-mtime FS) must still register."""
+    import os
+
+    path = tmp_path / "plot.png"
+    path.write_bytes(b"v1")
+    ts = 1_800_000_000_000_000_000
+    os.utime(path, ns=(ts, ts))
+    before = _snapshot_images(tmp_path)
+    path.write_bytes(b"version-two")  # different size, identical timestamp
+    os.utime(path, ns=(ts, ts))
+    artifacts = _make_plot_artifacts(before, _snapshot_images(tmp_path))
+    assert [a["path"] for a in artifacts] == [str(path)]

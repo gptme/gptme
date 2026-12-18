@@ -311,7 +311,9 @@ class TestAutocommitOnMessageComplete:
         manager.log = ["msg1", "msg2"]
         list(autocommit_on_message_complete(manager))
 
-        mock_check.assert_called_once_with(["msg1", "msg2"])
+        mock_check.assert_called_once_with(
+            ["msg1", "msg2"], ignore_precommit_success=True
+        )
 
     @pytest.mark.parametrize(
         "exc",

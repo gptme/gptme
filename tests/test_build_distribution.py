@@ -30,6 +30,7 @@ def _wheel_files(path: Path) -> dict[str, bytes]:
         return {name: archive.read(name) for name in archive.namelist()}
 
 
+@pytest.mark.slow
 def test_build_distribution_roundtrip(tmp_path: Path) -> None:
     uv = shutil.which("uv")
     if not uv:

@@ -77,13 +77,23 @@ def _inherited_mcp(workspace: Path | None) -> dict | None:
     }
 
 
-def _conversation_config_response(chat_config: ChatConfig) -> dict:
+def _conversation_config_response(
+    chat_config: ChatConfig, conversation_id: str | None = None
+) -> dict:
     """Serialize a conversation config for API responses and events.
 
     Secrets are redacted. A conversation without a stored ``[mcp]`` follows the
     user/project config, so ``inherited_mcp`` reports what that resolves to.
     """
     config = _redact_conversation_config(chat_config.to_dict())
+    if conversation_id is None and chat_config._logdir is not None:
+        conversation_id = Path(chat_config._logdir).name
+    if conversation_id is not None and isinstance(config.get("chat"), dict):
+        # Recovery configs deliberately lack _logdir to prevent destructive
+        # saves. The grant must still be visible, including the Ask again UI.
+        from .approval_policy import saved_approval_policy  # fmt: skip
+
+        config["chat"]["approval_policy"] = saved_approval_policy(conversation_id)
     if chat_config.mcp is None:
         inherited = _inherited_mcp(chat_config.workspace)
         if inherited is not None:
@@ -132,14 +142,19 @@ def _tools_unset(tools: list[str] | None) -> bool:
 def _default_conversation_tools() -> list[str]:
     """Tool names a new conversation gets when the client doesn't pick any.
 
-    Honors the server's ``--tools`` allowlist (``SERVER_TOOL_ALLOWLIST``);
-    without one, every available non-MCP tool. File-path entries from the
+    Honors the server's ``--tools`` selection, including MCP tools named
+    individually (not through presets/globs/hints); without one, every available
+    non-MCP tool. File-path entries from the
     allowlist are kept verbatim (get_toolchain() skips them).
     """
     from ..tools import get_toolchain
 
     allowlist = _server_tool_allowlist()
-    names = [t.name for t in get_toolchain(allowlist, strict=False) if not t.is_mcp]
+    names = [
+        t.name
+        for t in get_toolchain(allowlist, strict=False)
+        if not t.is_mcp or (allowlist is not None and t.name in allowlist)
+    ]
     if allowlist:
         names += [a for a in allowlist if _is_tool_file_entry(a) and a not in names]
     return names
@@ -272,6 +287,9 @@ class MessageDict(TypedDict):
     content: str
     timestamp: str
     files: NotRequired[list[str] | None]
+    #: Content hash of each file as attached, keyed by its ``files`` entry. The
+    #: bytes are served at ``files/<hash><suffix>`` under the conversation.
+    file_hashes: NotRequired[dict[str, str]]
     hide: NotRequired[bool]
     call_id: NotRequired[str]
     metadata: NotRequired[dict]
@@ -323,6 +341,7 @@ class ConnectedEvent(BaseEvent):
     generating: NotRequired[bool]
     latest_user_timestamp: NotRequired[str | None]
     pending_tools: NotRequired[list]
+    executing_tools: NotRequired[list[str]]
     pending_elicitations: NotRequired[list["ElicitPendingEvent"]]
 
 
@@ -331,6 +350,7 @@ class ToolStateEvent(BaseEvent):
 
     generating: bool
     pending_tools: list
+    executing_tools: NotRequired[list[str]]
 
 
 class PingEvent(BaseEvent):
@@ -495,6 +515,16 @@ EventType = (
 )
 
 
+def client_file_hashes(
+    file_hashes: dict[str, str], workspace: Path, logdir: Path | None = None
+) -> dict[str, str]:
+    """Re-key persisted (absolute path) attachment hashes like client ``files``."""
+    return {
+        _abs_to_rel_workspace(path, workspace, logdir): digest
+        for path, digest in file_hashes.items()
+    }
+
+
 def msg2dict(msg: Message, workspace: Path, logdir: Path | None = None) -> MessageDict:
     """Convert a Message object to a dictionary."""
     result: MessageDict = {
@@ -506,6 +536,8 @@ def msg2dict(msg: Message, workspace: Path, logdir: Path | None = None) -> Messa
         result["files"] = [
             _abs_to_rel_workspace(f, workspace, logdir) for f in msg.files
         ]
+    if msg.file_hashes:
+        result["file_hashes"] = client_file_hashes(msg.file_hashes, workspace, logdir)
     if msg.hide:
         result["hide"] = True
     if msg.call_id:

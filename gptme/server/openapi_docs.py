@@ -21,6 +21,8 @@ from pydantic import BaseModel, Field
 
 from gptme.__version__ import __version__
 
+from ._macos_permissions import PermissionState
+
 # API versioning: the URL-prefix is the major version (/api/v2).
 # Increment CONTRACT_REVISION for additive (backward-compatible) changes;
 # increment API_VERSION and update the URL prefix for breaking changes.
@@ -38,7 +40,8 @@ API_VERSION = 2
 # pinned_order list-item fields. Additive and backward compatible, so this is a
 # CONTRACT_REVISION bump: clients can detect the capability instead of guessing
 # whether starring returns 405 (gptme/gptme#5187).
-CONTRACT_REVISION = 3
+# Revision 4 — optional macOS computer permission status.
+CONTRACT_REVISION = 4
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +121,12 @@ class MessageCreateRequest(BaseModel):
         None, description="Optional per-request tool allowlist"
     )
     branch: str = Field("main", description="Conversation branch")
+
+
+class SteerRequest(BaseModel):
+    """Request to steer a running turn."""
+
+    content: str = Field(..., description="User message to add to the running turn")
 
 
 class GenerateRequest(BaseModel):
@@ -445,6 +454,14 @@ class UserSettingsResponse(BaseModel):
             "(`env`, `config.local.toml`, `config.toml`, or `oauth`)."
         ),
     )
+    llm_proxy_configured: bool = Field(
+        False,
+        description=(
+            "True when model calls go through a hosted LLM proxy "
+            "(`LLM_PROXY_URL` and `LLM_PROXY_API_KEY` set), as on managed "
+            "gptme.ai instances. Provider API keys are then platform-managed."
+        ),
+    )
     default_model: str | None = Field(
         None,
         description="Fully qualified default model from config, or null if unset",
@@ -510,6 +527,30 @@ class ExternalSessionListResponse(BaseModel):
     )
 
 
+class ExternalSessionErrorDetail(BaseModel):
+    """Why the external session catalog could not be produced."""
+
+    code: str = Field(
+        ...,
+        description=(
+            "not_installed, import_failed, cli_broken, cli_outdated, "
+            "provider_unavailable, or scan_failed"
+        ),
+    )
+    message: str = Field(..., description="Human-readable error message")
+    hint: str = Field(..., description="Actionable setup/retry guidance")
+    diagnostics: list[str] = Field(
+        default_factory=list,
+        description="Safe provider-detection diagnostics (no environment values)",
+    )
+
+
+class ExternalSessionErrorResponse(BaseModel):
+    """Error response for the external session catalog."""
+
+    error: ExternalSessionErrorDetail
+
+
 class ExternalSessionResponse(BaseModel):
     """Response containing a normalized external session transcript."""
 
@@ -517,6 +558,12 @@ class ExternalSessionResponse(BaseModel):
     transcript: dict = Field(
         ..., description="Normalized external session transcript payload"
     )
+
+
+class ExternalSessionSteerErrorResponse(BaseModel):
+    """Steering can fail during discovery or with a legacy string-valued error."""
+
+    error: ExternalSessionErrorDetail | str
 
 
 class ExternalSessionSteerResponse(BaseModel):
@@ -787,6 +834,20 @@ class ChatConfig(BaseModel):
     interactive: bool | None = Field(None, description="Interactive mode")
     agent: str | None = Field(None, description="Agent path")
     system_prompt: str | None = Field(None, description="System prompt override")
+    approval_policy: str | None = Field(
+        None,
+        description=(
+            "Saved tool approval policy: 'session' or 'ask' (unset means ask). "
+            "Read-only here; ignored by config PATCH and conversation creation. "
+            "Set it with PUT /api/v2/conversations/{id}/approval-policy."
+        ),
+    )
+
+
+class ApprovalPolicyRequest(BaseModel):
+    """Save or revoke a conversation's session-wide tool approval."""
+
+    policy: str = Field(..., description="'session' to grant, 'ask' to revoke")
 
 
 class ConversationConfigResponse(BaseModel):
@@ -895,17 +956,25 @@ class DeployTriggerResponse(BaseModel):
     actions_url: str = Field(..., description="GitHub Actions URL")
 
 
+class MacOSComputerPermissions(BaseModel):
+    """Preflight state in the gptme-server process."""
+
+    screen_recording: PermissionState
+    accessibility: PermissionState
+    app: str | None = None
+
+
 class ComputerStatusResponse(BaseModel):
     """Available computer-use backends."""
 
     screenshot_available: bool = Field(
-        ..., description="True when taking a screenshot will succeed"
+        ...,
+        description="A screenshot backend is present and Screen Recording is not known to be denied",
     )
     system: str = Field(..., description="Platform name (Linux / Darwin / Windows)")
     display: str | None = Field(None, description="$DISPLAY on Linux, null elsewhere")
-    backends: dict[str, bool] = Field(
-        ..., description="Availability of each backend tool"
-    )
+    backends: dict[str, bool] = Field(..., description="Installed backend tools")
+    macos_permissions: MacOSComputerPermissions | None = None
     screenshot_error: str | None = Field(
         None, description="Why the screenshot availability check failed, if it did"
     )

@@ -10,12 +10,13 @@ import {
   Settings,
   ChevronDown,
   ChevronsRight,
+  ShieldCheck,
 } from 'lucide-react';
 import { type Observable, observable } from '@legendapp/state';
 import { use$ } from '@legendapp/state/react';
 import { CodeDisplay } from '@/components/CodeDisplay';
 import { MessageAvatar } from './MessageAvatar';
-import { detectToolLanguage } from '@/utils/highlightUtils';
+import { ToolPreview } from './ToolPreview';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,12 +26,30 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 
+// Unicode properties include astral tags/selectors, not just BMP bidi/zero-width characters.
+const INVISIBLE_CHARS = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
+
+/** Render control and bidi characters visibly (\n, \u{202e}) instead of acting on them. */
+function escapeInvisibleChars(text: string, keepNewlines = false): string {
+  return text.replace(/\\/g, '\\\\').replace(INVISIBLE_CHARS, (ch) => {
+    if (keepNewlines && ch === '\n') return ch;
+    if (ch === '\n') return '\\n';
+    if (ch === '\r') return '\\r';
+    if (ch === '\t') return '\\t';
+    return `\\u{${ch.codePointAt(0)!.toString(16)}}`;
+  });
+}
+
 interface InlineToolConfirmationProps {
   pendingTool$: Observable<PendingTool | null>;
   onConfirm: () => Promise<void>;
   onEdit: (content: string) => Promise<void>;
   onSkip: () => Promise<void>;
   onAuto: (count: number) => Promise<void>;
+  /** Save session-wide approval for this conversation, then run this tool. */
+  onAcceptSession?: () => Promise<void>;
+  /** In split view, only the active pane may react to the window-wide Enter key. */
+  isActivePane?: () => boolean;
 }
 
 export function InlineToolConfirmation({
@@ -39,6 +58,8 @@ export function InlineToolConfirmation({
   onEdit,
   onSkip,
   onAuto,
+  onAcceptSession,
+  isActivePane,
 }: InlineToolConfirmationProps) {
   const [editedContent, setEditedContent] = useState('');
   const [isEditing, setIsEditing] = useState(false);
@@ -128,6 +149,14 @@ export function InlineToolConfirmation({
   // Add keyboard handler for Enter key
   React.useEffect(() => {
     const handleKeyPress = async (e: KeyboardEvent) => {
+      if (isActivePane && !isActivePane()) return;
+      // Preview controls (copy, disclosure, wrapping) must not approve a tool
+      // when activated from the keyboard.
+      if (
+        e.target instanceof Element &&
+        e.target.closest('[data-tool-preview], button, input, textarea, summary, a')
+      )
+        return;
       if (
         pendingTool &&
         !isEditing &&
@@ -146,7 +175,7 @@ export function InlineToolConfirmation({
 
     window.addEventListener('keypress', handleKeyPress);
     return () => window.removeEventListener('keypress', handleKeyPress);
-  }, [pendingTool, isEditing, confirmLoading, isConfirmed, handleConfirm]);
+  }, [pendingTool, isEditing, confirmLoading, isConfirmed, handleConfirm, isActivePane]);
 
   const handleEdit = async () => {
     // Check synchronously before any async work (prevents render-time race)
@@ -196,6 +225,22 @@ export function InlineToolConfirmation({
     }
   };
 
+  const handleAcceptSession = async () => {
+    if (!onAcceptSession) return;
+    if (isConfirmingRef.current) return;
+    if (confirmedToolId.current !== null && confirmedToolId.current === pendingTool?.id) return;
+    isConfirmingRef.current = true;
+    confirmedToolId.current = pendingTool?.id ?? null;
+    setConfirmLoading(true);
+    try {
+      await onAcceptSession();
+      lockTimeoutRef.current = setTimeout(releaseOnTimeout, 15_000);
+    } catch (error) {
+      console.error('Error accepting tools for this session:', error);
+      releaseLock();
+    }
+  };
+
   const handleAuto = React.useCallback(
     async (count: number) => {
       // Check synchronously before any async work (prevents render-time race)
@@ -224,10 +269,15 @@ export function InlineToolConfirmation({
 
   if (!pendingTool) return null;
 
-  // Native tool calls have no content, only kwargs: preview those as JSON
-  const previewCode =
-    pendingTool.tooluse.content ||
-    (pendingTool.tooluse.kwargs ? JSON.stringify(pendingTool.tooluse.kwargs, null, 2) : '');
+  // Native calls have no args; their destination is the path kwarg.
+  const { args, kwargs } = pendingTool.tooluse;
+  // A model-written path may hold newlines or bidi overrides that would push its real
+  // tail out of view, so show those characters escaped. Args keep their own newlines.
+  const displayArgs = args?.length
+    ? args.map((arg) => escapeInvisibleChars(arg, true))
+    : typeof kwargs?.path === 'string'
+      ? [escapeInvisibleChars(kwargs.path)]
+      : null;
 
   return (
     <div className="role-system mb-2 mt-2">
@@ -264,13 +314,14 @@ export function InlineToolConfirmation({
                 )}
 
                 {/* Arguments */}
-                {(pendingTool.tooluse.args?.length ?? 0) > 0 && (
+                {(displayArgs?.length ?? 0) > 0 && (
                   <div className="space-y-1">
                     <span className="text-xs font-medium text-muted-foreground">Arguments:</span>
                     <CodeDisplay
-                      code={formatArgs(pendingTool.tooluse.args)}
-                      maxHeight="80px"
+                      code={formatArgs(displayArgs)}
+                      maxHeight="120px"
                       showLineNumbers={false}
+                      wrap
                     />
                   </div>
                 )}
@@ -286,20 +337,7 @@ export function InlineToolConfirmation({
                       placeholder="Edit the code to be executed..."
                     />
                   ) : (
-                    <CodeDisplay
-                      code={previewCode}
-                      maxHeight="200px"
-                      showLineNumbers={true}
-                      language={
-                        pendingTool.tooluse.content
-                          ? detectToolLanguage(
-                              pendingTool.tooluse.tool,
-                              pendingTool.tooluse.args ?? undefined,
-                              pendingTool.tooluse.content
-                            )
-                          : 'json'
-                      }
-                    />
+                    <ToolPreview toolUse={pendingTool.tooluse} />
                   )}
                 </div>
 
@@ -315,7 +353,8 @@ export function InlineToolConfirmation({
                   ) : (
                     <>
                       <div className="flex items-center gap-1.5">
-                        {(pendingTool.tooluse.content || !pendingTool.tooluse.kwargs) && (
+                        {/* The server refuses edits of native (kwargs) calls. */}
+                        {!kwargs && (
                           <Button
                             variant="outline"
                             size="sm"
@@ -340,7 +379,7 @@ export function InlineToolConfirmation({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {/* Accept All — direct one-click action */}
+                        {/* Accept this turn — ephemeral, resets on the next message */}
                         {!isEditing && (
                           <Button
                             variant="outline"
@@ -348,10 +387,25 @@ export function InlineToolConfirmation({
                             onClick={handleAcceptAll}
                             disabled={confirmLoading}
                             className="h-7 px-2 text-xs text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/30"
-                            title="Auto-accept all remaining tool confirmations"
+                            title="Auto-accept the remaining tool confirmations until you send the next message"
                           >
                             <ChevronsRight className="mr-1 h-3.5 w-3.5" />
-                            Accept All
+                            Accept this turn
+                          </Button>
+                        )}
+
+                        {/* Accept for this session — saved on the conversation until revoked */}
+                        {!isEditing && onAcceptSession && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={handleAcceptSession}
+                            disabled={confirmLoading}
+                            className="h-7 px-2 text-xs text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/30"
+                            title="Auto-accept tool confirmations in this conversation on every turn until you choose Ask again"
+                          >
+                            <ShieldCheck className="mr-1 h-3.5 w-3.5" />
+                            Accept for this session
                           </Button>
                         )}
 

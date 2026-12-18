@@ -133,6 +133,7 @@ assert acquired(manager.logdir), "normal parent release did not admit contender"
 '''
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "action",
     [

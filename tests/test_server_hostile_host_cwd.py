@@ -231,10 +231,11 @@ CHILD = textwrap.dedent(
 
             # Interrupt a running tool in b, then keep using the session.
             send("b", "slow b")
-            # A new step starts its shell at the configured workspace root.
-            started = ROOT / "b" / "tool-started"
-            release = ROOT / "b" / "tool-release"
-            finished = ROOT / "b" / "tool-finished"
+            # The completed ``cd sub`` from b's first step carries into this
+            # independent step (gptme/gptme#5187), so its shell starts in sub.
+            started = ROOT / "b" / "sub" / "tool-started"
+            release = ROOT / "b" / "sub" / "tool-release"
+            finished = ROOT / "b" / "sub" / "tool-finished"
             try:
                 deadline = time.monotonic() + 30
                 while not started.exists():
@@ -409,6 +410,7 @@ def _check(payload: dict) -> list[str]:
     return problems
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(300)
 def test_server_conversations_stay_isolated_from_hostile_host_cwd(
     tmp_path: Path,
@@ -416,6 +418,7 @@ def test_server_conversations_stay_isolated_from_hostile_host_cwd(
     assert _check(_run_child(tmp_path)) == []
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(300)
 def test_harness_catches_process_relative_hashline_edit(tmp_path: Path) -> None:
     """Acceptance oracle: restoring the pre-#5051 bug must make the suite fail."""
@@ -436,6 +439,7 @@ def test_harness_catches_process_relative_hashline_edit(tmp_path: Path) -> None:
         )
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(300)
 def test_harness_catches_process_relative_tool_target_hook(tmp_path: Path) -> None:
     """The hook layer is covered too: a process-relative scan dir leaks host AGENTS.md."""

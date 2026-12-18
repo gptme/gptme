@@ -12,6 +12,7 @@ from gptme.tools import ToolUse
 logger = logging.getLogger(__name__)
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(30)
 def test_auto_stepping(
     init_,
@@ -137,6 +138,7 @@ def test_auto_stepping(
         assert messages[8]["role"] == "assistant"
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(30)
 def test_generation_error_persists_system_message(
     setup_conversation, event_listener, wait_for_event, auth_headers
@@ -184,6 +186,7 @@ def test_generation_error_persists_system_message(
     assert messages[-1]["content"] == "Error: provider quota exceeded"
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(30)
 @pytest.mark.parametrize("empty_reply", ["", "\n "])
 def test_empty_stream_is_not_persisted_as_assistant_turn(
@@ -279,6 +282,7 @@ def test_generation_complete_keeps_assistant_payload_after_turn_post_hook(
     assert generation_complete["message"]["content"] == assistant_reply
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(30)
 @pytest.mark.parametrize("has_output", [False, True])
 def test_step_ignores_turn_post_output_after_replacement(
@@ -344,6 +348,7 @@ def test_step_ignores_turn_post_output_after_replacement(
     assert messages[-1]["content"] == "assistant reply"
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(30)
 @pytest.mark.parametrize("failure_point", ["append", "sync", "hook-sync"])
 def test_append_write_failure_blocks_generation_complete_and_persists_error(
@@ -442,6 +447,7 @@ def test_append_write_failure_blocks_generation_complete_and_persists_error(
     assert data["session"]["last_error"] == "disk write failed"
 
 
+@pytest.mark.slow
 @pytest.mark.timeout(60)
 @pytest.mark.no_retry
 def test_multi_tool_per_message(

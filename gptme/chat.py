@@ -49,8 +49,8 @@ from .tools import (
     ToolSpec,
     ToolUse,
     execute_msg,
+    get_native_tools,
     get_tool_format,
-    get_tools,
     has_tool,
 )
 from .tools._url_safety import set_session_allow_hosts
@@ -58,6 +58,7 @@ from .tools.base import unanswered_call_ids
 from .tools.complete import SessionCompleteException
 from .util import console, path_with_tilde
 from .util.auto_naming import MAX_ASSISTANT_MSGS_FOR_NAMING, try_auto_name
+from .util.content import is_message_command
 from .util.context import include_paths
 from .util.context_measurement import anchor_context_usage, input_log_digest
 from .util.cost import log_costs
@@ -332,6 +333,7 @@ def chat(
     output_schema: type | None = None,
     output_format: str = "text",
     resume_msgs: list[Message] | None = None,
+    stop_on_answer: bool = False,
 ) -> None:
     """
     Run the chat loop.
@@ -477,6 +479,7 @@ def chat(
             no_confirm=no_confirm,
             logdir=logdir,
             output_schema=output_schema,
+            stop_on_answer=stop_on_answer,
         )
         # Includes session-end hook messages. A successful return is the
         # acknowledgement; previously streamed tokens are only provisional.
@@ -523,6 +526,7 @@ def _run_chat_loop(
     no_confirm=False,
     logdir=None,
     output_schema=None,
+    stop_on_answer: bool = False,
 ):
     """Main chat loop - extracted to allow clean exception handling."""
     headless_token = _headless_run.set(not interactive)
@@ -537,6 +541,7 @@ def _run_chat_loop(
             no_confirm=no_confirm,
             logdir=logdir,
             output_schema=output_schema,
+            stop_on_answer=stop_on_answer,
         )
     finally:
         _headless_run.reset(headless_token)
@@ -552,6 +557,7 @@ def _run_chat_loop_inner(
     no_confirm=False,
     logdir=None,
     output_schema=None,
+    stop_on_answer: bool = False,
 ):
 
     # After an exhausted interactive provider failure, skip drain/consume until
@@ -597,6 +603,18 @@ def _run_chat_loop_inner(
                 ):
                     # A stopped response is not permission to keep waiting.
                     drain_window.closed = True
+                    if _ended_on_user_interrupt(manager.log):
+                        # Ctrl-C stops the whole chain, as in the
+                        # KeyboardInterrupt handler below: queued prompts are
+                        # delivered, not dropped, and nothing generates until
+                        # the user's next message.
+                        _flush_queued_prompts(manager, prompt_queue)
+                        if not interactive:
+                            # No user will speak again: stop before the exit
+                            # drain re-consumes a late prompt.
+                            break
+                        hold_queued_prompts = True
+                        parked_waiting = True
             else:
                 # Get user input or exit if non-interactive
                 if not interactive:
@@ -762,6 +780,7 @@ def _run_chat_loop_inner(
                 interactive=interactive,
                 prompt_queue=prompt_queue,
                 no_confirm=no_confirm,
+                stop_on_answer=stop_on_answer,
                 subagent_drain=not interactive and drain_window.deadline is not None,
                 subagent_notifications=(
                     child_ready_for_drain
@@ -815,13 +834,18 @@ def _run_chat_loop_inner(
             if not is_output_json() and not is_output_quiet():
                 console.log("Interrupted.")
             manager.append(Message("system", INTERRUPT_CONTENT))
-            # Clear any remaining prompts to avoid confusion
-            prompt_queue.clear()
+            # Deliver queued prompts instead of dropping them; hold until the
+            # user's next message.
+            _flush_queued_prompts(manager, prompt_queue)
             _idle_autowake_blocked.set(True)
             # Signals end the closing window; teardown stays bounded.
             drain_window.closed = True
-            if parked_waiting:
-                hold_queued_prompts = True
+            if not interactive:
+                # A headless run has no next user message: stop now, or the
+                # exit drain generates again for a late prompt.
+                break
+            hold_queued_prompts = True
+            parked_waiting = True
             continue
         except Exception as e:
             # A failed LLM reply (provider outage or detected degeneration) must
@@ -912,6 +936,45 @@ def _trigger_turn_pre(manager: LogManager) -> None:
         manager.append(hook_msg)
 
 
+def _flush_queued_prompts(manager: LogManager, prompt_queue: list[Message]) -> int:
+    """Ctrl-C: deliver queued and durable prompts into the log without generating.
+
+    Durable prompts are where steering and messages from other sessions land, so
+    an interrupt must not drop them (#6370). They become ordinary user messages
+    that the next turn sees; the caller holds generation until the user speaks.
+
+    Slash commands are not prompts: appending one would feed the model the
+    literal ``/commit`` as conversation text. They stay queued (durably when a
+    logdir exists) and run through the normal consume path on the next turn.
+    """
+    _drain_external_prompt_queue(manager, prompt_queue)
+    flushed = 0
+    held: list[Message] = []
+    for msg in prompt_queue:
+        if msg is None or not str(msg.content).strip():
+            continue
+        if msg.role == "user" and is_message_command(msg.content):
+            held.append(msg)
+            continue
+        manager.append(include_paths(msg, manager.workspace))
+        flushed += 1
+    prompt_queue.clear()
+    if held:
+        if manager.logdir is not None:
+            requeued = requeue_prompts(manager.logdir, held, prepend=True)
+            if requeued != len(held):
+                logger.warning("Held only %d of %d commands", requeued, len(held))
+        else:
+            # No durable home: keep them in memory so the next consume runs them.
+            prompt_queue.extend(held)
+    if flushed:
+        # The flushed user messages mask the original interrupt on reload.
+        # Persist the stop after them too, so resume waits for real user input
+        # rather than treating queued context as an unfinished user turn.
+        manager.append(Message("system", INTERRUPT_CONTENT))
+    return flushed
+
+
 def _drain_external_prompt_queue(
     manager: LogManager, prompt_queue: list[Message]
 ) -> None:
@@ -994,7 +1057,10 @@ def _process_message_conversation(
                 step(
                     manager.log,
                     stream,
-                    tool_format=tool_format,
+                    # Read the live format each step: `/model` can switch it
+                    # mid-session, and step() decides from it whether to send
+                    # tool schemas (#5192 item 10).
+                    tool_format=get_tool_format(),
                     workspace=manager.workspace,
                     model=model,
                     output_schema=output_schema,
@@ -1011,18 +1077,7 @@ def _process_message_conversation(
             # before the session ends. A failing hook must not replace the
             # completion signal — chat() would skip SESSION_END and report a
             # failed run instead of the intended budget stop.
-            from .tools.subagent.drain import DrainCancelled
-
-            if isinstance(exc, DrainCancelled):
-                # Cancelled work is not a completed turn: the turn scope would
-                # otherwise report done, since DrainCancelled subclasses the
-                # completion signal (_run_chat_loop makes the same distinction,
-                # but only after this turn has already reported its outcome).
-                mark_turn_cancelled()
-            try:
-                _trigger_turn_post(manager)
-            except Exception:
-                logger.exception("TURN_POST during session-complete failed")
+            _finish_stopped_turn(manager, exc)
             raise
         except KeyboardInterrupt:
             if not is_output_json() and not is_output_quiet():
@@ -1076,6 +1131,14 @@ def _process_message_conversation(
             interrupted = True
             _idle_autowake_blocked.set(True)
             break
+
+        # The reply and all tool results are now visible to step observers.
+        try:
+            for post_msg in trigger_hook(HookType.STEP_POST, manager=manager):
+                manager.append(post_msg)
+        except SessionCompleteException as exc:
+            _finish_stopped_turn(manager, exc)
+            raise
 
         pending_continuation = _has_pending_tooluse(manager.log)
         mid_turn_compacted = _run_post_tool_compaction(manager)
@@ -1176,6 +1239,21 @@ def _warn_unterminated_heredocs(msg: Message) -> None:
     )
 
 
+def _finish_stopped_turn(manager: "LogManager", exc: SessionCompleteException) -> None:
+    from .tools.subagent.drain import DrainCancelled
+
+    if isinstance(exc, DrainCancelled):
+        # Cancelled work is not a completed turn: the turn scope would
+        # otherwise report done, since DrainCancelled subclasses the
+        # completion signal (_run_chat_loop makes the same distinction,
+        # but only after this turn has already reported its outcome).
+        mark_turn_cancelled()
+    try:
+        _trigger_turn_post(manager)
+    except Exception:
+        logger.exception("TURN_POST during session-complete failed")
+
+
 def _trigger_turn_post(manager: "LogManager") -> None:
     """Trigger post-process hooks after message processing completes (turn.post).
 
@@ -1203,6 +1281,20 @@ def _turn_reply_completed(log: Log) -> bool:
         "",
     )
     return bool(last_content.strip()) and not _has_pending_tooluse(log)
+
+
+def _ended_on_user_interrupt(log: Log) -> bool:
+    """Whether the turn ended on Ctrl-C, not a decline or a max-steps stop.
+
+    TURN_POST hooks (pre-commit, autocommit) append their output after the
+    interrupt marker, so scan the trailing system messages, not just the last.
+    """
+    for msg in reversed(log.messages):
+        if msg.role != "system":
+            return False
+        if msg.content == INTERRUPT_CONTENT:
+            return True
+    return False
 
 
 def _close_interrupted_tool_calls(manager: LogManager, *, quiet: bool = False) -> bool:
@@ -1725,7 +1817,7 @@ def step(
 
         tools = None
         if tool_format == "tool":
-            tools = [t for t in get_tools() if t.is_runnable]
+            tools = get_native_tools()
 
         # generate response — `reply()` tags only the provider call, after
         # GENERATION_PRE hooks, so tool/hook failures still propagate.

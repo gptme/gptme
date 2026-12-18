@@ -19,12 +19,14 @@ def backend(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     kb.shutdown()
 
 
+@pytest.mark.slow
 def test_unlimited_timeout(backend: KernelBackend) -> None:
     result = backend.execute("6 * 7", timeout=None)
     assert result.error is None
     assert result.result_text == "42"
 
 
+@pytest.mark.slow
 def test_message_delivery_after_chdir(backend: KernelBackend, tmp_path: Path) -> None:
     target = tmp_path / "child"
     target.mkdir()
@@ -36,6 +38,7 @@ def test_message_delivery_after_chdir(backend: KernelBackend, tmp_path: Path) ->
     assert [m.content for m in backend._bridge.messages] == ["delivered after chdir"]
 
 
+@pytest.mark.slow
 def test_regular_helpers_still_reject_changed_directory(
     backend: KernelBackend, tmp_path: Path
 ) -> None:
@@ -71,6 +74,7 @@ def session_workspace(tmp_path: Path) -> Path:
     return ws
 
 
+@pytest.mark.slow
 def test_cell_runs_in_session_workspace(
     backend: KernelBackend, session_workspace: Path
 ) -> None:
@@ -81,6 +85,7 @@ def test_cell_runs_in_session_workspace(
     assert result.result_text == repr(str(session_workspace.resolve()))
 
 
+@pytest.mark.slow
 def test_helpers_run_from_session_workspace(
     backend: KernelBackend, session_workspace: Path
 ) -> None:
@@ -93,6 +98,7 @@ def test_helpers_run_from_session_workspace(
     assert result.result_text == repr("helper ran")
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("relative_input", [True, False])
 @pytest.mark.parametrize("relative_output", [True, False])
 def test_pdf_helper_uses_session_workspace(
@@ -142,6 +148,7 @@ def test_pdf_helper_uses_session_workspace(
     assert not (tmp_path / "images").exists()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("relative_output", [True, False])
 def test_recording_helper_uses_session_workspace(
     backend: KernelBackend,
@@ -189,6 +196,7 @@ def test_recording_helper_uses_session_workspace(
     proc.terminate.assert_called_once()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("operation", ["save", "load"])
 def test_browser_state_uses_session_workspace(
     backend: KernelBackend,
