@@ -58,8 +58,10 @@ from .models import (
     UserConfig,
     UserIdentityConfig,
     UserPromptConfig,
+    _build_section,
     _drop_malformed_env_entries,
     _pop_object_section,
+    _pop_table_or_default,
     _require_str_list,
     _stringify_env,
 )
@@ -891,7 +893,7 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
             _parse_mcp_config(runtime_raw["mcp"], strict=True)
         # The user-layer warn-and-default below must not hide a broken
         # operator file: load_user_config names the runtime path on this error.
-        for section in ("hooks", "context", "plugins"):
+        for section in ("hooks", "context", "plugins", "plugin", "lessons"):
             value = runtime_raw.get(section)
             if value is not None and not isinstance(value, dict):
                 raise ValueError(
@@ -916,10 +918,7 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         **{k: v for k, v in settings_data.items() if k in settings_known}
     )
     tui = _parse_tui_config(config.pop("tui", {}))
-    hooks_data = config.pop("hooks", {})
-    if not isinstance(hooks_data, dict):
-        logger.warning(f"[hooks] should be a table, got {type(hooks_data).__name__}")
-        hooks_data = {}
+    hooks_data = _pop_table_or_default(config, "hooks")
     scripts_data = hooks_data.pop("scripts", [])
     if not isinstance(scripts_data, list):
         raise InvalidConfigError(
@@ -933,14 +932,17 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         raise InvalidConfigError(
             f"Invalid config {_blame('hooks', 'scripts')}: each hooks.scripts entry must be an object"
         )
-    hooks = HooksConfig(
-        scripts=[
-            ScriptHookConfig(
-                **_filter_known_fields(ScriptHookConfig, item, "hooks.scripts")
+    try:
+        hooks = HooksConfig()
+        for item in scripts_data:
+            item = _filter_known_fields(ScriptHookConfig, item, "hooks.scripts")
+            hooks.scripts.append(
+                _build_section("hooks.scripts", ScriptHookConfig, item)
             )
-            for item in scripts_data
-        ]
-    )
+    except ValueError as exc:
+        raise InvalidConfigError(
+            f"Invalid config {_blame('hooks', 'scripts')}: {exc}"
+        ) from exc
 
     # Parse [models] section (model-related preferences like favorites)
     models_data = config.pop("models", {})
@@ -1007,10 +1009,10 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     )
 
     # Parse lessons config
-    lessons_data = config.pop("lessons", None)
+    lessons_data = _pop_table_or_default(config, "lessons")
     lessons = (
         LessonsConfig(dirs=_str_list("lessons", "dirs", lessons_data))
-        if lessons_data and isinstance(lessons_data, dict)
+        if lessons_data
         else None
     )
 
@@ -1038,12 +1040,9 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
 
     # Extract plugin-prefixed keys (e.g., [plugin.retrieval] -> plugin["retrieval"])
     # This allows plugins to have their own config sections without triggering warnings
-    plugin_config: dict[str, dict] = {}
-    if plugin_data := config.pop("plugin", None):
-        if isinstance(plugin_data, dict):
-            for name, section in plugin_data.items():
-                _check(section, "table", "plugin", name)
-            plugin_config = plugin_data
+    plugin_config = _pop_table_or_default(config, "plugin")
+    for name, section in plugin_config.items():
+        _check(section, "table", "plugin", name)
 
     unknown = set(config)
     runtime_unknown = unknown - writable_keys
