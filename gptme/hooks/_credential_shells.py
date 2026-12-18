@@ -374,7 +374,8 @@ def csh_statement_args(text: str) -> list[str] | None:
         i += 1
         if quote:
             if char != quote or char == "`":
-                # A backquote inside another quote is literal, not a command.
+                # A quoted backquote stays inside its one word; escape it so the
+                # first pass's pairing of backquotes across words ignores it.
                 escape = char in "()" or (char == "`" and quote != "`")
                 word = (word or "") + ("\\" if escape else "") + char
             if char == quote:

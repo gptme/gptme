@@ -1397,9 +1397,10 @@ def test_fish_assignments_and_queries_are_allowed(command: str) -> None:
         "tcsh -c '@ x = { true \\{ } echo = 1; true $API_KEY'",
         # `$<` as a value does not hide a later echo target.
         "tcsh -c 'set x = $< echo; true $API_KEY'",
-        # A quoted backquote is literal: it does not open a command.
+        # A quoted or escaped backquote does not open a command.
         "tcsh -c 'set x = \"`\" echo; true $API_KEY'",
         'tcsh -c \'set x = "`" echo "`"; true $API_KEY\'',
+        "tcsh -c 'set x = \\` echo \\`; true $API_KEY'",
         "tcsh -x -c 'echo hi'",
         "csh -X -c 'echo hi'",
         "tcsh -c 'echo hi' -x",
