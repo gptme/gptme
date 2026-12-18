@@ -54,11 +54,16 @@ def job_wait(job_id: int, timeout: str | float | None = None) -> Message:
     """
     from .shell_background import execute_wait_command
 
-    return _joined(
-        execute_wait_command(
-            str(int(job_id)), None if timeout is None else str(timeout)
-        )
+    # Floats go through fixed-point: str(1e-05) is '1e-05', which the wait
+    # parser's `\d+(\.\d+)?` grammar rejects.
+    timeout_text = (
+        None
+        if timeout is None
+        else f"{timeout:f}"
+        if isinstance(timeout, float)
+        else str(timeout)
     )
+    return _joined(execute_wait_command(str(int(job_id)), timeout_text))
 
 
 def job_stop(job_id: int) -> Message:
