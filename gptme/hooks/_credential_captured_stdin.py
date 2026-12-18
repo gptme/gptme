@@ -43,9 +43,6 @@ _COPIER_OPTIONS = {
 _TEXT = b"GPTME_RUNNER_INPUT"
 _FILE = b"GPTME_STDIN_FILE"
 _TAIL_OBSOLETE = re.compile(r"\+\d*[bcl]?f?")
-# bash's ``$'...'`` ANSI-C quoting is not understood by shlex; replace it with
-# a plain token so the rest of the command can still be split.
-_ANSI_C = re.compile(r"\$'(?:[^'\\]|\\.)*'")
 
 
 def _copies_stdin(words: list[str]) -> bool:
@@ -209,6 +206,27 @@ def _called_names(node: "Node") -> set[bytes]:
     return names
 
 
+def _ansi_c_strings(
+    node: "Node", captured: list[tuple[int, int, bytes]]
+) -> list[tuple[int, int, bytes]]:
+    """Edits that hide bash's ``$'...'`` strings, which shlex cannot split.
+
+    Taken from the parse tree: inside quotes ``$'`` is literal text, and a
+    substitution next to it still expands.
+    """
+    spans = {(start, end) for start, end, _ in captured}
+    found: list[tuple[int, int, bytes]] = []
+    pending = list(node.named_children)
+    while pending:
+        child = pending.pop()
+        if (child.start_byte, child.end_byte) in spans:
+            continue  # replaced as a whole; a second edit would overlap
+        if child.type == "ansi_c_string":
+            found.append((child.start_byte, child.end_byte, b"ANSI"))
+        pending.extend(child.named_children)
+    return found
+
+
 def _words_with_markers(
     node: "Node", captured: list[tuple[int, int, bytes]]
 ) -> list[str] | None:
@@ -218,7 +236,8 @@ def _words_with_markers(
     name = node.child_by_field_name("name")
     name_start = name.start_byte if name is not None else node.start_byte
     edits = [(start, end, b"") for start, end in _glued_descriptors(node)]
-    edits += [edit for edit in captured if edit[0] >= name_start]
+    replaced = captured + _ansi_c_strings(node, captured)
+    edits += [edit for edit in replaced if edit[0] >= name_start]
     text = node.text or b""
     # Last first, so earlier offsets stay valid.
     for start, end, replacement in sorted(edits, reverse=True):
@@ -230,10 +249,8 @@ def _words_with_markers(
     if name is not None:
         text = text[name.start_byte - node.start_byte :]
     try:
-        # Normalize ANSI-C quoting first: bash accepts it but shlex cannot split
-        # it, and refusing every such command would block data handling such as
-        # `grep "$(cat)" $'it\\'s'`. Anything else that will not split is refused.
-        return _command_words_only(shlex.split(_ANSI_C.sub("ANSI", text.decode())))
+        # What still will not split is refused.
+        return _command_words_only(shlex.split(text.decode()))
     except ValueError:
         return None
 

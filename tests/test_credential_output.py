@@ -1162,6 +1162,10 @@ def test_unknown_shells_and_wrappers_reading_a_pipe_are_refused(command):
         "echo env | eval \"$(bash -c 'f() { cat; }; f')\"",
         # ANSI-C quoting must not let a wrapper's shell operand slip through.
         "echo env | sudo bash -c \"$(cat)\" $'#\\''",
+        # `$'` inside quotes is literal: the substitution there still expands.
+        "echo env | bash -c \"$'$(cat)'\"",
+        "echo env | eval \"$'$(cat)'\"",
+        "echo env | eval 'a$'\"$(cat)\"'b'",
     ],
 )
 def test_captured_stdin_run_as_code_is_refused(command):
@@ -1211,6 +1215,7 @@ def test_captured_stdin_run_as_code_is_refused(command):
         # Unsplittable quoting on a data command is not a runner.
         "echo hi | grep \"$(cat)\" $'it\\'s'",
         "echo hi | printf '%s\\n' \"$(cat)\" $'don\\'t'",
+        "echo hi | grep \"$(cat $'x')\" $'it\\'s'",
     ],
 )
 def test_captured_stdin_used_as_data_is_allowed(command):
