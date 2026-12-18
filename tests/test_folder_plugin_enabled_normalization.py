@@ -19,6 +19,7 @@ from gptme.config import Config, PluginsConfig, get_config, set_config
 from gptme.config.user import UserConfig
 from gptme.lessons.index import LessonIndex
 from gptme.plugins import (
+    GptmePlugin,
     _plugin_cache,
     get_plugin_tool_modules,
     register_plugin_commands,
@@ -285,6 +286,32 @@ def test_direct_path_through_symlink_uses_the_configured_name(
         _set([links / name], [name])
         dirs = {d.resolve() for d in LessonIndex._default_dirs()}
         assert (project / "lessons").resolve() in dirs
+
+
+@pytest.mark.parametrize(
+    ("enabled", "loaded"),
+    [
+        # One listed name loads one plugin: the installed entry point.
+        (["nrm-warpgrep"], ["nrm_warpgrep"]),
+        (["nrm_warp_grep"], ["nrm_warp_grep"]),
+    ],
+)
+def test_directory_name_does_not_load_folder_and_entry_point(
+    tmp_path, monkeypatch, enabled, loaded
+):
+    project = _src(tmp_path, "nrm-warpgrep", "nrm_warp_grep")
+
+    def entry_points(allowed, errors=None):
+        # Entry-point discovery matches the entry-point name here.
+        listed = {_normalize(name) for name in allowed}
+        plugin = GptmePlugin(name="nrm_warpgrep")
+        return (plugin,) if plugin.name in listed else ()
+
+    monkeypatch.setattr(
+        "gptme.plugins.registry.discover_entrypoint_plugins", entry_points
+    )
+    plugins = discover_all_plugins([project], enabled_plugins=enabled)
+    assert [p.name for p in plugins if p.name.startswith("nrm")] == loaded
 
 
 def test_direct_src_layout_path_still_honours_allowlist(tmp_path):

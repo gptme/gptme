@@ -69,14 +69,15 @@ def discover_all_plugins(
     )
 
     # 1. Folder plugins
+    folder_plugins: list[Plugin] = []
     if folder_paths:
         from . import discover_plugins
 
-        plugins.extend(
-            _folder_plugin_to_gptme_plugin(fp)
+        folder_plugins = [
+            fp
             for fp in discover_plugins(folder_paths)
             if enabled_normalized is None or fp.is_listed(enabled_normalized)
-        )
+        ]
 
     # 2. Entry-point plugins (new gptme.plugins group)
     # Pass the allowlist down so disabled plugins are never imported — loading
@@ -84,8 +85,20 @@ def discover_all_plugins(
     # plugins with heavy dependencies.
     # Dedup against folder plugins — an editable-install (pip install -e .) will
     # register the same plugin both as a folder plugin and an entry-point plugin.
+    ep_plugins = discover_entrypoint_plugins(enabled_set, errors=errors)
+    if enabled_normalized is not None:
+        # A folder plugin listed only by its directory name gives way to an entry
+        # point of that name: the list names one plugin, so load one.
+        ep_names = {normalize_plugin_name(p.name) for p in ep_plugins}
+        folder_plugins = [
+            fp
+            for fp in folder_plugins
+            if normalize_plugin_name(fp.name) in enabled_normalized
+            or ep_names.isdisjoint(map(normalize_plugin_name, fp.aliases))
+        ]
+    plugins.extend(_folder_plugin_to_gptme_plugin(fp) for fp in folder_plugins)
     folder_names = {p.name for p in plugins}
-    for ep_plugin in discover_entrypoint_plugins(enabled_set, errors=errors):
+    for ep_plugin in ep_plugins:
         if ep_plugin.name in folder_names:
             # Warn if the entry-point version has capabilities the folder adapter doesn't carry
             if ep_plugin.provider or ep_plugin.tools:
