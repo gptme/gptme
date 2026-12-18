@@ -756,6 +756,9 @@ you need tighter control over what the subagent sees:
 
 <span class="k">-</span><span class="w"> </span><span class="sb">`context_window=None`</span> (default): The subagent sees your full workspace (files,
   tools, recent conversation). Best for tasks that benefit from maximum awareness.
+  Exception: the <span class="sb">`explorer`</span>, <span class="sb">`researcher`</span> and <span class="sb">`verifier`</span> profiles default to
+  <span class="sb">`context_window=0`</span> (a full workspace costs ~60k tokens per child); pass
+  <span class="sb">`context_window=N`</span> to give them workspace context back.
 <span class="k">-</span><span class="w"> </span><span class="sb">`context_window=0`</span>: <span class="gs">**Strongest isolation**</span> — the subagent gets only agent
   identity and tool descriptions, no workspace files or context_cmd output. Use
   this when the subagent handles sensitive data (secrets, prompts) that should
@@ -1821,7 +1824,10 @@ being incorrectly redacted.</p>
 Controls how much of the workspace context (files from gptme.toml
 [prompt] files, context_cmd output) is shared with the subagent.</p>
 <ul>
-<li><p><code class="docutils literal notranslate"><span class="pre">None</span></code> (default): no limit — full workspace context is shared.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">None</span></code> (default): no limit — full workspace context is shared,
+except for lean-context profiles (<code class="docutils literal notranslate"><span class="pre">explorer</span></code>, <code class="docutils literal notranslate"><span class="pre">researcher</span></code>,
+<code class="docutils literal notranslate"><span class="pre">verifier</span></code>), which default to <code class="docutils literal notranslate"><span class="pre">0</span></code>. Pass <code class="docutils literal notranslate"><span class="pre">N</span> <span class="pre">&gt;</span> <span class="pre">0</span></code> to give
+such a profile workspace context back (thread mode).</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">0</span></code>: minimal context — only agent identity and tools; no workspace
 files or context_cmd output. Equivalent to
 <code class="docutils literal notranslate"><span class="pre">context_mode=&quot;selective&quot;,</span> <span class="pre">context_include=[&quot;agent&quot;,</span> <span class="pre">&quot;tools&quot;]</span></code>.</p></li>

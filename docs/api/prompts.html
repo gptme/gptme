@@ -858,7 +858,7 @@ helping the assistant understand context across conversation boundaries.</p>
 </dd>
 </dl>
 <p>Example output (interactive=True, model=’claude-sonnet-5-5’):</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.39.1.dev20261217+c28d5959c, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.39.1.dev20261217+3bbe562c7, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
 You are designed to help users with programming tasks, such as writing code, debugging, and learning new concepts.
 You can run code, execute terminal commands, and access the filesystem on the local machine.
 You will help the user with writing code, either from scratch or in existing projects.
@@ -967,7 +967,7 @@ per OpenAI best practices for function calling:
 <p>For text-based formats (markdown/xml), examples are kept even for reasoning models,
 since they serve as documentation in the system prompt rather than few-shot examples.</p>
 </div></blockquote>
-<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x76e0d9a7dbc0&gt;, tool_format=’markdown’):</p>
+<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7fd11e676020&gt;, tool_format=’markdown’):</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># Tools Overview</span>
 
 <span class="gu">## append</span>
@@ -2585,6 +2585,9 @@ you need tighter control over what the subagent sees:
 
 <span class="k">-</span><span class="w"> </span><span class="sb">`context_window=None`</span> (default): The subagent sees your full workspace (files,
   tools, recent conversation). Best for tasks that benefit from maximum awareness.
+  Exception: the <span class="sb">`explorer`</span>, <span class="sb">`researcher`</span> and <span class="sb">`verifier`</span> profiles default to
+  <span class="sb">`context_window=0`</span> (a full workspace costs ~60k tokens per child); pass
+  <span class="sb">`context_window=N`</span> to give them workspace context back.
 <span class="k">-</span><span class="w"> </span><span class="sb">`context_window=0`</span>: <span class="gs">**Strongest isolation**</span> — the subagent gets only agent
   identity and tool descriptions, no workspace files or context_cmd output. Use
   this when the subagent handles sensitive data (secrets, prompts) that should
@@ -3183,7 +3186,7 @@ state or Python libraries.
 <span class="ge">*End of Tools List.*</span>
 </pre></div>
 </div>
-<p>Tokens: 21747</p>
+<p>Tokens: 21802</p>
 </dd></dl>
 
 <dl class="py function">
