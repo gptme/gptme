@@ -21,9 +21,13 @@ from gptme.tools import (
     set_tool_format,
 )
 from gptme.tools.subagent import execution, subagent
-from gptme.tools.subagent.hooks import _get_complete_instruction
+from gptme.tools.subagent.hooks import (
+    _FORK_TASK_INSTRUCTION,
+    _get_complete_instruction,
+)
 
 SIGNALS = {"complete", "clarify", "progress", "yield"}
+HISTORY = [Message("system", "identity"), Message("user", "hi")]
 
 
 @pytest.fixture(autouse=True)
@@ -33,7 +37,9 @@ def _isolated_tools():
     clear_tools()
 
 
-def _run_child(monkeypatch, tmp_path, schema, allowlist, **kwargs):
+def _run_child(
+    monkeypatch, tmp_path, schema, allowlist, fork_messages=HISTORY, **kwargs
+):
     """Run a real fork child up to chat() and report what it would send."""
     seen: dict = {}
 
@@ -43,6 +49,8 @@ def _run_child(monkeypatch, tmp_path, schema, allowlist, **kwargs):
         seen["native"] = [t.name for t in get_native_tools()]
         seen["loaded"] = {t.name for t in get_tools()}
         seen["instruction"] = initial_msgs[-1].content if initial_msgs else None
+        seen["initial"] = [(m.role, m.content) for m in initial_msgs]
+        seen["prompt"] = [(m.role, m.content) for m in prompt_msgs]
         seen["parsed"] = [
             (use.tool, use.is_runnable)
             for use in ToolUse.iter_from_content(
@@ -62,7 +70,7 @@ def _run_child(monkeypatch, tmp_path, schema, allowlist, **kwargs):
                 context_mode="fork",
                 context_include=None,
                 workspace=tmp_path,
-                fork_messages=[Message("system", "identity"), Message("user", "hi")],
+                fork_messages=fork_messages,
                 parent_tool_allowlist=allowlist,
                 fork_tool_schema=schema,
                 **kwargs,
@@ -96,6 +104,27 @@ def test_fork_sends_parent_schema(monkeypatch, tmp_path, allowlist):
     assert seen["parsed"] == [("complete", True), ("progress", True)]
     assert "```complete\n" in seen["instruction"]
     assert "missing from your native tool list" in seen["instruction"]
+
+
+@pytest.mark.parametrize("schema", [execution.ForkToolSchema("tool", ["shell"]), None])
+def test_fork_is_told_the_history_is_its_parents(monkeypatch, tmp_path, schema):
+    """Otherwise it resumes the parent's request, which ends in launching a fork.
+
+    The note comes after the copied history, which must stay an exact prefix.
+    """
+    seen = _run_child(monkeypatch, tmp_path, schema, ["shell"])
+
+    assert seen["initial"][:-1] == [(m.role, m.content) for m in HISTORY]
+    role, note = seen["initial"][-1]
+    assert role == "system"
+    assert note.startswith(_FORK_TASK_INSTRUCTION)
+    assert "`complete`" in note
+    assert seen["prompt"] == [("user", "do it")]
+
+
+def test_fork_without_history_is_not_told_it_has_any(monkeypatch, tmp_path):
+    seen = _run_child(monkeypatch, tmp_path, None, ["shell"], fork_messages=None)
+    assert not any(_FORK_TASK_INSTRUCTION in text for _, text in seen["initial"])
 
 
 def test_fork_keeps_parent_tool_order(monkeypatch, tmp_path):

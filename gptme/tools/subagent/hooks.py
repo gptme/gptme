@@ -211,6 +211,19 @@ def _render_signal_block(tool: str, content: str, tool_format: str | None) -> st
     return f"```{tool}\n{content}\n```"
 
 
+# A fork's history ends right before the parent launches it, so the obvious next
+# step in that history is the launch itself. Without this the child resumes the
+# parent's request and forks again instead of doing its task.
+_FORK_TASK_INSTRUCTION = (
+    "You are now a subagent, forked from the conversation above. That "
+    "conversation is your parent's, copied here as background: the parent is "
+    "still running and handles the requests in it itself. Do not continue or "
+    "repeat them, including any subagent launch they ask for.\n"
+    "Your only task is the user message that follows this one. It comes from "
+    "your parent."
+)
+
+
 def _get_complete_instruction(
     target: str = "orchestrator",
     *,
