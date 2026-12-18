@@ -60,7 +60,9 @@ def _drop_plugin_modules() -> None:
 
 
 @pytest.fixture(autouse=True)
-def _clean():
+def _clean(monkeypatch):
+    # Discovery prepends plugin dirs to sys.path; keep the tmp dirs out of other tests.
+    monkeypatch.setattr(sys, "path", list(sys.path))
     _plugin_cache.clear()
     clear_registry()
     _drop_plugin_modules()
