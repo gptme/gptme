@@ -11,7 +11,12 @@ import sys
 
 class _UtilEntry:
     def __call__(self, *args, **kwargs):
-        if sys.argv[1:3] == ["guard", "check"] and not args and not kwargs:
+        if (
+            sys.argv[1:3] == ["guard", "check"]
+            and not args
+            and not kwargs
+            and "--help" not in sys.argv[3:]
+        ):
             from ..guards.adapters import main as guard_main
 
             sys.exit(guard_main(sys.argv[3:]))

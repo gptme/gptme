@@ -25,6 +25,9 @@ from gptme.guards import tmux as guard
         "env TMUX_TMPDIR=/tmp/x tmux kill-server",
         "env -u TMUX tmux kill-server",
         "sudo -u erb tmux kill-server",
+        # Clustered short options: the cluster's last flag takes the next word.
+        "sudo -Eu erb tmux kill-server",
+        "env -iu TMUX tmux kill-server",
         "/usr/bin/tmux kill-server",
         "tmux ls \\; kill-server",
         "tmux kill-server 2>/dev/null || true",

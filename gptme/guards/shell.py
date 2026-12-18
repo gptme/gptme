@@ -301,6 +301,19 @@ _KEYWORDS = frozenset(
 )
 
 
+def _cluster_ends_with_value_option(opt: str, with_arg: frozenset[str]) -> bool:
+    """True for a short-option cluster (``-Eu``) whose last flag takes a value.
+
+    A value option consumes the rest of its word; only when it ends the cluster
+    is the value the next word.
+    """
+    if len(opt) < 3 or opt.startswith("--"):
+        return False
+    flags = opt[1:]
+    cut = next((k for k, ch in enumerate(flags) if f"-{ch}" in with_arg), None)
+    return cut is not None and cut == len(flags) - 1
+
+
 def strip_wrappers(argv: Sequence[str]) -> list[str]:
     """Drop leading assignments, shell keywords and command-running wrappers."""
     args = list(argv)
@@ -319,6 +332,8 @@ def strip_wrappers(argv: Sequence[str]) -> list[str]:
             if opt == "--":
                 break
             if opt in with_arg and args:
+                args.pop(0)
+            elif _cluster_ends_with_value_option(opt, with_arg) and args:
                 args.pop(0)
         if head == "env":
             while args and _ASSIGNMENT_RE.match(args[0]):

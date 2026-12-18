@@ -38,6 +38,8 @@ DENIED_EXPANSIONS = [
     "g$''h pr comment 1 --body \"$(printf changed)\"",
     r'''g$'\x68' pr comment 1 --body "$(printf changed)"''',
     r'''$'\x67\x68' pr comment 1 --body "$(printf changed)"''',
+    # Computed name with a short flag only: the unquoted $'...' word is the evidence.
+    r"""$'\x67\x68' api repos/x -f body="$(foo)" 2>&1""",
     'coproc gh pr comment 1 --body "$HOME"',
     'g$()h pr comment 1 --body "$(cmd)"',
     'g`true`h pr comment 1 --body "$HOME"',
@@ -225,9 +227,18 @@ ALLOWED_NON_GH = [
     "awk -F : '{print $1}' input > output",
     "grep -n 'TODO$' src/x.py 2>/dev/null",
     'grep "^foo$" log > out',
+    # A variable executable plus an end-anchored regex later in the pipeline:
+    # the `$'` there is inside quotes and is not gh evidence.
+    "\"$PYTHON\" -m pytest 2>&1 | grep 'passed$'",
+    '"$PYTHON" -m pytest 2>&1 | grep "passed$"',
+    # An assignment prefix does not turn gh-as-data into a gh invocation.
+    "LC_ALL=C grep -rn gh docs",
+    "GIT_EDITOR=true git commit -m 'use gh api'",
     r"IFS=$'\n' read -r a < f",
     r"printf $'hello\n' > out",
     'printf $"hello" > out',
+    # -t is the boolean --show-token here, not a title flag.
+    "gh auth status -t",
     "command -v gh",
     "command -V gh",
     "sudo apt install gh",

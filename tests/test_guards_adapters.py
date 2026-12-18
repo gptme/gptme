@@ -248,6 +248,19 @@ def test_hook_path_imports_only_the_guards():
     assert result.stdout.strip() == "[]"
 
 
+def test_guard_check_help_reaches_the_click_command():
+    probe = (
+        "import sys; sys.argv = ['gptme-util', 'guard', 'check', '--help']\n"
+        "from gptme.cli.util_entry import main\n"
+        "main()"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=False
+    )
+    assert "--format" in result.stdout
+    assert result.returncode == 0, result.stderr
+
+
 def test_hook_latency():
     # Target is 40 ms warm on a dev machine. The bound is loose so that a busy
     # CI runner passes, but still catches importing the tool stack (~100 ms+).

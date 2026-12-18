@@ -21,6 +21,31 @@ _ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _TEXT_FLAG_RE = re.compile(r"--(?:body|comment|title|notes)(?![\w-])")
 
 
+def _has_unquoted_dollar_quote(command: str) -> bool:
+    """True if ``$'`` or ``$"`` opens a word outside any quotes.
+
+    Those forms (ANSI-C and locale quoting) can spell a command name, as in
+    ``$'\\x67\\x68'``. A ``$`` that ends a quoted regex such as ``'passed$'``
+    sits inside quotes and is not evidence.
+    """
+    quote = ""
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        if quote == "'":
+            quote = "" if ch == "'" else quote
+        elif ch == "\\":
+            i += 1
+        elif quote == '"':
+            quote = "" if ch == '"' else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "$" and command[i + 1 : i + 2] in ("'", '"'):
+            return True
+        i += 1
+    return False
+
+
 def _computed_command_with_text_flag(command: str) -> bool:
     """True if a text flag is passed to a command whose name is substituted.
 
@@ -33,11 +58,9 @@ def _computed_command_with_text_flag(command: str) -> bool:
     for argv in simple_commands(tokens):
         args = strip_wrappers(argv)
         if args and ("$" in args[0] or "`" in args[0]):
-            if (
-                any(_TEXT_FLAG_RE.match(arg) for arg in args[1:])
-                or "$'" in command
-                or '$"' in command
-            ):
+            if any(
+                _TEXT_FLAG_RE.match(arg) for arg in args[1:]
+            ) or _has_unquoted_dollar_quote(command):
                 return True
     return False
 
@@ -168,6 +191,9 @@ def _gh_reason(words: tuple[Word, ...]) -> str | None:
         if arg == "-n" and subcommand != "release":
             i += 1
             continue
+        if arg == "-t" and subcommand == "auth":
+            i += 1  # `gh auth status -t` is --show-token, a boolean
+            continue
         matched, inline = _match_flag(arg, _TEXT_LONG, _TEXT_SHORT)
         if matched:
             if inline is None:
@@ -258,7 +284,7 @@ def _segment_reason(words: tuple[Word, ...]) -> str | None:
             return None
         if head_base in ("sudo", "doas") and _sudo_runs_other_program(words[lead:]):
             return None
-    if lead or head.dynamic or head_base in _TRANSPARENT:
+    if head.dynamic or head_base in _TRANSPARENT:
         return WRAPPER_REASON
     return None
 
