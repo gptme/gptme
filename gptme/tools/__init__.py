@@ -1290,7 +1290,7 @@ def get_native_tools() -> list[ToolSpec]:
 
     Order matters: the schema is part of the provider's prompt-cache prefix.
     """
-    return [t for t in get_tools() if t.is_runnable and not t.text_only]
+    return [t for t in get_tools() if t.is_native]
 
 
 def tools_initialized() -> bool:

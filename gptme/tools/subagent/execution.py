@@ -24,7 +24,7 @@ from collections.abc import Iterator
 from contextvars import copy_context
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 
 from ...llm.retry_abort import bind_thread_generation, release_thread
 from ...message import Message
@@ -59,6 +59,7 @@ from .concurrency import get_slot_sem
 from .hooks import _remember_progress, notify_completion, notify_progress
 from .persistence import load_subagent_meta, persist_subagent_meta
 from .types import (
+    ForkToolSchema,
     ReturnType,
     _subagents,
     _subagents_lock,
@@ -225,17 +226,6 @@ def _ensure_subagent_signal_tools_loaded() -> None:
         if tool_name not in loaded_names:
             load_tool(tool_name)
             loaded_names.add(tool_name)
-
-
-class ForkToolSchema(NamedTuple):
-    """What a fork must send to share its parent's prompt-cache prefix.
-
-    Providers cache tools ahead of the messages, so one extra or reordered tool
-    makes the fork's first request pay full price for the copied history.
-    """
-
-    tool_format: ToolFormat
-    native_tools: list[str]
 
 
 def _capture_fork_tool_schema(model: str | None) -> ForkToolSchema | None:

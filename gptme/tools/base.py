@@ -848,6 +848,11 @@ class ToolSpec:
         return bool(self.execute)
 
     @property
+    def is_native(self) -> bool:
+        """Whether ``tool`` format offers this tool in the provider's schema."""
+        return self.is_runnable and not self.text_only
+
+    @property
     def is_function_only(self) -> bool:
         """Whether the tool is only usable through Python functions.
 
@@ -887,7 +892,7 @@ class ToolSpec:
         # omit text actually present there: compact overrides and truncation can
         # leave base instructions (or a distinct short purpose) prompt-only.
         schema_description = ""
-        if tool_format == "tool" and self.is_runnable:
+        if tool_format == "tool" and self.is_native:
             schema_description = truncate_tool_description(
                 self.instructions_format.get("tool") or instructions or self.desc or "",
                 self.name,
@@ -905,7 +910,7 @@ class ToolSpec:
             ).strip()
         ):
             prompt += f"\n\n### Examples\n\n{examples_content}"
-        if prompt or tool_format != "tool" or not self.is_runnable:
+        if prompt or tool_format != "tool" or not self.is_native:
             return f"\n\n## {self.name}{prompt}"
         return ""
 

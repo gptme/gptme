@@ -197,8 +197,9 @@ def test_spawn_passes_parent_schema_to_fork(monkeypatch, has_history):
     assert captured["fork_tool_schema"] == (schema if has_history else None)
 
 
-@pytest.mark.parametrize("fork_message_count", [2, 0])
-def test_continued_fork_keeps_parent_schema(monkeypatch, tmp_path, fork_message_count):
+@pytest.mark.parametrize("launched_with", [["tool", ["shell"]], None])
+def test_continued_fork_keeps_launch_schema(monkeypatch, tmp_path, launched_with):
+    """The log's completion instruction was written for the launch schema."""
     from gptme.logmanager import Log
     from gptme.tools.subagent.api import subagent_continue
     from gptme.tools.subagent.types import (
@@ -218,7 +219,8 @@ def test_continued_fork_keeps_parent_schema(monkeypatch, tmp_path, fork_message_
             Message("assistant", "```complete\ndone\n```"),
         ]
     ).write_jsonl(tmp_path / "conversation.jsonl")
-    agent_id = f"fork-continue-{fork_message_count}"
+    launch = execution.ForkToolSchema(*launched_with) if launched_with else None
+    agent_id = f"fork-continue-{bool(launch)}"
     sa = Subagent(
         agent_id=agent_id,
         prompt="do it",
@@ -226,14 +228,14 @@ def test_continued_fork_keeps_parent_schema(monkeypatch, tmp_path, fork_message_
         logdir=tmp_path,
         model="openai/gpt-4o-mini",
         context_mode="fork",
-        fork_message_count=fork_message_count,
+        fork_message_count=2,
+        fork_tool_schema=launch,
     )
     with _subagents_lock:
         _subagents.append(sa)
     with _subagent_results_lock:
         _subagent_results[agent_id] = ReturnType("success", "done")
 
-    schema = execution.ForkToolSchema("tool", ["shell"])
     captured: dict = {}
     started = threading.Event()
 
@@ -241,11 +243,54 @@ def test_continued_fork_keeps_parent_schema(monkeypatch, tmp_path, fork_message_
         captured.update(kwargs)
         started.set()
 
-    monkeypatch.setattr(execution, "_capture_fork_tool_schema", lambda _model: schema)
+    # The parent's tools have changed since the launch; the fork's must not.
+    now = execution.ForkToolSchema("tool", ["shell", "save"])
+    monkeypatch.setattr(execution, "_capture_fork_tool_schema", lambda _model: now)
     monkeypatch.setattr(execution, "_create_subagent_thread", fake_thread)
 
     subagent_continue(agent_id, "one more thing")
 
     assert started.wait(10)
     assert captured["resume"] is True
-    assert captured["fork_tool_schema"] == (schema if fork_message_count else None)
+    assert captured["fork_tool_schema"] == launch
+    with _subagents_lock:
+        continued = next(s for s in _subagents if s.agent_id == agent_id)
+    assert continued.fork_tool_schema == launch
+
+
+def test_fork_schema_survives_persistence(tmp_path):
+    import json
+
+    from gptme.tools.subagent.persistence import _dict_to_subagent, _subagent_to_dict
+    from gptme.tools.subagent.types import Subagent
+
+    schema = execution.ForkToolSchema("tool", ["shell", "save"])
+    sa = Subagent(
+        agent_id="a",
+        prompt="p",
+        thread=None,
+        logdir=tmp_path,
+        model="m",
+        fork_tool_schema=schema,
+    )
+    restored = _dict_to_subagent(json.loads(json.dumps(_subagent_to_dict(sa))))
+    assert restored.fork_tool_schema == schema
+    assert isinstance(restored.fork_tool_schema, execution.ForkToolSchema)
+
+
+def test_text_only_tool_keeps_its_prompt_documentation():
+    """Outside the native schema, the prompt is the only place left to document it."""
+    from dataclasses import replace
+
+    from gptme.tools import ToolSpec
+
+    tool = ToolSpec(
+        name="foo",
+        desc="Use foo",
+        instructions="Use foo like this",
+        execute=lambda *_: Message("system", "ok"),
+        block_types=["foo"],
+    )
+    assert "Use foo like this" not in tool.get_tool_prompt(False, "tool")
+    text_only = replace(tool, text_only=True)
+    assert "Use foo like this" in text_only.get_tool_prompt(False, "tool")

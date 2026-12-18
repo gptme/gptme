@@ -1672,6 +1672,7 @@ def _spawn_subagent(
             parent_branch=parent_branch,
             prompt_queue_closed=_pqc,
             fork_message_count=len(fork_messages) if fork_messages is not None else 0,
+            fork_tool_schema=fork_tool_schema,
         )
         _own_run.append(sa)
         with _subagents_lock:
@@ -2315,13 +2316,6 @@ def subagent_continue(
                 writer_lease.close()
             raise ValueError(blocker)
 
-    # A continued fork still carries the parent's history: keep the same schema.
-    fork_tool_schema = (
-        _exec._capture_fork_tool_schema(sa.model)
-        if sa.execution_mode == "thread" and sa.fork_message_count
-        else None
-    )
-
     prompt_queue_closed = threading.Event()
     start_gate = threading.Event()
     continuation_started_at = time.time()
@@ -2360,7 +2354,7 @@ def subagent_continue(
                         max_time=sa.max_time,
                         started_at=continuation_started_at,
                         resume=True,
-                        fork_tool_schema=fork_tool_schema,
+                        fork_tool_schema=sa.fork_tool_schema,
                     )
                 elif sa.execution_mode == "subprocess":
                     process = _exec._run_subagent_subprocess(
@@ -2496,6 +2490,7 @@ def subagent_continue(
         context_turns=sa.context_turns,
         reasoning_effort=sa.reasoning_effort,
         fork_message_count=sa.fork_message_count,
+        fork_tool_schema=sa.fork_tool_schema,
         parent_logdir=sa.parent_logdir,
         parent_branch=sa.parent_branch,
         prompt_queue_closed=prompt_queue_closed,
