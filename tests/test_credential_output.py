@@ -1349,6 +1349,12 @@ def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None
         "fish -c 'set fish_\\x74race 1; true $API_KEY'",
         "fish -c 'set -g fish_\\u0074race 1; true $API_KEY'",
         "fish -c 'echo 1 | read f\\164ish_trace'",
+        # export and read bind every name argument, and an option value can
+        # come first, so the escaped name need not be the first word.
+        "fish -c 'export A=1 fish_\\x74race=1; true $API_KEY'",
+        "fish -c 'echo 1 2 | read x fish_\\x74race; true $API_KEY'",
+        "fish -c 'echo 1 | read -P p fish_\\x74race; true $API_KEY'",
+        "fish -c 'echo 1 | read -d , fish_\\x74race; true $API_KEY'",
     ],
 )
 def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:

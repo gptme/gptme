@@ -209,10 +209,11 @@ _FISH_EXPORT_COMPUTED = re.compile(
 # fish decodes `\xHH`, `\uHHHH`, `\UHHHHHHHH` and octal escapes in an
 # unquoted word, but shlex does not (`fish_\x74race` reads as `fish_x74race`).
 # A name word holding one may spell `fish_trace`; refuse it for every command
-# that binds a name. Over-matching a value only adds a refusal.
-_FISH_ESCAPED_NAME = re.compile(
-    r"\b(?:set|setenv|export|read)(?:[ \t]+-\S*)*[ \t]+[^\s;|&-][^\s;|&]*\\[xXuU0-7]"
-)
+# that binds a name. `export` and `read` bind every NAME argument, and an
+# option value can precede the name (`read -P p fish_\x74race`), so scan the
+# whole rest of the command rather than the first name. Over-matching a value
+# only adds a refusal.
+_FISH_ESCAPED_NAME = re.compile(r"\b(?:set|setenv|export|read)\b[^;|&\n]*\\[xXuU0-7]")
 
 
 def fish_binds_trace(source: str) -> bool:
