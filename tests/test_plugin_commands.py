@@ -677,3 +677,33 @@ def test_plugin_list_survives_broken_package_metadata(tmp_path, monkeypatch, cap
 
     cmd_plugin(_ctx("list"))
     assert "\n  alpha\n    status: enabled\n" in capsys.readouterr().out
+
+
+def test_plugin_list_survives_unreadable_distribution_metadata(
+    tmp_path, monkeypatch, capsys
+):
+    """An installed package whose METADATA has no Version must not abort /plugin."""
+
+    class _BrokenDist:
+        name = "gptme-broken"
+
+        @property
+        def version(self) -> str:
+            raise KeyError("Version")
+
+    ep = _make_ep("broken", "gptme_broken:plugin")
+    ep.dist = _BrokenDist()
+    monkeypatch.setattr("importlib.metadata.entry_points", lambda **kwargs: [ep])
+    plugins_dir = tmp_path / "plugins"
+    _make_plugin(plugins_dir, "alpha")
+    set_config(
+        Config(
+            user=UserConfig(plugins=PluginsConfig(paths=[str(plugins_dir)])),
+            project=None,
+        )
+    )
+
+    cmd_plugin(_ctx("list"))
+    out = capsys.readouterr().out
+    assert "\n  alpha\n    status: enabled\n" in out
+    assert "\n  broken\n" in out
