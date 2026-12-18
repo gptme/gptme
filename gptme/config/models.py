@@ -204,6 +204,11 @@ class MCPServerConfig:
     oauth_client_secret_env: str = ""
     oauth_redirect_port: int = 0
 
+    def __post_init__(self) -> None:
+        # Dataclasses do not type-check fields. A quoted ``"false"`` is
+        # truthy, so it would start a server the user meant to disable.
+        _require_bool(f"mcp.servers[{self.name!r}].enabled", self.enabled)
+
     @property
     def is_http(self) -> bool:
         """Check if this is an HTTP MCP server."""
@@ -304,7 +309,7 @@ def _mcp_server_entry_constructs(server: dict[str, Any]) -> bool:
     """Return True if ``server`` can construct an ``MCPServerConfig``."""
     try:
         MCPServerConfig(**server)
-    except TypeError:
+    except (TypeError, ValueError):
         return False
     return True
 
@@ -349,7 +354,7 @@ def _parse_mcp_config(mcp_data: Any, *, strict: bool) -> MCPConfig:
             continue
         try:
             servers.append(MCPServerConfig(**server))
-        except TypeError as e:
+        except (TypeError, ValueError) as e:
             name = server.get("name", "<unnamed>")
             if strict:
                 raise ValueError(f"mcp.servers entry invalid: {e}") from e
