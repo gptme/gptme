@@ -334,6 +334,7 @@ def chat(
     output_format: str = "text",
     resume_msgs: list[Message] | None = None,
     stop_on_answer: bool = False,
+    resume_model_changed: bool = False,
 ) -> None:
     """
     Run the chat loop.
@@ -434,6 +435,19 @@ def chat(
         # resume-only injections (e.g. a re-applied agent profile) must be
         # applied after load to actually reach the model.
         _apply_resume_msgs(manager, resume_msgs or [])
+        if resume_model_changed and tool_format:
+            # The CLI resumed an existing conversation with -m <other-model>.
+            # The persisted prompt still describes the previous model and tool
+            # format, so append a replacement generation like /model does.
+            from .commands.llm import replacement_prompt_for_cli_resume
+
+            for msg in replacement_prompt_for_cli_resume(
+                logdir,
+                model=model,
+                tool_format=tool_format,
+                previous_messages=manager.log,
+            ):
+                manager.append(msg)
 
         from .lessons.skill_events import skill_session
 

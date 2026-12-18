@@ -497,6 +497,19 @@ def main(
         # UnreadableConversationError (a ValueError): the transcript has bytes
         # but no readable rows; it was left untouched.
         raise click.ClickException(str(e)) from e
+    # A resume keeps the persisted system prompt. When -m switched the model,
+    # append a replacement prompt for the new model/tool format, as /model does.
+    if is_existing and config._cli_resume_model_changed and config.chat.tool_format:
+        from ..commands.llm import replacement_prompt_for_cli_resume
+
+        for msg in replacement_prompt_for_cli_resume(
+            logdir,
+            model=config.chat.model,
+            tool_format=config.chat.tool_format,
+            previous_messages=manager.log,
+        ):
+            manager.append(msg)
+
     os.chdir(workspace_path)
 
     app = GptmeApp(

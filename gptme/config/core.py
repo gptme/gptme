@@ -60,6 +60,10 @@ class Config:
     # Runtime-only provenance for a model already resolved into chat.model.
     # The value guard prevents a later explicit model from inheriting stale provenance.
     _model_source: tuple[ModelSourceKind, str] | None = field(default=None, repr=False)
+    # Runtime-only: set by setup_config_from_cli() when a resume passed -m with a
+    # model different from the saved one, so the frontend can append a
+    # replacement system prompt for the new model/tool format.
+    _cli_resume_model_changed: bool = field(default=False, repr=False)
 
     @classmethod
     def from_workspace(cls, workspace: Path) -> Self:

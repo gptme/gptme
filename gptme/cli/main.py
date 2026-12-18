@@ -1704,6 +1704,11 @@ def main(
             profile=selected_profile,
         )
 
+    # A resume keeps the persisted system prompt. When -m switched the model,
+    # chat() appends a replacement prompt for the new model/tool format after
+    # loading the log, as /model does.
+    resume_model_changed = is_existing_conversation and config._cli_resume_model_changed
+
     # register a handler for Ctrl-C
     set_interruptible()  # prepare, user should be able to Ctrl+C until user prompt ready
     signal.signal(signal.SIGINT, handle_keyboard_interrupt)
@@ -1737,6 +1742,7 @@ def main(
             output_schema_type,
             output_format,
             resume_msgs=resume_msgs,
+            resume_model_changed=resume_model_changed,
             stop_on_answer=stop_on_answer,
         )
         show_resume_hint_on_exit = True
