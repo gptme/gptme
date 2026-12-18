@@ -100,8 +100,9 @@ def discover_plugins(plugin_paths: list[Path]) -> list[Plugin]:
     Returns:
         List of discovered Plugin instances
     """
-    # Check cache first (keyed by resolved paths)
-    cache_key = tuple(p.resolve() for p in plugin_paths)
+    # Check cache first. Keyed by the configured path as well as its target:
+    # plugin names come from the former, and a symlink can be repointed.
+    cache_key = tuple(q for p in plugin_paths for q in (p.absolute(), p.resolve()))
     if cache_key in _plugin_cache:
         return _plugin_cache[cache_key]
 
@@ -136,7 +137,7 @@ def discover_plugins(plugin_paths: list[Path]) -> list[Plugin]:
                     # Keep the package name (documented for this form, and what
                     # entry-point dedup compares), but accept the directory name
                     # that enables the same plugin through its parent path.
-                    plugin.aliases = (search_path.resolve().name,)
+                    plugin.aliases = (search_path.absolute().name,)
                     plugins.append(plugin)
                     logger.debug(f"Discovered plugin: {plugin.name}")
             continue

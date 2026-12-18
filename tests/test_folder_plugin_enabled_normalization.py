@@ -258,6 +258,28 @@ def test_direct_src_layout_path_accepts_directory_and_package_name(tmp_path, ena
     assert {e.name: e.enabled for e in entries}["nrm_warp_grep"] is True
 
 
+def test_direct_path_through_symlink_uses_the_configured_name(
+    tmp_path, requires_symlinks
+):
+    """A symlinked project is named after the link, as through its parent path."""
+    project = _src(tmp_path, "nrm-checkout", "nrm_warp_grep")
+    (project / "lessons").mkdir()
+    (project / "lessons" / "l.md").write_text("# x\n")
+    links = tmp_path / "plugins"
+    links.mkdir()
+    for name in ("nrm-first", "nrm-second"):
+        (links / name).symlink_to(project, target_is_directory=True)
+
+    # Both links share a target, so a cache keyed by it alone would mix them up.
+    for name in ("nrm-first", "nrm-second"):
+        assert get_plugin_tool_modules([links / name], enabled_plugins=[name]) == [
+            "nrm_warp_grep"
+        ]
+        _set([links / name], [name])
+        dirs = {d.resolve() for d in LessonIndex._default_dirs()}
+        assert (project / "lessons").resolve() in dirs
+
+
 def test_direct_src_layout_path_still_honours_allowlist(tmp_path):
     project = _src(tmp_path, "nrm-warpgrep", "nrm_warp_grep")
     assert get_plugin_tool_modules([project], enabled_plugins=["nrm-other"]) == []
