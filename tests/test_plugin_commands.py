@@ -562,3 +562,22 @@ def test_plugin_info_prefers_plugin_name_over_module_alias(monkeypatch, capsys):
 
     cmd_plugin(_ctx("info", "RAG"))
     assert "Plugin: rag" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("other_ep", [("rag", "other_pkg:plugin"), ("bbb", "rag:b")])
+def test_plugin_info_does_not_borrow_another_entrypoints_plugin(
+    monkeypatch, capsys, other_ep
+):
+    """A package name claimed by two entry points can't identify a loaded plugin."""
+    eps = [_make_ep("aaa", "rag:plugin"), _make_ep(*other_ep)]
+    monkeypatch.setattr(
+        "importlib.metadata.entry_points",
+        lambda group=None: eps if group == "gptme.plugins" else [],
+    )
+    monkeypatch.setattr(
+        "gptme.plugins.get_all_plugins", lambda: [GptmePlugin(name="rag")]
+    )
+    set_config(Config(user=UserConfig(), project=None))
+
+    cmd_plugin(_ctx("info", "aaa"))
+    assert "no loaded plugin matches this name" in capsys.readouterr().out

@@ -2,6 +2,7 @@
 Meta commands: help, setup, plugin, impersonate.
 """
 
+from collections import Counter
 from collections.abc import Generator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
@@ -175,21 +176,31 @@ def _collect_plugin_entries(
     except Exception:
         raw_eps = []
 
+    def ep_module(ep) -> str | None:
+        value = str(getattr(ep, "value", ""))
+        return getattr(ep, "module", None) or value.split(":")[0].strip() or None
+
+    def ep_aliases(ep) -> set[str]:
+        module = ep_module(ep)
+        return {_normalize(n) for n in (ep.name, module and module.split(".")[0]) if n}
+
+    alias_counts = Counter(alias for ep in raw_eps for alias in ep_aliases(ep))
+
     for ep in raw_eps:
         ep_value = str(getattr(ep, "value", ""))
-        module = getattr(ep, "module", None) or ep_value.split(":")[0].strip() or None
-        top_pkg = module.split(".")[0] if module else None
-        ep_names = {_normalize(ep.name)}
-        if top_pkg:
-            ep_names.add(_normalize(top_pkg))
+        module = ep_module(ep)
+        ep_names = ep_aliases(ep)
 
         is_enabled = enabled_normalized is None or bool(ep_names & enabled_normalized)
 
         loaded = None
         if is_enabled:
             loaded = loaded_by_norm.get(_normalize(ep.name))
-            if loaded is None and top_pkg:
-                loaded = loaded_by_norm.get(_normalize(top_pkg))
+            # The package name only identifies the plugin if no other entry point
+            # uses it; otherwise this could show that one's capabilities.
+            for alias in ep_names:
+                if loaded is None and alias_counts[alias] == 1:
+                    loaded = loaded_by_norm.get(alias)
 
         # An editable install shows up both as a folder and as an entry point; list
         # it once. Runtime dedups on the manifest name, which is only known after
