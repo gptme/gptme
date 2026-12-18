@@ -1285,6 +1285,7 @@ class GptmeAgent:
                 session_id=session_id,
                 update=info_chunk,
                 source="gptme",
+                gptme_session_open="resumed" if resumed else "new",
             )
         except Exception as e:
             logger.debug("Failed to send session info notification: %s", e)

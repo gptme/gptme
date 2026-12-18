@@ -110,7 +110,7 @@ class AcpApp(App[None]):
         # agent inherits the full environment (MODEL, provider keys, etc.).
         self.client = GptmeAcpClient(
             command=sys.executable if self.builtin else command[0],
-            extra_args=["-I", "-m", "gptme.acp"] if self.builtin else command[1:],
+            extra_args=["-P", "-m", "gptme.acp"] if self.builtin else command[1:],
             workspace=workspace,
             env=dict(os.environ) if self.builtin else None,
             client_factory=lambda: self,
@@ -120,6 +120,7 @@ class AcpApp(App[None]):
         self.busy = False
         self.cancelling = False
         self._reloading = False
+        self._hide_resume_banner = False
         self._prompts: asyncio.Queue[str] = asyncio.Queue()
         for prompt in prompts:
             self._prompts.put_nowait(prompt)
@@ -203,6 +204,7 @@ class AcpApp(App[None]):
                         # printing the same transcript twice.
                         if self.builtin:
                             self._reloading = True
+                            self._hide_resume_banner = True
                             await self._load(self.session_id)
                             self._reloading = False
                         self.cancelling = False
@@ -245,7 +247,14 @@ class AcpApp(App[None]):
         self._message.update(str(self._message.content) + text)
 
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
-        if self._reloading or (self.session_id and session_id != self.session_id):
+        if self.session_id and session_id != self.session_id:
+            return
+        # The agent schedules its banner independently of the load response.
+        # Ignore this tagged update even if the next prompt has already started.
+        if self._hide_resume_banner and kwargs.get("gptme_session_open") == "resumed":
+            self._hide_resume_banner = False
+            return
+        if self._reloading:
             return
         kind = update.session_update
         if kind in ("agent_message_chunk", "user_message_chunk"):

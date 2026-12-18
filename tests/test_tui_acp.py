@@ -106,6 +106,8 @@ async def test_acp_save(
             await wait_for_status(app, "max_turn_requests")
             assert "Echo: hi" in transcript(app)
             assert "queued" not in transcript(app)
+            assert "Resumed session" not in transcript(app)
+            assert not app._hide_resume_banner
         elif key != "ctrl+q":
             await wait_for_status(app, "max_turn_requests")
             assert transcript(app).count("Executing save") == 1

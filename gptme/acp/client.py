@@ -333,7 +333,12 @@ class GptmeAcpClient:
                 await self._ctx.__aexit__(*exc_info)
         finally:
             if self._stderr_task is not None:
-                self._stderr_task.cancel()
+                # Read through EOF for the last diagnostic. A descendant can
+                # inherit the pipe, so don't wait indefinitely for it to close.
+                if not self._stderr_task.done():
+                    await asyncio.wait({self._stderr_task}, timeout=1)
+                if not self._stderr_task.done():
+                    self._stderr_task.cancel()
                 await asyncio.gather(self._stderr_task, return_exceptions=True)
                 self._stderr_task = None
             self._conn = None
