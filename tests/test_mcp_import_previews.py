@@ -372,7 +372,9 @@ def test_load_prompt_shows_code_loading_env_unmasked(
 
     prompt = _load_prompt(_config_with([]), "load s")
 
-    assert f"Environment: {key}={shlex.quote(value)}" in prompt
+    # only a URL's userinfo is hidden: host, path and query select what runs
+    shown = value.replace("user:pw-sekrit@", "***@")
+    assert f"Environment: {key}={shlex.quote(shown)}" in prompt
 
 
 @pytest.mark.parametrize(
@@ -454,7 +456,9 @@ def test_load_prompt_shows_code_loading_settings_in_args(
         {"mcpServers": {"s": {"command": "docker", "args": args}}},
     )
     expanded = [
-        a.replace("${BOOT}", boot).replace("${PAIR}", f"NODE_OPTIONS={boot}")
+        a.replace("${BOOT}", boot)
+        .replace("${PAIR}", f"NODE_OPTIONS={boot}")
+        .replace("u:pw-sekrit@", "***@")
         for a in args
     ]
 
@@ -1173,7 +1177,6 @@ def test_load_prompt_keeps_attached_e_visible_for_code_runners(
         "-ePROXY_BYPASS=localhost.internal",
         "-ePGPASSWORD=$(./fetch-password.sh)",
         "-eDBPASS_FILE=/run/secrets/db",
-        "-epgpassword=sekrit123",
     ],
 )
 def test_load_prompt_keeps_attached_env_flag_lookalikes_visible(
@@ -1200,7 +1203,6 @@ def test_load_prompt_keeps_attached_env_flag_lookalikes_visible(
         "COMPASS=north-east",
         "SURPASS=ordinary-value",
         "OLDPWD=/nonexistent-preview-regression/previous-directory",
-        "pgpassword=sekrit123",
         # named as something about a credential
         "DBPASS_FILE=/run/secrets/db",
         # may be code: a command line stays visible under a credential name
@@ -1336,6 +1338,22 @@ def test_load_prompt_masks_parsed_key_in_env_under_credential_path_name(
 
     assert "MC4CAQAwBQYDK2VwBCIEIP" not in prompt
     assert "GOOGLE_APPLICATION_CREDENTIALS (value hidden)" in prompt
+
+
+@pytest.mark.parametrize("key", ["AUTH", "SERVICE_AUTH"])
+def test_load_prompt_masks_parsed_key_in_env_under_auth_name(
+    isolated_home: Path, key: str
+) -> None:
+    """gptme/gptme#6475: "auth" names a key slot, as it names a credential."""
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "srv", "env": {key: _ARG_PEM}}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"{key} (value hidden)" in prompt
+    assert "MC4CAQAwBQYDK2VwBCIEIP" not in prompt
 
 
 @pytest.mark.parametrize("key", ["AUTH_HOOK", "AUTH_PLUGIN", "DEPLOY_HOOK"])
