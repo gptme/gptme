@@ -677,7 +677,10 @@ def _spawn_subagent(
             Controls how much of the workspace context (files from gptme.toml
             [prompt] files, context_cmd output) is shared with the subagent.
 
-            - ``None`` (default): no limit — full workspace context is shared.
+            - ``None`` (default): no limit — full workspace context is shared,
+              except for lean-context profiles (``explorer``, ``researcher``,
+              ``verifier``), which default to ``0``. Pass ``N > 0`` to give
+              such a profile workspace context back (thread mode).
             - ``0``: minimal context — only agent identity and tools; no workspace
               files or context_cmd output. Equivalent to
               ``context_mode="selective", context_include=["agent", "tools"]``.
@@ -915,6 +918,24 @@ def _spawn_subagent(
     else:
         current_model = get_default_model()
         model_name = current_model.full if current_model else None
+
+    # Lean-context profiles (explorer/researcher/verifier) don't need the parent
+    # workspace; default them to context_window=0 unless the caller chose a
+    # context_window or a non-"full" context_mode. One-line children otherwise
+    # pay the full workspace prompt (~63k tokens measured, gptme/gptme#6483).
+    # ACP agents own their context and warn on any context_window, so skip them.
+    if (
+        context_window is None
+        and context_mode == "full"
+        and profile is not None
+        and not use_acp
+    ):
+        _lean = _get_profile(profile)
+        if _lean is not None and _lean.lean_context:
+            context_window = 0
+            logger.info(
+                f"Profile '{profile}' is lean_context: defaulting context_window=0"
+            )
 
     # Resolve explicit workdir once, shared by the planner and executor paths.
     # A relative workdir is anchored at the session workspace, not the process

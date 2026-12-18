@@ -3785,6 +3785,68 @@ class TestContextWindowValidation:
         assert create_thread.call_args.kwargs["context_window"] == 0
 
 
+class TestLeanContextProfileDefault:
+    """Lean-context profiles default to context_window=0 (gptme/gptme#6483)."""
+
+    def _spawn_and_get_context_window(self, monkeypatch, tmp_path, **kwargs):
+        import importlib
+
+        cli_main = importlib.import_module("gptme.cli.main")
+        exec_mod = importlib.import_module("gptme.tools.subagent.execution")
+        llm_models = importlib.import_module("gptme.llm.models")
+
+        monkeypatch.setattr(cli_main, "get_logdir", lambda name: tmp_path / name)
+        monkeypatch.setattr(llm_models, "get_default_model", lambda: None)
+        monkeypatch.setattr(
+            exec_mod, "get_slot_sem", lambda: __import__("threading").Semaphore(10)
+        )
+        create_thread = MagicMock()
+        monkeypatch.setattr(exec_mod, "_create_subagent_thread", create_thread)
+
+        from gptme.tools.subagent.api import subagent
+        from gptme.tools.subagent.types import _subagents, _subagents_lock
+
+        agent_id = kwargs.pop("agent_id", "lean-test")
+        subagent(agent_id, "do something", **kwargs)
+        with _subagents_lock:
+            sa = next(s for s in _subagents if s.agent_id == agent_id)
+        assert sa.thread is not None
+        sa.thread.join(timeout=5)
+        assert not sa.thread.is_alive(), "subagent must finish before mocks revert"
+        create_thread.assert_called_once()
+        return create_thread.call_args.kwargs["context_window"]
+
+    @pytest.mark.parametrize("profile", ["explorer", "researcher", "verifier"])
+    def test_lean_profiles_default_to_zero(self, monkeypatch, tmp_path, profile):
+        got = self._spawn_and_get_context_window(monkeypatch, tmp_path, profile=profile)
+        assert got == 0
+
+    def test_role_explore_defaults_to_zero(self, monkeypatch, tmp_path):
+        got = self._spawn_and_get_context_window(monkeypatch, tmp_path, role="explore")
+        assert got == 0
+
+    @pytest.mark.parametrize("profile", ["developer", "default", None])
+    def test_other_profiles_keep_full_context(self, monkeypatch, tmp_path, profile):
+        got = self._spawn_and_get_context_window(monkeypatch, tmp_path, profile=profile)
+        assert got is None
+
+    def test_explicit_window_overrides_lean_default(self, monkeypatch, tmp_path):
+        got = self._spawn_and_get_context_window(
+            monkeypatch, tmp_path, profile="explorer", context_window=5
+        )
+        assert got == 5
+
+    def test_non_full_context_mode_is_not_overridden(self, monkeypatch, tmp_path):
+        got = self._spawn_and_get_context_window(
+            monkeypatch,
+            tmp_path,
+            profile="explorer",
+            context_mode="selective",
+            context_include=["agent"],
+        )
+        assert got is None
+
+
 class TestWorkdir:
     """Tests for the workdir parameter of subagent()."""
 
