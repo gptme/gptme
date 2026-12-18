@@ -65,7 +65,6 @@ if TYPE_CHECKING:
 
     from ..logmanager import ConversationMeta
     from ..profiles import Profile
-    from ..prompts import ContextMode
     from ..tools import ToolFormat
 
 logger = logging.getLogger(__name__)
@@ -1232,6 +1231,7 @@ def main(
     # Everything below is an actual chat session: import the heavy parts of
     # gptme now, after the cheap early-exit paths (--help/--version/dispatch).
     from ..chat import chat
+    from ..commands.resume_prompt import ResumePromptArgs, context_selection
     from ..config import ensure_workspace_dir, get_config, setup_config_from_cli
     from ..init import init_logging
     from ..llm import get_provider_from_model, is_custom_provider
@@ -1402,17 +1402,8 @@ def main(
             except ValueError as e:
                 raise click.UsageError(str(e)) from e
 
-            stats_context_mode: ContextMode | None = (
-                "selective" if (context_include or no_workspace) else None
-            )
-            stats_context_include: list[str] | None = (
-                []
-                if no_workspace
-                else (
-                    [item for val in context_include for item in val.split(",")]
-                    if context_include
-                    else None
-                )
+            stats_context_mode, stats_context_include = context_selection(
+                context_include, no_workspace
             )
             stats = get_prompt_stats(
                 tools=tools,
@@ -1657,6 +1648,11 @@ def main(
                 "the persisted system prompt is kept unchanged"
             )
         initial_msgs = []
+        # With -m, chat() appends a replacement prompt for the new model and tool
+        # format from this run's prompt choices (they are not persisted).
+        config._cli_resume_prompt = ResumePromptArgs(
+            prompt_system, *context_selection(context_include, no_workspace)
+        )
         # Re-apply the profile's system prompt on resume: the persisted log has no
         # profile message when first created without a profile (or with an older
         # version), so the profile must still take effect for existing conversations.
@@ -1675,18 +1671,8 @@ def main(
                 )
             ]
     else:
-        # Infer context mode: --context-include / --no-workspace both imply selective mode
-        effective_context_mode: ContextMode | None = (
-            "selective" if (context_include or no_workspace) else None
-        )
-        effective_context_include: list[str] | None = (
-            []
-            if no_workspace
-            else (
-                [item for val in context_include for item in val.split(",")]
-                if context_include
-                else None
-            )
+        effective_context_mode, effective_context_include = context_selection(
+            context_include, no_workspace
         )
 
         # get initial system prompt
@@ -1703,11 +1689,6 @@ def main(
             initial_prompt=prompt_msgs[0].content if prompt_msgs else None,
             profile=selected_profile,
         )
-
-    # A resume keeps the persisted system prompt. When -m switched the model,
-    # chat() appends a replacement prompt for the new model/tool format after
-    # loading the log, as /model does.
-    resume_model_changed = is_existing_conversation and config._cli_resume_model_changed
 
     # register a handler for Ctrl-C
     set_interruptible()  # prepare, user should be able to Ctrl+C until user prompt ready
@@ -1742,7 +1723,6 @@ def main(
             output_schema_type,
             output_format,
             resume_msgs=resume_msgs,
-            resume_model_changed=resume_model_changed,
             stop_on_answer=stop_on_answer,
         )
         show_resume_hint_on_exit = True

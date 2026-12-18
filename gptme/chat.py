@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import cast
 
 from .codeblock import find_unterminated_heredocs
-from .commands import execute_cmd
+from .commands import append_cli_resume_prompt, execute_cmd, is_resume_only_prompt
 from .config import ChatConfig, get_config, require_workspace_exists
 from .constants import (
     DECLINED_CONTENT,
@@ -334,7 +334,6 @@ def chat(
     output_format: str = "text",
     resume_msgs: list[Message] | None = None,
     stop_on_answer: bool = False,
-    resume_model_changed: bool = False,
 ) -> None:
     """
     Run the chat loop.
@@ -435,19 +434,8 @@ def chat(
         # resume-only injections (e.g. a re-applied agent profile) must be
         # applied after load to actually reach the model.
         _apply_resume_msgs(manager, resume_msgs or [])
-        if resume_model_changed and tool_format:
-            # The CLI resumed an existing conversation with -m <other-model>.
-            # The persisted prompt still describes the previous model and tool
-            # format, so append a replacement generation like /model does.
-            from .commands.llm import replacement_prompt_for_cli_resume
-
-            for msg in replacement_prompt_for_cli_resume(
-                logdir,
-                model=model,
-                tool_format=tool_format,
-                previous_messages=manager.log,
-            ):
-                manager.append(msg)
+        if tool_format:
+            append_cli_resume_prompt(manager, model=model, tool_format=tool_format)
 
         from .lessons.skill_events import skill_session
 
@@ -573,7 +561,6 @@ def _run_chat_loop_inner(
     output_schema=None,
     stop_on_answer: bool = False,
 ):
-
     # After an exhausted interactive provider failure, skip drain/consume until
     # the user submits a normal (non-command) message. Slash commands must not
     # immediately retry parked work under a fresh budget.
@@ -1444,8 +1431,7 @@ def _should_prompt_for_input(log: Log) -> bool:
     last_msg_is_resume_prompt = bool(
         effective_last
         and effective_last.pinned
-        and effective_last.metadata
-        and "resume_key" in effective_last.metadata
+        and is_resume_only_prompt(effective_last)
     )
     if last_msg_is_resume_prompt:
         # The resume-only prompt carries no turn semantics: decide from the
@@ -1455,9 +1441,7 @@ def _should_prompt_for_input(log: Log) -> bool:
         # interrupted turn, an unanswered user turn still auto-generates
         # (crash recovery), and a completed assistant turn asks for input
         # (no unsolicited generation on a normal interactive resume).
-        trimmed = Log(
-            [m for m in log if not (m.metadata and "resume_key" in m.metadata)]
-        )
+        trimmed = Log([m for m in log if not is_resume_only_prompt(m)])
         return _should_prompt_for_input(trimmed)
     return (
         not effective_last

@@ -387,10 +387,15 @@ def setup_config_from_cli(
     # so the tool format follows the new model the same way: its
     # default_tool_format, otherwise the saved one. An explicit --tool-format
     # or TOOL_FORMAT still wins. Without a differing -m, the saved format stays.
-    saved_model = existing_chat_config.model if existing_chat_config else None
-    cli_model_changed = (
-        existing_chat_config is not None and model is not None and model != saved_model
-    )
+    # Full names, so an alias of the saved model is no switch.
+    cli_resume_model = existing_chat_config is not None and model is not None
+    cli_model_changed = False
+    if existing_chat_config is not None and model is not None:
+        from ..prompts import _full_model_name  # fmt: skip
+
+        cli_model_changed = _full_model_name(model) != _full_model_name(
+            existing_chat_config.model
+        )
 
     # Handle tool_format with similar precedence
     if tool_format is not None:
@@ -545,6 +550,6 @@ def setup_config_from_cli(
     # Runtime-only: a resume that switched models via -m must append a
     # replacement system prompt, as /model does, or the persisted prompt keeps
     # instructions for the previous model and tool format.
-    config._cli_resume_model_changed = cli_model_changed
+    config._cli_resume_model_changed = cli_model_changed if cli_resume_model else None
     set_config(config)
     return config
