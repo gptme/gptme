@@ -117,3 +117,18 @@ def test_explicit_plus_watch_noninteractive_keeps_watch(tmp_path):
     assert config.chat
     loaded = [t.name for t in init_tools(config.chat.tools, interactive=False)]
     assert "watch" in loaded
+
+
+@pytest.mark.parametrize("allowlist", ["shell,watch", "+watch"])
+def test_explicit_saved_watch_kept_on_noninteractive_resume(tmp_path, allowlist):
+    """``--tools shell,watch`` / ``+watch`` must keep watch on a
+    ``--non-interactive`` resume with no ``--tools`` (gptme/gptme#6519)."""
+    first = _setup(tmp_path, allowlist, True)
+    assert first.chat
+    assert "watch" in (first.chat.tools or [])
+
+    clear_tools()
+    resumed = _setup(tmp_path, None, False)
+    assert resumed.chat
+    loaded = [t.name for t in init_tools(resumed.chat.tools, interactive=False)]
+    assert "watch" in loaded

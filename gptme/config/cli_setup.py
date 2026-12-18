@@ -35,6 +35,36 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _keep_watch_on_noninteractive(
+    allowlist_spec: str | None, saved_tools: list[str] | None
+) -> bool:
+    """Whether a non-interactive run should keep ``watch`` in the allowlist.
+
+    Keep it when this CLI named it (``+watch`` or an explicit list), or when a
+    saved list is an explicit choice. Drop it when the saved list is a
+    ``+x``/``-x`` expansion that absorbed the interactive default.
+    """
+    if allowlist_spec is not None:
+        if allowlist_spec.startswith("-"):
+            return False
+        return "watch" in {
+            token.strip()
+            for token in allowlist_spec.removeprefix("+").split(",")
+            if token.strip()
+        }
+    if not saved_tools or "watch" not in saved_tools:
+        return False
+    default_names = {t.name for t in get_toolchain(None)}
+    saved_set = set(saved_tools)
+    extras = saved_set - default_names - {"watch", "complete"}
+    if extras:
+        return False
+    missing_defaults = default_names - saved_set
+    if not missing_defaults:
+        return True
+    return len(missing_defaults) > len(default_names) / 2
+
+
 def _get_model_default_tool_format(model: str | None) -> str | None:
     """Get the model's preferred tool format, if any.
 
@@ -509,16 +539,12 @@ def setup_config_from_cli(
             tools.append("complete")
         # watch is an interactive-only default. A non-interactive run has no
         # listener for its events, so drop an inherited copy unless this CLI
-        # named it (+watch or an explicit list). Resume of +subagent/-patch
-        # must not keep the implicit add (gptme/gptme#6519).
-        named_watch = False
-        if allowlist_spec is not None and not allowlist_spec.startswith("-"):
-            named_watch = "watch" in {
-                token.strip()
-                for token in allowlist_spec.removeprefix("+").split(",")
-                if token.strip()
-            }
-        if "watch" in tools and not named_watch:
+        # named it (+watch or an explicit list) or a saved explicit list did.
+        # Resume of +subagent/-patch must not keep the implicit add
+        # (gptme/gptme#6519).
+        if "watch" in tools and not _keep_watch_on_noninteractive(
+            allowlist_spec, saved_tools
+        ):
             tools = [name for name in tools if name != "watch"]
         if tools != list(config.chat.tools):
             config.chat = replace(config.chat, tools=tools)
