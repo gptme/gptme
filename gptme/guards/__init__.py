@@ -133,6 +133,15 @@ def check(
                 "(fail closed).",
                 name,
             )
+        if decision.action not in ("allow", "ask", "deny"):
+            # A typo such as "block" must not silently disable the rule.
+            _warn("Guard rule %r returned an unknown action", name)
+            return Decision(
+                "deny",
+                f"Blocked: guard rule {name!r} returned an unknown action "
+                f"{decision.action!r} (fail closed).",
+                name,
+            )
         if decision.action == "deny":
             return decision
         if decision.action == "ask" and result.action == "allow":

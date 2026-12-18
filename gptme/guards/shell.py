@@ -410,7 +410,9 @@ def _substitution_end(command: str, start: int) -> int | None:
         if command.startswith("<<", j) and not command.startswith("<<<", j):
             header = _heredoc_header(command, j)
             if header is None:
-                return None
+                # No delimiter follows: an arithmetic shift, e.g. `$((1 << (2)))`.
+                j += 2
+                continue
             heredocs.append(header[:2])
             j = header[3]
             continue
@@ -587,7 +589,12 @@ def tokenize(command: str) -> list[str] | None:
             end_word()
             header = _heredoc_header(command, i)
             if header is None:
-                return None
+                # No delimiter: an arithmetic shift such as `$((1 << (2)))`
+                # (anywhere else bash rejects the line, so nothing runs).
+                word.append("<<")
+                in_word = True
+                i += 2
+                continue
             pending.append((*header[:3], len(tokens)))
             i = header[3]
         elif c in "<>" or command.startswith("&>", i):

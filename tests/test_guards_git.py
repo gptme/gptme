@@ -763,6 +763,13 @@ def test_heredoc_commit_message_in_a_substitution_is_text():
     assert detect(command, cwd=SHARED) is None
 
 
+def test_arithmetic_shift_does_not_hide_broad_staging_in_an_ordinary_repo():
+    # `<< (2)` is a shift, not a heredoc header: tokenizing must not fail, or
+    # the broad-staging rule is skipped for the rest of the line.
+    command = "echo $((1 << (2))); git add -A"
+    assert detect(command, cwd=OTHER, broad_staging=True) is not None
+
+
 def test_add_all_with_pathspecs_is_scoped():
     assert detect("git add -A src/my_feature/", cwd=SHARED) is None
     assert detect("git add --all -- docs/x.md", cwd=SHARED) is None

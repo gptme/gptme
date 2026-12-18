@@ -30,6 +30,10 @@ RULE = "tmux-kill-server"
 # [-L socket-name] [-S socket-path] [-T features].
 _TMUX_ARG_OPTS = frozenset("cfLST")
 _KILL_SERVER_PREFIX = "kill-ser"  # shortest unambiguous prefix of kill-server
+# `pkill`/`killall` naming tmux, for commands the tokenizer cannot parse.
+_PKILL_TMUX_FALLBACK = re.compile(
+    r"\b(?:pkill|killall)\b[^;&|\n]*\btmux", re.IGNORECASE
+)
 
 REASON = (
     "Blocked: this would kill the user's real tmux server (and every agent session in it). "
@@ -161,7 +165,8 @@ def detect(command: str, tmux_env: str | None = None) -> str | None:
         return None
     tokens = tokenize(command)
     if tokens is None:  # unbalanced quoting: refuse if it spells the kill out
-        return REASON if _KILL_SERVER_PREFIX in command else None
+        spelled_out = _KILL_SERVER_PREFIX in command
+        return REASON if spelled_out or _PKILL_TMUX_FALLBACK.search(command) else None
     heads = [_head(argv) for argv in simple_commands(tokens)]
     for head, args in heads:
         if head == "tmux" and _tmux_kills_default_server(args, tmux_env):

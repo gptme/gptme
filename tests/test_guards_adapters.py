@@ -150,6 +150,14 @@ def test_a_non_decision_result_denies(monkeypatch, bad):
     assert (decision.action, decision.rule) == ("deny", "bad")
 
 
+@pytest.mark.parametrize("action", ["block", "DENY", "Deny", ""])
+def test_an_unknown_decision_action_denies(monkeypatch, action):
+    monkeypatch.setattr(guards, "_rules", {})
+    guards.register_rule("typo", lambda *_: guards.Decision(action, "x", "typo"))  # type: ignore[arg-type]
+    decision = guards.check("ls")
+    assert (decision.action, decision.rule) == ("deny", "typo")
+
+
 def test_gptme_guardrail_blocks_ask_with_an_explicit_reason(monkeypatch):
     from gptme.hooks.guardrails import _shell_text_block_reason
 

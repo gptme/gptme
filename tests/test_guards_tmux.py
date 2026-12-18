@@ -261,3 +261,17 @@ def test_pkill_regex_character_class_targets_tmux() -> None:
     assert guard.detect("pkill 'tm[u]x'") is not None
     assert guard.detect("pkill 't.ux'") is not None
     assert guard.detect("pkill python") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo $((1 << (2))); pkill tmux",
+        "echo $((1 << (2))); killall -9 tmux",
+        # Unbalanced quote: no tokens, so the textual fallback must catch it.
+        "echo 'oops; pkill tmux",
+    ],
+)
+def test_untokenizable_command_still_denies_pkill_tmux(command: str) -> None:
+    assert guard.detect(command) is not None
+    assert guard.detect("echo $((1 << (2))); echo ok") is None
