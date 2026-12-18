@@ -30,7 +30,8 @@ from .api_v2_common import (
     EventType,
     _conversation_config_response,
     _execution_config_error,
-    _validate_branch,
+    _load_conversation,
+    _request_branch,
     _validate_conversation_id,
     msg2dict,
 )
@@ -662,9 +663,9 @@ def api_conversation_step(conversation_id: str):
             400,
         )
 
-    branch = req_json.get("branch", "main")
-    if error := _validate_branch(branch):
-        return error
+    branch = _request_branch(req_json)
+    if not isinstance(branch, str):
+        return branch
 
     # Reserve generation and capture config in the same critical section as
     # config PATCH. A PATCH completed before this acquisition must affect the
@@ -1379,17 +1380,17 @@ def api_conversation_rerun(conversation_id: str):
     session_id = _get_required_string_field(req_json, "session_id")
     if not isinstance(session_id, str):
         return session_id
+    branch = _request_branch(req_json)
+    if not isinstance(branch, str):
+        return branch
 
     session = SessionManager.get_session(session_id)
     if not session:
         return flask.jsonify({"error": f"Session not found: {session_id}"}), 404
     # Validate conversation exists before checking ownership (same as step).
-    try:
-        LogManager.load(conversation_id, lock=False)
-    except FileNotFoundError:
-        return flask.jsonify(
-            {"error": f"Conversation not found: {conversation_id}"}
-        ), 404
+    loaded = _load_conversation(conversation_id)
+    if not isinstance(loaded, LogManager):
+        return loaded
     if session.conversation_id != conversation_id:
         return flask.jsonify(
             {
@@ -1443,13 +1444,10 @@ def api_conversation_rerun(conversation_id: str):
                     {"error": "Cannot rerun while tools are waiting to run"}
                 ), 409
 
-            # Load conversation and find the last assistant message
-            try:
-                manager = LogManager.load(conversation_id, lock=False)
-            except FileNotFoundError:
-                return flask.jsonify(
-                    {"error": f"Conversation not found: {conversation_id}"}
-                ), 404
+            # Load the requested branch so tools and cwd match that log.
+            manager = _load_conversation(conversation_id, branch)
+            if not isinstance(manager, LogManager):
+                return manager
 
             current_chat = ChatConfig.load_or_create(logdir)
             if error := _execution_config_error(current_chat):
@@ -1503,7 +1501,7 @@ def api_conversation_rerun(conversation_id: str):
             session.step_seq += 1
             policy_auto = session_policy_allows(conversation_id)
             batch_auto = True
-            _, _, cwd = start_cwd(conversation_id, "main", chat_config.workspace)
+            _, _, cwd = start_cwd(conversation_id, branch, chat_config.workspace)
             for tooluse in tooluses:
                 tool_id = str(uuid.uuid4())
                 turn_auto = session.auto_confirm_count > 0
@@ -1516,6 +1514,7 @@ def api_conversation_rerun(conversation_id: str):
                     tooluse=tooluse,
                     workspace=chat_config.workspace,
                     **approval_fields(turn_auto, policy_auto, risk),
+                    branch=branch,
                     assistant_msg_timestamp=last_assistant.timestamp,
                     step_seq=session.step_seq,
                 )
@@ -1544,7 +1543,7 @@ def api_conversation_rerun(conversation_id: str):
         # releases it itself if the continuation is not needed.
         if first_auto_id is not None:
             with session.step_lock:
-                session.generating_branch = "main"
+                session.generating_branch = branch
                 session.generating = True
                 session.generating_since = datetime.now(tz=timezone.utc)
             # Outside step_lock: dispatch takes it again to pin the log writer.
@@ -1556,6 +1555,7 @@ def api_conversation_rerun(conversation_id: str):
                 model,
                 chat_config,
                 reserved=True,
+                branch=branch,
             )
         # Other viewers may still show a card from the replaced batch.
         if superseded:
