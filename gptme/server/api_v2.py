@@ -1356,11 +1356,31 @@ def _etag_conversations(conversations: "list[ConversationMeta]") -> str:
     return h.hexdigest()[:16]
 
 
-def _etag_conversation(logdir: "Path") -> str:
-    """Compute ETag from the conversation log file's mtime and size.
+def _latest_session_state(conversation_id: str) -> dict | None:
+    """State of the conversation's most recently active session, if any.
+
+    Lets REST polling clients see generation status and the last step error
+    without subscribing to SSE. Errors during /step propagate via SSE error
+    events, but clients that only poll the conversation would otherwise see
+    {"status": "ok"} from /step and never learn the LLM call failed.
+    """
+    sessions = SessionManager.get_sessions_for_conversation(conversation_id)
+    if not sessions:
+        return None
+    latest = max(sessions, key=lambda s: s.last_activity)
+    return {
+        "id": latest.id,
+        "generating": latest.generating,
+        "last_error": latest.last_error,
+    }
+
+
+def _etag_conversation(logdir: "Path", session_state: dict | None) -> str:
+    """Compute ETag from the log file's mtime and size, config and session state.
 
     Including size prevents stale 304s on filesystems with 1-second mtime
     granularity where two writes within the same tick leave mtime unchanged.
+    The config is hashed by content because the GET itself may re-save it.
     """
     logfile = logdir / "conversation.jsonl"
     try:
@@ -1369,7 +1389,12 @@ def _etag_conversation(logdir: "Path") -> str:
         size = stat.st_size
     except OSError:
         return ""
-    return hashlib.md5(f"{mtime}:{size}".encode()).hexdigest()[:16]
+    h = hashlib.md5(f"{mtime}:{size}:{json.dumps(session_state)}\n".encode())
+    try:
+        h.update((logdir / "config.toml").read_bytes())
+    except OSError:
+        pass  # missing or unreadable: the GET serves defaults
+    return h.hexdigest()[:16]
 
 
 v2_api = flask.Blueprint("v2_api", __name__)
@@ -2545,7 +2570,7 @@ def api_conversation(conversation_id: str):
         return flask.jsonify({"error": "before requires limit to be set"}), 400
 
     logdir = get_logs_dir() / conversation_id
-    etag = _etag_conversation(logdir)
+    etag = _etag_conversation(logdir, _latest_session_state(conversation_id))
     # Pagination params change the response body, so incorporate them into the ETag.
     etag_paged = f"{etag}-{limit}-{before}" if (etag and limit is not None) else etag
     if etag_paged and request.if_none_match.contains_weak(etag_paged):
@@ -2635,21 +2660,8 @@ def api_conversation(conversation_id: str):
     elif assistant_color:
         log_dict["agent"] = {"color": assistant_color}
 
-    # Surface session-level state so REST polling clients can see generation
-    # status and the last step error without subscribing to SSE.
-    # Errors during /step propagate via SSE error events, but clients that
-    # only poll the conversation would otherwise see {"status": "ok"} from
-    # /step and never learn the LLM call failed.
-    sessions = SessionManager.get_sessions_for_conversation(conversation_id)
-    if sessions:
-        # Pick the most recently active session — it's the one a polling
-        # client would care about.
-        latest = max(sessions, key=lambda s: s.last_activity)
-        log_dict["session"] = {
-            "id": latest.id,
-            "generating": latest.generating,
-            "last_error": latest.last_error,
-        }
+    if session_state := _latest_session_state(conversation_id):
+        log_dict["session"] = session_state
 
     resp = flask.make_response(flask.jsonify(log_dict))
     if etag_paged:
