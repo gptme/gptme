@@ -75,6 +75,7 @@ def test_real_booleans_still_load(config_file: Path, value: str):
         encoding="utf-8",
     )
     cfg = load_user_config(str(config_file))
+    assert cfg.mcp is not None
     assert cfg.mcp.enabled is (value == "true")
     assert cfg.mcp.auto_start is (value == "true")
     assert cfg.context.enabled is (value == "true")
@@ -83,5 +84,6 @@ def test_real_booleans_still_load(config_file: Path, value: str):
 def test_missing_flags_keep_defaults(config_file: Path):
     config_file.write_text("[mcp]\n[context]\n", encoding="utf-8")
     cfg = load_user_config(str(config_file))
+    assert cfg.mcp is not None
     assert cfg.mcp.enabled is False
     assert cfg.mcp.auto_start is False
