@@ -1244,11 +1244,6 @@ def url_origin(url: str) -> str:
 
 # --- load prompt --------------------------------------------------------------
 
-# words that hold "key", "pass" or "auth" without naming a secret
-_NOT_KEY_WORDS = frozenset(
-    "monkey monkeypatch hotkey turnkey keymap keyboard compass bypass author".split()
-)
-
 
 def describe_launch(config: Config, name: str, override: object = None) -> str | None:
     """What ``/mcp load name`` would start, if a config file defines ``name``.
@@ -1322,13 +1317,9 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
             # a key is hidden only under a credential name, as in args (#6433)
             code_named = _is_code_named(key, value)
             runs = is_code_env(key) or is_package_source_env(key) or code_named
-            named = _CREDENTIAL_NAME_RE.search(key)
-            # a fused name ("TLSKEY", "OAUTH") has no word to match: any
-            # credential substring counts unless a word says it is something else
-            key_slot = not runs and (
-                _is_key_slot_name(key)
-                or (bool(named) and _NOT_KEY_WORDS.isdisjoint(_name_words(key)))
-            )
+            # a fused name ("TLSKEY", "OAUTH") has no word to match: slots counts
+            # a credential substring unless a word says it is something else
+            key_slot = not runs and _is_key_slot_name(key)
             if (secret_shapes and key_slot and _is_pem_blocks(value)) or (
                 key_slot and _is_key_material(value)
             ):

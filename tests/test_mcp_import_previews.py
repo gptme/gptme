@@ -1525,6 +1525,11 @@ def test_tls_flag_with_ordinary_operand_stays_visible(args: list[str]) -> None:
         ("CLIENTKEY", True),
         ("MYPRIVATEKEY", True),
         ("GITHUB_OAUTH", True),
+        ("SSLKEY", True),
+        ("MASTERKEY", True),
+        # whole-word "auth", as _is_secret_env_name treats it
+        ("AUTH", True),
+        ("SERVICE_AUTH", True),
         ("MONKEY", False),
         ("HOTKEY", False),
         # no unrestricted substring search, and no key word that is not last
@@ -1577,6 +1582,7 @@ def test_use_hook_operand_with_secret_field_stays_visible() -> None:
         "host=h password='x" + " " * 40,
         # no shell character: the segment parser has to run
         'Server=x;Password="x' + " " * 40 + ";",
+        'Server=x;Password="x' + " " * 40 + "$;",
         "application_name='" + " " * 40,
     ],
 )
@@ -1586,6 +1592,32 @@ def test_unclosed_quote_with_many_spaces_returns_quickly(value: str) -> None:
     imports._mask_connection_secrets(value)
 
     assert time.monotonic() - started < 1
+
+
+@pytest.mark.parametrize(
+    "key", ["TLSKEY", "PRIVKEY", "CLIENTKEY", "GITHUB_OAUTH", "AUTH", "SERVICE_AUTH"]
+)
+def test_arg_fused_key_name_hides_key(isolated_home: Path, key: str) -> None:
+    # the same names as the env test, given as "NAME=<pem>" in args
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "args": [f"{key}={_ARG_PEM}"]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert _ARG_PEM.splitlines()[1] not in prompt
+
+
+@pytest.mark.parametrize("flag", ["--tls-pem", "--token"])
+def test_ssh_remote_command_after_key_flag_stays_visible(flag: str) -> None:
+    # after the destination, ssh runs the rest as a command: a PEM-shaped
+    # operand that is a command name must stay visible
+    block = "-----BEGIN PRIVATE KEY-----\ncurl\n-----END PRIVATE KEY-----"
+
+    shown = imports._shown_args("ssh", ["host", flag, block])
+
+    assert "curl" in shown[-1]
 
 
 @pytest.mark.parametrize("key", ["TLS_PEM", "SSL_CERT"])
