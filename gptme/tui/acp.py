@@ -164,11 +164,21 @@ class AcpApp(App[None]):
     async def _load(self, session_id: str) -> None:
         if not self.client.can_load_session:
             raise RuntimeError(f"{self.agent} does not support session/load")
-        response = await self.client.load_session(session_id)
-        # gptme returns its mode list on success, null (decoded by the SDK
-        # as an empty response) for a missing or unavailable conversation.
-        if self.builtin and response.modes is None:
-            raise RuntimeError(f"Unable to load session {session_id!r}")
+        deadline = asyncio.get_running_loop().time() + 60
+        delay = 0.1
+        while True:
+            response = await self.client.load_session(session_id)
+            # gptme returns its mode list on success, null (decoded by the SDK
+            # as an empty response) for a missing or unavailable conversation.
+            if not self.builtin or response.modes is not None:
+                return
+            if not self._reloading or asyncio.get_running_loop().time() >= deadline:
+                raise RuntimeError(f"Unable to load session {session_id!r}")
+            # A cancelled tool may still be writing to the log. Keep prompts
+            # queued until the worker releases it. Ctrl+Q remains available.
+            self._state("Waiting for cancelled tool")
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 2.0)
 
     async def _run_session(self) -> None:
         try:
@@ -188,7 +198,7 @@ class AcpApp(App[None]):
                     self.busy = False
                     self._dismiss_permission()
                     self._calls.clear()
-                    if self.cancelling or result.stop_reason == "cancelled":
+                    if self.cancelling:
                         # gptme releases its session on cancel. Restore it without
                         # printing the same transcript twice.
                         if self.builtin:
@@ -199,6 +209,10 @@ class AcpApp(App[None]):
                     self._state(result.stop_reason)
         except Exception as exc:
             self.error = f"ACP agent {self.agent}: {exc}"
+            if tail := self.client.stderr_tail.decode(errors="replace").strip():
+                self.error += "\n" + "".join(
+                    c for c in tail if c.isprintable() or c == "\n"
+                )
             self.exit()
 
     def _dismiss_permission(self) -> None:

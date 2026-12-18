@@ -261,6 +261,8 @@ class GptmeAcpClient:
 
         # Set by __aenter__
         self.can_load_session = False
+        self.stderr_tail = b""
+        self._stderr_task: asyncio.Task[None] | None = None
         self._conn: Any = None
         self._process: Any = None
         self._ctx: Any = None
@@ -268,6 +270,11 @@ class GptmeAcpClient:
         self.last_session_id: str | None = None
 
     # -- context manager ----------------------------------------------------
+
+    async def _drain_stderr(self, stream: asyncio.StreamReader) -> None:
+        """Keep a bounded diagnostic tail without blocking a noisy agent."""
+        while chunk := await stream.read(4096):
+            self.stderr_tail = (self.stderr_tail + chunk)[-4096:]
 
     async def __aenter__(self) -> GptmeAcpClient:
         _check_acp()
@@ -296,10 +303,13 @@ class GptmeAcpClient:
             *self.extra_args,
             cwd=self.workspace,
             env=self.env,
-            # No reader consumes stderr. A verbose child would block on a full pipe.
-            transport_kwargs={"stderr": asyncio.subprocess.DEVNULL},
         )
         self._conn, self._process = await self._ctx.__aenter__()
+        self.stderr_tail = b""
+        if self._process.stderr is not None:
+            self._stderr_task = asyncio.create_task(
+                self._drain_stderr(self._process.stderr)
+            )
 
         try:
             init = await self._conn.initialize(protocol_version=PROTOCOL_VERSION)
@@ -318,12 +328,18 @@ class GptmeAcpClient:
         return self
 
     async def __aexit__(self, *exc_info: Any) -> None:
-        if self._ctx is not None:
-            await self._ctx.__aexit__(*exc_info)
-        self._conn = None
-        self._process = None
-        self._ctx = None
-        self._client_handler = None
+        try:
+            if self._ctx is not None:
+                await self._ctx.__aexit__(*exc_info)
+        finally:
+            if self._stderr_task is not None:
+                self._stderr_task.cancel()
+                await asyncio.gather(self._stderr_task, return_exceptions=True)
+                self._stderr_task = None
+            self._conn = None
+            self._process = None
+            self._ctx = None
+            self._client_handler = None
 
     def set_on_update(
         self,

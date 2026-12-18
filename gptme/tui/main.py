@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import chdir, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -389,8 +389,10 @@ def _run_acp(
             "ACP mode requires both extras: pipx install 'gptme[tui,acp]'"
         ) from e
 
-    client_app = AcpApp(command, directory, resume, group_prompt_args(prompts))
-    client_app.run()
+    # ChatInput resolves file completions relative to the process cwd.
+    with chdir(directory):
+        client_app = AcpApp(command, directory, resume, group_prompt_args(prompts))
+        client_app.run()
     if client_app.error:
         raise click.ClickException(client_app.error)
     if client_app.session_id:

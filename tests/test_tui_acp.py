@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
@@ -15,7 +16,7 @@ from click.testing import CliRunner
 from textual.widgets import Static
 
 from gptme.tui.acp import AcpApp, PermissionScreen
-from gptme.tui.app import ChatInput
+from gptme.tui.app import ChatInput, complete_input
 from gptme.tui.main import main
 
 if TYPE_CHECKING:
@@ -33,7 +34,13 @@ if TYPE_CHECKING:
 def test_acp_cli(
     tmp_path: Path, args: list[str], command: list[str], prompts: list[str]
 ) -> None:
+    (tmp_path / "acp-unique-file.txt").touch()
     with patch("gptme.tui.acp.AcpApp") as app:
+
+        def check_completion() -> None:
+            assert complete_input("acp-unique-") == ["acp-unique-file.txt"]
+
+        app.return_value.run.side_effect = check_completion
         app.return_value.error = None
         result = CliRunner().invoke(main, ["-w", str(tmp_path), *args])
         assert result.exit_code == 0, result.output
@@ -141,3 +148,40 @@ async def test_acp_missing_session(tmp_path: Path) -> None:
         await asyncio.wait_for(app._session, 15)
     assert app.error and "Unable to load session" in app.error
     assert app.client._process is None
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_acp_startup_diagnostics(tmp_path: Path) -> None:
+    # More than a pipe buffer before the initialize reply.
+    code = "import sys; sys.stderr.write('x' * 300000 + 'missing config'); sys.exit(1)"
+    app = AcpApp([sys.executable, "-I", "-c", code], tmp_path, None, [])
+    async with app.run_test():
+        await asyncio.wait_for(app._session, 15)
+    assert app.error and app.error.endswith("missing config")
+    assert len(app.error) < 5000
+    assert app.client._process is None
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(sys.platform == "win32", reason="Uses POSIX shell commands")
+@pytest.mark.asyncio
+async def test_acp_cancel_running_tool(tmp_path: Path) -> None:
+    # Let the shell run longer than the agent's cancellation grace period.
+    app = _app(tmp_path, "Run this:\n```shell\ntouch started && sleep 3\n```")
+    assert app.client.env
+    app.client.env.update(TOOL_ALLOWLIST="shell", GPTME_MAX_STEPS="1")
+    async with app.run_test() as pilot:
+        async with asyncio.timeout(15):
+            while not isinstance(app.screen, PermissionScreen):
+                assert not app.error, app.error
+                await asyncio.sleep(0.02)
+            await pilot.press("ctrl+y")
+            while not (tmp_path / "started").exists():
+                assert not app.error, app.error
+                await asyncio.sleep(0.02)
+        await pilot.press("ctrl+c")
+        await wait_for_status(app, "Waiting for cancelled tool")
+        await pilot.press("h", "i", "enter")
+        await wait_for_status(app, "max_turn_requests")
+        assert "Echo: hi" in transcript(app)
