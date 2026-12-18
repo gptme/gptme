@@ -202,7 +202,8 @@ class AcpApp(App[None]):
             self.exit()
 
     def _dismiss_permission(self) -> None:
-        if self._dialog is not None and self.screen is self._dialog:
+        # Textual may already have removed every screen during shutdown.
+        if self._dialog is not None and self.screen_stack[-1:] == [self._dialog]:
             self._dialog.dismiss(None)
 
     async def action_interrupt(self) -> None:

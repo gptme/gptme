@@ -76,8 +76,10 @@ async def wait_for_status(app: AcpApp, status: str) -> None:
 
 @pytest.mark.slow
 @pytest.mark.asyncio
-@pytest.mark.parametrize("key", ["enter", "ctrl+y", "ctrl+c"])
-async def test_acp_save(tmp_path: Path, key: str) -> None:
+@pytest.mark.parametrize("key", ["enter", "ctrl+y", "ctrl+c", "ctrl+q"])
+async def test_acp_save(
+    tmp_path: Path, key: str, caplog: pytest.LogCaptureFixture
+) -> None:
     target = tmp_path / "example.txt"
     app = _app(tmp_path, "Write this:\n```save example.txt\nhello\n```")
     async with app.run_test() as pilot:
@@ -97,16 +99,19 @@ async def test_acp_save(tmp_path: Path, key: str) -> None:
             await wait_for_status(app, "max_turn_requests")
             assert "Echo: hi" in transcript(app)
             assert "queued" not in transcript(app)
-            return
-        await wait_for_status(app, "max_turn_requests")
-        assert transcript(app).count("Executing save") == 1
-        if key == "ctrl+y":
-            assert target.read_text().strip() == "hello"
-            assert "completed" in transcript(app)
-            assert "Saved to example.txt" in transcript(app)
-        else:
-            assert not target.exists()
-            assert "failed" in transcript(app)
+        elif key != "ctrl+q":
+            await wait_for_status(app, "max_turn_requests")
+            assert transcript(app).count("Executing save") == 1
+            if key == "ctrl+y":
+                assert target.read_text().strip() == "hello"
+                assert "completed" in transcript(app)
+                assert "Saved to example.txt" in transcript(app)
+            else:
+                assert "failed" in transcript(app)
+    # On quit the SDK can cancel a pending request after Textual removes its screens.
+    assert "ScreenStackError" not in caplog.text
+    if key != "ctrl+y":
+        assert not target.exists()
     assert app.client._process is None
 
 
