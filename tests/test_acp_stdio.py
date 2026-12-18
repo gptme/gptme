@@ -12,7 +12,12 @@ import pytest
 pytest.importorskip("acp")
 
 from acp import PROTOCOL_VERSION, Client
-from acp.schema import AllowedOutcome, RequestPermissionResponse, TextContentBlock
+from acp.schema import (
+    AllowedOutcome,
+    DeniedOutcome,
+    RequestPermissionResponse,
+    TextContentBlock,
+)
 from acp.stdio import spawn_agent_process
 
 if TYPE_CHECKING:
@@ -43,6 +48,8 @@ class Editor:
     ) -> RequestPermissionResponse:
         self.requests.put_nowait((session_id, tool_call.tool_call_id))
         decision = await self.decisions.get()
+        if decision == "cancel":
+            return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
         option = next(o for o in options if o.kind == decision)
         return RequestPermissionResponse(
             outcome=AllowedOutcome(outcome="selected", option_id=option.option_id)
@@ -101,13 +108,13 @@ async def test_save_awaits_editor_permission(tmp_path: Path, decision: str) -> N
             assert not target.exists()
             if decision == "cancel":
                 await conn.cancel(session_id=sid)
-            else:
-                editor.decisions.put_nowait(decision)
+            # ACP clients answer outstanding permission requests with the
+            # cancelled outcome as soon as they send session/cancel.
+            editor.decisions.put_nowait(decision)
             result = await asyncio.wait_for(turn, 10)
         finally:
-            # Release a pending permission callback even when the turn was cancelled.
-            editor.decisions.put_nowait("reject_once")
             if not turn.done():
+                editor.decisions.put_nowait("cancel")
                 turn.cancel()
             await asyncio.gather(turn, return_exceptions=True)
 
