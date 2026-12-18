@@ -60,6 +60,7 @@ from .models import (
     UserPromptConfig,
     _drop_malformed_env_entries,
     _pop_object_section,
+    _require_str_list,
     _stringify_env,
 )
 
@@ -998,10 +999,20 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
             f"Invalid config {_blame('plugins')}: [plugins] should be a table, "
             f"got {type(plugins_data).__name__}"
         )
-    plugins = PluginsConfig(
-        paths=plugins_data.get("paths", []),
-        enabled=plugins_data.get("enabled", []),
-    )
+    plugin_lists: dict[str, list[str]] = {}
+    for key in ("paths", "enabled"):
+        try:
+            plugin_lists[key] = _require_str_list(
+                f"plugins.{key}", plugins_data.get(key, [])
+            )
+        except ValueError as exc:
+            # Strict like the [plugins] table check above: defaulting a bad
+            # `enabled` to [] would load every discovered plugin, and a string
+            # value would otherwise be iterated character by character.
+            raise InvalidConfigError(
+                f"Invalid config {_blame('plugins', key)}: {exc}"
+            ) from exc
+    plugins = PluginsConfig(**plugin_lists)
 
     # Extract plugin-prefixed keys (e.g., [plugin.retrieval] -> plugin["retrieval"])
     # This allows plugins to have their own config sections without triggering warnings
