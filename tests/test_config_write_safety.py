@@ -1490,6 +1490,12 @@ def test_onboard_confirms_before_shadowing_user_env_model(
             "unsupported hooks.scripts event",
         ),
         ("[user]\nname = 5\n", "user.name must be a string"),
+        # Text that Rich would read as markup is shown as written.
+        (
+            '[hooks]\nscripts = [{event = "[/red]", command = "x"}]\n',
+            "unsupported hooks.scripts event '[/red]'",
+        ),
+        ("plugins = 5\n", "[plugins] should be a table"),
     ],
 )
 def test_onboard_recovery_reports_a_config_that_is_still_invalid(
@@ -1524,9 +1530,10 @@ def test_onboard_recovery_reports_a_config_that_is_still_invalid(
 
     assert result is None
     save.assert_not_called()
-    out = capsys.readouterr().out.replace("\n", "")
-    assert "still invalid" in out
-    assert message in out
+    # Rich wraps at the console width, so compare without whitespace.
+    out = "".join(capsys.readouterr().out.split())
+    assert "stillinvalid" in out
+    assert message.replace(" ", "") in out
     assert list(config_file.parent.glob("config.toml.corrupt-*"))
 
 

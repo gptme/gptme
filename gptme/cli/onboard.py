@@ -16,6 +16,7 @@ from typing import cast
 import click
 import tomlkit
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
@@ -349,7 +350,9 @@ def _config_sets_non_table_models(path: Path) -> bool:
 
 def _report_still_invalid(error: ValueError) -> None:
     """Say what is left to fix after the corrupt files moved to their backups."""
-    console.print(f"\n[red]The user config is still invalid: {error}[/red]")
+    console.print(
+        f"\n[red]The user config is still invalid: {escape(str(error))}[/red]"
+    )
     console.print(
         "Fix that setting and re-run onboarding. "
         "The moved files are kept in the backups listed above.",

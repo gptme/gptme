@@ -75,5 +75,5 @@ def test_project_plugin_scalar_is_dropped_with_a_warning(tmp_path: Path, caplog)
     assert cfg.plugin == {"retrieval": {"limit": 3}}
     assert cfg.agent is not None
     assert cfg.agent.name == "Bob"
-    assert "plugin.foo in" in caplog.text
+    assert "plugin.foo in the project config" in caplog.text
     assert "must be a table, got int" in caplog.text

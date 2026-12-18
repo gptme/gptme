@@ -55,7 +55,7 @@ def _pop_table_or_default(config_data: dict, key: str) -> dict:
     return value
 
 
-def _drop_malformed_plugin_tables(plugin: dict, source: str | Path) -> dict:
+def _drop_malformed_plugin_tables(plugin: dict) -> dict:
     """Drop non-table ``[plugin]`` entries from a project config with a warning.
 
     Plugins read their entry as a table. One stray value must not discard the
@@ -64,9 +64,8 @@ def _drop_malformed_plugin_tables(plugin: dict, source: str | Path) -> dict:
     for name, section in list(plugin.items()):
         if not isinstance(section, dict):
             logger.warning(
-                "plugin.%s in %s must be a table, got %s (skipped)",
+                "plugin.%s in the project config must be a table, got %s (skipped)",
                 name,
-                source,
                 type(section).__name__,
             )
             del plugin[name]
@@ -838,14 +837,14 @@ class ProjectConfig:
                 "plugins.enabled", plugins_data.get("enabled", [])
             ),
         )
-        config_source = (
+        env_source = (
             path_with_tilde(workspace / "gptme.toml")
             if workspace is not None
             else "project config"
         )
         env = _stringify_env(
             _drop_malformed_env_entries(
-                _pop_object_section(config_data, "env"), config_source
+                _pop_object_section(config_data, "env"), env_source
             )
         )
         mcp: MCPConfig | None = None
@@ -862,7 +861,7 @@ class ProjectConfig:
             # Handle [plugin] section with nested subsections
             if not isinstance(plugin_data, dict):
                 raise ValueError("plugin must be an object")
-            plugin_config = _drop_malformed_plugin_tables(plugin_data, config_source)
+            plugin_config = _drop_malformed_plugin_tables(plugin_data)
 
         subagent = _build_section(
             "subagent", SubagentConfig, _pop_object_section(config_data, "subagent")
