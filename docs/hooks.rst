@@ -388,8 +388,7 @@ block budget counts them through the ``Tool execution denied:`` wrapper.
 Built-in Credential-Output Policy
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The same hooks also run the :doc:`command guards <guards>` (tmux server, git
-staging and shared checkouts, gh quoting) on shell text.
+The same hooks also run the :doc:`command guards <guards>` (tmux server, gh quoting) on shell text.
 
 The built-in ``guardrails`` hooks (priority 200) also recognize obvious
 credential-output shell commands. Like its existing destructive-command and

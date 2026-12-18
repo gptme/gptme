@@ -143,6 +143,16 @@ def _pkill_targets_tmux(args: Sequence[str], tmux_env: str | None = None) -> boo
     )
 
 
+def _killall_targets_tmux(args: Sequence[str], tmux_env: str | None = None) -> bool:
+    """``killall`` matches whole process names, unless ``-r``/``--regexp`` is given."""
+    if any(
+        a == "--regexp" or (a.startswith("-") and not a.startswith("--") and "r" in a)
+        for a in args
+    ):
+        return _pkill_targets_tmux(args, tmux_env)
+    return any(not a.startswith("-") and a == "tmux" for a in args)
+
+
 def _head(argv: Sequence[str]) -> tuple[str, list[str]]:
     args = strip_wrappers(argv)
     if not args:
@@ -171,7 +181,9 @@ def detect(command: str, tmux_env: str | None = None) -> str | None:
     for head, args in heads:
         if head == "tmux" and _tmux_kills_default_server(args, tmux_env):
             return REASON
-        if head in ("pkill", "killall") and _pkill_targets_tmux(args, tmux_env):
+        if head == "pkill" and _pkill_targets_tmux(args, tmux_env):
+            return REASON
+        if head == "killall" and _killall_targets_tmux(args, tmux_env):
             return REASON
     pgrep = any(h == "pgrep" and _pkill_targets_tmux(a, tmux_env) for h, a in heads)
     if pgrep and any(h == "kill" for h, _ in heads):

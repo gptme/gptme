@@ -334,3 +334,20 @@ def test_unsupported_syntax_raises(command: str) -> None:
 )
 def test_text_flags_in_data_do_not_mean_gh(command: str) -> None:
     assert gh.evaluate(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'sudo --user root gh pr comment 1 --body "$HOME"',
+        'sudo --group wheel gh pr comment 1 --body "$HOME"',
+        'sudo -Eu root gh pr comment 1 --body "$HOME"',
+        'sudo -u root gh pr comment 1 --body "$HOME"',
+    ],
+)
+def test_sudo_option_values_are_not_the_program(command):
+    assert gh.evaluate(command) is not None
+
+
+def test_sudo_runs_other_program_is_still_allowed():
+    assert gh.evaluate('sudo -u root echo gh "$HOME"') is None

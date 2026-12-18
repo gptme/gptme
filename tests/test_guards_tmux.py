@@ -275,3 +275,19 @@ def test_pkill_regex_character_class_targets_tmux() -> None:
 def test_untokenizable_command_still_denies_pkill_tmux(command: str) -> None:
     assert guard.detect(command) is not None
     assert guard.detect("echo $((1 << (2))); echo ok") is None
+
+
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        ("killall x", False),  # whole-name match: cannot hit a process named tmux
+        ("killall tmux", True),
+        ("killall -9 tmux", True),
+        ("killall -r 'tm.x'", True),
+        ("killall --regexp tm[u]x", True),
+        ("killall -r x", True),  # regex `x` matches "tmux"
+        ("pkill 'tm[u]x'", True),
+    ],
+)
+def test_killall_matches_whole_names_unless_regexp(command, denied):
+    assert (guard.detect(command) is not None) is denied

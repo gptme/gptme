@@ -5,7 +5,7 @@ Command Guards
 
 ``gptme.guards`` judges a shell command before it runs, for gptme and for other
 agent harnesses. The rules catch common mistakes. They are **not a sandbox**:
-git, tmux or gh hidden behind ``bash -c``, ``eval`` or an alias is out of scope.
+tmux or gh hidden behind ``bash -c``, ``eval`` or an alias is out of scope.
 
 Rules
 -----
@@ -20,18 +20,6 @@ Rules
      - ``tmux kill-server`` without ``-L``/``-S`` (or with one that still reaches
        your server), and ``pkill``/``killall`` of tmux. ``TMUX_TMPDIR`` does not
        help, because ``$TMUX`` takes precedence over it.
-   * - ``git-broad-staging``
-     - ``git add -A``/``-u``/``.`` and ``git commit -a`` in every repo with at
-       least one commit. Opt a repo out with
-       ``git config safety.allowBroadStaging true``.
-   * - ``git-shared-checkout``
-     - Whole-tree operations (``stash``, ``reset``, ``reset --hard``,
-       ``clean -f``, ``checkout .``, ...) in repos with
-       ``git config safety.sharedCheckout true``.
-   * - ``git-shared-stash``
-     - Writes to the stash stack in a repo with linked worktrees.
-   * - ``git-unverifiable``
-     - Guarded git commands whose target directory or syntax cannot be determined.
    * - ``gh-body-quoting``
      - ``gh`` commands whose text the shell would expand, and ``gh`` commands
        using redirections, substitutions or wrappers. Use single quotes or

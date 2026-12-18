@@ -214,11 +214,21 @@ def _sudo_runs_other_program(words: tuple[Word, ...]) -> bool:
         if word.value == "--":
             i += 1
             break
+        if word.value.startswith("--") and word.value != "--":
+            if "=" not in word.value:
+                # `--user root`: whether the option takes a separate value
+                # depends on sudo's version, so the program can't be located.
+                return False
+            i += 1
+            continue
         if word.value.startswith("-") and word.value != "-":
-            if word.value in _SUDO_VALUE_OPTS:
-                i += 2
-            else:
-                i += 1
+            # In a cluster (`-Eu root`) a value option consumes the rest of the
+            # word, or the next word when it ends the cluster.
+            flags = word.value[1:]
+            cut = next(
+                (k for k, ch in enumerate(flags) if f"-{ch}" in _SUDO_VALUE_OPTS), None
+            )
+            i += 2 if cut is not None and cut == len(flags) - 1 else 1
             continue
         break
     if i >= len(words):
