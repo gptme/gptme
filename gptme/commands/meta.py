@@ -263,8 +263,10 @@ def _find_plugin_entry(
     for entry in entries:
         if _normalize(entry.name) == norm:
             return entry
-    # Module aliases last, so they never win over another plugin's own name.
+    # Other accepted names last, so they never win over a plugin's own name.
     for entry in entries:
+        if entry.folder is not None and entry.folder.is_listed({norm}):
+            return entry
         if (
             entry.source == "entrypoint"
             and entry.ep_module

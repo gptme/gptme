@@ -10,7 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from gptme.commands.meta import _collect_plugin_entries, _complete_plugin
+from gptme.commands.meta import (
+    _collect_plugin_entries,
+    _complete_plugin,
+    _find_plugin_entry,
+)
 from gptme.config import Config, PluginsConfig, get_config, set_config
 from gptme.config.user import UserConfig
 from gptme.lessons.index import LessonIndex
@@ -256,6 +260,9 @@ def test_direct_src_layout_path_accepts_directory_and_package_name(tmp_path, ena
     assert project / "lessons" in LessonIndex._default_dirs()
     entries, _, _ = _collect_plugin_entries(get_config())
     assert {e.name: e.enabled for e in entries}["nrm_warp_grep"] is True
+    found = _find_plugin_entry(entries, enabled)
+    assert found is not None
+    assert found.name == "nrm_warp_grep"
 
 
 def test_direct_path_through_symlink_uses_the_configured_name(
