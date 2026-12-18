@@ -1166,6 +1166,15 @@ def test_unknown_shells_and_wrappers_reading_a_pipe_are_refused(command):
         "echo env | bash -c \"$'$(cat)'\"",
         "echo env | eval \"$'$(cat)'\"",
         "echo env | eval 'a$'\"$(cat)\"'b'",
+        'echo env | eval "$(cat <(cat))"',
+        'echo env | eval "$(< <(cat))"',
+        'echo env | eval "$(cat < <(cat))"',
+        'echo env | bash -c "$(head -n1 <(cat))"',
+        "echo env | source <(cat <(cat))",
+        "echo env | eval \"$(f() { cat; }; 'f')\"",
+        'echo env | eval "$(f() { cat; }; \\\\f)"',
+        'echo env | eval "$(f() { echo \\"$(cat)\\"; }; eval f)"',
+        "echo env | eval \"$(bash -c 'f() { cat; }; \\\\f')\"",
     ],
 )
 def test_captured_stdin_run_as_code_is_refused(command):
@@ -1197,6 +1206,8 @@ def test_captured_stdin_run_as_code_is_refused(command):
         'echo env | eval "$(tail -s 1 script.sh)"',
         'echo env | eval "$(tail +1 script.sh)"',
         "echo env | source <(cat script.sh)",
+        'echo env | eval "$(cat <(cat script.sh))"',
+        'echo env | eval "$(< <(cat script.sh))"',
         # The captured text is data: a positional argument, not the script.
         'echo env | bash -c \'echo "$1"\' _ "$(cat)"',
         'echo env | echo "$(cat)"',

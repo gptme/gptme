@@ -83,21 +83,33 @@ def _script_copies_stdin(script: str) -> bool:
     """Whether a shell script run as a command prints the inherited stdin."""
     from ..tools.shell import _parse_bash
 
-    root = _parse_bash(script.encode())
-    called = _called_names(root)
-    for child in root.named_children:
+    return _statements_copy_stdin(_parse_bash(script.encode()))
+
+
+def _statements_copy_stdin(parent: "Node") -> bool:
+    """Whether any statement under ``parent`` prints the inherited stdin."""
+    for child in parent.named_children:
         if child.type == "function_definition":
-            # Only a called function's body runs; an uncalled definition does not.
-            fname = child.child_by_field_name("name")
-            if (
-                fname is not None
-                and (fname.text or b"") in called
-                and any(_statement_copies_stdin(c) for c in child.named_children)
-            ):
+            # Only a function that may be called runs its body.
+            if _may_be_called(child) and _statements_copy_stdin(child):
                 return True
-            continue
-        if _statement_copies_stdin(child):
+        elif _statement_copies_stdin(child):
             return True
+    return False
+
+
+def _reads_copying_substitution(node: "Node") -> bool:
+    """Whether `<(cat)`, a file holding the inherited stdin, is under ``node``."""
+    pending = [node]
+    while pending:
+        child = pending.pop()
+        if (
+            child.type == "process_substitution"
+            and child.children[0].type == "<("
+            and _statements_copy_stdin(child)
+        ):
+            return True
+        pending.extend(child.named_children)
     return False
 
 
@@ -118,6 +130,12 @@ def _statement_copies_stdin(node: "Node") -> bool:
         words = _unwrap(_command_words_only(_words(node)))
         if _copies_stdin(words):
             return True
+        if (
+            words
+            and PurePosixPath(words[0]).name in _COPIERS
+            and _reads_copying_substitution(node)
+        ):
+            return True
         if words and PurePosixPath(words[0]).name == "eval":
             # `eval cat` runs its remaining words as a command, so a copier
             # reached through eval still reads the inherited stdin.
@@ -133,7 +151,10 @@ def _statement_copies_stdin(node: "Node") -> bool:
         return (
             any(c.type == "<" for c in node.children)
             and bool(targets)
-            and _is_stdin_operand(_unquoted(targets[0]))
+            and (
+                _is_stdin_operand(_unquoted(targets[0]))
+                or _reads_copying_substitution(targets[0])
+            )
         )
     if node.type == "redirected_statement":
         body = node.child_by_field_name("body")
@@ -162,22 +183,20 @@ def _statement_copies_stdin(node: "Node") -> bool:
         "case_statement",
         "case_item",
     }:
-        return any(_statement_copies_stdin(c) for c in node.named_children)
+        return _statements_copy_stdin(node)
     return False
 
 
 def _captured(node: "Node") -> list[tuple[int, int, bytes]]:
     """Substitutions in a command that capture the stdin the command inherited."""
     found: list[tuple[int, int, bytes]] = []
-    called = _called_names(node)
     pending = list(node.named_children)
     while pending:
         child = pending.pop()
         if child.type == "function_definition":
             # Defining a function does not execute its substitutions, but
             # calling it does: inspect the body of any function that is called.
-            fname = child.child_by_field_name("name")
-            if fname is None or (fname.text or b"") not in called:
+            if not _may_be_called(child):
                 continue
             pending.extend(child.named_children)
             continue
@@ -185,7 +204,7 @@ def _captured(node: "Node") -> list[tuple[int, int, bytes]]:
         if (
             is_text
             or (child.type == "process_substitution" and child.children[0].type == "<(")
-        ) and any(_statement_copies_stdin(c) for c in child.named_children):
+        ) and _statements_copy_stdin(child):
             found.append(
                 (child.start_byte, child.end_byte, _TEXT if is_text else _FILE)
             )
@@ -194,16 +213,26 @@ def _captured(node: "Node") -> list[tuple[int, int, bytes]]:
     return found
 
 
-def _called_names(node: "Node") -> set[bytes]:
-    """Every command name invoked anywhere under ``node``."""
-    names: set[bytes] = set()
-    pending = [node]
-    while pending:
-        child = pending.pop()
-        if child.type == "command_name":
-            names.add(child.text or b"")
-        pending.extend(child.named_children)
-    return names
+def _may_be_called(definition: "Node") -> bool:
+    """Whether a function's name is mentioned outside its definition.
+
+    Matching command names misses `'f'`, `\\f`, `eval f` and `$g`, so any
+    mention counts.
+    """
+    name = definition.child_by_field_name("name")
+    if name is None:
+        return False
+    scope = definition
+    while scope.parent is not None:
+        scope = scope.parent
+    text = scope.text or b""
+    rest = (
+        text[: definition.start_byte - scope.start_byte]
+        + b" "
+        + text[definition.end_byte - scope.start_byte :]
+    )
+    pattern = rb"(?<![\w-])" + re.escape(name.text or b"") + rb"(?![\w-])"
+    return re.search(pattern, re.sub(rb"""['"\\]""", b"", rest)) is not None
 
 
 def _ansi_c_strings(
