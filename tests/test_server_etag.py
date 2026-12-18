@@ -1,5 +1,7 @@
 """Tests for ETag conditional request support on conversations endpoints."""
 
+import uuid
+
 import pytest
 
 flask = pytest.importorskip(
@@ -116,3 +118,77 @@ class TestConversationETag:
             resp2 = client.get("/api/v2/conversations/test-single-4")
             etag2 = resp2.headers["ETag"]
             assert etag1 != etag2, "ETag must change after message is appended"
+
+
+class TestConversationETagSessionState:
+    """Body fields outside conversation.jsonl must invalidate the ETag."""
+
+    def test_etag_changes_when_generating_and_last_error_change(self, app):
+        from gptme.server.session_models import SessionManager
+
+        conv_id = f"test-single-session-{uuid.uuid4().hex[:8]}"
+        try:
+            with app.test_client() as client:
+                _create_conversation(client, conv_id)
+                first = client.get(f"/api/v2/conversations/{conv_id}")
+                assert first.status_code == 200
+                assert first.get_json()["session"]["generating"] is False
+                etag = first.headers["ETag"]
+
+                session = SessionManager.get_sessions_for_conversation(conv_id)[0]
+                session.generating = True
+                polled = client.get(
+                    f"/api/v2/conversations/{conv_id}",
+                    headers={"If-None-Match": etag},
+                )
+                assert polled.status_code == 200, "304 hides session.generating"
+                assert polled.get_json()["session"]["generating"] is True
+                generating_etag = polled.headers["ETag"]
+                assert generating_etag != etag
+
+                # Reverting the flag makes the body match the original state.
+                session.generating = False
+                polled = client.get(
+                    f"/api/v2/conversations/{conv_id}",
+                    headers={"If-None-Match": generating_etag},
+                )
+                assert polled.status_code == 200
+                assert polled.headers["ETag"] == etag
+
+                # last_error alone must also invalidate the ETag.
+                session.last_error = "provider failed"
+                polled = client.get(
+                    f"/api/v2/conversations/{conv_id}",
+                    headers={"If-None-Match": etag},
+                )
+                assert polled.status_code == 200, "304 hides session.last_error"
+                assert polled.get_json()["session"]["last_error"] == "provider failed"
+                assert polled.headers["ETag"] != etag
+        finally:
+            SessionManager.remove_all_sessions_for_conversation(conv_id)
+
+    def test_etag_changes_when_conversation_name_changes(self, app):
+        from gptme.server.session_models import SessionManager
+
+        conv_id = f"test-single-rename-{uuid.uuid4().hex[:8]}"
+        try:
+            with app.test_client() as client:
+                _create_conversation(client, conv_id)
+                first = client.get(f"/api/v2/conversations/{conv_id}")
+                assert first.status_code == 200
+                etag = first.headers["ETag"]
+
+                renamed = client.patch(
+                    f"/api/v2/conversations/{conv_id}/config",
+                    json={"chat": {"name": "Renamed"}},
+                )
+                assert renamed.status_code == 200, renamed.get_json()
+
+                polled = client.get(
+                    f"/api/v2/conversations/{conv_id}",
+                    headers={"If-None-Match": etag},
+                )
+                assert polled.status_code == 200, "304 hides the new conversation name"
+                assert polled.get_json()["name"] == "Renamed"
+        finally:
+            SessionManager.remove_all_sessions_for_conversation(conv_id)
