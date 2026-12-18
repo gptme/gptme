@@ -1,0 +1,98 @@
+"""Regression tests for ProjectConfig sparse serialization, fresh-context shadowing, and unknown-key warnings."""
+
+import logging
+from pathlib import Path
+
+import pytest
+import tomlkit
+
+from gptme.agent.workspace import _merge_project_config
+from gptme.config.core import Config, set_config
+from gptme.config.models import (
+    AgentConfig,
+    ProjectConfig,
+    UserConfig,
+)
+from gptme.config.project import _get_project_config_cached, get_project_config
+from gptme.util.context import use_fresh_context
+
+
+def test_bare_project_config_to_dict_omits_defaults():
+    """Bare ProjectConfig() should serialize to {} rather than freezing 28 defaults."""
+    assert ProjectConfig().to_dict() == {}
+
+    agent_only = ProjectConfig(agent=AgentConfig(name="MyAgent"))
+    assert agent_only.to_dict() == {"agent": {"name": "MyAgent"}}
+
+
+def test_fresh_agent_merge_project_config_stays_sparse(tmp_path: Path):
+    """_merge_project_config on a fresh workspace must not dump [context], [rag], etc."""
+    _merge_project_config(tmp_path, "MyAgent", None)
+    doc = tomlkit.parse((tmp_path / "gptme.toml").read_text())
+    assert dict(doc) == {"agent": {"name": "MyAgent"}}
+
+
+def test_project_config_system_round_trips_through_to_dict(
+    caplog: pytest.LogCaptureFixture,
+):
+    """ProjectConfig.from_dict(cfg.to_dict()) must preserve system without unknown-key warnings."""
+    cfg = ProjectConfig(prompt="hi", system="short", files=["README.md"])
+    with caplog.at_level(logging.WARNING, logger="gptme.config.models"):
+        reloaded = ProjectConfig.from_dict(cfg.to_dict())
+    assert reloaded.system == "short"
+    assert reloaded.prompt == "hi"
+    assert reloaded.files == ["README.md"]
+    assert "Unknown keys" not in caplog.text
+
+
+def test_use_fresh_context_not_shadowed_by_bare_gptme_toml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A gptme.toml without [context].enabled must not shadow GPTME_FRESH=1."""
+    (tmp_path / "gptme.toml").write_text('files = ["README.md"]\n')
+    _get_project_config_cached.cache_clear()
+    pc = get_project_config(tmp_path, quiet=True)
+    set_config(Config(user=UserConfig(), project=pc))
+
+    monkeypatch.setenv("GPTME_FRESH", "1")
+    assert use_fresh_context() is True
+
+    monkeypatch.delenv("GPTME_FRESH", raising=False)
+    assert use_fresh_context() is False
+
+
+def test_use_fresh_context_honors_explicit_project_false(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An explicit [context] enabled = false in gptme.toml still overrides GPTME_FRESH=1."""
+    (tmp_path / "gptme.toml").write_text("[context]\nenabled = false\n")
+    _get_project_config_cached.cache_clear()
+    pc = get_project_config(tmp_path, quiet=True)
+    assert pc is not None
+    assert pc.context._enabled_declared is True
+    set_config(Config(user=UserConfig(), project=pc))
+
+    monkeypatch.setenv("GPTME_FRESH", "1")
+    assert use_fresh_context() is False
+
+    # Round-trip preserves explicit enabled = false
+    dumped = pc.to_dict()
+    assert dumped == {"context": {"enabled": False}}
+    reloaded = ProjectConfig.from_dict(dumped)
+    assert reloaded.context._enabled_declared is True
+    assert reloaded.context.enabled is False
+
+
+def test_unknown_keys_warn_in_prompt_lessons_plugins(caplog: pytest.LogCaptureFixture):
+    """Typos in [prompt], [lessons], and [plugins] should warn instead of being silently dropped."""
+    with caplog.at_level(logging.WARNING, logger="gptme.config.models"):
+        ProjectConfig.from_dict(
+            {
+                "prompt": {"files": ["README.md"], "filess": ["typo.md"]},
+                "lessons": {"dirs": [], "dir": ["typo"]},
+                "plugins": {"paths": [], "path": ["typo"]},
+            }
+        )
+    assert "Unknown keys in prompt config: ['filess']" in caplog.text
+    assert "Unknown keys in lessons config: ['dir']" in caplog.text
+    assert "Unknown keys in plugins config: ['path']" in caplog.text

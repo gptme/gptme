@@ -6,7 +6,7 @@ including their serialization helpers (from_dict, to_dict, merge).
 
 import logging
 import re
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
@@ -730,26 +730,31 @@ class ProjectConfig:
             # New format: [prompt] section with nested values
             prompt = prompt_data.pop("prompt", None)
             system = prompt_data.pop("system", None)
-            if system is not None and (
-                not isinstance(system, str)
-                or system not in VALID_PROJECT_SYSTEM_PROMPTS
-            ):
-                valid = ", ".join(sorted(VALID_PROJECT_SYSTEM_PROMPTS))
-                raise ValueError(f"prompt.system must be one of: {valid}")
             base_prompt = prompt_data.pop("base_prompt", None)
             files = _require_str_list("prompt.files", prompt_data.pop("files", None))
             exclude = _require_str_list(
                 "prompt.exclude", prompt_data.pop("exclude", [])
             )
             context_cmd = prompt_data.pop("context_cmd", None)
+            if prompt_data:
+                logger.warning(
+                    f"Unknown keys in prompt config: {list(prompt_data)} (ignored)"
+                )
         else:
             # Old format: flat structure, prompt_data contains the prompt string
             prompt = prompt_data
+            # to_dict() writes system and exclude at the top level, so read them back here
+            system = config_data.pop("system", None)
             base_prompt = config_data.pop("base_prompt", None)
             files = _require_str_list("files", config_data.pop("files", None))
-            # to_dict() writes exclude at the top level, so read it back here
             exclude = _require_str_list("exclude", config_data.pop("exclude", []))
             context_cmd = config_data.pop("context_cmd", None)
+
+        if system is not None and (
+            not isinstance(system, str) or system not in VALID_PROJECT_SYSTEM_PROMPTS
+        ):
+            valid = ", ".join(sorted(VALID_PROJECT_SYSTEM_PROMPTS))
+            raise ValueError(f"prompt.system must be one of: {valid}")
 
         hooks_data = _pop_object_section(config_data, "hooks")
         script_hooks_data = hooks_data.pop("scripts", [])
@@ -781,8 +786,12 @@ class ProjectConfig:
 
         lessons_data = _pop_object_section(config_data, "lessons")
         lessons = LessonsConfig(
-            dirs=_require_str_list("lessons.dirs", lessons_data.get("dirs", []))
+            dirs=_require_str_list("lessons.dirs", lessons_data.pop("dirs", []))
         )
+        if lessons_data:
+            logger.warning(
+                f"Unknown keys in lessons config: {list(lessons_data)} (ignored)"
+            )
 
         # Handle unified context config (replaces GPTME_FRESH + context_selector)
         # Support both old and new config formats for backward compatibility
@@ -803,11 +812,15 @@ class ProjectConfig:
 
         plugins_data = _pop_object_section(config_data, "plugins")
         plugins = PluginsConfig(
-            paths=_require_str_list("plugins.paths", plugins_data.get("paths", [])),
+            paths=_require_str_list("plugins.paths", plugins_data.pop("paths", [])),
             enabled=_require_str_list(
-                "plugins.enabled", plugins_data.get("enabled", [])
+                "plugins.enabled", plugins_data.pop("enabled", [])
             ),
         )
+        if plugins_data:
+            logger.warning(
+                f"Unknown keys in plugins config: {list(plugins_data)} (ignored)"
+            )
         env_source = (
             path_with_tilde(workspace / "gptme.toml")
             if workspace is not None
@@ -888,31 +901,44 @@ class ProjectConfig:
         return merged
 
     def to_dict(self) -> dict:
-        """Convert ProjectConfig to a dictionary. Returns a dict with non-'mcp' and non-'env' keys nested under a 'project' key, and 'env' and 'mcp' as top-level keys."""
+        """Convert ProjectConfig to a sparse dictionary, omitting fields at their dataclass defaults."""
 
-        # Custom function to handle Path objects during serialization
+        # Custom function to handle Path objects and skip private fields during serialization
         def _dict_factory(items):
             result = {}
             for key, value in items:
+                if key.startswith("_"):
+                    continue
                 if isinstance(value, Path):
                     result[key] = str(path_with_tilde(value))
                 else:
                     result[key] = value
             return result
 
-        # Convert to dict and remove None values (including in nested dicts), using custom dict factory to handle Path objects
+        # Remove None values (including in nested dicts)
         def remove_none_values(d):
             if not isinstance(d, dict):
                 return d
             return {k: remove_none_values(v) for k, v in d.items() if v is not None}
 
-        config_dict = remove_none_values(
-            {
-                k: v
-                for k, v in asdict(self, dict_factory=_dict_factory).items()
-                if not k.startswith("_")
-            }
-        )
+        defaults = type(self)()
+        raw = asdict(self, dict_factory=_dict_factory)
+        config_dict: dict = {}
+        for f in fields(self):
+            name = f.name
+            if name.startswith("_") or name == "mcp":
+                continue
+            val = getattr(self, name)
+            default_val = getattr(defaults, name)
+            if name == "context":
+                if val == default_val:
+                    if val._enabled_declared:
+                        config_dict["context"] = {"enabled": val.enabled}
+                    continue
+            elif val is None or val == default_val:
+                continue
+            config_dict[name] = remove_none_values(raw[name])
+
         if self.mcp is not None:
             config_dict["mcp"] = self.mcp.to_dict()
 
