@@ -225,7 +225,10 @@ def _fish_binds_trace_scan(source: str) -> bool:
         try:
             names = shlex.split(raw_name)
         except ValueError:
-            return True
+            # An unbalanced quote means the capture ran into surrounding
+            # text (`echo "ready for launch"` captures `launch"`). Judge the
+            # name without its quotes; the quote-stripped variant covers the rest.
+            names = [re.sub(r"[\"']", "", raw_name)]
         if any(map(_may_name_fish_trace, names)):
             return True
     if _FISH_EXPORT_COMPUTED.search(source):
@@ -248,8 +251,13 @@ def _fish_binds_trace_scan(source: str) -> bool:
                 and "--argument-names".startswith(option)
             ):
                 normalized.extend([option, value])
-            elif word.startswith("-a") and len(word) > 2:
-                normalized.extend(["-a", word[2:]])
+            elif (
+                word.startswith("-") and not word.startswith("--") and "a" in word[1:-1]
+            ):
+                # Short flags cluster (`-Safish_trace` is `-S -a fish_trace`):
+                # everything after the first `a` is its attached argument.
+                head, _, rest = word.partition("a")
+                normalized.extend([head + "a", rest])
             else:
                 normalized.append(word)
         words = normalized
