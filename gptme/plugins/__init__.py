@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 from gptme.util import console
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -35,7 +36,7 @@ _plugin_cache: dict[tuple[Path, ...], list[Plugin]] = {}
 # Track which plugins have been logged as loaded (to avoid duplicate logs)
 _loaded_plugins: set[str] = set()
 
-from .plugin import GptmePlugin
+from .plugin import GptmePlugin, normalize_plugin_name
 from .registry import (
     discover_all_plugins,
     get_all_plugins,
@@ -312,6 +313,19 @@ def _mark_plugin_loaded(plugin: Plugin) -> bool:
     return False
 
 
+def _enabled_matcher(enabled_plugins: list[str] | None) -> Callable[[str], bool]:
+    """Return a predicate telling whether a folder plugin is in the allowlist.
+
+    Folder plugins are matched like entry-point plugins: hyphen/underscore and
+    case differences are ignored (see :func:`~gptme.plugins.plugin.normalize_plugin_name`).
+    An empty or missing allowlist enables every plugin, as before.
+    """
+    if not enabled_plugins:
+        return lambda name: True
+    normalized = {normalize_plugin_name(n) for n in enabled_plugins}
+    return lambda name: normalize_plugin_name(name) in normalized
+
+
 def get_plugin_tool_modules(
     plugin_paths: list[Path],
     enabled_plugins: list[str] | None = None,
@@ -333,13 +347,14 @@ def get_plugin_tool_modules(
     import time
 
     plugins = discover_plugins(plugin_paths)
+    is_enabled = _enabled_matcher(enabled_plugins)
 
     tool_modules: list[str] = []
     newly_loaded: list[str] = []
     load_times: dict[str, float] = {}
     for plugin in plugins:
         # Apply allowlist if provided
-        if enabled_plugins and plugin.name not in enabled_plugins:
+        if not is_enabled(plugin.name):
             logger.debug(f"Skipping plugin {plugin.name}: not in allowlist")
             continue
 
@@ -391,11 +406,12 @@ def register_plugin_hooks(
         enabled_plugins: Optional allowlist of plugin names (None = all)
     """
     plugins = discover_plugins(plugin_paths)
+    is_enabled = _enabled_matcher(enabled_plugins)
 
     hooks_registered = 0
     for plugin in plugins:
         # Apply allowlist if provided
-        if enabled_plugins and plugin.name not in enabled_plugins:
+        if not is_enabled(plugin.name):
             logger.debug(f"Skipping plugin {plugin.name}: not in allowlist")
             continue
 
@@ -441,11 +457,12 @@ def register_plugin_commands(
         enabled_plugins: Optional allowlist of plugin names (None = all)
     """
     plugins = discover_plugins(plugin_paths)
+    is_enabled = _enabled_matcher(enabled_plugins)
 
     commands_registered = 0
     for plugin in plugins:
         # Apply allowlist if provided
-        if enabled_plugins and plugin.name not in enabled_plugins:
+        if not is_enabled(plugin.name):
             logger.debug(f"Skipping plugin {plugin.name}: not in allowlist")
             continue
 

@@ -142,7 +142,6 @@ def _collect_plugin_entries(
     from ..plugins.entrypoints import ENTRYPOINT_GROUP, _normalize
 
     plugin_paths, enabled_plugins = config.get_plugin_config()
-    enabled_set = frozenset(enabled_plugins) if enabled_plugins is not None else None
     enabled_normalized = (
         {_normalize(name) for name in enabled_plugins}
         if enabled_plugins is not None
@@ -154,7 +153,12 @@ def _collect_plugin_entries(
 
     if plugin_paths:
         for plugin in discover_plugins(plugin_paths):
-            is_enabled = enabled_set is None or plugin.name in enabled_set
+            # Folder plugins match like entry-point plugins: hyphen/underscore
+            # and case differences are ignored.
+            is_enabled = (
+                enabled_normalized is None
+                or _normalize(plugin.name) in enabled_normalized
+            )
             entries.append(
                 _PluginEntry(
                     name=plugin.name,
