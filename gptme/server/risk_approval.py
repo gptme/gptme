@@ -185,6 +185,21 @@ def _separators(tokens: list[str]) -> list[str]:
     return [token for token in tokens if token in _SEPARATORS]
 
 
+def _tokens_with_line_breaks(cmd: str, posix: bool) -> list[str]:
+    """Tokenize, treating a newline as a command boundary.
+
+    ``shlex`` consumes newlines as whitespace, so ``cat -- a.py\\ngrep -R .``
+    would otherwise keep ``options_ended`` across the second command.
+    """
+    tokens: list[str] = []
+    lines = cmd.split("\n")
+    for i, line in enumerate(lines):
+        tokens.extend(_shell_tokens(line, posix=posix))
+        if i + 1 < len(lines):
+            tokens.append(";")
+    return tokens
+
+
 def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | None:
     from ..tools.shell import get_shell_command
     from ..tools.shell_validation import shell_allowlist_hook
@@ -206,12 +221,12 @@ def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | 
             _shell_tokens(line, posix=True)
     except ValueError:
         return None
-    tokens = _shell_tokens(cmd, posix=True)
+    tokens = _tokens_with_line_breaks(cmd, posix=True)
     # Escapes and quotes can turn a separator into a file name (``cat \|``
     # opens the file ``|``) that shlex reports as a bare ``|``. Count the
     # separators with quoting kept apart; if they disagree, ask.
     if "\\" in cmd or _separators(tokens) != _separators(
-        _shell_tokens(cmd, posix=False)
+        _tokens_with_line_breaks(cmd, posix=False)
     ):
         return None
     unconfined = "RL" + "".join(

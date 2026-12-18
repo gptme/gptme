@@ -576,6 +576,22 @@ def test_carriage_return_is_part_of_the_file_name(workspace):
 
 
 @pytest.mark.parametrize(
+    "command",
+    [
+        "cat -- a.py\ngrep -R private .",
+        "cat -- a.py\ngrep -L private .",
+        "cat -- a.py\ngrep -fpatterns a.py",
+    ],
+)
+def test_newline_resets_options_ended(workspace, command):
+    # A newline is a command boundary. After ``cat --``, treating the next
+    # line's ``-R``/``-L``/``-f`` as operands would auto-approve a command
+    # that follows ``link -> ..``.
+    (workspace / "patterns").symlink_to(workspace.parent / "outside.txt")
+    assert assess_tool_risk(shell(command), workspace) is None
+
+
+@pytest.mark.parametrize(
     "command", ["cat a.py # it's fine", "cat a.py\ncat *.py", "grep '#x' a.py"]
 )
 def test_comments_and_multiple_lines_that_lex_cleanly(workspace, command):
