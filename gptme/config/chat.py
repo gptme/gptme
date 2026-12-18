@@ -780,13 +780,22 @@ class ChatConfig:
 
     @classmethod
     def load_or_create(
-        cls, logdir: Path, cli_config: Self, workspace_explicit: bool = False
+        cls,
+        logdir: Path,
+        cli_config: Self,
+        workspace_explicit: bool = False,
+        explicit_fields: set[str] | None = None,
     ) -> Self:
         """Load or create a chat config, applying CLI overrides.
 
         ``workspace_explicit`` marks ``cli_config.workspace`` as user-supplied
         (e.g. ``-w .``). Without it, a workspace equal to the cwd is
         indistinguishable from the default and a resume keeps the saved one.
+
+        ``explicit_fields`` names fields the caller supplied deliberately, so
+        their values (including explicit ``None`` and defaults) are applied even
+        when they match a fresh ``ChatConfig()``. API PATCHes use this to clear
+        or reset fields; CLI resume keeps the diff-based override behavior.
         """
         # Check before from_logdir: it may create dirs but never writes config.toml.
         is_new_conversation = not (logdir / "config.toml").exists()
@@ -808,7 +817,10 @@ class ChatConfig:
             cli_value = getattr(cli_config, field_name)
             default_value = getattr(defaults, field_name)
 
-            if field_name == "workspace" and is_new_conversation:
+            if explicit_fields is not None and field_name in explicit_fields:
+                logger.debug(f"Applying explicit {field_name}: {cli_value}")
+                config = replace(config, **{field_name: cli_value})
+            elif field_name == "workspace" and is_new_conversation:
                 # For new conversations from_logdir creates logdir/workspace as a
                 # server-safe default, but CLI callers want their own cwd.  Always
                 # use the cli_config workspace for new conversations so the caller

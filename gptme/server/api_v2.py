@@ -4376,6 +4376,14 @@ def api_conversation_config_patch(conversation_id: str):
         # Read-only in responses; a client may echo it back with the config.
         req_json.pop("inherited_mcp", None)
 
+        # Fields the client actually sent. A PATCH must apply these as-is even
+        # when they equal a fresh ChatConfig() default (e.g. clearing a
+        # temperature override with null, or re-enabling stream), unlike the
+        # CLI-override merge which skips values identical to the default.
+        explicit_fields = set(chat_patch) if isinstance(chat_patch, dict) else set()
+        if "env" in req_json:
+            explicit_fields.add("env")
+
         # Create and set config
         req_json["_logdir"] = logdir  # Pass logdir for "@log" workspace resolution
         try:
@@ -4415,7 +4423,9 @@ def api_conversation_config_patch(conversation_id: str):
                     ), 400
 
         try:
-            chat_config = ChatConfig.load_or_create(logdir, request_config)
+            chat_config = ChatConfig.load_or_create(
+                logdir, request_config, explicit_fields=explicit_fields
+            )
             effective_model = _effective_model_for_effort_validation(chat_config)
             # Keep a saved model/effort pair as is when neither changes: its
             # model may no longer be known, and that must not block other edits.
