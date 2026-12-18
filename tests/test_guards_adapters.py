@@ -175,6 +175,37 @@ def test_plugin_rules_load_from_entry_points(monkeypatch):
     assert guards.check("ls") == deny
 
 
+def test_concurrent_check_waits_for_plugin_rules(monkeypatch):
+    """A second thread must not run check() with a half-loaded rule set."""
+    import threading
+
+    class EntryPoint:
+        name = "mine"
+
+        def load(self):
+            started.set()
+            assert release.wait(5)
+            return lambda *_: deny
+
+    started, release = threading.Event(), threading.Event()
+    deny = guards.Decision("deny", "no", "mine")
+    monkeypatch.setattr(guards, "_rules", {})
+    monkeypatch.setattr(guards, "_plugins_loaded", False)
+    monkeypatch.setattr("importlib.metadata.entry_points", lambda group: [EntryPoint()])
+
+    results: list[guards.Decision] = []
+    first = threading.Thread(target=lambda: results.append(guards.check("ls")))
+    first.start()
+    assert started.wait(5)  # thread one is inside the plugin load
+    second = threading.Thread(target=lambda: results.append(guards.check("ls")))
+    second.start()
+    second.join(0.2)  # it has to block on the load, not run with no rules
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert results == [deny, deny]
+
+
 def test_tokenizer_keeps_escaped_semicolon_as_a_word():
     tokens = shell.tokenize("a \\; b; c")
     assert tokens == ["a", ";", "b", ";", "c"]

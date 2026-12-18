@@ -144,13 +144,17 @@ def _pkill_targets_tmux(args: Sequence[str], tmux_env: str | None = None) -> boo
 
 
 def _killall_targets_tmux(args: Sequence[str], tmux_env: str | None = None) -> bool:
-    """``killall`` matches whole process names, unless ``-r``/``--regexp`` is given."""
+    """``killall`` matches whole process names, unless ``-r``/``--regexp`` is given.
+
+    A name containing ``/`` is an executable path: killall kills every process
+    running that file, so ``/usr/bin/tmux`` hits the server like ``tmux`` does.
+    """
     if any(
         a == "--regexp" or (a.startswith("-") and not a.startswith("--") and "r" in a)
         for a in args
     ):
         return _pkill_targets_tmux(args, tmux_env)
-    return any(not a.startswith("-") and a == "tmux" for a in args)
+    return any(not a.startswith("-") and os.path.basename(a) == "tmux" for a in args)
 
 
 def _head(argv: Sequence[str]) -> tuple[str, list[str]]:

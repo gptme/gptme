@@ -17,6 +17,7 @@ point's name is the rule's registry name and its value is a :data:`Rule`::
 from __future__ import annotations
 
 import os
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +46,9 @@ Rule = Callable[[str, Path, Mapping[str, str]], "Decision | None"]
 
 _rules: dict[str, Rule] = {}
 _plugins_loaded = False
+# Reentrant: a plugin that calls check() while loading must not deadlock.
+_plugins_lock = threading.RLock()
+_plugins_loading = False  # only touched while holding _plugins_lock
 
 
 def _warn(message: str, name: str) -> None:
@@ -75,18 +79,29 @@ register_rule("gh-quoting", _gh_rule)
 
 
 def _load_plugins() -> None:
-    global _plugins_loaded
+    global _plugins_loaded, _plugins_loading
     if _plugins_loaded:
         return
-    _plugins_loaded = True
-    from importlib.metadata import entry_points
-
-    for ep in entry_points(group=ENTRYPOINT_GROUP):
+    # Concurrent conversations: other threads wait on the lock until every
+    # plugin rule is registered, so none runs check() with a half-loaded rule
+    # set. A plugin that calls check() while loading re-enters on its own thread
+    # and sees _plugins_loading, so it returns instead of recursing.
+    with _plugins_lock:
+        if _plugins_loaded or _plugins_loading:
+            return
+        _plugins_loading = True
         try:
-            register_rule(ep.name, ep.load())
-        except Exception:
-            # A broken plugin must not make every command unrunnable.
-            _warn("Failed to load guard rule %r", ep.name)
+            from importlib.metadata import entry_points
+
+            for ep in entry_points(group=ENTRYPOINT_GROUP):
+                try:
+                    register_rule(ep.name, ep.load())
+                except Exception:
+                    # A broken plugin must not make every command unrunnable.
+                    _warn("Failed to load guard rule %r", ep.name)
+        finally:
+            _plugins_loading = False
+            _plugins_loaded = True
 
 
 def check(

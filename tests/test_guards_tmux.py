@@ -283,6 +283,9 @@ def test_untokenizable_command_still_denies_pkill_tmux(command: str) -> None:
         ("killall x", False),  # whole-name match: cannot hit a process named tmux
         ("killall tmux", True),
         ("killall -9 tmux", True),
+        ("killall /usr/bin/tmux", True),  # a path kills every process running that file
+        ("killall -9 /usr/local/bin/tmux", True),
+        ("killall /usr/bin/tmuxinator", False),
         ("killall -r 'tm.x'", True),
         ("killall --regexp tm[u]x", True),
         ("killall -r x", True),  # regex `x` matches "tmux"
