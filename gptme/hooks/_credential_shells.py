@@ -233,51 +233,102 @@ def _fish_binds_trace_scan(source: str) -> bool:
             return True
     if _FISH_EXPORT_COMPUTED.search(source):
         return True
-    for match in _FISH_FUNCTION.finditer(source):
-        try:
-            words = shlex.split(match.group(1))
-        except ValueError:
-            words = match.group(1).split()
-        # Normalize attached option arguments before checking the binding.
-        # fish accepts both `--argument-names=NAME` (also abbreviated) and
-        # `-aNAME`; otherwise the name stays hidden in an option token.
-        normalized: list[str] = []
-        for word in words:
-            option, equals, value = word.partition("=")
-            if (
-                equals
-                and option.startswith("--")
-                and len(option) > 2
-                and "--argument-names".startswith(option)
-            ):
-                normalized.extend([option, value])
-            elif (
-                word.startswith("-") and not word.startswith("--") and "a" in word[1:-1]
-            ):
-                # Short flags cluster (`-Safish_trace` is `-S -a fish_trace`):
-                # everything after the first `a` is its attached argument.
-                head, _, rest = word.partition("a")
-                normalized.extend([head + "a", rest])
-            else:
-                normalized.append(word)
-        words = normalized
-        # `-a` and its long spelling take every following word as a name;
-        # short flags may be combined (`-da`) and long ones abbreviated.
-        names_arguments = any(
-            (
-                word.startswith("--")
-                and len(word) > 2
-                and "--argument-names".startswith(word)
-            )
-            or (not word.startswith("--") and word.startswith("-") and "a" in word)
-            for word in words
-        )
-        if names_arguments and (
-            "\\" in match.group(1)
-            or any(_may_name_fish_trace(w) for w in words if not w.startswith("-"))
+    headers = [m.group(1) for m in _FISH_FUNCTION.finditer(source)]
+    headers += _fish_function_headers(source)
+    return any(map(_fish_header_binds_trace, headers))
+
+
+def _skip_fish_quote(source: str, i: int) -> int:
+    """Index after the quoted string opening at ``source[i]`` (or the end)."""
+    quote = source[i]
+    i += 1
+    while i < len(source) and source[i] != quote:
+        i += 2 if source[i] == "\\" else 1
+    return i + 1
+
+
+def _fish_function_headers(source: str) -> list[str]:
+    """Headers of unquoted `function` words, tracking quotes and comments.
+
+    The regex above can pair a stray quote in an earlier string
+    (`echo "function's"`) with a later one and swallow the real header. This
+    walk keeps quote state, so a `function` word in a string or comment is
+    skipped and the header ends at the first unquoted `;` or newline.
+    """
+    headers: list[str] = []
+    i = 0
+    word_start = True
+    while i < len(source):
+        c = source[i]
+        if c == "\\":
+            i += 2
+            word_start = False
+        elif c in "'\"":
+            i = _skip_fish_quote(source, i)
+            word_start = False
+        elif c == "#" and word_start:
+            end = source.find("\n", i)
+            i = len(source) if end < 0 else end
+        elif c.isspace() or c in ";|&()":
+            i += 1
+            word_start = True
+        elif word_start and re.match(r"function(?![^\s;|&()'\"\\])", source[i:]):
+            j = i = i + len("function")
+            while j < len(source) and source[j] not in ";\n":
+                if source[j] in "'\"":
+                    j = _skip_fish_quote(source, j)
+                else:
+                    j += 2 if source[j] == "\\" else 1
+            headers.append(source[i : min(j, len(source))])
+            i = j
+            word_start = True
+        else:
+            i += 1
+            word_start = False
+    return headers
+
+
+def _fish_header_binds_trace(header: str) -> bool:
+    try:
+        words = shlex.split(header)
+    except ValueError:
+        words = header.split()
+    # Normalize attached option arguments before checking the binding.
+    # fish accepts both `--argument-names=NAME` (also abbreviated) and
+    # `-aNAME`; otherwise the name stays hidden in an option token.
+    normalized: list[str] = []
+    for word in words:
+        option, equals, value = word.partition("=")
+        if (
+            equals
+            and option.startswith("--")
+            and len(option) > 2
+            and "--argument-names".startswith(option)
         ):
-            return True
-    return False
+            normalized.extend([option, value])
+        elif word.startswith("-") and not word.startswith("--") and "a" in word[1:-1]:
+            # Short flags cluster (`-Safish_trace` is `-S -a fish_trace`):
+            # everything after the first `a` is its attached argument.
+            head, _, rest = word.partition("a")
+            normalized.extend([head + "a", rest])
+        else:
+            normalized.append(word)
+    words = normalized
+    # `-a` and its long spelling take every following word as a name;
+    # short flags may be combined (`-da`) and long ones abbreviated.
+    names_arguments = any(
+        (
+            word.startswith("--")
+            and len(word) > 2
+            and "--argument-names".startswith(word)
+        )
+        or (not word.startswith("--") and word.startswith("-") and "a" in word)
+        for word in words
+    )
+    return names_arguments and (
+        "\\" in header
+        or any(_may_name_fish_trace(w) for w in words if not w.startswith("-"))
+    )
 
 
 # fish keywords that run the command following them (`or not env`).

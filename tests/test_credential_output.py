@@ -1322,6 +1322,8 @@ def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None
         "fish -c 'function f --arg=fish_trace; true $API_KEY; end; f 1'",
         "fish -c 'function f -afish_trace; true $API_KEY; end; f 1'",
         "fish -c 'function f -Safish_trace; true $API_KEY; end; f 1'",
+        # A stray quote in an earlier string must not swallow the real header.
+        'fish -c "echo \\"function\'s\\"; function f -d \\"a;b\\" -a fish_trace; true \\$API_KEY; end; f 1; echo \\"it\'s\\""',
         "fish -c 'function f -Sdafish_trace; true $API_KEY; end; f 1'",
         "fish -c 'function f -da x fish_trace; end'",
         "fish -c 'function f -a $n; end'",
@@ -1390,6 +1392,7 @@ def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:
         "fish -c 'function f --argument-names=label; true $label; end; f 1'",
         "fish -c 'function f -alabel; true $label; end; f 1'",
         "fish -c 'function f -Salabel; true $label; end; f 1'",
+        'fish -c "echo \\"function\'s\\"; function f -d \\"a;b\\" -a label; true \\$label; end; f 1; echo \\"it\'s\\""',
         "fish -c 'git commit -m \"fix for parser\"'",
         "fish -c 'echo \"ready for launch\"'",
         "fish -c 'function f -d \"a;b\" -a label; true $label; end; f 1'",
