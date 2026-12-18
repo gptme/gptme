@@ -1409,6 +1409,13 @@ def _name_words(name: str) -> list[str]:
     return [w.lower() for w in _FLAG_WORD_BREAK_RE.split(name) if w]
 
 
+def _is_fused_credential_word(word: str) -> bool:
+    """True if ``word`` fuses a credential word to a prefix ("stripeapikey")."""
+    return word.endswith(_FUSED_CREDENTIAL_SUFFIXES) or word in (
+        _FUSED_SHORT_CREDENTIAL_NAMES
+    )
+
+
 def _is_credential_flag(
     flag: str,
     credential_words: frozenset[str] = _CREDENTIAL_WORDS,
@@ -1438,6 +1445,8 @@ def _is_credential_flag(
             words[-1] == "auth"
             or words[-1] in last_word_words
             or not credential_words.isdisjoint(words)
+            # "--stripeapikey", "--adminpass": the fused names an env key has
+            or _is_fused_credential_word(words[-1])
         )
     )
 
@@ -1467,10 +1476,7 @@ def _is_fused_credential_env_name(name: str) -> bool:
     return (
         bool(_ENV_NAME_RE.fullmatch(name))
         and bool(words)
-        and (
-            words[-1].endswith(_FUSED_CREDENTIAL_SUFFIXES)
-            or words[-1] in _FUSED_SHORT_CREDENTIAL_NAMES
-        )
+        and _is_fused_credential_word(words[-1])
     )
 
 
