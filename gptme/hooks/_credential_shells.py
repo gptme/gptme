@@ -207,10 +207,13 @@ def fish_binds_trace(source: str) -> bool:
     a comment (`# function "`) must not swallow a later header. Each variant
     can only add a refusal.
     """
-    # fish joins a backslash-newline continuation into one line.
-    source = re.sub(r"\\\n", " ", source)
-    uncommented = re.sub(r"#[^\n]*", "", source)
-    variants = {source, uncommented}
+    # fish removes a backslash-newline continuation: it can join two halves
+    # of a word (`func\<newline>tion`) or separate words (`-a \<newline>name`).
+    # Scan both readings; each can only add a refusal.
+    variants = set()
+    for joiner in ("", " "):
+        joined = re.sub(r"\\\n", joiner, source)
+        variants |= {joined, re.sub(r"#[^\n]*", "", joined)}
     variants |= {re.sub(r"[\"'\\]", "", text) for text in variants}
     return any(map(_fish_binds_trace_scan, variants))
 

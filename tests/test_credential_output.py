@@ -1334,6 +1334,8 @@ def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None
         # Continuation lines join, and an unbalanced quote is not a way out.
         "fish -c 'function f -a \\\nfish_trace; true $API_KEY; end; f 1'",
         "fish -c 'for \\\nfish_trace in 1; end'",
+        "fish -c 'func\\\ntion f -a fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'fo\\\nr fish_trace in 1; true $API_KEY; end'",
         "fish -c 'function f -a fish_trace \"; end'",
         # fish unquotes keywords; a quote inside a comment is not a quote.
         "fish -c \"'for' fish_trace in 1; true \\$API_KEY; end\"",
