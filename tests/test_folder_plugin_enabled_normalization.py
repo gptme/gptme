@@ -220,3 +220,43 @@ def test_plugin_command_still_reports_disabled_folder_plugin(tmp_path):
     )
     status = {e.name: e.enabled for e in entries if e.source == "folder"}
     assert status == {"gptme-tts": False, "nrm_other_plugin": True}
+
+
+# -- [plugins].paths pointing directly at a src-layout project --
+
+
+@pytest.mark.parametrize(
+    ("enabled", "loaded"),
+    [("nrm_warp_grep", ["nrm_warp_grep"]), ("nrm-warpgrep", [])],
+)
+def test_direct_src_layout_path_is_listed_by_package_name(tmp_path, enabled, loaded):
+    """The directory name can also be an entry point's name, so it isn't accepted."""
+    project = _src(tmp_path, "nrm-warpgrep", "nrm_warp_grep")
+    assert get_plugin_tool_modules([project], enabled_plugins=[enabled]) == loaded
+
+
+_TOOL = "from gptme.tools.base import ToolSpec\ntool = ToolSpec(name={!r}, desc='x')\n"
+
+
+@pytest.mark.parametrize("via_parent", [False, True])
+@pytest.mark.parametrize(
+    "location", ["__init__.py", "tools/__init__.py", "tools/t.py", "bare/tools/t.py"]
+)
+def test_src_layout_tools_load_from_direct_and_parent_path(
+    tmp_path, via_parent, location
+):
+    """A direct path loaded only ``tools/`` submodules, dropping all other tools."""
+    from gptme.tools import _discover_tools
+
+    pkg = "nrm_" + location.replace("/", "_").replace(".", "_") + str(int(via_parent))
+    project = _src(tmp_path, "nrm-project", pkg)
+    root = project / "src" / pkg
+    if location != "__init__.py":
+        (root / "tools").mkdir()
+        # "bare" is a tools/ directory without __init__.py
+        if not location.startswith("bare/"):
+            (root / "tools" / "__init__.py").write_text("")
+    (root / location.removeprefix("bare/")).write_text(_TOOL.format("nrm_tool"))
+
+    mods = get_plugin_tool_modules([tmp_path if via_parent else project])
+    assert [t.name for t in _discover_tools(mods)] == ["nrm_tool"]

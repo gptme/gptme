@@ -46,6 +46,32 @@ def _pop_object_section(config_data: dict, key: str) -> dict:
     return value
 
 
+def _pop_table_or_default(config_data: dict, key: str) -> dict:
+    """Pop a user config section, warning and using ``{}`` if it isn't a table."""
+    value = config_data.pop(key, {})
+    if not isinstance(value, dict):
+        logger.warning(f"[{key}] should be a table, got {type(value).__name__}")
+        return {}
+    return value
+
+
+def _drop_malformed_plugin_tables(plugin: dict) -> dict:
+    """Drop non-table ``[plugin]`` entries from a project config with a warning.
+
+    Plugins read their entry as a table. One stray value must not discard the
+    rest of the project config.
+    """
+    for name, section in list(plugin.items()):
+        if not isinstance(section, dict):
+            logger.warning(
+                "plugin.%s in the project config must be a table, got %s (skipped)",
+                name,
+                type(section).__name__,
+            )
+            del plugin[name]
+    return plugin
+
+
 def _drop_malformed_env_entries(env: dict, source: str | Path) -> dict:
     """Drop non-scalar ``[env]`` values from a config file before normalising.
 
@@ -121,6 +147,9 @@ class ScriptHookConfig:
     priority: int = 0
 
     def __post_init__(self) -> None:
+        for key in ("event", "command"):
+            if not isinstance(getattr(self, key), str):
+                raise ValueError(f"hooks.scripts {key} must be a string")
         if self.event not in {"session.start", "session.end", "turn.blocked"}:
             raise ValueError(
                 f"unsupported hooks.scripts event {self.event!r}; "
@@ -835,7 +864,7 @@ class ProjectConfig:
             # Handle [plugin] section with nested subsections
             if not isinstance(plugin_data, dict):
                 raise ValueError("plugin must be an object")
-            plugin_config = plugin_data
+            plugin_config = _drop_malformed_plugin_tables(plugin_data)
 
         subagent = _build_section(
             "subagent", SubagentConfig, _pop_object_section(config_data, "subagent")
