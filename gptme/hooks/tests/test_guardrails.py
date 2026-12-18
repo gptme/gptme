@@ -269,6 +269,8 @@ class TestFindSecretPathInCmd:
             "cat ~/.{z..a..-1}ws/config",
             "cat ~/.{{1..64},aws}/config",
             "cat ~/.{x{1..64},aws}/config",
+            "cat {$,}{HOME/.aws/config,x}",
+            "cat {$,/}{HOME,x}/.aws/config",
         ],
     )
     def test_brace_expansion_reaching_a_secret(self, cmd):
@@ -297,7 +299,7 @@ def test_brace_expand():
     [
         "{1..9}{1..9}{1..9}",
         "{1..1000000000000}",
-        "{" + ",".join("x" for _ in range(65)) + "}",
+        "{" + ",".join("x" for _ in range(513)) + "}",
         "{1..1}" * 1000,
         "{" * 10000 + "x" + "}" * 10000,
     ],

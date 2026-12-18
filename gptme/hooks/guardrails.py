@@ -370,18 +370,22 @@ def _substitution_read_secret(cmd: str, workspace: Path | None) -> str | None:
 _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
 
 
-_BRACE_LIMIT = 64
+_BRACE_LIMIT = 512
 
 
 def _brace_expand(word: str) -> list[str]:
     """Bash brace expansion of ``word``: ``{a,b}`` lists and ``{x..y}`` ranges.
 
     Runs on the dequoted word, so a quoted brace is also expanded; for a
-    secret-path check that only fails closed. ``${...}`` is a parameter, not a
-    brace. Raises ValueError rather than return unchecked partial results when
-    the word or work budget is exceeded. Iterative to bound stack usage too.
+    secret-path check that only fails closed. ``${...}`` written in the word is
+    a parameter, not a brace; a ``${`` that the expansion itself creates
+    (``{$,}{HOME,x}``) is a real parameter expansion bash performs after
+    this one, so the word is refused. Raises ValueError rather than return
+    unchecked partial results when the word or work budget is exceeded.
+    Iterative to bound stack usage too.
     """
     pending = [word]
+    dollar_braces = word.count("${")
     out: list[str] = []
     work = 0
     while pending:
@@ -408,6 +412,8 @@ def _brace_expand(word: str) -> list[str]:
             pending.extend(prefix + option + suffix for option in reversed(options))
             break
         else:
+            if word.count("${") > dollar_braces:
+                raise ValueError("brace expansion builds a parameter expansion")
             out.append(word)
             continue
     return out
@@ -467,59 +473,6 @@ def _brace_options(body: str) -> list[str] | None:
     return [str(n).zfill(width) for n in values]
 
 
-# Brace expansion only applies to unquoted text. Quoted braces are swapped for
-# these private-use stand-ins before expansion, then restored afterwards, so a
-# JSON body or a grep quantifier stays one literal word while `{a,b}` expands.
-_BRACE_MASK = str.maketrans("{},", "\ue000\ue001\ue002")
-_BRACE_UNMASK = str.maketrans("\ue000\ue001\ue002", "{},")
-
-
-def _mask_quoted_braces(text: str) -> str:
-    """Hide ``{``, ``}`` and ``,`` that bash would not brace-expand.
-
-    Those inside single or double quotes, or after a backslash. A comment is
-    left as written, and an unterminated quote masks nothing after it: both
-    stay fail-closed. Heredoc bodies are not recognised (like the lexer).
-    """
-    out: list[str] = []
-    quote = ""
-    quote_start = 0
-    i = 0
-    while i < len(text):
-        char = text[i]
-        if char == "\\" and quote != "'" and i + 1 < len(text):
-            out.append(char + text[i + 1].translate(_BRACE_MASK))
-            i += 2
-            continue
-        if not quote and char == "#" and (i == 0 or text[i - 1] in " \t\n;&|()"):
-            # A comment holds no command, but a quote in it must not open a
-            # region that masks real code after the newline: leave it untouched.
-            end = text.find("\n", i)
-            end = len(text) if end < 0 else end
-            out.append(text[i:end])
-            i = end
-            continue
-        if quote:
-            if char == quote:
-                quote = ""
-            else:
-                char = char.translate(_BRACE_MASK)
-        elif char in "'\"":
-            quote, quote_start = char, len(out)
-        out.append(char)
-        i += 1
-    if quote:
-        out[quote_start:] = [
-            piece.translate(_BRACE_UNMASK) for piece in out[quote_start:]
-        ]
-    return "".join(out)
-
-
-def _brace_expand_masked(word: str) -> list[str]:
-    """``_brace_expand`` of a word from ``_mask_quoted_braces``, restored."""
-    return [variant.translate(_BRACE_UNMASK) for variant in _brace_expand(word)]
-
-
 def _lex_command(cmd: str) -> list[str]:
     """Split ``cmd`` into shell words, keeping every reading of broken quoting."""
     import shlex
@@ -558,14 +511,13 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
     tokens = _lex_command(cmd)
 
     # Brace expansion is as static as the globs checked below:
-    # `cat ~/.{aws,x}/config` reads ~/.aws/config. Only unquoted braces expand,
-    # so a quoted JSON body or `grep 'a{1,3}'` is not read as a path list.
-    for masked in _lex_command(_mask_quoted_braces(cmd)):
-        if "{" not in masked:
+    # `cat ~/.{aws,x}/config` reads ~/.aws/config. Words are dequoted, so a
+    # quoted brace is expanded too: harmless unless a variant is a secret path.
+    for token in tokens:
+        if "{" not in token:
             continue
-        token = masked.translate(_BRACE_UNMASK)
         try:
-            variants = _brace_expand_masked(masked)
+            variants = _brace_expand(token)
         except ValueError:
             return token  # unchecked alternatives must never fail open
         for variant in variants:
@@ -636,15 +588,19 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
         base = workspace or current_workspace()
     except OSError:
         base = None  # the process cwd was removed; keep the lexical scan
-    return find_secret_reach(
-        cmd,
-        _is_secret_path,
-        _normalize_path_token,
-        links_to_secret=lambda path: _spelling_links_to_secret(path, base),
-        workspace=base,
-        brace_expand=_brace_expand_masked,
-        mask_braces=_mask_quoted_braces,
-    )
+    # Words are dequoted, so `grep -r 'a{1,3}'` and `grep -r a{1,3}` look alike
+    # but differ in argv. Check the literal reading and the expanded one.
+    for expand in (lambda word: [word], _brace_expand):
+        if hit := find_secret_reach(
+            cmd,
+            _is_secret_path,
+            _normalize_path_token,
+            links_to_secret=lambda path: _spelling_links_to_secret(path, base),
+            workspace=base,
+            brace_expand=expand,
+        ):
+            return hit
+    return None
 
 
 def _read_paths_from_tool_use(tool_use: "ToolUse") -> list[str]:

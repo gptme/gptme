@@ -135,12 +135,8 @@ def _is_stdin_path(path: str) -> bool:
 _DYNAMIC_PATH = re.compile(r"[$`*?\[{]")
 
 
-def _words(node: "Node", mask: Callable[[str], str] = lambda text: text) -> list[str]:
-    """Read literal argv after leading assignment nodes, preserving quoted args.
-
-    ``mask`` rewrites the command text before it is split, so a caller can tag
-    characters that quoting makes literal.
-    """
+def _words(node: "Node") -> list[str]:
+    """Read literal argv after leading assignment nodes, preserving quoted args."""
     text = node.text or b""
     # Last first, so earlier offsets stay valid.
     for start, end in reversed(_glued_descriptors(node)):
@@ -149,7 +145,7 @@ def _words(node: "Node", mask: Callable[[str], str] = lambda text: text) -> list
     if name is not None:
         text = text[name.start_byte - node.start_byte :]
     try:
-        return shlex.split(mask(text.decode()))
+        return shlex.split(text.decode())
     except ValueError:
         return []
 

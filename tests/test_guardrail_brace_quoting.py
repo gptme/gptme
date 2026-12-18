@@ -1,4 +1,4 @@
-"""Brace expansion only applies to unquoted text; quoting decides, not whitespace."""
+"""Words are dequoted, so the literal and the brace-expanded reading are both checked."""
 
 from pathlib import Path
 
@@ -19,9 +19,9 @@ def secret_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.mark.parametrize(
     "command",
     [
-        # A quoted space must not turn an unquoted over-budget list into a literal.
-        'cat ~/.{aws," ",{1..99}}/config',
-        'cat ~/.{aws,"a b",{1..99}}/config',
+        # Over budget, with or without a quoted space, is refused rather than skipped.
+        'cat ~/.{aws," ",{1..600}}/config',
+        'cat ~/.{aws,"a b",{1..600}}/config',
     ],
 )
 def test_partly_quoted_over_budget_list_fails_closed(
@@ -66,7 +66,7 @@ def test_quoted_quantifier_keeps_implicit_search_root(
     assert _find_secret_path_in_cmd(command) is not None
 
 
-def test_quote_in_a_comment_does_not_mask_later_braces(
+def test_quote_in_a_comment_does_not_hide_later_braces(
     secret_tree: Path,
 ) -> None:
     command = 'echo hi # "\npython x.py --key=~/.{aws,x}/config\necho "done"'
@@ -84,4 +84,22 @@ def test_quoted_shell_script_is_still_brace_expanded(
     secret_tree: Path, command: str
 ) -> None:
     # The braces are quoted for the outer shell but unquoted for the script it runs.
+    assert _find_secret_path_in_cmd(command, secret_tree) is not None
+
+
+def test_over_64_word_brace_list_is_allowed(secret_tree: Path) -> None:
+    # A common loop and a compact JSON body are not secret reads.
+    for command in (
+        "for i in {1..100}; do echo $i; done",
+        "ls # {1..100}",
+        "curl -d '{" + ",".join(f'"k{i}":{i}' for i in range(70)) + "}' http://x",
+    ):
+        assert _find_secret_path_in_cmd(command, secret_tree) is None
+
+
+def test_quoted_shell_script_reads_brace_expanded_secret_file(
+    secret_tree: Path,
+) -> None:
+    # Not secret by name until expanded: `{notes,.env}` -> `.env`.
+    command = "bash -c 'cat {notes,.env}'"
     assert _find_secret_path_in_cmd(command, secret_tree) is not None
