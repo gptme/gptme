@@ -1926,8 +1926,233 @@ def _check_plugin_registrar(
     return f"{kind}:ok({registered} registered)", False
 
 
+def _check_folder_registrar(
+    kind: Literal["hooks", "commands"], module_name: str
+) -> tuple[str, bool]:
+    """Import a folder plugin's hook/command module and validate register()."""
+    import importlib
+
+    try:
+        module = importlib.import_module(module_name)
+    except Exception as exc:
+        return f"{kind}({module_name}):error(import {type(exc).__name__}: {exc})", True
+
+    registrar = getattr(module, "register", None)
+    if not callable(registrar):
+        return f"{kind}({module_name}):error(missing register() function)", True
+
+    verdict, failed = _check_plugin_registrar(kind, registrar)
+    return verdict.replace(f"{kind}:", f"{kind}({module_name}):", 1), failed
+
+
+def _check_folder_plugins(
+    plugin_paths: list[Path],
+    enabled: list[str] | None,
+    verbose: bool = False,
+) -> list[CheckResult]:
+    """Validate folder-based plugins configured via [plugins].paths.
+
+    Reports missing, non-directory, or empty configured paths as WARNINGs,
+    skips plugins excluded by [plugins].enabled without importing them,
+    and validates enabled plugins' tool, hook, and command modules in isolation.
+    """
+    from ..plugins import Plugin, discover_plugins
+    from ..plugins.entrypoints import _normalize
+    from ..tools.base import ToolSpec
+
+    results: list[CheckResult] = []
+    enabled_set = set(enabled) if enabled is not None else None
+    enabled_normalized = (
+        {_normalize(name) for name in enabled} if enabled is not None else None
+    )
+
+    folder_plugins: list[Plugin] = []
+    seen_plugins: set[tuple[str, Path]] = set()
+
+    for search_path in plugin_paths:
+        if not search_path.exists():
+            results.append(
+                CheckResult(
+                    name=f"Plugin path: {search_path}",
+                    status=CheckStatus.WARNING,
+                    message="Configured plugin path does not exist",
+                    fix_hint=(
+                        "Create the directory or remove it from [plugins].paths "
+                        "in your config"
+                    ),
+                )
+            )
+            continue
+        if not search_path.is_dir():
+            results.append(
+                CheckResult(
+                    name=f"Plugin path: {search_path}",
+                    status=CheckStatus.WARNING,
+                    message="Configured plugin path is not a directory",
+                    fix_hint=(
+                        "Point [plugins].paths to a directory containing plugins "
+                        "or a plugin package"
+                    ),
+                )
+            )
+            continue
+        try:
+            discovered = discover_plugins([search_path])
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    name=f"Plugin path: {search_path}",
+                    status=CheckStatus.ERROR,
+                    message=f"Plugin discovery failed: {type(exc).__name__}",
+                    details=str(exc),
+                )
+            )
+            continue
+        if not discovered:
+            results.append(
+                CheckResult(
+                    name=f"Plugin path: {search_path}",
+                    status=CheckStatus.WARNING,
+                    message="No plugins found in configured path",
+                    fix_hint=(
+                        "Expected a Python package directory (__init__.py) or "
+                        "src-layout package (pyproject.toml + src/<pkg>/__init__.py)"
+                    ),
+                )
+            )
+            continue
+        for fp in discovered:
+            key = (fp.name, fp.path.resolve())
+            if key not in seen_plugins:
+                seen_plugins.add(key)
+                folder_plugins.append(fp)
+
+    if not folder_plugins:
+        return results
+
+    results.append(
+        CheckResult(
+            name="Plugin: folder",
+            status=CheckStatus.OK,
+            message=f"{len(folder_plugins)} folder plugin(s) discovered",
+            details=", ".join(fp.name for fp in folder_plugins) if verbose else None,
+        )
+    )
+
+    for fp in folder_plugins:
+        result_name = f"Plugin: {fp.name} (folder)"
+        if enabled_set is not None and fp.name not in enabled_set:
+            fix_hint = None
+            if (
+                enabled_normalized is not None
+                and _normalize(fp.name) in enabled_normalized
+            ):
+                fix_hint = (
+                    "plugins.enabled matches folder plugin names exactly "
+                    f"(no hyphen/underscore normalization); add {fp.name!r} "
+                    "to enable it"
+                )
+            results.append(
+                CheckResult(
+                    name=result_name,
+                    status=CheckStatus.SKIPPED,
+                    message="disabled by plugins.enabled; not loaded",
+                    fix_hint=fix_hint,
+                )
+            )
+            continue
+
+        contract_verdicts: list[str] = []
+        any_failed = False
+        tools: list[ToolSpec] = []
+        seen_names: set[str] = set()
+
+        for mod_name in fp.tool_modules:
+            discovered_tools, import_errors = _discover_plugin_tools(mod_name)
+            contract_verdicts.extend(import_errors)
+            any_failed = any_failed or bool(import_errors)
+            for tool in discovered_tools:
+                if not isinstance(tool, ToolSpec):
+                    contract_verdicts.append(
+                        f"{type(tool).__name__}:error(not a ToolSpec)"
+                    )
+                    any_failed = True
+                    continue
+                if tool.name in seen_names:
+                    continue
+                seen_names.add(tool.name)
+                tools.append(tool)
+
+        for tool in tools:
+            if tool.init is None:
+                contract_verdicts.append(f"{tool.name}:ok(no-init)")
+                continue
+            try:
+                initialized = tool.init()
+                if not isinstance(initialized, ToolSpec):
+                    contract_verdicts.append(
+                        f"{tool.name}:error(init() returned {type(initialized).__name__}, expected ToolSpec)"
+                    )
+                    any_failed = True
+                else:
+                    contract_verdicts.append(f"{tool.name}:ok")
+            except Exception as exc:
+                contract_verdicts.append(
+                    f"{tool.name}:error({type(exc).__name__}: {exc})"
+                )
+                any_failed = True
+
+        for mod_name in fp.hook_modules:
+            verdict, failed = _check_folder_registrar("hooks", mod_name)
+            contract_verdicts.append(verdict)
+            any_failed |= failed
+
+        for mod_name in fp.command_modules:
+            verdict, failed = _check_folder_registrar("commands", mod_name)
+            contract_verdicts.append(verdict)
+            any_failed |= failed
+
+        n_tools = len(tools)
+        n_failed = sum(1 for verdict in contract_verdicts if ":error(" in verdict)
+        if any_failed:
+            status = CheckStatus.ERROR
+            message = f"{n_failed}/{len(contract_verdicts)} plugin check(s) failed"
+        elif n_tools == 0:
+            parts = []
+            if fp.hook_modules:
+                parts.append(f"{len(fp.hook_modules)} hook module(s)")
+            if fp.command_modules:
+                parts.append(f"{len(fp.command_modules)} command module(s)")
+            message = (
+                f"{fp.name}: {', '.join(parts)} ok"
+                if parts
+                else f"{fp.name}: loaded (no tools)"
+            )
+            status = CheckStatus.OK
+        else:
+            status = CheckStatus.OK
+            message = f"{fp.name}: {n_tools} tool(s) ok"
+
+        results.append(
+            CheckResult(
+                name=result_name,
+                status=status,
+                message=message,
+                details=contract_verdicts or None,
+                fix_hint=(
+                    "Check the plugin's tool init or registration implementation; "
+                    "run with --verbose to see per-capability verdicts"
+                )
+                if any_failed
+                else None,
+            )
+        )
+
+    return results
+
+
 def _check_plugins(verbose: bool = False) -> list[CheckResult]:
-    """Check installed gptme plugins via entry points.
+    """Check installed entry-point plugins and configured folder-based plugins.
 
     Discovers plugins registered under the ``gptme.plugins`` entry-point group,
     skips entry points disabled by ``plugins.enabled`` without importing them,
@@ -1944,7 +2169,7 @@ def _check_plugins(verbose: bool = False) -> list[CheckResult]:
     from ..tools.base import ToolSpec
 
     results: list[CheckResult] = []
-    _, enabled = get_config().get_plugin_config()
+    plugin_paths, enabled = get_config().get_plugin_config()
     enabled_normalized = (
         {_normalize(name) for name in enabled} if enabled is not None else None
     )
@@ -1959,17 +2184,23 @@ def _check_plugins(verbose: bool = False) -> list[CheckResult]:
                 message=f"Entry-point discovery failed: {exc}",
             )
         )
+        if plugin_paths:
+            results.extend(
+                _check_folder_plugins(plugin_paths, enabled, verbose=verbose)
+            )
         return results
 
     if not eps:
-        results.append(
-            CheckResult(
-                name="Plugin: installed",
-                status=CheckStatus.OK,
-                message="No plugins registered (gptme.plugins entry-point group is empty)",
+        if not plugin_paths:
+            results.append(
+                CheckResult(
+                    name="Plugin: installed",
+                    status=CheckStatus.OK,
+                    message="No plugins registered (gptme.plugins entry-point group is empty)",
+                )
             )
-        )
-        return results
+            return results
+        return _check_folder_plugins(plugin_paths, enabled, verbose=verbose)
 
     results.append(
         CheckResult(
@@ -2203,6 +2434,9 @@ def _check_plugins(verbose: bool = False) -> list[CheckResult]:
                 else None,
             )
         )
+
+    if plugin_paths:
+        results.extend(_check_folder_plugins(plugin_paths, enabled, verbose=verbose))
 
     return results
 

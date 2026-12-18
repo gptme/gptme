@@ -3675,3 +3675,258 @@ class TestCheckPlugins:
         plugin_result = next(r for r in results if r.name == "Plugin: no_dist_plugin")
         assert plugin_result.status == CheckStatus.ERROR
         assert "could not verify entry point" in plugin_result.message
+
+
+class TestCheckFolderPlugins:
+    """Test _check_plugins() coverage of folder-based plugins in [plugins].paths."""
+
+    @pytest.fixture(autouse=True)
+    def _clean_plugin_state(self, monkeypatch):
+        """Clear plugin discovery cache and isolate sys.path/sys.modules per test."""
+        from gptme.plugins import _plugin_cache
+
+        _plugin_cache.clear()
+        orig_path = list(sys.path)
+        orig_modules = set(sys.modules)
+        yield
+        _plugin_cache.clear()
+        sys.path[:] = orig_path
+        for name in list(sys.modules):
+            if name not in orig_modules:
+                sys.modules.pop(name, None)
+
+    @staticmethod
+    def _write(path: Path, text: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def test_healthy_folder_plugin_tools_hooks_commands(self, tmp_path, monkeypatch):
+        """A folder plugin with tool, hook, and command modules is validated in isolation."""
+        from gptme.commands.base import _command_registry
+        from gptme.hooks.registry import get_registry
+
+        pdir = tmp_path / "doc_good_folder"
+        self._write(pdir / "__init__.py", "")
+        self._write(pdir / "tools" / "__init__.py", "from .t import tool\n")
+        self._write(
+            pdir / "tools" / "t.py",
+            "from gptme.tools.base import ToolSpec\n"
+            "tool = ToolSpec(name='doc_folder_tool', desc='ok', "
+            "init=lambda: ToolSpec(name='doc_folder_tool', desc='ok'))\n",
+        )
+        self._write(pdir / "hooks" / "__init__.py", "from .h import register\n")
+        self._write(
+            pdir / "hooks" / "h.py",
+            "from gptme.hooks import HookType, register_hook\n"
+            "def register():\n"
+            "    register_hook('doc_folder_hook', HookType.SESSION_START, lambda **kw: None)\n",
+        )
+        self._write(pdir / "commands" / "__init__.py", "from .c import register\n")
+        self._write(
+            pdir / "commands" / "c.py",
+            "from gptme.commands import register_command\n"
+            "def register():\n"
+            "    register_command('docfoldercmd', lambda ctx: None)\n",
+        )
+
+        hooks_before = len(get_registry().get_hooks())
+        cmds_before = set(_command_registry)
+
+        monkeypatch.setattr(
+            Config, "get_plugin_config", lambda self: ([tmp_path], None)
+        )
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins(verbose=True)
+
+        assert len(get_registry().get_hooks()) == hooks_before
+        assert set(_command_registry) == cmds_before
+
+        summary = next(r for r in results if r.name == "Plugin: folder")
+        assert summary.status == CheckStatus.OK
+        assert "1 folder plugin(s)" in summary.message
+
+        res = next(r for r in results if r.name == "Plugin: doc_good_folder (folder)")
+        assert res.status == CheckStatus.OK
+        assert "1 tool(s) ok" in res.message
+        blob = _details_blob(res.details)
+        assert "doc_folder_tool:ok" in blob
+        assert "hooks(doc_good_folder.hooks):ok(1 registered)" in blob
+        assert "commands(doc_good_folder.commands):ok(1 registered)" in blob
+
+    def test_hook_only_folder_plugin_message(self, tmp_path, monkeypatch):
+        """A folder plugin with only hooks reports hook module count as OK."""
+        pdir = tmp_path / "doc_hook_only"
+        self._write(pdir / "__init__.py", "")
+        self._write(pdir / "hooks" / "__init__.py", "from .h import register\n")
+        self._write(
+            pdir / "hooks" / "h.py",
+            "from gptme.hooks import HookType, register_hook\n"
+            "def register():\n"
+            "    register_hook('doc_hook_only_h', HookType.SESSION_START, lambda **kw: None)\n",
+        )
+
+        monkeypatch.setattr(
+            Config, "get_plugin_config", lambda self: ([tmp_path], None)
+        )
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        res = next(r for r in results if r.name == "Plugin: doc_hook_only (folder)")
+        assert res.status == CheckStatus.OK
+        assert "1 hook module(s) ok" in res.message
+
+    def test_missing_not_dir_and_empty_paths_warn(self, tmp_path, monkeypatch):
+        """Missing, non-directory, and empty configured paths report WARNING."""
+        missing = tmp_path / "missing_dir"
+        file_path = tmp_path / "not_a_dir.txt"
+        file_path.write_text("hi", encoding="utf-8")
+        empty_dir = tmp_path / "empty_dir"
+        empty_dir.mkdir()
+
+        monkeypatch.setattr(
+            Config,
+            "get_plugin_config",
+            lambda self: ([missing, file_path, empty_dir], None),
+        )
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        by_name = {r.name: r for r in results}
+        assert by_name[f"Plugin path: {missing}"].status == CheckStatus.WARNING
+        assert "does not exist" in by_name[f"Plugin path: {missing}"].message.lower()
+        assert by_name[f"Plugin path: {file_path}"].status == CheckStatus.WARNING
+        assert "not a directory" in by_name[f"Plugin path: {file_path}"].message.lower()
+        assert by_name[f"Plugin path: {empty_dir}"].status == CheckStatus.WARNING
+        assert (
+            "no plugins found" in by_name[f"Plugin path: {empty_dir}"].message.lower()
+        )
+
+    def test_broken_folder_tool_import_and_init_report_error(
+        self, tmp_path, monkeypatch
+    ):
+        """Folder plugin tool import errors and bad init() report ERROR."""
+        pdir = tmp_path / "doc_bad_tools"
+        self._write(pdir / "__init__.py", "")
+        self._write(pdir / "tools" / "__init__.py", "")
+        self._write(pdir / "tools" / "a_broken.py", "import no_such_mod_xyz_999\n")
+        self._write(
+            pdir / "tools" / "b_bad_init.py",
+            "from gptme.tools.base import ToolSpec\n"
+            "def _boom():\n"
+            "    raise RuntimeError('init exploded')\n"
+            "tool = ToolSpec(name='bad_init_tool', desc='bad', init=_boom)\n",
+        )
+
+        monkeypatch.setattr(
+            Config, "get_plugin_config", lambda self: ([tmp_path], None)
+        )
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        res = next(r for r in results if r.name == "Plugin: doc_bad_tools (folder)")
+        assert res.status == CheckStatus.ERROR
+        blob = _details_blob(res.details)
+        assert "a_broken:error(import ModuleNotFoundError" in blob
+        assert "bad_init_tool:error(RuntimeError: init exploded)" in blob
+
+    def test_broken_folder_hooks_and_commands_report_error(self, tmp_path, monkeypatch):
+        """Hook/command modules missing register() or raising in register() report ERROR."""
+        pdir = tmp_path / "doc_bad_reg"
+        self._write(pdir / "__init__.py", "")
+        # Hooks directory without __init__.py -> individual modules
+        self._write(pdir / "hooks" / "no_reg.py", "X = 1\n")
+        self._write(
+            pdir / "hooks" / "boom_reg.py",
+            "def register():\n    raise ValueError('hook boom')\n",
+        )
+        self._write(pdir / "commands" / "__init__.py", "from .c import register\n")
+        self._write(
+            pdir / "commands" / "c.py",
+            "def register():\n    raise RuntimeError('cmd boom')\n",
+        )
+
+        monkeypatch.setattr(
+            Config, "get_plugin_config", lambda self: ([tmp_path], None)
+        )
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        res = next(r for r in results if r.name == "Plugin: doc_bad_reg (folder)")
+        assert res.status == CheckStatus.ERROR
+        blob = _details_blob(res.details)
+        assert (
+            "hooks(doc_bad_reg.hooks.no_reg):error(missing register() function)" in blob
+        )
+        assert "hooks(doc_bad_reg.hooks.boom_reg):error(ValueError: hook boom)" in blob
+        assert "commands(doc_bad_reg.commands):error(RuntimeError: cmd boom)" in blob
+
+    def test_disabled_folder_plugin_is_skipped_without_import(
+        self, tmp_path, monkeypatch
+    ):
+        """Disabled folder plugins are SKIPPED without importing, with exact-match hint."""
+        sentinel = tmp_path / "should_not_exist.txt"
+        pdir = tmp_path / "doc_disabled_plug"
+        self._write(pdir / "__init__.py", "")
+        self._write(pdir / "tools" / "__init__.py", "")
+        self._write(
+            pdir / "tools" / "side_effect.py",
+            f"from pathlib import Path\nPath({str(sentinel)!r}).write_text('imported')\n",
+        )
+
+        # Hyphenated allowlist entry matches _normalize() but not exact folder name
+        monkeypatch.setattr(
+            Config,
+            "get_plugin_config",
+            lambda self: ([tmp_path], ["doc-disabled-plug"]),
+        )
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        assert not sentinel.exists()
+        res = next(r for r in results if r.name == "Plugin: doc_disabled_plug (folder)")
+        assert res.status == CheckStatus.SKIPPED
+        assert "disabled by plugins.enabled" in res.message
+        assert res.fix_hint is not None
+        assert "doc_disabled_plug" in res.fix_hint
+
+    def test_entrypoint_and_folder_plugins_combined_and_deduped(
+        self, tmp_path, monkeypatch
+    ):
+        """Both entry-point and folder plugins appear; duplicate folder paths dedup."""
+        from gptme.plugins.plugin import GptmePlugin
+
+        pdir = tmp_path / "doc_combo_folder"
+        self._write(pdir / "__init__.py", "")
+        ep = SimpleNamespace(
+            name="doc_combo_ep", load=lambda: GptmePlugin(name="doc_combo_ep")
+        )
+
+        # Pass both parent dir and direct plugin dir -> should dedup to 1 folder plugin
+        monkeypatch.setattr(
+            Config, "get_plugin_config", lambda self: ([tmp_path, pdir], None)
+        )
+        with patch("importlib.metadata.entry_points", return_value=[ep]):
+            results = _check_plugins()
+
+        names = [r.name for r in results]
+        assert "Plugin: doc_combo_ep" in names
+        assert names.count("Plugin: doc_combo_folder (folder)") == 1
+
+    def test_entrypoint_discovery_error_still_checks_folder_plugins(
+        self, tmp_path, monkeypatch
+    ):
+        """An entry_points() failure still validates configured folder plugins."""
+        pdir = tmp_path / "doc_after_ep_err"
+        self._write(pdir / "__init__.py", "")
+
+        monkeypatch.setattr(
+            Config, "get_plugin_config", lambda self: ([tmp_path], None)
+        )
+        with patch(
+            "importlib.metadata.entry_points", side_effect=RuntimeError("ep boom")
+        ):
+            results = _check_plugins()
+
+        names = {r.name: r.status for r in results}
+        assert names["Plugin: discovery"] == CheckStatus.ERROR
+        assert names["Plugin: doc_after_ep_err (folder)"] == CheckStatus.OK
