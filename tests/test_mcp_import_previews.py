@@ -1574,6 +1574,38 @@ def test_unclosed_quote_with_many_spaces_returns_quickly(value: str) -> None:
     assert time.monotonic() - started < 1
 
 
+@pytest.mark.parametrize(
+    "key", ["TLSKEY", "PRIVKEY", "CLIENTKEY", "GITHUB_OAUTH", "AUTH", "SERVICE_AUTH"]
+)
+def test_arg_fused_key_name_hides_key(isolated_home: Path, key: str) -> None:
+    # the same names as the env test, given as "NAME=<pem>" in args
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "args": [f"{key}={_ARG_PEM}"]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert _ARG_PEM.splitlines()[1] not in prompt
+
+
+@pytest.mark.parametrize("flag", ["--tls-pem", "--ssl-cert"])
+def test_arg_tls_flag_hides_unparsed_key_block(isolated_home: Path, flag: str) -> None:
+    block = (
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----\n"
+        "c2VjcmV0a2V5Ym9keQ==\n"
+        "-----END ENCRYPTED PRIVATE KEY-----"
+    )
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "run-server", "args": [flag, block]}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "c2VjcmV0a2V5Ym9keQ" not in prompt
+
+
 @pytest.mark.parametrize("key", ["TLS_PEM", "SSL_CERT"])
 def test_env_tls_slot_hides_unparsed_key_block(isolated_home: Path, key: str) -> None:
     # encrypted, so it cannot be parsed: the block shape has to hide it

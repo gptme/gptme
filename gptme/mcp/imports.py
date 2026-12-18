@@ -1287,6 +1287,10 @@ _FUSED_KEY_NAMES = frozenset(
     "sshkey sshkeys deploykey deploykeys gpgkey gpgkeys jwtkey jwtkeys "
     "signkey signkeys signingkey signingkeys".split()
 )
+# words that hold "key", "pass" or "auth" without naming a secret
+_NOT_KEY_WORDS = frozenset(
+    "monkey monkeypatch hotkey turnkey keymap keyboard compass bypass author".split()
+)
 _NON_VALUE_SUFFIXES = frozenset(
     # "header": the value is a whole header, which is matched as a labelled pair
     "command cmd file path dir url uri env var name id type mode header helper "
@@ -1582,7 +1586,8 @@ def _is_key_slot_name(name: str) -> bool:
 
     Whole words, as for flags: "MONKEYPATCH", "KEYMAP", "COMPASS" and "TURNKEY"
     name something else. "ssl"/"tls" count only as the last word ("TLS_PEM", not
-    "TLS_WRAPPER"), and a known fused key name ("SSHKEY") counts as one word.
+    "TLS_WRAPPER"). A fused name ("SSHKEY", "TLSKEY") has no word to match, so a
+    credential substring counts unless a word in ``_NOT_KEY_WORDS`` is present.
     """
     words = _name_words(name)
     if not words:
@@ -1592,7 +1597,11 @@ def _is_key_slot_name(name: str) -> bool:
         return True
     if words[-1] in _KEY_PROTOCOL_WORDS:
         return True
-    return _is_fused_credential_env_name(name) or "".join(words) in _FUSED_KEY_NAMES
+    if _is_fused_credential_env_name(name) or "".join(words) in _FUSED_KEY_NAMES:
+        return True
+    # a fused name ("TLSKEY", "PRIVKEY", "GITHUB_OAUTH") has no word to match: any
+    # credential substring counts unless a word says it is something else
+    return bool(_CREDENTIAL_NAME_RE.search(name)) and _NOT_KEY_WORDS.isdisjoint(words)
 
 
 def _env_name_is_secret(name: str) -> bool:
@@ -1744,7 +1753,7 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
         elif (
             _is_key_slot_flag(previous)
             and not previous.startswith("-D")
-            and _is_key_material(arg)
+            and (_is_key_material(arg) or _is_pem_blocks(arg))
         ):
             value = "***"
         elif (
@@ -1762,12 +1771,6 @@ def _shown_args(command: str, args: list[str]) -> list[str]:
         shown.append(sanitize_for_prompt(value))
         previous = arg
     return shown
-
-
-# words that hold "key", "pass" or "auth" without naming a secret
-_NOT_KEY_WORDS = frozenset(
-    "monkey monkeypatch hotkey turnkey keymap keyboard compass bypass author".split()
-)
 
 
 def describe_launch(config: Config, name: str, override: object = None) -> str | None:
@@ -1842,16 +1845,7 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
             # a key is hidden only under a credential name, as in args (#6433)
             code_named = _is_code_named(key, value)
             runs = is_code_env(key) or is_package_source_env(key) or code_named
-            # a fused name ("TLSKEY", "PRIVKEY", "GITHUB_OAUTH") has no word to
-            # match: any credential substring counts unless a word says it is
-            # something else ("MONKEY", "COMPASS")
-            key_slot = not runs and (
-                _is_key_slot_name(key)
-                or (
-                    bool(_CREDENTIAL_NAME_RE.search(key))
-                    and _NOT_KEY_WORDS.isdisjoint(_name_words(key))
-                )
-            )
+            key_slot = not runs and _is_key_slot_name(key)
             if (secret_shapes and key_slot and _is_pem_blocks(value)) or (
                 key_slot and _is_key_material(value)
             ):
