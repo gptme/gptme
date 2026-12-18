@@ -467,28 +467,53 @@ def _brace_options(body: str) -> list[str] | None:
     return [str(n).zfill(width) for n in values]
 
 
-def _brace_variants(word: str) -> list[str]:
-    """``_brace_expand``, keeping an over-budget word that holds whitespace literal.
+# Brace expansion only applies to unquoted text. Quoted braces are swapped for
+# these private-use stand-ins before expansion, then restored afterwards, so a
+# JSON body or a grep quantifier stays one literal word while `{a,b}` expands.
+_BRACE_MASK = str.maketrans("{},", "\ue000\ue001\ue002")
+_BRACE_UNMASK = str.maketrans("\ue000\ue001\ue002", "{},")
 
-    Bash brace-expands only unquoted text, so whitespace inside one word means
-    the word was quoted: a JSON body, a ``-c`` script or a ``"${A} ..."``
-    string, not a path to expand. Such a word stays one literal operand and is
-    still checked as written. A path-shaped word over budget still fails closed.
+
+def _mask_quoted_braces(text: str) -> str:
+    """Hide ``{``, ``}`` and ``,`` that bash would not brace-expand.
+
+    Those inside single or double quotes, or after a backslash. An unterminated
+    quote masks nothing after it: the reading stays fail-closed.
     """
-    try:
-        return _brace_expand(word)
-    except ValueError:
-        if any(char.isspace() for char in word):
-            return [word]
-        raise
+    out: list[str] = []
+    quote = ""
+    quote_start = 0
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char == "\\" and quote != "'" and i + 1 < len(text):
+            out.append(char + text[i + 1].translate(_BRACE_MASK))
+            i += 2
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+            else:
+                char = char.translate(_BRACE_MASK)
+        elif char in "'\"":
+            quote, quote_start = char, len(out)
+        out.append(char)
+        i += 1
+    if quote:
+        out[quote_start:] = [
+            piece.translate(_BRACE_UNMASK) for piece in out[quote_start:]
+        ]
+    return "".join(out)
 
 
-def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | None:
-    """Return the first token in ``cmd`` that looks like a secret path, or None."""
+def _brace_expand_masked(word: str) -> list[str]:
+    """``_brace_expand`` of a word from ``_mask_quoted_braces``, restored."""
+    return [variant.translate(_BRACE_UNMASK) for variant in _brace_expand(word)]
+
+
+def _lex_command(cmd: str) -> list[str]:
+    """Split ``cmd`` into shell words, keeping every reading of broken quoting."""
     import shlex
-
-    if read := _substitution_read_secret(cmd, workspace):
-        return read
 
     try:
         # punctuation_chars splits shell operators glued to a word, so
@@ -513,30 +538,42 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
                 continue
             if len(words) == 1:
                 tokens[index] = words[0]
+    return tokens
+
+
+def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | None:
+    """Return the first token in ``cmd`` that looks like a secret path, or None."""
+    if read := _substitution_read_secret(cmd, workspace):
+        return read
+
+    tokens = _lex_command(cmd)
+
+    # Brace expansion is as static as the globs checked below:
+    # `cat ~/.{aws,x}/config` reads ~/.aws/config. Only unquoted braces expand,
+    # so a quoted JSON body or `grep 'a{1,3}'` is not read as a path list.
+    for masked in _lex_command(_mask_quoted_braces(cmd)):
+        if "{" not in masked:
+            continue
+        token = masked.translate(_BRACE_UNMASK)
+        try:
+            variants = _brace_expand_masked(masked)
+        except ValueError:
+            return token  # unchecked alternatives must never fail open
+        for variant in variants:
+            # An option carries its path after '=' (`--key=~/.{aws,x}/c`).
+            value = variant.split("=", 1)[-1] if variant.startswith("-") else variant
+            if (
+                variant != token
+                and value
+                and (
+                    _is_secret_path(value, workspace)
+                    or _links_to_secret(value, workspace)
+                )
+            ):
+                return token
 
     for operand, is_operand, after_option in _shell_words(tokens):
         token = operand.strip("'\"")
-        # Brace expansion is as static as the globs checked below:
-        # `cat ~/.{aws,x}/config` reads ~/.aws/config.
-        if "{" in token:
-            try:
-                variants = _brace_variants(token)
-            except ValueError:
-                return token  # unchecked alternatives must never fail open
-            for variant in variants:
-                # An option carries its path after '=' (`--key=~/.{aws,x}/c`).
-                value = (
-                    variant.split("=", 1)[-1] if variant.startswith("-") else variant
-                )
-                if (
-                    variant != token
-                    and value
-                    and (
-                        _is_secret_path(value, workspace)
-                        or _links_to_secret(value, workspace)
-                    )
-                ):
-                    return token
         # Option flags: check a value carried after '='
         # (`python script.py --aws_key=~/.aws/credentials`).
         if token.startswith("-"):
@@ -596,7 +633,8 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
         _normalize_path_token,
         links_to_secret=lambda path: _spelling_links_to_secret(path, base),
         workspace=base,
-        brace_expand=_brace_variants,
+        brace_expand=_brace_expand_masked,
+        mask_braces=_mask_quoted_braces,
     )
 
 

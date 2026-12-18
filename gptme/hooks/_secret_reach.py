@@ -968,14 +968,15 @@ def find_secret_reach(
     links_to_secret: Callable[[str], bool] = lambda _path: False,
     workspace: Path | None = None,
     brace_expand: Callable[[str], list[str]] = lambda word: [word],
+    mask_braces: Callable[[str], str] = lambda text: text,
 ) -> str | None:
     """Find a literal reader's direct, glob or shallow recursive secret operand."""
     from ..tools.shell import _parse_bash
 
-    def brace_variants(word: str) -> list[str]:
-        # Expansion on dequoted text is conservative, but must not replace the
-        # literal spelling: quoted braces name real files and directories too.
-        return list(dict.fromkeys([word, *brace_expand(word)]))
+    # Bash expands only unquoted braces. ``mask_braces`` tags the quoted ones
+    # before splitting, so a quoted word stays one literal operand (a regex
+    # `'a{1,3}'`, a directory `'{src,-l}'`) and an unquoted one becomes the
+    # argv bash would build, flags included.
 
     def anchor(path: str) -> str:
         # Shell sessions can have a cwd distinct from the server process. Anchor
@@ -996,7 +997,9 @@ def find_secret_reach(
         budget = _Budget()
         try:
             raw_words = [
-                variant for word in _words(node) for variant in brace_variants(word)
+                variant
+                for word in _words(node, mask_braces)
+                for variant in brace_expand(word)
             ]
         except ValueError:
             return (node.text or b"").decode()
@@ -1043,7 +1046,7 @@ def find_secret_reach(
             # Quoted metacharacters are literal filenames too. Include them so
             # the lexical scanner's glob/substitution skip cannot hide a read.
             try:
-                raw_variants = brace_variants(raw)
+                raw_variants = brace_expand(mask_braces(raw))
             except ValueError:
                 return raw
             for variant in raw_variants:
@@ -1062,7 +1065,7 @@ def find_secret_reach(
             except (ValueError, IndexError):
                 continue
             try:
-                variants = brace_variants(raw)
+                variants = brace_expand(mask_braces(raw))
             except ValueError:
                 return raw
             for variant in variants:
