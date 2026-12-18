@@ -1929,7 +1929,41 @@ def _check_plugin_registrar(
 def _check_folder_registrar(
     kind: Literal["hooks", "commands"], module_name: str
 ) -> tuple[str, bool]:
-    """Import a folder plugin's hook/command module and validate register()."""
+    """Import a folder plugin's hook/command module and validate register().
+
+    The import itself runs inside the same save-and-restore boundary as
+    register(): import-time ``register_command()``/``@command``/``register_hook()``
+    calls must not leak into the live session when the module then fails.
+    """
+    if kind == "hooks":
+        from ..hooks.registry import HookRegistry, get_registry, set_registry
+
+        original_registry = get_registry()
+        set_registry(HookRegistry())
+        try:
+            return _import_and_check_registrar(kind, module_name)
+        finally:
+            set_registry(original_registry)
+
+    from ..commands.base import _command_completers, _command_owners, _command_registry
+
+    registry_before = dict(_command_registry)
+    completers_before = dict(_command_completers)
+    owners_before = dict(_command_owners)
+    try:
+        return _import_and_check_registrar(kind, module_name)
+    finally:
+        _command_registry.clear()
+        _command_registry.update(registry_before)
+        _command_completers.clear()
+        _command_completers.update(completers_before)
+        _command_owners.clear()
+        _command_owners.update(owners_before)
+
+
+def _import_and_check_registrar(
+    kind: Literal["hooks", "commands"], module_name: str
+) -> tuple[str, bool]:
     import importlib
 
     try:
@@ -1968,6 +2002,7 @@ def _check_folder_plugins(
 
     folder_plugins: list[Plugin] = []
     seen_plugins: set[tuple[str, Path]] = set()
+    seen_names_to_path: dict[str, Path] = {}
 
     for search_path in plugin_paths:
         if not search_path.exists():
@@ -2023,9 +2058,31 @@ def _check_folder_plugins(
             continue
         for fp in discovered:
             key = (fp.name, fp.path.resolve())
-            if key not in seen_plugins:
-                seen_plugins.add(key)
-                folder_plugins.append(fp)
+            if key in seen_plugins:
+                continue
+            seen_plugins.add(key)
+            first = seen_names_to_path.get(fp.name)
+            if first is not None:
+                # Plugin modules import by dotted name, so only the first
+                # package of a given name can be loaded; validating the second
+                # would just re-read the first one's cached modules.
+                results.append(
+                    CheckResult(
+                        name=f"Plugin: {fp.name} (folder)",
+                        status=CheckStatus.WARNING,
+                        message=(
+                            f"Shadowed by same-named plugin at {first}; "
+                            f"{fp.path} is not validated"
+                        ),
+                        fix_hint=(
+                            "Rename one of the plugin packages or remove one "
+                            "path from [plugins].paths"
+                        ),
+                    )
+                )
+                continue
+            seen_names_to_path[fp.name] = fp.path
+            folder_plugins.append(fp)
 
     if not folder_plugins:
         return results
@@ -2169,7 +2226,7 @@ def _check_plugins(verbose: bool = False) -> list[CheckResult]:
     from ..tools.base import ToolSpec
 
     results: list[CheckResult] = []
-    plugin_paths, enabled = get_config().get_plugin_config()
+    plugin_paths, enabled = _doctor_config().get_plugin_config()
     enabled_normalized = (
         {_normalize(name) for name in enabled} if enabled is not None else None
     )

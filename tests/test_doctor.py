@@ -3502,7 +3502,9 @@ class TestCheckPlugins:
             module="disabled_plugin",
             load=load,
         )
-        config = SimpleNamespace(get_plugin_config=lambda: ([], ["only-this-plugin"]))
+        config = SimpleNamespace(
+            project=object(), get_plugin_config=lambda: ([], ["only-this-plugin"])
+        )
         with (
             patch("importlib.metadata.entry_points", return_value=[ep]),
             patch("gptme.cli.doctor.get_config", return_value=config),
@@ -3681,8 +3683,8 @@ class TestCheckFolderPlugins:
     """Test _check_plugins() coverage of folder-based plugins in [plugins].paths."""
 
     @pytest.fixture(autouse=True)
-    def _clean_plugin_state(self, monkeypatch):
-        """Clear plugin discovery cache and isolate sys.path/sys.modules per test."""
+    def _clean_plugin_state(self, monkeypatch, tmp_path):
+        """Clear plugin discovery cache and drop only this test's plugin modules."""
         from gptme.plugins import _plugin_cache
 
         _plugin_cache.clear()
@@ -3692,7 +3694,17 @@ class TestCheckFolderPlugins:
         _plugin_cache.clear()
         sys.path[:] = orig_path
         for name in list(sys.modules):
-            if name not in orig_modules:
+            if name in orig_modules:
+                continue
+            mod = sys.modules[name]
+            spec = getattr(mod, "__spec__", None)
+            locs = getattr(spec, "submodule_search_locations", None)
+            # _NamespacePath recomputes on iteration; read its raw list instead.
+            raw = list(getattr(locs, "_path", ()))
+            if any(
+                str(tmp_path) in str(loc)
+                for loc in [getattr(mod, "__file__", None) or "", *raw]
+            ):
                 sys.modules.pop(name, None)
 
     @staticmethod
@@ -3930,3 +3942,67 @@ class TestCheckFolderPlugins:
         names = {r.name: r.status for r in results}
         assert names["Plugin: discovery"] == CheckStatus.ERROR
         assert names["Plugin: doc_after_ep_err (folder)"] == CheckStatus.OK
+
+    def test_project_plugin_paths_from_cwd_gptme_toml(self, tmp_path, monkeypatch):
+        """Standalone doctor (no project in get_config()) reads cwd gptme.toml paths."""
+        ws = tmp_path / "ws"
+        self._write(ws / "gptme.toml", '[plugins]\npaths = ["plugins"]\n')
+        self._write(ws / "plugins" / "doc_project_plugin" / "__init__.py", "")
+        monkeypatch.chdir(ws)
+        monkeypatch.setattr(
+            "gptme.cli.doctor.get_config", lambda: Config(user=UserConfig())
+        )
+        assert Config(user=UserConfig()).project is None
+
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        res = next(
+            r for r in results if r.name == "Plugin: doc_project_plugin (folder)"
+        )
+        assert res.status == CheckStatus.OK
+
+    def test_failed_command_import_does_not_leak_registrations(
+        self, tmp_path, monkeypatch
+    ):
+        """A command module that registers at import time and then raises is rolled back."""
+        from gptme.commands.base import _command_registry
+
+        pdir = tmp_path / "doc_leaky_cmds"
+        self._write(pdir / "__init__.py", "")
+        self._write(pdir / "commands" / "__init__.py", "from .c import register\n")
+        self._write(
+            pdir / "commands" / "c.py",
+            "from gptme.commands import register_command\n"
+            "register_command('docleakycmd', lambda ctx: None)\n"
+            "raise RuntimeError('import boom')\n"
+            "def register(): pass\n",
+        )
+        cmds_before = set(_command_registry)
+        monkeypatch.setattr(
+            Config, "get_plugin_config", lambda self: ([tmp_path], None)
+        )
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        assert set(_command_registry) == cmds_before
+        res = next(r for r in results if r.name == "Plugin: doc_leaky_cmds (folder)")
+        assert res.status == CheckStatus.ERROR
+
+    def test_same_named_plugins_on_different_paths_warn_about_shadowing(
+        self, tmp_path, monkeypatch
+    ):
+        """Only the first same-named package can load; the second is flagged, not validated."""
+        a, b = tmp_path / "a", tmp_path / "b"
+        self._write(a / "doc_dup_plugin" / "__init__.py", "")
+        self._write(b / "doc_dup_plugin" / "__init__.py", "")
+        monkeypatch.setattr(Config, "get_plugin_config", lambda self: ([a, b], None))
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        dups = [r for r in results if r.name == "Plugin: doc_dup_plugin (folder)"]
+        assert sorted(r.status.value for r in dups) == sorted(
+            [CheckStatus.OK.value, CheckStatus.WARNING.value]
+        )
+        warn = next(r for r in dups if r.status == CheckStatus.WARNING)
+        assert "Shadowed" in warn.message
