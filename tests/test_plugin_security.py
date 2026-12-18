@@ -984,4 +984,6 @@ def test_budget_is_shared_across_files_of_one_scan(tmp_path):
     assert scan is not None
     flagged = {f.path for f in scan.findings if f.category == "scan-budget"}
     assert "pkg/mod0.py" not in flagged
-    assert "pkg/mod3.py" in flagged
+    # The budget runs out in mod2; exhaustion is reported once per plugin scan,
+    # so later files are not flagged again.
+    assert flagged == {"pkg/mod2.py"}

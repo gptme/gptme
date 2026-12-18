@@ -287,6 +287,9 @@ class MessageDict(TypedDict):
     content: str
     timestamp: str
     files: NotRequired[list[str] | None]
+    #: Content hash of each file as attached, keyed by its ``files`` entry. The
+    #: bytes are served at ``files/<hash><suffix>`` under the conversation.
+    file_hashes: NotRequired[dict[str, str]]
     hide: NotRequired[bool]
     call_id: NotRequired[str]
     metadata: NotRequired[dict]
@@ -512,6 +515,16 @@ EventType = (
 )
 
 
+def client_file_hashes(
+    file_hashes: dict[str, str], workspace: Path, logdir: Path | None = None
+) -> dict[str, str]:
+    """Re-key persisted (absolute path) attachment hashes like client ``files``."""
+    return {
+        _abs_to_rel_workspace(path, workspace, logdir): digest
+        for path, digest in file_hashes.items()
+    }
+
+
 def msg2dict(msg: Message, workspace: Path, logdir: Path | None = None) -> MessageDict:
     """Convert a Message object to a dictionary."""
     result: MessageDict = {
@@ -523,6 +536,8 @@ def msg2dict(msg: Message, workspace: Path, logdir: Path | None = None) -> Messa
         result["files"] = [
             _abs_to_rel_workspace(f, workspace, logdir) for f in msg.files
         ]
+    if msg.file_hashes:
+        result["file_hashes"] = client_file_hashes(msg.file_hashes, workspace, logdir)
     if msg.hide:
         result["hide"] = True
     if msg.call_id:

@@ -17,6 +17,7 @@ from ._credential_shells import (
     CSH_SHELLS,
     csh_options,
     csh_set_prints,
+    csh_statement_args,
     fish_command_words,
     fish_read_traces,
     fish_set_prints,
@@ -1919,7 +1920,16 @@ def credential_output_reason(
             if stdin_piped and _stdin_names_command(raw_words):
                 return _RUNNER_INPUT_REASON
             feeds_code = stdin_piped and _keeps_stdin(raw_words)
-            if reason := _command_reason(words, depth, shell, feeds_code):
+            # tree-sitter-bash ends the command at a csh `( list )` or a `<` in
+            # a backquoted value, so csh set/@ re-read the whole statement.
+            csh_args = None
+            if shell in CSH_SHELLS and raw_words[:1] in (["set"], ["@"]):
+                statement = source[node.start_byte :].decode(errors="replace")
+                csh_args = csh_statement_args(statement)
+            if csh_args and csh_args[:1] == raw_words[:1]:
+                if csh_set_prints(csh_args[0], csh_args[1:]):
+                    return _REASON
+            elif reason := _command_reason(words, depth, shell, feeds_code):
                 return reason
             # A find with several actions stays one `find` word; each action is
             # a command of its own, so `-exec echo "$API_KEY" \\; -exec true \\;`

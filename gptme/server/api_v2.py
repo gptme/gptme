@@ -18,7 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from base64 import b64encode
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
 from dataclasses import asdict, replace
@@ -121,6 +121,7 @@ from .api_v2_common import (
     _tools_unset,
     _validate_branch,
     _validate_conversation_id,
+    client_file_hashes,
     msg2dict,
 )
 from .api_v2_sessions import (
@@ -1399,7 +1400,7 @@ def api_sessions_list():
                 manager = LogManager.load(conversation_id, lock=False)
                 message_count = len(list(manager.log.messages))
                 logdir = get_logs_dir() / conversation_id
-                chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+                chat_config = ChatConfig.load_or_create(logdir)
                 model = chat_config.model
             except Exception:
                 pass
@@ -2368,7 +2369,7 @@ def api_conversations():
         elif search:
             full_list = [
                 conv
-                for conv in get_user_conversations(detail=detail)
+                for conv in _search_source(logs_dir, detail=detail)
                 if (
                     search in conv.name.lower()
                     or search in conv.id.lower()
@@ -2446,7 +2447,7 @@ def api_conversations():
     # Pass detail=true to opt in to full cost/token stats (slower).
     if search:
         conversations = []
-        for conv in get_user_conversations(detail=detail):
+        for conv in _search_source(logs_dir, detail=detail):
             if (
                 search in conv.name.lower()
                 or search in conv.id.lower()
@@ -2565,7 +2566,7 @@ def api_conversation(conversation_id: str):
                 {"error": f"Conversation not found: {conversation_id}"}
             ), 404
         with chat_config_lock(logdir):
-            chat_config = ChatConfig.load_or_create(logdir, ChatConfig()).save()
+            chat_config = ChatConfig.load_or_create(logdir).save()
     log_dict = manager.to_dict(branches=True)
     log_dict["logdir"] = str(logdir)
 
@@ -2576,6 +2577,10 @@ def api_conversation(conversation_id: str):
                 _abs_to_rel_workspace(f, chat_config.workspace, manager.logdir)
                 for f in files
             ]
+        if hashes := msg.get("file_hashes"):
+            msg["file_hashes"] = client_file_hashes(
+                hashes, chat_config.workspace, manager.logdir
+            )
 
     # Apply message pagination when limit is specified.
     # Only the active-branch log is paginated; branches dict is left intact
@@ -3066,7 +3071,7 @@ def api_conversation_post(conversation_id: str):
             # A steering message the previous turn never reached was sent
             # before this one, so it goes into the log first.
             for steered in drain_steer_prompts(logdir, branch=log.current_branch):
-                log.append(steered)
+                steered = log.append(steered)
                 SessionManager.add_event(
                     conversation_id,
                     {
@@ -3074,7 +3079,7 @@ def api_conversation_post(conversation_id: str):
                         "message": msg2dict(steered, log.workspace, log.logdir),
                     },
                 )
-            log.append(msg)
+            msg = log.append(msg)
 
             # Notify all sessions that a new message was added
             SessionManager.add_event(
@@ -3099,11 +3104,11 @@ def api_conversation_post(conversation_id: str):
 
     responses: list[Message] = []
     try:
-        log.append(msg)
+        msg = log.append(msg)
         _len_after_cmd_append = len(log.log.messages)
 
         def _emit(m: Message) -> None:
-            log.append(m)
+            m = log.append(m)
             responses.append(m)
             SessionManager.add_event(
                 conversation_id,
@@ -4562,7 +4567,7 @@ def api_conversation_agent_avatar(conversation_id: str):
             404,
         )
 
-    chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+    chat_config = ChatConfig.load_or_create(logdir)
 
     agent_config = chat_config.agent_config
     if not agent_config or not agent_config.avatar:
@@ -5980,6 +5985,31 @@ _conversations_cache_lock = threading.Lock()
 # Bumped by every invalidation and in-place update. A fill stores its scan only
 # if no save happened since the scan began, so it cannot publish stale entries.
 _conversations_cache_generation: int = 0
+
+
+def _search_source(logs_dir: Path, *, detail: bool) -> Iterable[ConversationMeta]:
+    """Conversations for a list search: the cached list when it can serve it.
+
+    A search with detail=false matches on name, id and last_message_preview,
+    which the cached fast-scan entries already hold (in-place updates refresh
+    them on every save). The web UI searches as the user types, so a warm cache
+    saves one full rescan per query. A detail search, or a cache that is
+    missing, stale, capped or for another logs dir, scans the logs as before.
+    """
+    if not detail:
+        with _conversations_cache_lock:
+            cached = _conversations_cache
+            complete = _conversations_cache_complete
+            cached_logs_dir = _conversations_cache_logs_dir
+            cached_time = _conversations_cache_time
+        if (
+            cached is not None
+            and complete
+            and cached_logs_dir == logs_dir
+            and (time.monotonic() - cached_time) < _CONVERSATIONS_CACHE_TTL
+        ):
+            return cached
+    return get_user_conversations(detail=detail)
 
 
 def _invalidate_conversations_cache() -> None:

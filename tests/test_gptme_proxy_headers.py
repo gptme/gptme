@@ -344,10 +344,10 @@ def _openai_wire_requests(base_url: str, monkeypatch: pytest.MonkeyPatch) -> lis
     transport and return the recorded HTTP requests."""
     import json
 
-    import httpx
+    import httpx2
     import openai
 
-    seen: list[httpx.Request] = []
+    seen: list[httpx2.Request] = []
     chunk: dict[str, Any] = {
         "id": "chat-1",
         "object": "chat.completion.chunk",
@@ -369,7 +369,7 @@ def _openai_wire_requests(base_url: str, monkeypatch: pytest.MonkeyPatch) -> lis
         ],
     }
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         seen.append(request)
         if json.loads(request.content).get("stream"):
             final = {
@@ -378,15 +378,15 @@ def _openai_wire_requests(base_url: str, monkeypatch: pytest.MonkeyPatch) -> lis
             }
             body = "".join(f"data: {json.dumps(c)}\n\n" for c in (chunk, final))
             body += "data: [DONE]\n\n"
-            return httpx.Response(
+            return httpx2.Response(
                 200, headers={"content-type": "text/event-stream"}, text=body
             )
-        return httpx.Response(200, json=completion)
+        return httpx2.Response(200, json=completion)
 
     sdk = openai.OpenAI(
         api_key="test",
         base_url=base_url,
-        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        http_client=httpx2.Client(transport=httpx2.MockTransport(handler)),
         max_retries=0,
     )
     monkeypatch.setattr(llm_openai, "get_client", lambda _provider: sdk)

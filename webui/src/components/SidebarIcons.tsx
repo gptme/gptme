@@ -9,6 +9,7 @@ import { useChatReturnPath } from '@/contexts/ChatNavigationContext';
 import { toggleLeftSidebarCollapsed } from '@/stores/sidebar';
 import { commandPaletteOpen$ } from '@/stores/commandPalette';
 import { SettingsModal } from './SettingsModal';
+import { AccountRow } from './AccountRow';
 import { useProviderHealth } from '@/hooks/useProviderHealth';
 import { allProvidersDown } from '@/stores/providerHealth';
 import type { Task } from '@/types/task';
@@ -92,7 +93,7 @@ export const SidebarIcons: FC<Props> = ({ tasks }) => {
   const { data: providerHealthData } = useProviderHealth();
   const hasProviderError = allProvidersDown(providerHealthData);
 
-  const { hideAdminNav } = useEmbeddedContext();
+  const { hideAdminNav, account } = useEmbeddedContext();
   const navItems = getNavItems({ hideAdmin: hideAdminNav });
 
   return (
@@ -264,6 +265,8 @@ export const SidebarIcons: FC<Props> = ({ tasks }) => {
           </Tooltip>
         </TooltipProvider>
       </div>
+
+      {account && <AccountRow account={account} isExpanded={isExpanded} />}
     </div>
   );
 };

@@ -236,26 +236,93 @@ def _get_agent_name(config: Config) -> str | None:
     return agent_config.name if agent_config and agent_config.name else None
 
 
-# OpenRouter default: 16k is enough headroom for most coding/eval responses
-# while still reducing the credit reservation from model.max_output (up to
-# 64k) to a value that works with partially-spent daily-budget keys.
-# Override with GPTME_MAX_TOKENS for larger responses.
+# OpenRouter fallback when the model's output limit is unknown, and the floor
+# for the metadata-derived default. A partially-spent key that cannot afford
+# the reservation is retried once at the affordable size (see
+# ``llm_openai.affordable_max_tokens``). Override with GPTME_MAX_TOKENS.
 _OPENROUTER_DEFAULT_MAX_TOKENS = 16000
+
+# Ceiling for the metadata-derived default. Fixed, not a function of the
+# window: OpenRouter sizes the reasoning budget as a fraction of max_tokens
+# when GPTME_THINKING_EFFORT is set, and thinking tokens are billed, so a
+# default that grows with the context window would raise the cost of ordinary
+# calls. Raise it per user with GPTME_MAX_TOKENS.
+_OPENROUTER_MAX_TOKENS_CEILING = 32000
+
+
+def _openrouter_default_max_tokens(model: str) -> int:
+    """Output limit to request on OpenRouter: the model's own, bounded.
+
+    Some models advertise an output limit close to the whole context window
+    (DeepSeek V4.1: 384k of 1M; xai/moonshot: all of it). Requesting that
+    would leave little room for input, so cap at 1/8 of the window, the same
+    bound ``get_context_budget`` uses, without going below the 16k floor, and
+    never above ``_OPENROUTER_MAX_TOKENS_CEILING``.
+    """
+    from .models import get_model  # fmt: skip
+
+    try:
+        meta = get_model(model)
+    except Exception:
+        logger.debug("No metadata for %s; using the default output limit", model)
+        return _OPENROUTER_DEFAULT_MAX_TOKENS
+    if not meta.max_output:
+        return _OPENROUTER_DEFAULT_MAX_TOKENS
+    window_cap = max(_OPENROUTER_DEFAULT_MAX_TOKENS, (meta.context or 0) // 8)
+    return min(meta.max_output, window_cap, _OPENROUTER_MAX_TOKENS_CEILING)
+
+
+def _parse_env_max_tokens() -> int | None:
+    """Return GPTME_MAX_TOKENS when it is a positive integer."""
+    global _max_tokens_env_warned
+    raw = get_config().get_env("GPTME_MAX_TOKENS")
+    if raw is None or raw == "":
+        return None
+    try:
+        parsed = int(raw)
+    except ValueError:
+        if not _max_tokens_env_warned:
+            logger.warning("Invalid GPTME_MAX_TOKENS value: %r, ignoring", raw)
+            _max_tokens_env_warned = True
+        return None
+    if parsed > 0:
+        return parsed
+    if not _max_tokens_env_warned:
+        logger.warning(
+            "GPTME_MAX_TOKENS must be a positive integer, got %r; ignoring",
+            raw,
+        )
+        _max_tokens_env_warned = True
+    return None
+
+
+def _max_tokens_is_explicit(model: str, max_tokens: int | None) -> bool:
+    """True when the caller or GPTME_MAX_TOKENS chose the size, not a default.
+
+    Call this on the unresolved ``max_tokens`` argument. After
+    ``_resolve_max_tokens`` a default and an explicit size are both ints.
+    """
+    if max_tokens is not None:
+        return True
+    provider = get_provider_from_model(model)
+    if provider not in ("openrouter", "gptme"):
+        return False
+    return _parse_env_max_tokens() is not None
 
 
 def _resolve_max_tokens(model: str, max_tokens: int | None) -> int | None:
     """Apply the GPTME_MAX_TOKENS env override or a sane default for providers that require it.
 
-    When max_tokens is omitted, OpenRouter reserves model.max_output +
-    reasoning_budget credits per request. For large models like Sonnet 4.6
-    that is ~65k tokens. A partially-spent daily-budget key rejects this
-    with HTTP 402 even when the actual response would fit comfortably.
+    OpenRouter gets the model's own output limit, bounded to leave room for
+    input (see ``_openrouter_default_max_tokens``). A fixed 16k cap used to
+    cut off long replies mid tool call (gptme/gptme#6382). A partially-spent
+    key that cannot afford the reservation answers HTTP 402 with the
+    affordable size, and the request is retried once at that size when the
+    size was a provider default. An explicit ``--max-tokens`` or
+    ``GPTME_MAX_TOKENS`` is not lowered (gptme/gptme#6423).
 
     The gptme cloud provider (Supabase messages function) requires max_tokens
     explicitly — omitting it returns HTTP 400 Field required.
-
-    Setting a default max_tokens reduces the reservation so partial-budget
-    keys still work.
     """
 
     if max_tokens is not None:
@@ -267,27 +334,12 @@ def _resolve_max_tokens(model: str, max_tokens: int | None) -> int | None:
     if provider not in ("openrouter", "gptme"):
         return None
 
-    raw = get_config().get_env("GPTME_MAX_TOKENS")
-    if raw is not None and raw != "":
-        global _max_tokens_env_warned
-        try:
-            parsed = int(raw)
-        except ValueError:
-            if not _max_tokens_env_warned:
-                logger.warning("Invalid GPTME_MAX_TOKENS value: %r, ignoring", raw)
-                _max_tokens_env_warned = True
-        else:
-            if parsed > 0:
-                return parsed
-            if not _max_tokens_env_warned:
-                logger.warning(
-                    "GPTME_MAX_TOKENS must be a positive integer, got %r; ignoring",
-                    raw,
-                )
-                _max_tokens_env_warned = True
+    env = _parse_env_max_tokens()
+    if env is not None:
+        return env
 
     if provider == "openrouter":
-        return _OPENROUTER_DEFAULT_MAX_TOKENS
+        return _openrouter_default_max_tokens(model)
 
     # provider == "gptme": use max_output from model metadata, with 4096 fallback
     from .models import get_model  # fmt: skip
@@ -669,6 +721,7 @@ def _chat_complete(
 ) -> tuple[str, MessageMetadata | None]:
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError(f"max_tokens must be a positive integer, got {max_tokens}")
+    max_tokens_explicit = _max_tokens_is_explicit(model, max_tokens)
     max_tokens = _resolve_max_tokens(model, max_tokens)
     provider = get_provider_from_model(model)
 
@@ -733,6 +786,7 @@ def _chat_complete(
             max_tokens=max_tokens,
             temperature=temperature,
             top_p=top_p,
+            max_tokens_explicit=max_tokens_explicit,
         )
     if provider == "anthropic":
         from .llm_anthropic import chat as chat_anthropic
@@ -842,6 +896,7 @@ def _stream(
 ) -> _StreamWithMetadata:
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError(f"max_tokens must be a positive integer, got {max_tokens}")
+    max_tokens_explicit = _max_tokens_is_explicit(model, max_tokens)
     max_tokens = _resolve_max_tokens(model, max_tokens)
     provider = get_provider_from_model(model)
 
@@ -906,6 +961,7 @@ def _stream(
             max_tokens=max_tokens,
             temperature=temperature,
             top_p=top_p,
+            max_tokens_explicit=max_tokens_explicit,
         )
         return _StreamWithMetadata(gen, model)
     if provider == "anthropic":

@@ -1285,6 +1285,14 @@ def get_tools() -> list[ToolSpec]:
     return _get_loaded_tools()
 
 
+def get_native_tools() -> list[ToolSpec]:
+    """Return the loaded tools to offer the provider as native tool calls.
+
+    Order matters: the schema is part of the provider's prompt-cache prefix.
+    """
+    return [t for t in get_tools() if t.is_native]
+
+
 def tools_initialized() -> bool:
     """Return whether init_tools() ran in the current context."""
     return _tools_initialized_var.get()

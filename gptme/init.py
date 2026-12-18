@@ -589,6 +589,7 @@ def init_logging(verbose, *, stderr: bool = True, compact: bool = True):
     logging.getLogger("openai").setLevel(logging.INFO)
     # set httpx logging to WARNING
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
     # Apply deduplication filter for OpenTelemetry connection errors

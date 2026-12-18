@@ -780,9 +780,16 @@ class ChatConfig:
 
     @classmethod
     def load_or_create(
-        cls, logdir: Path, cli_config: Self, workspace_explicit: bool = False
+        cls,
+        logdir: Path,
+        cli_config: Self | None = None,
+        workspace_explicit: bool = False,
     ) -> Self:
         """Load or create a chat config, applying CLI overrides.
+
+        Omit ``cli_config`` when there is nothing to override. Passing a bare
+        ``ChatConfig()`` is not equivalent: its workspace is the process cwd,
+        which a conversation without a ``config.toml`` would then adopt.
 
         ``workspace_explicit`` marks ``cli_config.workspace`` as user-supplied
         (e.g. ``-w .``). Without it, a workspace equal to the cwd is
@@ -802,7 +809,8 @@ class ChatConfig:
         defaults = cls(workspace=default_workspace)
 
         # Apply CLI overrides for explicitly provided values
-        for field_name in cli_config.__dataclass_fields__:
+        overrides = cli_config.__dataclass_fields__ if cli_config is not None else ()
+        for field_name in overrides:
             if field_name.startswith("_"):
                 continue
             cli_value = getattr(cli_config, field_name)
