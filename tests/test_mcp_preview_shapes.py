@@ -19,6 +19,7 @@ SECRET = "hunter2Zq9xVt"
         ["--redispass", SECRET],
         [f"https://x.example/a?sig={SECRET}"],
         [f"https://x.example/a?code={SECRET}"],
+        [f"https://x.example/#/callback?code={SECRET}"],
         [f"https://user:{SECRET}#tail@x.example/a"],
         [f"https://user:{SECRET}?tail@x.example/a"],
         [f"postgres://user:{SECRET}#tail@db.example:5432/app"],
@@ -40,7 +41,13 @@ def test_preview_masks_credential(args: list[str]) -> None:
         "https://x.example:8080#a@other.example",
         "https://[::1]:8080?email=a@other.example",
         "https://x.example?at=a@other.example",
+        "postgresql://h1.example:5432,h2.example:5432?user=alice@h1",
     ],
 )
 def test_preview_keeps_look_alikes_visible(arg: str) -> None:
     assert imports._shown_args("server", [arg]) == [arg]
+
+
+def test_preview_masks_only_up_to_the_first_at() -> None:
+    url = "https://user:p?w@host.example?x=a@b"
+    assert imports._shown_args("server", [url]) == ["https://***@host.example?x=a@b"]

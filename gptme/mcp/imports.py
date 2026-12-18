@@ -1349,11 +1349,12 @@ _URL_START_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 _CONNECTION_KEY_WORDS = frozenset(
     "dsn conn connection connstr connectionstring database db".split()
 )
-# The second form is a password with an unencoded "#" or "?". Digits before one
-# are a port, and masking there would hide the host from the user approving it.
+# The second form is a password with an unencoded "#" or "?". It stops at the
+# first "@", and digits before a separator are a port: masking more than that
+# could hide the host from the user approving it.
 _URL_USERINFO_RE = re.compile(
     r"(?<=://)(?:[^/?#]+(?=@)"
-    r"|[^/?#@:\s\[\]]*:(?![0-9]*(?:[/?#]|$))[^/\s]*(?=@))"
+    r"|[^/?#@:\s\[\]]*:(?![0-9]*(?:[/?#,;]|$))[^/\s@]*(?=@))"
 )
 _URL_PARAM_RE = re.compile(r"([?&#])([^=&#]*)=([^&#]+)")
 # signature and OAuth code parameters: whole names only ("zipcode" stays visible)
@@ -1372,7 +1373,8 @@ def _mask_url(url: str) -> str:
         lambda m: (
             f"{m[1]}{m[2]}={_mask(m[3])}"
             if _CREDENTIAL_NAME_RE.search(unquote(m[2]))
-            or unquote(m[2]).lower() in _URL_SECRET_PARAMS
+            # a hash route puts its own "?" before the name: "#/cb?code="
+            or unquote(m[2]).rpartition("?")[2].lower() in _URL_SECRET_PARAMS
             else m[0]
         ),
         url,
