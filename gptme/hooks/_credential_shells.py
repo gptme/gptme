@@ -118,10 +118,13 @@ def fish_set_prints(args: list[str], plain_name: Callable[[str], bool]) -> bool:
 
 
 def _may_name_fish_trace(word: str) -> bool:
-    # A computed name (`$n`, `(echo fish_trace)`) may resolve to fish_trace.
+    # A computed name (`$n`, `(echo fish_trace)`) may resolve to fish_trace, and
+    # so may a wildcard (`fish_tr*` expands to a file named `fish_trace=1`).
     # An index may be computed: `PATH[(count $PATH)]` still names PATH.
     name = word.partition("[")[0]
-    return "$" in name or "(" in name or _may_name_trace_variable(word, "fish_trace")
+    return any(c in name for c in "$(*?") or _may_name_trace_variable(
+        word, "fish_trace"
+    )
 
 
 def _may_name_trace_variable(word: str, variable: str) -> bool:

@@ -1371,6 +1371,14 @@ def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None
         "fish -c 's\\x65t fish_trace 1; true $API_KEY'",
         "fish -c 'exp\\x6frt fish_trace=1; true $API_KEY'",
         "fish -c 'f\\x6fr fish_trace in 1; true \"$API_KEY\"; end'",
+        # A wildcard in a name position expands against cwd files, and the same
+        # command can create the file (the reviewer's exact commands).
+        "fish -c 'touch fish_trace=1; export fish_tr*; true $API_KEY'",
+        "fish -c 'touch fish_trace; setenv fish_tr* 1; true $API_KEY'",
+        "fish -c 'touch fish_trace; set fish_tr* 1; true $API_KEY'",
+        "fish -c 'touch fish_trace; for fish_tr* in 1; true $API_KEY; end'",
+        "fish -c 'touch fish_trace; function f -a fish_tr*; true $API_KEY; end; f 1'",
+        "fish -c 'touch fish_trace; set fish_trac? 1; true $API_KEY'",
     ],
 )
 def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:
