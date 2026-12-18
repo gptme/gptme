@@ -37,7 +37,7 @@ from ..logmanager import LogManager, prepare_messages
 from ..message import Message, MessageMetadata
 from ..prompt_queue import drain_steer_prompts, get_prompt_queue_path
 from ..telemetry import trace_function
-from ..tools import ToolUse, get_tools, stamp_tool_result_timing
+from ..tools import ToolUse, get_native_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
 from ..tools.autocompact.recovery import recover_reply
 from ..tools.base import toolcall_re, unanswered_call_ids
@@ -2219,7 +2219,7 @@ def step(
     )
     tools = None
     if tool_format == "tool":
-        tools = [t for t in get_tools() if t.is_runnable]
+        tools = get_native_tools()
 
     skill_outcome: SkillPhase | None = None
     skill_error_type = None

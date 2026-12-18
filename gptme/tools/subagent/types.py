@@ -17,14 +17,14 @@ import time
 from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, TypedDict, get_args
+from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, get_args
 
 if sys.version_info >= (3, 11):
     from typing import NotRequired
 else:
     from typing_extensions import NotRequired
 
-from ..base import ToolUse
+from ..base import ToolFormat, ToolUse
 
 if TYPE_CHECKING:
     from ...logmanager import LogManager  # fmt: skip
@@ -483,6 +483,17 @@ def clarification_result_from_content(content: str) -> ReturnType | None:
     )
 
 
+class ForkToolSchema(NamedTuple):
+    """What a fork must send to share its parent's prompt-cache prefix.
+
+    Providers cache tools ahead of the messages, so one extra or reordered tool
+    makes the fork's first request pay full price for the copied history.
+    """
+
+    tool_format: ToolFormat
+    native_tools: list[str]
+
+
 @dataclass(frozen=True)
 class Subagent:
     """Represents a running or completed subagent.
@@ -554,6 +565,9 @@ class Subagent:
     # _read_log() skips these when counting tool_uses so the count reflects only
     # the subagent's own tool invocations, not the inherited parent history.
     fork_message_count: int = 0
+    # Schema this fork was launched with, kept so a continuation sends the same
+    # tools its log's completion instruction describes. None: not matched.
+    fork_tool_schema: ForkToolSchema | None = None
     # Timestamp (seconds since epoch) when this subagent was created
     started_at: float = field(default_factory=time.time)
     # Wall-clock limit in seconds; when set, a watchdog auto-cancels after this time
