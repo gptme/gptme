@@ -935,7 +935,14 @@ class ProjectConfig:
                     if val._enabled_declared:
                         config_dict["context"] = {"enabled": val.enabled}
                     continue
-            elif val is None or val == default_val:
+                context_dict = remove_none_values(raw[name])
+                # An undeclared, disabled `enabled` must stay absent: writing it
+                # makes the reloaded config look declared and shadow GPTME_FRESH.
+                if not val._enabled_declared and not val.enabled:
+                    context_dict.pop("enabled", None)
+                config_dict[name] = context_dict
+                continue
+            if val is None or val == default_val:
                 continue
             config_dict[name] = remove_none_values(raw[name])
 

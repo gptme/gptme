@@ -96,3 +96,31 @@ def test_unknown_keys_warn_in_prompt_lessons_plugins(caplog: pytest.LogCaptureFi
     assert "Unknown keys in prompt config: ['filess']" in caplog.text
     assert "Unknown keys in lessons config: ['dir']" in caplog.text
     assert "Unknown keys in plugins config: ['path']" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "toml_text",
+    [
+        "[context]\nbudget = 0.85\n",
+        '[context]\nscout_model = "openai/gpt-4o-mini"\nkeep_recent_tokens = 5000\n',
+        "[context.selector]\nmax_candidates = 3\n",
+    ],
+)
+def test_nondefault_context_round_trip_keeps_fresh_unshadowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, toml_text: str
+):
+    """Saving a non-default [context] without `enabled` must not write enabled=false."""
+    (tmp_path / "gptme.toml").write_text(toml_text)
+    _get_project_config_cached.cache_clear()
+    pc = get_project_config(tmp_path, quiet=True)
+    assert pc is not None
+    assert pc.context._enabled_declared is False
+
+    dumped = pc.to_dict()
+    assert "enabled" not in dumped["context"]
+    reloaded = ProjectConfig.from_dict(dumped)
+    assert reloaded.context._enabled_declared is False
+
+    set_config(Config(user=UserConfig(), project=reloaded))
+    monkeypatch.setenv("GPTME_FRESH", "1")
+    assert use_fresh_context() is True
