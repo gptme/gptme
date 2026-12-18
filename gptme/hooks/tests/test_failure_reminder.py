@@ -1,0 +1,211 @@
+"""Tests for the failure_reminder GENERATION_PRE hook (#6490)."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from gptme.hooks import HookRegistry, HookType, get_hooks, get_registry, set_registry
+from gptme.hooks.failure_reminder import (
+    _SENTINEL,
+    failure_reminder_hook,
+    failure_summaries,
+    format_failure_reminder,
+    register,
+)
+from gptme.message import Message, MessageMetadata
+
+
+def _result(
+    content: str,
+    *,
+    tool_call: int = 0,
+    tool_status: Literal["denied", "failed"] | None = None,
+) -> Message:
+    meta: MessageMetadata = {"tool_call": tool_call}
+    if tool_status is not None:
+        meta["tool_status"] = tool_status
+    return Message("system", content, metadata=meta)
+
+
+def _convo(*tail: Message) -> list[Message]:
+    return [
+        Message("user", "Add SRT export and generate interview.srt"),
+        Message("assistant", "I'll patch captions.py and run the export."),
+        *tail,
+    ]
+
+
+class TestFailureSummaries:
+    def test_rejected_patch(self) -> None:
+        msgs = _convo(
+            _result(
+                "Error during execution: Invalid patch: invalid patch format: "
+                "missing >>>>>>> UPDATED",
+                tool_status="failed",
+                tool_call=0,
+            )
+        )
+        summaries = failure_summaries(msgs)
+        assert len(summaries) == 1
+        assert "Invalid patch" in summaries[0]
+        assert ">>>>>>> UPDATED" in summaries[0]
+
+    def test_unknown_option_return_code(self) -> None:
+        msgs = _convo(
+            _result(
+                "Ran command: `python captions.py --srt cues.json`\n\n"
+                "```stderr\nUnknown option: --srt\n```\n\n"
+                "Return code: 1\n",
+            )
+        )
+        summaries = failure_summaries(msgs)
+        assert summaries == ["command exited 1: Unknown option: --srt"]
+
+    def test_successful_command_is_silent(self) -> None:
+        msgs = _convo(
+            _result(
+                "Ran command: `python captions.py cues.json`\n\n"
+                "```stdout\n500-2100 Intro\n```\n",
+            )
+        )
+        assert failure_summaries(msgs) == []
+
+    def test_grep_no_match_is_silent(self) -> None:
+        msgs = _convo(
+            _result(
+                "Ran command: `grep foo bar`\n\nNo output\nReturn code: 1\n",
+            )
+        )
+        assert failure_summaries(msgs) == []
+
+    def test_return_code_two_is_a_failure(self) -> None:
+        msgs = _convo(
+            _result(
+                "Ran command: `bash -c 'exit 2'`\n\nNo output\nReturn code: 2\n",
+            )
+        )
+        assert failure_summaries(msgs) == ["command exited 2"]
+
+    def test_denied_tool(self) -> None:
+        msgs = _convo(
+            _result(
+                "Blocked by policy: not allowed",
+                tool_status="denied",
+            )
+        )
+        summaries = failure_summaries(msgs)
+        assert len(summaries) == 1
+        assert "denied" in summaries[0]
+        assert "not allowed" in summaries[0]
+
+    def test_ignores_hook_notices(self) -> None:
+        msgs = _convo(
+            Message(
+                "system",
+                "<system_info>Working directory changed to: /tmp</system_info>",
+                hide=True,
+            )
+        )
+        assert failure_summaries(msgs) == []
+
+    def test_only_last_assistant_step(self) -> None:
+        msgs = [
+            Message("user", "first"),
+            Message("assistant", "patch"),
+            _result(
+                "Error during execution: Invalid patch: missing marker",
+                tool_status="failed",
+                tool_call=0,
+            ),
+            Message("assistant", "I'll try a command instead."),
+            _result(
+                "Ran command: `python captions.py cues.json`\n\n```stdout\nok\n```\n",
+                tool_call=0,
+            ),
+        ]
+        assert failure_summaries(msgs) == []
+
+    def test_caps_listed_failures(self) -> None:
+        tail = [
+            _result(
+                f"Ran command: `cmd {i}`\n\n```stderr\nUnknown option: --x\n```\n\n"
+                "Return code: 1\n",
+                tool_call=i,
+            )
+            for i in range(8)
+        ]
+        summaries = failure_summaries(_convo(*tail))
+        assert len(summaries) == 5
+
+
+class TestReminderMessage:
+    def test_yields_hidden_system_info(self) -> None:
+        msgs = _convo(
+            _result(
+                "Error during execution: Invalid patch: invalid patch format: "
+                "missing >>>>>>> UPDATED",
+                tool_status="failed",
+            ),
+            _result(
+                "Ran command: `python captions.py --srt cues.json`\n\n"
+                "```stderr\nUnknown option: --srt\n```\n\n"
+                "Return code: 1\n",
+                tool_call=1,
+            ),
+        )
+        out = [m for m in failure_reminder_hook(msgs) if isinstance(m, Message)]
+        assert len(out) == 1
+        msg = out[0]
+        assert msg.role == "system"
+        assert msg.hide is True
+        assert (msg.metadata or {}).get("failure_reminder") is True
+        assert "<system_info>" in msg.content
+        assert _SENTINEL in msg.content
+        assert "Invalid patch" in msg.content
+        assert "Unknown option: --srt" in msg.content
+        assert "Quote generated file contents only after reading" in msg.content
+        assert "Do not claim the change landed" in msg.content
+
+    def test_no_message_when_nothing_failed(self) -> None:
+        msgs = _convo(_result("Ran command: `ls`\n\n```stdout\nok\n```\n", tool_call=0))
+        assert list(failure_reminder_hook(msgs)) == []
+
+    def test_empty_log(self) -> None:
+        assert list(failure_reminder_hook([])) == []
+
+    def test_format_lists_each_failure(self) -> None:
+        text = format_failure_reminder(
+            [
+                "Invalid patch: missing >>>>>>> UPDATED",
+                "command exited 1: Unknown option: --srt",
+            ]
+        )
+        assert "- Invalid patch: missing >>>>>>> UPDATED" in text
+        assert "- command exited 1: Unknown option: --srt" in text
+
+
+class TestRegister:
+    def test_register_adds_generation_pre_hook(self) -> None:
+        old = get_registry()
+        set_registry(HookRegistry())
+        try:
+            register()
+            names = [h.name for h in get_hooks(HookType.GENERATION_PRE)]
+            assert "failure_reminder" in names
+        finally:
+            set_registry(old)
+
+    def test_init_hooks_enables_it_by_default(self, monkeypatch) -> None:
+        from gptme.hooks import clear_hooks, init_hooks
+
+        monkeypatch.delenv("HOOK_ALLOWLIST", raising=False)
+        monkeypatch.delenv("GPTME_HOOK_ALLOWLIST", raising=False)
+        old = get_registry()
+        set_registry(HookRegistry())
+        try:
+            init_hooks()
+            names = [h.name for h in get_hooks(HookType.GENERATION_PRE)]
+            assert "failure_reminder" in names
+        finally:
+            clear_hooks()
+            set_registry(old)

@@ -672,6 +672,11 @@ gptme ships with several built-in hooks that provide core functionality:
 
 **Loop Control**
 
+- ``failure_reminder``: Before each generation, if the last tool step had a
+  rejected patch, a denied call, or a command whose non-zero exit looks like an
+  error (not grep's no-match status), inject a reminder not to claim the change
+  landed and to quote generated files only after reading them back
+  (`#6490 <https://github.com/gptme/gptme/issues/6490>`_).
 - ``stuck_detect``: Before each step, nudges the model when it repeats the same
   tool call(s) ``GPTME_STUCK_REPEAT_THRESHOLD`` times (default 3) since the last
   real user message; non-interactive sessions end after

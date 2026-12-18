@@ -29,8 +29,9 @@ def test_get_prompt_full():
     # then to 8450 for the memory tool's type and remember/skip guidance,
     # and to 9300 for feedback's report instructions and approval example
     # (including the optional tools available in development installs),
-    # then to 9500 for #6520 (do not invent Ran command / command output)
-    assert 500 < len_tokens(combined_content, "gpt-4") < 9500 + user_config_size
+    # then to 9500 for #6520 (do not invent Ran command / command output),
+    # and to 9600 for failure-honesty guidance after rejected patches (#6490)
+    assert 500 < len_tokens(combined_content, "gpt-4") < 9600 + user_config_size
 
 
 def test_get_prompt_short():
@@ -43,7 +44,8 @@ def test_get_prompt_short():
     # Ceiling bumped to 4550 for the todo tool's command parameter,
     # then to 4600 for the memory tool's type and remember/skip guidance,
     # and to 5100 for feedback's report instructions and optional dev tools,
-    # then to 5250 for #6520 (do not invent Ran command / command output)
+    # then to 5250 for #6520 (do not invent Ran command / command output),
+    # and to 5250 for compact failure-honesty guidance (#6490)
     assert 400 < len_tokens(combined_content, "gpt-4") < 5250 + user_config_size
 
 
