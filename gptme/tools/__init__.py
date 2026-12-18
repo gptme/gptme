@@ -559,14 +559,25 @@ def _init_file_plugin_tools(
             changed = True
 
 
-def interactive_default_tools(toolset: Collection[str]) -> list[str]:
+def interactive_default_tools(
+    toolset: Collection[str], *, include_mcp: bool = True
+) -> list[str]:
     """Opt-in tools that an interactive session adds to the default ``toolset``.
 
     ``watch`` needs someone to stay around for its events, which a
     non-interactive run does not. It runs shell commands, so it only comes
     along when ``shell`` is in the set. Explicit allowlists never get it.
+    It is skipped when discovery did not find it (e.g. a narrow
+    ``TOOL_MODULES``): nobody asked for it, so that must not fail startup.
     """
-    return ["watch"] if "shell" in toolset and "watch" not in toolset else []
+    if "shell" not in toolset or "watch" in toolset:
+        return []
+    available = get_available_tools(include_mcp=include_mcp)
+    return (
+        ["watch"]
+        if any(t.name == "watch" and t.is_available for t in available)
+        else []
+    )
 
 
 def init_tools(
@@ -662,7 +673,9 @@ def init_tools(
         )
         selected_tools = get_toolchain(name_allowlist, include_mcp=include_mcp)
         if allowlist is None and config.chat is not None and frontend_interactive:
-            if extra := interactive_default_tools([t.name for t in selected_tools]):
+            if extra := interactive_default_tools(
+                [t.name for t in selected_tools], include_mcp=include_mcp
+            ):
                 selected_tools.extend(
                     get_toolchain(
                         extra, include_mcp=include_mcp, warn_skipped_mcp=False

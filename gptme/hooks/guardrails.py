@@ -810,16 +810,21 @@ def _watch_block_reason(tool_use: "ToolUse", preview: str | None) -> str | None:
     from ..tools.watch import _command_from_watch_content
     from ..util.workspace import current_workspace
 
-    content = preview or tool_use.content or (tool_use.kwargs or {}).get("content", "")
-    command = _command_from_watch_content(content.strip())
-    if command is None:
-        return None
     try:
         # The watched child runs here, not in the hook's workspace (the logdir).
         directory: Path | None = current_workspace()
     except OSError:
         directory = None
-    return _shell_text_block_reason(command, "watch command", directory)
+
+    # Check every text that may run, not one preferred source: MCP previews are
+    # all argument values joined, while only ``content`` is executed.
+    content = (tool_use.kwargs or {}).get("content")
+    for text in (preview, tool_use.content, content):
+        command = _command_from_watch_content((text or "").strip())
+        if command is not None:
+            if reason := _shell_text_block_reason(command, "watch command", directory):
+                return reason
+    return None
 
 
 def _tmux_block_reason(tool_use: "ToolUse") -> str | None:

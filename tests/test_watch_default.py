@@ -64,6 +64,18 @@ def test_tool_flag_and_watch(tmp_path, allowlist, interactive, expected):
     assert ("watch" in (config.chat.tools or [])) is expected
 
 
+@pytest.mark.parametrize("allowlist", [None, "+save", "-patch"])
+def test_tool_modules_without_watch_still_start(tmp_path, monkeypatch, allowlist):
+    monkeypatch.setenv("TOOL_MODULES", "gptme.tools.shell,gptme.tools.save")
+    config = _setup(tmp_path, allowlist, True)
+    assert config.chat
+
+    loaded = [t.name for t in init_tools(config.chat.tools, interactive=True)]
+
+    assert "shell" in loaded
+    assert "watch" not in loaded
+
+
 def test_explicit_saved_list_does_not_gain_watch(tmp_path):
     config = get_config()
     config.chat = ChatConfig(tools=["shell"], interactive=True)
