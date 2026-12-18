@@ -1059,8 +1059,10 @@ tells you why and stays open.</p>
 </section>
 <section id="plugin">
 <h4>/plugin<a class="headerlink" href="#plugin" title="Link to this heading">#</a></h4>
-<p>Manage gptme plugins.</p>
-<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>/plugin list           # List discovered plugins
+<p>Manage gptme plugins. Shows both folder plugins and installed packages that
+register a <code class="docutils literal notranslate"><span class="pre">gptme.plugins</span></code> entry point, and whether <code class="docutils literal notranslate"><span class="pre">[plugins]</span> <span class="pre">enabled</span></code>
+allows each one.</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>/plugin list           # List discovered plugins and their status
 /plugin info &lt;name&gt;    # Show details about a plugin
 </pre></div>
 </div>
