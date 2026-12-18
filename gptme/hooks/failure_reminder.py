@@ -30,7 +30,8 @@ _MAX_FAILURES = 5
 _MAX_LINE = 160
 
 _RETURN_CODE_RE = re.compile(r"^Return code: (-?\d+)\s*$", re.MULTILINE)
-_FENCE_RE = re.compile(r"```[\w-]*\n.*?```", re.DOTALL)
+_OPEN_FENCE_RE = re.compile(r"^(`{3,})([^`\r\n]*)$")
+_CLOSE_FENCE_RE = re.compile(r"^(`{3,})[ \t]*$")
 _SHELL_BLOCK_RE = re.compile(
     r"(?=^Ran (?:allowlisted )?command)",
     re.MULTILINE,
@@ -57,12 +58,9 @@ _ERROR_HINT_RE = re.compile(
 
 _PATCH_FAIL_RE = re.compile(
     r"^(?:Error during execution:|Error executing tool|Atomic patch aborted:|"
-    r"Invalid patch:).*$",
+    r"Invalid patch:|Tool execution denied:).*$",
     re.MULTILINE,
 )
-
-_STDERR_RE = re.compile(r"```stderr\n(.*?)```", re.DOTALL)
-_STDOUT_RE = re.compile(r"```stdout\n(.*?)```", re.DOTALL)
 
 _SKIP_CAUSE_PREFIXES = (
     "ran command",
@@ -93,6 +91,7 @@ def _is_tool_result(msg: Message) -> bool:
         or "Error executing tool" in content
         or "Atomic patch aborted:" in content
         or "Invalid patch:" in content
+        or "Tool execution denied:" in content
         or _RETURN_CODE_RE.search(_unfenced(content)) is not None
     )
 
@@ -110,18 +109,84 @@ def _last_step_results(messages: list[Message]) -> list[Message]:
 
 
 def _unfenced(text: str) -> str:
-    """Drop fenced code blocks so status lines inside output are ignored."""
-    return _FENCE_RE.sub("\n", text)
+    """Drop fenced code blocks (respecting fence length) so status lines inside output are ignored."""
+    out: list[str] = []
+    fence_len = 0
+    for line in text.splitlines(keepends=True):
+        stripped = line.rstrip("\r\n")
+        if fence_len:
+            close = _CLOSE_FENCE_RE.match(stripped)
+            if close and len(close.group(1)) >= fence_len:
+                fence_len = 0
+            continue
+        open_m = _OPEN_FENCE_RE.match(stripped)
+        if open_m:
+            fence_len = len(open_m.group(1))
+            out.append("\n")
+            continue
+        out.append(line)
+    return "".join(out)
+
+
+def _extract_fence(text: str, lang: str) -> str | None:
+    """Return the body of the first top-level fenced block with info string *lang*."""
+    fence_len = 0
+    capturing = False
+    captured: list[str] = []
+    for line in text.splitlines(keepends=True):
+        stripped = line.rstrip("\r\n")
+        if fence_len:
+            close = _CLOSE_FENCE_RE.match(stripped)
+            if close and len(close.group(1)) >= fence_len:
+                if capturing:
+                    return "".join(captured)
+                fence_len = 0
+                continue
+            if capturing:
+                captured.append(line)
+            continue
+        open_m = _OPEN_FENCE_RE.match(stripped)
+        if open_m:
+            fence_len = len(open_m.group(1))
+            capturing = open_m.group(2).strip() == lang
+            if capturing:
+                captured = []
+    if capturing:
+        return "".join(captured)
+    return None
 
 
 def _command_output(block: str) -> str:
-    """Command output only: drop the echoed ``Ran command`` header and bash fence."""
-    lines = block.splitlines()
+    """Command output only: drop the echoed ``Ran command`` header and first bash fence."""
+    lines = block.splitlines(keepends=True)
     if lines and lines[0].startswith("Ran "):
-        rest = "\n".join(lines[1:])
-    else:
-        rest = block
-    return re.sub(r"```bash\n.*?```", "", rest, count=1, flags=re.DOTALL)
+        lines = lines[1:]
+    out: list[str] = []
+    fence_len = 0
+    dropped_bash = False
+    dropping = False
+    for line in lines:
+        stripped = line.rstrip("\r\n")
+        if fence_len:
+            close = _CLOSE_FENCE_RE.match(stripped)
+            if close and len(close.group(1)) >= fence_len:
+                fence_len = 0
+                if dropping:
+                    dropping = False
+                    continue
+            elif dropping:
+                continue
+            out.append(line)
+            continue
+        open_m = _OPEN_FENCE_RE.match(stripped)
+        if open_m:
+            fence_len = len(open_m.group(1))
+            if not dropped_bash and open_m.group(2).strip() == "bash":
+                dropped_bash = True
+                dropping = True
+                continue
+        out.append(line)
+    return "".join(out)
 
 
 def _first_useful_line(text: str) -> str:
@@ -138,10 +203,10 @@ def _first_useful_line(text: str) -> str:
 
 def _shell_cause(block: str) -> str:
     output = _command_output(block)
-    for pattern in (_STDERR_RE, _STDOUT_RE):
-        match = pattern.search(output)
-        if match:
-            line = _first_useful_line(match.group(1))
+    for lang in ("stderr", "stdout"):
+        body = _extract_fence(output, lang)
+        if body is not None:
+            line = _first_useful_line(body)
             if line:
                 return line
     return _first_useful_line(output)
@@ -176,15 +241,16 @@ def _failures_in_message(msg: Message) -> list[str]:
     meta = msg.metadata or {}
     summaries: list[str] = []
 
-    if meta.get("tool_status") == "denied":
-        cause = _first_useful_line(content) or content
-        summaries.append(_clip(f"tool denied: {cause}"))
-
     # Search unfenced text so `cat` of a log that quotes "Invalid patch:" is
-    # not treated as a rejected edit.
+    # not treated as a rejected edit, while merged denials ("Tool execution
+    # denied:") are still caught even when metadata only reflects the first call.
     summaries.extend(
         _clip(match.group(0)) for match in _PATCH_FAIL_RE.finditer(_unfenced(content))
     )
+
+    if meta.get("tool_status") == "denied" and not summaries:
+        cause = _first_useful_line(content) or content
+        summaries.append(_clip(f"tool denied: {cause}"))
 
     if meta.get("tool_status") == "failed" and not summaries:
         summaries.append(_clip(_first_useful_line(content) or content))
