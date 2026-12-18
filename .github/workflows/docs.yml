@@ -19,6 +19,9 @@ on:
   # up the numbers gptme/stats collects at 04:17 UTC, without committing data here.
   schedule:
     - cron: '7 5 * * *'
+  # Also dispatched on master by the refresh-downloads jobs in tauri.yml and
+  # build.yml after a release's assets are uploaded, so the releases.json
+  # snapshot behind gptme.org/downloads/ includes them.
   workflow_dispatch:
 
 # Cancel a PR's older runs when it gets a new push (they're superseded).
