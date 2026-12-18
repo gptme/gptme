@@ -542,3 +542,42 @@ def test_symlinked_protected_name_prompts(workspace, monkeypatch, name):
         assess_tool_risk(ToolUse("save", ["instructions.txt"], "x"), workspace)
         is not None
     )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # bash negates ``[^a]`` and knows ``[[:alpha:]]``; Path.glob does not.
+        "cat [^a]*",
+        "cat [[:alpha:]]*",
+        "cat -- [^a]*",
+        "grep private [^a]*",
+        "head -n1 [^a]z",
+        # A quote in a comment must not hide the lines bash still runs.
+        "cat a.py # '\ncat zz\n# '",
+        'cat a.py # "\ncat z*\n# "',
+    ],
+)
+def test_shell_parsing_mismatch_cannot_escape_workspace(workspace, command):
+    (workspace / "zz").symlink_to(workspace.parent / "outside.txt")
+    assert assess_tool_risk(shell(command), workspace) is None
+
+
+def test_glob_cannot_expand_into_an_option(workspace):
+    # A file named ``-R`` turns ``?R`` into the flag that follows symlinks.
+    (workspace / "-R").write_text("")
+    assert assess_tool_risk(shell("grep private ?R ."), workspace) is None
+
+
+def test_carriage_return_is_part_of_the_file_name(workspace):
+    (workspace / "zz").write_text("x\n")
+    (workspace / "zz\r").symlink_to(workspace.parent / "outside.txt")
+    assert assess_tool_risk(shell("cat zz\r\ncat a.py"), workspace) is None
+
+
+@pytest.mark.parametrize(
+    "command", ["cat a.py # it's fine", "cat a.py\ncat *.py", "grep '#x' a.py"]
+)
+def test_comments_and_multiple_lines_that_lex_cleanly(workspace, command):
+    risk = assess_tool_risk(shell(command), workspace)
+    assert (risk is None) is ("'s" in command)

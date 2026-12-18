@@ -196,6 +196,16 @@ def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | 
     if shell_allowlist_hook(tool_use, cmd, cwd) is None:
         return None
 
+    # shlex splits on a carriage return, which bash keeps in a file name, and
+    # it does not know comments here: a quote in one would swallow the lines
+    # after it, which bash still runs. So every line must lex on its own.
+    if "\r" in cmd:
+        return None
+    try:
+        for line in cmd.split("\n"):
+            _shell_tokens(line, posix=True)
+    except ValueError:
+        return None
     tokens = _shell_tokens(cmd, posix=True)
     # Escapes and quotes can turn a separator into a file name (``cat \|``
     # opens the file ``|``) that shlex reports as a bare ``|``. Count the
@@ -216,8 +226,10 @@ def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | 
             options_ended = True
             continue
         # Expansions and input redirections hide which path is opened, and
-        # ``cd`` changes what every later relative path means.
-        if token == "cd" or any(char in token for char in "$~{<"):
+        # ``cd`` changes what every later relative path means. Bracket globs
+        # cannot be checked: Path.glob reads ``[^a]`` and ``[[:alpha:]]``
+        # differently from bash.
+        if token == "cd" or any(char in token for char in "$~{<["):
             return None
         if token.startswith("-") and not options_ended:
             # An attached path (-f/etc/x) or an option reaching further.
@@ -240,11 +252,15 @@ def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | 
             continue
         # A glob can match a symlink that leads elsewhere.
         names = [token]
-        if any(char in token for char in "*?["):
+        if any(char in token for char in "*?"):
             # Absolute and recursive globs are not worth expanding to check.
             if token.startswith("/") or "**" in token:
                 return None
-            names += [str(match) for match in cwd.glob(token)]
+            matches = list(cwd.glob(token))
+            # A file named ``-R`` would reach the command as an option.
+            if any(match.name.startswith("-") for match in matches):
+                return None
+            names += [str(match) for match in matches]
         for name in names:
             resolved = _resolve_in_root(Path(name), root, cwd)
             if resolved is None or _may_hold_credentials(resolved, root):
