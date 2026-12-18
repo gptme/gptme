@@ -104,7 +104,12 @@ from ..logmanager.metadata import (
     validate_metadata_patch,
 )
 from ..message import Message
-from ..prompt_queue import drain_prompt_queue, drain_steer_prompts, queue_prompt
+from ..prompt_queue import (
+    PromptQueueError,
+    drain_prompt_queue,
+    drain_steer_prompts,
+    queue_prompt,
+)
 from ..tools import get_toolchain, get_tools, init_tools
 from ..tools.base import ToolFormat
 from ..util.content import is_message_command
@@ -2566,7 +2571,22 @@ def api_conversation(conversation_id: str):
                 {"error": f"Conversation not found: {conversation_id}"}
             ), 404
         with chat_config_lock(logdir):
-            chat_config = ChatConfig.load_or_create(logdir).save()
+            # Keep GET-driven migrations (inherited MCP secret stripping and
+            # legacy encoding), but never persist defaults from a degraded read.
+            chat_config = ChatConfig.load_or_create(logdir)
+            # An unreadable saved config comes back without a logdir so that
+            # nothing overwrites it; there is nothing to persist, and the GET
+            # must still succeed.
+            if chat_config._logdir is not None and not chat_config._degraded:
+                try:
+                    chat_config = chat_config.save()
+                except (OSError, ValueError) as e:
+                    # e.g. a workspace path the filesystem cannot link, or one
+                    # that would displace a non-empty ``@log`` directory: serve
+                    # the read, keep the file as it is.
+                    logger.warning(
+                        "Could not re-save chat config for %s: %s", conversation_id, e
+                    )
     log_dict = manager.to_dict(branches=True)
     log_dict["logdir"] = str(logdir)
 
@@ -3571,7 +3591,10 @@ def api_conversation_steer(conversation_id: str):
         )
         if not busy:
             return flask.jsonify({"error": "No turn that can be steered"}), 409
-        queue_prompt(logdir, content, steer=True)
+        try:
+            queue_prompt(logdir, content, steer=True)
+        except PromptQueueError as error:
+            return flask.jsonify({"error": str(error)}), 400
     return flask.jsonify({"status": "ok"})
 
 
@@ -3659,6 +3682,14 @@ def api_conversation_fork(conversation_id: str):
                 400,
             )
 
+        # Validate before copying attachments or publishing the destination log.
+        # A recovered config contains defaults that must not become fork settings.
+        source_config = ChatConfig.from_logdir(manager.logdir, create_workspace=False)
+        if source_config._degraded or source_config._logdir is None:
+            return flask.jsonify(
+                {"error": "Cannot fork: repair config.toml before forking"}
+            ), 409
+
         new_conversation_id = _generate_fork_conversation_id()
         new_logdir = get_logs_dir() / new_conversation_id
 
@@ -3670,7 +3701,6 @@ def api_conversation_fork(conversation_id: str):
         )
         fork_manager.write()
 
-        source_config = ChatConfig.from_logdir(manager.logdir)
         fork_name = f"Fork of {manager.name} @ msg {after_message + 1}"
         # A fork is a new conversation: it asks again until granted there.
         replace(
@@ -4332,6 +4362,17 @@ def api_conversation_config_patch(conversation_id: str):
                 409,
             )
 
+        # Recovery is read-only: even an explicit replacement of one bad field
+        # cannot safely persist defaults for other dropped or unreadable values.
+        existing_config = ChatConfig.from_logdir(logdir, create_workspace=False)
+        if existing_config._degraded or existing_config._logdir is None:
+            return flask.jsonify(
+                {
+                    "error": "Cannot save degraded chat config; repair config.toml "
+                    "before changing settings"
+                }
+            ), 400
+
         # Read the saved model and effort under the lock that writes them, so
         # a save that landed while this request waited is what we compare to.
         saved_model, saved_effort, saved_effective = _saved_model_and_effort(
@@ -4383,7 +4424,6 @@ def api_conversation_config_patch(conversation_id: str):
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
 
-        existing_config = ChatConfig.from_logdir(logdir, create_workspace=False)
         stored_mcp = existing_config.mcp
         if _mcp_patch_is_inherit_default(request_config.mcp) and stored_mcp is None:
             request_config.mcp = None
