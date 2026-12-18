@@ -113,11 +113,11 @@
 }
 
 .chat-message h4 {
-  @apply mb-1 mt-3 text-sm font-semibold;
+  @apply mb-1 mt-3 text-[0.9375rem] font-semibold;
 }
 
 .chat-message h5 {
-  @apply mb-1 mt-3 text-sm font-medium;
+  @apply mb-1 mt-3 text-[0.9375rem] font-medium;
 }
 
 .chat-message h6 {

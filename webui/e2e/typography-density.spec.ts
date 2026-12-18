@@ -11,6 +11,12 @@ const sample = [
   '',
   'More body copy under the second heading.',
   '',
+  '### Heading three',
+  '',
+  '#### Heading four',
+  '',
+  '##### Heading five',
+  '',
   '- first bullet',
   '- second bullet',
   '',
@@ -68,6 +74,13 @@ test('type scale is chrome 13px, body 15px, headings without boxed borders', asy
     const el = page.locator(`[data-message-index="1"] .chat-message ${sel}`).first();
     const size = px(await el.evaluate((e) => getComputedStyle(e).fontSize));
     expect(size).toBeCloseTo(px(body.fontSize), 1);
+  }
+
+  // Headings never drop below the body size (h4/h5 stay a step above or equal, heavier).
+  for (const tag of ['h3', 'h4', 'h5']) {
+    const h = page.locator(`[data-message-index="1"] ${tag}`).first();
+    const size = px(await h.evaluate((e) => getComputedStyle(e).fontSize));
+    expect(size, tag).toBeGreaterThanOrEqual(px(body.fontSize));
   }
 
   const heading = page.locator('[data-message-index="1"] h1');
