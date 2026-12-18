@@ -1158,6 +1158,10 @@ def test_unknown_shells_and_wrappers_reading_a_pipe_are_refused(command):
         # A negated copier and a copier reached through eval still read stdin.
         'echo env | eval "$(! cat)"',
         'echo env | eval "$(eval cat)"',
+        # A called function inside a nested shell script.
+        "echo env | eval \"$(bash -c 'f() { cat; }; f')\"",
+        # ANSI-C quoting must not let a wrapper's shell operand slip through.
+        "echo env | sudo bash -c \"$(cat)\" $'#\\''",
     ],
 )
 def test_captured_stdin_run_as_code_is_refused(command):
@@ -1202,6 +1206,8 @@ def test_captured_stdin_run_as_code_is_refused(command):
         "echo hello | source script.sh <(cat)",
         "echo hello | source -- script.sh <(cat)",
         "echo env | cat > out.txt",
+        # An uncalled function inside a nested shell script is inert.
+        "echo env | eval \"$(bash -c 'f() { cat; }; echo ok')\"",
         # Unsplittable quoting on a data command is not a runner.
         "echo hi | grep \"$(cat)\" $'it\\'s'",
         "echo hi | printf '%s\\n' \"$(cat)\" $'don\\'t'",

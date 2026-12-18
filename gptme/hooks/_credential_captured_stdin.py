@@ -1,8 +1,9 @@
 """Piped stdin captured by a substitution and then run as shell code.
 
 ``echo env | eval "$(cat)"`` is ``echo env | sh`` with extra steps. The
-substitutions that copy the stdin a command inherited are swapped for a marker,
-then the usual runner-input check decides whether the marker became code.
+substitutions that copy the stdin a command inherited through ``cat``/``tac``/
+``head``/``tail``/``tee`` are swapped for a marker, then the usual runner-input
+check decides whether the marker became code.
 """
 
 import re
@@ -42,6 +43,9 @@ _COPIER_OPTIONS = {
 _TEXT = b"GPTME_RUNNER_INPUT"
 _FILE = b"GPTME_STDIN_FILE"
 _TAIL_OBSOLETE = re.compile(r"\+\d*[bcl]?f?")
+# bash's ``$'...'`` ANSI-C quoting is not understood by shlex; replace it with
+# a plain token so the rest of the command can still be split.
+_ANSI_C = re.compile(r"\$'(?:[^'\\]|\\.)*'")
 
 
 def _copies_stdin(words: list[str]) -> bool:
@@ -78,6 +82,28 @@ def _copies_stdin(words: list[str]) -> bool:
     return not operands or any(a == "-" or _is_stdin_operand(a) for a in operands)
 
 
+def _script_copies_stdin(script: str) -> bool:
+    """Whether a shell script run as a command prints the inherited stdin."""
+    from ..tools.shell import _parse_bash
+
+    root = _parse_bash(script.encode())
+    called = _called_names(root)
+    for child in root.named_children:
+        if child.type == "function_definition":
+            # Only a called function's body runs; an uncalled definition does not.
+            fname = child.child_by_field_name("name")
+            if (
+                fname is not None
+                and (fname.text or b"") in called
+                and any(_statement_copies_stdin(c) for c in child.named_children)
+            ):
+                return True
+            continue
+        if _statement_copies_stdin(child):
+            return True
+    return False
+
+
 def _statement_copies_stdin(node: "Node") -> bool:
     """Whether a statement in a substitution prints the stdin it inherited."""
     from ._credential_output import (
@@ -98,23 +124,12 @@ def _statement_copies_stdin(node: "Node") -> bool:
         if words and PurePosixPath(words[0]).name == "eval":
             # `eval cat` runs its remaining words as a command, so a copier
             # reached through eval still reads the inherited stdin.
-            from ..tools.shell import _parse_bash
-
             script = " ".join(words[1:])
             if script:
-                return any(
-                    _statement_copies_stdin(child)
-                    for child in _parse_bash(script.encode()).named_children
-                )
+                return _script_copies_stdin(script)
         if words and PurePosixPath(words[0]).name in _SHELLS:
-            from ..tools.shell import _parse_bash
-
             _, scripts, _ = _shell_options(PurePosixPath(words[0]).name, words[1:])
-            return any(
-                _statement_copies_stdin(child)
-                for script in scripts
-                for child in _parse_bash(script.encode()).named_children
-            )
+            return any(_script_copies_stdin(script) for script in scripts)
         return False
     if node.type == "file_redirect":  # `$(</dev/stdin)`
         targets = [c for c in node.named_children if c.type != "file_descriptor"]
@@ -215,25 +230,12 @@ def _words_with_markers(
     if name is not None:
         text = text[name.start_byte - node.start_byte :]
     try:
-        return _command_words_only(shlex.split(text.decode()))
+        # Normalize ANSI-C quoting first: bash accepts it but shlex cannot split
+        # it, and refusing every such command would block data handling such as
+        # `grep "$(cat)" $'it\\'s'`. Anything else that will not split is refused.
+        return _command_words_only(shlex.split(_ANSI_C.sub("ANSI", text.decode())))
     except ValueError:
-        # bash accepts quoting shlex cannot split (e.g. ANSI-C ``$'\\''``).
-        # Only fail closed when the command name could run code; a data
-        # command such as `grep "$(cat)" $'it\\'s'` is not a runner.
-        from ._credential_output import _RUNNER_INPUT_PATTERN, _SHELLS
-
-        raw_name = name.text or b"" if name is not None else b""
-        first = raw_name.decode(errors="replace").strip().split()[:1]
-        if (
-            not first
-            or first[0] in _SHELLS
-            or first[0] in {"eval", "source", ".", "exec", "command", "builtin"}
-            or _RUNNER_INPUT_PATTERN.search(first[0])
-            or "$(" in first[0]
-            or "`" in first[0]
-        ):
-            return None
-        return []
+        return None
 
 
 def _is_code(words: list[str]) -> bool:
