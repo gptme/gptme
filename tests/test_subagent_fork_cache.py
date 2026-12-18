@@ -20,7 +20,7 @@ from gptme.tools import (
     load_tool,
     set_tool_format,
 )
-from gptme.tools.subagent import execution
+from gptme.tools.subagent import execution, subagent
 from gptme.tools.subagent.hooks import _get_complete_instruction
 
 SIGNALS = {"complete", "clarify", "progress", "yield"}
@@ -164,3 +164,88 @@ def test_text_signal_instruction_renders_every_signal_as_text():
     for name in SIGNALS:
         assert f"```{name}\n" in instruction
     assert "as a native tool call" not in instruction
+
+
+@pytest.mark.parametrize("has_history", [True, False])
+def test_spawn_passes_parent_schema_to_fork(monkeypatch, has_history):
+    """Only a fork that really copied the parent's history shares its schema."""
+    from unittest.mock import MagicMock
+
+    from gptme.logmanager import Log, LogManager
+
+    schema = execution.ForkToolSchema("tool", ["shell"])
+    captured: dict = {}
+    started = threading.Event()
+
+    def fake_thread(**kwargs):
+        captured.update(kwargs)
+        started.set()
+
+    log = MagicMock(spec=LogManager)
+    log.log = Log([Message("system", "identity"), Message("user", "hi")])
+    monkeypatch.setattr(
+        LogManager,
+        "get_current_log",
+        staticmethod(lambda: log if has_history else None),
+    )
+    monkeypatch.setattr(execution, "_capture_fork_tool_schema", lambda _model: schema)
+    monkeypatch.setattr(execution, "_create_subagent_thread", fake_thread)
+
+    subagent(f"fork-schema-{has_history}", "do it", context_mode="fork")
+
+    assert started.wait(10)
+    assert captured["fork_tool_schema"] == (schema if has_history else None)
+
+
+@pytest.mark.parametrize("fork_message_count", [2, 0])
+def test_continued_fork_keeps_parent_schema(monkeypatch, tmp_path, fork_message_count):
+    from gptme.logmanager import Log
+    from gptme.tools.subagent.api import subagent_continue
+    from gptme.tools.subagent.types import (
+        ReturnType,
+        Subagent,
+        _subagent_results,
+        _subagent_results_lock,
+        _subagents,
+        _subagents_lock,
+    )
+
+    Log(
+        [
+            Message("system", "identity"),
+            Message("user", "hi"),
+            Message("user", "do it"),
+            Message("assistant", "```complete\ndone\n```"),
+        ]
+    ).write_jsonl(tmp_path / "conversation.jsonl")
+    agent_id = f"fork-continue-{fork_message_count}"
+    sa = Subagent(
+        agent_id=agent_id,
+        prompt="do it",
+        thread=None,
+        logdir=tmp_path,
+        model="openai/gpt-4o-mini",
+        context_mode="fork",
+        fork_message_count=fork_message_count,
+    )
+    with _subagents_lock:
+        _subagents.append(sa)
+    with _subagent_results_lock:
+        _subagent_results[agent_id] = ReturnType("success", "done")
+
+    schema = execution.ForkToolSchema("tool", ["shell"])
+    captured: dict = {}
+    started = threading.Event()
+
+    def fake_thread(**kwargs):
+        captured.update(kwargs)
+        started.set()
+
+    monkeypatch.setattr(execution, "_capture_fork_tool_schema", lambda _model: schema)
+    monkeypatch.setattr(execution, "_create_subagent_thread", fake_thread)
+
+    subagent_continue(agent_id, "one more thing")
+
+    assert started.wait(10)
+    assert captured["resume"] is True
+    assert captured["fork_tool_schema"] == (schema if fork_message_count else None)
