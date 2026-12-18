@@ -322,7 +322,9 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-actions
-          sparse-checkout: .github/actions/setup-tauri-apt
+          sparse-checkout: |
+            .github/actions/setup-tauri-apt
+            tauri/scripts
           persist-credentials: false
 
       - name: Install Linux dependencies
@@ -379,7 +381,10 @@ jobs:
       - name: Verify packaged Linux callback dispatch
         if: runner.os == 'Linux'
         shell: bash
-        run: bash tauri/scripts/verify-linux-callback.sh
+        # Script comes from workflow_sha, not the tag checkout: dispatching
+        # this workflow for an older tag would otherwise fail after a
+        # successful bundle because that tree lacks verify-linux-callback.sh.
+        run: bash .workflow-actions/tauri/scripts/verify-linux-callback.sh
 
   build-sidecar:
     name: Build sidecar (${{ matrix.os }})

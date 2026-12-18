@@ -50,10 +50,24 @@ def test_release_jobs_do_not_require_the_desktop_build_matrix() -> None:
         assert "build" not in job["needs"]
     assert jobs["release"]["needs"] == ["lint", "test", "build-sidecar"]
     assert jobs["release-android"]["needs"] == ["lint", "test", "build-android"]
-    build_steps = "\n".join(
-        step.get("run", "") for step in jobs["build"]["steps"] if isinstance(step, dict)
+    linux_verify = next(
+        step
+        for step in jobs["build"]["steps"]
+        if isinstance(step, dict)
+        and step.get("name") == "Verify packaged Linux callback dispatch"
     )
-    assert "tauri/scripts/verify-linux-callback.sh" in build_steps
+    assert (
+        ".workflow-actions/tauri/scripts/verify-linux-callback.sh"
+        in linux_verify["run"]
+    )
+    workflow_actions = next(
+        step
+        for step in jobs["build"]["steps"]
+        if isinstance(step, dict) and step.get("name") == "Check out workflow actions"
+    )
+    sparse = workflow_actions["with"]["sparse-checkout"]
+    assert "tauri/scripts" in sparse
+    assert workflow_actions["with"]["ref"] == "${{ github.workflow_sha }}"
     release_script = (
         Path(__file__).resolve().parents[1] / "tauri/scripts/release-appimage.sh"
     )
