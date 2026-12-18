@@ -8415,6 +8415,24 @@ class TestProfileToolResolution:
         assert "shell" in names
         assert {"complete", "clarify"} <= names
 
+    def test_session_excluded_profile_tool_not_called_unknown(self, caplog):
+        """A real tool the session allowlist excluded is not reported unknown (#6481)."""
+        import logging
+
+        from gptme.tools import init_tools
+        from gptme.tools.subagent.execution import (
+            _ensure_subagent_signal_tools_loaded,
+            _resolve_profile_tools,
+        )
+
+        init_tools(allowlist=["shell"])
+        _ensure_subagent_signal_tools_loaded()
+        with caplog.at_level(logging.WARNING):
+            names = {t.name for t in _resolve_profile_tools(["read", "shell"], "x")}
+        assert "read" not in names
+        assert "excluded by the session tool allowlist: read" in caplog.text
+        assert "unknown tools: read" not in caplog.text
+
     def test_file_backed_tool_survives_profile_resolution(self, tmp_path):
         """A tool loaded from an operator-allowed .py file survives resolution.
 

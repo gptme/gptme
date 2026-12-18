@@ -300,7 +300,8 @@ def _resolve_profile_tools(
     Matching mirrors ``get_toolchain`` so name globs and ``hint:`` patterns
     work too (e.g. ``hint:read-only`` or ``*.read``). The operator's session
     allowlist stays authoritative: a profile can restrict further, never grant
-    a capability the operator excluded.
+    a capability the operator excluded (pinned by
+    ``test_thread_child_profile_cannot_escape_parent_allowlist``).
     """
     session_allowlist = get_session_allowlist()
     # Tools already loaded were vetted against the session allowlist by
@@ -335,6 +336,24 @@ def _resolve_profile_tools(
         if not is_hint_pattern(pattern)
         and not matching_allowlist_tools(pattern, loaded_tools)
     }
+    # A real tool the session allowlist excluded is not "unknown"; say so, since
+    # the typo/missing-extra hint sends debugging the wrong way.
+    excluded = {
+        pattern
+        for pattern in unknown
+        if any(
+            tool_matches_allowlist(t.name, [pattern], t.hints)
+            for t in get_available_tools()
+        )
+    }
+    unknown -= excluded
+    if excluded:
+        logger.warning(
+            "Profile '%s' tools excluded by the session tool allowlist: %s "
+            "(add them to the session's tools to give the subagent access)",
+            profile_name or "?",
+            ", ".join(sorted(excluded)),
+        )
     if unknown:
         logger.warning(
             "Profile '%s' references unknown tools: %s (available: %s)",
