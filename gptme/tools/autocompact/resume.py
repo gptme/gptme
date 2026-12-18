@@ -1325,6 +1325,31 @@ def _apply_native_compaction(
     return True
 
 
+def _summary_without_attachments(messages: list[Message]) -> list[Message]:
+    """Project history to text without reading or encoding binary attachments.
+
+    Compaction needs the observations already recorded in the transcript, not
+    another vision pass over every screenshot. prepare_messages has already
+    embedded readable text attachments in content; project the remaining files.
+    Token budgets do not bound the base64 payload size. Keep paths explicit so
+    the resumed agent can reopen an attachment if needed; never mutate the
+    original or retained history.
+    """
+    return [
+        msg.replace(
+            content=msg.content
+            + "\n\n[Attachments not included in compaction request; "
+            "use recorded observations or reopen these files if needed:]\n"
+            + "\n".join(f"- {path}" for path in msg.files),
+            files=[],
+            file_hashes={},
+        )
+        if msg.files
+        else msg
+        for msg in messages
+    ]
+
+
 def _resume_via_llm(
     manager: "LogManager",
     msgs: list[Message],
@@ -1424,6 +1449,17 @@ def _resume_via_llm(
     _chunks_used: list[bool] = [False]
 
     if checkpoint_response is None:
+        attachment_count = sum(len(msg.files) for msg in prepared_msgs)
+        if attachment_count:
+            prepared_msgs = _summary_without_attachments(prepared_msgs)
+            yield Message(
+                "system",
+                f"Compaction summarizes text and references for {attachment_count} "
+                "attachment(s); binary contents are not sent. "
+                "Original attachments remain in the conversation on disk.",
+                hide=use_view_branch,
+                ui_only=True,
+            )
         # Manual or overflow path: ask directly without tools. In-window
         # automatic compaction supplies a normal-turn checkpoint instead.
         legacy_prompt = build_checkpoint_prompt(compact_instructions)
@@ -1544,7 +1580,7 @@ def _resume_via_llm(
     if manager.logdir:
         resume_path = manager.logdir / "RESUME.md"
         try:
-            with open(resume_path, "w") as f:
+            with open(resume_path, "w", encoding="utf-8") as f:
                 f.write(resume_content)
             logger.info(f"Saved resume to {resume_path}")
         except Exception as e:

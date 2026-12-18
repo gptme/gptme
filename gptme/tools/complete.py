@@ -33,6 +33,15 @@ from ..util.completion_verification import (
     unsnapshotted_sources_match,
     uses_approved_snapshot,
 )
+from ._stuck_detect import (  # noqa: F401  (re-exported for import compatibility)
+    STUCK_MARKER,
+    _classify_stuck_reason,
+    _episode_turn_keys,
+    _is_call_output,
+    _is_stuck_nudge,
+    _turn_fingerprint,
+    stuck_detect_hook,
+)
 from .base import ToolSpec, ToolUse
 from .shell_validation import is_denylisted
 from .todo import get_incomplete_todos_summary, has_incomplete_todos
@@ -61,9 +70,6 @@ _VERIFIER_OUTPUT_PREAMBLE = (
 # Auto-replies are harness-generated user messages, not human input, so they
 # never end an episode.
 _AUTO_REPLY_MARKER = "No tool call detected"
-
-# Marker text of the stuck-loop nudge; see ``stuck_detect_hook``.
-STUCK_MARKER = "appear stuck"
 
 
 # Trusted provenance for harness-generated auto-reply nudges. Content prefixes
@@ -439,6 +445,25 @@ def execute_complete(
     )
 
 
+def _record_accepted_stop(manager: "LogManager", outcome: str) -> None:
+    """Record a terminal receipt. Any subsequent user or assistant turn supersedes it."""
+    try:
+        manager.append(
+            Message(
+                "system",
+                "Session stop accepted.",
+                ui_only=True,
+                hide=True,
+                metadata={"session_stop_outcome": outcome},
+            )
+        )
+        manager.write(sync=True)
+    except OSError:
+        # Receipt persistence is best-effort; it must not replace the
+        # accepted stop and let the hook registry resume generation.
+        logger.warning("Could not persist accepted session stop", exc_info=True)
+
+
 def complete_hook(
     messages: list[Message],
     workspace: Path | None = None,
@@ -464,21 +489,7 @@ def complete_hook(
                 for m in current_episode(manager.log.messages)
             )
         ):
-            try:
-                manager.append(
-                    Message(
-                        "system",
-                        "Session stop accepted.",
-                        ui_only=True,
-                        hide=True,
-                        metadata={"session_stop_outcome": exc.outcome or "completed"},
-                    )
-                )
-                manager.write(sync=True)
-            except OSError:
-                # Receipt persistence is best-effort; it must not replace the
-                # accepted stop and let the hook registry resume generation.
-                logger.warning("Could not persist accepted session stop", exc_info=True)
+            _record_accepted_stop(manager, exc.outcome or "completed")
         raise
 
 
@@ -818,6 +829,17 @@ def _auto_reply_nudge_interactive(
     if tool_uses:
         return  # Has tools, no need to nudge
 
+    from ..hooks import HookType, get_hooks
+    from ..hooks.cut_off_reply import cut_off_reply_hint
+
+    # Defer only when the core hook is actually registered and enabled: a
+    # HOOK_ALLOWLIST config that excludes it must not silence the nudge too.
+    if cut_off_reply_hint(last_assistant_msg) and any(
+        hook.name == "cut_off_reply" and hook.enabled
+        for hook in get_hooks(HookType.LOOP_CONTINUE)
+    ):
+        return  # The core cut_off_reply hook owns cut-off replies (#6382)
+
     # Count existing nudges — only nudge once per think-only sequence
     nudge_count = 0
     for msg in reversed(manager.log.messages):
@@ -869,6 +891,7 @@ def auto_reply_hook(
     interactive: bool,
     prompt_queue: Any,
     no_confirm: bool = False,
+    stop_on_answer: bool = False,
 ) -> Generator[Message | StopPropagation, None, None]:
     """
     Hook that implements auto-reply mechanism for autonomous operation.
@@ -886,6 +909,7 @@ def auto_reply_hook(
         manager: Conversation manager with log and workspace
         interactive: Whether in interactive mode
         prompt_queue: Queue of pending prompts
+        stop_on_answer: Let a plain text answer finish a headless prompt.
         no_confirm: Whether tool confirmations are skipped (--no-confirm / -y mode)
     """
     # In interactive mode without -y, skip (real human conversation)
@@ -914,9 +938,13 @@ def auto_reply_hook(
     if tool_uses:
         return  # Has tools, no need to prompt
 
-    fence_hint = _unparsed_fence_hint(last_assistant_msg.content) or _cut_off_call_hint(
-        last_assistant_msg.content
-    )
+    answer = last_assistant_msg.content
+    if stop_on_answer:
+        from ..context.compress import remove_reasoning
+
+        # Fences in private reasoning are not attempted tool calls.
+        answer = remove_reasoning(answer, drop_unclosed=True)
+    fence_hint = _unparsed_fence_hint(answer) or _cut_off_call_hint(answer)
     # Let ordinary final text reach the drain wait, rather than nudging or
     # exiting first (#5192 item 11). A dropped/cut-off call still needs its
     # corrective nudge: it is not an ordinary final response.
@@ -967,16 +995,27 @@ def auto_reply_hook(
             quiet=False,
             metadata=_nudge_metadata(),
         )
-    else:
-        logger.warning(
-            "Auto-reply: Assistant message had no tools. Asking for confirmation..."
-        )
-        yield Message(
-            "user",
-            f"<system>No tool call detected in last message. Did you mean to finish? If so, make sure you are completely done and then use the `complete` tool to end the session.{fence_hint}</system>",
-            quiet=False,
-            metadata=_nudge_metadata(),
-        )
+        return
+
+    if stop_on_answer and not fence_hint:
+        # Only skip the nudge. The loop must still drain queued work and run
+        # session-end hooks. Keep explicit completion when verification would run.
+        if (
+            answer.strip()
+            and _select_verify_command(manager.log.messages, manager.workspace) is None
+        ):
+            _record_accepted_stop(manager, "completed")
+            return
+
+    logger.warning(
+        "Auto-reply: Assistant message had no tools. Asking for confirmation..."
+    )
+    yield Message(
+        "user",
+        f"<system>No tool call detected in last message. Did you mean to finish? If so, make sure you are completely done and then use the `complete` tool to end the session.{fence_hint}</system>",
+        quiet=False,
+        metadata=_nudge_metadata(),
+    )
 
 
 def _unparsed_fence_hint(content: str) -> str:
@@ -1134,7 +1173,7 @@ def _session_outcome(manager: "LogManager", messages: "list[Message]") -> str | 
     an interactive caller sees.
     """
     # The acknowledgement precedes verification and cannot prove success.
-    # Only complete_hook's accepted-stop receipt is authoritative.
+    # Only an accepted-stop receipt is authoritative.
     for m in reversed(current_episode(messages)):
         if m.role in ("assistant", "user"):
             break  # A resumed/continued turn invalidates the previous stop.
@@ -1225,235 +1264,6 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
-def _turn_fingerprint(msg: "Message") -> tuple | None:
-    """Fingerprint an assistant turn's tool uses for stuck detection.
-
-    Returns a sorted, order-independent multiset of (tool, args, body) for all
-    tool uses in the message, or None if the message has no tool uses. Two turns
-    with identical fingerprints reissue exactly the same action(s); a different
-    file, arg, or body produces a different fingerprint and resets the count.
-    """
-    uses = list(ToolUse.iter_from_content(msg.content))
-    if not uses:
-        return None
-    return tuple(
-        sorted(
-            (u.tool or "", tuple(u.args or ()), (u.content or "").strip()) for u in uses
-        )
-    )
-
-
-# Module-level regex constants for _classify_stuck_reason.
-_PERM_RE = re.compile(
-    r"[Pp]ermission denied"
-    r"|[Aa]ccess denied"
-    r"|[Oo]peration not permitted"
-    r"|EACCES"
-    r"|[Nn]ot (?:allowed|authorized|permitted)"
-    r"|[Uu]nauthorized",
-)
-_ERR_RE = re.compile(
-    r"Traceback \(most recent call"
-    r"|(?:Error|Exception):"
-    r"|exit (?:code|status)[:\s]+[1-9]"
-    r"|returncode[=\s]+[1-9]"
-    r"|Error executing tool"
-    r"|[Cc]ommand not found"
-    r"|[Nn]o such file or directory"
-    r"|[Nn]o module named"
-    r"|SyntaxError"
-    r"|TypeError"
-    r"|ValueError"
-    r"|AttributeError"
-    r"|KeyError"
-    r"|ImportError",
-)
-_EMPTY_RE = re.compile(
-    r"[Nn]o (?:output|results?|matches?|files?) found"
-    r"|0 (?:results?|matches?|files?)"
-    r"|[Nn]othing (?:found|returned)",
-)
-
-
-def _classify_stuck_reason(
-    messages: list["Message"],
-) -> tuple[str, str]:
-    """Classify why the agent is stuck by inspecting tool result messages.
-
-    Collects system messages (tool results) after the last assistant turn
-    and looks for recognizable failure signals.
-
-    Returns ``(classification, evidence)`` where classification is one of:
-    - ``"tool-error"``       — non-zero exit, traceback, or error message
-    - ``"empty-result"``     — tool produced no output or reported no matches
-    - ``"permission-denied"``— access/auth/permission failure
-    - ``"unknown"``          — no recognizable signal found
-    """
-    # Gather tool-result (system) messages since the last assistant turn.
-    result_texts: list[str] = []
-    for msg in reversed(messages):
-        if msg.role == "assistant":
-            break
-        if msg.role == "system":
-            result_texts.append(msg.content or "")
-
-    if not result_texts:
-        # No tool results between turns — absence of evidence is not classifiable.
-        return "unknown", ""
-
-    combined = "\n".join(result_texts)
-
-    # Permission-denied (check first — more specific than generic errors).
-    m = _PERM_RE.search(combined)
-    if m:
-        snippet = combined[max(0, m.start() - 20) : m.end() + 60].strip()
-        return "permission-denied", snippet[:120]
-
-    # Tool error — exit codes, tracebacks, error/exception text.
-    m = _ERR_RE.search(combined)
-    if m:
-        snippet = combined[max(0, m.start() - 10) : m.end() + 80].strip()
-        return "tool-error", snippet[:120]
-
-    # Empty result — tool ran but produced nothing useful.
-    if not combined.strip() or len(combined.strip()) < 5:
-        return "empty-result", "(no output)"
-
-    m = _EMPTY_RE.search(combined)
-    if m:
-        evidence = m.group(0).strip() or "(empty output)"
-        return "empty-result", evidence[:80]
-
-    return "unknown", ""
-
-
-def stuck_detect_hook(
-    manager: "LogManager",
-    interactive: bool,
-    prompt_queue: Any,
-    no_confirm: bool = False,
-) -> Generator[Message | StopPropagation, None, None]:
-    """Detect a stuck agent that keeps issuing the same tool call(s).
-
-    Unlike ``auto_reply_hook`` (which only acts when the last assistant message
-    has *no* tool uses), this hook fires when the agent *does* emit tool uses but
-    keeps repeating an identical action without progress — a silent failing loop
-    that would otherwise run until the budget or session timeout is hit.
-
-    Registered as a separate LOOP_CONTINUE hook at higher priority than
-    ``auto_reply_hook`` so it can observe the yes-tool-but-repeating case the
-    latter early-returns on. Yields a system nudge when stuck; in non-interactive
-    mode, raises SessionCompleteException after repeated escalations.
-
-    In interactive mode (e.g. gptme.ai web sessions) the nudge fires normally
-    but the session is never force-exited — the human can break the loop.
-
-    See gptme/gptme#2725, gptme/gptme#3459, and the design note in Bob's workspace.
-    """
-    if not _env_flag("GPTME_STUCK_DETECT", "1"):
-        return
-
-    # Skip if there are queued prompts (mirrors auto_reply_hook).
-    if prompt_queue:
-        return
-
-    repeat_threshold = _env_int("GPTME_STUCK_REPEAT_THRESHOLD", 3)
-    escalate_max = _env_int("GPTME_STUCK_ESCALATE_MAX", 2)
-    if repeat_threshold < 2:
-        return  # detection disabled by config
-
-    # Fingerprint the most recent consecutive run of assistant turns.
-    assistant_msgs = [
-        m for m in reversed(manager.log.messages) if m.role == "assistant"
-    ]
-    if len(assistant_msgs) < repeat_threshold:
-        return
-
-    latest_fp = _turn_fingerprint(assistant_msgs[0])
-    if latest_fp is None:
-        return  # no tool uses → auto_reply_hook's concern, not ours
-
-    repeats = 1
-    for msg in assistant_msgs[1:]:
-        if _turn_fingerprint(msg) == latest_fp:
-            repeats += 1
-        else:
-            break
-    if repeats < repeat_threshold:
-        return
-
-    # Count how many times we've already escalated this stuck run (walk back over
-    # injected stuck markers, stopping at the first non-matching assistant turn).
-    escalation_count = 0
-    for msg in reversed(manager.log.messages):
-        if msg.role == "user" and STUCK_MARKER in msg.content:
-            escalation_count += 1
-        elif msg.role == "assistant":
-            if _turn_fingerprint(msg) != latest_fp:
-                break
-        elif msg.role == "system":
-            continue  # skip tool results — always present between turns in real sessions
-        else:
-            break
-
-    # Collect all unique tool names from the repeated fingerprint (multi-tool turns
-    # would show only the first alphabetically if we used latest_fp[0][0]).
-    repeated_tools = sorted({fp[0] for fp in latest_fp}) if latest_fp else ["?"]
-    repeated_tool_str = "/".join(repeated_tools)
-
-    if escalation_count >= escalate_max:
-        if interactive:
-            # In interactive mode (e.g. web sessions), don't force-exit — the
-            # user can break the loop by stopping generation or replying.
-            return
-        logger.warning(
-            "Stuck loop not broken after %d escalations (repeated `%s`). Exiting.",
-            escalate_max,
-            repeated_tool_str,
-        )
-        raise SessionCompleteException(
-            f"Stuck loop not broken after {escalate_max} escalations"
-        )
-
-    # Classify the root cause (always on; disable everything with GPTME_STUCK_DETECT=0).
-    classification, evidence = _classify_stuck_reason(manager.log.messages)
-
-    logger.warning(
-        "Stuck detected: `%s` repeated %d times without progress (rca=%s). Nudging.",
-        repeated_tool_str,
-        repeats,
-        classification,
-        extra={
-            "tool": repeated_tool_str,
-            "classification": classification,
-            "evidence": evidence,
-        },
-    )
-
-    if classification != "unknown":
-        rca_hint = f" Likely cause: {classification}"
-        if evidence:
-            # Sanitize evidence before embedding in the <system> XML tag to prevent
-            # tool output containing </system> from prematurely closing the tag.
-            safe_evidence = evidence.replace("<", "[").replace(">", "]")
-            rca_hint += f" — {safe_evidence}"
-        rca_hint += "."
-    else:
-        rca_hint = ""
-
-    yield Message(
-        "user",
-        (
-            f"<system>You appear stuck: the same tool call (`{repeated_tool_str}`) was "
-            f"repeated {repeats} times without progress.{rca_hint} Try a different "
-            f"approach, fix the underlying error, or use the `complete` tool if you are "
-            f"genuinely blocked.</system>"
-        ),
-        quiet=False,
-        metadata=_nudge_metadata(),
-    )
-
-
 tool = ToolSpec(
     name="complete",
     desc="Signal that the autonomous session is finished",
@@ -1467,7 +1277,7 @@ Make sure you have actually completely finished before calling this tool.
 
 Use only after all requested work is done and committed. Do not call it mid-task or while blocked on something fixable — only call when work is genuinely finished or you have hit a hard blocker requiring human intervention.
 
-Call it in the same message as your final summary. A final message without a tool call is answered with a confirmation prompt, so ending that way costs an extra round trip.
+Call it in the same message as your final summary. By default, a final message without a tool call is answered with a confirmation prompt, so ending that way costs an extra round trip.
 """,
     examples="""
 > User: Everything done, just complete
@@ -1495,10 +1305,7 @@ Call it in the same message as your final summary. A final message without a too
             block_budget_hook,
             500,
         ),  # Hard stop for retry-after-block loops inside a single turn
-        "stuck_detect": (
-            HookType.LOOP_CONTINUE,
-            stuck_detect_hook,
-            1000,
-        ),  # Run before auto_reply: catches repeating-tool loops it can't see
+        # stuck_detect is a core STEP_PRE hook (gptme.hooks.init_hooks), so
+        # sessions without `complete` (interactive ones) get it too.
     },
 )

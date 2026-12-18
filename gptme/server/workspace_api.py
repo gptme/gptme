@@ -5,6 +5,7 @@ Workspace API endpoints for browsing files in conversation workspaces.
 import errno
 import logging
 import mimetypes
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,6 +17,7 @@ from pydantic import BaseModel, Field
 from werkzeug.exceptions import HTTPException
 
 from ..logmanager import LogManager
+from ..util.file_storage import get_stored_path
 from .api_v2_common import _validate_conversation_id, server_error
 from .auth import require_auth
 from .openapi_docs import ErrorResponse, api_doc_simple
@@ -532,7 +534,21 @@ def serve_conversation_file(conversation_id: str, filepath: str):
         try:
             path = safe_workspace_path(logdir, filepath)
         except ValueError:
-            return flask.jsonify({"error": "Path escapes conversation directory"}), 400
+            # `<logdir>/workspace` is normally a symlink to the real workspace,
+            # so resolving `workspace/x` through it lands outside the logdir.
+            # Retry against the workspace itself with the prefix stripped; a
+            # path that also escapes the workspace is a real traversal.
+            prefix = "workspace/"
+            if not filepath.startswith(prefix):
+                return flask.jsonify(
+                    {"error": "Path escapes conversation directory"}
+                ), 400
+            try:
+                path = safe_workspace_path(workspace, filepath[len(prefix) :])
+            except ValueError:
+                return flask.jsonify(
+                    {"error": "Path escapes conversation directory"}
+                ), 400
 
         if not path.exists():
             # Fallback: try workspace-relative (for backwards compat)
@@ -542,6 +558,13 @@ def serve_conversation_file(conversation_id: str, filepath: str):
                 # filepath is valid within logdir but escapes workspace
                 # (unusual config); fall through to 404
                 pass
+
+        # An attachment snapshot is stored under its attach-time suffix, which
+        # for a symlinked file differs from the suffix of the path clients see.
+        if not path.is_file() and (
+            snapshot := re.fullmatch(r"files/([0-9a-f]+)(\.\w+)?", filepath)
+        ):
+            path = get_stored_path(logdir, snapshot[1], snapshot[2] or "") or path
 
         if not path.is_file():
             return flask.jsonify({"error": "File not found"}), 404

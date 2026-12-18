@@ -22,6 +22,7 @@ Tests cover:
 import os
 import shutil
 import subprocess
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from unittest.mock import MagicMock, patch
 
@@ -87,6 +88,11 @@ def _user(content: str) -> Message:
 
 def _system(content: str) -> Message:
     return _msg("system", content)
+
+
+def _stuck_nudge(content: str) -> Message:
+    """A stuck-loop nudge with the provenance stuck_detect_hook writes."""
+    return Message("user", content, metadata={"harness_nudge": True})
 
 
 def _mock_manager(messages: list[Message]) -> MagicMock:
@@ -1810,9 +1816,9 @@ class TestStuckDetectHook:
         manager = _mock_manager(
             [
                 _assistant(self._SAVE_A),
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
             ]
         )
@@ -1832,10 +1838,10 @@ class TestStuckDetectHook:
             [
                 _assistant(self._SAVE_A),
                 _system("Output: hello"),  # tool result after first repeat
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
                 _system("Output: hello"),  # tool result after second repeat
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
                 _system("Output: hello"),  # tool result present when hook fires
             ]
@@ -1855,9 +1861,9 @@ class TestStuckDetectHook:
         manager = _mock_manager(
             [
                 _assistant(self._SAVE_A),
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
             ]
         )
@@ -1894,9 +1900,9 @@ class TestStuckDetectHook:
         # Both tool names must appear in the nudge (not just the alphabetically-first one)
         assert "save" in msg.content  # both _SAVE_A and _SAVE_B use the "save" tool
 
-    def test_stuck_detect_hook_registered(self):
-        """Stuck-detect hook is registered on the complete tool spec."""
-        assert "stuck_detect" in tool.hooks
+    def test_stuck_detect_hook_not_owned_by_complete(self):
+        """Stuck detection is a core hook (init_hooks), not a complete-tool hook."""
+        assert "stuck_detect" not in tool.hooks
 
 
 # ── TestClassifyStuckReason ────────────────────────────────────────────────
@@ -2501,3 +2507,86 @@ class TestSessionEndReviewRegressions:
             Message("system", MAX_STEPS_STOP_PREFIX, call_id=call_id),
         ]
         assert not list(session_end_metadata_hook(_session_end_manager(messages)))
+
+
+@pytest.mark.parametrize(
+    ("answer", "pending", "verify", "nudge"),
+    [
+        ("The result is 42.", False, "", False),
+        ("<think>working</think> Done.", False, "", False),
+        ("<think>\n```\nnotes\n```\n</think>\nDone.", False, "", False),
+        ("<think>working</think>", False, "", True),
+        ("<think>working", False, "", True),
+        ("", False, "", True),
+        ("Reading\n```save file.txt\npartial", False, "", True),
+        ("Done.", True, "", True),
+        ("Done.", False, "true", True),
+        ("Done.", False, "auto", False),
+        ("Done.", False, "workspace", True),
+    ],
+)
+def test_stop_on_answer(
+    answer: str,
+    pending: bool,
+    verify: str,
+    nudge: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = _mock_manager([_user("Question"), _assistant(answer)])
+    manager.workspace = tmp_path
+    monkeypatch.delenv("GPTME_VERIFY_COMPLETION", raising=False)
+    monkeypatch.setenv("GPTME_VERIFY_COMPLETION_AUTO", "1" if verify == "auto" else "0")
+    if verify == "true":
+        monkeypatch.setenv("GPTME_VERIFY_COMPLETION", "true")
+    if verify == "workspace":
+        script = tmp_path / ".gptme" / "verify-completion.sh"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\nexit 0\n")
+        script.chmod(0o755)
+    with patch("gptme.tools.complete.has_incomplete_todos", return_value=pending):
+        replies = list(
+            auto_reply_hook(
+                manager, interactive=False, prompt_queue=[], stop_on_answer=True
+            )
+        )
+    assert bool(replies) is nudge
+    if nudge:
+        manager.append.assert_not_called()
+    else:
+        from gptme.tools.complete import session_end_metadata_hook
+
+        manager.append.assert_called_once()
+        receipt = manager.append.call_args.args[0]
+        assert receipt.ui_only and receipt.hide
+        manager.history_log.messages = [*manager.log.messages, receipt]
+        assert (
+            _extract_session_end(list(session_end_metadata_hook(manager)))["outcome"]
+            == "completed"
+        )
+        manager.history_log.messages.append(_user("follow up"))
+        assert not list(session_end_metadata_hook(manager))
+
+
+def test_stop_on_answer_keeps_inferred_verification(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GPTME_VERIFY_COMPLETION", raising=False)
+    monkeypatch.setenv("GPTME_VERIFY_COMPLETION_AUTO", "1")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    manager = _mock_manager(
+        [
+            _user("implement it"),
+            _assistant("```save src/example.py\nvalue = 1\n```"),
+            _system("saved"),
+            _assistant("Done."),
+        ]
+    )
+    manager.workspace = tmp_path
+    with patch("gptme.tools.complete.has_incomplete_todos", return_value=False):
+        assert list(
+            auto_reply_hook(
+                manager, interactive=False, prompt_queue=[], stop_on_answer=True
+            )
+        )

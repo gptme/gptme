@@ -23,7 +23,6 @@ import { AgentsView } from '@/components/AgentsView';
 import { AgentOverview } from '@/components/AgentOverview';
 import { appRoutes } from '@/appRoutes';
 import { WorkspacesView } from '@/components/WorkspacesView';
-import { useToast } from '@/components/ui/use-toast';
 import {
   APP_TITLE,
   applyWindowTitle,
@@ -31,7 +30,6 @@ import {
   type WindowSessionDescriptor,
 } from '@/utils/title';
 import { useSettings } from '@/contexts/SettingsContext';
-import { toastStepStartError } from '@/utils/stepErrorHandling';
 import { agentRoute, chatRoute } from '@/utils/routes';
 import { useQueryClient } from '@tanstack/react-query';
 import { useConversationsInfiniteQuery } from '@/hooks/useConversationsInfiniteQuery';
@@ -52,9 +50,11 @@ import {
   leftSidebarVisible$,
   rightSidebarVisible$,
   rightSidebarActiveTab$,
+  rightSidebarOpenTabs$,
   leftSidebarCollapsed$,
   setLeftPanelRef,
   setRightPanelRef,
+  setRightSidebarSheetOpen,
 } from '@/stores/sidebar';
 import { useTasksQuery, useTaskQuery, useCreateTaskMutation } from '@/stores/tasks';
 import { getPrimaryClient } from '@/stores/serverClients';
@@ -68,7 +68,6 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const stepParam = searchParams.get('step');
   const serverParam = searchParams.get('server');
   const splitParam = searchParams.get('split');
   const externalParam = searchParams.get('external');
@@ -77,10 +76,8 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     const ids = splitParam.split(',').filter(Boolean).slice(0, 2);
     return ids.length === 2 ? (ids as [string, string]) : null;
   }, [splitParam]);
-  const { api, isConnected$ } = useApi();
-  const { toast } = useToast();
+  const { api } = useApi();
   const queryClient = useQueryClient();
-  const isConnected = use$(isConnected$);
   const connectionStatus = useConnectionStatus();
   const conversation$ = useObservable<ConversationSummary | undefined>(undefined);
   const selectedTaskId = taskId;
@@ -153,45 +150,18 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   const leftCollapsed = use$(leftSidebarCollapsed$);
   const rightVisible = use$(rightSidebarVisible$);
   const rightActiveTab = use$(rightSidebarActiveTab$);
+  const rightOpenTabs = use$(rightSidebarOpenTabs$);
+  // The step bottom sheet is only for a workspace that holds nothing but Step Details.
+  // Choosing it per active tab would swap sheet trees on every tab switch and unmount
+  // the other open panels.
+  const stepOnlyWorkspace =
+    rightActiveTab === 'step' && rightOpenTabs.every((tabId) => tabId === 'step');
   // Reactive read: the chat section is rendered by renderMainContent(), a plain
   // function rather than a <Memo> block, so a bare conversation$.get() there
   // never subscribes.  Without this, a freshly created conversation renders as
   // `null` until some *unrelated* state change re-renders MainLayout (in
   // practice the next conversation-list refetch, seconds later).
   const currentConversation = use$(conversation$);
-
-  // Handle step parameter for auto-generation
-  useEffect(() => {
-    if (stepParam === 'true' && conversationId && isConnected) {
-      console.log(`[MainLayout] Step parameter detected for ${conversationId}`);
-
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const checkAndStart = () => {
-        const conversation = conversations$.get(conversationId);
-        if (conversation?.isConnected.get()) {
-          console.log(
-            `[MainLayout] Conversation ${conversationId} is connected, starting generation`
-          );
-
-          api.step(conversationId).catch((error) => {
-            console.error('[MainLayout] Failed to start generation:', error);
-            toastStepStartError(toast, error);
-          });
-
-          const newSearchParams = new URLSearchParams(searchParams);
-          newSearchParams.delete('step');
-          const queryString = newSearchParams.toString();
-          const url = chatRoute(conversationId, queryString);
-          navigate(url, { replace: true });
-        } else {
-          timer = setTimeout(checkAndStart, 100);
-        }
-      };
-
-      checkAndStart();
-      return () => clearTimeout(timer);
-    }
-  }, [stepParam, conversationId, isConnected, api, navigate, searchParams, toast]);
 
   // Fetch conversations from primary server
   const { data, isError, error, isLoading, isFetching, fetchNextPage, hasNextPage, refetch } =
@@ -204,8 +174,6 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   // Bare deep links can resolve to a secondary server once its list loads.
   // Wait for the primary list before making a provisional secondary match
   // authoritative, then pin the same owner used by ConversationContent.
-  // Let auto-generation consume step=true first: two replace navigations from
-  // the same render would otherwise restore the already-consumed step flag.
   useEffect(() => {
     if (
       !conversationId ||
@@ -219,7 +187,6 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
           ))) ||
       currentConversation?.id !== conversationId ||
       !currentConversation.serverId ||
-      stepParam === 'true' ||
       serverParam ||
       externalParam ||
       splitParam
@@ -236,7 +203,6 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     hasNextPage,
     registry.activeServerId,
     currentConversation,
-    stepParam,
     serverParam,
     externalParam,
     splitParam,
@@ -785,7 +751,10 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
 
   if (isMobile) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div
+        className="flex min-h-0 flex-1 flex-col"
+        data-tool-panel-host={currentSection === 'chat' && currentConversation ? '' : undefined}
+      >
         {/* Mobile Layout */}
         <Sheet
           open={leftVisible}
@@ -835,49 +804,96 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
           {renderMainContent()}
         </main>
 
-        {/* Right Sidebar - Sheet for mobile */}
+        {/* Right Sidebar - Sheet for mobile. Step/tool-output details open as a bottom
+            sheet (keeps the chat visible above it); other panels use the side sheet. */}
         {currentSection === 'chat' && (
           <Sheet
             open={rightVisible && !!rightActiveTab && !!currentConversation}
-            onOpenChange={(open) => {
-              rightSidebarVisible$.set(open);
-            }}
+            onOpenChange={setRightSidebarSheetOpen}
           >
-            <SheetContent side="right" className="h-full w-full p-0 sm:max-w-md">
-              <div className="flex h-full">
-                <div className="flex-1">
-                  <Memo>
-                    {() => {
-                      const activeTab = use$(rightSidebarActiveTab$);
-                      const conversation = conversation$.get();
-
-                      return activeTab && conversation ? (
-                        <RightSidebarContent
-                          conversationId={conversation.id}
-                          serverId={serverParam || conversation.serverId}
-                          activeTab={activeTab}
-                        />
-                      ) : (
-                        <div className="flex h-full items-center justify-center text-muted-foreground">
-                          Select a tab to view content
-                        </div>
-                      );
-                    }}
-                  </Memo>
+            {stepOnlyWorkspace ? (
+              <SheetContent
+                side="bottom"
+                // The sheet brings its own close button; hide the panel's to avoid two overlapping X's.
+                className="flex h-[75dvh] max-h-[75dvh] flex-col rounded-t-xl p-0 [&_[data-step-panel-close]]:hidden"
+                data-testid="step-bottom-sheet"
+              >
+                <SheetTitle className="sr-only">Step Details</SheetTitle>
+                <div className="flex min-h-0 flex-1">
+                  <div className="min-w-0 flex-1">
+                    <Memo>
+                      {() => {
+                        const conversation = conversation$.get();
+                        return conversation ? (
+                          <RightSidebarContent
+                            conversationId={conversation.id}
+                            serverId={serverParam || conversation.serverId}
+                            activeTab="step"
+                          />
+                        ) : null;
+                      }}
+                    </Memo>
+                  </div>
+                  {/* Keep panel navigation reachable, below the sheet's close button. */}
+                  <div className="w-12 flex-shrink-0 overflow-y-auto pt-12">
+                    <Memo>
+                      {() => {
+                        const conversation = conversation$.get();
+                        return conversation ? (
+                          <RightSidebar
+                            conversationId={conversation.id}
+                            serverId={serverParam || conversation.serverId}
+                          />
+                        ) : null;
+                      }}
+                    </Memo>
+                  </div>
                 </div>
+              </SheetContent>
+            ) : (
+              <SheetContent
+                side="right"
+                // The tab bar closes tabs and the sheet closes the workspace; hide the panel's own X.
+                className="h-full w-full p-0 sm:max-w-md [&_[data-step-panel-close]]:hidden"
+              >
+                <div className="flex h-full">
+                  <div className="flex-1">
+                    <Memo>
+                      {() => {
+                        const activeTab = use$(rightSidebarActiveTab$);
+                        const conversation = conversation$.get();
 
-                <div className="w-12 flex-shrink-0">
-                  <Memo>
-                    {() => {
-                      const conversation = conversation$.get();
-                      return conversation ? (
-                        <RightSidebar conversationId={conversation.id} />
-                      ) : null;
-                    }}
-                  </Memo>
+                        return activeTab && conversation ? (
+                          <RightSidebarContent
+                            conversationId={conversation.id}
+                            serverId={serverParam || conversation.serverId}
+                            activeTab={activeTab}
+                          />
+                        ) : (
+                          <div className="flex h-full items-center justify-center text-muted-foreground">
+                            Select a tab to view content
+                          </div>
+                        );
+                      }}
+                    </Memo>
+                  </div>
+
+                  <div className="w-12 flex-shrink-0">
+                    <Memo>
+                      {() => {
+                        const conversation = conversation$.get();
+                        return conversation ? (
+                          <RightSidebar
+                            conversationId={conversation.id}
+                            serverId={serverParam || conversation.serverId}
+                          />
+                        ) : null;
+                      }}
+                    </Memo>
+                  </div>
                 </div>
-              </div>
-            </SheetContent>
+              </SheetContent>
+            )}
           </Sheet>
         )}
 
@@ -898,7 +914,10 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
 
   // Desktop Layout
   return (
-    <div className="flex min-h-0 flex-1">
+    <div
+      className="flex min-h-0 flex-1"
+      data-tool-panel-host={currentSection === 'chat' && currentConversation ? '' : undefined}
+    >
       {/* Fixed icon sidebar - always visible */}
       <SidebarIcons tasks={tasks} />
 
@@ -1004,7 +1023,10 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
             const conversation = conversation$.get();
             return currentSection === 'chat' && conversation ? (
               <div className="w-12 flex-shrink-0">
-                <RightSidebar conversationId={conversation.id} />
+                <RightSidebar
+                  conversationId={conversation.id}
+                  serverId={serverParam || conversation.serverId}
+                />
               </div>
             ) : null;
           }}

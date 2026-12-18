@@ -19,6 +19,9 @@ on:
   # up the numbers gptme/stats collects at 04:17 UTC, without committing data here.
   schedule:
     - cron: '7 5 * * *'
+  # Also dispatched on master by the refresh-downloads jobs in tauri.yml and
+  # build.yml after a release's assets are uploaded, so the releases.json
+  # snapshot behind gptme.org/downloads/ includes them.
   workflow_dispatch:
 
 # Cancel a PR's older runs when it gets a new push (they're superseded).
@@ -36,6 +39,12 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Read-only: checkout and the eval-results fetch only read the repo, and
+    # caching/artifact upload use the Actions runtime token, not GITHUB_TOKEN.
+    # npm dependency scripts in `make site` must not get a writable token.
+    # Only the deploy job below needs contents: write.
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout
@@ -55,8 +64,9 @@ jobs:
           cache-dependency-path: site/next/package-lock.json
 
       - name: Install apt/dpkg dependencies
-        run: |
-          sudo apt-get install -y cloc hyperfine
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cloc hyperfine
 
       - name: Write dummy gptme config
         run: |
@@ -78,6 +88,10 @@ jobs:
 
       - name: Build site
         run: make site
+        env:
+          # scripts/build_releases_json.py: authenticated API calls aren't
+          # subject to the shared runner IP's 60/h unauthenticated limit.
+          GITHUB_TOKEN: ${{ github.token }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7

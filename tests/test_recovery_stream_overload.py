@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Iterator
 
-import httpx
+import httpx2
 import openai
 import pytest
 
@@ -14,7 +14,7 @@ from gptme.llm.openai_responses import ResponsesStreamError
 def stream_error(message: str, body: object = None) -> openai.APIError:
     return openai.APIError(
         message,
-        request=httpx.Request("POST", "https://offline.invalid/v1/chat/completions"),
+        request=httpx2.Request("POST", "https://offline.invalid/v1/chat/completions"),
         body=body,
     )
 
@@ -67,8 +67,8 @@ def test_plain_sse_error_classification(
     "status", [200, 400, 401, 402, 403, 408, 429, 500, 502, 599, 600]
 )
 def test_http_status_takes_precedence_over_body(status: int) -> None:
-    response = httpx.Response(
-        status, request=httpx.Request("POST", "https://offline.invalid")
+    response = httpx2.Response(
+        status, request=httpx2.Request("POST", "https://offline.invalid")
     )
     error = openai.APIStatusError("Overloaded", response=response, body={"code": 502})
     mark_llm_reply_origin(error)
@@ -168,9 +168,9 @@ def test_sdk_sse_error_recovered_by_reply(
     monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
     monkeypatch.setattr(recovery, "backoff_wait", lambda *a: False)
 
-    sent: list[httpx.Request] = []
+    sent: list[httpx2.Request] = []
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         assert recovery.recovery_active()
         sent.append(request)
         body: dict[str, object]
@@ -190,15 +190,15 @@ def test_sdk_sse_error_recovered_by_reply(
                     }
                 ],
             }
-        return httpx.Response(
+        return httpx2.Response(
             200,
             headers={"content-type": "text/event-stream"},
             content=f"data: {json.dumps(body)}\n\ndata: [DONE]\n\n",
         )
 
     with (
-        httpx.Client(
-            transport=httpx.MockTransport(handle), follow_redirects=False
+        httpx2.Client(
+            transport=httpx2.MockTransport(handle), follow_redirects=False
         ) as transport,
         openai.OpenAI(
             api_key="offline",

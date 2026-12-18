@@ -41,9 +41,11 @@ runs:
 
     - name: Write gptme config
       shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
       run: |
         mkdir -p ~/.config/gptme
-        if [ "${{ inputs.mode }}" = "resolve" ]; then
+        if [ "$MODE" = "resolve" ]; then
           cat > ~/.config/gptme/config.toml << EOF
         [prompt]
         about_user = "You are the gptme-bot operating in issue-resolver mode. You have been triggered by a label on a GitHub issue. Your task is to read the issue, understand what fix is needed, implement the changes, and create a draft PR."
@@ -67,6 +69,7 @@ runs:
         ALLOWLIST: ${{ inputs.allowlist }}
         GITHUB_REPOSITORY: ${{ github.repository }}
         GITHUB_EVENT_PATH: ${{ github.event_path }}
+        MODE: ${{ inputs.mode }}
       run: |
         # Prefer the local script when running inside the gptme repo itself.
         # Fall back to downloading a pinned version for use as a reusable external action.
@@ -80,7 +83,7 @@ runs:
           curl -fsL "$SCRIPT_URL" > /tmp/github_bot.py
           echo "${SCRIPT_SHA256}  /tmp/github_bot.py" | sha256sum -c -
         fi
-        python /tmp/github_bot.py --mode "${{ inputs.mode }}" --workspace .
+        python /tmp/github_bot.py --mode "$MODE" --workspace .
 
     - name: Report error
       if: failure() && env.GPTME_BOT_HANDLED_FAILURE != '1'

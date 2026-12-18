@@ -10,13 +10,17 @@ import {
 import type { Message, MessageMetadata, StreamingMessage } from '@/types/conversation';
 import { MessageAvatar } from './MessageAvatar';
 import { useMessageChainType } from '@/utils/messageUtils';
+import { getApiErrorPresentation } from '@/utils/api';
 import { useApi } from '@/contexts/ApiContext';
+import { ViewedImageThumbnails } from './ViewedImageThumbnails';
+import { viewedImages } from '@/utils/viewedImages';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { ObservableHint, type Observable } from '@legendapp/state';
 import { Computed, Memo, useObservable, useObserveEffect } from '@legendapp/state/react';
 import * as smd from '@/utils/smd';
 import { customRenderer, type CustomRenderer } from '@/utils/markdownRenderer';
+import { attachToolBlockPanelOpener } from '@/utils/toolBlockPanel';
 import { processNestedCodeBlocks } from '@/utils/markdownUtils';
 import { renderNativeToolCalls } from '@/utils/nativeToolCalls';
 import {
@@ -149,14 +153,24 @@ export function isSystemErrorContent(content: string | undefined): boolean {
   return (content ?? '').startsWith('Error');
 }
 
+/** Tool provenance is independent of the model's native/markdown/XML format. */
+function hasToolProvenance(message: Message | StreamingMessage): boolean {
+  return Boolean(
+    message.call_id ||
+    message.metadata?.tool_call != null ||
+    message.metadata?.tool ||
+    message.metadata?.tool_status
+  );
+}
+
 /**
  * The persisted step error a reloaded prompt failed with, if any.
  *
  * A refused turn (e.g. 402) marks the prompt `failed` only in client state;
  * after a reload the log holds just the user message followed by the server's
  * `Error: ...` system message, which renders behind a collapsed step row.
- * Surface that error on the prompt again. Tool failures carry a call_id and
- * follow an assistant message, so they are not mistaken for it.
+ * Surface that error on the prompt again. Tool results have a call_id or
+ * tool metadata, so they are not mistaken for a provider refusal.
  *
  * `next` is the next message in the *saved log*, not the next *visible* one:
  * step grouping collapses the lone error into a "1 step — error" row, so a
@@ -176,17 +190,23 @@ export function persistedPromptError(
   next: Message | StreamingMessage | undefined,
   after?: Message | StreamingMessage | Array<Message | StreamingMessage> | undefined
 ): string | undefined {
-  if (message.role !== 'user' || !next || next.role !== 'system' || next.call_id) {
+  if (message.role !== 'user' || !next || next.role !== 'system' || hasToolProvenance(next)) {
     return undefined;
   }
   // `\s*` skips blank lines, `\S` requires a first non-space char, and the
   // negated newline class stops at the end of that line.
-  const match = /^Error:\s*(\S[^\r\n]*)/.exec(next.content ?? '');
-  const error = match?.[1].trim();
+  const content = next.content ?? '';
+  const match = /^Error:\s*(\S[^\r\n]*)/.exec(content);
+  // A provider credit-limit dump is JSON on one line; surface the compact
+  // cause in this single-line indicator instead of the raw diagnostic. Use the
+  // same error classifier as the step row, including raw `Error code:` dumps;
+  // non-error system output containing credit JSON must not flag the prompt.
+  const presentation = isSystemErrorContent(content) ? getApiErrorPresentation(content) : undefined;
+  const error = presentation?.details ? presentation.description : match?.[1].trim();
   if (!error) return undefined;
   // A retry that fails again appends another `Error:` system message, so the
   // first message after this one is not necessarily the reply. Skip over
-  // consecutive non-`call_id` system errors and stop at the first other
+  // consecutive non-tool system errors and stop at the first other
   // message: an assistant reply means the turn was answered; anything else
   // (or running out) leaves the error standing.
   const afterMessages = after === undefined ? [] : Array.isArray(after) ? after : [after];
@@ -194,7 +214,7 @@ export function persistedPromptError(
     // Skip the consecutive `Error:` rows a retried-but-failed turn appends.
     if (
       candidate.role === 'system' &&
-      !candidate.call_id &&
+      !hasToolProvenance(candidate) &&
       isSystemErrorContent(candidate.content)
     ) {
       continue;
@@ -252,6 +272,11 @@ interface Props {
   hideAvatar?: boolean;
   /** Indent this message under the preceding step (tool result within an expanded turn group) */
   isToolResult?: boolean;
+  /**
+   * Keep tool blocks expanding inline. Set where the message is already shown in the side
+   * panel, so opening a block there doesn't replace the panel's own content.
+   */
+  inlineToolBlocks?: boolean;
 }
 
 const ChatMessageComponent: FC<Props> = ({
@@ -274,6 +299,7 @@ const ChatMessageComponent: FC<Props> = ({
   messageIndex,
   hideAvatar,
   isToolResult,
+  inlineToolBlocks,
 }) => {
   const { getClient, connectionConfig } = useApi();
   const { getCreditPurchaseUrl } = useEmbeddedContext();
@@ -290,6 +316,20 @@ const ChatMessageComponent: FC<Props> = ({
   const editAutoFocus$ = useObservable(true);
 
   const contentRef = useRef<HTMLDivElement | null>(null);
+  // The click listener below is attached once per content node; read current props via a ref.
+  const toolBlockCtx = useRef({
+    conversationId,
+    messageIndex,
+    inlineToolBlocks,
+    blocksDefaultOpen: settings.blocksDefaultOpen,
+  });
+  toolBlockCtx.current = {
+    conversationId,
+    messageIndex,
+    inlineToolBlocks,
+    blocksDefaultOpen: settings.blocksDefaultOpen,
+  };
+  const detachToolBlockOpener = useRef<(() => void) | null>(null);
   const renderer$ = useObservable<CustomRenderer | null>(null);
   const parser$ = useObservable<smd.Parser | null>(null);
 
@@ -299,7 +339,10 @@ const ChatMessageComponent: FC<Props> = ({
   const contentCallbackRef = useCallback(
     (node: HTMLDivElement | null) => {
       contentRef.current = node;
+      detachToolBlockOpener.current?.();
+      detachToolBlockOpener.current = null;
       if (!node) return;
+      detachToolBlockOpener.current = attachToolBlockPanelOpener(node, () => toolBlockCtx.current);
 
       const renderer = customRenderer(node, false, true, settings.blocksDefaultOpen);
       renderer$.set(ObservableHint.opaque(renderer));
@@ -419,6 +462,18 @@ const ChatMessageComponent: FC<Props> = ({
   const renderFiles = () => {
     if (!message$.files.get()?.length) return null;
 
+    // An image the agent looked at is tool input, not output: keep it small.
+    const viewed = viewedImages(message$.get());
+    if (viewed.length > 0) {
+      return (
+        <ViewedImageThumbnails
+          images={viewed}
+          conversationId={conversationId}
+          serverId={serverId}
+        />
+      );
+    }
+
     return (
       <div className="mt-2 space-y-2">
         <Memo>
@@ -430,7 +485,8 @@ const ChatMessageComponent: FC<Props> = ({
                 .split('/')
                 .filter((part) => part !== '..')
                 .join('/');
-              const fileUrl = `${connectionConfig.baseUrl}/api/v2/conversations/${conversationId}/files/${sanitizedPath}`;
+              const encodedPath = sanitizedPath.split('/').map(encodeURIComponent).join('/');
+              const fileUrl = `${connectionConfig.baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/files/${encodedPath}`;
               const isImage = /\.(jpg|jpeg|png|gif|webp|svg)$/i.test(filename);
 
               // Get just the filename without path for display
@@ -869,8 +925,34 @@ const ChatMessageComponent: FC<Props> = ({
                         <>
                           <Memo>
                             {() => {
-                              const isEmptyAssistantMessage =
-                                message$.role.get() === 'assistant' && !message$.content.get();
+                              const role = message$.role.get();
+                              const content = message$.content.get() ?? '';
+                              // Tool results may embed a third-party 402 body;
+                              // only a step-level error is a provider refusal.
+                              if (
+                                role === 'system' &&
+                                !hasToolProvenance(message$.get()) &&
+                                isSystemErrorContent(content)
+                              ) {
+                                const presentation = getApiErrorPresentation(content);
+                                if (presentation.details) {
+                                  return (
+                                    <div className="space-y-2 text-sm">
+                                      <p>{presentation.description}</p>
+                                      <details className="rounded border border-black/10 dark:border-white/20">
+                                        <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium">
+                                          Technical details
+                                        </summary>
+                                        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-black/10 bg-black/5 p-2 font-mono text-[11px] leading-relaxed dark:border-white/20 dark:bg-white/10">
+                                          {presentation.details}
+                                        </pre>
+                                      </details>
+                                    </div>
+                                  );
+                                }
+                              }
+
+                              const isEmptyAssistantMessage = role === 'assistant' && !content;
 
                               return (
                                 <div

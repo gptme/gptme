@@ -5,7 +5,7 @@ import threading
 import time
 from collections.abc import Iterator
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, call, patch
 from uuid import UUID
 
 import pytest
@@ -34,6 +34,7 @@ class _FakeSSEStreamResponse:
         self.text = ""
         self._events = events
         self.closed = False
+        self.raw: Any | None = None
 
     def iter_lines(self) -> Iterator[bytes]:
         for event in self._events:
@@ -477,6 +478,131 @@ def test_stream_retries_exhausted_reraises(monkeypatch, _backoff_delays):
     assert mock_post.call_count == 3  # initial + 2 retries
 
 
+@pytest.mark.parametrize("error_type", [requests.ConnectionError, requests.Timeout])
+def test_transient_refresh_error_is_recoverable_and_retried(monkeypatch, error_type):
+    """A network blip while refreshing OAuth tokens must not end the session.
+
+    reply() only replays failures classified as transient provider errors.
+    Wrapping requests.ConnectionError in a bare ValueError hid the transport
+    failure, so chat.py re-raised it and the interactive session exited.
+    See gptme/gptme#5908.
+    """
+    from gptme import llm
+    from gptme.llm import recovery
+
+    expired = SubscriptionAuth(
+        access_token="old-token",
+        refresh_token="refresh-old",
+        account_id="test-account",
+        expires_at=time.time() - 1,
+    )
+    failure = error_type("auth.openai.com transport failure")
+    mock_post = MagicMock(side_effect=failure)
+
+    monkeypatch.setattr(llm_openai_subscription, "_auth", expired)
+    monkeypatch.setattr(llm_openai_subscription, "_load_tokens", lambda: None)
+    monkeypatch.setattr("gptme.llm.llm_openai_subscription.requests.post", mock_post)
+    monkeypatch.setattr("gptme.hooks.trigger_hook", lambda *a, **k: iter(()))
+    monkeypatch.setattr(llm, "init_llm", lambda *a: None)
+    monkeypatch.setattr(llm, "is_output_quiet", lambda: True)
+    monkeypatch.setattr(
+        llm,
+        "get_model",
+        lambda *a: MagicMock(supports_parallel_tool_calls=False),
+    )
+    monkeypatch.setattr(recovery, "get_max_retries", lambda: 2)
+    monkeypatch.setattr(recovery, "backoff_wait", lambda *a: False)
+
+    with pytest.raises((ValueError, requests.RequestException)) as caught:
+        llm.reply(
+            [Message(role="user", content="hello")],
+            "openai-subscription/gpt-5.2",
+            stream=True,
+        )
+
+    assert llm.is_llm_reply_error(caught.value)
+    assert caught.value is failure
+    assert mock_post.call_count == 2
+
+
+@pytest.mark.parametrize("stored", [False, True])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0),
+        requests.exceptions.InvalidURL("invalid OAuth URL"),
+        requests.exceptions.TooManyRedirects("redirect loop"),
+    ],
+)
+def test_non_transport_request_error_keeps_auth_guidance(monkeypatch, stored, failure):
+    expired = SubscriptionAuth(
+        access_token="old-token",
+        refresh_token="refresh-old",
+        account_id="test-account",
+        expires_at=time.time() - 1,
+    )
+    response = MagicMock(status_code=200)
+    response.json.side_effect = failure
+    mock_post = MagicMock(
+        return_value=response,
+        side_effect=None
+        if isinstance(failure, requests.exceptions.JSONDecodeError)
+        else failure,
+    )
+    monkeypatch.setattr(llm_openai_subscription, "_auth", None if stored else expired)
+    monkeypatch.setattr(
+        llm_openai_subscription, "_load_tokens", lambda: expired if stored else None
+    )
+    monkeypatch.setattr("gptme.llm.llm_openai_subscription.requests.post", mock_post)
+
+    with pytest.raises(ValueError, match="token refresh failed") as caught:
+        llm_openai_subscription.get_auth()
+
+    assert type(caught.value) is ValueError
+    assert caught.value.__cause__ is failure
+    assert "gptme auth openai-subscription" in str(caught.value)
+    assert mock_post.call_count == 1
+
+
+def test_non_transport_refresh_error_stays_non_retryable(monkeypatch):
+    """An invalid refresh token is permanent: no replay, no session recovery."""
+    from gptme import llm
+    from gptme.llm import recovery
+
+    expired = SubscriptionAuth(
+        access_token="old-token",
+        refresh_token="refresh-old",
+        account_id="test-account",
+        expires_at=time.time() - 1,
+    )
+    response = MagicMock(status_code=400, text="invalid_grant")
+    mock_post = MagicMock(return_value=response)
+
+    monkeypatch.setattr(llm_openai_subscription, "_auth", expired)
+    monkeypatch.setattr(llm_openai_subscription, "_load_tokens", lambda: None)
+    monkeypatch.setattr("gptme.llm.llm_openai_subscription.requests.post", mock_post)
+    monkeypatch.setattr("gptme.hooks.trigger_hook", lambda *a, **k: iter(()))
+    monkeypatch.setattr(llm, "init_llm", lambda *a: None)
+    monkeypatch.setattr(llm, "is_output_quiet", lambda: True)
+    monkeypatch.setattr(
+        llm,
+        "get_model",
+        lambda *a: MagicMock(supports_parallel_tool_calls=False),
+    )
+    monkeypatch.setattr(recovery, "get_max_retries", lambda: 2)
+    monkeypatch.setattr(recovery, "backoff_wait", lambda *a: False)
+
+    with pytest.raises(ValueError, match="token refresh failed") as caught:
+        llm.reply(
+            [Message(role="user", content="hello")],
+            "openai-subscription/gpt-5.2",
+            stream=True,
+        )
+
+    assert mock_post.call_count == 1
+    assert not llm.is_llm_reply_error(caught.value)
+
+
 class _Non200Response:
     def __init__(self, status_code: int, body: str) -> None:
         self.status_code = status_code
@@ -689,6 +815,82 @@ def test_stream_closes_response_after_done_event():
     assert response.closed, "response.close() must be called after the done event"
 
 
+def test_stream_closes_response_when_terminal_drain_fails():
+    auth = _make_auth()
+    response = _FakeSSEStreamResponse([{"done": True}])
+
+    raw = MagicMock()
+    raw.connection.sock.gettimeout.return_value = 600.0
+    raw.stream.side_effect = OSError("connection closed during drain")
+    response.raw = raw
+
+    with (
+        patch("gptme.llm.llm_openai_subscription.logger.debug") as debug_log,
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=auth),
+        patch(
+            "gptme.llm.llm_openai_subscription._http_session.post",
+            return_value=response,
+        ),
+    ):
+        list(
+            llm_openai_subscription.stream(
+                [Message(role="user", content="hello")], "gpt-5.4"
+            )
+        )
+
+    assert response.closed
+    assert any(
+        "Could not drain completed Codex response" in call.args[0]
+        for call in debug_log.call_args_list
+    )
+    raw.connection.sock.settimeout.assert_has_calls([call(0.25), call(600.0)])
+
+
+def test_stream_closes_response_when_terminal_tail_exceeds_limit() -> None:
+    response = _FakeSSEStreamResponse([{"type": "response.completed"}])
+    raw = MagicMock()
+    raw.connection.sock.gettimeout.return_value = 600.0
+    raw.stream.return_value = (chunk for chunk in [b"x" * 8192, b"remaining tail"])
+    response.raw = raw
+
+    with (
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=_make_auth()),
+        patch.object(
+            llm_openai_subscription._http_session, "post", return_value=response
+        ),
+    ):
+        list(
+            llm_openai_subscription.stream(
+                [Message(role="user", content="hello")], "gpt-5.4"
+            )
+        )
+
+    assert response.closed
+
+
+def test_stream_restores_socket_timeout_after_draining_terminal_response() -> None:
+    response = _FakeSSEStreamResponse([{"type": "response.completed"}])
+    raw = MagicMock()
+    raw.connection.sock.gettimeout.return_value = 600.0
+    raw.stream.return_value = iter(())
+    response.raw = raw
+
+    with (
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=_make_auth()),
+        patch.object(
+            llm_openai_subscription._http_session, "post", return_value=response
+        ),
+    ):
+        list(
+            llm_openai_subscription.stream(
+                [Message(role="user", content="hello")], "gpt-5.4"
+            )
+        )
+
+    raw.connection.sock.settimeout.assert_has_calls([call(0.25), call(600.0)])
+    assert not response.closed
+
+
 def test_stream_closes_response_on_retry(_backoff_delays):
     """The old response must be closed before opening the retry request.
 
@@ -886,6 +1088,53 @@ def test_stalled_callback_connection_cannot_bypass_deadline():
         finally:
             sock.close()
             llm_openai_subscription._OAuthCallbackHandler.timeout = None
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(15)
+def test_stray_or_stale_callbacks_do_not_abort_sign_in(monkeypatch):
+    """A favicon request or a callback from an earlier attempt must not end the flow."""
+    import urllib.error
+    import urllib.request
+
+    with (
+        socket.socket() as probe
+    ):  # a free port, so a real sign-in on 1455 is untouched
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setattr(llm_openai_subscription, "OAUTH_CALLBACK_PORT", port)
+
+    errors: list[BaseException] = []
+
+    def _run() -> None:
+        try:
+            llm_openai_subscription.oauth_authenticate(
+                timeout=3.0, on_url_ready=lambda _url: False
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    base = f"http://127.0.0.1:{port}"
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            break
+        except OSError:
+            time.sleep(0.05)
+    for path in (
+        "/favicon.ico",
+        "/auth/callback?code=old&state=from-an-earlier-attempt",
+    ):
+        try:
+            urllib.request.urlopen(base + path, timeout=2)
+        except urllib.error.HTTPError:
+            pass
+    assert worker.is_alive(), "a stray or stale request ended the sign-in"
+    worker.join(timeout=6.0)
+    assert errors and isinstance(errors[0], TimeoutError), errors
 
 
 def test_stream_retries_503_on_initial_request(_backoff_delays):
@@ -1107,10 +1356,21 @@ def test_stream_clamps_joined_system_instructions_to_codex_char_cap():
     assert "truncated to fit the Responses API" in request_json["instructions"]
 
 
-def test_stream_reuses_connection_across_completed_calls():
-    """Real HTTP/1.1 check: two completed stream() calls against a local server
-    must share a single TCP connection — the module-level Session keeps the
-    pooled socket alive across turns instead of re-handshaking per request."""
+@pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
+@pytest.mark.parametrize(
+    "terminal_event",
+    [
+        "[DONE]",
+        '{"type": "response.completed"}',
+        '{"type": "response.done"}',
+        '{"type": "response.incomplete"}',
+    ],
+    ids=["sentinel", "completed", "done", "incomplete"],
+)
+def test_stream_reuses_connection_across_completed_calls(
+    chunked: bool, terminal_event: str
+) -> None:
+    """Completed streams should return reusable HTTP/1.1 connections to the pool."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from socket import socket
 
@@ -1126,15 +1386,34 @@ def test_stream_reuses_connection_across_completed_calls():
             if length:
                 self.rfile.read(length)
             connections.append(self.connection)
-            body = (
-                b'data: {"type": "response.output_text.delta", "delta": "hi"}\n\n'
-                b"data: [DONE]\n\n"
+            chunks = (
+                b'data: {"type": "response.output_text.delta", "delta": "hi"}\n\n',
+                f"data: {terminal_event}\n\n".encode(),
             )
+            body = b"".join(chunks)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Content-Length", str(len(body)))
+            if chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+            else:
+                self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            if chunked:
+                for index, chunk in enumerate(chunks):
+                    self.wfile.write(f"{len(chunk):X}\r\n".encode("ascii"))
+                    self.wfile.write(chunk + b"\r\n")
+                    self.wfile.flush()
+                    if index == len(chunks) - 1:
+                        # Keep the HTTP chunk terminator unread when the event is
+                        # consumed so the stream has to drain before closing.
+                        time.sleep(0.05)
+                try:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except OSError:
+                    pass
+            else:
+                self.wfile.write(body)
 
         def log_message(self, *args):
             pass

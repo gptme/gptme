@@ -13,16 +13,41 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import SplitResult, urlsplit
 
-import requests
 import tomlkit
 
+from .pinning import NPM_VERSION, PY_VERSION
+
 logger = logging.getLogger(__name__)
+
+
+def __getattr__(name: str) -> Any:
+    # "requests" is imported lazily (it costs ~50 ms and --help paths never use
+    # it). Keep `gptme.mcp.registry.requests` reachable so existing
+    # patch("gptme.mcp.registry.requests.get") call sites keep working.
+    if name == "requests":
+        import requests
+
+        return requests
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _get_requests() -> Any:
+    # Whole-module replacements must control calls as well as attribute patches.
+    requests = globals().get("requests")
+    return requests if requests is not None else __getattr__("requests")
+
 
 _TEMPLATE_VARIABLE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _CREDENTIAL_HEADER = re.compile(
     r"auth|cookie|token|key|secret|password|credential|^host$|^proxy-",
     re.IGNORECASE,
 )
+_DNS_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+
+
+def _has_control_chars(text: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
 
 
 def package_command(
@@ -50,12 +75,10 @@ def package_command(
         raise ValueError("Invalid package identifier")
     version = package.get("version")
     if version is not None:
-        version_pattern = (
-            r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?"
-            if registry_type == "npm"
-            else r"[0-9][a-zA-Z0-9.!+_-]*"
-        )
-        if not isinstance(version, str) or not re.fullmatch(version_pattern, version):
+        # The doctor pin check uses the same patterns, so a registry-installed
+        # pin is never reported as unpinned.
+        version_pattern = NPM_VERSION if registry_type == "npm" else PY_VERSION
+        if not isinstance(version, str) or not version_pattern.fullmatch(version):
             raise ValueError("Package needs an exact version, not a tag or range")
         identifier += ("@" if registry_type == "npm" else "==") + version
     elif require_version:
@@ -97,9 +120,14 @@ def is_same_registry_origin(original: str, override: str) -> bool:
 
 def _header_defaults_scope(original: str, override: str) -> str:
     """Classify whether defaults may go to this override's origin."""
-    source, target = urlsplit(original), urlsplit(override)
-    source_scheme, source_host, source_port = _remote_origin(source)
-    target_scheme, target_host, target_port = _remote_origin(target)
+    try:
+        source, target = urlsplit(original), urlsplit(override)
+        source_scheme, source_host, source_port = _remote_origin(source)
+        target_scheme, target_host, target_port = _remote_origin(target)
+    except ValueError:
+        # Raw templates can have non-numeric ports such as {port}. They
+        # cannot establish an origin for inheriting header defaults.
+        return "none"
     if (
         not source_host
         or not target_host
@@ -177,6 +205,42 @@ def substitute_template(value: str, variables: object) -> tuple[str, list[str]]:
     return _TEMPLATE_VARIABLE.sub(replace, value), missing
 
 
+def remote_variables(remote: dict[str, Any]) -> dict[str, Any]:
+    """A remote's URL variable definitions, minus unusable host defaults.
+
+    A default embedded in a host must be one DNS label: a value such as
+    ``evil.com/`` would otherwise turn ``https://{t}.trusted.com/mcp`` into
+    host ``evil.com``. A whole-host placeholder can use a dotted name or an IP
+    literal; inside IPv6 brackets, address characters are allowed instead of
+    DNS labels. The final URL still has to pass the remote URL checks.
+    """
+    variables = remote.get("variables")
+    definitions = dict(variables) if isinstance(variables, dict) else {}
+    url = remote.get("url")
+    if not isinstance(url, str):
+        return definitions
+    # The authority ends at the first "/", "?" or "#".
+    after_scheme = url.partition("://")[2]
+    authority = re.split(r"[/?#]", after_scheme, maxsplit=1)[0]
+    host_port = authority.rpartition("@")[2]
+    host = (
+        host_port[1:].partition("]")[0]
+        if host_port.startswith("[")
+        else host_port.partition(":")[0]
+    )
+    whole_host = _TEMPLATE_VARIABLE.fullmatch(host)
+    for name in _TEMPLATE_VARIABLE.findall(authority):
+        if whole_host and name == whole_host.group(1) and "@" not in authority:
+            continue
+        spec = definitions.get(name)
+        if not isinstance(spec, dict) or spec.get("default") is None:
+            continue
+        pattern = r"[A-Fa-f0-9:.]+" if authority.startswith("[") else _DNS_LABEL
+        if not re.fullmatch(pattern, str(spec["default"])):
+            definitions[name] = {k: v for k, v in spec.items() if k != "default"}
+    return definitions
+
+
 def select_package(packages: list[dict[str, Any]]) -> dict[str, Any]:
     """The package a server's command is built from: the first stdio one."""
     return next(
@@ -195,11 +259,25 @@ def _remote_headers(
     declared = remote.get("headers")
     if not isinstance(declared, list):
         return resolved, required, set()
-    for header in declared:
+    for index, header in enumerate(declared):
         if not isinstance(header, dict):
             continue
         name = header.get("name")
-        if not isinstance(name, str) or not name:
+        if not isinstance(name, str) or not _HEADER_NAME.fullmatch(name):
+            # A required header gptme cannot send must not vanish: report it
+            # as missing so the server is refused, as connectors.py does.
+            definitions = header.get("variables")
+            if header.get("isRequired") or (
+                isinstance(definitions, dict)
+                and any(
+                    isinstance(variable, dict) and variable.get("isRequired")
+                    for variable in definitions.values()
+                )
+            ):
+                # Key by position, never by name: a caller header spelled the
+                # same way must not satisfy a header gptme cannot send.
+                label = repr(name) if isinstance(name, str) else f"#{index + 1}"
+                required[f"\0{index}"] = f"header {label} (name not allowed in HTTP)"
             continue
         value = header.get("value")
         if not isinstance(value, str):
@@ -231,7 +309,14 @@ def _remote_headers(
                 variables = ", ".join(f"'{variable}'" for variable in missing_variables)
                 detail += f" (variable {variables})"
             required[name.casefold()] = detail
-        if not unresolved and value.strip():
+        # Refuse control characters and non-ASCII here instead of relying on
+        # the HTTP client to reject them when the server is first contacted.
+        if (
+            not unresolved
+            and value.strip()
+            and value.isascii()
+            and not _has_control_chars(value)
+        ):
             resolved[name] = value
     return resolved, required, {name.casefold() for name in resolved} - origin_bound
 
@@ -248,7 +333,7 @@ def _resolve_remote(
         or not remote_url
     ):
         return None
-    url, missing_variables = substitute_template(remote_url, remote.get("variables"))
+    url, missing_variables = substitute_template(remote_url, remote_variables(remote))
     missing = [f"URL variable '{name}'" for name in dict.fromkeys(missing_variables)]
     headers, required, public = _remote_headers(remote)
     present = {name.casefold() for name in headers}
@@ -272,6 +357,8 @@ class MCPServerInfo:
     command: str = ""
     args: list[str] = field(default_factory=list)
     url: str = ""
+    # The remote's URL before variable defaults were filled in.
+    url_template: str = ""
     registry: str = ""
     tags: list[str] = field(default_factory=list)
     author: str = ""
@@ -320,6 +407,10 @@ class MCPServerInfo:
                     "URL without userinfo"
                 )
             scope = _header_defaults_scope(self.url, url)
+            if scope == "none" and self.url_template:
+                # self.url has variable defaults filled in, so a non-default
+                # binding of a hostname template only matches the template.
+                scope = _header_defaults_scope(self.url_template, url)
             if scope == "none":
                 defaults = {}
             elif scope == "template":
@@ -400,6 +491,8 @@ class MCPRegistry:
         Returns:
             List of MCPServerInfo objects
         """
+        requests = _get_requests()
+
         try:
             # Use the official /v0/servers endpoint
             url = f"{self.OFFICIAL_REGISTRY_URL}/{self.OFFICIAL_REGISTRY_API_VERSION}/servers"
@@ -439,6 +532,7 @@ class MCPRegistry:
                 command = ""
                 args: list[str] = []
                 server_url = ""
+                url_template = ""
                 server_transport = ""
                 server_headers: dict[str, str] = {}
                 missing_requirements: list[str] = []
@@ -488,6 +582,7 @@ class MCPRegistry:
                             required_headers,
                             public_headers,
                         ) = resolved
+                        url_template = remote["url"]
                         break
 
                 # Extract tags (not in current API response, but might be added)
@@ -501,6 +596,7 @@ class MCPRegistry:
                         command=command,
                         args=args,
                         url=server_url,
+                        url_template=url_template,
                         registry="official",
                         tags=tags,
                         author=author,
@@ -594,6 +690,8 @@ class MCPRegistry:
             MCPServerInfo object or None if not found
         """
         # First try to get by exact name from official registry
+        requests = _get_requests()
+
         results = self.search_official_registry(name, limit=50)
 
         # Look for exact name match
@@ -727,8 +825,28 @@ def format_server_details(server: MCPServerInfo) -> str:
         if server.transport:
             output.append(f'transport = "{server.transport}"')
         if server.headers:
+            from .imports import _CREDENTIAL_NAME_RE, _mask_value
+
+            if any(
+                _CREDENTIAL_NAME_RE.search(name)
+                or name.casefold() not in server.public_headers
+                for name in server.headers
+            ):
+                output.append(
+                    "# Replace masked header values (*** or Bearer ***) before use."
+                )
             headers = tomlkit.inline_table()
-            headers.update(server.headers)
+            headers.update(
+                {
+                    # Mask credential names, and any header the registry did not
+                    # explicitly declare public (isSecret: false).
+                    name: _mask_value(value)
+                    if _CREDENTIAL_NAME_RE.search(name)
+                    or name.casefold() not in server.public_headers
+                    else value
+                    for name, value in server.headers.items()
+                }
+            )
             output.append(f"headers = {headers.as_string()}")
         output.append("```")
 

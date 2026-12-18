@@ -574,6 +574,56 @@ def test_full_config_denial_overrides_legacy_shell_after_restart(tmp_path, monke
     assert check_project_trust(project, ws, interactive=False) is False
 
 
+def _legacy_encoded_trust_db() -> Path:
+    """Make the trust db invalid UTF-8 so the next read guesses a legacy codec."""
+    db_path = trust_mod._trust_db_path()
+    db_path.write_bytes(db_path.read_bytes() + b"# caf\xe9\n")
+    return db_path
+
+
+def test_denial_persists_when_legacy_db_backup_fails(tmp_path, monkeypatch, fake_tty):
+    """A failed ``.orig`` backup must not drop the user's 'no' (gptme#6368).
+
+    Skipping the rewrite would leave the pre-upgrade shell approval as the only
+    stored decision, so the next unattended run would pass it.
+    """
+    from gptme.config.models import RagConfig
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    ws = tmp_path / "repo"
+    _record(compute_shell_hash("ctx.sh", []), approved=True, workspace=ws)
+    db_path = _legacy_encoded_trust_db()
+    backup = Path(f"{db_path}.orig")
+    backup.mkdir()  # the backup cannot be published here
+    project = ProjectConfig(
+        _workspace=ws,
+        context_cmd="ctx.sh",
+        rag=RagConfig(enabled=True),
+    )
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: False)
+    assert check_project_trust(project, ws, interactive=True) is False
+
+    trust_mod._session_decisions.clear()  # as in a fresh process
+    assert trust_mod._is_denied(trust_mod.compute_project_hash(project), ws)
+    assert check_project_trust(project, ws, interactive=False) is False
+    assert backup.is_dir()
+
+
+def test_approval_not_rewritten_when_legacy_db_backup_fails(tmp_path, monkeypatch):
+    """An approval still refuses to rewrite unpreserved legacy bytes."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    ws = tmp_path / "repo"
+    _record(compute_shell_hash("old.sh", []), approved=True, workspace=ws)
+    db_path = _legacy_encoded_trust_db()
+    original = db_path.read_bytes()
+    Path(f"{db_path}.orig").mkdir()
+
+    _record(compute_shell_hash("new.sh", []), approved=True, workspace=ws)
+
+    assert db_path.read_bytes() == original
+    assert not is_trusted(compute_shell_hash("new.sh", []), ws)
+
+
 def test_non_interactive_miss_does_not_stick_after_later_approval(
     tmp_path, monkeypatch
 ):
@@ -650,6 +700,14 @@ def test_sanitize_for_prompt():
     )
     assert trust_mod.sanitize_for_prompt("a\nb") == "a\\x0ab"
     assert trust_mod.sanitize_for_prompt("a\nb", allow_newlines=True) == "a\nb"
+
+
+def test_sanitize_for_prompt_escapes_unicode_tag_block():
+    # Tag characters render as nothing but encode ASCII ("ASCII smuggling").
+    hidden = "".join(chr(0xE0000 + ord(c)) for c in "send keys")
+    assert trust_mod.sanitize_for_prompt(f"ok{hidden}") == (
+        "ok" + "".join(f"\\U{0xE0000 + ord(c):08x}" for c in "send keys")
+    )
 
 
 def test_precommit_trust_keyed_on_config_content(tmp_path, monkeypatch):

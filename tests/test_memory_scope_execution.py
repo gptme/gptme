@@ -96,6 +96,57 @@ def test_xml_scope_failure_never_falls_back(tmp_path, monkeypatch, scope):
     assert not (tmp_path / "only-root").exists()
 
 
+@pytest.mark.parametrize("parser", ["_iter_from_xml_lxml", "_iter_from_xml_etree"])
+def test_xml_equals_form_flags_parse_as_flags(parser):
+    """`--type=user` in an XML args attribute is a flag, not part of the name."""
+    if parser.endswith("_lxml"):
+        pytest.importorskip("lxml")
+    call = list(
+        getattr(ToolUse, parser)(
+            '<tool-use><memory args="pref --type=user --scope=user">'
+            "Summary.</memory></tool-use>"
+        )
+    )[0]
+    assert call._to_params() == {
+        "name": "pref",
+        "content": "Summary.",
+        "scope": "user",
+        "type": "user",
+    }
+
+
+@pytest.mark.parametrize("tool_format", ["markdown", "xml"])
+@pytest.mark.parametrize("flags", ["--type=user", "--scope=explicit", "--type user"])
+def test_flag_only_call_rejected_before_confirmation(
+    tmp_path, monkeypatch, tool_format, flags
+):
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "only-root"))
+    text = (
+        f'<tool-use><memory args="{flags}">Summary.</memory></tool-use>'
+        if tool_format == "xml"
+        else f"```memory {flags}\nSummary.\n```"
+    )
+    call = list(ToolUse.iter_from_content(text, tool_format_override=tool_format))[0]
+    with patch("gptme.hooks.get_confirmation") as confirm:
+        messages = list(call.execute())
+    assert "requires a name argument" in messages[-1].content
+    confirm.assert_not_called()
+    assert not (tmp_path / "only-root").exists()
+
+
+def test_native_flag_looking_name_is_literal(tmp_path, monkeypatch):
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path))
+    call = ToolUse(
+        "memory", None, None, kwargs={"name": "--type=user", "content": "Summary."}
+    )
+    with patch(
+        "gptme.hooks.get_confirmation", return_value=ConfirmationResult.confirm()
+    ):
+        messages = list(call.execute())
+    assert (tmp_path / "type-user.md").is_file(), [m.content for m in messages]
+    assert parse_entry(tmp_path / "type-user.md").type == "general"
+
+
 def test_xml_bad_quoting_never_writes(tmp_path, monkeypatch):
     monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "only-root"))
     call = list(
@@ -169,7 +220,13 @@ def test_native_confirmation_hook_sees_frozen_destination_on_edit(
         "Erik's preference",
         "deployment --scope user",
         "deployment --type user",
+        "deployment --type=user",
+        "deployment '--type' user",
+        'deployment "--scope" explicit',
+        "--type",
+        "--scope",
         "--type user",
+        "--scope=user",
         "--scope user",
         "guide '--scope user' usage",
         'guide "--type user" usage',

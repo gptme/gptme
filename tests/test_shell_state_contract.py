@@ -12,8 +12,11 @@ from gptme.tools.shell_background import reset_background_jobs, start_background
 
 def test_shell_guidance_explains_explicit_background_isolation() -> None:
     assert "Python parent's cwd and environment" in instructions
-    assert "Do not rely on prior foreground `cd`" in instructions
-    assert "workspace/server sessions keep it separate" in instructions
+    assert "Do not rely on prior foreground `cd` for a separate background shell" in (
+        instructions
+    )
+    assert "workspace/server sessions" not in instructions
+    assert "Between server requests" not in instructions
     assert "automatic promotion" in instructions
     assert "Bash `&`" in instructions
     background = next(p for p in tool.parameters if p.name == "background")

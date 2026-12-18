@@ -6,6 +6,7 @@ import time
 import zlib
 from bisect import bisect_right
 from collections.abc import Callable, Generator, Iterable
+from contextlib import contextmanager
 from dataclasses import replace
 from functools import wraps
 from pathlib import Path
@@ -80,7 +81,7 @@ _ALWAYS_THINKING_MODELS: frozenset[str] = frozenset(
     {"claude-opus-5-5", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2"}
 )
 _ADAPTIVE_THINKING_MODELS: frozenset[str] = _ALWAYS_THINKING_MODELS | frozenset(
-    {"claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5-5"}
+    {"claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5-5", "claude-haiku-5-5"}
 )
 
 if TYPE_CHECKING:
@@ -107,6 +108,21 @@ _is_proxy: bool = False
 # Thread-local absolute deadline for thread-mode subagent requests. The absolute
 # value lets each request and retry recompute its shrinking remaining budget.
 _subagent_deadline = threading.local()
+
+# Per-thread opt-out of the native web search tool, so a caller can offer no
+# tools for one request without touching process-wide environment variables.
+_native_web_search_off = threading.local()
+
+
+@contextmanager
+def native_web_search_disabled() -> Generator[None, None, None]:
+    """Skip the native web search tool for requests made by this thread."""
+    previous = getattr(_native_web_search_off, "value", False)
+    _native_web_search_off.value = True
+    try:
+        yield
+    finally:
+        _native_web_search_off.value = previous
 
 
 def set_subagent_request_deadline(deadline: float | None) -> None:
@@ -551,9 +567,15 @@ def _build_thinking_param(
             return {"type": "between_tools"}
         return {"type": "adaptive", "display": "summarized"}
     if not use_thinking:
+        if _matches_model(model, frozenset({"claude-haiku-5-5"})):
+            # Omission enables adaptive thinking; Haiku accepts disabled at
+            # high effort or below (we omit effort when thinking is off).
+            return {"type": "disabled"}
         return None
     if _requires_adaptive_thinking(model):
-        if _matches_model(model, _ALWAYS_THINKING_MODELS):
+        if _matches_model(
+            model, _ALWAYS_THINKING_MODELS | frozenset({"claude-haiku-5-5"})
+        ):
             return {"type": "adaptive", "display": "summarized"}
         return {"type": "adaptive"}
     return {"type": "enabled", "budget_tokens": thinking_budget}
@@ -575,10 +597,21 @@ def _adjust_thinking_budget(
     Always reserves at least _MIN_RESPONSE_TOKENS for the actual response;
     disables thinking entirely when max_tokens is too small to be useful.
 
-    Adaptive-thinking models (Opus 4.7+) have no ``budget_tokens`` constraint —
-    the API allocates tokens internally — so the clamping logic is skipped for them.
+    Adaptive-thinking models (Opus 4.7+) have no ``budget_tokens`` constraint.
+    They skip clamping, except Haiku 5.5 disables thinking for short responses
+    that cannot fit the minimum legacy thinking allowance plus response reserve.
     """
-    if not use_thinking or _requires_adaptive_thinking(model):
+    if not use_thinking:
+        return thinking_budget, use_thinking
+    if _requires_adaptive_thinking(model):
+        # Adaptive thinking has no budget_tokens ceiling. Disable it for
+        # Haiku's short side-task responses instead of letting thought exhaust
+        # the caller's budget before text. Always-thinking models stay on.
+        if (
+            _matches_model(model, frozenset({"claude-haiku-5-5"}))
+            and max_tokens < _MIN_THINKING_BUDGET + _MIN_RESPONSE_TOKENS
+        ):
+            return 0, False
         return thinking_budget, use_thinking
     if thinking_budget < _MIN_THINKING_BUDGET:
         logger.warning(
@@ -629,8 +662,12 @@ def _should_use_thinking(model_meta: ModelMeta, tools: list[ToolSpec] | None) ->
     if _matches_model(model_meta.model, _ALWAYS_THINKING_MODELS):
         return True
 
-    # Support environment variable to override reasoning behavior
-    env_reasoning = os.environ.get(ENV_REASONING)
+    # Support environment variable to override reasoning behavior. Read through
+    # the config, not os.environ: a subagent's context-local reasoning_effort
+    # override must not touch the parent process's or any sibling's setting.
+    from ..config import get_config  # fmt: skip
+
+    env_reasoning = get_config().get_env(ENV_REASONING)
     if env_reasoning and env_reasoning.lower() in ("1", "true", "yes"):
         return True
     if env_reasoning and env_reasoning.lower() in ("0", "false", "no"):
@@ -896,11 +933,15 @@ def _init_anthropic(
             f"Invalid LLM_API_TIMEOUT value: {timeout_str!r}. Must be a valid number."
         ) from parse_err
 
+    # LLM_PROXY_URL is the generic proxy (prefixes anthropic/ on the wire).
+    # ANTHROPIC_BASE_URL is the SDK-native host override and must also work from
+    # config.toml [env], not only os.environ (the SDK never reads gptme config).
+    anthropic_base = proxy_url or config.get_env("ANTHROPIC_BASE_URL")
     _anthropic = Anthropic(
         api_key=api_key,
         # gptme's retry decorators own retries; see retry_policy
         max_retries=SDK_MAX_RETRIES,
-        base_url=proxy_url or None,
+        base_url=anthropic_base or None,
         timeout=timeout,
     )
     _is_proxy = proxy_url is not None
@@ -1161,6 +1202,13 @@ def chat(
         model,
         _served_model_of(response),
     )
+    if response.stop_reason in _TRUNCATED_STOP_REASONS:
+        logger.warning(
+            "Anthropic response ended with stop_reason=%s; output may be truncated",
+            response.stop_reason,
+        )
+        metadata = metadata or {"model": model}
+        metadata["incomplete"] = True
 
     parsed_block = []
     for block in content:
@@ -1509,7 +1557,7 @@ def _stream_with_client(
         yield "".join(native_pending)
 
     # Return the captured metadata (accessible via StopIteration.value)
-    return _stamp_served_model(
+    metadata = _stamp_served_model(
         _stamp_reasoning_effort(
             captured_metadata,
             model,
@@ -1518,6 +1566,14 @@ def _stream_with_client(
         model,
         served_model,
     )
+    if stop_reason in _TRUNCATED_STOP_REASONS:
+        logger.warning(
+            "Anthropic stream ended with stop_reason=%s; output may be truncated",
+            stop_reason,
+        )
+        metadata = metadata or {"model": model}
+        metadata["incomplete"] = True
+    return metadata
 
 
 def _thinking_checksum(thinking: str) -> str:
@@ -1539,6 +1595,8 @@ def _thinking_footer(signature: str, thinking: str) -> str:
 
 def _extract_thinking_content(
     content: str | list,
+    *,
+    leading_unsigned: bool = True,
 ) -> tuple[list[tuple[str, str]], str]:
     """Extract thinking content from <think>/<thinking> tags.
 
@@ -1546,6 +1604,10 @@ def _extract_thinking_content(
     Also extracts the embedded ``<!-- think-sig: ... -->`` signature comment
     that is injected by ``chat()`` and ``stream()`` to preserve the Anthropic
     thinking-block signature across message serialisation.
+
+    A leading unsigned ``<think>`` span is treated as reasoning when
+    ``leading_unsigned`` is True. Display callers such as ``/btw`` pass False
+    so a literal tag example that starts the answer is not deleted.
 
     Returns:
         Tuple of (thinking_blocks, remaining_content_without_tags) where
@@ -1715,7 +1777,7 @@ def _extract_thinking_content(
         if match:
             # Remove only the framing newline, never strip signed whitespace.
             block, signature = match.group(2) or "", match.group(3).strip()
-        elif leading and (match := unsigned_block(opener.start())):
+        elif leading_unsigned and leading and (match := unsigned_block(opener.start())):
             block, signature = match.group(2).strip(), ""
         else:
             search_from = opener.end()
@@ -2127,7 +2189,9 @@ def _prepare_messages_for_api(
     tools_dict = [_spec2tool(tool) for tool in tools] if tools else None
 
     # Add native web search tool if enabled
-    web_search_enabled = os.environ.get("GPTME_ANTHROPIC_WEB_SEARCH", "").lower() in (
+    web_search_enabled = not getattr(
+        _native_web_search_off, "value", False
+    ) and os.environ.get("GPTME_ANTHROPIC_WEB_SEARCH", "").lower() in (
         "1",
         "true",
         "yes",

@@ -1,4 +1,5 @@
-from .evaluate import run_swebench_evaluation
+from typing import TYPE_CHECKING, Any
+
 from .info import SWEBenchInfo
 from .utils import (
     KEY_INSTANCE_ID,
@@ -12,6 +13,9 @@ from .utils import (
     setup_swebench_repo,
     write_predictions_jsonl,
 )
+
+if TYPE_CHECKING:
+    from .evaluate import run_swebench_evaluation
 
 __all__ = [
     "load_instances",
@@ -27,3 +31,18 @@ __all__ = [
     "KEY_MODEL",
     "KEY_PATCH",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    # PEP 562: .evaluate imports gptme.eval.agents (-> llm, tools, httpx; ~290 ms),
+    # which gptme-eval-swebench --help and the utils/info users do not need.
+    if name == "run_swebench_evaluation":
+        from .evaluate import run_swebench_evaluation
+
+        globals()[name] = run_swebench_evaluation
+        return run_swebench_evaluation
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))

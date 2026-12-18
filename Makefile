@@ -59,12 +59,14 @@ validate-release-package: ## Verify built packages contain required runtime asse
 # `-n 16` on the 4-vCPU ubuntu-latest runner spent ~10 min collecting before the
 # first test ran. `auto` = one worker per CPU. Override: make test PYTEST_WORKERS=16
 PYTEST_WORKERS ?= auto
+PYTEST_TARGETS ?= ${SRCDIRS}
+JUNIT_XML ?= junit.xml
 
 # Keep perf tests out of xdist because worker contention distorts timings.
 test: ## Run fast tests
 	@# if SLOW is not set, pass `-m "not slow"` to skip slow tests
-	uv run pytest ${SRCDIRS} -v --log-level INFO --durations=5 \
-		$(if $(NO_COVERAGE),,--cov=gptme --cov-report=xml --cov-report=term-missing --cov-report=html) --junitxml=junit.xml \
+	uv run pytest ${PYTEST_TARGETS} -v --log-level INFO --durations=5 \
+		$(if $(NO_COVERAGE),,--cov=gptme $(if $(COV_CONFIG),--cov-config=$(COV_CONFIG),) $(if $(NO_COV_REPORT),--cov-report=,--cov-report=xml --cov-report=term-missing $(if $(CI),,--cov-report=html))) --junitxml=$(JUNIT_XML) \
 		-n $(PYTEST_WORKERS) \
 		-m "$(if $(SLOW),$(if $(EVAL),not perf,not eval and not perf),not slow and not eval and not perf)" \
 		--timeout 60 --retries 2 --retry-delay 5 \
@@ -148,6 +150,7 @@ docs: docs/conf.py docs/*.rst docs/.clean check-rst
 	fi
 	uv run make -C docs html SPHINXOPTS="-W --keep-going"
 	uv run python scripts/docs_structure.py docs/_build/html --check
+	uv run python scripts/check_docs_assets.py docs/_build/html
 
 docs-structure: ## Show the built docs' sidebar navigation with each page's headings
 	uv run python scripts/docs_structure.py docs/_build/html --headings
@@ -175,6 +178,7 @@ site-assemble: site-next docs
 	cp -a site/next/dist/. site/dist/
 	cp -a docs/_build/html site/dist/docs
 	cp site/downloads.html site/dist/downloads/index.html
+	python3 scripts/build_releases_json.py site/dist/downloads/releases.json
 	cp site/badge.svg site/dist/badge.svg
 	mkdir -p site/dist/media
 	cp -a media/. site/dist/media/
@@ -388,6 +392,10 @@ bench-startup:  ## Benchmark startup time (import + full start/exit cycle)
 		-n "gptme --help" "$$VENV/bin/gptme --help" \
 		-n "full start/exit cycle" "$$VENV/bin/gptme '/exit' < /dev/null" \
 	|| "$$VENV/bin/gptme" '/exit' < /dev/null || exit 1
+
+bench-headless:  ## Benchmark a headless tool turn against a local streaming stub
+	@VENV=$$(uv run python -c "import sys, os; print(os.path.dirname(os.path.dirname(sys.executable)))") && \
+	"$$VENV/bin/python" scripts/bench_headless_tool_turn.py --samples 5 --output headless.json
 
 help:  ## Show this help message
 	@echo $(MAKEFILE_LIST)

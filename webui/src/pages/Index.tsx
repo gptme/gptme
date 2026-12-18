@@ -1,8 +1,8 @@
 import { type FC } from 'react';
-import { useParams } from 'react-router-dom';
+import { useLocation, useParams } from 'react-router-dom';
 import { MenuBar } from '@/components/MenuBar';
 import MainLayout from '@/components/MainLayout';
-import { decodeRouteParam } from '@/utils/routes';
+import { chatConversationIdFromPathname } from '@/utils/routes';
 
 interface Props {
   className?: string;
@@ -10,7 +10,11 @@ interface Props {
 
 const Index: FC<Props> = () => {
   const { id } = useParams<{ id?: string }>();
-  const conversationId = decodeRouteParam(id);
+  const { pathname } = useLocation();
+  // Read the id from the raw pathname: the router's `id` param is already
+  // decoded and has `%2F` rewritten to `/`, which corrupts ids containing a
+  // literal `%XX` sequence.
+  const conversationId = id ? (chatConversationIdFromPathname(pathname) ?? id) : undefined;
 
   return (
     <div className="flex h-dvh flex-col">

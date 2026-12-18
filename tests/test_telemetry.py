@@ -134,7 +134,7 @@ def respond(request):
 # Any accidental provider/collector traffic fails even during shutdown.
 with (
     patch("socket.socket.connect", side_effect=AssertionError("Unexpected network")) as connect,
-    patch("opentelemetry.exporter.otlp.proto.http.trace_exporter.OTLPSpanExporter",
+    patch("gptme.util._telemetry_privacy.ErrorSafeOTLPSpanExporter",
           return_value=exporter),
     patch("opentelemetry.sdk.trace.export.BatchSpanProcessor",
           side_effect=lambda exporter, **kwargs: SimpleSpanProcessor(exporter)),
@@ -376,6 +376,18 @@ def test_calculate_llm_cost_resolves_anthropic_short_alias():
     assert alias_cost == pytest.approx(dated_cost)
 
 
+@pytest.mark.parametrize(
+    ("provider", "expected"), [("openai", 0.01), ("openai-subscription", 0.0)]
+)
+def test_gpt_6_1_sol_cached_input_cost(provider: str, expected: float) -> None:
+    """Sol cache reads cost $0.10/MTok on the API and zero extra on subscription."""
+    from gptme.telemetry import _calculate_llm_cost
+
+    assert _calculate_llm_cost(
+        provider, "gpt-6.1-sol", cache_read_tokens=100_000
+    ) == pytest.approx(expected)
+
+
 @pytest.mark.parametrize("model", ["claude-fable-5-1", "claude-fable-5-1-20260901"])
 def test_calculate_llm_cost_fable51_cache_read_price(model: str):
     """Fable 5.1 reads cached input at $0.25/MTok, with unchanged writes."""
@@ -410,7 +422,9 @@ def test_calculate_llm_cost_fully_cached_fable51(output_tokens: int):
     [
         ("anthropic", "claude-fable-5", 0.043),
         ("anthropic", "claude-haiku-4-5", 0.0043),
+        ("openrouter", "anthropic/claude-haiku-4-5", 0.0043),
         ("openai", "gpt-4o", 0.00725),
+        ("anthropic", "openai/gpt-4o", 0.00725),
     ],
 )
 def test_calculate_llm_cost_default_cache_prices(
@@ -426,6 +440,43 @@ def test_calculate_llm_cost_default_cache_prices(
         output_tokens=100,
         cache_creation_tokens=2000,
         cache_read_tokens=3000,
+    ) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("provider", ["sample", "myllm"])
+@pytest.mark.parametrize(
+    ("price_input", "price_cache_read", "expected"),
+    [(3.0, None, 0.15), (3.0, 0.0, 0.0), (3.0, 0.3, 0.03), (0.0, None, 0.0)],
+)
+def test_calculate_llm_cost_namespaced_provider_cache_default(
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    price_input: float,
+    price_cache_read: float | None,
+    expected: float,
+) -> None:
+    """Priced providers share the cache fallback; explicit rates still win."""
+    from gptme.llm.models.types import ModelMeta
+    from gptme.telemetry import _calculate_llm_cost
+
+    meta = ModelMeta(
+        provider="unknown",
+        model=f"{provider}/priced-model",
+        context=128_000,
+        price_input=price_input,
+        price_cache_read=price_cache_read,
+    )
+
+    def get_model(name: str) -> ModelMeta:
+        assert name == meta.model
+        return meta
+
+    monkeypatch.setattr("gptme.llm.models.get_model", get_model)
+    assert _calculate_llm_cost(
+        provider=provider,
+        model="priced-model",
+        input_tokens=0,
+        cache_read_tokens=100_000,
     ) == pytest.approx(expected)
 
 

@@ -21,8 +21,10 @@ from ..config.trust import sanitize_for_prompt
 from ..config.user import load_user_config
 from ..credentials import get_stored_mcp_secrets
 from .registry import (
+    _HEADER_NAME,
     is_concrete_registry_url,
     package_command,
+    remote_variables,
     select_package,
     substitute_template,
 )
@@ -170,7 +172,7 @@ def plan_from_url(url: str, headers: tuple[str, ...], name: str) -> ConnectorPla
     for header in headers:
         key, sep, value = header.partition("=")
         key = key.strip()
-        if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", key):
+        if not _HEADER_NAME.fullmatch(key):
             # not echoed back: a mistyped option may hold the secret itself
             raise ConnectorError("--header expects NAME=VALUE (or NAME to be asked)")
         # A value given on the command line is already known: ask nothing.
@@ -193,13 +195,30 @@ def plan_from_registry(
     )
 
 
+def _spec_required(spec: dict[str, Any], definitions: dict[str, Any]) -> bool:
+    """Whether a declared header/env var, or any of its variables, is required."""
+    return bool(spec.get("isRequired")) or any(
+        isinstance(variable, dict) and variable.get("isRequired")
+        for variable in definitions.values()
+    )
+
+
 def _input_for(kind: str, spec: dict[str, Any], plan: ConnectorPlan) -> None:
     """Sort one declared header/env var into published values or inputs."""
     name = spec.get("name")
-    if not isinstance(name, str) or not name:
-        return
     definitions = spec.get("variables")
     definitions = definitions if isinstance(definitions, dict) else {}
+    if kind == "headers" and (
+        not isinstance(name, str) or not _HEADER_NAME.fullmatch(name)
+    ):
+        # Match discovery (registry._remote_headers): a header gptme cannot
+        # send (including a missing or empty name) refuses the server only
+        # when it is required.
+        if _spec_required(spec, definitions):
+            raise ConnectorError("Header name has characters not allowed there")
+        return
+    if not isinstance(name, str) or not name:
+        return
     template = spec.get("value")
     if not isinstance(template, str) and not spec.get("isSecret"):
         # a secret's "default" is a placeholder such as "your-key-here"
@@ -218,10 +237,18 @@ def _input_for(kind: str, spec: dict[str, Any], plan: ConnectorPlan) -> None:
         return match.group(0) if default is None else str(default)
 
     template = _PLACEHOLDER.sub(fill_default, template)
+    required = _spec_required(spec, definitions)
+    if kind == "headers":
+        # Published values and template literals bypass SecretInput.resolve,
+        # but must meet the same checks before they can reach config.toml.
+        try:
+            SecretInput(kind, name, template, {})._checked(template)
+        except ConnectorError:
+            if required:
+                raise
+            # Match discovery: an unusable optional value can be omitted.
+            return
     variables = list(dict.fromkeys(_PLACEHOLDER.findall(template)))
-    required = bool(spec.get("isRequired")) or any(
-        definition(v).get("isRequired") for v in definitions
-    )
     secret = spec.get("isSecret")
     if template.strip() and not variables:
         getattr(plan, kind)[name] = template
@@ -307,10 +334,9 @@ def _plan_remote(
         if isinstance(r, dict)
         and r.get("type") == info.transport
         and isinstance(r.get("url"), str)
-        and substitute_template(r["url"], r.get("variables"))[0] == info.url
+        and substitute_template(r["url"], remote_variables(r))[0] == info.url
     )
-    definitions = remote.get("variables")
-    definitions = definitions if isinstance(definitions, dict) else {}
+    definitions = remote_variables(remote)
     values: dict[str, str] = {}
     url = remote["url"]
     for variable in dict.fromkeys(_PLACEHOLDER.findall(url)):

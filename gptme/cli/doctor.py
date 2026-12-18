@@ -37,7 +37,11 @@ from ..config import (
     get_model_source_origin,
     resolve_model_source,
 )
-from ..credentials import STORED_CREDENTIALS_SOURCE, get_stored_api_key
+from ..credentials import (
+    STORED_CREDENTIALS_SOURCE,
+    get_credentials_dir,
+    get_stored_api_key,
+)
 from ..info import get_config_info, get_installed_extras
 from ..llm import (
     PROVIDER_API_KEYS,
@@ -224,8 +228,7 @@ def _oauth_token_expiry(provider: str) -> tuple[float | None, bool]:
     if provider != "openai-subscription":
         return None, False
 
-    config_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    candidates = [config_dir / "gptme" / "oauth" / "openai_subscription.json"]
+    candidates = [get_credentials_dir() / "oauth" / "openai_subscription.json"]
 
     for path in candidates:
         if not path.exists():
@@ -1046,9 +1049,19 @@ def _check_permissions(verbose: bool = False) -> list[CheckResult]:
     results = []
     from ..dirs import get_logs_dir
 
-    # Check logs directory
-    logs_dir = get_logs_dir()
-    if logs_dir.exists():
+    # Check logs directory (create=False: a diagnostic must not crash, or create
+    # directories, while looking at a broken environment)
+    logs_dir = get_logs_dir(create=False)
+    if (logs_dir.exists() or logs_dir.is_symlink()) and not logs_dir.is_dir():
+        results.append(
+            CheckResult(
+                name="Permissions: Logs",
+                status=CheckStatus.ERROR,
+                message="Logs path exists but is not a directory",
+                fix_hint=f"Remove or move {logs_dir}",
+            )
+        )
+    elif logs_dir.exists():
         if os.access(logs_dir, os.W_OK):
             results.append(
                 CheckResult(
@@ -1068,14 +1081,32 @@ def _check_permissions(verbose: bool = False) -> list[CheckResult]:
                 )
             )
     else:
-        # Will be created on first use
-        results.append(
-            CheckResult(
-                name="Permissions: Logs",
-                status=CheckStatus.OK,
-                message="Logs directory will be created on first use",
-            )
+        # Will be created on first use, if the nearest existing parent allows it
+        parent = next(
+            (p for p in logs_dir.parents if p.exists() or p.is_symlink()), None
         )
+        if (
+            parent is None
+            or not parent.is_dir()
+            or not os.access(parent, os.W_OK | os.X_OK)
+        ):
+            results.append(
+                CheckResult(
+                    name="Permissions: Logs",
+                    status=CheckStatus.ERROR,
+                    message="Logs directory cannot be created",
+                    fix_hint=f"{parent or logs_dir} is not a writable directory; "
+                    "fix its permissions or set GPTME_LOGS_HOME / XDG_DATA_HOME",
+                )
+            )
+        else:
+            results.append(
+                CheckResult(
+                    name="Permissions: Logs",
+                    status=CheckStatus.OK,
+                    message="Logs directory will be created on first use",
+                )
+            )
 
     # Check config directory
     config_dir = Path(config_path).parent
@@ -1709,10 +1740,30 @@ def _check_mcp_stdio_server(
     # Check if the command binary exists
     cmd_path = shutil.which(command)
     if cmd_path:
-        details = None
-        if verbose:
-            args_str = " ".join(server_config.args) if server_config.args else ""
-            details = f"{cmd_path} {args_str}".strip()
+        from ..mcp.pinning import unpinned_reason
+
+        pin_reason = unpinned_reason(server_config)
+        if pin_reason:
+            # Source args can carry credentials; show only the resolved binary.
+            return [
+                CheckResult(
+                    name=f"MCP: {server_config.name}",
+                    status=CheckStatus.WARNING,
+                    message=(
+                        f"Launch source pins not verified ({pin_reason}); "
+                        "installs, cache refreshes or pulls may resolve different code "
+                        "(server not started)"
+                    ),
+                    fix_hint=(
+                        "Pin an exact version (e.g. pkg==1.2.3 for uvx, pkg@1.2.3 "
+                        "for npx, image@sha256:... for docker) and update it "
+                        "deliberately. See docs: MCP > Pinning and updating servers"
+                    ),
+                    details=cmd_path if verbose else None,
+                )
+            ]
+        # Args can carry credentials (tokens, -e SECRET=...); show only the binary.
+        details = cmd_path if verbose else None
         return [
             CheckResult(
                 name=f"MCP: {server_config.name}",
@@ -1983,8 +2034,21 @@ def _check_plugins(verbose: bool = False) -> list[CheckResult]:
                             finding.verdict() for finding in security_scan.findings
                         ],
                         fix_hint=(
-                            f"Remove or audit the package providing {ep_name!r} "
-                            "before loading it"
+                            (
+                                f"The scan of {ep_name!r} exceeded its fixed work "
+                                "budget, so its source was not fully inspected; "
+                                "there is no setting to raise the budget. Reduce "
+                                "repeated open(/write( calls in the package, or "
+                                "remove it"
+                            )
+                            if all(
+                                finding.category == "scan-budget"
+                                for finding in security_scan.findings
+                            )
+                            else (
+                                f"Remove or audit the package providing {ep_name!r} "
+                                "before loading it"
+                            )
                         ),
                     )
                 )

@@ -39,7 +39,7 @@ The idea is to later make this into a timeline similar to the one for `ActivityW
       which also renders the stargazers chart above.
     - Bob's personal month-by-month timeline, which covers his contributions rather than gptme releases, is separate:
       TimeToBuildBob/TimeToBuildBob.github.io _data/timeline.yml, rendered at
-      https://timetobuildbob.github.io/timeline/ and into the TimeToBuildBob GitHub profile README.
+      https://timetobuildbob.com/timeline/ and into the TimeToBuildBob GitHub profile README.
 
 Unreleased
 ----------

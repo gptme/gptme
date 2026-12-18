@@ -3,6 +3,7 @@ import { act, render, renderHook, screen, fireEvent, waitFor } from '@testing-li
 import { InlineElicitation } from '@/components/InlineElicitation';
 import { useApi } from '@/contexts/ApiContext';
 import { getClientForServer } from '@/stores/serverClients';
+import { serverRegistry$ } from '@/stores/servers';
 import {
   conversations$,
   initConversation,
@@ -1727,6 +1728,35 @@ describe('useConversation', () => {
     }
   });
 
+  it('sends every message when three quick sends race a slow POST', async () => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.needsInitialStep.set(false);
+    conv$.data.log.set([]);
+    let releaseFirst!: () => void;
+    sendMessageApi
+      .mockImplementationOnce(() => new Promise<void>((resolve) => (releaseFirst = resolve)))
+      .mockResolvedValue(undefined);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+
+    let sendA!: Promise<void>;
+    let sendB!: Promise<void>;
+    let sendC!: Promise<void>;
+    await act(async () => {
+      sendA = result.current.sendMessage({ message: 'A' });
+      sendB = result.current.sendMessage({ message: 'B' });
+      sendC = result.current.sendMessage({ message: 'C' });
+      releaseFirst();
+      await Promise.all([sendA, sendB, sendC]);
+    });
+
+    const posted = sendMessageApi.mock.calls.map((call) => call[1].content);
+    const contents = conv$.data.log.get().map((message) => message.content);
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(posted).toEqual(['A', 'B', 'C']);
+    expect(contents).toEqual(['A', 'B', 'C']);
+  });
+
   it('does not start generation when Stop races a successful save', async () => {
     conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
     let finishSave: () => void = () => {};
@@ -1747,6 +1777,29 @@ describe('useConversation', () => {
     });
     expect(step).not.toHaveBeenCalled();
     expect(sendMessageApi).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps queued sends canceled if the Stop request fails', async () => {
+    conversations$.get('chat-placeholder')!.needsInitialStep.set(false);
+    let releaseFirst!: () => void;
+    sendMessageApi.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (releaseFirst = resolve))
+    );
+    interruptGenerationApi.mockRejectedValueOnce(new Error('Offline'));
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+
+    await act(async () => {
+      const sendA = result.current.sendMessage({ message: 'A' });
+      const sendB = result.current.sendMessage({ message: 'B' });
+      await result.current.interruptGeneration();
+      expect(primaryClient.refreshEventState).toHaveBeenCalledTimes(1);
+      releaseFirst();
+      await Promise.all([sendA, sendB]);
+    });
+
+    expect(sendMessageApi.mock.calls.map(([, message]) => message.content)).toEqual(['A']);
+    expect(step).not.toHaveBeenCalled();
   });
 
   it('keeps retry state across hook instances and preserves ordinary successful send', async () => {
@@ -2440,6 +2493,44 @@ describe('useConversation', () => {
     // 2: old rerun re-interrupts leftover auto-confirm tools before the edit steps
     // Late onMessageStart belongs to the edit, so it must not interrupt again.
     expect(interruptGenerationApi).toHaveBeenCalledTimes(2);
+  });
+
+  it('updates implicit ownership when startup switches the primary server', async () => {
+    const previousActiveServer = serverRegistry$.activeServerId.peek();
+    const connected$ = observable(false);
+    let client = primaryClient;
+    mockedUseApi.mockReturnValue({
+      getClient: () => client,
+      isConnected$: connected$,
+    } as any);
+    const fleetClient = makeClient(jest.fn().mockResolvedValue(undefined));
+    fleetClient.getConversation.mockResolvedValue({
+      id: 'startup-chat',
+      name: 'Fleet chat',
+      log: [],
+      logfile: 'startup-chat',
+      branches: {},
+      workspace: '.',
+    });
+    initConversation('startup-chat');
+    serverRegistry$.activeServerId.set('local');
+    const { rerender, unmount } = renderHook(() => useConversation('startup-chat'));
+    try {
+      expect(conversations$.get('startup-chat')!.serverId.get()).toBe('local');
+      act(() => {
+        client = fleetClient;
+        serverRegistry$.activeServerId.set('fleet');
+        connected$.set(true);
+      });
+      rerender();
+      await waitFor(() =>
+        expect(conversations$.get('startup-chat')!.data.name.get()).toBe('Fleet chat')
+      );
+      expect(conversations$.get('startup-chat')!.serverId.get()).toBe('fleet');
+    } finally {
+      unmount();
+      serverRegistry$.activeServerId.set(previousActiveServer);
+    }
   });
 
   it('ignores a previous owner’s delayed load after switching the same ID to another server', async () => {

@@ -238,6 +238,40 @@ files = ["{(workspace / "SOUL.md").as_posix()}", "{(outside / "secret.txt").as_p
     assert not any("secret.txt" in f for f in attached)
 
 
+@pytest.mark.parametrize("entry", [".", "./", ""])
+def test_directory_prompt_files_entry_is_skipped(tmp_path, caplog, entry):
+    """A ``[prompt].files`` entry naming the workspace itself is skipped (gptme#5979).
+
+    pathlib rejects ``"."`` as a glob with a version-dependent exception
+    (ValueError, IndexError or AttributeError), which made the workspace
+    unstartable. Other entries must still be attached.
+    """
+    import logging
+
+    from gptme.prompts import prompt_workspace
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "SOUL.md").write_text("# Soul")
+    (workspace / "gptme.toml").write_text(
+        f"""
+[prompt]
+files = ["{entry}", "SOUL.md"]
+"""
+    )
+
+    with caplog.at_level(logging.WARNING, logger="gptme.prompts.workspace"):
+        msgs = list(
+            prompt_workspace(
+                workspace, include_user_context=False, include_runtime_context=False
+            )
+        )
+    attached = [str(f) for msg in msgs for f in msg.files]
+
+    assert any(f.endswith("SOUL.md") for f in attached)
+    assert "names a directory, not files" in caplog.text
+
+
 def test_glob_path_traversal_protection(tmp_path):
     """Test that glob patterns cannot traverse outside the workspace.
 
@@ -871,7 +905,6 @@ def test_get_prompt_with_legacy_encoded_agent_file(
             f"ch:{_content_hash(valid_rules)}",
         }
         return
-    assert instructions[0].files == [legacy_agent, valid_agent]
     assert {str(legacy_agent.resolve()), str(valid_agent.resolve())} <= loaded
     expected_sources = {str(valid_agent.resolve()): _content_hash(valid_rules)}
     embedded = enrich_messages_with_context(instructions, workspace)[0]
@@ -880,15 +913,21 @@ def test_get_prompt_with_legacy_encoded_agent_file(
     try:
         legacy_rules = legacy_agent.read_text()
     except UnicodeDecodeError:
-        assert embedded.files == [legacy_agent]
+        # No reader can decode it, so it is embedded escaped at load instead
+        # of attached by path, and its hash is recorded (gptme#5811).
+        captured = legacy_agent.read_text(errors="backslashreplace")
+        assert instructions[0].files == [valid_agent]
+        assert embedded.files == []
+        assert captured in embedded.content
+        expected_hashes.add(f"ch:{_content_hash(captured)}")
+        expected_sources[str(legacy_agent.resolve())] = _content_hash(captured)
     else:
         # A locale that can decode the file should still embed and hash its text.
         assert embedded.files == []
         assert legacy_rules in embedded.content
         expected_hashes.add(f"ch:{_content_hash(legacy_rules)}")
         expected_sources[str(legacy_agent.resolve())] = _content_hash(legacy_rules)
-    # Server mode rebuilds the loaded set from this metadata (gptme#5657);
-    # only files decodable in the current locale have a hash to record.
+    # Server mode rebuilds the loaded set from this metadata (gptme#5657).
     assert instructions[0].metadata is not None
     assert (
         instructions[0].metadata.get("startup_agent_instructions") == expected_sources

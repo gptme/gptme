@@ -64,12 +64,13 @@ jest.mock('@/utils/notifications', () => ({
 }));
 
 function ExistingComposer() {
-  const { sendMessage } = useConversation('upload-existing');
+  const { sendMessage, interruptGeneration } = useConversation('upload-existing');
   return (
     <ChatInput
       conversationId="upload-existing"
       autoFocus$={observable(false)}
       onSend={(message, options) => sendMessage({ message, options })}
+      onInterrupt={interruptGeneration}
     />
   );
 }
@@ -332,6 +333,40 @@ it('keeps a new-chat attachment draft locked until message persistence finishes'
   await waitFor(() => expect(input).not.toBeDisabled());
   expect(input).toHaveValue('');
   expect(screen.queryByText('one.txt')).not.toBeInTheDocument();
+});
+
+it('does not send a canceled composer message after Stop and a fresh send', async () => {
+  let onMessageStart!: () => void;
+  jest.spyOn(mockClient, 'subscribeToEvents').mockImplementation(async (_id, callbacks) => {
+    onMessageStart = callbacks.onMessageStart;
+    callbacks.onConnected?.();
+  });
+  let releaseFirst!: () => void;
+  const post = jest
+    .spyOn(mockClient, 'sendMessage')
+    .mockImplementationOnce(() => new Promise<void>((resolve) => (releaseFirst = resolve)))
+    .mockResolvedValue(undefined);
+  const interrupt = jest.spyOn(mockClient, 'interruptGeneration').mockResolvedValue(undefined);
+  render(<ExistingComposer />);
+  await waitFor(() => expect(onMessageStart).toBeDefined());
+  const input = screen.getByRole('textbox', { name: 'Chat message' });
+  const send = (text: string) => {
+    fireEvent.change(input, { target: { value: text } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+  };
+
+  send('A');
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  send('B');
+  act(() => onMessageStart());
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Stop generation' }));
+  });
+  expect(interrupt).toHaveBeenCalledTimes(1);
+  send('C');
+  expect(post.mock.calls.map(([, message]) => message.content)).toEqual(['A']);
+  await act(async () => releaseFirst());
+  expect(post.mock.calls.map(([, message]) => message.content)).toEqual(['A', 'C']);
 });
 
 it('sends the next queued message when a failed head upload is discarded', async () => {
@@ -620,6 +655,35 @@ it('does not accept dropped files or removal while the submitted upload owns the
   await act(async () => {
     resolveUpload({ files: [{ path: 'attachments/A.txt' }] });
   });
+});
+
+it('revokes attachment preview URLs still pending when the composer unmounts', () => {
+  // jsdom does not implement object URLs — stub them for this test only.
+  const originalCreate = URL.createObjectURL;
+  const originalRevoke = URL.revokeObjectURL;
+  const create = jest.fn(() => 'blob:preview-a');
+  const revoke = jest.fn();
+  URL.createObjectURL = create;
+  URL.revokeObjectURL = revoke;
+  try {
+    const { container, unmount } = render(<ExistingComposer />);
+    const image = new File(['x'], 'a.png', { type: 'image/png' });
+    fireEvent.change(container.querySelector('input[type="file"]')!, {
+      target: { files: [image, new File(['y'], 'b.txt', { type: 'text/plain' })] },
+    });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith(image);
+    expect(screen.getByText('a.png')).toBeInTheDocument();
+    expect(revoke).not.toHaveBeenCalled();
+
+    unmount();
+
+    expect(revoke).toHaveBeenCalledTimes(1);
+    expect(revoke).toHaveBeenCalledWith('blob:preview-a');
+  } finally {
+    URL.createObjectURL = originalCreate;
+    URL.revokeObjectURL = originalRevoke;
+  }
 });
 
 it('hands a new-chat rejected POST to existing message Retry without uploading again', async () => {

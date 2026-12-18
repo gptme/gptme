@@ -767,11 +767,12 @@ class ToolSpec:
     def register_hooks(self) -> None:
         """Register all hooks defined in this tool with the global hook registry."""
         # Avoid circular import
-        from ..hooks import HookType, register_hook
+        from ..hooks import register_hook
+        from ..hooks.registry import registration_hook_type
 
         for hook_name, (hook_type_str, func, priority) in self.hooks.items():
             try:
-                hook_type = HookType(hook_type_str)
+                hook_type = registration_hook_type(hook_type_str)
                 full_hook_name = f"{self.name}.{hook_name}"
                 register_hook(full_hook_name, hook_type, func, priority)
             except (ValueError, KeyError) as e:
@@ -876,13 +877,22 @@ class ToolSpec:
     def get_tool_prompt(self, examples: bool, tool_format: ToolFormat):
         if tool_format == "xml":
             return self._get_tool_prompt_xml(examples, tool_format)
+        instructions = self.get_instructions(tool_format)
+        # Native providers carry this text in their schema description. Only
+        # omit text actually present there: compact overrides and truncation can
+        # leave base instructions (or a distinct short purpose) prompt-only.
+        schema_description = ""
+        if tool_format == "tool" and self.is_runnable:
+            schema_description = truncate_tool_description(
+                self.instructions_format.get("tool") or instructions or self.desc or "",
+                self.name,
+            )
         prompt = ""
-        prompt += f"\n\n## {self.name}"
         if self.desc:
             desc = truncate_tool_description(self.desc, self.name)
-            prompt += f"\n\n**Description:** {desc}"
-        instructions = self.get_instructions(tool_format)
-        if instructions:
+            if desc not in schema_description:
+                prompt += f"\n\n**Description:** {desc}"
+        if instructions and instructions not in schema_description:
             prompt += f"\n\n**Instructions:** {instructions}"
         if examples and (
             examples_content := self.get_examples(
@@ -890,7 +900,9 @@ class ToolSpec:
             ).strip()
         ):
             prompt += f"\n\n### Examples\n\n{examples_content}"
-        return prompt
+        if prompt or tool_format != "tool" or not self.is_runnable:
+            return f"\n\n## {self.name}{prompt}"
+        return ""
 
     def _get_tool_prompt_xml(self, examples: bool, tool_format: ToolFormat):
         """Generate tool prompt with XML-sectioned structure."""
@@ -1138,11 +1150,12 @@ class ToolUse:
                         yield denial
                         return
 
-                    # Play tool sound if enabled
-                    from ..util.sound import get_tool_sound_for_tool, play_tool_sound
+                    # IPython resolves the owning tool of registered helpers
+                    # when it parses the cell for confirmation.
+                    if tool.name != "ipython":
+                        from ..util.sound import play_tool_start
 
-                    if sound_type := get_tool_sound_for_tool(self.tool):
-                        play_tool_sound(sound_type)
+                        play_tool_start(tool.name)
 
                     # Measure tool execution time
                     start_time = time.time()
@@ -1672,7 +1685,9 @@ class ToolUse:
     def _to_markdown(self) -> str:
         assert self.args is not None
         args = " ".join(self.args)
-        return f"```{self.tool}{' ' if args else ''}{args}\n{self.content}\n```"
+        # Match _to_xml: a call without a body renders an empty block, not "None".
+        content = self.content or ""
+        return f"```{self.tool}{' ' if args else ''}{args}\n{content}\n```"
 
     def _to_xml(self) -> str:
         """Converts ToolUse to XML with proper escaping."""
@@ -1680,24 +1695,24 @@ class ToolUse:
         wrapper_tag = "tool-use"
         # Use quoteattr for args attribute to handle quotes and special chars safely
         args = " ".join(self.args)
-        if (
-            self.tool == "memory"
-            and self._format != "xml"
-            and self.args
-            and (
-                any(a in ("--scope", "--type") for a in self.args)
-                or (
-                    len(self.args) == 1
-                    and any(
-                        tok.lstrip("\"'") in ("--scope", "--type")
-                        for tok in self.args[0].split()
-                    )
+        if self.tool == "memory" and self._format != "xml" and self.args:
+            from .memory import _is_memory_flag
+
+            if any(_is_memory_flag(a) for a in self.args) or (
+                len(self.args) == 1
+                and any(
+                    _is_memory_flag(tok.strip("\"'")) for tok in self.args[0].split()
                 )
-            )
-        ):
-            # Parsed XML already contains the complete quoted attribute. Quote
-            # only tokenized calls, not that attribute again on each round trip.
-            args = shlex.join(self.args)
+            ):
+                # Parsed XML already contains the complete quoted attribute.
+                # Quote only tokenized calls, not that attribute again on each
+                # round trip.
+                args = shlex.join(self.args)
+                if len(self.args) == 1 and _is_memory_flag(self.args[0]):
+                    # shlex.join leaves shell-safe flag-looking names unquoted.
+                    # Force a literal name marker so parsing can reject a bare
+                    # flag-only call without breaking legacy name round trips.
+                    args = "'" + self.args[0].replace("'", "'\"'\"'") + "'"
         args_str = "" if not args else f" args={quoteattr(args)}"
         # Use xml_escape for content to handle <, >, & characters
         escaped_content = xml_escape(self.content) if self.content else ""
@@ -1797,7 +1812,11 @@ def file_newline(path: Path) -> str:
     and should write back with ``newline=file_newline(path)`` so that CRLF files
     aren't rewritten as LF (and LF files aren't rewritten as CRLF on Windows).
     """
-    data = path.read_bytes()
+    return detect_newline(path.read_bytes())
+
+
+def detect_newline(data: bytes) -> str:
+    """Return the dominant line ending from already-inspected file bytes."""
     crlf = data.count(b"\r\n")
     return "\r\n" if crlf and crlf >= data.count(b"\n") - crlf else "\n"
 

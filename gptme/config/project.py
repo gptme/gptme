@@ -5,6 +5,7 @@ in workspace directories, with caching and local config merging.
 """
 
 import logging
+import stat
 from functools import lru_cache
 from pathlib import Path
 
@@ -13,7 +14,7 @@ import tomlkit
 from ..util import path_with_tilde
 from .models import ProjectConfig
 from .trust import withhold_untrusted
-from .user import _merge_config_data, _read_config_text
+from .user import InvalidConfigError, _merge_config_data, _read_config_text
 
 logger = logging.getLogger(__name__)
 
@@ -37,38 +38,32 @@ def get_project_config(
     if workspace is None:
         return None
 
-    # Compute file mtimes for cache invalidation
-    # This way, if the config file is modified, the cache is automatically busted
-    config_candidates = (
-        workspace / "gptme.toml",
-        workspace / ".github" / "gptme.toml",
-    )
-    mtimes: list[float] = []
-    for p in config_candidates:
-        try:
-            mtimes.append(p.stat().st_mtime)
-        except OSError:
-            mtimes.append(0)
-    # Also check local config mtime
-    for p in config_candidates:
-        local = p.parent / "gptme.local.toml"
-        try:
-            mtimes.append(local.stat().st_mtime)
-        except OSError:
-            mtimes.append(0)
-
-    # Get cached result (includes paths for logging)
-    result = _get_project_config_cached(workspace, tuple(mtimes))
-    if result is None:
+    for config_path in (workspace / "gptme.toml", workspace / ".github" / "gptme.toml"):
+        config_text = _read_optional_config(config_path)
+        if config_text is not None:
+            break
+    else:
         return None
+    local_config_path = config_path.parent / "gptme.local.toml"
+    local_text = _read_optional_config(local_config_path)
 
-    config, config_path, local_config_path = result
+    # Use the same text snapshot for the cache key and parsing. A separate
+    # digest read could cache a concurrent edit under the previous content's
+    # key, then return the wrong config when that previous content is restored.
+    # The files are small; reading them is cheap next to parsing and validation.
+    try:
+        config = _get_project_config_cached(workspace, config_text, local_text)
+    except (tomlkit.exceptions.TOMLKitError, ValueError) as exc:
+        culprit = _blame_project_config(
+            config_path, config_text, local_config_path, local_text
+        )
+        raise InvalidConfigError(f"Invalid project config {culprit}: {exc}") from exc
 
     # Log only on first non-quiet access per workspace
     if not quiet and workspace not in _config_logged_workspaces:
         _config_logged_workspaces.add(workspace)
         logger.info(f"Using project configuration at {path_with_tilde(config_path)}")
-        if local_config_path:
+        if local_text is not None:
             logger.info(
                 f"Using local configuration from {path_with_tilde(local_config_path)}"
             )
@@ -77,46 +72,83 @@ def get_project_config(
     return withhold_untrusted(config)
 
 
+def _blame_project_config(
+    config_path: Path,
+    config_text: str,
+    local_path: Path,
+    local_text: str | None,
+) -> str:
+    """Name the file behind a project config error.
+
+    A syntax error belongs to the one file that fails to parse. A validation
+    error of the merged result can come from either file, so name both.
+    """
+    for path, text in ((config_path, config_text), (local_path, local_text)):
+        if text is None:
+            continue
+        try:
+            tomlkit.loads(text)
+        except tomlkit.exceptions.TOMLKitError:
+            return str(path)
+    if local_text is None:
+        return str(config_path)
+    return f"{config_path} (merged with {local_path})"
+
+
+def _read_optional_config(path: Path) -> str | None:
+    """Read one config snapshot, or None if the path is not a readable file.
+
+    A directory, FIFO, or unreadable path named ``gptme.toml`` is not a config
+    file. Catch ``OSError`` (not only ``FileNotFoundError``) so the caller can
+    try the next candidate instead of aborting prompt assembly. Check for a
+    regular file first: opening a FIFO with no writer blocks forever rather
+    than raising.
+    """
+    try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            _warn_ignored_config(str(path), "not a regular file")
+            return None
+        return _read_config_text(path)
+    except (FileNotFoundError, NotADirectoryError):
+        # An absent candidate is normal, but a broken symlink is an existing
+        # config entry whose settings cannot be loaded.
+        if path.is_symlink():
+            _warn_ignored_config(str(path), "symlink target is unavailable")
+        return None
+    except OSError as e:
+        _warn_ignored_config(str(path), e.strerror or type(e).__name__)
+        return None
+
+
+@lru_cache(maxsize=64)
+def _warn_ignored_config(path: str, reason: str) -> None:
+    """Warn once per path and reason that an existing config was skipped.
+
+    Prompt assembly reads project config on every call, so an unreadable
+    ``gptme.toml`` would otherwise warn on every step — or, before this,
+    be ignored with no hint why the user's settings had no effect.
+    """
+    logger.warning("Ignoring project config %s: %s", path, reason)
+
+
 @lru_cache(maxsize=4)
 def _get_project_config_cached(
     workspace: Path,
-    _mtimes: tuple[float, ...] = (),
-) -> tuple[ProjectConfig, Path, Path | None] | None:
-    """Internal cached implementation of get_project_config.
+    config_text: str,
+    local_text: str | None,
+) -> ProjectConfig:
+    """Parse and validate the exact text snapshots used as cache keys.
 
     Args:
         workspace: Path to the workspace directory
-        _mtimes: File modification times used as cache key for invalidation
-
-    Returns:
-        Tuple of (config, config_path, local_config_path) or None if no config found.
-        local_config_path is None if no local config exists.
+        config_text: Project config contents
+        local_text: Local override contents, or None if absent
     """
-    project_config_paths = [
-        p
-        for p in (
-            workspace / "gptme.toml",
-            workspace / ".github" / "gptme.toml",
-        )
-        if p.exists()
-    ]
-    if project_config_paths:
-        project_config_path = project_config_paths[0]
-        # load project config
-        config_data = tomlkit.loads(_read_config_text(project_config_path)).unwrap()
+    config_data = tomlkit.loads(config_text).unwrap()
 
-        # Look for local config file in the same directory
-        local_config_path = project_config_path.parent / "gptme.local.toml"
-        used_local_config_path: Path | None = None
-        if local_config_path.exists():
-            used_local_config_path = local_config_path
-            local_config_data = tomlkit.loads(
-                _read_config_text(local_config_path)
-            ).unwrap()
+    # Merge local config into main config
+    if local_text is not None:
+        local_config_data = tomlkit.loads(local_text).unwrap()
+        config_data = _merge_config_data(config_data, local_config_data)
 
-            # Merge local config into main config
-            config_data = _merge_config_data(config_data, local_config_data)
-
-        config = ProjectConfig.from_dict(config_data, workspace=workspace)
-        return (config, project_config_path, used_local_config_path)
-    return None
+    return ProjectConfig.from_dict(config_data, workspace=workspace)

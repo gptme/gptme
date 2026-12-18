@@ -119,6 +119,69 @@ def test_reused_call_id_result_pairs_with_nearest_preceding_call() -> None:
     assert typed[3]["output"] == "result 2"
 
 
+def test_duplicate_call_id_in_single_turn_pairs_earliest_unanswered_call() -> None:
+    """Within one assistant turn, a result belongs to the earliest unanswered call."""
+    _, items = _messages_to_responses_input(
+        [
+            Message("user", "Run twice."),
+            Message(
+                "assistant",
+                '@shell(call_dup): {"command": "echo 1"}\n'
+                '@shell(call_dup): {"command": "echo 2"}',
+            ),
+            Message("system", "result 1", call_id="call_dup"),
+            Message("user", "Continue."),
+        ]
+    )
+    typed = [i for i in items if i.get("type", "message") != "message"]
+    assert [i["type"] for i in typed] == [
+        "function_call",
+        "function_call",
+        "function_call_output",
+        "function_call_output",
+    ]
+    assert typed[0]["arguments"] == '{"command": "echo 1"}'
+    assert typed[1]["arguments"] == '{"command": "echo 2"}'
+    # The first call completed (matched to result 1); the second call is orphaned.
+    assert "No tool result was recorded" in typed[2]["output"]
+    assert typed[3]["output"] == "result 1"
+
+
+def test_duplicate_call_id_in_single_dict_turn_pairs_in_order() -> None:
+    """MessageDict path also pairs duplicate call_ids within one turn FIFO."""
+    messages: list[MessageDict] = [
+        {"role": "user", "content": "Run twice."},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_dup",
+                    "type": "function",
+                    "function": {"name": "shell", "arguments": '{"command": "echo 1"}'},
+                },
+                {
+                    "id": "call_dup",
+                    "type": "function",
+                    "function": {"name": "shell", "arguments": '{"command": "echo 2"}'},
+                },
+            ],
+        },
+        {"role": "tool", "content": "result 1", "tool_call_id": "call_dup"},
+        {"role": "user", "content": "Continue."},
+    ]
+    _, items = _messages_dicts_to_responses_input(messages)
+    typed = [i for i in items if i.get("type", "message") != "message"]
+    assert [i["type"] for i in typed] == [
+        "function_call",
+        "function_call",
+        "function_call_output",
+        "function_call_output",
+    ]
+    assert "No tool result was recorded" in typed[2]["output"]
+    assert typed[3]["output"] == "result 1"
+
+
 def test_markdown_execution_can_miss_a_call_that_responses_replay_recognizes() -> None:
     content = '@shell(call_missing): {"command": "echo hello"}'
     assert list(ToolUse.iter_from_content(content, "markdown")) == []

@@ -67,12 +67,15 @@ server behavior keeps the server user's access to logs, config, server state,
 and installed code.
 
 ``GPTME_SANDBOX`` does not close this either. The ``bwrap`` and ``firejail``
-backends confine only shell commands, which then cannot see the nonce or the
-saved record. File tools such as ``save``, ``append``, ``patch``, and ``read``
-still run inside the gptme process with the server user's access and accept
-absolute paths by default; so does the Python tool under those backends. Any
-of them can forge the record. The ``docker`` and ``wasmtime`` backends
-confine only Python and leave shell commands on the host.
+backends confine only shell commands. With the default mounts, and while the
+logdir and gptme's state directory sit outside the workspace, those commands
+cannot see the nonce or the saved record; ``GPTME_SANDBOX_RO_HOME=1`` exposes
+both read-only. File tools such as ``save``, ``append``, ``patch``, and
+``read`` still run inside the gptme process with the server user's access and
+accept absolute paths by default, and so does the Python tool under those
+backends. The write tools and Python can forge the record; ``read`` can expose
+the nonce. The ``docker`` and ``wasmtime`` backends confine only Python and
+leave shell commands on the host.
 
 What actually keeps you safe
 ----------------------------

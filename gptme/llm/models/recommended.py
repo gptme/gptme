@@ -33,7 +33,7 @@ RECOMMENDED_MODELS: dict[str, str] = {
     # flash became the default once those hosts appeared (recheck done
     # 2026-09-17). See docs/providers-supported.rst "Choosing a subprovider".
     "openrouter": "deepseek/deepseek-v4.1-flash",
-    "gemini": "gemini-3.8-flash",
+    "gemini": "gemini-4-hydrogen",
     "xai": "grok-4.6",
     "grok-subscription": "grok-4.6",
     # Billing verified 2026-10-26: production messages v141 charges $2/$10 per
@@ -47,7 +47,7 @@ RECOMMENDED_MODELS: dict[str, str] = {
 # Cheaper/faster model per provider used for summaries, titles, and other
 # side tasks. Providers without an entry use the main model.
 SUMMARY_MODELS: dict[str, str] = {
-    "anthropic": "claude-haiku-4-5",
+    "anthropic": "claude-haiku-5-5",
     "openai": "gpt-6-luna",
     "openrouter": "deepseek/deepseek-v4.1-flash",
     "gemini": "gemini-3.8-flash",

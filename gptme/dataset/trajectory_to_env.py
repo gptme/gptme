@@ -38,7 +38,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from ..dirs import get_logs_dir
-from ..logmanager.conversations import _is_test_conversation_id
+from ..logmanager.conversations import is_test_conversation_id
 
 logger = logging.getLogger(__name__)
 
@@ -592,7 +592,7 @@ def scan_sessions(
         if limit is not None and scanned >= limit:
             break
         conv_id = conv_path.parent.name
-        if not include_test and _is_test_conversation_id(conv_id):
+        if not include_test and is_test_conversation_id(conv_id):
             continue
         messages = _load_session_messages(conv_path)
         if not messages:

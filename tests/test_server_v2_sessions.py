@@ -130,7 +130,7 @@ class TestSteerValidation:
                 return_value=[Message("user", "start")],
             ),
             patch.object(session_step, "_try_auto_name_and_notify"),
-            patch.object(session_step, "set_workspace_cwd"),
+            patch.object(session_step, "start_cwd"),
             patch.object(
                 session_step, "_start_step_thread", return_value=True
             ) as start,
@@ -616,6 +616,42 @@ class TestStepEndpoint:
         assert "model" in data["error"]
         assert session.generating is False
 
+    def test_unroutable_model_rejected_and_not_saved(self, conv, client: FlaskClient):
+        """An unknown provider gets 400 and is not saved (gptme/gptme#6193).
+
+        Saving it would make every later step fail on the stored model.
+        """
+        cid = conv["conversation_id"]
+        response = client.post(
+            f"/api/v2/conversations/{cid}/step",
+            json={"session_id": conv["session_id"], "model": "nonexistent/zz"},
+        )
+
+        assert response.status_code == 400
+        data = response.get_json()
+        assert data == {"error": "Unknown provider: nonexistent"}
+        saved = client.get(f"/api/v2/conversations/{cid}/config").get_json()
+        assert saved["chat"].get("model") != "nonexistent/zz"
+
+    def test_stored_unroutable_model_returns_400(self, conv, client: FlaskClient):
+        """A model already stored on the conversation gets 400, not a worker 500."""
+        from gptme.config import ChatConfig
+        from gptme.dirs import get_logs_dir
+
+        cid = conv["conversation_id"]
+        logdir = get_logs_dir() / cid
+        cfg = ChatConfig.load_or_create(logdir, ChatConfig())
+        cfg.model = "nonexistent/zz"
+        cfg.save()
+
+        response = client.post(
+            f"/api/v2/conversations/{cid}/step",
+            json={"session_id": conv["session_id"]},
+        )
+
+        assert response.status_code == 400
+        assert response.get_json() == {"error": "Unknown provider: nonexistent"}
+
     def test_no_model_returns_400(self, conv, client: FlaskClient):
         """Step without model when no default model set returns 400."""
         with (
@@ -922,7 +958,7 @@ class TestStepEndpoint:
                 return_value=[Message("user", "test")],
             ),
             patch("gptme.server.session_step._try_auto_name_and_notify"),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -983,7 +1019,7 @@ class TestStepEndpoint:
                 return_value=[Message("user", "test")],
             ),
             patch("gptme.server.session_step._try_auto_name_and_notify"),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -1405,7 +1441,7 @@ class TestInterruptEndpoint:
                 return_value=[Message("user", "test")],
             ),
             patch("gptme.server.session_step._try_auto_name_and_notify"),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -1512,7 +1548,7 @@ class TestInterruptEndpoint:
                 return_value=[Message("user", "test")],
             ),
             patch("gptme.server.session_step._try_auto_name_and_notify"),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -1598,7 +1634,7 @@ class TestInterruptEndpoint:
                 "gptme.server.session_step.prepare_messages",
                 return_value=[Message("user", "test")],
             ),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -1771,7 +1807,7 @@ class TestInterruptEndpoint:
                 "gptme.server.session_step._try_auto_name_and_notify",
                 side_effect=auto_name,
             ),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -1944,7 +1980,7 @@ class TestInterruptEndpoint:
                 return_value=[Message("user", "test")],
             ),
             patch("gptme.server.session_step._try_auto_name_and_notify"),
-            patch("gptme.server.session_step.set_workspace_cwd"),
+            patch("gptme.server.session_step.start_cwd"),
             patch(
                 "gptme.server.session_step.ChatConfig.load_or_create",
                 return_value=MagicMock(
@@ -4057,7 +4093,7 @@ def test_step_parses_native_tool_calls_with_conversation_tool_format(
             return_value=[Message("user", "test")],
         ),
         patch("gptme.server.session_step._try_auto_name_and_notify"),
-        patch("gptme.server.session_step.set_workspace_cwd"),
+        patch("gptme.server.session_step.start_cwd"),
         patch(
             "gptme.server.session_step.ChatConfig.load_or_create",
             return_value=MagicMock(
@@ -4127,7 +4163,7 @@ def test_step_collects_all_native_tool_calls_not_just_first(
             return_value=[Message("user", "test")],
         ),
         patch("gptme.server.session_step._try_auto_name_and_notify"),
-        patch("gptme.server.session_step.set_workspace_cwd"),
+        patch("gptme.server.session_step.start_cwd"),
         patch(
             "gptme.server.session_step.ChatConfig.load_or_create",
             return_value=MagicMock(
@@ -4199,7 +4235,7 @@ def test_native_kwargs_tool_pending_sse_and_snapshot_keep_arguments(
             return_value=[Message("user", "test")],
         ),
         patch("gptme.server.session_step._try_auto_name_and_notify"),
-        patch("gptme.server.session_step.set_workspace_cwd"),
+        patch("gptme.server.session_step.start_cwd"),
         patch(
             "gptme.server.session_step.ChatConfig.load_or_create",
             return_value=MagicMock(
@@ -4332,7 +4368,7 @@ def test_memory_step_initial_approval_has_destination(conv, tmp_path, monkeypatc
             return_value=[Message("user", "test")],
         ),
         patch("gptme.server.session_step._try_auto_name_and_notify"),
-        patch("gptme.server.session_step.set_workspace_cwd"),
+        patch("gptme.server.session_step.start_cwd"),
         patch(
             "gptme.server.session_step.ChatConfig.load_or_create",
             return_value=MagicMock(

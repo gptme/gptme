@@ -4,6 +4,7 @@ Tool that lets the user edit something in a temporary file using their $EDITOR.
 This is typically used to edit a conversation log with /edit.
 """
 
+import locale
 import logging
 import os
 import shlex
@@ -37,9 +38,10 @@ def edit_text_with_editor(initial_text: str, ext: str | None = None) -> str:
     newline = "" if "\r" in initial_text else None
     # Keep cleanup active while writing and closing the initial file too.
     initial_file = tempfile.NamedTemporaryFile(
-        suffix=suffix, mode="w", newline=newline, delete=False
+        suffix=suffix, mode="w", newline=newline, delete=False, encoding="utf-8"
     )
     temp_filename = initial_file.name
+    preserve_edit = False
     try:
         with initial_file:
             initial_file.write(initial_text)
@@ -57,9 +59,32 @@ def edit_text_with_editor(initial_text: str, ext: str | None = None) -> str:
         if p.returncode != 0:
             raise RuntimeError(f"Editor exited with non-zero exit code: {p.returncode}")
 
-        # Read the edited text back in.
-        with open(temp_filename, newline=newline) as f:
-            edited_text = f.read()
+        # Read the edited text back in. utf-8-sig: some editors (older Windows
+        # Notepad) save a BOM, which must not become part of the edited text.
+        try:
+            with open(temp_filename, newline=newline, encoding="utf-8-sig") as f:
+                edited_text = f.read()
+        except UnicodeDecodeError:
+            # An editor configured for the legacy locale code page (classic
+            # Notepad, cp1252) must not cost the user the whole edit: the file
+            # is deleted in the finally block.
+            try:
+                with open(
+                    temp_filename,
+                    newline=newline,
+                    encoding=locale.getpreferredencoding(False),
+                ) as f:
+                    edited_text = f.read()
+            except UnicodeDecodeError as exc:
+                # Neither known codec can read the edit losslessly. Keep the
+                # original bytes instead of returning replacement characters
+                # and deleting the only recoverable copy.
+                preserve_edit = True
+                raise RuntimeError(
+                    "Could not decode the edited text as UTF-8 or the locale "
+                    f"encoding. Original bytes preserved at {temp_filename}; "
+                    "save them as UTF-8 before retrying."
+                ) from exc
 
         # Check that the user actually edited the file.
         if edited_text == initial_text:
@@ -67,8 +92,9 @@ def edit_text_with_editor(initial_text: str, ext: str | None = None) -> str:
 
         return edited_text
     finally:
-        # Clean up the temporary file.
-        try:
-            os.remove(temp_filename)
-        except OSError:
-            pass
+        # Clean up unless decoding failed and the user needs the original bytes.
+        if not preserve_edit:
+            try:
+                os.remove(temp_filename)
+            except OSError:
+                pass

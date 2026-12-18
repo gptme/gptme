@@ -164,11 +164,30 @@ def init_hooks(
                 "gptme.tools.complete", fromlist=["session_end_metadata_hook"]
             ).session_end_metadata_hook,
         ),
+        # Repeated-tool-call detection: a core hook, not one of the optional
+        # `complete` tool, so interactive sessions are covered. STEP_PRE runs
+        # before every step of a turn; force-exit stays non-interactive only.
+        "stuck_detect": lambda: register_hook(
+            "stuck_detect",
+            HookType.STEP_PRE,
+            __import__(
+                "gptme.tools._stuck_detect", fromlist=["stuck_detect_hook"]
+            ).stuck_detect_hook,
+            # Below the subagent-control steer (0) and peer_messages (10)
+            # drains: a steer arriving on the escalation step must reach the
+            # model before the headless force-exit can end the session.
+            -10,
+        ),
         "cwd_changed": lambda: __import__(
             "gptme.hooks.cwd_changed", fromlist=["register"]
         ).register(),
         "cwd_awareness": lambda: __import__(
             "gptme.hooks.cwd_awareness", fromlist=["register"]
+        ).register(),
+        # Interactive cut-off replies (#6382): `complete`, which handles them
+        # in non-interactive runs, is not loaded in interactive sessions.
+        "cut_off_reply": lambda: __import__(
+            "gptme.hooks.cut_off_reply", fromlist=["register"]
         ).register(),
         "markdown_validation": lambda: __import__(
             "gptme.hooks.markdown_validation", fromlist=["register"]

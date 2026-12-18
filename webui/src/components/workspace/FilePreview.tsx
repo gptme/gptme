@@ -71,9 +71,16 @@ interface FilePreviewProps {
   file: FileType;
   conversationId: string;
   root?: WorkspaceRoot;
+  /** Server that owns the conversation; defaults to the primary server. */
+  serverId?: string;
 }
 
-export function FilePreview({ file, conversationId, root = 'workspace' }: FilePreviewProps) {
+export function FilePreview({
+  file,
+  conversationId,
+  root = 'workspace',
+  serverId,
+}: FilePreviewProps) {
   const [preview, setPreview] = useState<FilePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
@@ -81,7 +88,7 @@ export function FilePreview({ file, conversationId, root = 'workspace' }: FilePr
   const [viewerAttempt, setViewerAttempt] = useState(0);
   const activeControllerRef = useRef<AbortController | null>(null);
 
-  const { previewFile, downloadFile } = useWorkspaceApi();
+  const { previewFile, downloadFile } = useWorkspaceApi(serverId);
 
   const loadPreview = useCallback(async () => {
     // Abort any in-flight fetch to prevent stale blob URLs being created

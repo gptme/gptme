@@ -33,9 +33,9 @@ automatically based on what you are working on.
        harness, including Claude Code and Codex.
      - `Cross-harness memory`_
    * - ``gptme-util knowledge``
-     - **Deprecated.** Problem/resolution pairs stored as JSONL, superseded by
-       ``gptme-util memory``. The subgroup warns on use and will be removed in
-       a future release.
+     - **Removed.** Problem/resolution pairs stored as JSONL, superseded by
+       ``gptme-util memory``. Deprecated in v0.34.0; existing stores can still
+       be migrated.
      - `Migrating from the knowledge base`_
    * - RAG
      - Indexes and searches documentation, code, and past conversations with
@@ -92,14 +92,13 @@ runtime that live with a harness's memory directory.
 Migrating from the knowledge base
 ---------------------------------
 
-``gptme-util knowledge`` stored problem/resolution pairs in JSONL. It is
-deprecated: the subgroup prints a ``DeprecationWarning`` and will be removed in
-a future release. Memory entries cover the same job, with typed entries and
-recall that every harness can read.
+``gptme-util knowledge`` stored problem/resolution pairs in JSONL. It was
+deprecated in v0.34.0 and has been removed. Memory entries cover the same job,
+with typed entries and recall that every harness can read.
 
-Legacy JSONL entries are no longer injected into sessions by default. Existing
-``knowledge`` save/list/search/delete commands and the stored JSONL remain
-available until retirement.
+Legacy JSONL entries are no longer injected into sessions by default. The
+stored JSONL is left in place and is still read by the migration command and
+the opt-in ``knowledge_inject`` hook.
 
 For compatibility, explicitly include ``knowledge_inject`` in your hook
 allowlist:
@@ -260,7 +259,13 @@ configured ``agent`` root for agent-wide knowledge.
 
 If Claude Code's ``autoMemoryDirectory`` is set in user settings, the ``cc``
 scope uses that directory instead. gptme reads ``settings.json`` under
-``CLAUDE_CONFIG_DIR`` when set, otherwise under ``~/.claude``. The default
+``CLAUDE_CONFIG_DIR`` when set, otherwise under ``~/.claude``. A non-empty
+``CLAUDE_CONFIG_DIR`` that is relative or cannot be expanded is rejected with a
+warning, and the ``cc`` scope and the Claude Code MCP import source are disabled
+rather than falling back to ``~/.claude`` / ``~/.claude.json``: the variable
+means the user pointed away from the default profile. With no ``cc`` scope and no
+project ``memory/``, an unscoped ``save`` fails and asks for a scope instead of
+writing to the user-wide root. The default
 ``projects/<workspace-hash>/memory/`` directory also follows that config root.
 ``~/`` expands; relative memory paths are ignored. Both project settings files
 (``settings.json`` and ``settings.local.json``) are deliberately ignored:
@@ -315,8 +320,9 @@ invocation, but cannot raise it. Edit the policy to change the persistent cap.
 
 In a managed root, ``save`` regenerates the selected view. New entries stay
 unselected until explicitly added to the policy. Updating an entry preserves
-its lifecycle, provenance, and omitted title/type/metadata; supplied description
-and body replace the previous values. Updating an existing entry requires valid
+its lifecycle, provenance, and omitted title/type/metadata/body; supplied
+description and body replace the previous values. Empty or whitespace-only stdin counts as no body;
+pass an empty ``--body-file`` to clear one. Updating an existing entry requires valid
 frontmatter, including in a legacy root. Lenient parsing remains available for
 reads, but writes refuse malformed YAML instead of silently discarding fields
 while attempting a repair. Correct that file's frontmatter before saving again.

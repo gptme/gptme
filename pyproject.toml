@@ -1,6 +1,6 @@
 [project]
 name = "gptme"
-version = "0.35.1"
+version = "0.39.0"
 description = "Powerful AI agent for coding and general tasks. Terminal-first with shell, code execution, file editing, web browsing, vision, computer use. Unconstrained."
 authors = [
     { name = "Erik Bjäreholt", email = "erik@bjareho.lt" },
@@ -39,9 +39,10 @@ dependencies = [
     "questionary>=2.1.1,<3",
     "python-dateutil>=2.9.0.post0,<3",
     "pyyaml>=6.0.3,<7",
+    "tqdm",  # gptme.eval.run imports it unconditionally; openai 3 no longer brings it in.
 
     # providers
-    "openai>=2.48,<3",  # OpenAI 3 requires migrating the httpx transport integration.
+    "openai>=3.66,<4",
     "anthropic>=1.8,<=1.13.0",  # Newer native tracing duplicates instrumentor spans.
     "httpx>=0.28.1,<1",  # LLM recovery and stream errors import httpx directly.
     "httpx2>=2.0.0,<3",  # Anthropic transport exceptions are imported directly.
@@ -63,7 +64,7 @@ dependencies = [
 
 [project.optional-dependencies]
 server = [
-    "flask>=3.0,<4",
+    "flask>=3.1,<4",
     "flask-cors>=6.0.5,<7",
     "flask-compress>=1.14",
     "pydantic>=2.13.4,<3",
@@ -121,7 +122,7 @@ eval = [
     "terminal-bench>=0.1; python_version >= '3.12' and python_version < '3.15'",
 ]
 all = [
-    "flask>=3.0,<4",
+    "flask>=3.1,<4",
     "flask-cors>=6.0.5,<7",
     "flask-compress>=1.14",
     "pydantic>=2.13.4,<3",

@@ -174,8 +174,15 @@ def _lesson_show(lesson_name: str) -> str:
 def _lesson_refresh() -> str:
     """Refresh the lesson index."""
     try:
+        from ..tools.lessons import replace_lesson_index  # fmt: skip
+        from .skill_commands import register_skill_commands
+
         index = LessonIndex()
         index.refresh()
+        # Auto-include and /skill:<name> keep their own index; point both at
+        # the refreshed one so added or edited lessons take effect now.
+        replace_lesson_index(index)
+        register_skill_commands(index)
         return f"✓ Refreshed lesson index ({len(index.lessons)} lessons)"
     except Exception as e:
         logger.error(f"Failed to refresh lessons: {e}")

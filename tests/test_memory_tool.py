@@ -285,6 +285,30 @@ class TestExecuteMemory:
         assert entry.type == "project"
         assert Path(path).parent == tmp_path
 
+    def test_equals_form_type_flag_writes_frontmatter(self, tmp_path, monkeypatch):
+        import gptme.tools.memory as mem_module
+        from gptme.memory import parse_entry
+
+        monkeypatch.setattr(mem_module, "get_workspace", lambda: tmp_path)
+        messages = list(
+            execute_memory("User prefers short answers.", ["pref", "--type=user"])
+        )
+        path = messages[-1].content.split("`")[1]
+        assert Path(path).name == "pref.md"
+        assert parse_entry(Path(path)).type == "user"
+
+    @pytest.mark.parametrize(
+        "args", [["pref", "--type="], ["pref", "--type=user", "--type", "user"]]
+    )
+    def test_bad_equals_form_errors_without_writing(self, tmp_path, monkeypatch, args):
+        import gptme.tools.memory as mem_module
+
+        monkeypatch.setattr(mem_module, "get_workspace", lambda: tmp_path)
+        messages = list(execute_memory("Nope.", args))
+        assert len(messages) == 1
+        assert "error" in messages[0].content.lower()
+        assert list(tmp_path.rglob("*.md")) == []
+
     def test_invalid_type_errors_without_writing(self, tmp_path, monkeypatch):
         import gptme.tools.memory as mem_module
 

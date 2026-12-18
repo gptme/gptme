@@ -12,7 +12,7 @@ name: WebUI Visual Diff
 # See: https://securitylab.github.com/research/github-actions-preventing-pwn-requests/
 
 on:
-  workflow_run:
+  workflow_run: # zizmor: ignore[dangerous-triggers] fork artifacts are data in /tmp; the PR number comes from event/API data and the baseline from master
     workflows: ["WebUI"]
     types: [completed]
 

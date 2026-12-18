@@ -1,0 +1,55 @@
+import '@testing-library/jest-dom';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { ViewedImageThumbnails } from '../ViewedImageThumbnails';
+
+let authHeader: string | null = null;
+const getClient = jest.fn(() => ({ baseUrl: 'http://owner:5700/', authHeader }));
+jest.mock('@/contexts/ApiContext', () => ({ useApi: () => ({ getClient }) }));
+
+const images = [{ path: 'shot.png', hash: 'abc', name: 'shot.png' }];
+
+describe('ViewedImageThumbnails', () => {
+  it('loads the hashed snapshot from the owning server', () => {
+    render(<ViewedImageThumbnails images={images} conversationId="c 1" serverId="s2" />);
+    expect(getClient).toHaveBeenCalledWith('s2');
+    expect(screen.getByRole('img')).toHaveAttribute(
+      'src',
+      'http://owner:5700/api/v2/conversations/c%201/files/files/abc.png'
+    );
+  });
+
+  it('opens the full image in a dialog', () => {
+    render(<ViewedImageThumbnails images={images} conversationId="c" />);
+    fireEvent.click(screen.getByRole('button', { name: 'View shot.png at full size' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Saved copy of the attached image.');
+  });
+
+  it('does not claim an unhashed file is what the agent saw', () => {
+    render(
+      <ViewedImageThumbnails images={[{ path: 'shot.png', name: 'shot.png' }]} conversationId="c" />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'View shot.png at full size' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('may differ');
+  });
+
+  it('says so when the preview cannot be loaded', () => {
+    render(<ViewedImageThumbnails images={images} conversationId="c" />);
+    fireEvent.error(screen.getByRole('img'));
+    expect(screen.getByText('Preview unavailable: shot.png')).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('fetches with the bearer token when the server needs one', async () => {
+    authHeader = 'Bearer t';
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true, blob: async () => new Blob() });
+    global.fetch = fetchMock;
+    URL.createObjectURL = jest.fn(() => 'blob:shot');
+    URL.revokeObjectURL = jest.fn();
+    const { unmount } = render(<ViewedImageThumbnails images={images} conversationId="c" />);
+    await waitFor(() => expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:shot'));
+    expect(fetchMock.mock.calls[0][1].headers).toEqual({ Authorization: 'Bearer t' });
+    unmount();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:shot');
+    authHeader = null;
+  });
+});

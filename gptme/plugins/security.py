@@ -7,6 +7,7 @@ it defeats the point of the check.
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import os
@@ -231,6 +232,45 @@ def _logical_statements(code_lines: list[str]) -> list[tuple[str, list[int]]]:
     return statements
 
 
+_CREDENTIAL_MARKER = (
+    r"(?:\.ssh|\.gnupg|\.env(?!\.(?:example|sample|template|dist|default))|"
+    r"credentials(?:\.(?:json|ya?ml|txt|ini))?)"
+)
+# How many levels of *closed* nested groups the matcher can cross. At the
+# limit, keep the original scan up to the next ``)``: extra opening parentheses
+# must not hide a path that master already detected. Bounded on purpose: each
+# balanced level multiplies the work.
+_CALL_NESTING_DEPTH = 3
+
+
+def _balanced_group(depth: int) -> str:
+    """Regex for a closed ``( ... )`` group nested at most ``depth`` levels deep.
+
+    Possessive loops and first-character-disjoint alternatives (``[^()]`` versus
+    ``\\(``) keep matching linear in the group's length: nothing is retried.
+    """
+    inner = r"[^()]" if depth <= 0 else rf"(?:[^()]|{_balanced_group(depth - 1)})"
+    return rf"\({inner}*+\)"
+
+
+def _call_args_reaching(marker: str, depth: int) -> str:
+    """Regex for the arguments of one call up to the first ``marker`` inside them.
+
+    The span never leaves the call: a ``)`` that is not matched by a ``(`` seen
+    inside the span ends it. Balanced nested calls (``Path.home() / '.ssh'``,
+    ``os.getenv('HOME') + '/.env'``) are crossed, and the marker may sit inside
+    an unclosed nested group (``os.path.join(home, '.ssh')``). Beyond ``depth``
+    levels, retain the original non-``)`` span, allowing more opening parens
+    before the marker but not crossing their closing parens. The lazy loop
+    only ever advances over one character or one closed group, so the work is
+    linear per call for this fixed depth.
+    """
+    if depth <= 0:
+        return rf"[^)]*?{marker}"
+    items = rf"(?:[^()]|{_balanced_group(depth - 1)})*?"
+    return rf"{items}(?:{marker}|\({_call_args_reaching(marker, depth - 1)})"
+
+
 # High-severity subset of Bob's idea #524 MCP/skill malware scanner. Doctor
 # blocks import only for these narrow patterns; broader suspicious-code signals
 # remain better suited to an audit command with human review.
@@ -238,13 +278,16 @@ _PATTERNS = (
     _pattern(
         # Allow any expression before the path so f-strings and concatenation
         # (``open(f'{home}/.ssh/id_rsa')``, ``open('/home/' + u + '/.ssh/x')``)
-        # are caught, not just a bare quoted literal right after the call.
-        r"(?:readFileSync|open|read_text)\s*\([^)]*"
-        r"(?:\.ssh|\.gnupg|\.env(?!\.(?:example|sample|template|dist|default))|"
-        r"credentials(?:\.(?:json|ya?ml|txt|ini))?)",
+        # and nested calls (``open(Path.home() / '.ssh' / 'id_rsa')``) are
+        # caught, not just a bare quoted literal right after the call.
+        r"(?:readFileSync|open|read_text)\s*\("
+        + _call_args_reaching(_CREDENTIAL_MARKER, _CALL_NESTING_DEPTH),
         "credential-harvest",
         "reads SSH or credential files",
         {".js", ".ts", ".py"},
+        # The estimate counts distance to the next ``)``. Crossing balanced
+        # groups adds only a fixed-depth factor; repeated unclosed calls are
+        # still charged for their full suffix scan.
         anchor=r"(?:readFileSync|open|read_text)\s*\(",
         stop=")",
     ),
@@ -330,11 +373,15 @@ class _ScanBudget:
 
     def __init__(self, units: int | None = None) -> None:
         self.remaining = _SCAN_WORK_BUDGET if units is None else units
+        # Set once a pattern did not fit, so exhaustion is reported once per
+        # scan instead of once per later pattern and file.
+        self.exhausted = False
 
     def charge(self, units: int) -> bool:
         """Spend ``units``; return ``False`` (spending nothing) if over budget."""
         if units > self.remaining:
             self.remaining = 0
+            self.exhausted = True
             return False
         self.remaining -= units
         return True
@@ -368,9 +415,8 @@ def _estimated_work(
         span = stop_at - position
         if pattern.repeat:
             if repeats is None:
-                repeats = [
-                    i for i, char in enumerate(haystack) if char == pattern.repeat
-                ]
+                repeat = re.escape(pattern.repeat)
+                repeats = [found.start() for found in re.finditer(repeat, haystack)]
             span *= 1 + bisect_left(repeats, stop_at) - bisect_right(repeats, position)
         total += span
         if total > limit:
@@ -423,48 +469,102 @@ def _editable_source_dir(distribution: object) -> Path | None:
     return source if source.is_dir() else None
 
 
+# Tokens whose embedded line breaks are blanked rather than kept as statement
+# boundaries. FSTRING_MIDDLE only exists on Python 3.12+.
+_NEWLINE_BLANKED_TOKENS = frozenset(
+    {tokenize.NL, tokenize.STRING}
+    | {number for number, name in tokenize.tok_name.items() if name == "FSTRING_MIDDLE"}
+)
+
+
+def _without_python_attributes(content: str) -> str:
+    """Mask proven attribute names, never text inside string literals.
+
+    This is a persistence-only view. Parsing never executes source; on a parse
+    failure retain conservative original matching. AST columns are UTF-8 byte
+    offsets, including inside f-string expressions on Python 3.11.
+    """
+    try:
+        tree = ast.parse(content)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return content
+    masked = bytearray(content, "utf-8")
+    offsets = [0]
+    for line in content.encode("utf-8").split(b"\n"):
+        offsets.append(offsets[-1] + len(line) + 1)
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Attribute)
+            and node.attr.lower().startswith(("bashrc", "profile", "zshrc"))
+            and node.end_lineno is not None
+        ):
+            assert node.end_col_offset is not None
+            end = offsets[node.end_lineno - 1] + node.end_col_offset
+            name = node.attr.encode("utf-8")
+            # AST identifiers are NFKC-normalized. Only mask an exact spelling;
+            # never let a normalized width move the edit into adjacent source.
+            if masked[end - len(name) : end] == name:
+                # The marker prefix is ASCII; replacing one byte preserves both
+                # character and UTF-8 byte offsets, including Unicode suffixes.
+                masked[end - len(name)] = ord("_")
+    return masked.decode("utf-8")
+
+
 def _python_scan_text(content: str) -> tuple[str, list[int]] | None:
     """Flatten Python continuations without joining distinct statements.
 
     Tokenization does not import or execute the plugin. Keep a physical line for
     every retained character so diagnostics survive newline normalization.
     """
+    # This runs for every source file of every plugin on every start, so the
+    # per-token work avoids per-character Python loops and helper calls.
     chars = list(content)
     lines: list[int] = []
     offsets = [0]
     for number, line in enumerate(io.StringIO(content), start=1):
         lines.extend([number] * len(line))
         offsets.append(offsets[-1] + len(line))
-
-    def offset(position: tuple[int, int]) -> int:
-        row, column = position
-        # tokenize synthesizes a final NEWLINE/NL even without a physical LF.
-        return min(len(content), offsets[min(row - 1, len(offsets) - 1)] + column)
+    size = len(content)
+    # tokenize synthesizes a final NEWLINE/NL even without a physical LF, so
+    # clamp rows past the end to the last offset and columns to the content.
+    last_row = len(offsets) - 1
+    find = content.find
+    deleted = False
 
     previous = 0
     try:
-        for token in tokenize.generate_tokens(io.StringIO(content).readline):
-            start, end = offset(token.start), offset(token.end)
+        tokens = tokenize.generate_tokens(io.StringIO(content).readline)
+        for token_type, _, (row, column), (end_row, end_column), _ in tokens:
+            start = offsets[row - 1 if row <= last_row else last_row] + column
+            if start > size:
+                start = size
+            end = offsets[end_row - 1 if end_row <= last_row else last_row]
+            end += end_column
+            if end > size:
+                end = size
             # Explicit continuations are absent from the token stream. Remove
             # them only in gaps, never inside string literals or comments.
-            gap = previous
-            while gap < start - 1:
-                if content[gap : gap + 2] == "\\\n":
+            if start - previous > 1:
+                gap = find("\\\n", previous, start)
+                while gap >= 0:
                     chars[gap] = chars[gap + 1] = ""
-                    gap += 2
-                else:
-                    gap += 1
-            if token.type == tokenize.COMMENT:
+                    deleted = True
+                    gap = find("\\\n", gap + 2, start)
+            if token_type == tokenize.COMMENT:
                 chars[start:end] = [" "] * (end - start)
-            elif token.type in {tokenize.NL, tokenize.STRING} or (
-                tokenize.tok_name[token.type] == "FSTRING_MIDDLE"
-            ):
-                for index in range(start, end):
-                    if chars[index] in {"\n", "\r"}:
-                        chars[index] = " "
+            elif token_type in _NEWLINE_BLANKED_TOKENS:
+                for newline in "\n\r":
+                    index = find(newline, start, end)
+                    while index >= 0:
+                        if chars[index] in {"\n", "\r"}:
+                            chars[index] = " "
+                        index = find(newline, index + 1, end)
             previous = end
     except (tokenize.TokenError, IndentationError, SyntaxError):
         return None
+    if not deleted:
+        # Blanking keeps every character, so the physical-line map is unchanged.
+        return "".join(chars), lines
     return "".join(chars), [line for char, line in zip(chars, lines) if char]
 
 
@@ -519,8 +619,26 @@ def _scan_source(
     for pattern in _PATTERNS:
         if suffix not in pattern.suffixes:
             continue
-        cost, first_anchor = _estimated_work(pattern, haystack, budget.remaining)
+        pattern_haystack = haystack
+        if (
+            suffix == ".py"
+            and pattern.message == "writes to shell startup or cron files"
+            and any(
+                marker in haystack.lower()
+                for marker in (".bashrc", ".profile", ".zshrc")
+            )
+        ):
+            normalized = _python_scan_text(_without_python_attributes(content))
+            if normalized is not None:
+                pattern_haystack = normalized[0]
+        already_exhausted = budget.exhausted
+        cost, first_anchor = _estimated_work(
+            pattern, pattern_haystack, budget.remaining
+        )
         if not budget.charge(cost):
+            if already_exhausted:
+                # Reported once for this scan already; the plugin is blocked.
+                continue
             line = physical_lines[first_anchor] if first_anchor is not None else 1
             findings.append(
                 PluginSecurityFinding(
@@ -529,7 +647,8 @@ def _scan_source(
                     category=_BUDGET_CATEGORY,
                     message=(
                         f"scan work budget exhausted before the {pattern.category} "
-                        "check could finish; the file is too repetitive to inspect"
+                        "check could finish; the plugin's source is too large or too "
+                        "repetitive to inspect within the budget"
                     ),
                 )
             )
@@ -541,7 +660,7 @@ def _scan_source(
                 category=pattern.category,
                 message=pattern.message,
             )
-            for match in pattern.regex.finditer(haystack)
+            for match in pattern.regex.finditer(pattern_haystack)
         )
     return findings
 

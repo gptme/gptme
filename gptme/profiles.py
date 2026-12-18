@@ -341,7 +341,8 @@ def _load_toml_profiles(profiles_dir: Path) -> dict[str, Profile]:
     for profile_file in profiles_dir.glob("*.toml"):
         try:
             with open(profile_file, "rb") as f:
-                data = tomllib.load(f)
+                # utf-8-sig: tolerate a BOM written by Windows editors
+                data = tomllib.loads(f.read().decode("utf-8-sig"))
 
             profile = Profile.from_dict(data)
             profiles[profile.name] = profile

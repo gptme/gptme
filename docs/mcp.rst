@@ -120,8 +120,9 @@ origin). The preview is for the person approving the load, so values substituted
 from the environment are shown: any argument may be what an interpreter or
 package runner is asked to run. In the arguments it masks only credentials: the
 value of a credential flag, the value in a whole argument such as
-``API_KEY=...`` or ``Authorization: ...``, and URL userinfo and credential-named
-query parameters. Without a space after the colon, a ``name:value`` argument is
+``API_KEY=...`` or ``Authorization: ...``, the password fields of a connection
+string (see below), and URL userinfo and credential-named query parameters.
+Without a space after the colon, a ``name:value`` argument is
 masked only if the last word of the name is such a word or ``auth``, so the tag
 of an image like ``vault-token-mcp:2.1.0`` stays visible. A credential flag has a word such as ``token``, ``key``,
 ``secret``, ``password``, ``cookie`` or ``authorization`` in its name, or ends
@@ -139,8 +140,12 @@ starts with ``-`` or contains whitespace (other than after ``Bearer``,
 ``-D`` system property is masked only in its ``-Dname=value`` form. A
 ``NAME=value`` argument is masked if any word of the name is a credential word
 or ``auth`` (``AUTH_HEADER=...``), unless the last word says the value is
-something else (``TOKEN_COMMAND``; not ``url``, ``uri`` or ``header``). The
-preview can therefore show a secret rather than hide code. Environment settings
+something else (``TOKEN_COMMAND``; not ``url``, ``uri`` or ``header``). An
+upper-case name whose last word ends in ``PASSWORD``, ``PASSWD``, ``TOKEN`` or
+``SECRET`` also counts (``PGPASSWORD=...``), as do a few short ones such as
+``DBPASS``. A private key is masked only as the value of such a flag or name: on
+its own, or under any other name, it is shown, since a key block has room for
+text that is not part of the key. The preview can therefore show a secret rather than hide code. Environment settings
 that make a process load or execute code, such as ``NODE_OPTIONS``,
 ``JAVA_TOOL_OPTIONS``, ``PYTHONPATH``, ``BASH_ENV``, ``LD_*``, ``DYLD_*`` and
 askpass programs, are never masked, including any credentials inside them,
@@ -156,21 +161,38 @@ credential-like names) or the load overrides ``env``. A credential-like name
 whose last word says the value is something else, as for flags
 (``TOKEN_COMMAND``, ``KEY_FILE``, ``API_KEY_HELPER``), is shown too, except when
 that word is ``url``, ``uri`` or ``header``, whose value can be the secret
-itself. Two secret shapes are recognised before these rules, never in a
-code-loading or package-source key or under a name ending in such a "something
-else" word (``SERVER_COMMAND``, ``KEY_FILE``). Under a credential-like name, a
-value that consists only of well-formed PEM blocks (the ``-----BEGIN`` line,
-optional ``Proc-Type`` and ``DEK-Info`` lines, base64 lines and the matching
-``-----END`` line; newlines may be written as a literal ``\n``) is hidden.
-Under a credential-like name or a key with a word such as ``DSN``,
-``CONNECTION`` or ``DB``, a value that consists only of ``;``-separated
-``name=value`` segments (names of letters, digits, spaces, dots and
-underscores) and has no newline, backtick or one of ``| & $ ( ) < >`` has the
-value of a ``password``, ``pwd``, ``accountkey``, ``sharedaccesskey``,
-``secret`` or ``token`` field masked, unless it contains whitespace or has
-whitespace before it. No field is masked if any field value has a quote
-character, unless that value is one quoted string of only letters, digits and
-``. _ - + / = @ : ! % ^ * ~``.
+itself.
+
+Two secret shapes are recognised before these ``env`` rules, but never in a
+code-loading or package-source key:
+
+- **Private keys.** Under a credential-like name, a value that consists only of
+  well-formed PEM blocks (the ``-----BEGIN`` line, optional ``Proc-Type`` and
+  ``DEK-Info`` lines, base64 lines and the matching ``-----END`` line; newlines
+  may be written as a literal ``\n``) is hidden. If the last word says the value
+  is something else (``KEY_FILE``, ``GOOGLE_APPLICATION_CREDENTIALS``), it is
+  hidden only if it parses as a private key, and it is always shown if that word
+  says the value is run (``TOKEN_COMMAND``, ``AUTH_HOOK``, ``AUTH_PLUGIN``).
+- **Connection strings.** The value of a ``password``, ``sslpassword``, ``pwd``,
+  ``accountkey``, ``sharedaccesskey``, ``secret`` or ``token`` field is masked,
+  under a credential-like name or a key with a word such as ``DSN``,
+  ``CONNECTION`` or ``DB``, unless the last word says the value is something
+  else. The whole value has to be ``name=value`` fields, separated either by
+  ``;`` (``Server=db;Password=...``) or by spaces (``host=db password=...``),
+  with no newline, backtick or one of ``| & $ ( ) < >``. The string is shown if
+  its password may be code: quoted or in braces and looking like a path
+  (``password="./run.sh"``), or holding a character other than letters, digits
+  and ``. _ - + / = @ : ! % ^ * ~``. With ``;``, that last limit applies only to
+  a quoted or braced password; an unquoted one is shown if it contains
+  whitespace. Quotes in any other field can also leave the whole string visible,
+  password included, if they hold anything outside that set
+  (``Server="my db";Password=...``).
+
+An argument that is a connection string as a whole is masked too, whatever its
+name, unless the name says the value is run or it is the operand of a code flag.
+``password=x ./run.sh`` is not a connection string: it may be a command line, so
+all of it is shown.
+
 Generated Claude plugin paths stay readable before the directories
 exist.
 ``gptme-util mcp list --json`` is
@@ -319,6 +341,32 @@ A session that cannot open a browser (server mode, CI) fails with an actionable
 error instead of waiting for a redirect: authorize once interactively to fill the
 cache, or keep using static headers.
 
+Some servers do not support dynamic client registration and expect an OAuth app
+you create in their developer settings. Register it with the redirect URI
+``http://127.0.0.1:<port>/callback``, then configure it on the server:
+
+.. code-block:: toml
+
+    [[mcp.servers]]
+    name = "example"
+    url = "https://mcp.example.com/mcp"
+    oauth_client_id = "your-client-id"
+    oauth_redirect_port = 33418
+    # Optional, for confidential clients (user config only):
+    oauth_client_secret_env = "EXAMPLE_OAUTH_CLIENT_SECRET"
+
+gptme then uses that client instead of registering one. Cached access and refresh
+tokens work even when another session holds the redirect port; opening the browser
+for a new authorization requires that port to be free.
+
+For confidential clients, put the server definition in your **user config**. The
+URL, command, arguments, non-secret environment/header values, client id, redirect
+port and secret variable name must match that user entry before gptme reads the
+variable. A project or conversation definition cannot independently choose a
+process environment variable to transmit. The client secret is never cached on
+disk. Static-client tokens use a separate cache from dynamically registered
+clients, so removing ``oauth_client_id`` returns to dynamic registration.
+
 Large tool results
 ~~~~~~~~~~~~~~~~~~
 
@@ -330,6 +378,10 @@ omission notice and file path are added on top of it.
 
 MCP Server Examples
 -------------------
+
+The package examples below use ``<version>`` as a placeholder, not a recommended
+release. Replace it with an exact version you have reviewed before running them;
+see `Pinning and updating servers`_ for the limits of this protection.
 
 SQLite Server
 ~~~~~~~~~~~~~
@@ -343,7 +395,7 @@ The SQLite server provides database interaction and business intelligence capabi
     enabled = true
     command = "uvx"
     args = [
-        "mcp-server-sqlite",
+        "mcp-server-sqlite==<version>",
         "--db-path",
         "/path/to/sqlitemcp-store.sqlite"
     ]
@@ -384,7 +436,7 @@ Requires Node.js and ``npx``.
     name = "chrome-devtools"
     enabled = true
     command = "npx"
-    args = ["-y", "chrome-devtools-mcp@latest"]
+    args = ["-y", "chrome-devtools-mcp@<version>"]
 
 The server provides tools across several categories:
 
@@ -409,7 +461,7 @@ For example, to run headless with an isolated browser profile:
     name = "chrome-devtools"
     enabled = true
     command = "npx"
-    args = ["-y", "chrome-devtools-mcp@latest", "--headless", "--isolated"]
+    args = ["-y", "chrome-devtools-mcp@<version>", "--headless", "--isolated"]
 
 Kling AI Server (remote, OAuth)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -452,6 +504,68 @@ MCP servers can be run in several ways:
     Be cautious when using MCP servers from unknown sources, as they run with the same privileges as your user.
 
 You can find a list of available MCP servers in the `example servers <https://modelcontextprotocol.io/examples>`_ and MCP directories like `MCP.so <https://mcp.so/>`_.
+
+Pinning and updating servers
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``npx``, ``uvx``, ``uv tool run``, ``pipx run``, ``pnpm dlx``, and ``docker run``
+(or ``podman``/``nerdctl``) install a package or image into a local cache when it
+is first needed, and may refresh that cache later. An unversioned or ``@latest``
+spec, an empty cache, or a re-pulled tag can bring in a newer release, which then
+runs with your user's privileges. Review the source and release before allowing
+it to execute; pinning does not protect against a release that is already unsafe.
+
+Pin an exact version in hand-written entries, and update it deliberately. The
+examples below are placeholders, not recommendations: replace ``<version>`` and
+``<digest>`` with a release you have reviewed.
+
+.. code-block:: toml
+
+    [[mcp.servers]]
+    name = "sqlite"
+    command = "uvx"
+    args = ["mcp-server-sqlite==<version>", "--db-path", "/path/to/store.sqlite"]
+
+    [[mcp.servers]]
+    name = "chrome-devtools"
+    command = "npx"
+    args = ["-y", "chrome-devtools-mcp@<version>"]
+
+    [[mcp.servers]]
+    name = "tool"
+    command = "docker"
+    args = ["run", "-i", "--rm", "ghcr.io/example/server@sha256:<digest>"]
+
+An exact top-level version (``==1.2.3`` or ``@1.2.3``) pins only the package you
+name. Its transitive dependencies are not locked, and an exact version does not
+guarantee trust or reproducibility. Docker tags are mutable, even version-like
+ones; only a full ``@sha256:`` digest is immutable. Git sources should name a full
+commit hash, not a branch.
+
+``gptme-util doctor`` checks stdio servers launched with ``npx``, ``uvx``,
+``uv tool run``, ``pipx run``, ``pnpm dlx``, or ``docker``/``podman``/``nerdctl``
+``run`` or ``create``. It warns about unpinned launches: ``@latest``, no version,
+ranges such as ``^1.2`` or ``>=``, branch refs, and all image tags (including
+numeric tags). The check is offline and best-effort: only known options before
+the server command are parsed; server arguments are not launcher options.
+Other recognized launcher syntax gets a warning that the launch cannot be
+verified. Local package inputs and requirements files are not verified either.
+Ordinary local binaries, ``python -m``, HTTP servers, and recognized local-project
+``run`` commands (``uv run``, ``npm run``, ``pnpm run``, ``yarn run``, ``bun run``)
+are out of scope and are not checked. For ``uv run``, this exemption requires a
+direct local command operand; remote script URLs and options after ``run`` remain
+unverified and warn. Project dependencies, lockfiles and inline script metadata
+are not inspected; no warning for these commands does not establish that their
+dependencies are pinned.
+
+``gptme-util mcp add`` pins registry packages to the version the registry declares.
+The examples elsewhere on this page use the same ``<version>`` placeholders; pin
+them before use.
+
+Pinning stabilizes explicit source selection; review updates deliberately and
+use a lockfile or a reviewed immutable environment when you need dependency
+reproducibility. The diagnostic never starts a server and changes no MCP
+approval policy. Server output is still untrusted input; see :doc:`security`.
 
 Managing MCP Servers
 --------------------
@@ -608,6 +722,11 @@ the default set would only add a second shell that bypasses the host's permissio
   Bounded: prompt up to 100,000 characters, ``max_tokens`` up to 8,000 (default 2,000),
   ``timeout`` up to 600 s (default 120 s), answer truncated at 20,000 characters with the model's
   reasoning left out, and at most 4 timed-out calls still running in the background.
+  A reasoning model spends ``max_tokens`` on thinking too, so keep the default even when you want
+  a one-word answer; a small cap can leave no room for the answer. Asking costs a round trip, so it
+  pays off when the other model is the point (a different family, a local or custom model), not for
+  a decision the calling agent can make itself. The prompt must carry everything the model needs,
+  so for decisions that need files, tools or follow-up, use your client's own subagent instead.
 - ``search_chats``: search past gptme conversation logs and return the matching excerpts. Bounded:
   up to 20 conversations, output truncated at 20,000 characters. The scan goes newest first and stops
   after 30 s, returning what it found and saying that older conversations were not searched.

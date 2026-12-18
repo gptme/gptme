@@ -6,7 +6,8 @@
  * connection state and demo mode.
  */
 import '@testing-library/jest-dom';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import type { Message } from '@/types/conversation';
 import type { ExecutingTool, PendingElicitation } from '@/stores/conversations';
@@ -145,6 +146,8 @@ function makeConversationState() {
 }
 
 const mockConversation$ = makeConversationState();
+// Per-conversationId overrides, so a test can put one split pane in an error view.
+const mockConversationOverrides: Record<string, ReturnType<typeof makeConversationState>> = {};
 
 // Allow tests to control which server IDs are "registered" in the server registry.
 const mockGetClientForServer = jest.fn((serverId?: string) => {
@@ -252,8 +255,8 @@ jest.mock('@/hooks/useModels', () => ({
 }));
 
 jest.mock('@/hooks/useConversation', () => ({
-  useConversation: () => ({
-    conversation$: mockConversation$,
+  useConversation: (conversationId: string) => ({
+    conversation$: mockConversationOverrides[conversationId] ?? mockConversation$,
     retryLoad: jest.fn(),
     sendMessage: jest.fn(),
     retryMessage: jest.fn(),
@@ -333,6 +336,107 @@ describe('unavailable conversation recovery', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/chat');
     act(() => mockConversation$.loadError.set(null));
     expect(screen.queryByText('Conversation not found')).not.toBeInTheDocument();
+  });
+});
+
+describe('pane activation after load recovery', () => {
+  beforeEach(() => {
+    mockConversation$.set(makeConversationState().peek());
+  });
+
+  it.each([false, true])(
+    'activates exactly one recovered split pane (initially mounted: %s)',
+    (initiallyMounted) => {
+      if (!initiallyMounted) mockConversation$.loadError.set('Load failed');
+      render(
+        <>
+          <ConversationContent conversationId="demo/left" />
+          <ConversationContent conversationId="demo/right" />
+        </>
+      );
+      if (initiallyMounted) {
+        act(() => mockConversation$.loadError.set('Load failed'));
+      }
+      expect(document.querySelectorAll('[data-conversation-pane]')).toHaveLength(0);
+
+      act(() => mockConversation$.loadError.set(null));
+      const panes = document.querySelectorAll('[data-conversation-pane]');
+      expect(panes).toHaveLength(2);
+      expect(document.querySelectorAll('[data-conversation-pane-active="true"]')).toHaveLength(1);
+      expect(panes[0]).toHaveAttribute('data-conversation-pane-active', 'true');
+
+      // The real isActivePane callback must now route keyboard shortcuts to one pane.
+      fireEvent.keyDown(document.body, { key: 'f', ctrlKey: true });
+      expect(screen.getAllByRole('textbox')).toHaveLength(1);
+      expect(panes[0].querySelector('[data-search-input]')).not.toBeNull();
+      expect(panes[1].querySelector('[data-search-input]')).toBeNull();
+    }
+  );
+
+  it('keeps the active pane active while it shows a load error', () => {
+    const leftState$ = makeConversationState();
+    leftState$.set(makeConversationState().peek());
+    mockConversationOverrides['demo/left'] = leftState$;
+    try {
+      render(
+        <>
+          <ConversationContent conversationId="demo/left" />
+          <ConversationContent conversationId="demo/right" />
+        </>
+      );
+      const [left, right] = Array.from(document.querySelectorAll('[data-conversation-pane]'));
+      expect(left).toHaveAttribute('data-conversation-pane-active', 'true');
+
+      // Left (active) pane swaps to its error view; only the right <main> stays attached.
+      act(() => leftState$.loadError.set('Load failed'));
+      expect(document.querySelectorAll('[data-conversation-pane]')).toHaveLength(1);
+
+      // The right pane must not inherit shortcuts/approvals as the "lone" pane.
+      fireEvent.keyDown(document.body, { key: 'f', ctrlKey: true });
+      expect(right.querySelector('[data-search-input]')).toBeNull();
+
+      // Once the left pane recovers it is still the active one.
+      act(() => leftState$.loadError.set(null));
+      const panes = document.querySelectorAll('[data-conversation-pane]');
+      expect(panes).toHaveLength(2);
+      expect(panes[0]).toHaveAttribute('data-conversation-pane-active', 'true');
+      expect(panes[1]).not.toHaveAttribute('data-conversation-pane-active');
+    } finally {
+      delete mockConversationOverrides['demo/left'];
+    }
+  });
+
+  it('routes shortcuts to exactly one pane after StrictMode effect replay', () => {
+    render(
+      <StrictMode>
+        <ConversationContent conversationId="demo/left" />
+        <ConversationContent conversationId="demo/right" />
+      </StrictMode>
+    );
+    fireEvent.keyDown(document.body, { key: 'f', ctrlKey: true });
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-conversation-pane-active="true"]')).toHaveLength(1);
+  });
+
+  it('hands ownership to the surviving pane before a split is reopened', () => {
+    const left = render(<ConversationContent conversationId="demo/left" />);
+    const right = render(<ConversationContent conversationId="demo/right" />);
+    const survivingPane = right.container.querySelector('[data-conversation-pane]');
+    left.unmount();
+    render(<ConversationContent conversationId="demo/new" />);
+
+    expect(document.querySelector('[data-conversation-pane-active="true"]')).toBe(survivingPane);
+    fireEvent.keyDown(document.body, { key: 'f', ctrlKey: true });
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    expect(survivingPane?.querySelector('[data-search-input]')).not.toBeNull();
+  });
+
+  it('does not steal activation from an existing pane when another pane mounts', () => {
+    const left = render(<ConversationContent conversationId="demo/left" />);
+    const activePane = left.container.querySelector('[data-conversation-pane]');
+    render(<ConversationContent conversationId="demo/right" />);
+    expect(document.querySelectorAll('[data-conversation-pane-active="true"]')).toHaveLength(1);
+    expect(document.querySelector('[data-conversation-pane-active="true"]')).toBe(activePane);
   });
 });
 
@@ -552,7 +656,7 @@ describe('group turns setting', () => {
     view.unmount();
   });
 
-  it('keeps shared step membership until the last split view unmounts', () => {
+  it('keeps shared step membership until the last split view unmounts', async () => {
     mockStepRoles = new Map([
       [0, { type: 'group-start', groupId: 0, count: 1, tools: [] }],
       [1, { type: 'tool-result', groupId: 0 }],
@@ -567,6 +671,10 @@ describe('group turns setting', () => {
     first.unmount();
     expect(stepGroupMembers$['demo/test'].get()).toEqual({ 0: [0, 1] });
     second.unmount();
+    // Last-view cleanup waits for same-commit responsive/StrictMode remounts.
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(stepGroupMembers$['demo/test'].get()).toBeUndefined();
   });
 
@@ -1654,5 +1762,126 @@ describe('floating composer clearance (gptme-cloud#1474)', () => {
     expect(observers.some((o) => o.targets.includes(composer))).toBe(true);
     unmount();
     expect(observers.some((o) => o.targets.includes(composer))).toBe(false);
+  });
+});
+
+describe('turn minimap jump vs streaming auto-scroll', () => {
+  beforeEach(() => {
+    mockConversation$.set(makeConversationState().peek());
+    mockConversation$.data.log.set([
+      message('user', 'first question'),
+      message('assistant', 'first answer'),
+      message('user', 'second question'),
+      message('assistant', 'second answer'),
+    ]);
+  });
+
+  it('a jump cancels a queued streamed scroll frame instead of snapping back to the tail', () => {
+    // Regression test for the Greptile/AI-review P1 on gptme#6428: a streamed
+    // update queues a bottom-scroll frame just before the user clicks a tick.
+    // The frame's callback snapshotted the post-jump position and scrolled back
+    // to the tail unless the jump cancels it and rechecks the abort flag.
+    jest.useFakeTimers();
+    const { getByTestId, getAllByTestId } = renderComponent();
+    const viewport = getByTestId('message-scroll-viewport');
+
+    // Tall conversation, reader at the tail.
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, get: () => 3000 });
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 800 });
+    let scrollTop = 2200;
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    });
+
+    // Drain the initial-mount scroll frame.
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    scrollTop = 2200;
+
+    // A streamed token queues a bottom-scroll frame, then the user jumps to the
+    // first turn before that frame runs.
+    act(() => {
+      mockConversation$.data.log[3].content.set('second answer, still streaming');
+    });
+
+    const ticks = getAllByTestId('minimap-tick');
+    expect(ticks.length).toBeGreaterThan(1);
+    act(() => {
+      fireEvent.click(ticks[0]);
+    });
+    scrollTop = 500; // where the jump landed
+
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+
+    // The queued frame must not have scrolled back to the tail (2200).
+    expect(scrollTop).toBe(500);
+    jest.useRealTimers();
+  });
+
+  it('only the ticks capture pointer events, so the rest of the strip scrolls and selects', () => {
+    // The nav spans the pane's left edge and is not a descendant of the scroll
+    // viewport; if it took pointer events, wheel and clicks over the empty rail
+    // would never reach the conversation (AI-review P2 on gptme#6428).
+    const { getByTestId } = renderComponent();
+    const nav = getByTestId('conversation-minimap');
+    expect(nav.className).toContain('pointer-events-none');
+    expect(within(nav).getByRole('toolbar').className).toContain('pointer-events-auto');
+  });
+
+  it('a jump also wins over a bottom-scroll frame already in flight, even if the tail grew', () => {
+    // AI-review P1 on gptme#6428: scrollToBottom snapshots scrollTop (2200), then
+    // the tail grows and the user jumps to a row at 2400. 2400 is not below the
+    // snapshot, so the in-flight frame's regression check passed and it snapped
+    // the viewport back to the bottom.
+    jest.useFakeTimers();
+    const { getByTestId, getAllByTestId } = renderComponent();
+    const viewport = getByTestId('message-scroll-viewport');
+    let scrollHeight = 3000;
+    Object.defineProperty(viewport, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 800 });
+    let scrollTop = 2200;
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    scrollTop = 2200;
+
+    // A streamed token: the queued frame runs scrollToBottom (snapshot 2200),
+    // which leaves its inner frame pending.
+    act(() => {
+      mockConversation$.data.log[3].content.set('second answer, still streaming');
+    });
+    act(() => {
+      jest.advanceTimersByTime(16);
+    });
+
+    // The tail grows and the user jumps before the inner frame runs.
+    scrollHeight = 3400;
+    act(() => {
+      fireEvent.click(getAllByTestId('minimap-tick')[0]);
+    });
+    scrollTop = 2400; // where the jump landed
+
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    expect(scrollTop).toBe(2400);
+    jest.useRealTimers();
   });
 });

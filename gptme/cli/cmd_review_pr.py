@@ -77,7 +77,6 @@ from typing import TYPE_CHECKING
 
 import click
 
-from ..tools._allowlist import READ_ONLY_TOOL_PRESET
 from ..util.gh import infer_owner_repo, run_gh_json
 from ..util.git_cmd import GIT_CMD
 from ..util.review import (
@@ -87,6 +86,7 @@ from ..util.review import (
     ReviewFinding,
     ReviewStatus,
 )
+from ..util.tool_presets import READ_ONLY_TOOL_PRESET
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

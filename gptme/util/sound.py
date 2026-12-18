@@ -4,11 +4,13 @@ Sound utility for playing audio files and system sounds.
 Extracts core audio playback functionality for reuse across TTS and UI sounds.
 """
 
+import functools
 import logging
 import queue
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -31,8 +33,18 @@ from ._sound_sounddevice import (
 log = logging.getLogger(__name__)
 
 # Audio playback state
-audio_queue: queue.Queue[tuple[Any, int] | None] = queue.Queue()
+audio_queue: queue.Queue[Path | tuple[Any, int] | None] = queue.Queue()
 playback_thread: threading.Thread | None = None
+_playback_lock = threading.Lock()
+# One FIFO worker plays both speech buffers and best-effort WAV cues. Speech
+# waits track the speech buffers themselves (keyed by id, value kept alive so
+# ids stay unique), so cues queued around them never hold a speech caller.
+_data_done = threading.Condition()
+_pending_data: dict[int, tuple[Any, int]] = {}
+_data_progress = 0  # Speech buffers finished so far; shutdown waits on progress.
+# Per buffer, like the command player's timeout: a long readout queued as many
+# buffers may take longer in total, but each buffer must finish within this.
+_AUDIO_WAIT_TIMEOUT = 60.0
 current_volume = 0.7
 
 media_path = Path(__file__).parent.parent.parent / "media"
@@ -41,6 +53,26 @@ media_path = Path(__file__).parent.parent.parent / "media"
 def is_audio_available() -> bool:
     """Check if audio playback is available via system tools or sounddevice."""
     return is_cmd_audio_available() or is_sounddevice_available()
+
+
+def _prepare_audio_for_output(data: Any, sample_rate: int) -> tuple[Any, int]:
+    """Prepare unscaled float32 samples at the output device's rate."""
+    data = convert_audio_to_float32(data)
+    _, device_rate = get_output_device()
+    if sample_rate != device_rate:
+        data = resample_audio(data, sample_rate, device_rate)
+    return data, device_rate
+
+
+def _audio_task_done(item: Path | tuple[Any, int] | None) -> None:
+    """Account for playback, errors and items discarded by stop_audio."""
+    global _data_progress
+    audio_queue.task_done()
+    if isinstance(item, tuple):
+        with _data_done:
+            if _pending_data.pop(id(item), None) is not None:
+                _data_progress += 1
+                _data_done.notify_all()
 
 
 def _audio_player_thread_fn() -> None:
@@ -55,6 +87,21 @@ def _audio_player_thread_fn() -> None:
             if item is None:  # Sentinel value to stop thread
                 log.debug("Received stop signal")
                 break
+
+            if isinstance(item, Path):
+                # Bundled cues are already WAVs. A command player can use them
+                # directly, even on a minimal install without scipy or PortAudio.
+                if is_cmd_audio_available() and play_with_system_command_blocking(
+                    item, current_volume
+                ):
+                    continue
+                if is_sounddevice_available() and (wav := load_wav_file(item)):
+                    sample_rate, data = wav
+                    data, sample_rate = _prepare_audio_for_output(data, sample_rate)
+                    play_with_sounddevice(data, sample_rate, current_volume)
+                else:
+                    log.warning("Could not play WAV file: %s", item)
+                continue
 
             data, sample_rate = item
 
@@ -113,16 +160,19 @@ def _audio_player_thread_fn() -> None:
         except Exception as e:
             log.error(f"Error in audio playback thread: {e}")
         finally:
-            audio_queue.task_done()
+            _audio_task_done(item)
 
 
-def ensure_playback_thread():
-    """Ensure the audio playback thread is running (only for sounddevice fallback)."""
+def ensure_playback_thread() -> None:
+    """Keep a single playback worker even when several tools finish together."""
     global playback_thread
 
-    if playback_thread is None or not playback_thread.is_alive():
-        playback_thread = threading.Thread(target=_audio_player_thread_fn, daemon=True)
-        playback_thread.start()
+    with _playback_lock:
+        if playback_thread is None or not playback_thread.is_alive():
+            playback_thread = threading.Thread(
+                target=_audio_player_thread_fn, daemon=True
+            )
+            playback_thread.start()
 
 
 def set_volume(volume: float):
@@ -143,8 +193,7 @@ def stop_audio():
     # Clear queue
     while not audio_queue.empty():
         try:
-            audio_queue.get_nowait()
-            audio_queue.task_done()
+            _audio_task_done(audio_queue.get_nowait())
         except queue.Empty:
             break
 
@@ -162,17 +211,9 @@ def play_audio_data(data: Any, sample_rate: int, block: bool = False):
         return
 
     try:
-        # Convert to float32 for consistent processing
         if is_sounddevice_available():
-            data = convert_audio_to_float32(data)
-
-            # Get output device for sample rate
             try:
-                _, device_sr = get_output_device()
-                # Resample if needed
-                if sample_rate != device_sr:
-                    data = resample_audio(data, sample_rate, device_sr)
-                    sample_rate = device_sr
+                data, sample_rate = _prepare_audio_for_output(data, sample_rate)
             except RuntimeError as e:
                 log.error(f"Device error: {e}")
                 return
@@ -180,17 +221,23 @@ def play_audio_data(data: Any, sample_rate: int, block: bool = False):
         # Ensure playback thread is running
         ensure_playback_thread()
 
-        # Queue for playback
-        audio_queue.put((data, sample_rate))
+        # Register before queuing, so a fast worker can't finish it unseen.
+        item = (data, sample_rate)
+        with _data_done:
+            _pending_data[id(item)] = item
+            audio_queue.put(item)
 
         if block:
-            audio_queue.join()
+            # Wait for this buffer only; cues share the queue and have their
+            # own player timeout, so joining the queue would wait on them too.
+            # Bounded per buffer like shutdown, in case the device stalls.
+            _wait_for_speech(lambda: id(item) not in _pending_data)
 
     except Exception as e:
         log.error(f"Failed to play audio: {e}")
 
 
-def play_sound_file(file_path: Path, block: bool = False):
+def play_sound_file(file_path: Path, block: bool = False) -> None:
     """Play a sound file using the background audio system.
 
     Args:
@@ -207,17 +254,11 @@ def play_sound_file(file_path: Path, block: bool = False):
         return
 
     try:
-        # Load the audio file and queue it for background playback
         if file_path.suffix.lower() == ".wav":
-            if is_sounddevice_available():
-                wav_data = load_wav_file(file_path)
-                if wav_data:
-                    sample_rate, data = wav_data
-                    play_audio_data(data, sample_rate, block)
-                else:
-                    log.error(f"Failed to load WAV file: {file_path}")
-            else:
-                log.warning("WAV file playback requires sounddevice libraries")
+            ensure_playback_thread()
+            audio_queue.put(file_path.absolute())
+            if block:
+                audio_queue.join()
         elif file_path.suffix.lower() == ".mp3":
             # For MP3 files, we'd need additional libraries like pydub
             log.warning("MP3 files not directly supported, need to convert to WAV")
@@ -239,84 +280,91 @@ def play_ding():
         log.warning(f"Bell sound file not found: {bell_path}")
 
 
-def play_tool_sound(sound_type: str):
-    """Play a tool sound.
+def play_tool_sound(sound_type: str) -> None:
+    """Queue an opt-in tool cue. Audio failures must never interrupt a tool."""
+    try:
+        # Check the opt-in before probing players or loading audio libraries.
+        if get_config().get_env_bool("GPTME_TOOL_SOUNDS") and is_audio_available():
+            play_sound_file(media_path / f"{sound_type}.wav", block=False)
+    except Exception:
+        log.debug("Could not play tool sound %s", sound_type, exc_info=True)
 
-    Args:
-        sound_type: Type of sound to play. One of:
-            - "sawing": General tool use (sawing sound)
-            - "drilling": General tool use (drilling sound)
-            - "page_turn": Read operations
-            - "seashell_click": Shell commands
-            - "camera_shutter": Screenshot operations
-    """
-    if not is_audio_available():
-        log.debug("Audio not available, skipping tool sound playback")
-        return
 
-    if not get_config().get_env_bool("GPTME_TOOL_SOUNDS"):
-        log.debug("GPTME_TOOL_SOUNDS not enabled, skipping tool sound playback")
-        return
-
-    # Get the sound file from the package
-    sound_path = media_path / f"{sound_type}.wav"
-
-    if sound_path.exists():
-        log.debug(f"Playing tool sound: {sound_type}")
-        play_sound_file(sound_path, block=False)
-    else:
-        log.warning(f"Tool sound file not found: {sound_path}")
+# Keep the original file names usable in other harnesses' sound hooks.
+_TOOL_SOUNDS = {
+    "read": "page_turn",
+    "chats": "page_turn",
+    "rag": "page_turn",
+    "recall": "page_turn",
+    "shell": "seashell_click",
+    "tmux": "seashell_click",
+    "screenshot": "camera_shutter",
+    "vision": "camera_shutter",
+    "save": "file_write",
+    "append": "file_write",
+    "patch": "file_write",
+    "patch_many": "file_write",
+    "hashline_edit": "file_write",
+    "morph": "file_write",
+    "memory": "file_write",
+    "python": "drilling",
+    "ipython": "drilling",
+    "py": "drilling",
+    "browser": "sawing",
+    "gh": "sawing",
+    "computer": "sawing",
+    "subagent": "dispatch",
+}
 
 
 def get_tool_sound_for_tool(tool_name: str) -> str | None:
-    """Get the appropriate sound type for a tool.
+    """Return the bundled cue for a tool, or None for unmapped tools."""
+    return _TOOL_SOUNDS.get(tool_name)
 
-    Args:
-        tool_name: Name of the tool
 
-    Returns:
-        Sound type to play, or None if no specific sound is configured
+def play_tool_start(tool_name: str) -> None:
+    """Play one cue for a direct tool or a registered IPython helper."""
+    # The subagent group includes polls, waits and cancellation. Its API
+    # signals a dispatch only when it actually starts a new attempt.
+    if tool_name != "subagent" and (cue := get_tool_sound_for_tool(tool_name)):
+        play_tool_sound(cue)
+
+
+def _wait_for_speech(done: Callable[[], bool]) -> None:
+    """Wait until `done()`, while queued speech keeps finishing.
+
+    Gives up only when no speech buffer finishes within the timeout (a stalled
+    device), so long readouts queued as many buffers still play out.
     """
-    # Map tools to their sounds
-    tool_sound_map = {
-        # Read operations - page turn sound
-        "read": "page_turn",
-        # Shell commands - seashell click sound
-        "shell": "seashell_click",
-        # Screenshot - camera shutter sound
-        "screenshot": "camera_shutter",
-        # File write operations - file write sound
-        "save": "file_write",
-        "append": "file_write",
-        "patch": "file_write",
-        "morph": "file_write",
-        # General tool use - sawing sound by default
-        # We can add more specific mappings here
-        "python": "sawing",
-        "ipython": "sawing",
-        "browser": "sawing",
-        "gh": "sawing",
-        "tmux": "sawing",
-        "computer": "sawing",
-        "chats": "sawing",
-        "rag": "sawing",
-        "subagent": "sawing",
-    }
-
-    return tool_sound_map.get(tool_name)
+    with _data_done:
+        while not done():
+            seen = _data_progress
+            if not _data_done.wait_for(
+                functools.partial(_speech_moved, done, seen),
+                timeout=_AUDIO_WAIT_TIMEOUT,
+            ):
+                log.debug("Timed out waiting for audio data")
+                return
 
 
-def wait_for_audio():
-    """Wait for all audio playback to finish."""
-    # For system commands, we can't easily wait, so just give a short delay
-    time.sleep(0.1)
+def _speech_moved(done: Callable[[], bool], seen: int) -> bool:
+    """True once `done()` or another speech buffer finished since `seen`."""
+    return done() or _data_progress != seen
 
-    # For sounddevice fallback
-    if is_sounddevice_available() and playback_thread and playback_thread.is_alive():
-        try:
-            audio_queue.join()
-        except Exception as e:
-            log.debug(f"Error waiting for audio: {e}")
+
+def wait_for_audio() -> None:
+    """Give cues a short head start and allow pending speech to finish."""
+    try:
+        if not playback_thread or not playback_thread.is_alive():
+            return
+        # A player may stall or more tools may keep queuing cues. Never join
+        # the shared queue at shutdown, even when sounddevice is installed.
+        time.sleep(0.1)
+        if not is_sounddevice_available():
+            return
+        _wait_for_speech(lambda: not _pending_data)
+    except Exception as e:
+        log.debug("Error waiting for audio: %s", e)
 
 
 def print_bell():
