@@ -1,6 +1,7 @@
 """Credential-output policy tests use inert source strings, never real dumps."""
 
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -1374,6 +1375,26 @@ def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None
 )
 def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:
     assert credential_output_reason(command) is not None
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # An escaped quote outside a string is a literal in fish: it must not
+        # open a fake string that hides the escape up to a later real quote.
+        "echo \\'; setenv fish_\\x74race 1; true $API_KEY; echo \"'\"",
+        "echo \\'; export fish_\\x74race=1; true $API_KEY; echo \"'\"",
+        "echo \\'; set fish_\\x74race 1; true $API_KEY; echo \"'\"",
+        "echo \\'; echo 1 | read fish_\\x74race; true $API_KEY; echo \"'\"",
+        'echo \\"; setenv fish_\\x74race 1; true $API_KEY; echo "\\""; echo "x"',
+        # fish 3.4+ runs a command substitution inside double quotes.
+        'echo "$(setenv fish_\\x74race 1)"; true $API_KEY',
+    ],
+)
+def test_fish_escaped_quote_and_quoted_substitution_do_not_hide_escapes(
+    source: str,
+) -> None:
+    assert credential_output_reason(f"fish -c {shlex.quote(source)}") is not None
 
 
 @pytest.mark.parametrize(

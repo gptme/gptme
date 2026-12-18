@@ -216,8 +216,17 @@ _FISH_EXPORT_COMPUTED = re.compile(
 # Rather than patch each construct, refuse any such escape outside a quoted
 # string. fish decodes none of them inside quotes, so a quoted value
 # (`printf 'a\x41'`) stays allowed. Over-matching only adds a refusal.
-_FISH_QUOTED = re.compile(r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'")
+# An escaped quote or backslash outside a string is a literal in fish and must
+# not open one, so consume it first.
+_FISH_QUOTED = re.compile(r"\\[\"'\\]|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'")
 _FISH_NUMERIC_ESCAPE = re.compile(r"\\[xXuU0-7]")
+
+
+def _strip_fish_quoted(match: re.Match[str]) -> str:
+    # fish 3.4+ runs `$(...)` inside double quotes in the same process, so
+    # keep such a string visible: a numeric escape in it names a command word.
+    text = match.group(0)
+    return text if text.startswith('"') and "$(" in text else ""
 
 
 def fish_binds_trace(source: str) -> bool:
@@ -242,7 +251,8 @@ def fish_binds_trace(source: str) -> bool:
         variants |= {joined, re.sub(r"#[^\n]*", "", joined)}
     # An unbalanced quote leaves its text unstripped, which only adds a refusal.
     if any(
-        _FISH_NUMERIC_ESCAPE.search(_FISH_QUOTED.sub("", text)) for text in variants
+        _FISH_NUMERIC_ESCAPE.search(_FISH_QUOTED.sub(_strip_fish_quoted, text))
+        for text in variants
     ):
         return True
     variants |= {re.sub(r"[\"'\\]", "", text) for text in variants}
