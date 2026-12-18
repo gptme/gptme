@@ -85,10 +85,14 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
 
     config = get_config()
     args, changed = config._cli_resume_prompt, config._cli_resume_model_changed
-    if args is None or changed is None or config.chat is None:
+    if args is None or config.chat is None:
         return
-    full_model = _full_model_name(model)
-    if not _prompt_is_stale(manager.log, full_model, tool_format, fallback=changed):
+    # Without -m the saved config already holds any model a failed earlier start
+    # persisted, so the stamp check still catches the stale prompt on a retry.
+    full_model = _full_model_name(model or config.chat.model)
+    if not _prompt_is_stale(
+        manager.log, full_model, tool_format, fallback=bool(changed)
+    ):
         return
     # The live chat config carries this run's modes; the saved one is the
     # conversation's original, so a headless run would get an interactive prompt.

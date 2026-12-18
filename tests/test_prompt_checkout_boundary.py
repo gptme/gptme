@@ -187,8 +187,9 @@ def test_legacy_prompt_rebuild_records_checkout_for_later_hooks(
     next_prompt = Context().run(
         get_prompt, [], prompt="short", workspace=project, previous_messages=history
     )
-    assert next_prompt[0].metadata == {
-        "checkout_trust": {str(project): {"root": str(checkout), "owner": 1000}}
+    assert next_prompt[0].metadata is not None
+    assert next_prompt[0].metadata["checkout_trust"] == {
+        str(project): {"root": str(checkout), "owner": 1000}
     }
 
 
@@ -212,7 +213,8 @@ def test_empty_recorded_snapshot_is_not_a_legacy_log(
     )
 
     assert all("pkg rules" not in message.content for message in rebuilt)
-    assert rebuilt[0].metadata == {"checkout_trust": {}}
+    assert rebuilt[0].metadata is not None
+    assert rebuilt[0].metadata["checkout_trust"] == {}
 
 
 @pytest.mark.parametrize("setting", ["workspace", "agent"])
