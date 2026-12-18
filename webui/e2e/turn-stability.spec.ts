@@ -27,6 +27,7 @@ import {
 // updates, not a live model. Unlike the static demo/CLS checks, sample every
 // animation frame and retain DOM references across streaming and completion.
 const conversationId = 'introduction';
+const promptText = 'Keep this prompt in place.';
 
 async function nextFrames(page: Page, count = 2) {
   await page.evaluate(async (count) => {
@@ -43,12 +44,13 @@ async function openTurn(page: Page, demo = false) {
   }
   await page.getByText('Introduction to gptme').click();
   await expect(page.locator('[data-message-index]').first()).toBeVisible();
-  await page.evaluate(async (id) => {
-    const { replaceLog } = await import('/src/stores/conversations.ts');
-    replaceLog(id, [
-      { role: 'user', content: 'Keep this prompt in place.', timestamp: '2026-01-01T00:00:00Z' },
-    ]);
-  }, conversationId);
+  await page.evaluate(
+    async ({ id, promptText }) => {
+      const { replaceLog } = await import('/src/stores/conversations.ts');
+      replaceLog(id, [{ role: 'user', content: promptText, timestamp: '2026-01-01T00:00:00Z' }]);
+    },
+    { id: conversationId, promptText }
+  );
   await expect(page.locator('[data-message-index="0"]')).toContainText('Keep this prompt');
   await nextFrames(page);
 }
@@ -92,7 +94,7 @@ for (const { width, height, fault } of [
   { width: 390, height: 844, fault: false },
   { width: 390, height: 844, fault: true },
 ]) {
-  test(`stream UX at ${width}px${fault ? ' detects buffering and a transient jump' : ''}`, async ({
+  test(`stream UX at ${width}px${fault ? ' detects buffering, a jump and hidden text' : ''}`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height });
@@ -110,7 +112,7 @@ for (const { width, height, fault } of [
       messageSelector: reply,
       tail: prefixes.at(-1)!,
       leakMarkers: [],
-      progress: { prefixes, anchorSelector: prompt },
+      progress: { prefixes, anchorSelector: prompt, anchorText: promptText },
     });
     await nextFrames(page);
     const delays = words.map((_, i) => (i === 0 ? 0 : i === 5 ? 400 : 60));
@@ -128,6 +130,14 @@ for (const { width, height, fault } of [
             anchor.style.translate = '0 32px';
             requestAnimationFrame(() =>
               requestAnimationFrame(() => anchor.style.removeProperty('translate'))
+            );
+          }
+          if (fault && i === 6) {
+            // Leave the wrapper and its geometry unchanged.
+            const text = document.querySelector<HTMLElement>(prompt + ' .chat-message')!;
+            text.style.visibility = 'hidden';
+            requestAnimationFrame(() =>
+              requestAnimationFrame(() => text.style.removeProperty('visibility'))
             );
           }
           if (fault && i < prefixes.length - 1) continue;
@@ -168,7 +178,12 @@ for (const { width, height, fault } of [
       totalMs: visible.at(-1)! - arrivals[0],
       maxFrameGapMs: gaps(frames.map((f) => f.t)),
       updates: new Set(visible).size,
-      maxJumpPx: Math.max(...frames.map((f) => Math.abs(f.anchorTop! - frames[0].anchorTop!))),
+      hiddenPromptFrames: frames.filter((f) => f.anchorTop === null).length,
+      maxJumpPx: Math.max(
+        ...frames
+          .filter((f) => f.anchorTop !== null)
+          .map((f) => Math.abs(f.anchorTop! - frames[0].anchorTop!))
+      ),
     };
     process.stdout.write(`Stream UX ${JSON.stringify(metrics)}\n`);
     await testInfo.attach('stream-ux.json', {
@@ -186,14 +201,17 @@ for (const { width, height, fault } of [
     expect(failures).toEqual([]);
     expect(frames.filter((f, i) => i && f.visible < frames[i - 1].visible)).toEqual([]);
     expect(visible).toHaveLength(words.length);
-    expect(frames.every((f) => f.anchorTop !== null)).toBe(true);
+    expect(frames[0].anchorTop).not.toBeNull();
+    expect(frames.at(-1)?.anchorTop).not.toBeNull();
     expect(frames.at(-1)?.visible).toBe(words.length);
     expect(clicks.length).toBeGreaterThan(0);
     if (fault) {
+      expect(metrics.hiddenPromptFrames).toBeGreaterThan(0);
       expect(metrics.updates).toBe(1);
       expect(metrics.maxPendingMs).toBeGreaterThanOrEqual(arrivals.at(-1)! - arrivals[0]);
       expect(metrics.maxJumpPx).toBeGreaterThanOrEqual(31);
     } else {
+      expect(metrics.hiddenPromptFrames).toBe(0);
       expect(visible[0]).toBeLessThan(arrivals.at(-1)!);
       expect(metrics.maxJumpPx).toBeLessThanOrEqual(1);
     }

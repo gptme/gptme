@@ -31,7 +31,7 @@ export interface OracleConfig {
   /** Regex source; a visible match is a raw-header leak (e.g. `@sh` partial header). */
   leakPattern?: string;
   /** Optional cumulative, displayable prose prefixes and a stationary reading anchor. */
-  progress?: { prefixes: string[]; anchorSelector: string };
+  progress?: { prefixes: string[]; anchorSelector: string; anchorText: string };
 }
 
 export interface FrameSample {
@@ -110,8 +110,10 @@ export async function installFrameOracle(page: Page, config: OracleConfig) {
     // Geometry: the tail must have area and lie inside every clipping ancestor
     // up to and including the scroll viewport. Then the point at its centre
     // must hit the message, which detects overlays/occlusion.
-    const tailClip = (message: HTMLElement, needle = config.tail.slice(-12)): string | null => {
-      const range = tailRange(message, needle);
+    const tailClip = (
+      message: HTMLElement,
+      range = tailRange(message, config.tail.slice(-12))
+    ): string | null => {
       if (!range) return 'tail text node missing';
       const rect = range.getBoundingClientRect();
       if (rect.width < 1 || rect.height < 1) return `tail has no area ${rect.width}x${rect.height}`;
@@ -179,18 +181,20 @@ export async function installFrameOracle(page: Page, config: OracleConfig) {
       const fault = state.activeFault?.kind ?? null;
       let progress: FrameSample['progress'];
       if (config.progress) {
-        const { prefixes, anchorSelector } = config.progress;
+        const { prefixes, anchorSelector, anchorText } = config.progress;
         const anchor = document.querySelector<HTMLElement>(anchorSelector);
         let visible = prefixes.length;
         while (visible && !text.includes(prefixes[visible - 1])) visible--;
         // Check the final word of the matching prefix, even when it wraps.
         const word = visible ? prefixes[visible - 1].split(' ').at(-1) : undefined;
-        if (message && word && tailClip(message, word)) visible = 0;
+        if (message && word && tailClip(message, tailRange(message, word))) visible = 0;
+        // Follow the text itself. Its row can stay put while a child moves
+        // or clips the reading line.
+        const line = anchor && tailRange(anchor, anchorText);
         progress = {
           visible,
-          anchorTop: anchor?.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-            ? anchor.getBoundingClientRect().top
-            : null,
+          anchorTop:
+            anchor && line && !tailClip(anchor, line) ? line.getBoundingClientRect().top : null,
         };
       }
       state.samples.push({
