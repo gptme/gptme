@@ -50,6 +50,14 @@ def test_release_jobs_do_not_require_the_desktop_build_matrix() -> None:
         assert "build" not in job["needs"]
     assert jobs["release"]["needs"] == ["lint", "test", "build-sidecar"]
     assert jobs["release-android"]["needs"] == ["lint", "test", "build-android"]
+    build_steps = "\n".join(
+        step.get("run", "") for step in jobs["build"]["steps"] if isinstance(step, dict)
+    )
+    assert "tauri/scripts/verify-linux-callback.sh" in build_steps
+    release_script = (
+        Path(__file__).resolve().parents[1] / "tauri/scripts/release-appimage.sh"
+    )
+    assert "verify-linux-callback.sh" in release_script.read_text()
 
 
 @pytest.mark.parametrize(
