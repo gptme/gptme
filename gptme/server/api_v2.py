@@ -18,7 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from base64 import b64encode
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
 from dataclasses import asdict, replace
@@ -126,6 +126,7 @@ from .api_v2_common import (
     _tools_unset,
     _validate_branch,
     _validate_conversation_id,
+    client_file_hashes,
     msg2dict,
 )
 from .api_v2_sessions import (
@@ -196,7 +197,7 @@ from .openapi_docs import (
 )
 
 if TYPE_CHECKING:
-    from .session_catalog import ExternalScanCache, ExternalSessionInput
+    from .session_catalog import ExternalScanCache, ExternalSessionInput, RuntimeState
 
 logger = logging.getLogger(__name__)
 
@@ -1404,7 +1405,7 @@ def api_sessions_list():
                 manager = LogManager.load(conversation_id, lock=False)
                 message_count = len(list(manager.log.messages))
                 logdir = get_logs_dir() / conversation_id
-                chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+                chat_config = ChatConfig.load_or_create(logdir)
                 model = chat_config.model
             except Exception:
                 pass
@@ -1845,6 +1846,25 @@ def api_external_sessions():
     return flask.jsonify({"sessions": [item.to_dict() for item in items]})
 
 
+def _adapter_live_states() -> "dict[str, RuntimeState]":
+    """Runtime states of other harnesses' live sessions, from installed session
+    adapters (``gptme.session_adapters``); empty when none are installed."""
+    from ..session_adapters import external_peers
+
+    states: dict[str, RuntimeState] = {}
+    try:
+        peers = external_peers([])
+    except Exception:
+        logger.warning("Session adapters failed to list live sessions", exc_info=True)
+        return states
+    for peer in peers:
+        status = peer.get("status")
+        states[str(peer.get("conversation_id"))] = (
+            "running" if status == "busy" else "idle" if status == "idle" else "unknown"
+        )
+    return states
+
+
 def _external_scan_failed_response(message: str):
     return flask.jsonify(
         {
@@ -2049,6 +2069,7 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
         external,
         attribution=AttributionConfig.from_config(),
         live_states=live_states,
+        external_live_states=_adapter_live_states(),
     )
     filters = CatalogFilters(
         workspace=request.args.get("workspace") or None,
@@ -2123,10 +2144,11 @@ def api_external_session(external_session_id: str):
     responses={
         200: ExternalSessionSteerResponse,
         400: ErrorResponse,
+        403: ErrorResponse,
         404: ErrorResponse,
+        413: ErrorResponse,
         422: ErrorResponse,
         500: ExternalSessionSteerErrorResponse,
-        501: ErrorResponse,
         503: ErrorResponse,
     },
     tags=["external-sessions"],
@@ -2147,11 +2169,11 @@ def api_external_session(external_session_id: str):
     ],
 )
 def api_steer_external_session(external_session_id: str):
-    """Inject a user message into a running external session (steer_inject).
+    """Queue a user message into a running external session (steer_inject).
 
-    Only works for sessions that advertise ``steer_inject`` in their capabilities.
-    Returns 422 if the session does not support steering, 501 if the server-side
-    steer implementation (gptme-sessions steer) is not available.
+    Works for live sessions owned by an installed session adapter
+    (``gptme.session_adapters``); those advertise ``steer_inject``. Returns 422
+    when no adapter has a live session for this transcript.
     """
     body = request.get_json(silent=True)
     if body is None:
@@ -2188,30 +2210,34 @@ def api_steer_external_session(external_session_id: str):
             {"error": f"External session not found: {external_session_id}"}
         ), 404
 
-    capabilities = session.get("transcript", {}).get("capabilities") or []
-    if "steer_inject" not in capabilities:
+    trajectory_path = session.get("transcript", {}).get("trajectory_path")
+    if not trajectory_path:  # no transcript, so no adapter can own it
         return flask.jsonify({"error": "session does not support steer_inject"}), 422
 
-    trajectory_path = session.get("transcript", {}).get("trajectory_path")
-    if not trajectory_path:
-        return flask.jsonify({"error": "session has no trajectory_path"}), 500
+    # Steering goes through the installed session adapter that owns this
+    # transcript (gptme.session_adapters): the same path as `chats send` and the
+    # chats tool. The message is queued, not acted on.
+    from ..session_adapters import peer_for_transcript
 
+    peer = peer_for_transcript(str(trajectory_path))
+    if peer is None:
+        return flask.jsonify({"error": "session does not support steer_inject"}), 422
+    # The same send path and checks as `chats send` and the chats tool
+    # (read-only profile, empty, 16 KiB), with the same error messages.
+    from ..peers import MAX_PEER_MESSAGE_BYTES, send_external_peer_message
+
+    if len(raw_message.encode("utf-8")) > MAX_PEER_MESSAGE_BYTES:
+        return flask.jsonify({"error": "Peer message exceeds 16 KiB UTF-8 limit"}), 413
     try:
-        ok = provider.steer_session(str(trajectory_path), message)
+        send_external_peer_message(peer, message)
+    except PermissionError as exc:
+        return flask.jsonify({"error": str(exc)}), 403
+    except ValueError as exc:
+        status = 413 if "exceeds" in str(exc) else 422
+        return flask.jsonify({"error": str(exc)}), status
     except Exception as exc:
         logger.exception("steer_session failed for %s", external_session_id)
         return flask.jsonify({"error": f"steer_session error: {exc}"}), 500
-
-    if not ok:
-        return flask.jsonify(
-            {
-                "error": (
-                    "steer_inject not available — upgrade gptme-sessions "
-                    "to a version that includes the 'steer' subcommand"
-                )
-            }
-        ), 501
-
     return flask.jsonify({"status": "ok"})
 
 
@@ -2348,7 +2374,7 @@ def api_conversations():
         elif search:
             full_list = [
                 conv
-                for conv in get_user_conversations(detail=detail)
+                for conv in _search_source(logs_dir, detail=detail)
                 if (
                     search in conv.name.lower()
                     or search in conv.id.lower()
@@ -2426,7 +2452,7 @@ def api_conversations():
     # Pass detail=true to opt in to full cost/token stats (slower).
     if search:
         conversations = []
-        for conv in get_user_conversations(detail=detail):
+        for conv in _search_source(logs_dir, detail=detail):
             if (
                 search in conv.name.lower()
                 or search in conv.id.lower()
@@ -2547,7 +2573,7 @@ def api_conversation(conversation_id: str):
         with chat_config_lock(logdir):
             # Keep GET-driven migrations (inherited MCP secret stripping and
             # legacy encoding), but never persist defaults from a degraded read.
-            chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+            chat_config = ChatConfig.load_or_create(logdir)
             # An unreadable saved config comes back without a logdir so that
             # nothing overwrites it; there is nothing to persist, and the GET
             # must still succeed.
@@ -2571,6 +2597,10 @@ def api_conversation(conversation_id: str):
                 _abs_to_rel_workspace(f, chat_config.workspace, manager.logdir)
                 for f in files
             ]
+        if hashes := msg.get("file_hashes"):
+            msg["file_hashes"] = client_file_hashes(
+                hashes, chat_config.workspace, manager.logdir
+            )
 
     # Apply message pagination when limit is specified.
     # Only the active-branch log is paginated; branches dict is left intact
@@ -3061,7 +3091,7 @@ def api_conversation_post(conversation_id: str):
             # A steering message the previous turn never reached was sent
             # before this one, so it goes into the log first.
             for steered in drain_steer_prompts(logdir, branch=log.current_branch):
-                log.append(steered)
+                steered = log.append(steered)
                 SessionManager.add_event(
                     conversation_id,
                     {
@@ -3069,7 +3099,7 @@ def api_conversation_post(conversation_id: str):
                         "message": msg2dict(steered, log.workspace, log.logdir),
                     },
                 )
-            log.append(msg)
+            msg = log.append(msg)
 
             # Notify all sessions that a new message was added
             SessionManager.add_event(
@@ -3094,11 +3124,11 @@ def api_conversation_post(conversation_id: str):
 
     responses: list[Message] = []
     try:
-        log.append(msg)
+        msg = log.append(msg)
         _len_after_cmd_append = len(log.log.messages)
 
         def _emit(m: Message) -> None:
-            log.append(m)
+            m = log.append(m)
             responses.append(m)
             SessionManager.add_event(
                 conversation_id,
@@ -4577,7 +4607,7 @@ def api_conversation_agent_avatar(conversation_id: str):
             404,
         )
 
-    chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+    chat_config = ChatConfig.load_or_create(logdir)
 
     agent_config = chat_config.agent_config
     if not agent_config or not agent_config.avatar:
@@ -5007,30 +5037,10 @@ def _persist_subscription_default_model(provider: str, app: flask.Flask) -> str 
 
 
 def _is_headless_server() -> bool:
-    """Return True if no interactive browser is available on the server host.
+    """Return True if no interactive browser is available on the server host."""
+    from ..util.headless import is_headless
 
-    ``BROWSER`` is an explicit override (the user named a browser command).
-    CI, ``GPTME_HEADLESS``, SSH without a display, Windows services, and
-    Unix hosts without ``DISPLAY``/``WAYLAND_DISPLAY`` are treated as
-    headless. macOS/Windows desktops are not assumed to always have a
-    browser — remote/service sessions still count as headless.
-    """
-    import sys
-
-    if os.environ.get("BROWSER"):
-        return False
-    if os.environ.get("CI") or os.environ.get("GPTME_HEADLESS"):
-        return True
-    has_display = any(os.environ.get(v) for v in ("DISPLAY", "WAYLAND_DISPLAY"))
-    if (
-        os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT")
-    ) and not has_display:
-        return True
-    if sys.platform == "win32":
-        return os.environ.get("SESSIONNAME", "").lower() == "services"
-    if sys.platform == "darwin":
-        return False
-    return not has_display
+    return is_headless()
 
 
 def _run_subscription_oauth(task_id: str, provider: str, app: flask.Flask) -> None:
@@ -6015,6 +6025,31 @@ _conversations_cache_lock = threading.Lock()
 # Bumped by every invalidation and in-place update. A fill stores its scan only
 # if no save happened since the scan began, so it cannot publish stale entries.
 _conversations_cache_generation: int = 0
+
+
+def _search_source(logs_dir: Path, *, detail: bool) -> Iterable[ConversationMeta]:
+    """Conversations for a list search: the cached list when it can serve it.
+
+    A search with detail=false matches on name, id and last_message_preview,
+    which the cached fast-scan entries already hold (in-place updates refresh
+    them on every save). The web UI searches as the user types, so a warm cache
+    saves one full rescan per query. A detail search, or a cache that is
+    missing, stale, capped or for another logs dir, scans the logs as before.
+    """
+    if not detail:
+        with _conversations_cache_lock:
+            cached = _conversations_cache
+            complete = _conversations_cache_complete
+            cached_logs_dir = _conversations_cache_logs_dir
+            cached_time = _conversations_cache_time
+        if (
+            cached is not None
+            and complete
+            and cached_logs_dir == logs_dir
+            and (time.monotonic() - cached_time) < _CONVERSATIONS_CACHE_TTL
+        ):
+            return cached
+    return get_user_conversations(detail=detail)
 
 
 def _invalidate_conversations_cache() -> None:

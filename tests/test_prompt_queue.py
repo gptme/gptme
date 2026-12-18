@@ -271,3 +271,14 @@ def test_queue_rejects_surrogates_before_persisting(tmp_path, steer, writer):
             )
     assert get_prompt_queue_path(tmp_path).read_bytes() == original
     assert [m.content for m in drain_prompt_queue(tmp_path)] == ["already durable"]
+
+
+def test_requeue_prompts_parks_encodable_siblings_of_a_rejected_record(tmp_path):
+    """A drained [ok, surrogate, ok] batch must not lose its valid prompts."""
+    bad = b"filename-\xff".decode("utf-8", errors="surrogateescape")
+    with pytest.raises(PromptQueueError, match="2 parked"):
+        requeue_prompts(
+            tmp_path,
+            [Message("user", "ok-1"), Message("user", bad), Message("user", "ok-2")],
+        )
+    assert [m.content for m in drain_prompt_queue(tmp_path)] == ["ok-1", "ok-2"]

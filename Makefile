@@ -150,6 +150,7 @@ docs: docs/conf.py docs/*.rst docs/.clean check-rst
 	fi
 	uv run make -C docs html SPHINXOPTS="-W --keep-going"
 	uv run python scripts/docs_structure.py docs/_build/html --check
+	uv run python scripts/check_docs_assets.py docs/_build/html
 
 docs-structure: ## Show the built docs' sidebar navigation with each page's headings
 	uv run python scripts/docs_structure.py docs/_build/html --headings
@@ -177,6 +178,7 @@ site-assemble: site-next docs
 	cp -a site/next/dist/. site/dist/
 	cp -a docs/_build/html site/dist/docs
 	cp site/downloads.html site/dist/downloads/index.html
+	python3 scripts/build_releases_json.py site/dist/downloads/releases.json
 	cp site/badge.svg site/dist/badge.svg
 	mkdir -p site/dist/media
 	cp -a media/. site/dist/media/

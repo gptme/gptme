@@ -40,7 +40,10 @@ def cmd_rag(ctx: CommandContext) -> Generator[Message, None, None]:
         return
 
     if not shutil.which("gptme-rag"):
-        print("gptme-rag is not installed. Install with: pipx install gptme-rag")
+        print(
+            "gptme-rag is not installed. Install with: "
+            'uv tool install "gptme-rag[full] @ git+https://github.com/gptme/gptme-contrib#subdirectory=packages/gptme-rag"'
+        )
         return
 
     if rag_search is None:

@@ -21,6 +21,9 @@ pytest.importorskip(
 
 from flask.testing import FlaskClient  # fmt: skip
 
+from gptme.config import ChatConfig  # fmt: skip
+from gptme.dirs import get_logs_dir  # fmt: skip
+
 pytestmark = [pytest.mark.timeout(15)]
 
 
@@ -239,3 +242,69 @@ class TestPatchWithoutWorkspaceKey:
 
         # Cleanup
         shutil.rmtree(external_ws, ignore_errors=True)
+
+
+class TestConfiglessConversationWorkspace:
+    """A conversation without a config.toml must not adopt the server's cwd."""
+
+    @pytest.fixture
+    def server_cwd(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        cwd = tmp_path / "server-cwd"
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+        return cwd
+
+    @pytest.fixture
+    def configless(self):
+        cid = _conv_id()
+        logdir = get_logs_dir() / cid
+        logdir.mkdir(parents=True)
+        (logdir / "conversation.jsonl").write_text(
+            '{"role": "system", "content": "sys", "timestamp": "2026-12-18T00:00:00"}\n'
+        )
+        yield cid, logdir
+        shutil.rmtree(logdir, ignore_errors=True)
+
+    def test_get_keeps_logdir_workspace(
+        self, client: FlaskClient, server_cwd: Path, configless: tuple[str, Path]
+    ):
+        cid, logdir = configless
+
+        assert client.get(f"/api/v2/conversations/{cid}").status_code == 200
+
+        assert not (logdir / "workspace").is_symlink()
+        saved = ChatConfig.from_logdir(logdir, create_workspace=False)
+        assert saved.workspace == (logdir / "workspace").resolve()
+
+    def test_get_keeps_existing_external_workspace_link(
+        self,
+        client: FlaskClient,
+        server_cwd: Path,
+        configless: tuple[str, Path],
+        tmp_path: Path,
+    ):
+        """A workspace link is the only record of the workspace without a config."""
+        cid, logdir = configless
+        external = tmp_path / "project"
+        external.mkdir()
+        (logdir / "workspace").symlink_to(external, target_is_directory=True)
+
+        assert client.get(f"/api/v2/conversations/{cid}").status_code == 200
+
+        assert (logdir / "workspace").resolve() == external.resolve()
+        saved = ChatConfig.from_logdir(logdir, create_workspace=False)
+        assert saved.workspace == external.resolve()
+
+    def test_patch_without_workspace_keeps_logdir_workspace(
+        self, client: FlaskClient, server_cwd: Path, configless: tuple[str, Path]
+    ):
+        cid, logdir = configless
+
+        resp = client.patch(
+            f"/api/v2/conversations/{cid}/config", json={"chat": {"name": "renamed"}}
+        )
+        assert resp.status_code == 200, resp.get_json()
+
+        saved = ChatConfig.from_logdir(logdir, create_workspace=False)
+        assert saved.name == "renamed"
+        assert saved.workspace == (logdir / "workspace").resolve()

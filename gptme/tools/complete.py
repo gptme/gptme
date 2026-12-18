@@ -42,7 +42,7 @@ from ._stuck_detect import (  # noqa: F401  (re-exported for import compatibilit
     _turn_fingerprint,
     stuck_detect_hook,
 )
-from .base import ToolSpec, ToolUse
+from .base import Parameter, ToolSpec, ToolUse
 from .shell_validation import is_denylisted
 from .todo import get_incomplete_todos_summary, has_incomplete_todos
 
@@ -829,6 +829,17 @@ def _auto_reply_nudge_interactive(
     if tool_uses:
         return  # Has tools, no need to nudge
 
+    from ..hooks import HookType, get_hooks
+    from ..hooks.cut_off_reply import cut_off_reply_hint
+
+    # Defer only when the core hook is actually registered and enabled: a
+    # HOOK_ALLOWLIST config that excludes it must not silence the nudge too.
+    if cut_off_reply_hint(last_assistant_msg) and any(
+        hook.name == "cut_off_reply" and hook.enabled
+        for hook in get_hooks(HookType.LOOP_CONTINUE)
+    ):
+        return  # The core cut_off_reply hook owns cut-off replies (#6382)
+
     # Count existing nudges — only nudge once per think-only sequence
     nudge_count = 0
     for msg in reversed(manager.log.messages):
@@ -1277,6 +1288,19 @@ Call it in the same message as your final summary. By default, a final message w
 """,
     execute=execute_complete,
     block_types=["complete"],
+    parameters=[
+        # Read from the child's log by Subagent._read_log(), not by the executor.
+        # Without it a native call has nowhere to put the answer.
+        Parameter(
+            name="result",
+            type="string",
+            description=(
+                "Only when you are a subagent: your full answer for the parent. "
+                "Otherwise omit it and write your summary as normal text."
+            ),
+            required=False,
+        ),
+    ],
     available=True,
     hooks={
         "complete": (

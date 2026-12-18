@@ -1,7 +1,8 @@
 """
-LLM-related commands: model, tools, context, tokens.
+LLM-related commands: model, tools, context, tokens, btw.
 """
 
+import re
 from collections import defaultdict
 from dataclasses import replace
 from typing import TYPE_CHECKING
@@ -426,6 +427,114 @@ def cmd_tokens(ctx: CommandContext) -> None:
     conversation = gather_conversation_costs(ctx.manager.log.messages)
     per_step = gather_per_step_costs(ctx.manager.log.messages)
     display_costs(session, conversation, per_step=per_step)
+
+
+_BTW_INSTRUCTION = (
+    "The user is asking a quick side question (/btw). Answer it briefly, "
+    "using the conversation above as context. Do not call or use any tools "
+    "and do not continue the main task: this question and your answer are "
+    "not saved to the conversation."
+)
+
+
+# Redacted thinking is opaque: "<think redacted>\n...\n</think redacted>".
+_REDACTED_THINK_RE = re.compile(r"<think redacted>.*?</think redacted>\s*", re.DOTALL)
+# OpenAI/DeepSeek stream unsigned reasoning as a block (newline after opener).
+# An inline ``<think>...</think>`` that starts the answer is a literal example.
+_LEADING_ADAPTER_THINK_RE = re.compile(
+    r"<(think|thinking)>\n(?:(?!<(?:think|thinking)>\n).)*?</\1>"
+    r"(?=[^\S\n]*(?:\n|\Z))\s*",
+    re.DOTALL,
+)
+
+
+def _unclosed_leading_think(text: str) -> bool:
+    """True when leftover is unfinished adapter reasoning.
+
+    Complete adapter blocks (newline after the opener, closer at end of line)
+    have already been stripped. A leftover that still starts with that form,
+    or with an unclosed redacted/inline tag, is a max_tokens cut-off. A quoted
+    ``</think>`` in unfinished reasoning must not count as a closer.
+    """
+    if text.startswith(("<think>\n", "<thinking>\n", "<think redacted>")):
+        return True
+    for tag in ("think", "thinking"):
+        if text.startswith(f"<{tag}>") and f"</{tag}>" not in text:
+            return True
+    return False
+
+
+def _answer_without_thinking(content: str) -> str:
+    """The answer text with the model's reasoning blocks removed.
+
+    Anthropic thinking is streamed as length-framed
+    ``<think>...<!-- think-sig: ... -->`` blocks. OpenAI/DeepSeek stream a
+    leading ``<think>\\n...\\n</think>`` block. Reuse the adapter's parser for
+    signed/framed blocks: reasoning may contain ``</think>`` itself, and a
+    literal ``<think>`` example that starts the answer must survive
+    (gptme/gptme#6424).
+    """
+    from ..llm.llm_anthropic import _extract_thinking_content  # fmt: skip
+
+    text = _REDACTED_THINK_RE.sub("", content)
+    # Skip the generic leading-unsigned heuristic: it treats a literal tag
+    # example at the start of the answer as reasoning.
+    text = _extract_thinking_content(text, leading_unsigned=False)[1].lstrip()
+    while match := _LEADING_ADAPTER_THINK_RE.match(text):
+        text = text[match.end() :]
+    text = text.strip()
+    # A reply cut off by max_tokens mid-reasoning leaves an unclosed leading block.
+    if _unclosed_leading_think(text):
+        return ""
+    return text
+
+
+@command("btw")
+def cmd_btw(ctx: CommandContext) -> None:
+    """Ask a side question about the conversation without saving it.
+
+    The model sees the conversation so far, but the question and answer are
+    never added to the log, and no tools are offered or executed.
+    """
+    from ..llm import reply  # fmt: skip
+    from ..llm.llm_anthropic import native_web_search_disabled  # fmt: skip
+    from ..llm.models import get_default_model  # fmt: skip
+    from ..logmanager import prepare_messages  # fmt: skip
+    from ..message import Message, is_output_json, is_output_quiet  # fmt: skip
+
+    question = ctx.full_args.strip()
+    if not question:
+        print("Usage: /btw <question>  (ask a side question; not saved)")
+        return
+
+    model = get_default_model()
+    if model is None:
+        print("No model loaded; cannot answer /btw.")
+        return
+
+    # The /btw message itself was already undone by the command decorator.
+    msgs = prepare_messages(
+        ctx.manager.log.messages, ctx.manager.workspace, logdir=ctx.manager.logdir
+    )
+    msgs.append(Message("user", f"{_BTW_INSTRUCTION}\n\nSide question: {question}"))
+
+    # tools=None: no tool schemas are offered. The answer is never appended to
+    # the log or passed to execute_msg, so any tool block in it is ignored.
+    # The Anthropic adapter adds its native search tool from an env var even
+    # when tools=None, so opt this thread's request out of it.
+    with native_web_search_disabled():
+        answer = reply(
+            msgs, model.full, stream=True, tools=None, workspace=ctx.manager.workspace
+        )
+
+    # reply() streams the answer itself only in text mode. In quiet mode (the
+    # TUI captures stdout during commands) and JSON mode it prints nothing, so
+    # show the returned answer through the mode-aware path, still unsaved.
+    # JSON mode: the command wrapper captures stdout and wraps it in one event.
+    # Reasoning models embed <think> blocks (with signature comments) in the
+    # content; drop them so only the answer is shown.
+    if is_output_json() or is_output_quiet():
+        print(_answer_without_thinking(answer.content))
 
 
 def _print_available_models() -> None:

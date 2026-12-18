@@ -238,15 +238,20 @@ def build_catalog(
     *,
     attribution: AttributionConfig | None = None,
     live_states: Mapping[str, RuntimeState] | None = None,
+    external_live_states: Mapping[str, RuntimeState] | None = None,
 ) -> list[SessionSummary]:
     """Project native and external sessions into one list, newest first.
 
     ``live_states`` maps native conversation ids to evidence-backed runtime
-    states from the server's session manager. External sessions are always
-    ``unknown``: a recently-written transcript is not proof the run is alive.
+    states from the server's session manager. ``external_live_states`` maps
+    ``"<harness>:<session id>"`` to states reported by installed session
+    adapters (``gptme.session_adapters``), which check the harness's own process
+    registry. Other external sessions are ``unknown``: a recently-written
+    transcript is not proof the run is alive.
     """
     attribution = attribution or AttributionConfig()
     live_states = live_states or {}
+    external_live_states = external_live_states or {}
     rows: list[SessionSummary] = []
     native_ids: set[str] = set()
 
@@ -305,7 +310,7 @@ def build_catalog(
                 agent_name=agent_name,
                 agent_path=None,
                 agent_source="default" if agent_name else "unknown",
-                runtime_state="unknown",
+                runtime_state=external_live_states.get(key, "unknown"),
             )
         )
 
@@ -466,8 +471,14 @@ class ExternalScanCache(Generic[T]):
             scan_lock = self._scan_locks.setdefault(days, threading.Lock())
         if result is not None:
             # Outside the lock: the refresh takes it when it finishes.
-            if start_refresh:
-                self._spawn(lambda: self._refresh(owner, days, scan))
+            if start_refresh and entry is not None:
+                stale = entry
+                try:
+                    self._spawn(lambda: self._refresh(stale, days, scan))
+                except Exception as exc:
+                    # Thread creation can fail before the worker runs.
+                    self._refresh_failed(stale, exc)
+                    return stale.items, self._meta(stale, cached=True)
             return result
 
         if not background:
@@ -536,22 +547,26 @@ class ExternalScanCache(Generic[T]):
             self._failures.pop(days, None)
         return items, self._meta(entry, cached=False)
 
-    def _refresh(self, owner: object, days: int, scan: Callable[[], list[T]]) -> None:
+    def _refresh_failed(self, entry: _ScanEntry[T], exc: Exception) -> None:
+        logger.warning("Background external session refresh failed", exc_info=True)
+        with self._lock:
+            entry.refreshing = False
+            entry.refresh_error = type(exc).__name__
+            entry.retry_at = self._clock() + self.ttl
+
+    def _refresh(
+        self, entry: _ScanEntry[T], days: int, scan: Callable[[], list[T]]
+    ) -> None:
         try:
             items = scan()
-        except Exception as e:
-            logger.warning("Background external session refresh failed", exc_info=True)
-            with self._lock:
-                entry = self._current(owner, days)
-                if entry is not None:
-                    entry.refreshing = False
-                    entry.refresh_error = type(e).__name__
-                    entry.retry_at = self._clock() + self.ttl
+        except Exception as exc:
+            self._refresh_failed(entry, exc)
             return
         with self._lock:
-            if self._current(owner, days) is not None:
+            # clear() can replace the entry even for the same provider.
+            if self._entries.get(days) is entry:
                 self._entries[days] = _ScanEntry(
-                    owner=owner, items=items, scanned_at=self._clock()
+                    owner=entry.owner, items=items, scanned_at=self._clock()
                 )
 
     def _meta(self, entry: _ScanEntry[T], *, cached: bool) -> dict[str, Any]:

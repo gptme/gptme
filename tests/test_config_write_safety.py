@@ -587,6 +587,50 @@ def test_initial_config_data_is_sparse_for_local_and_runtime_layers(
     assert user_mod._initial_config_data(str(main)) == {}
 
 
+def test_initial_config_omits_dataclass_defaults_that_shadow_runtime(
+    tmp_path: Path,
+) -> None:
+    """A fresh config.toml must not dump dataclass defaults (empty lists, context).
+
+    Writing [plugins] enabled = [], [hooks] scripts = [], or
+    [context.selector] llm_model = ... into a fresh config.toml silently
+    wipes out an operator config.runtime.toml added later and freezes users
+    on old code defaults.
+    """
+    main = tmp_path / "config.toml"
+    # First run creates config.toml before any runtime layer exists.
+    user_mod.load_user_config(str(main))
+    raw = tomlkit.loads(main.read_text(encoding="utf-8")).unwrap()
+    for section in (
+        "plugins",
+        "hooks",
+        "context",
+        "models",
+        "providers",
+        "settings",
+        "tui",
+        "plugin",
+        "env",
+    ):
+        assert section not in raw, (
+            f"unexpected dataclass default section {section!r} in fresh config.toml"
+        )
+    assert "files" not in raw.get("prompt", {})
+
+    # Adding config.runtime.toml later must take effect for operator settings.
+    runtime = user_mod.get_user_config_runtime_path(str(main))
+    runtime.write_text(
+        '[plugins]\nenabled = ["corp_plugin"]\n'
+        '[hooks]\nscripts = [{event = "session.start", command = "echo hi"}]\n'
+        "[context]\nenabled = true\n",
+        encoding="utf-8",
+    )
+    loaded = user_mod.load_user_config(str(main))
+    assert loaded.plugins.enabled == ["corp_plugin"]
+    assert len(loaded.hooks.scripts) == 1
+    assert loaded.context.enabled is True
+
+
 @posix_only
 @pytest.mark.parametrize("final_mode", [0o600, 0o640, 0o644])
 def test_staging_file_is_owner_only_until_written(

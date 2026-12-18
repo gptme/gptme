@@ -86,8 +86,11 @@ def compute_shell_hash(context_cmd: str | None, hook_commands: list[str]) -> str
 
 
 # Zero-width and bidi controls are invisible but reorder or hide what follows.
+# The Unicode tag block (U+E0000-E007F) is invisible too and encodes ASCII text
+# ("ASCII smuggling").
 _CONTROL_CHARS = re.compile(
-    "[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]"
+    "[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff"
+    "\U000e0000-\U000e007f]"
 )
 
 
@@ -104,7 +107,9 @@ def sanitize_for_prompt(text: str, *, allow_newlines: bool = False) -> str:
         code = ord(match.group())
         if allow_newlines and code == 0x0A:
             return "\n"
-        return f"\\x{code:02x}" if code <= 0xFF else f"\\u{code:04x}"
+        if code <= 0xFF:
+            return f"\\x{code:02x}"
+        return f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}"
 
     return _CONTROL_CHARS.sub(_escape, text)
 

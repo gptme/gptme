@@ -6,6 +6,7 @@ import time
 import zlib
 from bisect import bisect_right
 from collections.abc import Callable, Generator, Iterable
+from contextlib import contextmanager
 from dataclasses import replace
 from functools import wraps
 from pathlib import Path
@@ -107,6 +108,21 @@ _is_proxy: bool = False
 # Thread-local absolute deadline for thread-mode subagent requests. The absolute
 # value lets each request and retry recompute its shrinking remaining budget.
 _subagent_deadline = threading.local()
+
+# Per-thread opt-out of the native web search tool, so a caller can offer no
+# tools for one request without touching process-wide environment variables.
+_native_web_search_off = threading.local()
+
+
+@contextmanager
+def native_web_search_disabled() -> Generator[None, None, None]:
+    """Skip the native web search tool for requests made by this thread."""
+    previous = getattr(_native_web_search_off, "value", False)
+    _native_web_search_off.value = True
+    try:
+        yield
+    finally:
+        _native_web_search_off.value = previous
 
 
 def set_subagent_request_deadline(deadline: float | None) -> None:
@@ -1502,6 +1518,30 @@ def _stream_with_client(
         raise RemoteProtocolError(
             "Anthropic stream ended without terminal message_stop"
         )
+    # Built before the final yield: break_on_tooluse closes the generator there,
+    # so the return value is never read and _StreamWithMetadata falls back to
+    # the shared _partial dict.
+    metadata = _stamp_served_model(
+        _stamp_reasoning_effort(
+            captured_metadata,
+            model,
+            _effective_effort_level(use_thinking=use_thinking),
+        ),
+        model,
+        served_model,
+    )
+    if stop_reason in _TRUNCATED_STOP_REASONS:
+        logger.warning(
+            "Anthropic stream ended with stop_reason=%s; output may be truncated",
+            stop_reason,
+        )
+        metadata = metadata or {"model": model}
+        metadata["incomplete"] = True
+    if _partial is not None and metadata is not None:
+        # Every outcome, not only truncation: the withheld native tool-call
+        # chunk is yielded after this point, so a consumer that closes there
+        # would otherwise keep the message_start fallback (no output tokens).
+        _partial["metadata"] = metadata
     if native_pending:
         if stop_reason in _TRUNCATED_STOP_REASONS:
             # Keep the calls that finished, so the turn makes progress, and
@@ -1541,15 +1581,7 @@ def _stream_with_client(
         yield "".join(native_pending)
 
     # Return the captured metadata (accessible via StopIteration.value)
-    return _stamp_served_model(
-        _stamp_reasoning_effort(
-            captured_metadata,
-            model,
-            _effective_effort_level(use_thinking=use_thinking),
-        ),
-        model,
-        served_model,
-    )
+    return metadata
 
 
 def _thinking_checksum(thinking: str) -> str:
@@ -1571,6 +1603,8 @@ def _thinking_footer(signature: str, thinking: str) -> str:
 
 def _extract_thinking_content(
     content: str | list,
+    *,
+    leading_unsigned: bool = True,
 ) -> tuple[list[tuple[str, str]], str]:
     """Extract thinking content from <think>/<thinking> tags.
 
@@ -1578,6 +1612,10 @@ def _extract_thinking_content(
     Also extracts the embedded ``<!-- think-sig: ... -->`` signature comment
     that is injected by ``chat()`` and ``stream()`` to preserve the Anthropic
     thinking-block signature across message serialisation.
+
+    A leading unsigned ``<think>`` span is treated as reasoning when
+    ``leading_unsigned`` is True. Display callers such as ``/btw`` pass False
+    so a literal tag example that starts the answer is not deleted.
 
     Returns:
         Tuple of (thinking_blocks, remaining_content_without_tags) where
@@ -1747,7 +1785,7 @@ def _extract_thinking_content(
         if match:
             # Remove only the framing newline, never strip signed whitespace.
             block, signature = match.group(2) or "", match.group(3).strip()
-        elif leading and (match := unsigned_block(opener.start())):
+        elif leading_unsigned and leading and (match := unsigned_block(opener.start())):
             block, signature = match.group(2).strip(), ""
         else:
             search_from = opener.end()
@@ -2159,7 +2197,9 @@ def _prepare_messages_for_api(
     tools_dict = [_spec2tool(tool) for tool in tools] if tools else None
 
     # Add native web search tool if enabled
-    web_search_enabled = os.environ.get("GPTME_ANTHROPIC_WEB_SEARCH", "").lower() in (
+    web_search_enabled = not getattr(
+        _native_web_search_off, "value", False
+    ) and os.environ.get("GPTME_ANTHROPIC_WEB_SEARCH", "").lower() in (
         "1",
         "true",
         "yes",

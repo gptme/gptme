@@ -373,11 +373,15 @@ class _ScanBudget:
 
     def __init__(self, units: int | None = None) -> None:
         self.remaining = _SCAN_WORK_BUDGET if units is None else units
+        # Set once a pattern did not fit, so exhaustion is reported once per
+        # scan instead of once per later pattern and file.
+        self.exhausted = False
 
     def charge(self, units: int) -> bool:
         """Spend ``units``; return ``False`` (spending nothing) if over budget."""
         if units > self.remaining:
             self.remaining = 0
+            self.exhausted = True
             return False
         self.remaining -= units
         return True
@@ -627,10 +631,14 @@ def _scan_source(
             normalized = _python_scan_text(_without_python_attributes(content))
             if normalized is not None:
                 pattern_haystack = normalized[0]
+        already_exhausted = budget.exhausted
         cost, first_anchor = _estimated_work(
             pattern, pattern_haystack, budget.remaining
         )
         if not budget.charge(cost):
+            if already_exhausted:
+                # Reported once for this scan already; the plugin is blocked.
+                continue
             line = physical_lines[first_anchor] if first_anchor is not None else 1
             findings.append(
                 PluginSecurityFinding(
@@ -639,7 +647,8 @@ def _scan_source(
                     category=_BUDGET_CATEGORY,
                     message=(
                         f"scan work budget exhausted before the {pattern.category} "
-                        "check could finish; the file is too repetitive to inspect"
+                        "check could finish; the plugin's source is too large or too "
+                        "repetitive to inspect within the budget"
                     ),
                 )
             )

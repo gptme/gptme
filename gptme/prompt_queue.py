@@ -142,17 +142,35 @@ def requeue_prompts(
         return 0
 
     queue_path = get_prompt_queue_path(logdir)
-    # Reject undeliverable records before touching the durable queue, just as
-    # queue_prompt does. JSON's ASCII escapes would otherwise hide surrogates.
-    try:
-        for record in records:
+    # Park what is encodable and report the rest afterwards: a drained batch is
+    # only on disk again once written, so one undeliverable record must not
+    # drop its valid siblings. JSON's ASCII escapes would otherwise hide
+    # surrogates, so check the UTF-8 encoding explicitly, as queue_prompt does.
+    deliverable: list[dict[str, Any]] = []
+    first_error: UnicodeEncodeError | None = None
+    for record in records:
+        try:
             json.dumps(record, ensure_ascii=False).encode("utf-8")
-    except UnicodeEncodeError as error:
+        except UnicodeEncodeError as error:
+            first_error = first_error or error
+        else:
+            deliverable.append(record)
+    new_lines = [json.dumps(record) for record in deliverable]
+    if new_lines:
+        _write_parked_lines(logdir, queue_path, new_lines, prepend)
+    if first_error is not None:
+        rejected = len(records) - len(deliverable)
         # Same typed rejection as queue_prompt so HTTP callers get 400, not 500.
         raise PromptQueueError(
-            f"Prompt content is not encodable as UTF-8: {error}"
-        ) from error
-    new_lines = [json.dumps(record) for record in records]
+            f"Prompt content is not encodable as UTF-8 ({rejected} of "
+            f"{len(records)} rejected, {len(deliverable)} parked): {first_error}"
+        ) from first_error
+    return len(records)
+
+
+def _write_parked_lines(
+    logdir: Path, queue_path: Path, new_lines: list[str], prepend: bool
+) -> None:
     with _prompt_queue_lock(logdir):
         existing: list[str] = []
         if queue_path.exists():
@@ -177,7 +195,6 @@ def requeue_prompts(
             staged.replace(queue_path)
         finally:
             staged.unlink(missing_ok=True)
-    return len(records)
 
 
 def queue_prompt(

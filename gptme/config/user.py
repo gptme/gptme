@@ -1495,20 +1495,44 @@ def _write_config_doc(path: str | Path, doc: "TOMLDocument | Container") -> None
     _write_config_text(path, tomlkit.dumps(doc))
 
 
+def _diff_non_default_config(
+    data: dict[str, Any], baseline: dict[str, Any]
+) -> dict[str, Any]:
+    """Return only keys whose values differ from dataclass defaults."""
+    out: dict[str, Any] = {}
+    for key, value in data.items():
+        base = baseline.get(key)
+        if isinstance(value, dict) and isinstance(base, dict):
+            sub = _diff_non_default_config(value, base)
+            if sub:
+                out[key] = sub
+        elif value != base:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
 def _initial_config_data(path: str) -> dict[str, Any]:
     """The content a config layer starts with when it has no content yet.
 
-    The main config gets the built-in defaults written out. Built-in defaults
-    written into an operator-supplied runtime layer would become explicit user
-    overrides of it (notably empty lists), so that layer starts sparse. The
-    local override layer always starts empty: defaults written there would
-    shadow the main config instead of being overridden by it.
+    The main config writes only the starter values that differ from
+    UserConfig() dataclass defaults (plus [user].name when [user] is
+    populated). Writing every dataclass default (empty lists like
+    [plugins].enabled = [] / [hooks].scripts = [] or [context] tuning)
+    would shadow an operator-supplied config.runtime.toml added later and
+    freeze users on old code defaults. The local override layer and a main
+    config beneath a pre-existing runtime layer always start empty.
     """
     if _is_private_config(Path(path)) or _is_private_config(Path(path).resolve()):
         return {}
     if get_user_config_runtime_path(path).exists():
         return {}
-    return _serialize_user_config(default_config)
+    starter = _diff_non_default_config(
+        _serialize_user_config(default_config),
+        _serialize_user_config(UserConfig()),
+    )
+    if "user" in starter and "name" not in starter["user"] and default_config.user.name:
+        starter["user"] = {"name": default_config.user.name, **starter["user"]}
+    return starter
 
 
 def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
