@@ -2570,7 +2570,10 @@ def api_conversation(conversation_id: str):
         return flask.jsonify({"error": "before requires limit to be set"}), 400
 
     logdir = get_logs_dir() / conversation_id
-    etag = _etag_conversation(logdir, _latest_session_state(conversation_id))
+    # One snapshot for both the ETag and the body: if a step started in between, a
+    # "generating" body would be cached under the idle ETag and outlive the step.
+    session_state = _latest_session_state(conversation_id)
+    etag = _etag_conversation(logdir, session_state)
     # Pagination params change the response body, so incorporate them into the ETag.
     etag_paged = f"{etag}-{limit}-{before}" if (etag and limit is not None) else etag
     if etag_paged and request.if_none_match.contains_weak(etag_paged):
@@ -2660,7 +2663,7 @@ def api_conversation(conversation_id: str):
     elif assistant_color:
         log_dict["agent"] = {"color": assistant_color}
 
-    if session_state := _latest_session_state(conversation_id):
+    if session_state:
         log_dict["session"] = session_state
 
     resp = flask.make_response(flask.jsonify(log_dict))

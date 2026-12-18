@@ -150,6 +150,20 @@ class TestConversationETag:
             finally:
                 SessionManager.remove_session(session.id)
 
+    def test_body_and_etag_share_one_session_snapshot(self, app, monkeypatch):
+        """A step starting mid-request must not leave "generating" under the idle ETag."""
+        from gptme.server import api_v2
+
+        idle = {"id": "s", "generating": False, "last_error": None}
+        states = [idle, {**idle, "generating": True}]
+        url = "/api/v2/conversations/test-single-7"
+        with app.test_client() as client:
+            _create_conversation(client, "test-single-7")
+            monkeypatch.setattr(
+                api_v2, "_latest_session_state", lambda _id: states.pop(0)
+            )
+            assert client.get(url).get_json()["session"] == idle
+
     def test_etag_changes_with_chat_config(self, app, tmp_path):
         """The response includes agent info from config.toml, so editing it counts."""
         url = "/api/v2/conversations/test-single-6"
