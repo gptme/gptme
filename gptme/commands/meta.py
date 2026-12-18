@@ -3,7 +3,6 @@ Meta commands: help, setup, plugin, impersonate.
 """
 
 from collections.abc import Generator
-from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
@@ -130,10 +129,8 @@ def _complete_plugin(partial: str, prev_args: list[str]) -> list[tuple[str, str]
         from ..plugins import discover_plugins
 
         config = get_config()
-        if config.project and config.project.plugins and config.project.plugins.paths:
-            plugin_paths = [
-                Path(p).expanduser().resolve() for p in config.project.plugins.paths
-            ]
+        plugin_paths, _ = config.get_plugin_config()
+        if plugin_paths:
             plugins = discover_plugins(plugin_paths)
             completions.extend(
                 (plugin.name, str(plugin.path))
@@ -168,17 +165,13 @@ def cmd_plugin(ctx: CommandContext) -> None:
     subcommand = ctx.args[0]
 
     if subcommand == "list":
-        # Get plugin paths from config
-        plugin_paths = []
-        if config.project and config.project.plugins and config.project.plugins.paths:
-            plugin_paths = [
-                Path(p).expanduser().resolve() for p in config.project.plugins.paths
-            ]
+        # Get plugin paths from config (user + project [plugins], layered)
+        plugin_paths, _ = config.get_plugin_config()
 
         if not plugin_paths:
             print("No plugin paths configured.")
             print()
-            print("Add plugin paths to your gptme.toml:")
+            print("Add plugin paths to your config.toml or gptme.toml:")
             print()
             print("[plugins]")
             print('paths = ["path/to/plugin1", "path/to/plugin2"]')
@@ -217,12 +210,8 @@ def cmd_plugin(ctx: CommandContext) -> None:
 
         plugin_name = ctx.args[1]
 
-        # Get plugin paths from config
-        plugin_paths = []
-        if config.project and config.project.plugins and config.project.plugins.paths:
-            plugin_paths = [
-                Path(p).expanduser().resolve() for p in config.project.plugins.paths
-            ]
+        # Get plugin paths from config (user + project [plugins], layered)
+        plugin_paths, _ = config.get_plugin_config()
 
         if not plugin_paths:
             print("No plugin paths configured.")
