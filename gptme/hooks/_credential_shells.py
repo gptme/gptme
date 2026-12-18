@@ -201,6 +201,31 @@ _CSH_EXPR_BINARY = frozenset(
 _CSH_LET_TARGET = re.compile(r"([^-+*/%^|&<>=!~\[]*)(\[[^\]]*\])?(.*)", re.DOTALL)
 
 
+_UNESCAPED_BACKQUOTE = re.compile(r"(?<!\\)`")
+
+
+def _csh_join_backquotes(words: list[str]) -> list[str]:
+    """Merge the words of one backquoted command into a single word.
+
+    shlex splits `` `ls $dir` `` into `` `ls `` and `` $dir` ``; the second would
+    read as a `$`-computed target. A backquote with no closing partner is left
+    alone, so a quoted lone backquote cannot hide the words after it.
+    """
+    joined: list[str] = []
+    i = 0
+    while i < len(words):
+        count = len(_UNESCAPED_BACKQUOTE.findall(words[i]))
+        end = i
+        while count % 2 and end + 1 < len(words):
+            end += 1
+            count += len(_UNESCAPED_BACKQUOTE.findall(words[end]))
+        if count % 2:
+            end = i
+        joined.append(" ".join(words[i : end + 1]))
+        i = end + 1
+    return joined
+
+
 def _csh_may_name_echo(name: str) -> bool:
     # A computed name (`set $x`, `@ $x = 1`) may resolve to echo; a computed
     # index (`set list[$i] = 1`) still names the array.
@@ -222,16 +247,17 @@ def csh_let_targets(args: list[str]) -> list[str]:
     """
     targets: list[str] = []
     state = "target"
-    braces = 0
-    for word in args:
-        # `{ command }` is one operand (its exit status): skip to its `}`.
-        if braces:
-            braces += (word == "{") - (word == "}")
-            if not braces:
+    in_command = False
+    for word in _csh_join_backquotes(args):
+        # `{ command }` is one operand (its exit status): tcsh skips to the
+        # FIRST `}` word, without nesting (sh.exp.c exp6).
+        if in_command:
+            if word == "}":
+                in_command = False
                 state = "after_operand"
             continue
         if state == "operand" and word == "{":
-            braces = 1
+            in_command = True
             continue
         if state == "after_operand":
             if word in _CSH_EXPR_BINARY:
@@ -263,7 +289,7 @@ def csh_let_targets(args: list[str]) -> list[str]:
         # operator (`x=-e /etc`, `x=! 0`, `x={ true }`) still needs an operand.
         value = rest.partition("=")[2]
         if value == "{":
-            braces = 1
+            in_command = True
         elif value and not _csh_expr_prefix(value):
             state = "after_operand"
             continue
@@ -285,7 +311,7 @@ def csh_set_prints(name: str, args: list[str]) -> bool:
         return not args
     if name == "@":
         return not args or any(map(_csh_may_name_echo, csh_let_targets(args)))
-    words = args[:]
+    words = _csh_join_backquotes(args)
     while words and words[0] in {"-r", "-f", "-l"}:
         words.pop(0)
     if not words:
@@ -348,7 +374,9 @@ def csh_statement_args(text: str) -> list[str] | None:
         i += 1
         if quote:
             if char != quote or char == "`":
-                word = (word or "") + ("\\" if char in "()" else "") + char
+                # A backquote inside another quote is literal, not a command.
+                escape = char in "()" or (char == "`" and quote != "`")
+                word = (word or "") + ("\\" if escape else "") + char
             if char == quote:
                 quote = ""
         elif char == "\\" and text[i : i + 1] == "\n":
@@ -357,7 +385,7 @@ def csh_statement_args(text: str) -> list[str] | None:
             flush()
         elif char == "\\":
             escaped = text[i : i + 1]
-            word = (word or "") + ("\\" if escaped in ("(", ")") else "") + escaped
+            word = (word or "") + ("\\" if escaped in ("(", ")", "`") else "") + escaped
             i += 1
         elif char == "#" and word is None:
             # A comment (`set x = 1 # echo`) ends the statement in tcsh -c too.
@@ -365,6 +393,9 @@ def csh_statement_args(text: str) -> list[str] | None:
         elif char in "'\"`":
             quote = char
             word = (word or "") + ("`" if char == "`" else "")
+        elif char == "<" and word == "$":
+            # `$<` reads a line from stdin; it is a word, not a redirect.
+            word += char
         elif char in " \t\r" or char in "()" or char in ";&|<>\n":
             flush()
             if char in "()":

@@ -1392,6 +1392,14 @@ def test_fish_assignments_and_queries_are_allowed(command: str) -> None:
         "csh - <<< setenv",
         "tcsh - <<EOF\nsetenv\nEOF",
         # -x/-X echo each command after substitution.
+        # `{ command }` ends at the first `}`, so the next word is a target.
+        "tcsh -c '@ x = { true { } echo = 1; true $API_KEY'",
+        "tcsh -c '@ x = { true \\{ } echo = 1; true $API_KEY'",
+        # `$<` as a value does not hide a later echo target.
+        "tcsh -c 'set x = $< echo; true $API_KEY'",
+        # A quoted backquote is literal: it does not open a command.
+        "tcsh -c 'set x = \"`\" echo; true $API_KEY'",
+        'tcsh -c \'set x = "`" echo "`"; true $API_KEY\'',
         "tcsh -x -c 'echo hi'",
         "csh -X -c 'echo hi'",
         "tcsh -c 'echo hi' -x",
@@ -1421,6 +1429,13 @@ def test_csh_dumps_tracing_and_stdin_code_are_refused(command: str) -> None:
         "tcsh -c 'set list[$i] = 1'",
         "tcsh -c 'set y = $x'",
         "tcsh -c 'set y = `echo echo`'",
+        # A variable inside a backquoted value is part of the command.
+        "tcsh -c 'set files = `ls $dir`'",
+        "tcsh -c 'set files = `ls $dir $other`'",
+        "tcsh -c '@ n = `expr $n + 1`'",
+        # `$<` reads stdin; it is a value, not a redirect.
+        "tcsh -c 'set name = $<; echo \"Hello $name\"'",
+        "tcsh -c 'set name = $<\necho hi'",
         "tcsh -c 'set list = (a echo b)'",
         "tcsh -c 'set list=(a echo) y = 1; true'",
         "tcsh -c 'set x = (a b); echo hi'",
