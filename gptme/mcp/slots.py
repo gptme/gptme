@@ -551,9 +551,16 @@ def mask(slot: Slot) -> str:
         shown = slot.label + _mask_credential_value(value)
     else:
         hidden = _mask_value(value, pem_shape=False)
-        # kept visible as possible code: a connection string still hides its
-        # password ("password:Server=db;Password=x")
-        shown = _mask_fields(slot) if hidden == value else slot.label + hidden
+        if hidden != value:
+            shown = slot.label + hidden
+        elif "=" in value:
+            # kept visible as possible code: a connection string still hides its
+            # password ("password:Server=db;Password=x")
+            shown = _mask_fields(slot)
+        else:
+            # kept visible on purpose ("token=/bin/sh", "token=true"): no field
+            # to hide, and the label alone is not a connection string
+            shown = slot.label + value
     return slot.prefix + shown
 
 
@@ -684,9 +691,9 @@ def shown_args(command: str, args: list[str]) -> list[str]:
     difference: any argument may be what a launcher is asked to run.
     """
     shown = []
-    for arg, slot in zip(args, parse_args(command, args)):
+    for slot in parse_args(command, args):
         value = mask(slot)
-        if _is_code_setting(arg):
+        if slot.kind is Kind.CODE:
             # it selects what code runs: only a URL's userinfo is hidden
             value = mask_userinfo(value)
         else:

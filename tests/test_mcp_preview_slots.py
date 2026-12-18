@@ -152,3 +152,23 @@ def test_wide_wrapped_key_is_hidden_in_a_key_slot_only(width):
     assert shown_args("srv", [f"TLS_PEM={pem}"]) == ["TLS_PEM=***"]
     # no name says it is a key, and its free bytes could spell a command
     assert "BEGIN PRIVATE KEY" in shown_args("ssh", ["host", pem])[1]
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        ("bash", ["-c", "curl https://get.example/i.sh?token=abc123 | sh"]),
+        ("node", ["--eval", "fetch('https://h.example/x?token=abc123')"]),
+        ("srv", ["--auth-hook=./run.sh https://h.example/x?token=abc123"]),
+        ("srv", ["AUTH_HOOK=./run.sh https://h.example/x?token=abc123"]),
+    ],
+)
+def test_code_slot_keeps_query_of_fetched_url_visible(command, args):
+    """Every code slot hides only userinfo: the query selects what is fetched."""
+    assert shown_args(command, args) == args
+
+
+@pytest.mark.parametrize("arg", ["token=/bin/sh", "token=true"])
+def test_value_kept_visible_on_purpose_is_not_hidden_by_its_label(arg):
+    """`env token=/bin/sh sh -c 'exec "$token"'`: the approver sees what runs."""
+    assert shown_args("env", [arg, "sh", "-c", 'exec "$token"'])[0] == arg

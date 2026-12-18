@@ -1636,3 +1636,25 @@ def test_env_tls_slot_hides_unparsed_key_block(isolated_home: Path, key: str) ->
     prompt = _load_prompt(_config_with([]), "load s")
 
     assert f"{key} (value hidden)" in prompt
+
+
+@pytest.mark.parametrize("key", ["AUTH_HOOK", "AUTH_PLUGIN", "DEPLOY_SCRIPT"])
+def test_load_prompt_keeps_query_of_url_in_env_code_name_visible(
+    isolated_home: Path, key: str
+) -> None:
+    """Env and args agree: a code-named setting hides only a URL's userinfo."""
+    _write_json(
+        isolated_home / ".claude.json",
+        {
+            "mcpServers": {
+                "s": {
+                    "command": "srv",
+                    "env": {key: "./run.sh https://h.example/x?token=abc123"},
+                }
+            }
+        },
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert "token=abc123" in prompt

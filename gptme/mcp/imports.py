@@ -1360,7 +1360,11 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
                 if not visible:
                     entries.append(f"{sanitize_for_prompt(key)} (value hidden)")
                     continue
-                text = _URL_RE.sub(lambda m: _mask_url(m[0]), masked)
+                if code_named:
+                    # what the hook runs: only a URL's userinfo is hidden, as in args
+                    text = mask_userinfo(masked)
+                else:
+                    text = _URL_RE.sub(lambda m: _mask_url(m[0]), masked)
             entries.append(
                 f"{sanitize_for_prompt(key)}={shlex.quote(sanitize_for_prompt(text))}"
             )
