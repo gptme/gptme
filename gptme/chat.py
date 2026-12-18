@@ -42,7 +42,7 @@ from .message import (
     len_tokens,
     set_output_format,
 )
-from .prompt_queue import drain_prompt_queue, requeue_prompts
+from .prompt_queue import drain_prompt_queue, park_prompts
 from .telemetry import set_conversation_context, trace_function
 from .tools import (
     ToolFormat,
@@ -914,7 +914,7 @@ def _park_remaining_prompts(
             len(remaining),
         )
         return 0
-    parked = requeue_prompts(target, remaining)
+    parked = park_prompts(target, remaining)
     if parked:
         logger.info(
             "Parked %d queued prompt(s) after LLM request failure in %s",
@@ -961,7 +961,7 @@ def _flush_queued_prompts(manager: LogManager, prompt_queue: list[Message]) -> i
     prompt_queue.clear()
     if held:
         if manager.logdir is not None:
-            requeued = requeue_prompts(manager.logdir, held, prepend=True)
+            requeued = park_prompts(manager.logdir, held, prepend=True)
             if requeued != len(held):
                 logger.warning("Held only %d of %d commands", requeued, len(held))
         else:
