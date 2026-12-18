@@ -3861,6 +3861,9 @@ class TestLeanContextProfileDefault:
 
         from gptme.tools.subagent.api import subagent
 
+        # Sequential: parallel mode launches workers on threads, so `windows`
+        # could be read before they run.
+        kwargs.setdefault("execution_mode", "sequential")
         subagent("lean-planner", "plan it", mode="planner", subtasks=subtasks, **kwargs)
         with types_mod._subagents_lock:
             types_mod._subagents[:] = [
