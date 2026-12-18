@@ -12,11 +12,6 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-# IMPORTANT: Import llm first to resolve the config<->llm circular dependency
-# The original commands.py did this implicitly via `from . import llm`
-# This triggers config to fully load before chat.py tries to import from it
-from .. import llm as _llm  # noqa: F401
-
 # Import command modules to register their commands
 from . import (  # noqa: F401
     account,
