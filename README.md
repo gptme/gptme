@@ -318,13 +318,13 @@ gptme-mcp-server --tools shell,ipython,save,read
 The server keeps shell and Python state across tool calls. See the [MCP docs][docs-mcp]
 for a ready-to-paste Claude Desktop configuration and MCP client setup.
 
-**[ACP (Agent Client Protocol)][docs-acp]** — use gptme as a coding agent directly from your editor:
+**[ACP (Agent Client Protocol)][docs-acp]** — connect a terminal UI, editor, or script to gptme.
 
 ```sh
 pipx install 'gptme[acp]'
 ```
 
-This makes gptme available as a drop-in coding agent in [Zed](https://zed.dev/) and JetBrains IDEs. Your editor sends requests, gptme executes with its full toolset (shell, browser, files, etc.) and streams results back.
+Configure your client to launch `gptme-acp` to stream replies and review tool calls. You can also use `GptmeAcpClient` in Python to drive gptme or another ACP agent.
 
 ### 🤖 Autonomous Agents
 

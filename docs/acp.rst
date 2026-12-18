@@ -5,16 +5,23 @@
 ACP
 ===
 
-Use gptme from an editor such as Zed or a JetBrains IDE through the
-`Agent Client Protocol (ACP) <https://agentclientprotocol.com/>`_.
-Your editor launches gptme as a subprocess and communicates with it over
-standard input and output. You can follow the response as it streams,
-review tool calls, approve edits, and reopen saved conversations.
+The `Agent Client Protocol (ACP) <https://agentclientprotocol.com/>`_
+connects a **client** that sends prompts and displays results to an
+**agent** that runs the model and tools. A client can be a terminal UI,
+an editor, or a script. See the `directory of ACP clients
+<https://agentclientprotocol.com/get-started/clients>`_ for examples.
 
-Installation
-------------
+gptme can play either role. Launch ``gptme-acp`` from a client to stream
+replies, review tool calls, approve edits, and reopen conversations.
+To drive an agent from your own application, see `Use gptme as a Python client`_.
 
-Configure your editor to run ``uvx gptme-acp``. The
+Run gptme as an agent
+---------------------
+
+Configure your client to run ``uvx gptme-acp``. If it takes separate
+settings, use ``uvx`` as the command and ``gptme-acp`` as its sole argument.
+The client starts a subprocess and communicates over standard input and
+output. The
 `gptme-acp package <https://pypi.org/project/gptme-acp/>`_ installs
 ``gptme[acp]`` and provides the agent command.
 
@@ -23,8 +30,8 @@ For a persistent installation, run ``pipx install gptme-acp`` and use
 ``gptme[acp]`` installed, use ``gptme-acp`` or ``python -m gptme.acp``
 from that environment.
 
-Editor Integration
-------------------
+Editor examples
+---------------
 
 **Zed**
 
@@ -56,7 +63,7 @@ Configuration
 
 Configure your :doc:`provider <providers>` before starting the agent.
 gptme reads its :doc:`standard configuration <config>` and the environment
-the editor passes to the subprocess. To choose a model and restrict the
+the client passes to the subprocess. To choose a model and restrict the
 built-in tools, for example, put the following in ``~/.config/gptme/config.toml``:
 
 .. code-block:: toml
@@ -67,16 +74,16 @@ built-in tools, for example, put the following in ``~/.config/gptme/config.toml`
     [env]
     TOOL_ALLOWLIST = "read,patch,save"
 
-Use ``/tools`` in the chat to see which tools are available. The editor
+Use ``/tools`` in the chat to see which tools are available. The client
 can also supply :ref:`MCP <mcp>` servers for an individual session.
 
 Tool calls and permissions
 --------------------------
 
-The editor receives a separate update for each tool call, with its status
+The client receives a separate update for each tool call, with its status
 and output. A rejected call is marked as failed and does not run.
 
-- **Default** asks the editor for permission when a tool needs confirmation.
+- **Default** asks the client for permission when a tool needs confirmation.
   You can allow or reject the call once, or remember the decision for that
   kind of tool call in the current session.
 - **Auto** skips permission prompts. Use it only when you trust the agent
@@ -88,12 +95,61 @@ Sessions
 
 Start a new chat for each task. Several chats can share the same workspace
 without sharing conversation history. gptme saves conversations on disk,
-so you can reopen a thread after restarting the editor.
+so you can reopen a thread after restarting the client.
 
-When you reopen a thread, the editor receives the visible user and assistant
+When you reopen a thread, the client receives the visible user and assistant
 messages in order. The replay excludes hidden messages, system prompts, and
 tool output. Cancelling a turn stops further generation and tool calls.
 It does not undo changes a tool has already made.
+
+Use gptme as a Python client
+----------------------------
+
+Install ``gptme[acp]`` in your Python environment and configure your model
+in ``~/.config/gptme/config.toml``. The SDK passes a limited environment
+to the subprocess. To forward specific variables such as a provider API
+key, use the client's ``env`` dictionary.
+
+This script starts
+``gptme-acp`` in the current directory, sends a prompt, and prints the
+reply as it arrives. Send another prompt with the same session ID to
+continue the conversation.
+
+.. code-block:: python
+
+    import asyncio
+    from pathlib import Path
+
+    from gptme.acp import GptmeAcpClient
+
+
+    def on_update(session_id, update):
+        if update.session_update == "agent_message_chunk":
+            print(getattr(update.content, "text", ""), end="", flush=True)
+
+
+    async def main():
+        async with GptmeAcpClient(
+            workspace=Path.cwd(), on_update=on_update, auto_confirm=False
+        ) as client:
+            session_id = await client.new_session()
+            await client.prompt(session_id, "What is a Python context manager?")
+
+
+    asyncio.run(main())
+
+To launch another ACP agent, pass its executable as ``command`` and its
+arguments as ``extra_args``, for example ``command="opencode", extra_args=["acp"]``.
+The agent manages its own models, tools, and saved sessions.
+
+.. warning::
+
+    Only launch agents you trust. The built-in Python client automatically
+    approves permission requests by default. The example sets
+    ``auto_confirm=False`` to decline them. This does not sandbox the
+    subprocess or restrict the client's file read and write callbacks.
+    For interactive approval, pass a ``client_factory`` that supplies your
+    own ``request_permission`` and ``session_update`` handlers.
 
 Protocol Methods
 ----------------
@@ -133,15 +189,15 @@ For ACP client developers, the main requests and notifications are:
 Troubleshooting
 ---------------
 
-**The editor cannot start gptme**
+**The client cannot start gptme**
 
-    Check that the editor can find ``uvx`` or ``gptme-acp`` on its path.
-    Use an absolute path if the editor starts with a different environment
+    Check that the client can find ``uvx`` or ``gptme-acp`` on its path.
+    Use an absolute path if the client starts with a different environment
     from your shell.
 
 **The agent starts but does not respond**
 
-    Check the provider credentials available to the editor and inspect the
+    Check the provider credentials available to the client and inspect the
     agent's standard error for diagnostics. Running ``gptme-acp`` directly
     in a terminal waits for ACP messages on standard input.
 

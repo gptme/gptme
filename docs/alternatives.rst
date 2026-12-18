@@ -703,7 +703,7 @@ Differences to gptme:
   further into messaging platforms and hosted sandboxes
 - gptme's :doc:`memory` is shared with other harnesses (Claude Code, Codex)
   rather than being specific to gptme
-- gptme works in both MCP directions and speaks :doc:`ACP <acp>` for editors
+- gptme works in both MCP directions and supports :doc:`ACP <acp>` as both agent and client
 - Hermes has vastly more adoption; gptme has a longer autonomous track record
   through :doc:`Bob <agents>`
 

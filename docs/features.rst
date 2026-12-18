@@ -133,7 +133,7 @@ See :doc:`server` for the API documentation.
 📝 Editor Integration
 ^^^^^^^^^^^^^^^^^^^^^
 
-- **ACP (Agent Client Protocol)**: Use gptme as a coding agent in Zed and JetBrains IDEs. See :doc:`acp`.
+- **ACP (Agent Client Protocol)**: Run gptme from an ACP client or drive an ACP agent from Python. See :doc:`acp`.
 - **gptme.vim**: Vim plugin for in-editor integration. See `gptme.vim <https://github.com/gptme/gptme.vim>`_.
 
 
