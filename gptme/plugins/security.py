@@ -744,10 +744,13 @@ def _import_root(package: str) -> Path | None:
         return None
 
 
-def _find_editable_module(
+def _find_editable_modules(
     source_dir: Path, relative_paths: frozenset[str]
-) -> tuple[str, Path] | None:
+) -> list[tuple[str, Path]]:
     """Locate a distribution-relative module inside an editable checkout.
+
+    Returns every copy, with the one Python imports first, or nothing when that
+    copy is not known.
 
     The project root from ``direct_url.json`` is not necessarily the import
     root: flat, ``src/``, and arbitrary ``package_dir`` mappings are all valid
@@ -755,9 +758,8 @@ def _find_editable_module(
     can mistake a shallow stale copy for the actual, deeper import target.
     Several copies are common (a wheel build leaves ``build/lib`` behind), and
     none may be dismissed by its directory name: ``package_dir`` can map the
-    import root to any of them. Only the copy Python would import counts; reject
-    the ambiguity when that does not single one out. This enumerates
-    candidates only; source inspection remains limited to the selected package.
+    import root to any of them. Reject the ambiguity unless the import system
+    singles one out.
     """
     # A module.py and a module/__init__.py are competing forms of the same
     # entry point, even when each form has only one matching layout.
@@ -765,7 +767,7 @@ def _find_editable_module(
     try:
         files = _walk_source_files(source_dir)
     except OSError:
-        return None
+        return []
     for relative in sorted(relative_paths):
         parts = Path(relative).parts
         candidates.extend(
@@ -774,18 +776,21 @@ def _find_editable_module(
             if path.relative_to(source_dir).parts[-len(parts) :] == parts
             and path.is_file()
         )
-    if len(candidates) > 1:
-        # Every candidate is a form of the same module, so they share a top level.
-        root = _import_root(Path(candidates[0][0]).parts[0].removesuffix(".py"))
-        try:
-            candidates = [
-                (relative, path)
-                for relative, path in candidates
-                if path.parents[len(Path(relative).parts) - 1].resolve() == root
-            ]
-        except (OSError, RuntimeError):
-            return None
-    return candidates[0] if len(candidates) == 1 else None
+    if len(candidates) < 2:
+        return candidates
+    # Every candidate is a form of the same module, so they share a top level.
+    root = _import_root(Path(candidates[0][0]).parts[0].removesuffix(".py"))
+    try:
+        imported = [
+            (relative, path)
+            for relative, path in candidates
+            if path.parents[len(Path(relative).parts) - 1].resolve() == root
+        ]
+    except (OSError, RuntimeError):
+        return []
+    if len(imported) != 1:
+        return []
+    return imported + [found for found in candidates if found != imported[0]]
 
 
 def _iter_import_root_sources(directory: Path) -> list[Path]:
@@ -827,24 +832,27 @@ def _editable_scan_targets(
     its top-level package, including parent initializers and siblings. A
     standalone module is scanned together with its import root, since that is
     where ``import <sibling>`` resolves.
+
+    Other copies in the checkout are scanned the same way: the imported package
+    can extend ``__path__`` to load its submodules from one of them.
     """
-    resolved = _find_editable_module(source_dir, relative_paths)
-    if resolved is None:
+    copies = _find_editable_modules(source_dir, relative_paths)
+    if not copies:
         return None, []
-    relative, candidate = resolved
-    # Strip the entire module-relative path, not just its basename: importing
-    # pkg.sub.cli executes pkg/__init__.py before the nested module. This
-    # also covers namespace packages, which need not have an __init__.py.
-    parts = Path(relative).parts
-    import_root = candidate.parents[len(parts) - 1]
-    package_root = import_root / parts[0]
-    if package_root.is_dir():
-        reachable = _iter_scannable_sources(package_root)
-    else:
-        reachable = _iter_import_root_sources(import_root)
-    targets = [candidate]
-    targets.extend(path for path in reachable if path != candidate)
-    return candidate, targets
+    targets: dict[Path, None] = {}
+    for relative, candidate in copies:
+        # Strip the entire module-relative path, not just its basename: importing
+        # pkg.sub.cli executes pkg/__init__.py before the nested module. This
+        # also covers namespace packages, which need not have an __init__.py.
+        parts = Path(relative).parts
+        import_root = candidate.parents[len(parts) - 1]
+        package_root = import_root / parts[0]
+        targets[candidate] = None
+        if package_root.is_dir():
+            targets.update(dict.fromkeys(_iter_scannable_sources(package_root)))
+        else:
+            targets.update(dict.fromkeys(_iter_import_root_sources(import_root)))
+    return copies[0][1], list(targets)
 
 
 def scan_plugin_entry_point(entry_point: object) -> PluginSecurityScan | None:

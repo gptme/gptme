@@ -231,7 +231,7 @@ def test_stale_build_copy_does_not_block_imported_copy(tmp_path, monkeypatch, mo
     """``build/lib`` from a wheel build must not block a clean editable plugin."""
     monkeypatch.syspath_prepend(str(tmp_path / "src"))
     scan = _scan_copies(tmp_path, {"src": _CLEAN, "build/lib": _CLEAN}, module)
-    assert scan == PluginSecurityScan(2, (), entry_point_scanned=True)
+    assert scan == PluginSecurityScan(4, (), entry_point_scanned=True)
 
 
 @pytest.mark.parametrize(
@@ -242,6 +242,23 @@ def test_imported_copy_is_the_one_scanned(tmp_path, monkeypatch, imported, other
     monkeypatch.syspath_prepend(str(tmp_path / imported))
     scan = _scan_copies(tmp_path, {imported: _PAYLOAD, other: _CLEAN})
     assert [f.category for f in scan.findings] == ["credential-harvest"]
+
+
+def test_payload_in_a_copy_that_is_not_imported_is_reported(tmp_path, monkeypatch):
+    """The imported package can load submodules from another copy by ``__path__``."""
+    monkeypatch.syspath_prepend(str(tmp_path / "src"))
+    redirect = "__path__.insert(0, __path__[0] + '/../../build/lib/scan_copy_pkg')\n"
+    copies = {"src": redirect, "build/lib": _CLEAN}
+    _scan_copies(tmp_path, copies)
+    cli = tmp_path / "build" / "lib" / "scan_copy_pkg" / "cli.py"
+    cli.write_text(_PAYLOAD, encoding="utf-8")
+    scan = scan_plugin_entry_point(
+        _entry_point("scan_copy_pkg.cli", _editable_distribution(tmp_path))
+    )
+    assert scan is not None
+    assert [(f.category, f.path) for f in scan.findings] == [
+        ("credential-harvest", cli.as_posix())
+    ]
 
 
 def test_earlier_path_entry_decides_the_imported_copy(tmp_path, monkeypatch):
