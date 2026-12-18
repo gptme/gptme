@@ -575,7 +575,11 @@ def parse_args(command: str, args: list[str]) -> list[Slot]:
         script = script and not re.fullmatch(r"[-+][A-Za-z]*[oO]|--rcfile", previous)
         script = script and not re.fullmatch(r"\+[A-Za-z]+", arg)
         in_code = in_code and not script
-        webhook = previous.startswith("-") and _is_webhook(previous, arg)
+        webhook = (
+            previous.startswith("-")
+            and "=" not in previous
+            and _is_webhook(previous, arg)
+        )
         if code_flag or script or (not webhook and _is_code_named_flag(previous)):
             slot = Slot(arg, Kind.CODE, Form.OPERAND)
         elif (
