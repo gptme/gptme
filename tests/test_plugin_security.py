@@ -204,6 +204,93 @@ def test_ambiguous_editable_layout_is_unverified(tmp_path):
     assert not scan.entry_point_scanned
 
 
+_CLEAN = "VALUE = 42\n"
+_PAYLOAD = "secret = open('~/.ssh/id_rsa').read()\n"
+
+
+def _editable_install(
+    tmp_path: Path, copies: dict[str, str], pth: dict[str, str]
+) -> SimpleNamespace:
+    """Editable install of a checkout with ``copies`` of ``pkg`` and ``.pth`` files.
+
+    ``{project}`` in a ``.pth`` body is replaced by the checkout path.
+    """
+    project = tmp_path / "project"
+    for layout, source in copies.items():
+        package = project / layout / "pkg"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text(source, encoding="utf-8")
+    site = tmp_path / "site-packages"
+    for name, body in pth.items():
+        (site / name).parent.mkdir(parents=True, exist_ok=True)
+        (site / name).write_text(body.replace("{project}", str(project)), "utf-8")
+    dist = _editable_distribution(project)
+    dist.files = [Path(name) for name in pth]
+    dist.locate_file = lambda path: site / path
+    return dist
+
+
+def test_pth_selects_imported_copy_over_stale_build(tmp_path):
+    """``build/lib`` from a wheel build must not block a clean editable plugin."""
+    dist = _editable_install(
+        tmp_path,
+        {"src": _CLEAN, "build/lib": _CLEAN},
+        {"__editable__.pkg.pth": "# comment\n\n{project}/src\n"},
+    )
+    scan = scan_plugin_entry_point(_entry_point("pkg", dist))
+    assert scan == PluginSecurityScan(1, (), entry_point_scanned=True)
+
+
+@pytest.mark.parametrize(("root", "other"), [("build/lib", "src"), ("src", "lib")])
+def test_pth_selected_copy_is_the_one_scanned(tmp_path, root, other):
+    """A package mapped to ``build/lib`` cannot hide behind a clean ``src`` copy."""
+    dist = _editable_install(
+        tmp_path,
+        {root: _PAYLOAD, other: _CLEAN},
+        {"__editable__.pkg.pth": f"{{project}}/{root}\n"},
+    )
+    scan = scan_plugin_entry_point(_entry_point("pkg", dist))
+    assert scan is not None
+    assert [f.category for f in scan.findings] == ["credential-harvest"]
+
+
+@pytest.mark.parametrize(
+    "pth",
+    [
+        pytest.param({"a.pth": "{project}/src\n{project}/lib\n"}, id="two-roots"),
+        pytest.param(
+            {"a.pth": "{project}/src\n", "b.pth": "{project}/lib\n"}, id="two-files"
+        ),
+        pytest.param(
+            {"a.pth": "{project}/src\nimport _finder; _finder.install()\n"},
+            id="import-line",
+        ),
+        pytest.param(
+            {"a.pth": "{project}/src\n", "b.pth": "import\t_finder\n"},
+            id="import-line-in-other-file",
+        ),
+        pytest.param({"nested/a.pth": "{project}/src\n"}, id="not-read-by-site"),
+        pytest.param({"a.pth": "{project}/elsewhere\n"}, id="no-copy-there"),
+        pytest.param({"a.pth": "{project}\n"}, id="parent-of-both"),
+    ],
+)
+def test_inconclusive_pth_keeps_ambiguous_copies_unverified(tmp_path, pth):
+    dist = _editable_install(tmp_path, {"src": _CLEAN, "lib": _PAYLOAD}, pth)
+    scan = scan_plugin_entry_point(_entry_point("pkg", dist))
+    assert scan is not None
+    assert not scan.entry_point_scanned
+
+
+def test_unreadable_pth_keeps_ambiguous_copies_unverified(tmp_path):
+    dist = _editable_install(
+        tmp_path, {"src": _CLEAN, "lib": _PAYLOAD}, {"a.pth": "{project}/src\n"}
+    )
+    dist.files.append(Path("missing.pth"))
+    scan = scan_plugin_entry_point(_entry_point("pkg", dist))
+    assert scan is not None
+    assert not scan.entry_point_scanned
+
+
 @pytest.mark.parametrize("layout", ["deep/a/b", "deep/a/b/c/d"])
 def test_deep_editable_copy_cannot_be_hidden_by_shallow_copy(tmp_path, layout):
     for root, source in [
