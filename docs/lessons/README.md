@@ -66,8 +66,7 @@ export GPTME_LESSONS_AUTO_INCLUDE=false
 # Maximum lessons per session (default: 20)
 export GPTME_LESSONS_MAX_SESSION=10
 
-# Use hybrid keyword + semantic matching (default: false)
-# Without sentence-transformers installed, BM25 text scoring replaces embeddings
+# Also match on lesson titles and descriptions, scored with BM25 (default: false)
 export GPTME_LESSONS_USE_HYBRID=true
 
 

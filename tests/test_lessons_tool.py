@@ -205,10 +205,15 @@ class TestAutoIncludeLessonsHook:
         The target lesson has no matching keyword, only a related description, so
         keyword-only matching cannot find it.
         """
+        import sys
+
         from gptme.lessons import hybrid_matcher
         from gptme.tools import lessons as lessons_tool
 
-        monkeypatch.setattr(hybrid_matcher, "EMBEDDINGS_AVAILABLE", False)
+        # Installed embeddings must not change the result or load a model.
+        sentence_transformers = MagicMock()
+        monkeypatch.setitem(sys.modules, "sentence_transformers", sentence_transformers)
+        monkeypatch.setattr(hybrid_matcher, "EMBEDDINGS_AVAILABLE", True)
         lessons_tool._get_hybrid_matcher.cache_clear()
         mock_config.get_env_bool.side_effect = lambda key, default=False: {
             "GPTME_LESSONS_AUTO_INCLUDE": True,
@@ -240,6 +245,7 @@ class TestAutoIncludeLessonsHook:
         finally:
             lessons_tool._get_hybrid_matcher.cache_clear()
 
+        sentence_transformers.SentenceTransformer.assert_not_called()
         assert len(messages) == (1 if use_hybrid else 0)
         if use_hybrid:
             assert isinstance(messages[0], Message)

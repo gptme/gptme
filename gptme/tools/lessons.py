@@ -95,14 +95,18 @@ def _is_holdout_lesson(lesson: "Lesson", holdout_lessons: set[str]) -> bool:
 
 @functools.cache
 def _get_hybrid_matcher() -> LessonMatcher:
-    """Process-wide hybrid matcher, so the embedding model loads only once.
+    """Process-wide keyword + BM25 matcher, so its index is reused across steps.
 
+    Embeddings stay off: that path only re-scores keyword matches and then drops
+    most of them, so it finds fewer lessons than keyword matching alone.
     ``max_lessons`` is lifted because the hook applies its own session and
     per-turn limits after dropping lessons that are already in the log.
     """
     from ..lessons.hybrid_matcher import HybridConfig, HybridLessonMatcher
 
-    return HybridLessonMatcher(HybridConfig(max_lessons=sys.maxsize))
+    return HybridLessonMatcher(
+        HybridConfig(enable_semantic=False, max_lessons=sys.maxsize)
+    )
 
 
 # Context-local storage for lesson index
