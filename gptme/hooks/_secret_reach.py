@@ -44,8 +44,13 @@ def _matching_brace(word: str, open_at: int) -> int:
 # Nesting ceiling matches the expander's `{` cap. A linear comma scan has no
 # yield budget: the secret in `{x0,...,.env}` is the last part, and truncating
 # the walk would skip it (fail open). Recursing into ``part`` only keeps a
-# 70-deep `{a,{a,...}}` linear; cartesian expansion is never built.
+# 70-deep `{a,{a,...}}` linear; cartesian expansion is never built. Hitting the
+# nest cap raises so the caller fails closed instead of skipping a tail secret.
 _BRACE_NEST_LIMIT = 64
+
+
+class _BraceWalkTruncated(Exception):
+    """Nested brace lists exceeded the walk cap; alternatives are unchecked."""
 
 
 def _brace_list_spellings(word: str, *, _depth: int = 0) -> Iterator[str]:
@@ -55,7 +60,7 @@ def _brace_list_spellings(word: str, *, _depth: int = 0) -> Iterator[str]:
     spelling. Nested lists recurse into the part only.
     """
     if _depth > _BRACE_NEST_LIMIT:
-        return
+        raise _BraceWalkTruncated
     start = 0
     while (open_at := word.find("{", start)) >= 0:
         if open_at > 0 and word[open_at - 1] == "$":
@@ -105,9 +110,14 @@ def word_names_a_path(
         return True
     if "{" not in word:
         return False
-    for spelling in _brace_list_spellings(word):
-        if _path_shaped(spelling) or (is_secret is not None and is_secret(spelling)):
-            return True
+    try:
+        for spelling in _brace_list_spellings(word):
+            if _path_shaped(spelling) or (
+                is_secret is not None and is_secret(spelling)
+            ):
+                return True
+    except _BraceWalkTruncated:
+        return True  # unchecked tail: never fail open
     return False
 
 
