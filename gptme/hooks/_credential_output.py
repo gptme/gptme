@@ -967,7 +967,7 @@ def _trace_env_operand(words: list[str]) -> bool:
         return traced(words[:cut]) or _trace_env_operand(inner)
     # sudo/doas leave `VAR=value` operands in front of the command they run.
     n = 0
-    while n < len(words) and _ASSIGNMENT.match(words[n].lstrip("$")):
+    while n < len(words) and "=" in words[n]:  # env takes `a-b=1` too
         n += 1
     if n:
         return traced(words[:n]) or _trace_env_operand(words[n:])
