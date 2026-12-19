@@ -257,7 +257,7 @@ class AcpApp(App[None]):
                         for row, call in self._calls.values():
                             if call.status not in ("failed", "completed"):
                                 _show_call(row, call, status)
-                    self._calls.clear()
+                    self._calls = {}
                     if self.cancelling:
                         # gptme releases its session on cancel. Restore it without
                         # printing the same transcript twice.
@@ -359,13 +359,25 @@ class AcpApp(App[None]):
         )
         approvals = [o for o in options if o.kind == "allow_once"]
         rejections = [o for o in options if o.kind == "reject_once"]
+        # Another dialog can hold the lock until this call or turn has ended.
+        turn_calls = self._calls
         async with self._permission_lock:
             if (
                 not self.busy
                 or self.cancelling
                 or session_id != self.session_id
-                or not approvals
+                or turn_calls is not self._calls
             ):
+                return cancelled
+            prior = turn_calls.get(tool_call.tool_call_id)
+            if tool_call.status in ("failed", "completed") or (
+                prior and prior[1].status in ("failed", "completed")
+            ):
+                return cancelled
+            if not approvals:
+                self._append(
+                    "info", "Cancelled tool request with no one-time approval option.\n"
+                )
                 return cancelled
             # A shortcut must map to exactly one action and a unique option ID.
             if (
@@ -380,7 +392,6 @@ class AcpApp(App[None]):
                 return cancelled
             approve = approvals[0]
             reject = rejections[0] if rejections else None
-            prior = self._calls.get(tool_call.tool_call_id)
             if prior:
                 tool_call = _merge_call(prior[1], tool_call)
             title = tool_call.title or ""

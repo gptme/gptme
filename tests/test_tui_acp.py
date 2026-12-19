@@ -38,6 +38,7 @@ from gptme.tui.main import main
         (["--acp"], ["gptme-acp"], []),
         (["--acp", "--", "first", "-", "second"], ["gptme-acp"], ["first", "second"]),
         (["--acp", "opencode acp", "hello"], ["opencode", "acp"], ["hello"]),
+        (["--acp", "./my-agent acp"], [str(Path.cwd() / "my-agent"), "acp"], []),
     ],
 )
 def test_acp_cli(
@@ -338,6 +339,7 @@ async def test_scripted_agent(tmp_path: Path, key: str) -> None:
                 "Ctrl+Y: Yes" in dialog.preview and "Enter / Esc: No" in dialog.preview
             )
             assert "ambiguous" in transcript(app)
+            assert "no one-time approval" in transcript(app)
             assert "workspace info\nAgent\n[bold]literal" in transcript(app)
             await pilot.press(key)
             if key == "ctrl+c":
@@ -359,6 +361,30 @@ async def test_scripted_agent(tmp_path: Path, key: str) -> None:
             await pilot.press("h", "i", "enter")
             await wait_for_status(app, "end_turn")
             assert conn.prompt.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_permission_expires_while_queued(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    app.session_id = "s"
+    app.busy = True
+    call = ToolCallUpdate(tool_call_id="b", title="Edit")
+    options = [PermissionOption(kind="allow_once", option_id="yes", name="Yes")]
+    with patch.object(app, "_run_session"):
+        async with app.run_test() as pilot:
+            first = ToolCallUpdate(tool_call_id="a", title="Read")
+            active = asyncio.create_task(app.request_permission("s", first, options))
+            await wait_for_permission(app)
+            pending = asyncio.create_task(app.request_permission("s", call, options))
+            await asyncio.sleep(0)
+            await app.session_update(
+                "s", ToolCallProgress(tool_call_id="b", status="failed")
+            )
+            await pilot.press("ctrl+y")
+            assert (await active).outcome.outcome == "selected"
+            result = await asyncio.wait_for(pending, 1)
+            assert result.outcome.outcome == "cancelled"
+            assert app._dialog is None
 
 
 @pytest.mark.asyncio

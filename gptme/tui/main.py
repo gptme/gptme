@@ -374,6 +374,13 @@ def _run_acp(
         raise click.UsageError(f"Invalid --acp command: {e}") from e
     if not command or not command[0]:
         raise click.UsageError("Empty --acp command")
+    # Resolve explicit executables in the caller's directory before changing
+    # workspace. Preserve symlinks (e.g. a virtualenv's Python) and PATH names.
+    if os.path.dirname(command[0]):
+        try:
+            command[0] = str(Path(command[0]).expanduser().absolute())
+        except (OSError, RuntimeError) as e:
+            raise click.ClickException(f"Cannot resolve ACP agent: {e}") from e
     if (
         command == ["gptme-acp"]
         and resume
