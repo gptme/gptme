@@ -473,10 +473,20 @@ def test_mask_url_is_linear_on_a_long_run_of_question_marks():
         "https://example.com/mcp?a?token=SECRET",
         "https://example.com/mcp#/route?token=SECRET",
         "https://example.com/mcp?a=1&b?secret=SECRET",
+        # an earlier parameter with a value must not swallow the next one
+        "https://example.com/mcp?region=us?token=SECRET",
+        "https://example.com/mcp?region=us&token=SECRET",
     ],
 )
 def test_mask_url_still_masks_credentials_after_an_earlier_question_mark(url: str):
     assert "SECRET" not in imports._mask_url(url)
+
+
+def test_mask_url_keeps_a_question_mark_inside_a_credential_value():
+    """A "?" inside a value that does not start a parameter stays in the value."""
+    assert imports._mask_url("https://example.com/mcp?token=ab?cd") == (
+        "https://example.com/mcp?token=***"
+    )
 
 
 def test_registry_preview_lists_headers_the_registry_adds():
