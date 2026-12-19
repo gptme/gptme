@@ -14,6 +14,7 @@ import pytest
 pytest.importorskip("textual")
 pytest.importorskip("acp")
 
+from acp import RequestError
 from acp.schema import (
     ContentToolCallContent,
     PermissionOption,
@@ -166,6 +167,7 @@ async def test_acp_save(
             await wait_for_status(app, "max_turn_requests")
             assert "Echo: hi" in transcript(app)
             assert "queued" not in transcript(app)
+            assert "Executing save • turn cancelled" in transcript(app)
             assert "Resumed session" not in transcript(app)
             assert not app._hide_resume_banner
         elif key != "ctrl+q":
@@ -246,6 +248,7 @@ async def test_acp_cancel_running_tool(tmp_path: Path) -> None:
                 await asyncio.sleep(0.02)
         await pilot.press("ctrl+c")
         await wait_for_status(app, "Waiting for cancelled tool")
+        assert "Executing shell • turn cancelled" in transcript(app)
         await pilot.press("h", "i", "enter")
         await wait_for_status(app, "max_turn_requests")
         assert "Echo: hi" in transcript(app)
@@ -336,6 +339,30 @@ async def test_scripted_agent(tmp_path: Path, key: str) -> None:
             await pilot.press("h", "i", "enter")
             await wait_for_status(app, "end_turn")
             assert conn.prompt.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_prompt_error_keeps_session(tmp_path: Path) -> None:
+    app = _app(tmp_path, "first")
+    app._prompts.put_nowait("second")
+    conn = AsyncMock()
+    conn.new_session.return_value.session_id = "s"
+    conn.prompt.side_effect = [
+        RequestError(-32000, "Authentication required"),
+        SimpleNamespace(stop_reason="end_turn"),
+        ConnectionError("disconnected"),
+    ]
+    with patch("acp.stdio.spawn_agent_process") as spawn:
+        spawn.return_value.__aenter__.return_value = conn, SimpleNamespace(stderr=None)
+        async with app.run_test() as pilot:
+            await wait_for_status(app, "end_turn")
+            assert "Prompt failed: Authentication required" in transcript(app)
+            assert "You\nsecond" in transcript(app)
+            assert conn.prompt.await_count == 2
+            conn.new_session.assert_awaited_once()
+            await pilot.press("h", "i", "enter")
+            await asyncio.wait_for(app._session, 2)
+        assert app.error and "disconnected" in app.error
 
 
 @pytest.mark.asyncio

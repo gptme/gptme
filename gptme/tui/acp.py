@@ -8,6 +8,7 @@ import os
 import sys
 from typing import TYPE_CHECKING, Any
 
+from acp import RequestError
 from acp.schema import AllowedOutcome, DeniedOutcome, RequestPermissionResponse
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -60,6 +61,15 @@ def _details(call: Any) -> str:
                 block.model_dump_json(by_alias=True, exclude_none=True, indent=2)
             )
     return "\n".join(parts)
+
+
+def _show_call(row: Static, call: Any, status: str) -> None:
+    row.update(
+        sanitize_for_prompt(
+            f"{call.title or call.tool_call_id} • {status}\n{_details(call)}",
+            allow_newlines=True,
+        )
+    )
 
 
 class PermissionScreen(ModalScreen[bool]):
@@ -223,9 +233,29 @@ class AcpApp(App[None]):
                     self._append("user", prompt)
                     self.busy = True
                     self._state("Working")
-                    result = await self.client.prompt(self.session_id, prompt)
+                    try:
+                        result = await self.client.prompt(self.session_id, prompt)
+                        reason = result.stop_reason
+                    except RequestError as exc:
+                        # One rejected request does not close the connection.
+                        reason = (
+                            "cancelled"
+                            if self.cancelling or exc.code == -32800
+                            else "error"
+                        )
+                        if reason == "error":
+                            self._message = None
+                            self._append("info", f"Prompt failed: {exc}")
                     self.busy = False
                     self._dismiss_permission()
+                    if self.cancelling or reason in ("cancelled", "error"):
+                        # The turn ended, but a running tool may still be draining.
+                        status = (
+                            "turn failed" if reason == "error" else "turn cancelled"
+                        )
+                        for row, call in self._calls.values():
+                            if call.status not in ("failed", "completed"):
+                                _show_call(row, call, status)
                     self._calls.clear()
                     if self.cancelling:
                         # gptme releases its session on cancel. Restore it without
@@ -236,7 +266,7 @@ class AcpApp(App[None]):
                             await self._load(self.session_id)
                             self._reloading = False
                         self.cancelling = False
-                    self._state(result.stop_reason)
+                    self._state(reason)
         except Exception as exc:
             self.error = sanitize_for_prompt(f"ACP agent {self.agent}: {exc}")
             if tail := self.client.stderr_tail.decode(errors="replace").strip():
@@ -311,12 +341,7 @@ class AcpApp(App[None]):
                 row = Static(markup=False, classes="tool")
                 self._chat.mount(row)
             self._calls[key] = row, update
-            row.update(
-                sanitize_for_prompt(
-                    f"{update.title or key} • {update.status or 'pending'}\n{_details(update)}",
-                    allow_newlines=True,
-                )
-            )
+            _show_call(row, update, update.status or "pending")
 
     async def request_permission(
         self,
