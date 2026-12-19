@@ -202,6 +202,9 @@ def test_hook_preserves_untracked_path_spelling(git_repo, name, spelling):
 
     if os.name == "nt":
         pytest.skip("These filenames require POSIX filesystem semantics")
+    # The expected spellings are git's default; a developer's global
+    # core.quotePath=false would print the non-ASCII bytes raw.
+    _git("config", "core.quotePath", "true", cwd=git_repo)
     (git_repo / name).write_text("x\n")
 
     out = _run([], git_repo)
@@ -209,6 +212,41 @@ def test_hook_preserves_untracked_path_spelling(git_repo, name, spelling):
     assert len(out) == 1
     assert f"- {spelling}\n" in out[0].content
     assert "�" not in out[0].content
+
+
+def test_hook_keeps_non_utf8_untracked_path_without_quoting(git_repo):
+    # With core.quotePath=false git prints the raw filename bytes. A strict
+    # decode killed the reader thread and dropped the whole message.
+    import os
+    import sys
+
+    if os.name == "nt" or sys.platform == "darwin":
+        pytest.skip("Requires a filesystem that accepts non-UTF-8 names")
+    _git("config", "core.quotePath", "false", cwd=git_repo)
+    (git_repo / "invalid\udcff.py").write_text("x\n")
+    (git_repo / "café.py").write_text("x\n")
+
+    out = _run([], git_repo)
+
+    assert len(out) == 1
+    assert "- invalid\\xff.py\n" in out[0].content
+    assert "- café.py\n" in out[0].content
+    out[0].content.encode("utf-8")  # no lone surrogates reach the log
+
+
+def test_hook_keeps_patch_preview_for_non_utf8_content(git_repo):
+    # One Latin-1 byte in a tracked file must not drop the patch preview, and
+    # redaction still applies to the lines around it.
+    (git_repo / "file.txt").write_bytes(b"caf\xe9\nGITHUB_TOKEN=ghp_supersecretvalue\n")
+
+    out = _run([], git_repo)
+
+    assert len(out) == 1
+    content = out[0].content
+    assert "Patch preview" in content
+    assert "+caf\\xe9\n" in content
+    assert "GITHUB_TOKEN=[REDACTED]" in content
+    assert "ghp_supersecretvalue" not in content
 
 
 def test_redacted_untracked_path_escapes_control_characters():
