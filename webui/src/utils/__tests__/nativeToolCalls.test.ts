@@ -31,6 +31,19 @@ describe('native tool transcripts', () => {
     expect(parseToolCalls(text)).toEqual([]);
   });
 
+  it('recognizes core tools beyond the fence allowlist, even with unrepaired JSON', () => {
+    // A model wrote unescaped inner quotes; the server repairs and runs it.
+    const text =
+      'Sending.\n@feedback(call_01a28fec): {"category":"bug","summary":"said "nearly exhausted" here"}';
+    const calls = nativeToolCalls(text);
+    expect(calls.map((call) => call.tool)).toEqual(['feedback']);
+    expect(renderNativeToolCalls(text)).toContain('```tool-call feedback');
+    expect(renderNativeToolCalls(text)).not.toContain('@feedback(call_01a28fec)');
+    for (const tool of ['todo', 'complete', 'chats', 'yield']) {
+      expect(nativeToolCalls(`@${tool}(call_1): {}`).map((call) => call.tool)).toEqual([tool]);
+    }
+  });
+
   it('parses MCP names with slashes, spaces, colons, and parentheses', () => {
     const names = ['docs/team.search', 'docs team.search', 'docs:team.search', 'docs(team).search'];
     for (const name of names) {
