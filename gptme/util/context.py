@@ -1339,6 +1339,9 @@ def _dir_to_listing(
         result = subprocess.run(
             [
                 *git_inspect_cmd(),
+                # keep non-ASCII names readable instead of octal-escaped
+                "-c",
+                "core.quotePath=false",
                 "ls-files",
                 "--cached",
                 "--others",
@@ -1347,6 +1350,8 @@ def _dir_to_listing(
             cwd=path,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
         )
