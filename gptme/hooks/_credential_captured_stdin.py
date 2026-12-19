@@ -116,33 +116,57 @@ def _redirect_spans(node: "Node") -> list[tuple[int, int]]:
     ]
 
 
-def _redirects_stdin(redirect: "Node") -> bool:
-    """Whether a redirect replaces stdin rather than stdout or another fd."""
+def _redirect_operator(redirect: "Node") -> str:
+    """The redirect operator: `<<<`, `<&`, `<`, `>&-`... without any descriptor."""
+    return next((c.type for c in redirect.children if c.type != "file_descriptor"), "")
+
+
+def _redirect_target(redirect: "Node", operator: str) -> int:
+    """The descriptor a redirect rewrites: its prefix, else 0 for `<` and 1 for `>`."""
     descriptor = next(
         (c for c in redirect.children if c.type == "file_descriptor"), None
     )
-    if descriptor is not None and (descriptor.text or b"").strip(b"0"):
-        return False
-    if redirect.type in {"herestring_redirect", "heredoc_redirect"}:
-        return True
-    return re.match(rb"^\d*<", redirect.text or b"") is not None
+    digits = (descriptor.text or b"") if descriptor is not None else b""
+    if digits.isdigit():
+        return int(digits)
+    return 1 if operator.startswith((">", "&>")) else 0
 
 
 def _last_stdin_redirect(redirects: "list[Node]") -> "Node | None":
-    """The redirect that supplies stdin last, in source order.
+    """The redirect that supplies stdin after all of them ran, in source order.
 
     Later redirects override earlier ones, so `bash <<< "$(cat)" 2>&1 <<< :`
     runs only `:` and its earlier captured operand never reaches the shell.
+    Descriptor copies carry a feed with them: in
+    `bash <<< "$(cat)" 3<&0 <&3` fd 3 saves the here-string and `<&3` puts it
+    back, so the table below tracks what each descriptor holds.
     """
-    last = None
+    table: dict[int, Node | None] = {}
     for redirect in sorted(redirects, key=lambda r: r.start_byte):
-        if not _redirects_stdin(redirect):
-            continue
-        # `<&0` duplicates stdin from itself, so it leaves the feed alone.
-        if (redirect.text or b"").replace(b" ", b"").endswith(b"<&0"):
-            continue
-        last = redirect
-    return last
+        operator = _redirect_operator(redirect)
+        target = _redirect_target(redirect, operator)
+        if operator in {"<&", ">&"}:
+            # The first word after the operator is the source: `3`, `3-`, `-`.
+            source = next(
+                (
+                    c.text or b""
+                    for c in redirect.children
+                    if c.type in {"number", "word"}
+                ),
+                b"",
+            )
+            digits = source.rstrip(b"-")
+            # `<&N` copies whatever fd N holds now; a non-number is a guess.
+            table[target] = table.get(int(digits)) if digits.isdigit() else None
+            if source.endswith(b"-") and digits.isdigit():
+                table[int(digits)] = None  # `<&3-` moves: the source closes
+        elif operator in {"<&-", ">&-"}:
+            table[target] = None
+        elif operator in {"<<<", "<<", "<<-", "<"}:
+            table[target] = redirect
+        else:  # `>`, `>>`, `<>`...: stdin (if it is fd 0) is no longer a capture
+            table[target] = None
+    return table.get(0)
 
 
 def last_command_piped(body: "Node") -> bool:
