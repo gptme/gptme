@@ -56,7 +56,8 @@ _KEYWORD_PAIR_RE = re.compile(
 # one field, or the blank space between two
 _KEYWORD_TOKEN_RE = re.compile(rf"[ \t]+|{_KEYWORD_PAIR_RE.pattern}(?=[ \t]|\Z)")
 _CONNECTION_SECRET_NAMES = frozenset(
-    "password sslpassword pwd accountkey sharedaccesskey secret token".split()
+    "password sslpassword pwd accountkey sharedaccesskey secret token "
+    "pgpassword mysqlpassword".split()
 )
 
 

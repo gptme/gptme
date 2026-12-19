@@ -2,10 +2,6 @@
 
 Covers argv forms that carry NAME=value (container -e / --env= / -eNAME=),
 positional DSNs, quoted libpq values, and look-alikes that must stay visible.
-
-Lower-case ``pgpassword=`` and ``--pgpassword=`` (S4) stay visible by design:
-they are not env-style names. Those cases live in
-``test_load_prompt_keeps_fused_name_lookalikes_and_code_visible``.
 """
 
 import textwrap

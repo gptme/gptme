@@ -143,13 +143,17 @@ or ``auth`` (``AUTH_HEADER=...``), unless the last word says the value is
 something else (``TOKEN_COMMAND``; not ``url``, ``uri`` or ``header``). An
 upper-case name whose last word ends in ``PASSWORD``, ``PASSWD``, ``TOKEN`` or
 ``SECRET`` also counts (``PGPASSWORD=...``), as do a few short ones such as
-``DBPASS``. A private key is masked only as the value of such a flag or name: on
+``DBPASS``; ``pgpassword`` and ``mysqlpassword`` count in any case. A flag whose
+name ends in ``hook`` and has a credential word or ``auth`` (``--auth-hook``) is
+masked when its value is a bare URL, since that is a webhook whose path is the
+secret; any other value is run and stays visible. A private key is masked only as the value of such a flag or name: on
 its own, or under any other name, it is shown, since a key block has room for
 text that is not part of the key. The preview can therefore show a secret rather than hide code. Environment settings
 that make a process load or execute code, such as ``NODE_OPTIONS``,
 ``JAVA_TOOL_OPTIONS``, ``PYTHONPATH``, ``BASH_ENV``, ``LD_*``, ``DYLD_*`` and
-askpass programs, are never masked, including any credentials inside them,
-whether they are set in ``env`` or as a ``NAME=value`` argument. Package sources
+askpass programs, are shown as written, whether they are set in ``env`` or as a
+``NAME=value`` argument, except that the userinfo of a URL inside them is
+masked. Package sources
 (``NPM_CONFIG_REGISTRY``, ``UV_INDEX``, ``UV_DEFAULT_INDEX``, ``UV_INDEX_URL``,
 ``UV_EXTRA_INDEX_URL``, ``UV_FIND_LINKS``, ``PIP_INDEX_URL``,
 ``PIP_EXTRA_INDEX_URL``, ``PIP_FIND_LINKS``, ``BUN_CONFIG_REGISTRY``,

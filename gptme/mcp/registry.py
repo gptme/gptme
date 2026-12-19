@@ -825,7 +825,7 @@ def format_server_details(server: MCPServerInfo) -> str:
         if server.transport:
             output.append(f'transport = "{server.transport}"')
         if server.headers:
-            from .imports import _CREDENTIAL_NAME_RE, _mask_value
+            from .slots import _CREDENTIAL_NAME_RE, _mask_value
 
             if any(
                 _CREDENTIAL_NAME_RE.search(name)
