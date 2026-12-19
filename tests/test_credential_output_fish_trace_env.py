@@ -19,6 +19,10 @@ from gptme.hooks._credential_output import credential_output_reason
         "sudo FOO=1 env -i fish_trace=1 fish -c 'true $API_KEY'",
         "sudo FOO=1 /usr/bin/env fish_trace=1 fish -c 'true $API_KEY'",
         "sudo FOO=1 nohup env fish_trace=1 fish -c 'true $API_KEY'",
+        # A spaced redirect truncates the command words at the redirect token.
+        "sudo < /dev/null fish_trace=1 fish -c 'true $API_KEY'",
+        "env 2>/dev/null fish_trace=1 fish -c 'true $API_KEY'",
+        "fish_trace=1 fish < /dev/null -c 'true $API_KEY'",
         "find . -maxdepth 0 -exec env fish_trace=1 fish -c 'true $API_KEY' \\; -exec true \\;",
     ],
 )

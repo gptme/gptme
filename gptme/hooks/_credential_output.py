@@ -1902,6 +1902,8 @@ def credential_output_reason(
         # ones. Apply their combined source order once, not parent-first.
         if redirects and node.type not in {"command", "declaration_command"}:
             piped = _stdin_after(redirects, piped)
+        if node.type == "word" and (node.text or b"").decode().startswith(_TRACE_ENV):
+            return _REASON  # incl. words tree-sitter files under a spaced redirect
         if node.type == "variable_assignment":
             name = node.child_by_field_name("name")
             if name and name.text in {b"BASH_XTRACEFD", b"fish_trace"}:
@@ -1912,8 +1914,7 @@ def credential_output_reason(
                 glued = source[node.end_byte : node.end_byte + 1] == b"("
                 raw_words = fish_command_words(raw_words, _ASSIGNMENT, glued)
             words = _unwrap(raw_words)
-            # Any word: sudo/doas/env/find -exec each hide a different prefix of it.
-            if any(a.startswith(_TRACE_ENV) for a in raw_words):
+            if any(a.startswith(_TRACE_ENV) for a in _words(node)):  # any word
                 return _REASON
             if piped and (reason := captured_stdin_reason(node)):
                 return reason
