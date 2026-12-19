@@ -110,6 +110,12 @@ def word_names_a_path(
         return True
     if "{" not in word:
         return False
+    # Adjacent lists concatenate (`{x,}{y,}.e{n,}{v,}` spells `xy.env` first),
+    # so no single alternative need look like a path or a secret name. Judge
+    # the word with its list syntax removed too.
+    joined = re.sub(r"(?<!\$)\{|[},]", "", word)
+    if _path_shaped(joined) or (is_secret is not None and is_secret(joined)):
+        return True
     try:
         for spelling in _brace_list_spellings(word):
             if _path_shaped(spelling) or (

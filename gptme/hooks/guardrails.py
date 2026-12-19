@@ -381,6 +381,7 @@ _BRACE_WORD_LIMIT = 16384
 # keeps the expander from reading them as delimiters, which bash does not.
 _MASK = {"{": "\ue000", "}": "\ue001", ",": "\ue002"}
 _UNMASK = str.maketrans({v: k for k, v in _MASK.items()})
+_PRIVATE_USE = re.compile("[\ue000-\ue003]")
 
 
 def _mask_quoted_braces(cmd: str) -> str:
@@ -670,6 +671,13 @@ def _lex_command(cmd: str) -> list[str]:
 
 def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | None:
     """Return the first token in ``cmd`` that looks like a secret path, or None."""
+    # U+E000..E003 are this module's private mask characters. A literal one in
+    # the input would be read back as a masked brace or `${`, hiding a real
+    # brace list from the expander (`cat <U+E003>{/.aws/config,}`), and a
+    # stand-in would stop a link named with it from resolving. No real command
+    # carries them, so refuse rather than guess.
+    if _PRIVATE_USE.search(cmd):
+        return cmd
     if read := _substitution_read_secret(cmd, workspace):
         return read
 
