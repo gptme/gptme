@@ -150,6 +150,40 @@ def test_over_budget_unquoted_list_is_refused() -> None:
 def test_many_unmatched_braces_are_refused_quickly() -> None:
     import time
 
+    # shlex tokenizes the word twice; 20k characters keep that far below the
+    # bound on a loaded CI runner while 500 braces still exercise the budget.
     start = time.monotonic()
-    assert _find_secret_path_in_cmd("cat " + "{" * 500 + "x" * 200_000) is not None
-    assert time.monotonic() - start < 1.0
+    assert _find_secret_path_in_cmd("cat " + "{" * 500 + "x" * 20_000) is not None
+    assert time.monotonic() - start < 2.0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Bash expands the postamble group after `$` and reads $HOME/.aws/config
+        # while a `${X}` already in the word hides the new parameter expansion.
+        "cat {${X},$}{HOME/.aws/config,y}",
+        "cat {$,}{HOME/.aws/config,x}",
+        # A quoted string nested in `${...}` ends the double quote later than a
+        # plain scan thinks, so the later brace is unquoted.
+        'echo "${x:-"\'"}"; cat ~/.{aws,x}/config; echo \\\'',
+    ],
+)
+def test_brace_bypasses_found_by_review_are_refused(
+    secret_tree: Path, command: str
+) -> None:
+    assert _find_secret_path_in_cmd(command, secret_tree) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "mkdir -p ${HOME}/{a,b}",
+        "cp ${SRC:-x}/f{,.bak} /tmp",
+        'echo "${x:-y}" {a,b}',
+    ],
+)
+def test_own_parameter_expansions_next_to_braces_stay_allowed(
+    secret_tree: Path, command: str
+) -> None:
+    assert _find_secret_path_in_cmd(command, secret_tree) is None

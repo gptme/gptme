@@ -430,6 +430,11 @@ def _mask_quoted_braces(cmd: str) -> tuple[str, bool]:
             else:
                 if char == "`" or (char == "$" and cmd[i + 1 : i + 2] == "("):
                     reliable = False
+                elif char == "$" and cmd[i + 1 : i + 2] == "{":
+                    # bash parses a nested quoted string inside `${...}`
+                    end = cmd.find("}", i)
+                    if end < 0 or any(q in cmd[i:end] for q in "'\"\\"):
+                        reliable = False
                 put(char)
         elif char == "\\" and i + 1 < n:
             out.append(char)
@@ -481,6 +486,11 @@ def _brace_expand_masked(word: str) -> list[str]:
     return [variant.translate(_UNMASK) for variant in _brace_expand(word)]
 
 
+# A `${...` as written, up to the next brace: the parameter expansions a word
+# already holds. A variant holding any other one was built by the expansion.
+_PARAM_OPEN = re.compile(r"\$\{[^{}]*")
+
+
 def _brace_expand(word: str) -> list[str]:
     """Bash brace expansion of ``word``: ``{a,b}`` lists and ``{x..y}`` ranges.
 
@@ -497,7 +507,7 @@ def _brace_expand(word: str) -> list[str]:
     ):
         raise ValueError("brace expansion exceeds inspection budget")
     pending = [word]
-    dollar_braces = word.count("${")
+    own_params = set(_PARAM_OPEN.findall(word))
     out: list[str] = []
     work = 0
     while pending:
@@ -524,7 +534,7 @@ def _brace_expand(word: str) -> list[str]:
             pending.extend(prefix + option + suffix for option in reversed(options))
             break
         else:
-            if word.count("${") > dollar_braces:
+            if not own_params.issuperset(_PARAM_OPEN.findall(word)):
                 raise ValueError("brace expansion builds a parameter expansion")
             out.append(word)
             continue
@@ -638,7 +648,9 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
     )
     readings = [masked]
     if masked != cmd and not reliable:
-        readings.append(cmd)
+        # shlex shares the scanner's blind spots (a quote nested in `${...}`),
+        # so also read the command with its quote characters removed.
+        readings += [cmd, re.sub(r"['\"\\]", "", cmd)]
     for reading in readings:
         for token in _lex_command(reading):
             if "{" not in token:
