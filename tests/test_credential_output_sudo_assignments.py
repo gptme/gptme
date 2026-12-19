@@ -35,6 +35,14 @@ from gptme.hooks._credential_output import credential_output_reason
         "sudo $HOME/a=b/printenv",
         "sudo $DIR=b/printenv",
         "sudo {/tmp/a,x}=b/printenv",
+        # A `/` in the value does not make the word a path.
+        "sudo $'FOO=/x' env",
+        "sudo ${UNSET}FOO=/x printenv",
+        "sudo ./a=1 printenv",
+        "sudo FOO=1 $HOME/a=b/printenv",
+        "sudo FOO=1 $'BAR=/x' BAZ=1 env",
+        "sudo </dev/null FOO=1 env",
+        "find . -exec sudo FOO=1 env \\;",
     ],
 )
 def test_command_behind_sudo_assignments_is_refused(command: str) -> None:
@@ -51,6 +59,7 @@ def test_command_behind_sudo_assignments_is_refused(command: str) -> None:
         "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y jq",
         "sudo -E FOO=1 systemctl restart nginx",
         "sudo /opt/a=b/run --check",
+        "sudo ~/a=b/run --check",
         "echo hi | sudo FOO=1 tee /tmp/x",
     ],
 )

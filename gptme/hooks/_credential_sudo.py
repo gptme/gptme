@@ -1,0 +1,84 @@
+"""A second reading of ``sudo VAR=value command`` for the credential-output guard."""
+
+from __future__ import annotations
+
+import shlex
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING
+
+from ._credential_captured_stdin import hoisted_operands
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from tree_sitter import Node
+
+
+def _word(node: Node) -> str:
+    text = (node.text or b"").decode()
+    try:
+        split = shlex.split(text)
+    except ValueError:
+        return text
+    return split[0] if len(split) == 1 else text
+
+
+def without_sudo_assignments(
+    root: Node,
+    source: bytes,
+    command_index: Callable[[str, list[str]], int | None],
+) -> bytes:
+    """``source`` without the ``VAR=value`` operands sudo takes before a command.
+
+    The unwrap code reads such a word as the command (``sudo FOO=1 env``). The
+    caller checks both sources, so this can only add refusals.
+
+    The shell may expand a word like ``$X/a=b/env`` to a path, which sudo runs.
+    Such a word is dropped on its own: the caller's recursion then also judges
+    the source in which it comes first, as the command.
+    """
+    spans: set[tuple[int, int]] = set()
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        pending.extend(node.children)
+        if node.type not in {"command", "redirected_statement"}:
+            continue
+        command = node
+        while command.type != "command" and command.named_children:
+            # A redirect follows the last command of the statement it is on.
+            command = command.child_by_field_name("body") or command.named_children[-1]
+        redirects = [c for c in node.named_children if c.type.endswith("_redirect")]
+        operands = [
+            *(c for c in command.named_children if not c.type.endswith("_redirect")),
+            *hoisted_operands(redirects),
+        ]
+        words = [_word(c) for c in operands]
+        for at, name in enumerate(words, start=1):
+            if PurePosixPath(name).name != "sudo":
+                continue
+            dropped = False
+            while True:
+                # sudo resumes its options after each assignment.
+                skip = command_index("sudo", words[at:])
+                if skip is None or skip < 0:
+                    break
+                at += skip
+                if at >= len(words) or (skip and words[at - 1] == "--"):
+                    break
+                word = words[at]
+                if "=" not in word or word.startswith(("/", "~/")):
+                    break
+                expands = word[0] in "~$`{" and "/" in word
+                if expands and dropped:
+                    break
+                spans.add((operands[at].start_byte, operands[at].end_byte))
+                dropped = True
+                at += 1
+                if expands:
+                    break
+    kept, end = [], 0
+    for start, stop in sorted(spans):
+        kept.append(source[end:start])
+        end = max(end, stop)
+    return b"".join([*kept, source[end:]])

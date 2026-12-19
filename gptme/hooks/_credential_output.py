@@ -30,6 +30,7 @@ from ._credential_shells import (
     fish_command_words,
     fish_set_prints,
 )
+from ._credential_sudo import without_sudo_assignments
 from ._credential_words import _glued_descriptors, _hoisted_words, _split_words
 
 if TYPE_CHECKING:
@@ -307,12 +308,6 @@ def _wrapper_command_index(name: str, args: list[str]) -> int | None:
         arg = args[i]
         if arg == "--":
             return i + 1
-        if name == "sudo" and "=" in arg and arg[0] not in "-/=":
-            # `sudo VAR=value [options] cmd`; after `--` it is the command. So is
-            # a word the shell may expand to an absolute path (`~/a=b/env`).
-            if arg[0] not in "~$`{" or "/" not in arg:
-                i += 1
-                continue
         if not arg.startswith("-") or arg == "-":
             break
         if name == "nice" and re.fullmatch(r"-[+-]?[0-9]+", arg):
@@ -1813,6 +1808,10 @@ def credential_output_reason(
         if reason := credential_output_reason(plain.decode(), depth + 1, shell, piped):
             return reason
     root = _parse_bash(source)
+    plain = without_sudo_assignments(root, source, _wrapper_command_index)
+    if plain != source:
+        if reason := credential_output_reason(plain.decode(), depth + 1, shell, piped):
+            return reason
     pending = [(root, piped)]
     # Statements whose redirect tree-sitter hoisted above the command it feeds.
     redirected: dict[tuple[int, int, str], list[Node]] = {}
