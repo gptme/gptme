@@ -133,8 +133,54 @@ def test_merge_explicit_empty_list_clears_inherited_value():
     base = ProjectConfig(exclude=["generated/**"])
     override = ProjectConfig.from_dict({"exclude": []})
 
-    assert override.to_dict() == {}  # sparse: the override is invisible here
+    assert override.to_dict() == {"exclude": []}
     assert base.merge(override).exclude == []
+
+
+@pytest.mark.parametrize(
+    ("payload", "inherited"),
+    [
+        ({"exclude": []}, {"exclude": ["generated/**"]}),
+        (
+            {"hooks": {"scripts": []}},
+            {"hooks": {"scripts": [{"event": "session.start", "command": "true"}]}},
+        ),
+        (
+            {"context": {"keep_recent_tokens": 20000}},
+            {"context": {"keep_recent_tokens": 5000}},
+        ),
+        ({"plugins": {"enabled": []}}, {"plugins": {"enabled": ["retrieval"]}}),
+    ],
+)
+def test_explicit_reset_survives_workspace_write_and_remerge(
+    tmp_path: Path, payload: dict, inherited: dict
+):
+    """The writer must preserve explicit default resets for subsequent layering."""
+    from copy import deepcopy
+
+    override = ProjectConfig.from_dict(deepcopy(payload))
+    _merge_project_config(tmp_path, "reset", override)
+    saved = tomlkit.parse((tmp_path / "gptme.toml").read_text()).unwrap()
+    for key, value in payload.items():
+        assert saved[key] == value
+    reloaded = ProjectConfig.from_dict(saved)
+    base = ProjectConfig.from_dict(deepcopy(inherited))
+    merged = base.merge(reloaded).to_dict()
+    expected = base.merge(override).to_dict()
+    for key in payload:
+        assert merged[key] == expected[key]
+
+
+def test_code_built_agent_presence_survives_composition_and_writer(tmp_path: Path):
+    """The actual writer must apply an avatar inherited by a composed override."""
+    base = ProjectConfig(agent=AgentConfig(name="A", avatar="face.png"))
+    composed = base.merge(ProjectConfig.from_dict({"agent": {"name": "B"}}))
+    (tmp_path / "gptme.toml").write_text(
+        '[agent]\nname = "template"\navatar = "template.png"\n'
+    )
+    _merge_project_config(tmp_path, "B", composed)
+    saved = tomlkit.parse((tmp_path / "gptme.toml").read_text())
+    assert saved["agent"]["avatar"] == "face.png"
 
 
 def test_merge_keeps_flat_system_prompt():

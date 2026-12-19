@@ -968,8 +968,12 @@ def _layer(
     default. Without a record (a config built in code) a key counts as set when
     it differs from its default. ``touched`` collects the keys that applied.
     """
-    if base is None or override is None:
+    if override is None:
         return override
+    if base is None:
+        # Still walk an optional section to record its declared/non-default
+        # keys; a later merge needs their presence even without a base object.
+        base = override
     if isinstance(base, dict) and isinstance(override, dict):
         return _layer_dict(base, override)
     if not (
@@ -1327,7 +1331,7 @@ class ProjectConfig:
         return merged
 
     def to_dict(self) -> dict:
-        """Convert ProjectConfig to a sparse dictionary, omitting fields at their dataclass defaults."""
+        """Convert to a sparse dictionary, retaining explicitly declared defaults."""
 
         # Custom function to handle Path objects and skip private fields during serialization
         def _dict_factory(items):
@@ -1347,6 +1351,31 @@ class ProjectConfig:
                 return d
             return {k: remove_none_values(v) for k, v in d.items() if v is not None}
 
+        def sparse_section(value: Any, raw_value: Any, path: str) -> Any:
+            """Keep declared keys and non-default values without emitting siblings."""
+            if not is_dataclass(value) or isinstance(value, type):
+                return remove_none_values(raw_value)
+            result = {}
+            declared = (self._explicit_keys or {}).get(path, frozenset())
+            for f in fields(value):
+                if f.name.startswith("_"):
+                    continue
+                item = getattr(value, f.name)
+                default = (
+                    f.default_factory()
+                    if f.default_factory is not MISSING
+                    else f.default
+                )
+                explicit = f.name in declared
+                if isinstance(value, ContextConfig) and f.name == "enabled":
+                    explicit = value._enabled_declared
+                if item is None or (item == default and not explicit):
+                    continue
+                result[f.name] = sparse_section(
+                    item, raw_value[f.name], f"{path}.{f.name}"
+                )
+            return result
+
         defaults = type(self)()
         raw = asdict(self, dict_factory=_dict_factory)
         config_dict: dict = {}
@@ -1356,19 +1385,13 @@ class ProjectConfig:
                 continue
             val = getattr(self, name)
             default_val = getattr(defaults, name)
-            if name == "context":
-                if val == default_val:
-                    if val._enabled_declared:
-                        config_dict["context"] = {"enabled": val.enabled}
-                    continue
-                context_dict = remove_none_values(raw[name])
-                # An undeclared, disabled `enabled` must stay absent: writing it
-                # makes the reloaded config look declared and shadow GPTME_FRESH.
-                if not val._enabled_declared and not val.enabled:
-                    context_dict.pop("enabled", None)
-                config_dict[name] = context_dict
+            if is_dataclass(val) and not isinstance(val, type):
+                section = sparse_section(val, raw[name], name)
+                if section:
+                    config_dict[name] = section
                 continue
-            if val is None or val == default_val:
+            explicit = name in (self._explicit_fields or ())
+            if val is None or (val == default_val and not explicit):
                 continue
             config_dict[name] = remove_none_values(raw[name])
 
