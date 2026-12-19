@@ -260,7 +260,7 @@ def test_device_login_skips_browser_when_headless() -> None:
     with (
         patch("gptme.cli.auth._is_headless", return_value=True),
         patch(
-            "gptme.cli.auth.requests.post",
+            "requests.post",
             side_effect=[_resp(200, AUTHORIZE), _resp(200, token)],
         ),
         patch("gptme.cli.auth.time.sleep"),
