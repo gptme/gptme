@@ -328,6 +328,12 @@ def download_model():
 
 
 @pytest.fixture
+def manual_approval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the server ask about every tool, including read-only ones."""
+    monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "off")
+
+
+@pytest.fixture
 def auth_headers():
     """Provide authentication headers for HTTP requests to test server."""
     return {"Authorization": "Bearer test-token-for-server-thread"}
