@@ -596,6 +596,9 @@ def _reply_after_hooks(
     if cleaned_response != response:
         if not cleaned_response.strip():
             # Only invented result framing: an empty reply, not a result.
+            # Imported here so `gptme.llm` stays httpx-free at import time (#6523).
+            from .recovery import EmptyStreamError
+
             err = EmptyStreamError(model, metadata, received_output=True)
             mark_llm_reply_origin(err)
             raise err
