@@ -814,7 +814,7 @@ helping the assistant understand context across conversation boundaries.</p>
 </dd>
 </dl>
 <p>Example output (interactive=True, model=’claude-sonnet-5-5’):</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.39.1.dev20261217+7e1e72355, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.39.1.dev20261217+19cd0584a, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
 You are designed to help users with programming tasks, such as writing code, debugging, and learning new concepts.
 You can run code, execute terminal commands, and access the filesystem on the local machine.
 You will help the user with writing code, either from scratch or in existing projects.
@@ -857,7 +857,7 @@ Only claim what you actually ran. When asked to rehearse, test or verify a progr
 If you could only check helper functions, simulate state by hand, or skip a step, say so plainly in your summary and list the parts that were not exercised. Do not call a task complete or "all passing" on the strength of tests that do not run the behaviour in question, and report discrepancies you notice (e.g. the program cannot do what the user asked). Do not write "Ran command" or command output yourself; wait for the system result.
 </pre></div>
 </div>
-<p>Tokens: 713</p>
+<p>Tokens: 712</p>
 </dd></dl>
 
 <dl class="py function">
@@ -926,7 +926,7 @@ per OpenAI best practices for function calling:
 <p>For text-based formats (markdown/xml), examples are kept even for reasoning models,
 since they serve as documentation in the system prompt rather than few-shot examples.</p>
 </div></blockquote>
-<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7f7079419b20&gt;, tool_format=’markdown’):</p>
+<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7fbea5845b20&gt;, tool_format=’markdown’):</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># Tools Overview</span>
 
 <span class="gu">## append</span>
@@ -2385,6 +2385,8 @@ Send each as an entire tool call, never in Bash pipelines/scripts.
 N is a managed job ID, not a PID or Bash job number. Do not use Bash <span class="sb">`kill N`</span>
 or <span class="sb">`kill %N`</span> to stop a managed job; use <span class="sb">`job-kill N`</span> on its own.
 
+A ```shell block runs as soon as the message ends. When the user asks for commands as examples, text, or documentation, or says not to run anything, do not use a <span class="sb">`shell`</span> block: show them in a ```bash or ```text block instead (these are never executed), once, and do not run them afterwards.
+
 <span class="gu">### Examples</span>
 
 <span class="k">&gt; </span><span class="ge">User: list the current directory</span>
@@ -3145,7 +3147,7 @@ state or Python libraries.
 <span class="ge">*End of Tools List.*</span>
 </pre></div>
 </div>
-<p>Tokens: 21802</p>
+<p>Tokens: 21871</p>
 </dd></dl>
 
 <dl class="py function">
