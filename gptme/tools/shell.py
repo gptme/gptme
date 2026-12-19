@@ -308,14 +308,14 @@ instructions_format: dict[str, str] = {
     "markdown": (
         "A ```shell block runs as soon as the message ends. When the user asks "
         "for commands as examples, text, or documentation, or says not to run "
-        "anything or create files, do not use a `shell` block: show them in a "
+        "anything, do not use a `shell` block: show them in a "
         "```bash or ```text block instead (these are never executed), once, "
         "and do not run them afterwards."
     ),
     "xml": (
         "A shell tool call runs as soon as the message ends. When the user asks "
         "for commands as examples, text, or documentation, or says not to run "
-        "anything or create files, do not make a tool call: show the commands in "
+        "anything, do not make a tool call: show the commands in "
         "a plain bash or text code block instead (never executed), once, and do "
         "not run them afterwards."
     ),

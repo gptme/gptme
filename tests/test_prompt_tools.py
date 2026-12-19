@@ -407,7 +407,9 @@ def test_shell_prompt_explains_how_to_show_commands_without_running(
     prompt = shell_tool.get_tool_prompt(False, tool_format)
     assert "runs as soon as the message ends" in prompt
     assert "do not run them afterwards" in prompt
-    assert "text" in prompt
+    assert "never executed" in prompt
+    # "don't create files" alone must not ban read-only shell use
+    assert "create files" not in prompt
 
 
 def test_shell_prompt_native_tool_format_unchanged():
