@@ -18,113 +18,24 @@ from pathlib import Path
 from ._credential_output import _unwrap, _words
 
 _LIMIT = 256
+_ESCAPED_SPACE = re.compile(r"\\\s")
+
+
+def _has_space(word: str) -> bool:
+    return any(char.isspace() for char in word)
+
+
+def _over_budget(brace_expand: Callable[[str], list[str]], word: str) -> bool:
+    try:
+        brace_expand(word)
+    except ValueError:
+        return True
+    return False
+
+
 # Names a command's globs may list after the entry budget runs out. Every
 # match is then checked (about 70us each), so this bounds the guard's latency.
 _NAME_LIMIT = 16384
-
-
-def _path_shaped(word: str) -> bool:
-    """Whether ``word`` itself looks like a path, ignoring brace alternatives."""
-    return bool(re.search(r"[/~]|\$(?!\{)", word)) or word.startswith(".")
-
-
-def _matching_brace(word: str, open_at: int) -> int:
-    """Index of the ``}`` matching the ``{`` at ``open_at``, or -1."""
-    depth = 0
-    for i in range(open_at, len(word)):
-        if word[i] == "{":
-            depth += 1
-        elif word[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return i
-    return -1
-
-
-# Nesting ceiling matches the expander's `{` cap. A linear comma scan has no
-# yield budget: the secret in `{x0,...,.env}` is the last part, and truncating
-# the walk would skip it (fail open). Recursing into ``part`` only keeps a
-# 70-deep `{a,{a,...}}` linear; cartesian expansion is never built. Hitting the
-# nest cap raises so the caller fails closed instead of skipping a tail secret.
-_BRACE_NEST_LIMIT = 64
-
-
-class _BraceWalkTruncated(Exception):
-    """Nested brace lists exceeded the walk cap; alternatives are unchecked."""
-
-
-def _brace_list_spellings(word: str, *, _depth: int = 0) -> Iterator[str]:
-    """Yield each comma-list alternative without cartesian expansion.
-
-    ``{x0,x1,.env}`` yields ``x0``, ``x1``, ``.env`` and the prefix+part+suffix
-    spelling. Nested lists recurse into the part only.
-    """
-    if _depth > _BRACE_NEST_LIMIT:
-        raise _BraceWalkTruncated
-    start = 0
-    while (open_at := word.find("{", start)) >= 0:
-        if open_at > 0 and word[open_at - 1] == "$":
-            close_at = _matching_brace(word, open_at)
-            start = close_at + 1 if close_at >= 0 else open_at + 1
-            continue
-        close_at = _matching_brace(word, open_at)
-        if close_at < 0:
-            start = open_at + 1
-            continue
-        body = word[open_at + 1 : close_at]
-        prefix, suffix = word[:open_at], word[close_at + 1 :]
-        parts: list[str] = []
-        depth = 0
-        last = 0
-        for i, char in enumerate(body):
-            if char == "{":
-                depth += 1
-            elif char == "}":
-                depth -= 1
-            elif char == "," and depth == 0:
-                parts.append(body[last:i])
-                last = i + 1
-        if parts:
-            parts.append(body[last:])
-            for part in parts:
-                spelling = prefix + part + suffix
-                yield spelling
-                if part != spelling:
-                    yield part
-                if "{" in part:
-                    yield from _brace_list_spellings(part, _depth=_depth + 1)
-        # Skip the group we just split; nested commas were walked via ``part``.
-        start = close_at + 1
-
-
-def word_names_a_path(
-    word: str, is_secret: Callable[[str], bool] | None = None
-) -> bool:
-    """Whether ``word`` is shaped like a path operand, not a bare command word.
-
-    A ``${...}`` parameter alone is not: ``echo "${A} ${A}"`` names no path.
-    Brace-list alternatives are also checked: ``{x,.env}`` names ``.env``, and
-    ``{x,id_rsa}`` names a secret even though ``id_rsa`` is not path-shaped.
-    """
-    if _path_shaped(word):
-        return True
-    if "{" not in word:
-        return False
-    # Adjacent lists concatenate (`{x,}{y,}.e{n,}{v,}` spells `xy.env` first),
-    # so no single alternative need look like a path or a secret name. Judge
-    # the word with its list syntax removed too.
-    joined = re.sub(r"(?<!\$)\{|[},]", "", word)
-    if _path_shaped(joined) or (is_secret is not None and is_secret(joined)):
-        return True
-    try:
-        for spelling in _brace_list_spellings(word):
-            if _path_shaped(spelling) or (
-                is_secret is not None and is_secret(spelling)
-            ):
-                return True
-    except _BraceWalkTruncated:
-        return True  # unchecked tail: never fail open
-    return False
 
 
 _READERS = {
@@ -1101,22 +1012,19 @@ def find_secret_reach(
                 variant for word in literal_words for variant in brace_expand(word)
             ]
         except ValueError:
-            # Unchecked alternatives must not fail open, but only a reader (or
-            # a command word that is itself a brace list) can reach a secret:
-            # an ordinary command with a big brace list is not refused.
-            names = {Path(word).name for word in _unwrap(literal_words)}
-            if names & (_READERS | {"sh"}) or "{" in (literal_words[:1] or [""])[0]:
+            # Unchecked alternatives must not fail open. Any command can open a
+            # path it is handed, and a list padded past the budget can hide the
+            # secret in decoy alternatives that no check on the unexpanded word
+            # can rule out (`gzip -c {x,}{y,}.e{n,z}{v,}{,}{,}...`), so refuse
+            # every over-budget word. The one exception is a word holding
+            # whitespace when the command escapes none: that is quoted text
+            # read without its quotes (a `python3 -c` body, `"${A} ${A}"`), not
+            # a file name.
+            if _ESCAPED_SPACE.search(command) or any(
+                not _has_space(word) and _over_budget(brace_expand, word)
+                for word in literal_words
+            ):
                 return (node.text or b"").decode()
-            # Any command can open a path it is handed, so an over-budget word
-            # that names a path is refused whatever runs it
-            # (`curl -T ~/.{a..z}w{a..z}/config`). Brace alternatives count
-            # too (`curl -T {x0,...,.env}`).
-            for word in literal_words:
-                try:
-                    brace_expand(word)
-                except ValueError:
-                    if word_names_a_path(word, is_secret):
-                        return (node.text or b"").decode()
             continue
         words = _unwrap(raw_words)
         if not words or Path(words[0]).name not in _READERS:

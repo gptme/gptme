@@ -453,58 +453,7 @@ def _mask_quoted_braces(cmd: str) -> str:
     return "".join(out)
 
 
-# Commands that run a quoted argument as shell: its braces are unquoted in the
-# inner shell (`bash -c 'cat {a,.env}'`), so the quoted reading is not enough.
-_SCRIPT_RUNNERS = frozenset(
-    "sh bash dash zsh ksh fish eval su runuser script flock watch parallel xargs "
-    "ssh sudo doas env nice nohup timeout time busybox setsid stdbuf".split()
-)
-
-
 _PARAMETER = re.compile(r"\$\{[^{}]*\}")
-_NAMES = re.compile(r"[\w.+-]+")
-# Commands that run a string argument as shell, so a reader can hide in it.
-_STRING_RUNNERS = frozenset(
-    "sh bash dash zsh ksh fish eval su runuser script ssh parallel xargs watch "
-    "busybox source".split()
-)
-# Commands that move a file's bytes elsewhere, so they read it too.
-_COPIERS = frozenset("cp mv ln scp rsync tar zip install dd cpio 7z".split())
-# Commands whose arguments are another command, word for word.
-_WRAPPERS = _SCRIPT_RUNNERS - _STRING_RUNNERS
-
-
-def _may_read_files(tokens: list[str]) -> bool:
-    """Whether ``tokens`` hold a reader, or a shell that could run one.
-
-    A quoted script (`bash -c 'cat {a,b}'`) is one token, so every name in a
-    word counts; so does a brace list in command position (`{cat,x} ~/.env`),
-    also behind a wrapper (`sudo -u x {cat,y} ~/.env`).
-    """
-    from ._secret_reach import _READERS
-
-    names = _READERS | _COPIERS | _STRING_RUNNERS
-    command_position = True
-    for token in tokens:
-        if command_position and "{" in token:
-            return True
-        if any(name.rsplit("/", 1)[-1] in names for name in _NAMES.findall(token)):
-            return True
-        base = token.rsplit("/", 1)[-1]
-        command_position = (
-            bool(token)
-            and set(token) <= set(";&|()")
-            or (
-                command_position
-                and (
-                    base in _WRAPPERS
-                    or token.startswith("-")
-                    or token.isdigit()
-                    or "=" in token.split("{", 1)[0]
-                )
-            )
-        )
-    return False
 
 
 def _brace_expand_masked(word: str) -> list[str]:
@@ -697,9 +646,6 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
         # shlex shares the scanner's blind spots, so also read the command with
         # its quote characters removed.
         readings += [cmd, re.sub(r"['\"\\]", "", cmd)]
-    from ._secret_reach import word_names_a_path
-
-    has_reader = _may_read_files(tokens)
     for reading in readings:
         for token in _lex_command(reading):
             if "{" not in token:
@@ -707,17 +653,20 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
             try:
                 variants = _brace_expand(token)
             except ValueError:
-                # Nothing here can print a file, and the word names no path.
-                # Any command can still open a path it is given as an operand
-                # (`curl -T ~/.{a..z}w{a..z}/config`), so a path-shaped word is
-                # refused whatever runs it. Brace alternatives count too:
-                # `{x0,...,.env}` is not path-shaped as a whole, but `.env` is.
-                if not (
-                    has_reader
-                    or word_names_a_path(
-                        token,
-                        lambda s: _is_secret_path(s.translate(_UNMASK), workspace),
-                    )
+                # Any command can open a path it is handed (`curl -T
+                # ~/.{a..z}w{a..z}/config`), and a list padded past the budget
+                # can hide the secret in a decoy-laden spelling that is neither
+                # path-shaped nor a secret name once joined (`gzip -c
+                # {x,}{y,}.e{n,z}{v,}{,}{,}...`). No check on the unexpanded
+                # word is sound, so refuse every over-budget word. Quoted braces
+                # are masked above, so ordinary quoted payloads never get here.
+                # The one exception is a word holding whitespace in a reading
+                # where quotes were lost, when the command escapes none: that
+                # is quoted text (a `python3 -c` body), not a file name.
+                if (
+                    reading is not masked
+                    and any(char.isspace() for char in token)
+                    and not re.search(r"\\\s", cmd)
                 ):
                     continue
                 return token.translate(_UNMASK)  # unchecked: never fail open
