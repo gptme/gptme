@@ -28,8 +28,8 @@ The stack matches `webui/`, so components and tokens can be shared later:
 Pages are **prerendered to static HTML** for SEO, not shipped as a client-side SPA:
 
 1. `vite build` builds the client assets and the `index.html` template. The client entry
-   (`src/client.ts`) is only the CSS plus two small enhancements, the copy button and the
-   mobile menu. There is no React hydration, so no React code runs in the browser.
+   (`src/client.ts`) loads the CSS and handles README anchor redirects, the copy
+   button, the mobile menu and the history film dialog. There is no React hydration.
 2. `vite build --ssr src/entry-server.tsx` builds the server renderer.
 3. `scripts/prerender.mjs` renders each route with `react-dom/server` into
    `dist/index.html`, `dist/readme/index.html` and `dist/stats/index.html`. It fails the
@@ -104,7 +104,7 @@ index.html               HTML template (<!--app-head--> / <!--app-html--> marker
 vite.config.ts           dev SSR middleware
 scripts/prerender.mjs    static HTML for every route
 src/
-  client.ts              CSS + copy button + mobile menu (no hydration)
+  client.ts              CSS, README redirects, copy button, mobile menu and film dialog
   entry-server.tsx       routes and render()
   components/Layout.tsx  head tags, header/nav, Superuser Labs band, footer
   components/icons.tsx   inline SVG icons
@@ -134,5 +134,6 @@ the poster links directly to the video. Keep the dated URL in
 
 For a new cut, use a fresh video URL so cached byte ranges cannot mix versions.
 Check that a range request returns 206 and that playback, seeking, closing and
-reopening work on desktop and a narrow portrait screen. The text below the
+reopening work on desktop and a narrow portrait screen. Dragging from the
+video onto the backdrop should leave the player open. The text below the
 portrait player should follow the on-screen milestones.

@@ -42,6 +42,7 @@ export function HistoryFilm() {
       </div>
       <dialog
         id="history-player"
+        closedby="any"
         aria-label="How gptme grew"
         className="m-auto w-[min(94vw,150vh,1440px)] max-w-none overflow-auto rounded-xl border border-term-border bg-term-bg p-0 text-term-text backdrop:bg-black/85"
       >

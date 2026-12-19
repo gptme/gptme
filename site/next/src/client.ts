@@ -83,9 +83,6 @@ if (filmLink && player && video && typeof player.showModal === "function") {
     // If playback is blocked, the native controls are still available.
     void video.play().catch(() => {});
   });
-  player.addEventListener("click", (event) => {
-    if (event.target === player) player.close();
-  });
   player.addEventListener("close", () => {
     if (player.open) return;
     if (milestone) milestone.textContent = "";
