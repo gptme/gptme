@@ -1,6 +1,7 @@
 """Credential-output policy tests use inert source strings, never real dumps."""
 
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -1419,10 +1420,130 @@ def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None
         "fish -c 'true; and set fish_trace 1'",
         "fish -c 'true; and echo $API_KEY'",
         "echo env | fish -c 'true; and bash'",
+        # fish's bundled `export` and `setenv` functions are `set -gx`.
+        "fish -c 'export fish_trace=1; true $API_KEY'",
+        "fish -c 'export FOO=1 fish_trace=1'",
+        "fish -c 'export {fish_trace,x}=1'",
+        "fish -c 'export $n=1'",
+        "fish -c 'export (echo fish_trace)=1'",
+        "fish -c 'export fish_(echo trace)=1'",
+        "fish -c 'export A=1 (echo fish_trace)=1'",
+        # An option after a name is passed to `set -gx`, which lists the env.
+        "fish -c 'export FOO=1 -x'",
+        "fish -c 'export FOO -g'",
+        "fish -c 'export A=1 -L'",
+        "fish -c 'export A=1 --'",
+        # A leading `fish_trace=1` assignment traces the command it prefixes.
+        "fish -c 'fish_trace=1 begin; true $API_KEY; end'",
+        "fish -c 'fish_trace=1 true $API_KEY'",
+        "fish -c 'true; and fish_trace=1 true $API_KEY'",
+        "fish -c 'setenv fish_trace 1; true $API_KEY'",
+        "fish -c 'setenv {fish_trace,x} 1'",
+        "fish -c 'setenv $n 1'",
+        "fish -c 'setenv (echo fish_trace) 1'",
+        "fish -c 'setenv fish_(echo trace) 1'",
+        "fish -c 'true; and setenv fish_trace 1'",
+        "fish -c 'builtin set -x; export'",
+        # Bare `setenv` runs `env`; bare `export` is `set -x`.
+        "fish -c setenv",
+        "fish -c export",
+        # Loop variables and function arguments bind names like `set`.
+        "fish -c 'for fish_trace in 1; true $API_KEY; end'",
+        # An earlier word `for` must not consume the real keyword as its name.
+        "fish -c 'echo for\nfor fish_trace in 1; true $API_KEY; end'",
+        "fish -c 'echo for ;for fish_trace in 1; true $API_KEY; end'",
+        "fish -c \"for 'fish_trace' in 1; true \\$API_KEY; end\"",
+        "fish -c 'for \"fish_trace\" in 1; true $API_KEY; end'",
+        "fish -c \"for fish_tr''ace in 1; true \\$API_KEY; end\"",
+        "fish -c 'for fish_\\x74race in 1; true $API_KEY; end'",
+        "fish -c 'for {fish_trace,x} in 1; end'",
+        "fish -c 'for $n in 1; end'",
+        "fish -c 'for fish_(echo trace) in 1; true $API_KEY; end'",
+        "fish -c 'for (echo fish_trace) in 1; true $API_KEY; end'",
+        "fish -c 'function f -a fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'function f --argument-names x fish_trace; end'",
+        "fish -c 'function f --arg fish_trace; end'",
+        "fish -c 'function f --argument-names=fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'function f --arg=fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'function f -afish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'function f -Safish_trace; true $API_KEY; end; f 1'",
+        # A stray quote in an earlier string must not swallow the real header.
+        'fish -c "echo \\"function\'s\\"; function f -d \\"a;b\\" -a fish_trace; true \\$API_KEY; end; f 1; echo \\"it\'s\\""',
+        "fish -c 'function f -Sdafish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'function f -da x fish_trace; end'",
+        "fish -c 'function f -a $n; end'",
+        "fish -c 'function f -a fish_(echo trace); end'",
+        "fish -c 'function f -a fish_\\x74race; true $API_KEY; end; f 1'",
+        "fish -c 'function f -d \"a;b\" -a fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'function f -d \"a\nb\" -a fish_trace; true $API_KEY; end; f 1'",
+        # Continuation lines join, and an unbalanced quote is not a way out.
+        "fish -c 'function f -a \\\nfish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'for \\\nfish_trace in 1; end'",
+        "fish -c 'func\\\ntion f -a fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'fo\\\nr fish_trace in 1; true $API_KEY; end'",
+        "fish -c 'function f -a fish_trace \"; end'",
+        # fish unquotes keywords; a quote inside a comment is not a quote.
+        "fish -c \"'for' fish_trace in 1; true \\$API_KEY; end\"",
+        "fish -c 'f\\or fish_trace in 1; true $API_KEY; end'",
+        "fish -c '\"for\" fish_trace in 1; true $API_KEY; end'",
+        "fish -c \"'function' f -a fish_trace; true \\$API_KEY; end; f 1\"",
+        "fish -c '# function \"\nfunction f -a fish_trace; true $API_KEY; end; f 1\n# \"'",
+        # fish decodes escapes in a name; shlex does not.
+        "fish -c 'setenv fish_\\x74race 1; true $API_KEY'",
+        "fish -c 'export fish_\\x74race=1; true $API_KEY'",
+        "fish -c 'set fish_\\x74race 1; true $API_KEY'",
+        "fish -c 'set -g fish_\\u0074race 1; true $API_KEY'",
+        "fish -c 'echo 1 | read f\\164ish_trace'",
+        # export and read bind every name argument, and an option value can
+        # come first, so the escaped name need not be the first word.
+        "fish -c 'export A=1 fish_\\x74race=1; true $API_KEY'",
+        "fish -c 'echo 1 2 | read x fish_\\x74race; true $API_KEY'",
+        "fish -c 'echo 1 | read -P p fish_\\x74race; true $API_KEY'",
+        "fish -c 'echo 1 | read -d , fish_\\x74race; true $API_KEY'",
+        # fish decodes escapes in keywords and option words too (the reviewer's
+        # exact commands), so any unquoted numeric escape is refused.
+        "fish -c 'f\\x6fr fish_trace in 1; true $API_KEY; end'",
+        "fish -c 'functi\\x6fn f -a fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'f\\157r fish_trace in 1; true $API_KEY; end'",
+        "fish -c 'f\\u006fr fish_trace in 1; true $API_KEY; end'",
+        "fish -c 'function f -\\x61 fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'function f --\\x61rgument-names fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'function f -\\141 fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 's\\x65t fish_trace 1; true $API_KEY'",
+        "fish -c 'exp\\x6frt fish_trace=1; true $API_KEY'",
+        "fish -c 'f\\x6fr fish_trace in 1; true \"$API_KEY\"; end'",
+        # A wildcard in a name position expands against cwd files, and the same
+        # command can create the file (the reviewer's exact commands).
+        "fish -c 'touch fish_trace=1; export fish_tr*; true $API_KEY'",
+        "fish -c 'touch fish_trace; setenv fish_tr* 1; true $API_KEY'",
+        "fish -c 'touch fish_trace; set fish_tr* 1; true $API_KEY'",
+        "fish -c 'touch fish_trace; for fish_tr* in 1; true $API_KEY; end'",
+        "fish -c 'touch fish_trace; function f -a fish_tr*; true $API_KEY; end; f 1'",
+        "fish -c 'touch fish_trace; set fish_trac? 1; true $API_KEY'",
     ],
 )
 def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:
     assert credential_output_reason(command) is not None
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # An escaped quote outside a string is a literal in fish: it must not
+        # open a fake string that hides the escape up to a later real quote.
+        "echo \\'; setenv fish_\\x74race 1; true $API_KEY; echo \"'\"",
+        "echo \\'; export fish_\\x74race=1; true $API_KEY; echo \"'\"",
+        "echo \\'; set fish_\\x74race 1; true $API_KEY; echo \"'\"",
+        "echo \\'; echo 1 | read fish_\\x74race; true $API_KEY; echo \"'\"",
+        'echo \\"; setenv fish_\\x74race 1; true $API_KEY; echo "\\""; echo "x"',
+        # fish 3.4+ runs a command substitution inside double quotes.
+        'echo "$(setenv fish_\\x74race 1)"; true $API_KEY',
+    ],
+)
+def test_fish_escaped_quote_and_quoted_substitution_do_not_hide_escapes(
+    source: str,
+) -> None:
+    assert credential_output_reason(f"fish -c {shlex.quote(source)}") is not None
 
 
 @pytest.mark.parametrize(
@@ -1434,6 +1555,9 @@ def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:
         "fish -c 'set -x PATH $PATH /opt/bin'",
         "fish -c 'set -a PATH /opt/bin'",
         "fish -c 'set -q API_KEY'",
+        # fish decodes no escape inside quotes, so a quoted value is just text.
+        "fish -c \"set -l x (printf 'a\\\\x41')\"",
+        "fish -c 'printf \"\\\\x41\"'",
         "fish -c 'set -e API_KEY'",
         "fish -c 'set -n'",
         "fish -c 'set -S PATH'",
@@ -1449,6 +1573,38 @@ def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:
         "fish -c 'true; and echo ok'",
         "fish -c 'not set -q API_KEY'",
         "fish -c 'false; or set -gx SESSION_LABEL ready'",
+        "fish -c 'export SESSION_LABEL=ready'",
+        "fish -c 'export PATH=/opt/bin:$PATH'",
+        "fish -c 'export FOO=fish_trace'",
+        "fish -c 'LABEL=ready true'",
+        "fish -c 'export FOO=$API_KEY'",
+        "fish -c 'export PATH=(echo /opt/bin)'",
+        "fish -c 'setenv SESSION_LABEL ready'",
+        "fish -c 'setenv PATH /opt/bin:$PATH'",
+        "fish -c 'setenv FOO fish_trace'",
+        "fish -c 'setenv FOO (date)'",
+        "fish -c 'for name in a b; echo $name; end'",
+        "fish -c 'for i in (seq 3); echo $i; end'",
+        "fish -c 'for fish_color in 1; end'",
+        "fish -c 'for \"SESSION_LABEL\" in 1; true $API_KEY; end'",
+        "fish -c \"for SESSION_''LABEL in 1; true \\$API_KEY; end\"",
+        "fish -c 'function f; echo hi; end; f'",
+        "fish -c 'function f -a first second; echo $first; end; f 1 2'",
+        "fish -c 'function fish_trace_hook -d \"hook\"; end'",
+        "fish -c 'function f -w git; end'",
+        "fish -c 'function f --argument-names=label; true $label; end; f 1'",
+        "fish -c 'function f -alabel; true $label; end; f 1'",
+        "fish -c 'function f -Salabel; true $label; end; f 1'",
+        'fish -c "echo \\"function\'s\\"; function f -d \\"a;b\\" -a label; true \\$label; end; f 1; echo \\"it\'s\\""',
+        "fish -c 'git commit -m \"fix for parser\"'",
+        "fish -c 'echo \"ready for launch\"'",
+        "fish -c 'function f -d \"a;b\" -a label; true $label; end; f 1'",
+        "fish -c 'function f -d \"a\nb\" -a label; true $label; end; f 1'",
+        # A later substitution on another line or after `&&`/`|` is not a name.
+        "fish -c 'export FOO=1\necho (date)'",
+        "fish -c 'export FOO=1 && echo (date)'",
+        "fish -c 'export FOO=1 | string upper (date)'",
+        "fish -c 'set FOO 1; echo done'",
     ],
 )
 def test_fish_assignments_and_queries_are_allowed(command: str) -> None:

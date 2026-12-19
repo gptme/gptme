@@ -19,8 +19,9 @@ from ._credential_shells import (
     csh_options,
     csh_set_prints,
     csh_statement_args_at,
+    fish_binds_trace,
+    fish_builtin_traces,
     fish_command_words,
-    fish_read_traces,
     fish_set_prints,
 )
 
@@ -1492,7 +1493,7 @@ def _command_reason(
         )
     if name == "set" and shell == "fish":
         return _REASON if fish_set_prints(args, _plain_name) else None
-    if name == "read" and shell == "fish" and fish_read_traces(args):
+    if shell == "fish" and fish_builtin_traces(name, args):
         return _REASON
     if shell in CSH_SHELLS and name in {"set", "setenv", "@"}:
         return _REASON if csh_set_prints(name, args) else None
@@ -1869,9 +1870,9 @@ def credential_output_reason(
     refused. Does not resolve sourced files or scripts. `piped` says the whole
     command already reads a pipe.
     """
-    if depth > 8:
-        # Nesting this deep is not a real command: refuse rather than let
-        # `bash -c` x10 around `env` pass unchecked.
+    if depth > 8 or (shell == "fish" and fish_binds_trace(command)):
+        # Too deep to be a real command (refuse rather than let `bash -c` x10
+        # around `env` pass), or fish tracing the bash parser cannot see.
         return _REASON
     # Already a shell runtime dependency; load lazily to preserve CLI startup.
     from ..tools.shell import _parse_bash
