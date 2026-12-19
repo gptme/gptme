@@ -429,12 +429,20 @@ const ChatMessageComponent: FC<Props> = ({
         renderer$.set(ObservableHint.opaque(renderer));
         const newParser = smd.parser(renderer);
         parser$.set(ObservableHint.opaque(newParser));
-        if (stablePrefix > 0) {
+        if (openStates.length > 0) {
           smd.parser_write(newParser, processedContent.slice(0, stablePrefix));
-          contentRef.current.querySelectorAll('details').forEach((el, i) => {
+          const stable = contentRef.current.querySelectorAll('details');
+          stable.forEach((el, i) => {
             if (i < openStates.length) el.open = openStates[i];
           });
           smd.parser_write(newParser, processedContent.slice(stablePrefix));
+          // The first block after the prefix is the one whose fence was widened
+          // (usually the block still streaming): it existed before the rebuild
+          // too, at the same index. Blocks after it were mis-parsed, so skip them.
+          const widened = contentRef.current.querySelectorAll('details')[stable.length];
+          if (widened && stable.length < openStates.length) {
+            widened.open = openStates[stable.length];
+          }
         } else {
           smd.parser_write(newParser, processedContent);
         }
@@ -450,9 +458,11 @@ const ChatMessageComponent: FC<Props> = ({
     }
 
     const newChars = processedContent.slice(previousProcessed.length);
+    // Keep the trackers when nothing was appended (e.g. content cleared to ''),
+    // so the next non-empty value is detected as a replacement and rebuilt.
+    if (!newChars) return;
     previousContent$.set(content);
     previousProcessed$.set(processedContent);
-    if (!newChars) return;
     if (!contentRef.current) return;
     const parser = parser$.get();
     if (!parser) return;

@@ -253,6 +253,50 @@ describe('ChatMessage', () => {
     expect(shell()!.open).toBe(opened);
   });
 
+  it('keeps the streaming block itself toggled when its fence widens', async () => {
+    const head = 'Report:\n```markdown\n# Title\nsome text\n';
+    const message$ = observable<StreamingMessage>({
+      role: 'assistant',
+      content: head,
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    const report = () =>
+      [...view.container.querySelectorAll('details')].find((el) =>
+        el.textContent?.includes('# Title')
+      );
+    expect(report()).toBeDefined();
+    const toggled = !report()!.open;
+    act(() => {
+      report()!.open = toggled;
+    });
+    act(() => message$.content.set(head + '```python\nprint(1)\n```\nmore\n'));
+    expect(report()!.open).toBe(toggled);
+    act(() => message$.content.set(head + '```python\nprint(1)\n```\nmore\n```\n'));
+    act(() => message$.isComplete.set(true));
+    await waitFor(() => expect(view.container).toHaveTextContent('print(1)'));
+    expect(report()!.open).toBe(toggled);
+  });
+
+  it('rebuilds after content is cleared and replaced', async () => {
+    // System role: an empty assistant message swaps in a React placeholder.
+    const message$ = observable<StreamingMessage>({
+      role: 'system',
+      content: 'first answer',
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    act(() => message$.content.set(''));
+    act(() => message$.content.set('second answer'));
+    act(() => message$.isComplete.set(true));
+    await waitFor(() => expect(view.container).toHaveTextContent('second answer'));
+    expect(view.container).not.toHaveTextContent('first answer');
+  });
+
   it('renders native calls collapsed from the first argument and streams their payload', async () => {
     const message$ = observable<StreamingMessage>({
       role: 'assistant',
