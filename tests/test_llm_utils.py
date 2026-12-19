@@ -2280,6 +2280,27 @@ def test_reply_stream_ambiguous_ran_command_released_when_confirmed(monkeypatch)
     assert "".join(collected) == result.content
 
 
+def test_reply_stream_held_ran_command_never_leaks_on_fence_flip(monkeypatch):
+    """A held result line is not released when a later unclosed tagged block
+    flips the full-text verdict back to "inside the save" (#6522).
+
+    The streaming reading keeps the bare fence open, so the line is held; the
+    full-text reading then sees the unclosed ```text block and stops cutting,
+    which used to flush the invented line to callbacks before end-of-stream
+    cleanup dropped it from the message.
+    """
+    chunks = [
+        "```save notes.md\nSteps:\n```\n",
+        "Ran command: `ls`\n",
+        "```text\nout\n```\n",
+    ]
+    collected: list[str] = []
+    result = _run_reply_stream(monkeypatch, chunks, on_token=collected.append)
+    assert result.content == "```save notes.md\nSteps:\n```\n"
+    assert "Ran command:" not in "".join(collected)
+    assert "".join(collected) == result.content
+
+
 def test_reply_non_streaming_strips_ran_command(monkeypatch):
     """stream=False replies get the same stripping as streamed ones (#6522)."""
     from gptme.llm import _reply_after_hooks

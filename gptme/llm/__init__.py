@@ -1192,15 +1192,18 @@ def _reply_stream(
                         _drain_toolbreak_stream(stream)
                         break
                     # A result line that streaming keeps as example content but
-                    # the full-text reading would cut: hold it until settled.
-                    still_ambiguous = (
+                    # the full-text reading would cut: hold it (and every line
+                    # after it) until the reply ends. The full-text verdict can
+                    # flip back when a later unclosed tagged block arrives
+                    # (gptme/gptme#6522), so releasing on a single "not cut"
+                    # reading would stream invented output to callbacks. The
+                    # end-of-stream cleanup decides what is really content.
+                    if (
                         emit_active
                         and "Ran " in output
                         and strip_hallucinated_tool_results(output) != output
-                    )
-                    if hold_emit and not still_ambiguous:
-                        _flush_held()
-                    hold_emit = still_ambiguous
+                    ):
+                        hold_emit = True
 
                 # Now print the newline, flushing any buffered content first.
                 if display_enabled:
