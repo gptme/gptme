@@ -58,9 +58,14 @@ _ERROR_HINT_RE = re.compile(
     r"|^\s*failed\s+"
 )
 
+_PATCH_FAIL_PREFIX = (
+    r"(?:Error during execution|Error executing tool|Atomic patch aborted|"
+    r"Invalid patch|Tool execution denied)"
+)
+# Only the fixed harness prefixes are captured. The tail of the line is the
+# tool's own text (an exception message, a path, page content) and is untrusted.
 _PATCH_FAIL_RE = re.compile(
-    r"^(?:Error during execution:|Error executing tool|Atomic patch aborted:|"
-    r"Invalid patch:|Tool execution denied:).*$",
+    rf"^{_PATCH_FAIL_PREFIX}(?::[ \t]*{_PATCH_FAIL_PREFIX})*:?",
     re.MULTILINE,
 )
 
@@ -220,14 +225,15 @@ def _failures_in_message(msg: Message) -> list[str]:
     # not treated as a rejected edit, while merged denials ("Tool execution
     # denied:") are still caught even when metadata only reflects the first call.
     summaries.extend(
-        _clip(match.group(0)) for match in _PATCH_FAIL_RE.finditer(_unfenced(content))
+        _clip(match.group(0).rstrip(": \t"))
+        for match in _PATCH_FAIL_RE.finditer(_unfenced(content))
     )
 
     # Only structured facts are restated below. Command output and tool error
     # text are untrusted; the model already has them in the tool result, and
     # repeating them inside the <system_info> notice would present them as
-    # harness-attributed text. The patch-failure lines above are the exception:
-    # they match fixed harness prefixes.
+    # harness-attributed text. The patch-failure items above restate only the
+    # fixed harness prefix, never the rest of the line.
     if meta.get("tool_status") == "denied" and not summaries:
         summaries.append("tool call denied")
 
