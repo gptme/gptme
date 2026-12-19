@@ -885,7 +885,9 @@ def _line_fence_states(
         if line_fence_match:
             line_fence_len = len(line_fence_match.group(1))
             is_bare_fence = line.strip() == "`" * line_fence_len
-            is_glued_result = _is_glued_result_closer(line)
+            is_glued_result = outer_lang in _EXEC_LANGS and _is_glued_result_closer(
+                line
+            )
             # Mirror extraction: exec-lang outer blocks accept a closer at
             # least as long as the opener; non-exec blocks keep exact width.
             # Only at depth 1: a longer bare fence inside a nested level closes
@@ -1110,7 +1112,6 @@ def _line_fence_states(
                     depth == 1
                     and streaming
                     and outer_lang not in _EXEC_LANGS
-                    and not is_glued_result
                     and not next_is_tool_opener
                     and not (i + 1 < len(lines) - 1 and not lines[i + 1].strip())
                 ):
@@ -1612,8 +1613,12 @@ def _extract_codeblocks(
                     line_fence_len = len(line_fence_match.group(1))
                     # Check if this is a bare fence (only backticks on the line)
                     is_bare_fence = line.strip() == "`" * line_fence_len
-                    # 'Ran command' glued to a fence is trailing junk, not a tag (#6520).
-                    is_glued_result = _is_glued_result_closer(line)
+                    # 'Ran command' glued to a shell closer is trailing junk, not a
+                    # tag (#6520). In a save/patch body it may be file content, and
+                    # closing there would write a truncated file.
+                    is_glued_result = lang in _EXEC_LANGS and _is_glued_result_closer(
+                        line
+                    )
                     # For closing the outer block, need exact match of opening
                     # fence length, except for exec langs: a bare fence at depth
                     # 1 is never a nested opener there (shell/ipython have no
@@ -1902,11 +1907,8 @@ def _extract_codeblocks(
                                 break
                             # For non-exec langs: require blank line to confirm
                             # closure, unless the next line is a gptme tool
-                            # fence or this closer has 'Ran command' glued on
-                            # (gptme/gptme#6520).
-                            elif (
-                                next_is_blank or next_is_tool_opener or is_glued_result
-                            ):
+                            # fence (gptme/gptme#6520).
+                            elif next_is_blank or next_is_tool_opener:
                                 nesting_depth -= 1
                                 if nesting_depth == 0:
                                     yield Codeblock(

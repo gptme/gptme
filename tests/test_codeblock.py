@@ -4658,3 +4658,13 @@ def test_streaming_save_then_shell_is_runnable() -> None:
         if tu.is_runnable
     ]
     assert [(tu.tool, tu.content) for tu in tool_uses] == [("save", "print(1)")]
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+def test_glued_ran_command_in_save_body_is_file_content(streaming: bool) -> None:
+    """A saved file that quotes gptme's framing must not be cut short (#6522 review)."""
+    body = "# Log\n```Ran command: pytest\n\n1 passed\n```\n\nDone"
+    markdown = f"```save log.md\n{body}\n```\n\n"
+    assert list(_extract_codeblocks(markdown, streaming=streaming)) == [
+        Codeblock("save log.md", body)
+    ]
