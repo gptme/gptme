@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import chdir, contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -380,7 +380,12 @@ def _run_acp(
         and (error := conversation_id_lookup_error(resume))
     ):
         raise click.UsageError(f"Invalid --resume session ID: {error}")
-    directory = Path(workspace).expanduser().resolve() if workspace else _current_dir()
+    try:
+        directory = (
+            Path(workspace).expanduser().resolve() if workspace else _current_dir()
+        )
+    except OSError as e:
+        raise click.ClickException(f"Cannot resolve workspace: {e}") from e
     if not directory.is_dir():
         raise click.UsageError(f"Workspace is not a directory: {directory}")
     try:
@@ -391,9 +396,21 @@ def _run_acp(
         ) from e
 
     # ChatInput resolves file completions relative to the process cwd.
-    with chdir(directory):
+    # The original directory can disappear before startup or during the session.
+    previous = None
+    with suppress(OSError):
+        previous = Path.cwd()
+    try:
+        os.chdir(directory)
+    except OSError as e:
+        raise click.ClickException(f"Cannot enter workspace: {e}") from e
+    try:
         client_app = AcpApp(command, directory, resume, group_prompt_args(prompts))
         client_app.run()
+    finally:
+        if previous is not None:
+            with suppress(OSError):
+                os.chdir(previous)
     if client_app.session_id:
         click.echo(f"ACP session: {sanitize_for_prompt(client_app.session_id)}")
     if client_app.error:

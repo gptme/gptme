@@ -2189,6 +2189,13 @@ class GptmeAgent:
             or session_id in self._active_turns
             or session_id in self._active_commands
         ):
+            # A recovering client must distinguish a draining worker from a
+            # missing log. Preserve the normal null response for other clients.
+            meta = kwargs.get("gptme")
+            if isinstance(meta, dict) and meta.get("report_busy") is True:
+                from acp.schema import LoadSessionResponse
+
+                return LoadSessionResponse(field_meta={"gptme_session_busy": True})
             return None
         lock = self._session_load_locks.setdefault(session_id, asyncio.Lock())
         async with lock:

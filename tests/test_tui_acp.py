@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -28,9 +29,6 @@ from gptme.acp.adapter import text_block, update_agent_message
 from gptme.tui.acp import AcpApp, PermissionScreen
 from gptme.tui.app import ChatInput, complete_input
 from gptme.tui.main import main
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 @pytest.mark.parametrize(
@@ -57,6 +55,33 @@ def test_acp_cli(
         assert result.exit_code == 0, result.output
         app.assert_called_once_with(command, tmp_path.resolve(), None, prompts)
         app.return_value.run.assert_called_once()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Cannot remove the working directory"
+)
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_acp_removed_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    old = tmp_path / "old"
+    old.mkdir()
+    monkeypatch.chdir(old)
+    if when == "before":
+        old.rmdir()
+    with patch("gptme.tui.acp.AcpApp") as app:
+
+        def run() -> None:
+            assert Path.cwd() == tmp_path.resolve()
+            if when == "during":
+                old.rmdir()
+
+        app.return_value.run.side_effect = run
+        app.return_value.error = None
+        app.return_value.session_id = "saved"
+        result = CliRunner().invoke(main, ["--acp", "-w", str(tmp_path)])
+        assert result.exit_code == 0, result.exception
+        assert "ACP session: saved" in result.output
 
 
 @pytest.mark.parametrize(
@@ -236,7 +261,7 @@ async def test_scripted_agent(tmp_path: Path, key: str) -> None:
     conn.initialize.return_value.agent_capabilities.load_session = True
     conn.new_session.return_value.session_id = "s"
     conn.load_session.side_effect = [
-        SimpleNamespace(modes=None),
+        SimpleNamespace(modes=None, field_meta={"gptme_session_busy": True}),
         SimpleNamespace(modes="default"),
     ]
     options = [
@@ -311,6 +336,19 @@ async def test_scripted_agent(tmp_path: Path, key: str) -> None:
             await pilot.press("h", "i", "enter")
             await wait_for_status(app, "end_turn")
             assert conn.prompt.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_cancelled_session_gone(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    app.client.agent_name = "gptme"
+    app.client.can_load_session = True
+    app._reloading = True
+    missing = SimpleNamespace(modes=None, field_meta=None)
+    with patch.object(app.client, "load_session", return_value=missing) as load:
+        with pytest.raises(RuntimeError, match="Unable to load session"):
+            await asyncio.wait_for(app._load("deleted"), 1)
+        load.assert_awaited_once()
 
 
 @pytest.mark.asyncio

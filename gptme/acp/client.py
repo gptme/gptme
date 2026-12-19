@@ -392,8 +392,10 @@ class GptmeAcpClient:
         session_id: str,
         cwd: str | Path | None = None,
         mcp_servers: list[Any] | None = None,
+        *,
+        report_busy: bool = False,
     ) -> Any:
-        """Load a durable ACP session into this client process."""
+        """Load a session, optionally asking gptme to flag a temporary refusal."""
         if self._conn is None:
             raise RuntimeError(
                 "GptmeAcpClient is not connected; use as async context manager"
@@ -402,6 +404,7 @@ class GptmeAcpClient:
             cwd=str(cwd or self.workspace),
             session_id=session_id,
             mcp_servers=mcp_servers or [],
+            **({"gptme": {"report_busy": True}} if report_busy else {}),
         )
         logger.debug("ACP load_session → session_id=%s", session_id)
         return response

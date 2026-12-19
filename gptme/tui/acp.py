@@ -192,12 +192,16 @@ class AcpApp(App[None]):
             raise ValueError(f"Invalid session ID: {error}")
         delay = 0.1
         while True:
-            response = await self.client.load_session(session_id)
+            response = await self.client.load_session(
+                session_id, report_busy=self._reloading
+            )
             # gptme returns its mode list on success, null (decoded by the SDK
             # as an empty response) for a missing or unavailable conversation.
             if not gptme or response.modes is not None:
                 return
-            if not self._reloading:
+            if not self._reloading or not (response.field_meta or {}).get(
+                "gptme_session_busy"
+            ):
                 raise RuntimeError(f"Unable to load session {session_id!r}")
             # A cancelled tool may still be writing to the log. Keep prompts
             # queued until the worker releases it. Ctrl+Q remains available.
