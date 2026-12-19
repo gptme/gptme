@@ -2858,113 +2858,125 @@ def api_conversation_put(conversation_id: str):
             flask.jsonify({"error": f"Conversation already exists: {conversation_id}"}),
             409,
         )
-    # A reused id (e.g. a logdir removed outside the server) starts at Ask.
-    clear_approval_policy(conversation_id)
+    try:
+        # A reused id (e.g. a logdir removed outside the server) starts at Ask.
+        clear_approval_policy(conversation_id)
 
-    normalized_tools, forbidden = _resolve_requested_tools(request_config.tools)
-    if forbidden:
-        shutil.rmtree(logdir, ignore_errors=True)
-        return (
-            flask.jsonify(
-                {
-                    "error": "Tools not permitted by the server --tools allowlist: "
-                    + ", ".join(forbidden)
-                }
-            ),
-            403,
-        )
-    request_config.tools = normalized_tools
-
-    chat_config = ChatConfig.load_or_create(logdir, request_config)
-
-    # Honor the TOOL_FORMAT env/config setting like the CLI does when the
-    # request leaves it unset; persisted below so steps use the same format.
-    if not chat_config.tool_format:
-        env_tool_format = get_config().get_env("TOOL_FORMAT")
-        if env_tool_format in get_args(ToolFormat):
-            chat_config.tool_format = cast("ToolFormat", env_tool_format)
-        elif env_tool_format:
-            logger.warning("Ignoring invalid TOOL_FORMAT=%r", env_tool_format)
-
-    # Effective tool format for prompt generation: explicit config > model default >
-    # markdown. Model default is NOT persisted — session_step.py resolves it at
-    # step time via `chat_config.tool_format or model_meta.default_tool_format`.
-    # The config PATCH rebuild below must use the same resolution, so keep this
-    # in the shared helper rather than inlining it here.
-    _prompt_tool_format = _resolve_prompt_tool_format(chat_config)
-
-    # Default tools before building the prompt so it only advertises tools the
-    # conversation will actually have.
-    if _tools_unset(chat_config.tools):
-        chat_config.tools = _default_conversation_tools()
-
-    msgs = list(
-        get_prompt(
-            tools=list(get_toolchain(chat_config.tools, strict=False)),
-            interactive=chat_config.interactive,
-            tool_format=_prompt_tool_format,
-            model=chat_config.model,
-            prompt=prompt,
-            workspace=chat_config.workspace,
-            agent_path=chat_config.agent,
-            initial_prompt=next(
-                (content for role, content, _, _ in validated_msgs if role == "user"),
-                None,
-            ),
-        )
-    )
-
-    # Inject output-format capability hint for webui mode
-    # gptme-webui renders ```html code blocks in a sandboxed iframe with
-    # Code/Preview tabs — inform the model so it can use HTML when it provides
-    # a richer experience for the reader.
-    # Set GPTME_SERVE_HTML_HINT=false to disable for non-webui API clients.
-    _append_webui_html_hint(msgs, prompt=prompt)
-
-    resolved_prompt = _resolve_conversation_system_prompt(chat_config)
-    # Persist the resolved prompt back to chat_config so it survives server
-    # restarts that don't pass --default-profile (fixes Greptile P1 durability gap).
-    if resolved_prompt and not chat_config.system_prompt:
-        chat_config.system_prompt = resolved_prompt
-    _append_conversation_system_prompt(msgs, resolved_prompt)
-
-    for role, content, timestamp, files_raw in validated_msgs:
-        file_paths: list[FilePath] = []
-        if files_raw:
-            validated_files = _validate_message_file_references(
-                files_raw, chat_config.workspace
+        normalized_tools, forbidden = _resolve_requested_tools(request_config.tools)
+        if forbidden:
+            shutil.rmtree(logdir, ignore_errors=True)
+            return (
+                flask.jsonify(
+                    {
+                        "error": "Tools not permitted by the server --tools allowlist: "
+                        + ", ".join(forbidden)
+                    }
+                ),
+                403,
             )
-            if isinstance(validated_files, tuple):
-                shutil.rmtree(logdir, ignore_errors=True)
-                return validated_files
-            file_paths = validated_files
-        msgs.append(Message(role, content, timestamp=timestamp, files=file_paths))
+        request_config.tools = normalized_tools
 
-    log = LogManager.load(logdir=logdir, initial_msgs=msgs, create=True)
-    log.write()
+        chat_config = ChatConfig.load_or_create(logdir, request_config)
 
-    # Do not snapshot user/project MCP into the conversation config.toml:
-    # that copied global env/headers secrets onto disk (#5467). Config.mcp
-    # already merges those layers at runtime, so omitted chat.mcp follows
-    # rotations. Explicit request mcp is still persisted above.
+        # Honor the TOOL_FORMAT env/config setting like the CLI does when the
+        # request leaves it unset; persisted below so steps use the same format.
+        if not chat_config.tool_format:
+            env_tool_format = get_config().get_env("TOOL_FORMAT")
+            if env_tool_format in get_args(ToolFormat):
+                chat_config.tool_format = cast("ToolFormat", env_tool_format)
+            elif env_tool_format:
+                logger.warning("Ignoring invalid TOOL_FORMAT=%r", env_tool_format)
 
-    # Save the chat config
-    chat_config.save()
+        # Effective tool format for prompt generation: explicit config > model default >
+        # markdown. Model default is NOT persisted — session_step.py resolves it at
+        # step time via `chat_config.tool_format or model_meta.default_tool_format`.
+        # The config PATCH rebuild below must use the same resolution, so keep this
+        # in the shared helper rather than inlining it here.
+        _prompt_tool_format = _resolve_prompt_tool_format(chat_config)
 
-    # Create a session for this conversation
-    session = SessionManager.create_session(conversation_id)
+        # Default tools before building the prompt so it only advertises tools the
+        # conversation will actually have.
+        if _tools_unset(chat_config.tools):
+            chat_config.tools = _default_conversation_tools()
 
-    # Set auto_confirm_count from the already-validated auto_confirm value
-    if type(auto_confirm) is bool:
-        if auto_confirm:
-            session.auto_confirm_count = 999
-    elif auto_confirm > 0:
-        session.auto_confirm_count = auto_confirm
+        msgs = list(
+            get_prompt(
+                tools=list(get_toolchain(chat_config.tools, strict=False)),
+                interactive=chat_config.interactive,
+                tool_format=_prompt_tool_format,
+                model=chat_config.model,
+                prompt=prompt,
+                workspace=chat_config.workspace,
+                agent_path=chat_config.agent,
+                initial_prompt=next(
+                    (
+                        content
+                        for role, content, _, _ in validated_msgs
+                        if role == "user"
+                    ),
+                    None,
+                ),
+            )
+        )
 
-    _invalidate_conversations_cache()
-    return flask.jsonify(
-        {"status": "ok", "conversation_id": conversation_id, "session_id": session.id}
-    )
+        # Inject output-format capability hint for webui mode
+        # gptme-webui renders ```html code blocks in a sandboxed iframe with
+        # Code/Preview tabs — inform the model so it can use HTML when it provides
+        # a richer experience for the reader.
+        # Set GPTME_SERVE_HTML_HINT=false to disable for non-webui API clients.
+        _append_webui_html_hint(msgs, prompt=prompt)
+
+        resolved_prompt = _resolve_conversation_system_prompt(chat_config)
+        # Persist the resolved prompt back to chat_config so it survives server
+        # restarts that don't pass --default-profile (fixes Greptile P1 durability gap).
+        if resolved_prompt and not chat_config.system_prompt:
+            chat_config.system_prompt = resolved_prompt
+        _append_conversation_system_prompt(msgs, resolved_prompt)
+
+        for role, content, timestamp, files_raw in validated_msgs:
+            file_paths: list[FilePath] = []
+            if files_raw:
+                validated_files = _validate_message_file_references(
+                    files_raw, chat_config.workspace
+                )
+                if isinstance(validated_files, tuple):
+                    shutil.rmtree(logdir, ignore_errors=True)
+                    return validated_files
+                file_paths = validated_files
+            msgs.append(Message(role, content, timestamp=timestamp, files=file_paths))
+
+        log = LogManager.load(logdir=logdir, initial_msgs=msgs, create=True)
+        log.write()
+
+        # Do not snapshot user/project MCP into the conversation config.toml:
+        # that copied global env/headers secrets onto disk (#5467). Config.mcp
+        # already merges those layers at runtime, so omitted chat.mcp follows
+        # rotations. Explicit request mcp is still persisted above.
+
+        # Save the chat config
+        chat_config.save()
+
+        # Create a session for this conversation
+        session = SessionManager.create_session(conversation_id)
+
+        # Set auto_confirm_count from the already-validated auto_confirm value
+        if type(auto_confirm) is bool:
+            if auto_confirm:
+                session.auto_confirm_count = 999
+        elif auto_confirm > 0:
+            session.auto_confirm_count = auto_confirm
+
+        _invalidate_conversations_cache()
+        return flask.jsonify(
+            {
+                "status": "ok",
+                "conversation_id": conversation_id,
+                "session_id": session.id,
+            }
+        )
+    except Exception:
+        shutil.rmtree(logdir, ignore_errors=True)
+        raise
 
 
 @v2_api.route("/api/v2/conversations/<string:conversation_id>", methods=["POST"])

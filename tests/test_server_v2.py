@@ -3268,6 +3268,42 @@ def test_v2_create_conversation_accepts_log_workspace(
     assert (logs_dir / conversation_id / "workspace").is_dir()
 
 
+def test_v2_create_conversation_failed_write_can_be_retried(
+    client: FlaskClient, monkeypatch
+):
+    """A failure after mkdir must remove the logdir so the id can be retried.
+
+    log.write() is the first disk write after the logdir is created.  If it
+    raises (e.g. ENOSPC), a leftover logdir would make every retry of the same
+    id fail with 409 and leave a conversation stub without config.toml.
+    """
+    import errno
+
+    from gptme.dirs import get_logs_dir
+    from gptme.logmanager import LogManager
+
+    conversation_id = "test-server-v2-failed-create"
+    real_write = LogManager.write
+    state = {"fail": True}
+
+    def write_fail_once(self, *args, **kwargs):
+        if state["fail"]:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_write(self, *args, **kwargs)
+
+    monkeypatch.setattr(LogManager, "write", write_fail_once)
+
+    response = client.put(f"/api/v2/conversations/{conversation_id}", json={})
+    assert response.status_code == 500
+
+    logdir = get_logs_dir() / conversation_id
+    assert not logdir.exists(), "failed create left an orphaned logdir"
+
+    state["fail"] = False
+    response = client.put(f"/api/v2/conversations/{conversation_id}", json={})
+    assert response.status_code == 200
+
+
 def test_v2_conversation_post(v2_conv, client: FlaskClient):
     """Test posting a message to a V2 conversation."""
     conversation_id = v2_conv["conversation_id"]
