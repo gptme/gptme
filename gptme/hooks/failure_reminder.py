@@ -64,14 +64,6 @@ _PATCH_FAIL_RE = re.compile(
     re.MULTILINE,
 )
 
-_SKIP_CAUSE_PREFIXES = (
-    "ran command",
-    "ran allowlisted command",
-    "return code:",
-    "no output",
-    "```",
-)
-
 
 def _is_tool_result(msg: Message) -> bool:
     """Whether *msg* is a tool's own result rather than a hook notice.
@@ -131,34 +123,6 @@ def _unfenced(text: str) -> str:
     return "".join(out)
 
 
-def _extract_fence(text: str, lang: str) -> str | None:
-    """Return the body of the first top-level fenced block with info string *lang*."""
-    fence_len = 0
-    capturing = False
-    captured: list[str] = []
-    for line in text.splitlines(keepends=True):
-        stripped = line.rstrip("\r\n")
-        if fence_len:
-            close = _CLOSE_FENCE_RE.match(stripped)
-            if close and len(close.group(1)) >= fence_len:
-                if capturing:
-                    return "".join(captured)
-                fence_len = 0
-                continue
-            if capturing:
-                captured.append(line)
-            continue
-        open_m = _OPEN_FENCE_RE.match(stripped)
-        if open_m:
-            fence_len = len(open_m.group(1))
-            capturing = open_m.group(2).strip() == lang
-            if capturing:
-                captured = []
-    if capturing:
-        return "".join(captured)
-    return None
-
-
 def _command_output(block: str) -> str:
     """Command output only: drop the echoed ``Ran command`` header and first bash fence."""
     lines = block.splitlines(keepends=True)
@@ -192,33 +156,10 @@ def _command_output(block: str) -> str:
     return "".join(out)
 
 
-def _first_useful_line(text: str) -> str:
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        lowered = line.lower()
-        if any(lowered.startswith(p) for p in _SKIP_CAUSE_PREFIXES):
-            continue
-        return line
-    return ""
-
-
-def _shell_cause(block: str) -> str:
-    output = _command_output(block)
-    for lang in ("stderr", "stdout"):
-        body = _extract_fence(output, lang)
-        if body is not None:
-            line = _first_useful_line(body)
-            if line:
-                return line
-    return _first_useful_line(output)
-
-
 def _clip(text: str) -> str:
-    # The reminder sits inside a <system_info> wrapper that hooks use for
-    # trusted notices; command output must not be able to close it. Only "<" is
-    # swapped: a tag needs it, and patch markers (">>>>>>> UPDATED") need ">".
+    # Defence in depth: only harness-prefixed lines reach here, but the reminder
+    # sits inside a <system_info> wrapper, so none of them may close it. Only "<"
+    # is swapped: a tag needs it, and patch markers (">>>>>>> UPDATED") need ">".
     text = " ".join(text.replace("<", "‹").split())
     if len(text) <= _MAX_LINE:
         return text
@@ -282,12 +223,16 @@ def _failures_in_message(msg: Message) -> list[str]:
         _clip(match.group(0)) for match in _PATCH_FAIL_RE.finditer(_unfenced(content))
     )
 
+    # Only structured facts are restated below. Command output and tool error
+    # text are untrusted; the model already has them in the tool result, and
+    # repeating them inside the <system_info> notice would present them as
+    # harness-attributed text. The patch-failure lines above are the exception:
+    # they match fixed harness prefixes.
     if meta.get("tool_status") == "denied" and not summaries:
-        cause = _first_useful_line(content) or content
-        summaries.append(_clip(f"tool denied: {cause}"))
+        summaries.append("tool call denied")
 
     if meta.get("tool_status") == "failed" and not summaries:
-        summaries.append(_clip(_first_useful_line(content) or content))
+        summaries.append("tool call failed")
 
     blocks = _iter_shell_blocks(content)
     if not blocks and _shell_return_code(content) is not None:
@@ -303,11 +248,7 @@ def _failures_in_message(msg: Message) -> list[str]:
         output = _command_output(block)
         if code == 1 and not _looks_like_error(output):
             continue
-        cause = _shell_cause(block)
-        if cause:
-            summaries.append(_clip(f"command exited {code}: {cause}"))
-        else:
-            summaries.append(f"command exited {code}")
+        summaries.append(f"command exited {code}")
     return summaries
 
 
