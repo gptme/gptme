@@ -105,6 +105,21 @@ def test_unrelated_or_malformed_payload_is_left_alone(fmt, payload):
     assert _action(fmt, adapters.respond(fmt, payload)) == "allow"
 
 
+def test_cwd_from_payload_selects_the_repo(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    payload = _payload("claude", "git add -A", tmp_path)
+    assert adapters.respond("claude", payload) is None  # unborn repo
+    subprocess.run([*git, "commit", "-qm", "x", "--allow-empty"], check=True)
+    response = adapters.respond("claude", payload)
+    assert response is not None
+    reason = response["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "[rule: git-broad-staging]" in reason
+    subprocess.run([*git, "config", "safety.allowBroadStaging", "true"], check=True)
+    assert adapters.respond("claude", payload) is None
+
+
 def test_ask_becomes_deny_for_codex(monkeypatch):
     monkeypatch.setattr(guards, "_rules", {})
     guards.register_rule("p", lambda *_: guards.Decision("ask", "sure?", "p"))
