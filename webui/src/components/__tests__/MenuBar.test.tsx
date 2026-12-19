@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import type { EmbeddedMenuItem } from '@/lib/embeddedContext';
 import { shortcutsDialogOpen$ } from '@/stores/shortcutsDialog';
+import { leftSidebarCollapsed$ } from '@/stores/sidebar';
 import { observable } from '@legendapp/state';
 import { MenuBar } from '../MenuBar';
 import { ShortcutsDialog } from '../ShortcutsDialog';
@@ -22,7 +23,12 @@ jest.mock('@/contexts/ApiContext', () => ({
 
 let mockIsEmbedded = false;
 let mockMenuItems: EmbeddedMenuItem[] = [];
+let mockIsTauriMacOS = false;
 const mockSendAction = jest.fn();
+
+jest.mock('@/utils/tauri', () => ({
+  isTauriMacOS: () => mockIsTauriMacOS,
+}));
 
 jest.mock('@/contexts/EmbeddedContext', () => ({
   useEmbeddedContext: () => ({
@@ -35,8 +41,10 @@ jest.mock('@/contexts/EmbeddedContext', () => ({
 beforeEach(() => {
   mockIsEmbedded = false;
   mockMenuItems = [];
+  mockIsTauriMacOS = false;
   mockSendAction.mockClear();
   shortcutsDialogOpen$.set(false);
+  leftSidebarCollapsed$.set(false);
   compatibilityWarning$.set(null);
 });
 
@@ -215,5 +223,34 @@ describe('MenuBar keyboard shortcuts and embedded menu', () => {
     await user.click(signOut);
     expect(mockSendAction).toHaveBeenCalledWith('logout', 'logout');
     expect(shortcutsDialogOpen$.get()).toBe(false);
+  });
+
+  it('adds macOS traffic-light inset and drag region only in Tauri on macOS', () => {
+    render(<MenuBar />);
+    const webBar = screen.getByTestId('menubar');
+    expect(webBar).not.toHaveAttribute('data-tauri-drag-region');
+    expect(webBar.className).not.toContain('pl-[76px]');
+
+    mockIsTauriMacOS = true;
+    render(<MenuBar />);
+    const bars = screen.getAllByTestId('menubar');
+    const macBar = bars[1];
+    expect(macBar).toHaveAttribute('data-tauri-drag-region');
+    expect(macBar.className).toContain('pl-[76px]');
+    const toggle = within(macBar).getByTestId('desktop-sidebar-toggle');
+    expect(toggle).not.toHaveAttribute('data-tauri-drag-region');
+  });
+
+  it('toggles desktop sidebar collapsed state from the top bar', async () => {
+    const user = userEvent.setup();
+    render(<MenuBar />);
+    const toggle = screen.getByTestId('desktop-sidebar-toggle');
+    expect(toggle).toHaveAttribute('aria-label', 'Collapse sidebar');
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+
+    await user.click(toggle);
+    expect(leftSidebarCollapsed$.get()).toBe(true);
+    expect(toggle).toHaveAttribute('aria-label', 'Expand sidebar');
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
   });
 });

@@ -8,7 +8,15 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from './ui/dropdown-menu';
-import { AlertTriangle, ChevronDown, HelpCircle, Menu, Search, User } from 'lucide-react';
+import {
+  AlertTriangle,
+  ChevronDown,
+  HelpCircle,
+  Menu,
+  PanelLeft,
+  Search,
+  User,
+} from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { useApi } from '@/contexts/ApiContext';
@@ -17,7 +25,13 @@ import { Link } from 'react-router-dom';
 import { useChatReturnPath } from '@/contexts/ChatNavigationContext';
 import { commandPaletteOpen$ } from '@/stores/commandPalette';
 import { shortcutsDialogOpen$ } from '@/stores/shortcutsDialog';
-import { leftSidebarVisible$, toggleLeftSidebar } from '@/stores/sidebar';
+import {
+  leftSidebarCollapsed$,
+  leftSidebarVisible$,
+  toggleLeftSidebar,
+  toggleLeftSidebarCollapsed,
+} from '@/stores/sidebar';
+import { isTauriMacOS } from '@/utils/tauri';
 import { use$ } from '@legendapp/state/react';
 import { settingsModal$ } from '@/stores/settingsModal';
 
@@ -41,6 +55,9 @@ function groupEmbeddedMenuItems(menuItems: EmbeddedMenuItem[]) {
 export const MenuBar: FC = () => {
   const chatReturnPath = useChatReturnPath();
   const leftSidebarOpen = use$(leftSidebarVisible$);
+  const leftSidebarCollapsed = use$(leftSidebarCollapsed$);
+  const isMacOverlay = isTauriMacOS();
+  const dragRegionProps = isMacOverlay ? { 'data-tauri-drag-region': '' } : {};
   const { api } = useApi();
   const compatibilityWarning = use$(api.compatibilityWarning$);
   const { menuItems, sendAction, isEmbedded } = useEmbeddedContext();
@@ -53,13 +70,17 @@ export const MenuBar: FC = () => {
 
   return (
     <div
-      className="flex items-center justify-between border-b px-2 sm:px-4"
+      {...dragRegionProps}
+      data-testid="menubar"
+      className={`flex items-center justify-between border-b px-2 sm:px-4 ${
+        isMacOverlay ? 'pl-[76px] sm:pl-[76px]' : ''
+      }`}
       style={{
-        minHeight: '2.25rem',
+        minHeight: isMacOverlay ? '2.375rem' : '2.25rem',
         paddingTop: 'env(safe-area-inset-top, 0px)',
       }}
     >
-      <div className="flex items-center gap-1 sm:gap-4">
+      <div {...dragRegionProps} className="flex items-center gap-1 sm:gap-4">
         <Button
           variant="ghost"
           size="icon"
@@ -68,6 +89,17 @@ export const MenuBar: FC = () => {
           aria-label={leftSidebarOpen ? 'Close navigation' : 'Open navigation'}
         >
           <Menu className="h-4 w-4" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="hidden h-7 w-7 md:inline-flex"
+          onClick={() => toggleLeftSidebarCollapsed()}
+          aria-label={leftSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          aria-pressed={!leftSidebarCollapsed}
+          data-testid="desktop-sidebar-toggle"
+        >
+          <PanelLeft className="h-4 w-4" />
         </Button>
         <Link
           to={chatReturnPath}
@@ -78,7 +110,7 @@ export const MenuBar: FC = () => {
         </Link>
       </div>
 
-      <div className="flex items-center gap-1 sm:gap-4">
+      <div {...dragRegionProps} className="flex items-center gap-1 sm:gap-4">
         {compatibilityWarning && (
           <TooltipProvider>
             <Tooltip>
