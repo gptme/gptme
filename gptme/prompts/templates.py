@@ -178,11 +178,19 @@ If you could only check helper functions, simulate state by hand, or skip a step
     # the outer closer, so renderers and the tool-call parser cut the block short
     # (seen with Markdown reports holding code examples). A longer outer fence
     # is unambiguous everywhere.
+    # Only markdown tool calls delimit file content with a fence; in the tool and
+    # xml formats the content is an argument, so a wider fence there would be
+    # written into the file.
+    fenced_files = (
+        ", or a file you save or write that has them"
+        if tool_format == "markdown"
+        else ""
+    )
     fence_guidance = (
         "Fence a code block that contains ``` fences with ```` (more backticks "
         "than any fence inside it)."
         if compact
-        else """When a code block contains other fenced code blocks (Markdown with code examples, or a file you save or write that has them), fence the outer block with more backticks than any fence inside it: ````markdown around content with ``` blocks, and ````` around content with ```` blocks."""
+        else f"""When a code block contains other fenced code blocks (Markdown with code examples{fenced_files}), fence the outer block with more backticks than any fence inside it: ````markdown around content with ``` blocks, and ````` around content with ```` blocks."""
     )
 
     # Determine which editing tools are active in this session.
