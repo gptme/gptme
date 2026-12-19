@@ -245,10 +245,11 @@ def _fish_single_quote_escapes_quote(text: str) -> bool:
         inner = quoted[1:-1]
         if quoted.startswith("'") and "\\'" in inner:
             return True
-        # fish 3.4+ runs `$(...)` inside double quotes: scan its code too.
-        if quoted.startswith('"') and "$(" in inner:
-            if _fish_single_quote_escapes_quote(inner):
-                return True
+        # fish 3.4+ runs `$(...)` inside double quotes, and a literal
+        # apostrophe before it would mis-pair a recursive quote scan. Any `\'`
+        # in such a string is refused instead.
+        if quoted.startswith('"') and "$(" in inner and "\\'" in inner:
+            return True
     return False
 
 

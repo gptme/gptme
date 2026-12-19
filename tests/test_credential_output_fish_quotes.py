@@ -17,6 +17,8 @@ from gptme.hooks._credential_output import credential_output_reason
         "echo 1 | read 'x\\'' fish_trace \\'; true $API_KEY",
         # fish 3.4+ runs `$(...)` inside double quotes in the same process.
         "set n fish_trace; echo \"$(export 'x\\'=' $n=1 \\')\"; true $API_KEY",
+        # A literal apostrophe before the substitution must not hide it.
+        "set n fish_trace; echo \"it's $(export 'x\\'=' $n=1 \\')\"; true $API_KEY",
     ],
 )
 def test_fish_escaped_quote_inside_single_quotes_is_refused(source: str) -> None:
