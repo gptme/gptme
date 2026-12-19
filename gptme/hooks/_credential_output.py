@@ -1870,9 +1870,9 @@ def credential_output_reason(
     refused. Does not resolve sourced files or scripts. `piped` says the whole
     command already reads a pipe.
     """
-    if depth > 8:
-        # Nesting this deep is not a real command: refuse rather than let
-        # `bash -c` x10 around `env` pass unchecked.
+    if depth > 8 or (shell == "fish" and fish_binds_trace(command)):
+        # Too deep to be a real command (refuse rather than let `bash -c` x10
+        # around `env` pass), or fish tracing the bash parser cannot see.
         return _REASON
     # Already a shell runtime dependency; load lazily to preserve CLI startup.
     from ..tools.shell import _parse_bash
@@ -1880,8 +1880,6 @@ def credential_output_reason(
     # tree-sitter misreads some redirect spellings (`bash 0<<EOF`,
     # `X=1 00<<EOF bash`), so also check the script without the descriptor and
     # the assignments. Both are checked, so this can only add refusals.
-    if shell == "fish" and fish_binds_trace(command):
-        return _REASON
     source = command.encode()
     plain = _STDIN_DESCRIPTOR.sub(b"", source)
     plain = _ASSIGNMENTS_BEFORE_HEREDOC.sub(rb"\1", plain)
