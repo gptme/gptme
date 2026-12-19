@@ -1408,7 +1408,9 @@ def _mask_url_params(url: str) -> str:
             _CREDENTIAL_NAME_RE.search(name)
             or name.rpartition("?")[2].lower() in _URL_SECRET_PARAMS
         ):
-            end = fragment if fragment > m.start(3) else len(url)
+            # ">=" so an empty value right before the fragment ("?token=#/route")
+            # leaves the fragment visible instead of masking it to the end
+            end = fragment if fragment >= m.start(3) else len(url)
             amp = url.find("&", m.start(3))
             if amp != -1 and amp < end:
                 end = amp

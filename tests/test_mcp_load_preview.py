@@ -525,6 +525,28 @@ def test_mask_url_masks_a_credential_value_starting_with_a_parameter(url: str):
     assert "SECRET" not in imports._mask_url(url)
 
 
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        # an empty credential value right before the fragment must not hide it:
+        # the value and the fragment start at the same index (Greptile P2)
+        (
+            "git+https://example.com/repo?token=#subdirectory=server",
+            "git+https://example.com/repo?token=***#subdirectory=server",
+        ),
+        (
+            "https://example.com/mcp?token=#/route?code=X",
+            "https://example.com/mcp?token=***#/route?code=***",
+        ),
+    ],
+)
+def test_mask_url_keeps_the_fragment_after_an_empty_credential_value(
+    url: str, shown: str
+) -> None:
+    """An empty credential value ends at the fragment, not at the end of the URL."""
+    assert imports._mask_url(url) == shown
+
+
 def test_registry_preview_lists_headers_the_registry_adds():
     """The approval preview names registry-added headers, not caller-supplied ones."""
     from gptme.tools.mcp import _load_confirm_preview
