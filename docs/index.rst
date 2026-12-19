@@ -83,6 +83,7 @@ Where to start
    plugins
    custom_tool
    hooks
+   guards
    mcp
 
 .. toctree::
