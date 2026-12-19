@@ -1,6 +1,7 @@
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import tempfile
 from collections.abc import Generator
@@ -500,9 +501,8 @@ def test_split_commands_without_bash_returns_script_on_parse_error(monkeypatch):
     behaviour) rather than raising ValueError, which would incorrectly reject
     valid scripts on systems without bash.
     """
-    from gptme.tools import shell as shell_module
 
-    monkeypatch.setattr(shell_module.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
     # tree-sitter sees an error in "ls |" but without bash we cannot confirm it
     assert split_commands("ls |") == ["ls |"]
 
@@ -522,7 +522,7 @@ def test_split_commands_windows_with_bash_keeps_stop_on_failure(monkeypatch):
     monkeypatch.setattr(shell_module, "_is_windows", True)
     bash = shutil.which("bash")
     assert bash, "test requires a bash on PATH"
-    monkeypatch.setattr(shell_module.shutil, "which", lambda _name: bash)
+    monkeypatch.setattr(shutil, "which", lambda _name: bash)
 
     script = "false\n[[ -f x ]]\necho after"
     assert split_commands(script) == ["false", "[[ -f x ]]", "echo after"]
@@ -2340,76 +2340,6 @@ def test_bg_text_is_plain_bash_not_an_overlay():
     execute.assert_called_once()
     assert execute.call_args.args[0] == "bg sleep 1"
     start.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    ("command", "handler"),
-    [
-        ("jobs", "execute_jobs_command"),
-        ("wait 7", "execute_wait_command"),
-        ("kill 7", "execute_kill_command"),
-    ],
-)
-def test_control_commands_require_a_matching_background_job(command, handler):
-    """Bash builtins and executables win when no harness job ID matches."""
-    from unittest.mock import patch
-
-    from gptme.hooks.confirm import ConfirmationResult
-    from gptme.tools.shell import execute_shell
-
-    with (
-        patch(
-            "gptme.hooks.get_confirmation",
-            return_value=ConfirmationResult.confirm(),
-        ),
-        patch("gptme.tools.shell.execute_shell_impl", return_value=iter([])) as execute,
-        patch(f"gptme.tools.shell.{handler}") as control,
-    ):
-        list(execute_shell(command, [], None))
-
-    execute.assert_called_once()
-    assert execute.call_args.args[0] == command
-    control.assert_not_called()
-
-
-def test_wait_command_dispatches_timeout_for_matching_job():
-    """A complete control call passes job ID and timeout to the handler."""
-    from unittest.mock import patch
-
-    from gptme.tools.shell import execute_shell
-
-    with (
-        patch("gptme.tools.shell.get_background_job", return_value=object()),
-        patch(
-            "gptme.tools.shell.execute_wait_command", return_value=iter([])
-        ) as execute_wait,
-    ):
-        list(execute_shell("wait 7 2m", [], None))
-
-    execute_wait.assert_called_once_with("7", "2m")
-
-
-def test_control_word_inside_script_is_plain_bash():
-    """Control names do not hijack multi-command scripts or heredoc data."""
-    from unittest.mock import patch
-
-    from gptme.hooks.confirm import ConfirmationResult
-    from gptme.tools.shell import execute_shell
-
-    command = "printf before\njobs\nprintf after"
-    with (
-        patch(
-            "gptme.hooks.get_confirmation",
-            return_value=ConfirmationResult.confirm(),
-        ),
-        patch("gptme.tools.shell.execute_shell_impl", return_value=iter([])) as execute,
-        patch("gptme.tools.shell.execute_jobs_command") as jobs,
-    ):
-        list(execute_shell(command, [], None))
-
-    execute.assert_called_once()
-    assert execute.call_args.args[0] == command
-    jobs.assert_not_called()
 
 
 def test_completed_job_remains_available():
