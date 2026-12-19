@@ -5575,6 +5575,23 @@ class TestDegenerationStreamBehaviour:
         assert exc_info.value.degenerate_provider == "together"
         assert exc_info.value.score >= 0.85
 
+    def test_local_provider_runaway_loop_aborts(self, monkeypatch):
+        """Issue #6544: a local server looping on one command must be aborted."""
+        monkeypatch.delenv("GPTME_DEGENERATION_RETRY", raising=False)
+        chunks = [_degen_chunk(content="```shell\n")]
+        chunks += [_degen_chunk(content="cat games.txt\n" * 50) for _ in range(40)]
+        calls = self._setup(monkeypatch, [_openrouter_stream(chunks)])
+
+        with pytest.raises(llm_openai.DegenerationDetected) as exc_info:
+            _collect_stream_result(
+                llm_openai.stream(
+                    [Message(role="user", content="Hi")], "local/test", None
+                )
+            )
+
+        assert len(calls) == 1
+        assert exc_info.value.degenerate_provider is None
+
     def test_degeneration_retry_leaves_room_for_malformed_retry(self, monkeypatch):
         """A degenerate first attempt must not use up the forced-tool retry."""
         from gptme.tools.save import tool_save
@@ -5704,13 +5721,16 @@ class TestDegenerationStreamBehaviour:
     def test_code_only_stream_still_emits_before_completion(self, monkeypatch):
         """Withholding is capped so code-heavy replies keep streaming."""
         monkeypatch.setenv("GPTME_DEGENERATION_RETRY", "1")
-        # Fenced code is excluded from the detector, so it never disarms; the
+        # Fenced (non-repetitive) code never disarms the detector; the
         # withheld prefix must still flush at the cap instead of growing
         # unbounded until the stream completes.
         chunks = [_degen_chunk(content="```\n", provider="Together")]
         chunks += [
-            _degen_chunk(content="x = 1\n" * 200, provider="Together")
-            for _ in range(12)
+            _degen_chunk(
+                content="".join(f"x{n}_{i} = {n * i}\n" for i in range(200)),
+                provider="Together",
+            )
+            for n in range(12)
         ]
         chunks.append(_degen_chunk(content="```\n", provider="Together"))
 
@@ -6463,3 +6483,49 @@ class TestAffordableMaxTokensRetry:
         )
         assert result == "ok"
         assert seen == [16_000, 8_000]
+
+
+class TestDegenerationDetectorRunawayCode:
+    """A runaway loop inside (or after) a code fence must still trip the guard."""
+
+    @staticmethod
+    def _feed_chunked(det, text, size=7):
+        return any(det.feed(text[i : i + size]) for i in range(0, len(text), size))
+
+    def test_unclosed_fence_repeated_command_trips(self):
+        """Issue #6544: ``cat games.txt`` streamed thousands of times."""
+        from gptme.llm._degeneration import _RepetitionDetector
+
+        det = _RepetitionDetector()
+        stream = "```shell\n" + "cat games.txt\n" * 4096
+        assert self._feed_chunked(det, stream)
+        assert det.score >= 0.95
+
+    def test_newline_free_loop_inside_fence_trips(self):
+        from gptme.llm._degeneration import _RepetitionDetector
+
+        det = _RepetitionDetector()
+        assert self._feed_chunked(det, "```shell\n" + "cat games.txt " * 4096)
+
+    def test_repeated_closed_fences_trip(self):
+        from gptme.llm._degeneration import _RepetitionDetector
+
+        det = _RepetitionDetector()
+        assert self._feed_chunked(det, "```shell\ncat games.txt\n```\n" * 4096)
+
+    def test_moderately_repetitive_code_does_not_trip(self):
+        from gptme.llm._degeneration import _RepetitionDetector
+
+        det = _RepetitionDetector()
+        code = "```python\n" + "".join(f"assert f({i}) == {i}\n" for i in range(300))
+        assert not self._feed_chunked(det, code + "```\n")
+
+    def test_long_unique_code_does_not_trip(self):
+        from gptme.llm._degeneration import _RepetitionDetector
+
+        det = _RepetitionDetector()
+        code = "```python\n" + "".join(
+            f"def func_{i}(arg_{i}):\n    return arg_{i} * {i} + {i * 7}\n\n"
+            for i in range(500)
+        )
+        assert not self._feed_chunked(det, code)

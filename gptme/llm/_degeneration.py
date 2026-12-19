@@ -1,6 +1,6 @@
 """Client-side degeneration guard for streamed LLM responses.
 
-Detects repetitive output in OpenRouter streams and raises
+Detects repetitive output in OpenAI-compatible streams and raises
 ``DegenerationDetected`` so the caller can abort or retry on another
 subprovider.
 """
@@ -27,6 +27,15 @@ _DEGEN_TRIP_COUNT = 3
 _DEGEN_MIN_CONTENT = 400
 # Chars of new non-code content between each check.
 _DEGEN_CHECK_INTERVAL = 200
+# Fenced code is scored separately (legit code such as tables or repeated test
+# cases is repetitive) so it needs a stricter bar to trip.  Runaway output
+# inside a fence -- e.g. one ``cat file`` command repeated thousands of times
+# in an unclosed block -- scores ~0.97+, while real code stays far below.
+_DEGEN_CODE_THRESHOLD_MIN = 0.95
+# ...and fenced code must also have streamed this many chars before it is
+# scored at all: a few hundred identical lines can be legitimate, thousands
+# are a loop.
+_DEGEN_CODE_MIN_CONTENT = 8000
 # Max chars withheld while a clean retry is still possible.  Bounds the buffer
 # and keeps output flowing for responses that never accumulate enough non-code
 # text to disarm (e.g. code-only replies); once flushed, a later trip aborts
@@ -53,12 +62,13 @@ class _RepetitionDetector:
     trips when the score stays above ``threshold`` for ``trip_count``
     consecutive checks.
 
-    Only non-code text is scored: fenced code blocks are tracked across
-    chunk boundaries (a fence split between two chunks is still
-    recognized) and excluded from both the check cadence and the score, so
-    legitimately repetitive code (tables, test cases) cannot trip the
-    guard.  The scored buffer is bounded to ``window`` characters, so the
-    detector does not retain or re-join the whole stream.
+    Fenced code blocks are tracked across chunk boundaries (a fence split
+    between two chunks is still recognized) and scored in a separate window
+    against a stricter threshold, so legitimately repetitive code (tables,
+    test cases) does not trip the guard but a runaway loop inside a fence
+    (or an unclosed one) still does.  The scored buffers are bounded to
+    ``window`` characters, so the detector does not retain or re-join the
+    whole stream.
     """
 
     def __init__(
@@ -70,6 +80,7 @@ class _RepetitionDetector:
         trip_count: int = _DEGEN_TRIP_COUNT,
         min_content: int = _DEGEN_MIN_CONTENT,
         check_interval: int = _DEGEN_CHECK_INTERVAL,
+        code_min_content: int = _DEGEN_CODE_MIN_CONTENT,
     ) -> None:
         if not (0.0 < threshold <= 1.0):
             raise ValueError(f"threshold must be in (0, 1], got {threshold!r}")
@@ -85,6 +96,15 @@ class _RepetitionDetector:
         self._window_len = 0  # chars currently held in _clean_chunks
         self._clean_len = 0  # non-code chars accumulated (lifetime)
         self._since_check = 0  # non-code chars since last check
+
+        # Separate rolling window over fenced-code text.
+        self._code_min_content = code_min_content
+        self._code_threshold = max(threshold, _DEGEN_CODE_THRESHOLD_MIN)
+        self._code_chunks: deque[str] = deque()
+        self._code_window_len = 0
+        self._code_len = 0
+        self._code_since_check = 0
+        self._code_consecutive = 0
 
         # Code-fence tracking (``` fences only), carried across chunks so a
         # fence split between two chunks is still recognized.
@@ -118,7 +138,7 @@ class _RepetitionDetector:
         ):
             self._since_check -= self._check_interval
             self.checks_performed += 1
-            self.score = self._compute_score()
+            self.score = self._compute_score(self._clean_chunks)
 
             if self.score >= self._threshold:
                 self._consecutive += 1
@@ -127,6 +147,25 @@ class _RepetitionDetector:
 
             if self._consecutive >= self.trip_count:
                 self.tripped = True
+                return True
+
+        while (
+            self._code_len >= max(self._min_content, self._code_min_content)
+            and self._code_since_check >= self._check_interval
+        ):
+            self._code_since_check -= self._check_interval
+            self.checks_performed += 1
+            code_score = self._compute_score(self._code_chunks)
+
+            if code_score >= self._code_threshold:
+                self._code_consecutive += 1
+                self.score = max(self.score, code_score)
+            else:
+                self._code_consecutive = 0
+
+            if self._code_consecutive >= self.trip_count:
+                self.tripped = True
+                self.score = code_score
                 return True
 
         return self.tripped
@@ -158,7 +197,9 @@ class _RepetitionDetector:
             stripped = line.rstrip("\r\n")
             if self._fence_re.match(stripped):
                 self._in_code = not self._in_code
-            if not self._in_code and line:
+            if self._in_code and line and not self._fence_re.match(stripped):
+                self._append_code(line)
+            elif not self._in_code and line:
                 self._append_buffer(line, count_from=previous_carry_len)
             previous_carry_len = 0
 
@@ -167,6 +208,12 @@ class _RepetitionDetector:
         if self._line_carry and not self._in_code:
             self._append_buffer(self._line_carry, count_from=previous_carry_len)
             self._carry_counted_len = len(self._line_carry)
+        elif self._line_carry and len(self._line_carry) > self._window:
+            # A newline-free run inside a fence would otherwise never be
+            # scored (and the carry would grow without bound).  A line this
+            # long cannot be a fence marker, so flush it into the code window.
+            self._append_code(self._line_carry)
+            self._line_carry = ""
 
     # ------------------------------------------------------------------
     def _append_buffer(self, text: str, *, count_from: int = 0) -> None:
@@ -191,6 +238,23 @@ class _RepetitionDetector:
                 self._window_len -= drop
 
     # ------------------------------------------------------------------
+    def _append_code(self, text: str) -> None:
+        """Append fenced-code text to its own bounded rolling window."""
+        self._code_chunks.append(text)
+        self._code_window_len += len(text)
+        self._code_len += len(text)
+        self._code_since_check += len(text)
+        while self._code_window_len > self._window and self._code_chunks:
+            head = self._code_chunks[0]
+            drop = self._code_window_len - self._window
+            if drop >= len(head):
+                self._code_chunks.popleft()
+                self._code_window_len -= len(head)
+            else:
+                self._code_chunks[0] = head[drop:]
+                self._code_window_len -= drop
+
+    # ------------------------------------------------------------------
     def _drop_buffer_tail(self, count: int) -> None:
         """Remove ``count`` chars from the tail of the scored buffer."""
         while count > 0 and self._clean_chunks:
@@ -204,13 +268,13 @@ class _RepetitionDetector:
                 self._window_len -= count
                 count = 0
 
-    def _compute_score(self) -> float:
+    def _compute_score(self, chunks: deque[str]) -> float:
         """Return the fraction of repeated n-gram positions in the window.
 
         0.0 = no repetition; 1.0 = every position is a duplicate.
         """
-        # Rolling window from the tail of accumulated non-code chunks.
-        buf = "".join(self._clean_chunks)
+        # Rolling window from the tail of the accumulated chunks.
+        buf = "".join(chunks)
         window = buf[-self._window :]
 
         n = self._ngram
