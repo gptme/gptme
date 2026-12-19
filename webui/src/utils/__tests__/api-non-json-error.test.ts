@@ -83,4 +83,35 @@ describe('ApiClient non-JSON HTTP error responses', () => {
     expect(err.status).toBe(400);
     expect(err.message).toBe('Invalid request payload');
   });
+
+  const abortErrorResponse = (status: number) => ({
+    ok: false,
+    status,
+    json: async () => {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    },
+  });
+
+  it('fetchJson rethrows AbortError when error body read is aborted', async () => {
+    const client = setup(abortErrorResponse(504));
+    await expect(client.getSkills()).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+  });
+
+  it('uploadFiles rethrows AbortError when error body read is aborted', async () => {
+    const client = setup(abortErrorResponse(504));
+    const file = new File(['hello'], 'hello.txt', { type: 'text/plain' });
+    await expect(client.uploadFiles('conv-1', [file])).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+  });
+
+  it('transcribeAudio rethrows AbortError when error body read is aborted', async () => {
+    const client = setup(abortErrorResponse(504));
+    const audio = new Blob(['audio'], { type: 'audio/webm' });
+    await expect(client.transcribeAudio(audio)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+  });
 });

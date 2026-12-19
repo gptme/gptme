@@ -462,6 +462,19 @@ export function getApiErrorPresentation(
   return { title, description };
 }
 
+// Parse an error response body as JSON, returning null for non-JSON bodies
+// while propagating cancellation (AbortError) and other non-parse rejections.
+async function parseErrorJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch (error) {
+    if (error instanceof SyntaxError || (error instanceof Error && error.name === 'SyntaxError')) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 // Type guard for API error responses
 function isApiErrorResponse(response: unknown): response is ApiError {
   return typeof response === 'object' && response !== null && 'error' in response;
@@ -1171,7 +1184,7 @@ export class ApiClient {
 
     if (!response.ok) {
       // Try to extract error message from response body (may be non-JSON, e.g. proxy HTML)
-      const errorData = await response.json().catch(() => null);
+      const errorData = await parseErrorJson(response);
       if (isApiErrorResponse(errorData)) {
         const apiError = normalizeApiError(errorData, response.status);
         throw new ApiClientError(apiError.message, apiError.status, apiError);
@@ -2766,7 +2779,7 @@ export class ApiClient {
     );
 
     if (!response.ok) {
-      const errorData = await response.json().catch(() => null);
+      const errorData = await parseErrorJson(response);
       if (isApiErrorResponse(errorData)) {
         const apiError = normalizeApiError(errorData, response.status);
         throw new ApiClientError(apiError.message, apiError.status, apiError);
@@ -2812,7 +2825,7 @@ export class ApiClient {
       })
     );
     if (!response.ok) {
-      const errorData = await response.json().catch(() => null);
+      const errorData = await parseErrorJson(response);
       if (isApiErrorResponse(errorData)) {
         const apiError = normalizeApiError(errorData, response.status);
         throw new ApiClientError(apiError.message, apiError.status, apiError);
