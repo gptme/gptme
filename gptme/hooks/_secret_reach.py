@@ -989,12 +989,19 @@ def find_secret_reach(
         # `cat docs/*.md` as an unresolved operand. Within a command the budget
         # stays shared so no operand can starve another.
         budget = _Budget()
+        literal_words = _words(node)
         try:
             raw_words = [
-                variant for word in _words(node) for variant in brace_expand(word)
+                variant for word in literal_words for variant in brace_expand(word)
             ]
         except ValueError:
-            return (node.text or b"").decode()
+            # Unchecked alternatives must not fail open, but only a reader (or
+            # a command word that is itself a brace list) can reach a secret:
+            # an ordinary command with a big brace list is not refused.
+            names = {Path(word).name for word in _unwrap(literal_words)}
+            if names & (_READERS | {"sh"}) or "{" in (literal_words[:1] or [""])[0]:
+                return (node.text or b"").decode()
+            continue
         words = _unwrap(raw_words)
         if not words or Path(words[0]).name not in _READERS:
             continue

@@ -371,6 +371,114 @@ _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
 
 
 _BRACE_LIMIT = 512
+# An unmatched `{` costs a scan to the end of the word each, so refuse a word
+# with many of them or a very long one instead of timing the check out.
+_BRACE_OPEN_LIMIT = 64
+_BRACE_WORD_LIMIT = 16384
+
+# Private-use stand-ins for a `{`, `}` or `,` that bash does not treat as brace
+# syntax (quoted or backslash-escaped). Masking them before the word is dequoted
+# keeps the expander from reading them as delimiters, which bash does not.
+_MASK = {"{": "\ue000", "}": "\ue001", ",": "\ue002"}
+_UNMASK = str.maketrans({v: k for k, v in _MASK.items()})
+
+
+def _mask_quoted_braces(cmd: str) -> tuple[str, bool]:
+    """Mask quoted/escaped ``{ } ,`` in ``cmd``; also say if the scan is reliable.
+
+    A linear quote scanner: single quotes, double quotes with backslash escapes,
+    ``$'...'``, ``$"..."`` and backslash escapes. Constructs that change what
+    counts as quoted and that this scan does not model (a comment, a heredoc,
+    ``$(`` or a backtick inside double quotes, an unterminated quote) make the
+    result unreliable; the caller then also checks the unmasked reading.
+    """
+    out: list[str] = []
+    reliable = True
+    quote = ""  # "'" | '"' | "$'" for ANSI-C
+    i = 0
+    n = len(cmd)
+
+    def put(char: str) -> None:
+        out.append(_MASK.get(char, char))
+
+    while i < n:
+        char = cmd[i]
+        if quote == "'":
+            if char == "'":
+                quote = ""
+                out.append(char)
+            else:
+                put(char)
+        elif quote == "$'":
+            if char == "\\" and i + 1 < n:
+                out.append(char)
+                put(cmd[i + 1])
+                i += 1
+            elif char == "'":
+                quote = ""
+                out.append(char)
+            else:
+                put(char)
+        elif quote == '"':
+            if char == "\\" and i + 1 < n:
+                out.append(char)
+                put(cmd[i + 1])
+                i += 1
+            elif char == '"':
+                quote = ""
+                out.append(char)
+            else:
+                if char == "`" or (char == "$" and cmd[i + 1 : i + 2] == "("):
+                    reliable = False
+                put(char)
+        elif char == "\\" and i + 1 < n:
+            out.append(char)
+            put(cmd[i + 1])
+            i += 1
+        elif char == "'":
+            quote = "'"
+            out.append(char)
+        elif char == '"':
+            quote = '"'
+            out.append(char)
+        elif char == "$" and cmd[i + 1 : i + 2] == "'":
+            quote = "$'"
+            out.append("$'")
+            i += 1
+        elif char == "$" and cmd[i + 1 : i + 2] == '"':
+            quote = '"'
+            out.append('$"')
+            i += 1
+        elif char == "<" and cmd[i + 1 : i + 2] == "<":
+            reliable = False  # heredoc body is not shell words
+            out.append(char)
+        elif char == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|("):
+            reliable = False  # a comment may hold an unbalanced quote
+            out.append(char)
+        elif char == "$" and cmd[i + 1 : i + 2] == "{":
+            end = cmd.find("}", i)
+            if end < 0 or any(q in cmd[i:end] for q in "'\"\\"):
+                reliable = False
+            out.append(char)
+        else:
+            out.append(char)
+        i += 1
+    if quote:
+        reliable = False
+    return "".join(out), reliable
+
+
+# Commands that run a quoted argument as shell: its braces are unquoted in the
+# inner shell (`bash -c 'cat {a,.env}'`), so the quoted reading is not enough.
+_SCRIPT_RUNNERS = frozenset(
+    "sh bash dash zsh ksh fish eval su runuser script flock watch parallel xargs "
+    "ssh sudo doas env nice nohup timeout time busybox setsid stdbuf".split()
+)
+
+
+def _brace_expand_masked(word: str) -> list[str]:
+    """:func:`_brace_expand` on a masked word, with the masks removed again."""
+    return [variant.translate(_UNMASK) for variant in _brace_expand(word)]
 
 
 def _brace_expand(word: str) -> list[str]:
@@ -384,6 +492,10 @@ def _brace_expand(word: str) -> list[str]:
     unchecked partial results when the word or work budget is exceeded.
     Iterative to bound stack usage too.
     """
+    if "{" in word and (
+        len(word) > _BRACE_WORD_LIMIT or word.count("{") > _BRACE_OPEN_LIMIT
+    ):
+        raise ValueError("brace expansion exceeds inspection budget")
     pending = [word]
     dollar_braces = word.count("${")
     out: list[str] = []
@@ -461,6 +573,10 @@ def _brace_options(body: str) -> list[str] | None:
     lo, hi = (int(a), int(b)) if numeric else (ord(a), ord(b))
     step = (abs(int(increment)) or 1) if increment else 1
     if abs(hi - lo) // step + 1 > _BRACE_LIMIT:
+        if numeric:
+            # Digits cannot spell a secret path segment, so the ends stand in
+            # for the range (`for i in {1..1000}` is an ordinary loop).
+            return [a, b]
         raise ValueError("brace range exceeds inspection budget")
     direction = 1 if hi >= lo else -1
     values = range(lo, hi + direction, step * direction)
@@ -511,27 +627,39 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
     tokens = _lex_command(cmd)
 
     # Brace expansion is as static as the globs checked below:
-    # `cat ~/.{aws,x}/config` reads ~/.aws/config. Words are dequoted, so a
-    # quoted brace is expanded too: harmless unless a variant is a secret path.
-    for token in tokens:
-        if "{" not in token:
-            continue
-        try:
-            variants = _brace_expand(token)
-        except ValueError:
-            return token  # unchecked alternatives must never fail open
-        for variant in variants:
-            # An option carries its path after '=' (`--key=~/.{aws,x}/c`).
-            value = variant.split("=", 1)[-1] if variant.startswith("-") else variant
-            if (
-                variant != token
-                and value
-                and (
+    # `cat ~/.{aws,x}/config` reads ~/.aws/config. Only unquoted braces expand,
+    # so quoted and escaped ones are masked first (`cat ~/.{a,\\}}ws/config`
+    # reads ~/.aws/config, `-d '{"a":1,"b":2}'` expands nothing). Where the
+    # mask may be wrong (see _mask_quoted_braces) the unmasked reading is
+    # checked too, which can only over-block.
+    masked, reliable = _mask_quoted_braces(cmd)
+    reliable = reliable and not any(
+        t.rsplit("/", 1)[-1] in _SCRIPT_RUNNERS for t in tokens
+    )
+    readings = [masked]
+    if masked != cmd and not reliable:
+        readings.append(cmd)
+    for reading in readings:
+        for token in _lex_command(reading):
+            if "{" not in token:
+                continue
+            try:
+                variants = _brace_expand(token)
+            except ValueError:
+                return token.translate(_UNMASK)  # unchecked: never fail open
+            for variant in variants:
+                if variant == token:
+                    continue
+                variant = variant.translate(_UNMASK)
+                # An option carries its path after '=' (`--key=~/.{aws,x}/c`).
+                value = (
+                    variant.split("=", 1)[-1] if variant.startswith("-") else variant
+                )
+                if value and (
                     _is_secret_path(value, workspace)
                     or _links_to_secret(value, workspace)
-                )
-            ):
-                return token
+                ):
+                    return token.translate(_UNMASK)
 
     for operand, is_operand, after_option in _shell_words(tokens):
         token = operand.strip("'\"")
@@ -589,17 +717,19 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
     except OSError:
         base = None  # the process cwd was removed; keep the lexical scan
     # Words are dequoted, so `grep -r 'a{1,3}'` and `grep -r a{1,3}` look alike
-    # but differ in argv. Check the literal reading and the expanded one.
-    for expand in (lambda word: [word], _brace_expand):
+    # but differ in argv. Check the literal reading and the expanded ones.
+    passes = [(cmd, lambda word: [word])]
+    passes += [(reading, _brace_expand_masked) for reading in readings]
+    for text, expand in passes:
         if hit := find_secret_reach(
-            cmd,
+            text,
             _is_secret_path,
             _normalize_path_token,
             links_to_secret=lambda path: _spelling_links_to_secret(path, base),
             workspace=base,
             brace_expand=expand,
         ):
-            return hit
+            return hit.translate(_UNMASK)
     return None
 
 

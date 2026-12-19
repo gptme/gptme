@@ -294,11 +294,15 @@ def test_brace_expand():
     assert _brace_expand("{1..3..0}") == ["1", "2", "3"]
 
 
+def test_long_numeric_range_is_checked_by_its_ends():
+    # Digits cannot spell a secret path, so a huge range is not refused.
+    assert _brace_expand("x{1..1000000000000}") == ["x1", "x1000000000000"]
+
+
 @pytest.mark.parametrize(
     "word",
     [
         "{1..9}{1..9}{1..9}",
-        "{1..1000000000000}",
         "{" + ",".join("x" for _ in range(513)) + "}",
         "{1..1}" * 1000,
         "{" * 10000 + "x" + "}" * 10000,

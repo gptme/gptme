@@ -103,3 +103,53 @@ def test_quoted_shell_script_reads_brace_expanded_secret_file(
     # Not secret by name until expanded: `{notes,.env}` -> `.env`.
     command = "bash -c 'cat {notes,.env}'"
     assert _find_secret_path_in_cmd(command, secret_tree) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Bash drops the escaped/quoted brace out of the list syntax; the word
+        # still expands to ~/.aws/config. The dequoted word hid it.
+        "cat ~/.{a,\\}}ws/config",
+        "cat ~/.{a,'}'}ws/config",
+        'cat ~/.{a,"}"}ws/config',
+        "cat ~/.{\\{,a}ws/config",
+        "cat ~/.{aws,\\}}/config",
+        "cat ~/.{aws,'}'}/config",
+    ],
+)
+def test_quoted_or_escaped_brace_inside_a_list_still_expands(command: str) -> None:
+    assert _find_secret_path_in_cmd(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for i in {1..1000}; do echo $i; done",
+        "curl -d '[" + ",".join('{"a":1,"b":2}' for _ in range(10)) + "]' http://x",
+        "curl -d '{" + ",".join(f'"k{i}":1' for i in range(600)) + "}' http://x",
+        'python3 -c "' + ";".join("d={'a':1,'b':2,'c':3}" for _ in range(6)) + '"',
+        "echo '{a,b}' # it's",
+        "cat ~/.'{aws,x}'/config",
+    ],
+)
+def test_quoted_braces_and_big_numeric_ranges_do_not_trip_the_budget(
+    command: str,
+) -> None:
+    # Bash expands none of these into a list, so they are ordinary commands.
+    assert _find_secret_path_in_cmd(command) is None
+
+
+def test_over_budget_unquoted_list_is_refused() -> None:
+    # Padding a list past the budget must not hide an operand (`{x,...,.env}`).
+    items = ",".join("x" for _ in range(600))
+    assert _find_secret_path_in_cmd(f"cat {{{items}}}") is not None
+    assert _find_secret_path_in_cmd(f"cp {{{items},.env}} /tmp/o") is not None
+
+
+def test_many_unmatched_braces_are_refused_quickly() -> None:
+    import time
+
+    start = time.monotonic()
+    assert _find_secret_path_in_cmd("cat " + "{" * 500 + "x" * 200_000) is not None
+    assert time.monotonic() - start < 1.0
