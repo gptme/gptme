@@ -21,6 +21,13 @@ _LIMIT = 256
 # Names a command's globs may list after the entry budget runs out. Every
 # match is then checked (about 70us each), so this bounds the guard's latency.
 _NAME_LIMIT = 16384
+
+
+def word_names_a_path(word: str) -> bool:
+    """Whether ``word`` is shaped like a path operand, not a bare command word."""
+    return bool(re.search(r"[/~$]", word)) or word.startswith(".")
+
+
 _READERS = {
     "cat",
     "head",
@@ -1001,6 +1008,15 @@ def find_secret_reach(
             names = {Path(word).name for word in _unwrap(literal_words)}
             if names & (_READERS | {"sh"}) or "{" in (literal_words[:1] or [""])[0]:
                 return (node.text or b"").decode()
+            # Any command can open a path it is handed, so an over-budget word
+            # that names a path is refused whatever runs it
+            # (`curl -T ~/.{a..z}w{a..z}/config`).
+            for word in literal_words:
+                try:
+                    brace_expand(word)
+                except ValueError:
+                    if word_names_a_path(word):
+                        return (node.text or b"").decode()
             continue
         words = _unwrap(raw_words)
         if not words or Path(words[0]).name not in _READERS:

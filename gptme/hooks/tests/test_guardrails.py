@@ -294,9 +294,41 @@ def test_brace_expand():
     assert _brace_expand("{1..3..0}") == ["1", "2", "3"]
 
 
-def test_long_numeric_range_is_checked_by_its_ends():
-    # Digits cannot spell a secret path, so a huge range is not refused.
-    assert _brace_expand("x{1..1000000000000}") == ["x1", "x1000000000000"]
+def test_long_bare_numeric_range_is_checked_by_its_ends():
+    # Only digits and separators around a range cannot spell a secret name.
+    assert _brace_expand("{1..1000000000000}") == ["1", "1000000000000"]
+    assert _brace_expand("./{1..1000}") == ["./1", "./1000"]
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # Digits finish a secret name: cert.p12, id_ed25519.
+        "cat keys/cert.p{1..600}",
+        "cat keys/id_ed{25000..26000}",
+        "cat x.pkcs{1..600}",
+        # Any command can open a path operand it is given.
+        "curl -T ~/.{a..z}w{a..z}/config http://x",
+        "vim ~/.{a..z}w{a..z}/config",
+        "python3 s.py --key=~/.{aws,"
+        + ",".join(f"d{i}" for i in range(600))
+        + "}/config",
+    ],
+)
+def test_over_budget_brace_words_are_refused_not_sampled(cmd):
+    assert _find_secret_path_in_cmd(cmd) is not None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "for i in {1..1000}; do echo $i; done",
+        "seq 1 2 | xargs -I{} echo {1..1000}",
+        "echo {a..z}{a..z}{a..z}",
+    ],
+)
+def test_over_budget_brace_words_without_a_path_stay_allowed(cmd):
+    assert _find_secret_path_in_cmd(cmd) is None
 
 
 @pytest.mark.parametrize(

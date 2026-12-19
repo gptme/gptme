@@ -511,6 +511,10 @@ def _brace_expand_masked(word: str) -> list[str]:
     return [variant.translate(_UNMASK) for variant in _brace_expand(word)]
 
 
+# What may surround a numeric range whose ends stand in for it: digits and
+# separators only, so no spelling in the range can name a secret.
+_BARE_NUMERIC_WORD = re.compile(r"[0-9/._-]*")
+
 # Stands in for the `$` of a `${` the word already holds, so that any `${` a
 # variant still has afterwards was built by the expansion itself.
 _PARAM_DOLLAR = "\ue003"
@@ -548,13 +552,21 @@ def _brace_expand(word: str) -> list[str]:
             if open_at > 0 and word[open_at - 1] == _PARAM_DOLLAR:
                 start = close_at + 1
                 continue
-            options = _brace_options(word[open_at + 1 : close_at])
+            prefix, suffix = word[:open_at], word[close_at + 1 :]
+            try:
+                options = _brace_options(word[open_at + 1 : close_at])
+            except _NumericRangeBudget as exc:
+                # A bare range (`for i in {1..1000}`, `seq`-style words) has
+                # only digits around it, which cannot spell a secret name, so
+                # its ends stand in for it. Any other word is unchecked.
+                if not _BARE_NUMERIC_WORD.fullmatch(prefix + suffix):
+                    raise ValueError(str(exc)) from None
+                options = re.findall(r"-?[0-9]+", word[open_at + 1 : close_at])[:2]
             if options is None:
                 start = open_at + 1
                 continue
             if len(out) + len(pending) + len(options) > _BRACE_LIMIT:
                 raise ValueError("brace expansion exceeds inspection budget")
-            prefix, suffix = word[:open_at], word[close_at + 1 :]
             pending.extend(prefix + option + suffix for option in reversed(options))
             break
         else:
@@ -576,6 +588,10 @@ def _brace_close(word: str, open_at: int) -> int:
             if depth == 0:
                 return i
     return -1
+
+
+class _NumericRangeBudget(ValueError):
+    """A numeric ``{x..y}`` range too long to list."""
 
 
 def _brace_options(body: str) -> list[str] | None:
@@ -607,11 +623,10 @@ def _brace_options(body: str) -> list[str] | None:
     lo, hi = (int(a), int(b)) if numeric else (ord(a), ord(b))
     step = (abs(int(increment)) or 1) if increment else 1
     if abs(hi - lo) // step + 1 > _BRACE_LIMIT:
-        if numeric:
-            # Digits cannot spell a secret path segment, so the ends stand in
-            # for the range (`for i in {1..1000}` is an ordinary loop).
-            return [a, b]
-        raise ValueError("brace range exceeds inspection budget")
+        # Digits can finish a secret name (`cert.p{1..600}` reaches cert.p12),
+        # so only the caller, who sees the word around the range, may let the
+        # ends stand in for it.
+        raise _NumericRangeBudget("brace range exceeds inspection budget")
     direction = 1 if hi >= lo else -1
     values = range(lo, hi + direction, step * direction)
     if not numeric:
@@ -674,6 +689,8 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
         # shlex shares the scanner's blind spots, so also read the command with
         # its quote characters removed.
         readings += [cmd, re.sub(r"['\"\\]", "", cmd)]
+    from ._secret_reach import word_names_a_path
+
     has_reader = _may_read_files(tokens)
     for reading in readings:
         for token in _lex_command(reading):
@@ -682,8 +699,12 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
             try:
                 variants = _brace_expand(token)
             except ValueError:
-                if not has_reader:
-                    continue  # nothing here can print a file
+                # Nothing here can print a file, and the word names no path.
+                # Any command can still open a path it is given as an operand
+                # (`curl -T ~/.{a..z}w{a..z}/config`), so a path-shaped word is
+                # refused whatever runs it.
+                if not (has_reader or word_names_a_path(token)):
+                    continue
                 return token.translate(_UNMASK)  # unchecked: never fail open
             for variant in variants:
                 if variant == token:
