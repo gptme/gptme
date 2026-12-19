@@ -923,19 +923,30 @@ def format_msgs(
                     )
                     if isinstance(part, ToolCodeDisplay):
                         # Parse complete native JSON before clipping its display body.
-                        # Large arguments use bounded plain text instead of
-                        # passing unbounded strings to Rich.
-                        arguments = json.dumps(
-                            part.fallback
-                            if part.fallback is not None
-                            else part.arguments,
-                            ensure_ascii=False,
-                        )
-                        if len(arguments) + len(part.header) > min(
-                            _ECHO_MAX_LINE, part_budget
+                        # Fall back to bounded plain text only when a single rendered
+                        # line exceeds _ECHO_MAX_LINE or the total exceeds part_budget.
+                        if part.fallback is not None:
+                            arguments = json.dumps(
+                                part.fallback, indent=2, ensure_ascii=False
+                            )
+                        elif part.arguments:
+                            arguments = "arguments: " + json.dumps(
+                                part.arguments, ensure_ascii=False
+                            )
+                        else:
+                            arguments = ""
+                        if (
+                            len(arguments) + len(part.header) > part_budget
+                            or len(part.header) > _ECHO_MAX_LINE
+                            or any(
+                                len(line) > _ECHO_MAX_LINE
+                                for line in arguments.split("\n")
+                            )
                         ):
                             part = Text(
-                                part.header + "\n" + arguments + "\n" + part.code
+                                "\n".join(
+                                    s for s in (part.header, arguments, part.code) if s
+                                )
                             )
                         else:
                             part = dataclasses.replace(
