@@ -33,9 +33,12 @@ _RETURN_CODE_RE = re.compile(r"^Return code: (-?\d+)\s*$", re.MULTILINE)
 _OPEN_FENCE_RE = re.compile(r"^(`{3,})([^`\r\n]*)$")
 _CLOSE_FENCE_RE = re.compile(r"^(`{3,})[ \t]*$")
 _SHELL_BLOCK_RE = re.compile(
-    r"(?=^Ran (?:allowlisted )?command)",
+    r"(?=^(?:Ran (?:allowlisted )?command|Command (?:timed out|killed|interrupted)))",
     re.MULTILINE,
 )
+# Headers shell.py prints when the process did not exit on its own. These
+# results carry no "Return code:" line, so the header itself is the failure.
+_TERMINATED_RE = re.compile(r"^(Command (?:timed out|killed|interrupted)\b[^\n]*)")
 
 # First-line / body hints that a non-zero exit is a real failure, not grep.
 _ERROR_HINT_RE = re.compile(
@@ -87,6 +90,7 @@ def _is_tool_result(msg: Message) -> bool:
     content = msg.content or ""
     return (
         "Ran command" in content
+        or _SHELL_BLOCK_RE.search(content) is not None
         or "Error during execution" in content
         or "Error executing tool" in content
         or "Atomic patch aborted:" in content
@@ -213,7 +217,10 @@ def _shell_cause(block: str) -> str:
 
 
 def _clip(text: str) -> str:
-    text = " ".join(text.split())
+    # The reminder sits inside a <system_info> wrapper that hooks use for
+    # trusted notices; command output must not be able to close it. Only "<" is
+    # swapped: a tag needs it, and patch markers (">>>>>>> UPDATED") need ">".
+    text = " ".join(text.replace("<", "‹").split())
     if len(text) <= _MAX_LINE:
         return text
     return text[: _MAX_LINE - 1] + "…"
@@ -233,7 +240,11 @@ def _shell_return_code(block: str) -> int | None:
 
 def _iter_shell_blocks(content: str) -> list[str]:
     parts = _SHELL_BLOCK_RE.split(content)
-    return [part for part in parts if part.lstrip().startswith("Ran ")]
+    return [
+        part
+        for part in parts
+        if part.lstrip().startswith("Ran ") or _TERMINATED_RE.match(part.lstrip())
+    ]
 
 
 def _failures_in_message(msg: Message) -> list[str]:
@@ -259,6 +270,10 @@ def _failures_in_message(msg: Message) -> list[str]:
     if not blocks and _shell_return_code(content) is not None:
         blocks = [content]
     for block in blocks:
+        terminated = _TERMINATED_RE.match(block.lstrip())
+        if terminated:
+            summaries.append(_clip(terminated.group(1)))
+            continue
         code = _shell_return_code(block)
         if code is None or code == 0:
             continue
