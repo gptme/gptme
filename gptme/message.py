@@ -369,6 +369,8 @@ class MessageMetadata(TypedDict, total=False):
     # "denied": policy blocked execution; "failed": the tool raised.
     # Structured signals, never inferred from text.
     tool_status: Literal["denied", "failed"]
+    # Provenance for the GENERATION_PRE notice that a tool step failed (#6490).
+    failure_reminder: bool
     # which tool call produced this message: its index among the tool calls of
     # the preceding assistant message (set by execute_msg; not sent to models)
     tool_call: int

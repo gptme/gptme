@@ -173,6 +173,15 @@ Do not end with an offer to elaborate ("I can give you a patch if you want") or 
         else """Only claim what you actually ran. When asked to rehearse, test or verify a program end to end, run the real program or interface (e.g. start the process, drive it through a pseudo-terminal or its CLI, restart it from saved state) rather than re-implementing its logic in a script.
 If you could only check helper functions, simulate state by hand, or skip a step, say so plainly in your summary and list the parts that were not exercised. Do not call a task complete or "all passing" on the strength of tests that do not run the behaviour in question, and report discrepancies you notice (e.g. the program cannot do what the user asked). Do not write "Ran command" or command output yourself; wait for the system result."""
     )
+    # Applied uniformly (see #6490): a rejected patch and failed --srt commands
+    # were followed by a summary that claimed the file was regenerated.
+    failure_honesty_guidance = (
+        "If a patch was rejected or a command returned non-zero, say so. "
+        "Quote a generated file only after reading it back."
+        if compact
+        else """If a patch was rejected or a command returned a non-zero exit code, do not claim the change landed or that a file was written. Repair the failure or say that it did not succeed.
+Quote generated file contents only after reading the file back; do not invent command output."""
+    )
 
     # Determine which editing tools are active in this session.
     # Tool names are the registered .name values: "patch" (gptme/tools/patch.py)
@@ -350,10 +359,12 @@ Proceed directly with the most appropriate actions to complete the task.
         + "\n\n"
         + (interactive_prompt if interactive else non_interactive_prompt)
     )
-    # next_step_guidance and verification_guidance are applied uniformly even when
-    # a project overrides base_prompt, so these instructions are not silently dropped.
+    # next_step_guidance, verification_guidance and failure_honesty_guidance are
+    # applied uniformly even when a project overrides base_prompt, so these
+    # instructions are not silently dropped.
     full_prompt += "\n\n" + next_step_guidance
     full_prompt += "\n\n" + verification_guidance
+    full_prompt += "\n\n" + failure_honesty_guidance
     if (
         tool_format == "tool"
         and model_meta
