@@ -1284,6 +1284,33 @@ class TestResolveBlockEnd:
         content = "if (x) {\n    foo();\n}\nafter();\n"
         assert _resolve_block_end(content.splitlines(), 1) == 3
 
+    @pytest.mark.parametrize(
+        ("content", "expected"),
+        [
+            pytest.param(
+                "fn first<'a>(x: &'a str) -> &'a str {\n"
+                "    let y = x;\n"
+                "    y\n"
+                "}\n"
+                "\n"
+                "fn main() {}\n",
+                4,
+                id="rust-lifetimes",
+            ),
+            pytest.param(
+                "if (x) {\n    foo(); // done }\n}\nafter();\n",
+                3,
+                id="brace-in-slash-comment",
+            ),
+        ],
+    )
+    def test_brace_block_ignores_lifetimes_and_slash_comments(
+        self, content: str, expected: int
+    ):
+        # Apostrophes in Rust lifetimes are not string delimiters, and a ``}``
+        # in a ``//`` comment must not close the header's brace early.
+        assert _resolve_block_end(content.splitlines(), 1) == expected
+
 
 # ---------------------------------------------------------------------------
 # PUT N*: block-aware replace
@@ -1413,6 +1440,50 @@ class TestBlockReplace:
         ops = [HashlineOp(kind="block_replace", start=1, end=-1, text="x = 99")]
         result = _apply_operations(content, ops)
         assert result == "x = 99\ny = 2\n"
+
+    @pytest.mark.parametrize(
+        ("filename", "original", "replacement", "expected"),
+        [
+            pytest.param(
+                "lib.rs",
+                "fn first<'a>(x: &'a str) -> &'a str {\n"
+                "    let y = x;\n"
+                "    y\n"
+                "}\n"
+                "\n"
+                "fn main() {}\n",
+                "fn first<'a>(x: &'a str) -> &'a str {\n    x\n}\n",
+                "fn first<'a>(x: &'a str) -> &'a str {\n    x\n}\n\nfn main() {}\n",
+                id="rust-lifetimes",
+            ),
+            pytest.param(
+                "lib.js",
+                "function first() {\n    foo(); // done }\n}\n\nfunction main() {}\n",
+                "function first() {\n    return 1;\n}\n",
+                "function first() {\n    return 1;\n}\n\nfunction main() {}\n",
+                id="brace-in-slash-comment",
+            ),
+        ],
+    )
+    def test_execute_put_block_brace_languages(
+        self,
+        tmp_path: Path,
+        filename: str,
+        original: str,
+        replacement: str,
+        expected: str,
+    ):
+        # Regression: PUT N*: stopped before the closing brace once the header
+        # scan was thrown off by a Rust lifetime or a ``}`` in a // comment,
+        # leaving an orphan ``}`` and a broken file.
+        f = tmp_path / filename
+        f.write_text(original)
+        tag = store_snapshot(str(f.resolve()), original)
+        content = "".join(f"+{line}\n" for line in replacement.splitlines())
+        block = f"[{f.resolve()}#{tag}]\nPUT 1*:\n{content}"
+        msgs = _msgs(execute_hashline_edit(block, [str(f)], None))
+        assert "applied" in msgs[0].lower(), msgs
+        assert f.read_text() == expected
 
     def test_execute_put_block(self, tmp_path: Path):
         f = tmp_path / "example.py"
