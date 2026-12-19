@@ -353,6 +353,12 @@ def setup_config_from_cli(
         # Copy: the non-interactive 'complete' append below must not mutate
         # the saved config object.
         resolved_tool_allowlist = list(saved_tools)
+    else:
+        # Nothing chose the tools: delegation (if on) adds the subagent tool,
+        # which is off by default, to the default set.
+        from ..util.delegate import default_tools_with_subagent
+
+        resolved_tool_allowlist = default_tools_with_subagent()
 
     # A preset is "selected" if the allowlist is a literal preset name.
     # Preset names are now persisted verbatim (not expanded) so that resumed

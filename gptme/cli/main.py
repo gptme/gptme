@@ -30,6 +30,7 @@ from ..constants import MULTIPROMPT_SEPARATOR
 from ..dirs import get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
+from . import delegate_option as dopt
 from .completion import complete_model, complete_prompt, complete_tools
 from .fatal_error import (
     EXIT_AUTH_ERROR as EXIT_AUTH_ERROR,
@@ -154,6 +155,7 @@ class _DynamicHelpCommand(click.Command):
         return super().shell_complete(ctx, incomplete)
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        args = dopt.normalize_delegate_args(args, self)
         return parse_args_keeping_dash_text(self, ctx, args, self._parse_args)
 
     def _parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
@@ -319,10 +321,8 @@ def _validate_model_param(
 script_path = Path(os.path.realpath(__file__))
 _STDIN_PIPE_GRACE_PERIOD = 1.0
 
-# Sub-timeout used by the inner read loop in `_read_stdin` to disambiguate
-# "data ready" from "pipe fd is readable but write end is open and idle".
-# Tuned to 100ms — generous enough to bridge small producer gaps without
-# being so long that an idle pipe stalls the prompt for a noticeable beat.
+# `_read_stdin` inner-loop timeout: tells "data ready" from "write end open but idle".
+# 100ms bridges small producer gaps without a noticeable stall on an idle pipe.
 _STDIN_PIPE_INTER_CHUNK_TIMEOUT = 0.1
 
 
@@ -980,6 +980,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     envvar="GPTME_ALLOW_HOSTS",
     help="Comma-separated hostnames the agent may access via web tools (e.g. 'github.com,*.googleapis.com'). Default: unrestricted. Wildcard subdomains supported.",
 )
+@dopt.delegate_option
 def main(
     ctx: click.Context,
     prompts: list[str],
@@ -1167,6 +1168,7 @@ def main(
         # User explicitly provided empty list (e.g., no -t flags with multiple=True)
         tool_allowlist_str = None
 
+    tool_allowlist_str = dopt.delegate_tool_allowlist(tool_allowlist_str)
     _validate_custom_tool_paths(tool_allowlist_str)
 
     if not show_version:
@@ -1644,9 +1646,7 @@ def main(
     if prompt_system == "full-noexamples":
         os.environ["GPTME_NO_EXAMPLES"] = "1"
 
-    # Messages to (re-)apply *after* an existing conversation is loaded. These
-    # cannot ride on ``initial_msgs``: ``LogManager.load`` keeps the persisted
-    # history and discards ``initial_msgs`` when the log is non-empty.
+    # Messages to apply *after* an existing log loads (it discards ``initial_msgs``).
     resume_msgs: list[Message] | None = None
 
     if is_existing_conversation:

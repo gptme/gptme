@@ -84,6 +84,38 @@ class TestMaxConcurrent:
             "config max_concurrent=-1 must not raise into background threads"
         )
 
+    def test_project_cap_bounds_delegate(self, monkeypatch):
+        """A pinned project cap is a ceiling on ``--delegate``, never raised by it."""
+        monkeypatch.delenv("GPTME_SUBAGENT_MAX_CONCURRENT", raising=False)
+        monkeypatch.setenv("GPTME_DELEGATE", "3")
+        from unittest.mock import MagicMock, patch
+
+        mock_project = MagicMock()
+        mock_project.subagent.max_concurrent = 1
+        mock_config = MagicMock()
+        mock_config.project = mock_project
+        with patch("gptme.config.get_config", return_value=mock_config):
+            assert _max_concurrent() == 1
+        mock_project.subagent.max_concurrent = 4
+        monkeypatch.setenv("GPTME_DELEGATE", "2")
+        with patch("gptme.config.get_config", return_value=mock_config):
+            assert _max_concurrent() == 2  # lower --delegate is not raised to 4
+
+    def test_delegate_applies_without_project_config(self, monkeypatch):
+        monkeypatch.delenv("GPTME_SUBAGENT_MAX_CONCURRENT", raising=False)
+        monkeypatch.setenv("GPTME_DELEGATE", "3")
+        from unittest.mock import MagicMock, patch
+
+        mock_config = MagicMock()
+        mock_config.project = None
+        with patch("gptme.config.get_config", return_value=mock_config):
+            assert _max_concurrent() == 3
+
+    def test_explicit_env_beats_delegate(self, monkeypatch):
+        monkeypatch.setenv("GPTME_SUBAGENT_MAX_CONCURRENT", "2")
+        monkeypatch.setenv("GPTME_DELEGATE", "5")
+        assert _max_concurrent() == 2
+
 
 class TestGetSlotSem:
     def test_returns_bounded_semaphore(self):

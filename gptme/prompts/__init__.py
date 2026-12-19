@@ -17,6 +17,7 @@ from ..llm.models import get_recommended_model
 from ..message import CheckoutTrustMetadata, Message
 from ..tools import ToolFormat, ToolSpec, get_available_tools
 from ..util import document_prompt_function
+from ..util.delegate import delegation_prompt
 from ..util.tokens import len_tokens
 from ..util.workspace import workspace_scope
 
@@ -331,6 +332,14 @@ def _build_prompt_sections(
 
     if include_user_context and prompt != "none":
         core_sections.extend(_prompt_fragment_sections())
+
+    if delegation := delegation_prompt({t.name for t in tools}):
+        core_sections.append(
+            (
+                "prompt_delegation",
+                [Message("system", delegation)],
+            )
+        )
 
     dynamic_sections: list[tuple[str, list[Message]]] = []
     if prompt == "full" and not (is_selective and not include_tools):
