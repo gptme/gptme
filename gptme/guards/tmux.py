@@ -7,8 +7,8 @@ scratch server, kills the real one and every pane in it (2026-12-08 incident).
 
 Denied: ``kill-server`` (or an unambiguous prefix) without ``-L``/``-S``, or with
 one that still reaches the user's server, and ``pkill``/``killall`` (or ``pgrep``
-feeding ``kill``) for tmux without naming another socket. Out of scope: ``bash
--c``/``eval`` strings, ``kill $(pgrep tmux)``.
+feeding ``kill``, as ``kill $(pgrep tmux)`` or ``pgrep tmux | xargs kill``) for tmux
+without naming another socket. Out of scope: ``bash -c``/``eval`` strings.
 
 Ported from gptme-contrib's ``tmux-server-guard.py``.
 """
@@ -30,10 +30,8 @@ RULE = "tmux-kill-server"
 # [-L socket-name] [-S socket-path] [-T features].
 _TMUX_ARG_OPTS = frozenset("cfLST")
 _KILL_SERVER_PREFIX = "kill-ser"  # shortest unambiguous prefix of kill-server
-# `pkill`/`killall` naming tmux, for commands the tokenizer cannot parse.
-_PKILL_TMUX_FALLBACK = re.compile(
-    r"\b(?:pkill|killall)\b[^;&|\n]*\btmux", re.IGNORECASE
-)
+_PKILL_WORD = re.compile(r"\b(?:pkill|killall)\b", re.IGNORECASE)
+_TMUX_WORD = re.compile(r"\btmux", re.IGNORECASE)
 
 REASON = (
     "Blocked: this would kill the user's real tmux server (and every agent session in it). "
@@ -167,6 +165,19 @@ def _head(argv: Sequence[str]) -> tuple[str, list[str]]:
     return os.path.basename(args[0]), args[1:]
 
 
+def _spells_pkill_tmux(command: str) -> bool:
+    """``pkill``/``killall`` naming tmux, for commands the tokenizer cannot parse.
+
+    Looks at the first ``pkill`` of each simple command only. One regex over the
+    whole text rescans from every ``pkill`` and turns quadratic.
+    """
+    for segment in re.split(r"[;&|\n]", command):
+        kill = _PKILL_WORD.search(segment)
+        if kill and _TMUX_WORD.search(segment, kill.end()):
+            return True
+    return False
+
+
 def detect(command: str, tmux_env: str | None = None) -> str | None:
     """Return a deny reason if *command* would kill the user's tmux server.
 
@@ -183,7 +194,7 @@ def detect(command: str, tmux_env: str | None = None) -> str | None:
     tokens = tokenize(command)
     if tokens is None:  # unbalanced quoting: refuse if it spells the kill out
         spelled_out = _KILL_SERVER_PREFIX in command
-        return REASON if spelled_out or _PKILL_TMUX_FALLBACK.search(command) else None
+        return REASON if spelled_out or _spells_pkill_tmux(command) else None
     heads = [_head(argv) for argv in simple_commands(tokens)]
     for head, args in heads:
         if head == "tmux" and _tmux_kills_default_server(args, tmux_env):
