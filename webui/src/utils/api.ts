@@ -1169,17 +1169,18 @@ export class ApiClient {
       })
     );
 
-    const data = await response.json();
-
     if (!response.ok) {
-      // Try to extract error message from response body
-      if (isApiErrorResponse(data)) {
-        const apiError = normalizeApiError(data, response.status);
+      // Try to extract error message from response body (may be non-JSON, e.g. proxy HTML)
+      const errorData = await response.json().catch(() => null);
+      if (isApiErrorResponse(errorData)) {
+        const apiError = normalizeApiError(errorData, response.status);
         throw new ApiClientError(apiError.message, apiError.status, apiError);
       } else {
         throw new ApiClientError(`HTTP error! status: ${response.status}`, response.status);
       }
     }
+
+    const data = await response.json();
 
     // Check if the response is an error (for successful HTTP status but API error)
     if (isApiErrorResponse(data)) {
@@ -2764,14 +2765,15 @@ export class ApiClient {
       withLocalAddressSpace(uploadUrl, { method: 'POST', headers, body: formData })
     );
 
-    const data = await response.json();
     if (!response.ok) {
-      if (isApiErrorResponse(data)) {
-        const apiError = normalizeApiError(data, response.status);
+      const errorData = await response.json().catch(() => null);
+      if (isApiErrorResponse(errorData)) {
+        const apiError = normalizeApiError(errorData, response.status);
         throw new ApiClientError(apiError.message, apiError.status, apiError);
       }
       throw new ApiClientError(`Upload failed: ${response.status}`, response.status);
     }
+    const data = await response.json();
     return data;
   }
 
@@ -2809,15 +2811,16 @@ export class ApiClient {
         signal: options?.signal,
       })
     );
-    const data = await response.json();
     if (!response.ok) {
-      if (isApiErrorResponse(data)) {
-        const apiError = normalizeApiError(data, response.status);
+      const errorData = await response.json().catch(() => null);
+      if (isApiErrorResponse(errorData)) {
+        const apiError = normalizeApiError(errorData, response.status);
         throw new ApiClientError(apiError.message, apiError.status, apiError);
       }
       throw new ApiClientError(`Transcription failed: ${response.status}`, response.status);
     }
 
+    const data = await response.json();
     return data as AudioTranscriptionResponse;
   }
 
