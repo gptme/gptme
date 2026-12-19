@@ -251,6 +251,7 @@ class TestAutoIncludeLessonsHook:
             assert isinstance(messages[0], Message)
             assert "Body of Rebase" in messages[0].content
             assert "Body of Database" not in messages[0].content
+            assert "*Matched by: title/description text*" in messages[0].content
 
     def test_hook_limits_max_lessons(self, conversation_log, mock_config):
         """Test hook respects max lessons limit."""

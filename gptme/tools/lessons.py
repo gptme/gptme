@@ -675,11 +675,15 @@ def _auto_include_lessons(
     rendered_items: list[dict[str, Any]] = []
     for match in new_matches:
         lesson = match.lesson
+        n_keywords = sum(not m.startswith("bm25:") for m in match.matched_by)
+        reasons = [f"{n_keywords} keyword(s)"] if n_keywords else []
+        if n_keywords < len(match.matched_by):
+            reasons.append("title/description text")
         text = (
             f"\n## {lesson.title}\n"
             f"\n*Path: {lesson.path}*\n"
             f"\n*Category: {lesson.category}*\n"
-            f"\n*Matched by: {len(match.matched_by)} keyword(s)*\n"
+            f"\n*Matched by: {' + '.join(reasons) or '0 keyword(s)'}*\n"
             f"\n{lesson.body}\n"
         )
         content_parts.append(text)
