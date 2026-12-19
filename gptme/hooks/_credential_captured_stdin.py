@@ -225,10 +225,10 @@ def _last_stdin_redirect(redirects: "list[Node]") -> "Node | None":
                 table[int(digits)] = None  # `<&3-` moves: the source closes
         elif operator in {"<&-", ">&-"}:
             table[target] = None
-        elif operator == "<" and (source := _stdin_path_source(redirect)) is not None:
+        elif operator == "<" and (path_fd := _stdin_path_source(redirect)) is not None:
             # `< /dev/stdin` reopens what stdin already is, so the feed
             # survives; `< /dev/fd/3` copies fd 3. An unknown path keeps it.
-            table[target] = table.get(source if source >= 0 else target)
+            table[target] = table.get(path_fd if path_fd >= 0 else target)
         elif operator in {"<<<", "<<", "<<-", "<"}:
             table[target] = redirect
         else:  # `>`, `>>`, `<>`...: stdin (if it is fd 0) is no longer a capture
