@@ -11,7 +11,6 @@ from gptme.hooks._credential_output import credential_output_reason
         "sudo FOO=1 printenv",
         "sudo FOO=1 env",
         "sudo FOO=1 bash -x -c 'true $API_KEY'",
-        "doas FOO=1 printenv",
         "sudo -u root FOO=1 BAR=2 env",
         # sudo resumes option parsing after an assignment.
         "sudo FOO=1 -u root env",
@@ -22,6 +21,15 @@ from gptme.hooks._credential_output import credential_output_reason
         "sudo $'FOO=1' env",
         "sudo FOO=1 sudo BAR=1 env",
         "sudo FOO=1 nohup env",
+        # doas takes no assignments, and neither does sudo after `--`: there a
+        # word with a `=` is the command itself.
+        "doas a=b/printenv",
+        "doas ./a=b/env",
+        "doas -u root a=b/env -0",
+        "doas x=y/bash -x -c 'true $API_KEY'",
+        "echo env | doas a=b/sh",
+        "sudo -- a=b/printenv",
+        "sudo FOO=1 -- a=b/printenv",
     ],
 )
 def test_command_behind_sudo_assignments_is_refused(command: str) -> None:
