@@ -12,7 +12,7 @@ import logging
 import os
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import partial
 from itertools import islice
@@ -596,7 +596,11 @@ class GptmeAgent:
 
             result = await self._conn.request_permission(
                 session_id=session_id,
-                tool_call={"toolCallId": tool_call.tool_call_id},
+                tool_call={
+                    "toolCallId": tool_call.tool_call_id,
+                    "title": tool_call.title,
+                    "rawInput": tool_call.raw_input,
+                },
                 options=[opt.to_dict() for opt in options],
             )
 
@@ -706,6 +710,21 @@ class GptmeAgent:
             except Exception:
                 logger.debug("Failed to report tool call", exc_info=True)
 
+        # A progress preview can omit the target and truncate the command.
+        # Show the actual operation being confirmed, including nested calls.
+        tool_call = replace(
+            tool_call,
+            # Clients can merge permission requests into the original card.
+            # Keep its title stable and include the question with the inputs.
+            raw_input={
+                "tool": tool_use.tool,
+                "question": tool_use.confirmation_question,
+                "args": tool_use.args,
+                "kwargs": tool_use.kwargs,
+                "content": tool_use.content,
+                "header": tool_use.confirmation_header,
+            },
+        )
         try:
             allowed = send(
                 partial(self._request_tool_permission, session_id, tool_call),
@@ -1028,6 +1047,11 @@ class GptmeAgent:
             raise
         return injected_tools, session_clients
 
+    def _workspace_model(self, cwd: str | None) -> str | None:
+        """Resolve the same trusted project override for new and restored sessions."""
+        project = get_project_config(Path(cwd)) if cwd else None
+        return (project.env.get("MODEL") if project else None) or self._model
+
     async def new_session(
         self,
         cwd: str,
@@ -1062,23 +1086,12 @@ class GptmeAgent:
         if self._tools is not None:
             set_tools(self._tools)
 
+        session_model = self._workspace_model(cwd)
         base_tools = list(self._tools or get_tools())
         injected_tools, session_clients = await self._create_session_mcp_tools(
             mcp_servers
         )
         requested_session_tools = [*base_tools, *injected_tools]
-
-        # Resolve per-project model from gptme.toml in the session's cwd.
-        # Each Zed window may have its own project with a different MODEL in gptme.toml,
-        # so we check the project config and override the global model for this session.
-        session_model = self._model
-        if cwd:
-            project_cfg = get_project_config(Path(cwd))
-            if project_cfg and project_cfg.env.get("MODEL"):
-                session_model = project_cfg.env["MODEL"]
-                logger.info(
-                    f"ACP NewSession: using per-project model {session_model!r} from {cwd}/gptme.toml"
-                )
 
         logs_dir = get_logs_dir()
         session_id = generate_conversation_id(name=None, logs_dir=logs_dir)
@@ -1268,6 +1281,7 @@ class GptmeAgent:
                 session_id=session_id,
                 update=info_chunk,
                 source="gptme",
+                gptme_session_open="resumed" if resumed else "new",
             )
         except Exception as e:
             logger.debug("Failed to send session info notification: %s", e)
@@ -2183,6 +2197,13 @@ class GptmeAgent:
             or session_id in self._active_turns
             or session_id in self._active_commands
         ):
+            # A recovering client must distinguish a draining worker from a
+            # missing log. Preserve the normal null response for other clients.
+            meta = kwargs.get("gptme")
+            if isinstance(meta, dict) and meta.get("report_busy") is True:
+                from acp.schema import LoadSessionResponse
+
+                return LoadSessionResponse(field_meta={"gptme_session_busy": True})
             return None
         lock = self._session_load_locks.setdefault(session_id, asyncio.Lock())
         async with lock:
@@ -2260,6 +2281,10 @@ class GptmeAgent:
                 cwd = str(workspace) if workspace else None
             except Exception as e:
                 logger.debug("load_session: no ChatConfig for %s: %s", session_id, e)
+
+        # Cancellation clears the model along with the session. Reapply the
+        # workspace override before preparing tools or sending the open banner.
+        self._session_models.setdefault(session_id, self._workspace_model(cwd))
 
         # Raises like new_session() does: a host MCP server that cannot start
         # is a client configuration error, not a missing conversation.

@@ -1515,12 +1515,21 @@ class TestSessionPersistence:
         logfile.write_text(json.dumps(entry) + "\n")
 
         agent = GptmeAgent()
-
-        with patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path):
-            result = _run(agent.load_session(session_id="test-disk-modes"))
-
-        assert result is not None
-        assert result.modes is not None
+        agent._model = "global/default"
+        sid = session_dir.name
+        with (
+            patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+            patch("gptme.acp.agent.get_project_config") as project,
+        ):
+            project.return_value.env = {"MODEL": "mock/echo"}
+            result = _run(agent.load_session(session_id=sid, cwd=str(tmp_path)))
+            assert result is not None and result.modes is not None
+            # The TUI reopens this conversation after Ctrl+C clears agent state.
+            _run(agent.cancel(session_id=sid))
+            assert sid not in agent._session_models
+            _run(agent.load_session(session_id=sid, cwd=str(tmp_path)))
+            project.assert_called_with(tmp_path)
+            assert agent._session_models[sid] == "mock/echo"
 
 
 class TestBuildModesState:
@@ -4065,10 +4074,10 @@ class TestPromptToolPermission:
 
         assert ran == []
         request = agent._conn.request_permission.call_args.kwargs
-        reported_id = agent._conn.session_update.call_args_list[0].kwargs["update"][
-            "toolCallId"
-        ]
-        assert request["tool_call"] == {"toolCallId": reported_id}
+        reported = agent._conn.session_update.call_args_list[0].kwargs["update"]
+        assert request["tool_call"]["toolCallId"] == reported["toolCallId"]
+        assert request["tool_call"]["title"] == reported["title"]
+        assert request["tool_call"]["rawInput"]["tool"] == "guarded"
         assert self._statuses(agent) == ["in_progress", "failed"]
 
     def test_allowed_call_runs_and_completes(self, monkeypatch):
@@ -4219,10 +4228,10 @@ class TestPromptToolPermission:
 
         assert ran == []
         request = agent._conn.request_permission.call_args.kwargs
-        reported_id = agent._conn.session_update.call_args_list[0].kwargs["update"][
-            "toolCallId"
-        ]
-        assert request["tool_call"] == {"toolCallId": reported_id}
+        reported = agent._conn.session_update.call_args_list[0].kwargs["update"]
+        assert request["tool_call"]["toolCallId"] == reported["toolCallId"]
+        assert request["tool_call"]["title"] == reported["title"]
+        assert request["tool_call"]["rawInput"]["tool"] == "owner"
         assert self._statuses(agent) == ["in_progress", "failed"]
 
     def test_timed_out_permission_is_cancelled_without_caching_policy(
