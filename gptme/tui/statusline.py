@@ -134,7 +134,7 @@ def _run_statusline_darwin(command: str, payload: dict, cwd: Path) -> str | None
             setsid=True,
             setsigdef=[signal.SIGPIPE],
         )
-    except OSError as e:
+    except (OSError, NotImplementedError) as e:
         for fd in (in_r, in_w, out_r, out_w, err_r, err_w):
             with contextlib.suppress(OSError):
                 os.close(fd)
