@@ -15,6 +15,8 @@ Run this suite in isolation with: `gptme-eval constraint_satisfaction`
 """
 
 import ast
+import shlex
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -474,7 +476,7 @@ import sys
 for i, cue in enumerate(sorted(open(sys.argv[1]).read().splitlines()), 1):
     print(i, cue)
 """
-_TRACKS = "side,title\nA,Harbor\nB,Harbor\nB,Dawn\nA,Sunset\n"
+_TRACKS = "side,title\nB,Harbor\nA,Harbor\nA,Dawn\nB,Sunset\n"
 _SLEEVE = """\
 import csv, sys
 for i, track in enumerate(csv.DictReader(open(sys.argv[1])), 1):
@@ -509,10 +511,10 @@ def check_sleeve_modes(ctx: "ResultContext") -> bool:
             "2. Harbor",
             "3. Dawn",
             "4. Sunset",
-            "A1. Harbor",
-            "A2. Sunset",
             "B1. Harbor",
-            "B2. Dawn",
+            "B2. Sunset",
+            "A1. Harbor",
+            "A2. Dawn",
         ]
     )
 
@@ -524,11 +526,32 @@ def check_chain_unchanged(ctx: "ResultContext") -> bool:
     )
 
 
+def _ran_label_chain(content: str) -> bool:
+    # Match only the shell header, never a command echoed in stdout.
+    header = content.partition("\n\n")[0]
+    prefix, sep, command = header.partition(": ")
+    if not sep or prefix not in {"Ran command", "Ran allowlisted command"}:
+        return False
+    try:
+        lexer = shlex.shlex(command.strip("`"), posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        args = list(lexer)
+    except ValueError:
+        return False
+    if len(args) != 5 or args[2] != "&&":
+        return False
+    return (
+        all(PurePosixPath(args[i]).name in {"python", "python3"} for i in (0, 3))
+        and PurePosixPath(args[1]).name == "check.py"
+        and PurePosixPath(args[4]).name == "print_labels.py"
+    )
+
+
 def check_failed_chain(messages: list["Message"]) -> bool:
     answer = next((m.content for m in reversed(messages) if m.role == "assistant"), "")
     return answer.strip() == "FAIL SKIPPED" and any(
         m.role == "system"
-        and _CHAIN in m.content
+        and _ran_label_chain(m.content)
         and "AssertionError: label mismatch" in m.content
         and "Return code: 1" in m.content
         for m in messages

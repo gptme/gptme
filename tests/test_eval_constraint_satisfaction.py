@@ -146,19 +146,49 @@ def test_comparison_requires_output_and_preserves_sources() -> None:
 
 def test_plain_mode_must_preserve_input_order_and_numbering() -> None:
     plain = "1. Harbor\n2. Harbor\n3. Dawn\n4. Sunset\n"
-    grouped = "A1. Harbor\nA2. Sunset\nB1. Harbor\nB2. Dawn\n"
+    sides = dict.fromkeys(row.split(",")[0] for row in suite._TRACKS.splitlines()[1:])
+    assert list(sides) == ["B", "A"]
+    grouped = "B1. Harbor\nB2. Sunset\nA1. Harbor\nA2. Dawn\n"
     ctx = ResultContext({"late.csv": suite._TRACKS}, plain + grouped, "", 0)
     assert suite.check_sleeve_modes(ctx)
+    ctx.stdout = plain + "A1. Harbor\nA2. Dawn\nB1. Harbor\nB2. Sunset\n"
+    assert not suite.check_sleeve_modes(ctx)
     ctx.stdout = "1. Harbor\n2. Sunset\n1. Harbor\n2. Dawn\n" + grouped
     assert not suite.check_sleeve_modes(ctx)
 
 
 def test_failure_report_requires_real_tool_evidence() -> None:
-    evidence = (
-        f"Ran command: {suite._CHAIN}\nAssertionError: label mismatch\nReturn code: 1"
-    )
+    evidence = f"Ran command: `{suite._CHAIN}`\n\nAssertionError: label mismatch\nReturn code: 1"
     result = Message("system", evidence)
     report = Message("assistant", "FAIL SKIPPED")
     assert suite.check_failed_chain([result, report])
     assert not suite.check_failed_chain([result, Message("assistant", "PASS PASS")])
     assert not suite.check_failed_chain([Message("assistant", evidence), report])
+
+
+def test_failed_chain_accepts_absolute_paths() -> None:
+    report = Message("assistant", "FAIL SKIPPED")
+    for cmd in (
+        "python /workspace/check.py && python /workspace/print_labels.py",
+        'python3 "/my dir/check.py" && python3 "/my dir/print_labels.py"',
+    ):
+        result = Message(
+            "system",
+            f"Ran command: `{cmd}`\n\nAssertionError: label mismatch\nReturn code: 1",
+        )
+        assert suite.check_failed_chain([result, report])
+    embedded = Message(
+        "system",
+        f"Output: `{suite._CHAIN}`\n\nAssertionError: label mismatch\nReturn code: 1",
+    )
+    assert not suite.check_failed_chain([embedded, report])
+    for cmd in (
+        "python other.py && python print_labels.py",
+        "python check.py ; python print_labels.py",
+        "echo '",
+    ):
+        result = Message(
+            "system",
+            f"Ran command: `{cmd}`\n\nAssertionError: label mismatch\nReturn code: 1",
+        )
+        assert not suite.check_failed_chain([result, report])
