@@ -105,6 +105,14 @@ def test_ansi_c_control_escape_consumes_an_escaped_backslash():
     assert _decode_ansi_c(r"a\c\\b") == "a\x1cb"
 
 
+@pytest.mark.parametrize("ch", ["À", "à", "Ā", "Ѐ", "é"])
+def test_ansi_c_control_escape_before_non_ascii_does_not_hide_a_command(ch):
+    # Bash masks only the first UTF-8 byte (`\\cÀ` is 03 80), so the script is
+    # not empty and `env` runs. Masking the code point would fake a NUL.
+    command = f"bash -c $'\\c{ch};env' $'\\''"
+    assert credential_output_reason(command) is not None
+
+
 @pytest.mark.parametrize("tail", ["0;env", "x00;env"])
 def test_ansi_c_escaped_backslash_after_control_does_not_hide_a_command(tail):
     # Bash makes the script 0x1c + tail, so `env` runs. A decoder that reads the

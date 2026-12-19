@@ -81,8 +81,11 @@ def _split_words(node: "Node") -> list[str] | None:
         return words
     # shlex does not know `$'...'`, where `\\'` is a quote character rather
     # than a terminator. Spell each one out as the plain word bash makes of it.
-    edits = [(s, e, b"") for s, e in removed] + ansi_c_edits(node, removed, start)
-    return split(edits)
+    try:
+        ansi_edits = ansi_c_edits(node, removed, start)
+    except _UnsplittableWord:
+        return None
+    return split([(s, e, b"") for s, e in removed] + ansi_edits)
 
 
 _ANSI_C_ESCAPES = {
@@ -95,6 +98,10 @@ _ANSI_C_ESCAPE = re.compile(
 )
 
 
+class _UnsplittableWord(ValueError):
+    """A `$'..'` word whose bash decoding we refuse to emulate (fail closed)."""
+
+
 def _decode_ansi_c(body: str) -> str:
     """The text bash makes of `$'body'`, e.g. `\\'` is a quote character.
 
@@ -105,6 +112,10 @@ def _decode_ansi_c(body: str) -> str:
     def one(m: "re.Match[str]") -> str:
         hex_, u4, u8, octal, control, other = m.groups()
         if control is not None:
+            if not control.isascii():
+                # Bash masks only the first UTF-8 byte; `ord() & 0x1F` would mask
+                # the whole code point and can fake a NUL. Refuse, don't emulate.
+                raise _UnsplittableWord(m.group(0))
             return "\x7f" if control == "?" else chr(ord(control[0]) & 0x1F)
         if other is not None:
             return _ANSI_C_ESCAPES.get(other, m.group(0))
