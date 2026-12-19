@@ -2067,3 +2067,54 @@ def test_csh_set_lines_do_not_decode_the_rest_of_the_script():
     _SliceSpy.longest = 0
     assert csh_statement_args_at(source, 0) == ["set", "x", "=", "1"]
     assert _SliceSpy.longest <= 4096
+
+
+# Words tree-sitter folds into a redirect are still the command's arguments.
+@pytest.mark.parametrize(
+    "command",
+    [
+        'echo env | eval 2>&1 "$(cat)"',
+        "bash 2>&1 -c env",
+        "bash &>/dev/null -c env",
+        "bash <<< x 2>&1 -c env",
+        "bash <<< x < f -c env",
+        "bash 3<&0 -c env",
+        "bash <<EOF -c env\nx\nEOF\n",
+    ],
+)
+def test_words_after_a_redirect_are_still_arguments(command):
+    assert credential_output_reason(command) is not None
+
+
+# Captured stdin handed to any command that runs its stdin as code.
+@pytest.mark.parametrize(
+    "command",
+    [
+        'echo env | source /dev/stdin <<< "$(cat)"',
+        'echo env | . /dev/stdin <<< "$(cat)"',
+        'echo env | sudo -s <<< "$(cat)"',
+        'echo env | bash -c bash <<< "$(cat)"',
+        'echo env | bash <<< "$(cat)" {fd}>/dev/null',
+        "echo env | bash {fd}<&0",
+        # A body that will not split must not hide the captured feed.
+        "echo env | bash -s $'a\\'b' <<EOF\n$(cat)\nEOF\n",
+        "echo env | bash $'\\'' <<EOF\n$(cat)\nEOF\n",
+    ],
+)
+def test_captured_stdin_run_as_code_through_any_runner(command):
+    assert credential_output_reason(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <<EOF > f\nx\nEOF\n",
+        'grep x <<< "$y"',
+        "python - <<EOF\nprint(1)\nEOF\n",
+        "echo hi > f foo",
+        "ls 2>&1 -la",
+        "echo x | bash <<'EOF'\n$(cat)\nEOF\n",
+    ],
+)
+def test_redirect_words_do_not_add_false_positives(command):
+    assert credential_output_reason(command) is None

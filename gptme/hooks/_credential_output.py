@@ -18,6 +18,7 @@ from ._credential_captured_stdin import (
     _redirect_spans,
     captured_redirect_reason,
     captured_stdin_reason,
+    hoisted_operands,
     last_command_piped,
 )
 from ._credential_shells import (
@@ -93,13 +94,23 @@ _ASSIGNMENTS_BEFORE_HEREDOC = re.compile(
 )
 
 
+# `{fd}` before a redirect operator: bash allocates a descriptor for it, and
+# tree-sitter reads it as an argument (`bash {fd}<&0`).
+_FD_NAME = re.compile(rb"\{[A-Za-z_]\w*\}")
+
+
 def _glued_descriptors(node: "Node") -> list[tuple[int, int]]:
     """Spans of descriptors that tree-sitter parsed as arguments.
 
     `bash 0< f` gives `bash` an argument `0`, which would look like a script
     (and `env 0< f` like a command). The shell runs `bash` with no argument.
     """
-    numbers = [c for c in node.children if c.type == "number"]
+    numbers = [
+        c
+        for c in node.children
+        if c.type == "number"
+        or (c.type == "concatenation" and _FD_NAME.fullmatch(c.text or b""))
+    ]
     if not numbers:
         return []
     root = node
@@ -125,8 +136,22 @@ def _is_stdin_path(path: str) -> bool:
 _DYNAMIC_PATH = re.compile(r"[$`*?\[{]")
 
 
+def _hoisted_words(redirects: list["Node"]) -> list[str]:
+    """Argv words tree-sitter folded into a hoisted redirect (`bash 2>&1 -c env`)."""
+    text = b" ".join(c.text or b"" for c in hoisted_operands(redirects)).decode()
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
 def _words(node: "Node") -> list[str]:
     """Read literal argv after leading assignment nodes, preserving quoted args."""
+    return _split_words(node) or []
+
+
+def _split_words(node: "Node") -> list[str] | None:
+    """`_words`, but None when the text will not split (`$'a\\'b'`)."""
     # Slice from the name first: a redirect can precede it (`<<<env bash`).
     name = node.child_by_field_name("name")
     start = name.start_byte if name is not None else node.start_byte
@@ -141,7 +166,7 @@ def _words(node: "Node") -> list[str]:
     try:
         return shlex.split(text.decode())
     except ValueError:
-        return []
+        return None
 
 
 # Wrappers that run their operand as a command. Each maps option words that
@@ -1856,7 +1881,7 @@ def credential_output_reason(
             if name and name.text == b"BASH_XTRACEFD":
                 return _REASON
         if node.type in {"command", "declaration_command"}:
-            raw_words = _words(node)
+            raw_words = [*_words(node), *_hoisted_words(redirects)]
             if shell == "fish":
                 glued = source[node.end_byte : node.end_byte + 1] == b"("
                 raw_words = fish_command_words(raw_words, _ASSIGNMENT, glued)
@@ -1920,7 +1945,20 @@ def credential_output_reason(
                 redirected[(body.start_byte, body.end_byte, body.type)] = [
                     c for c in node.named_children if c.type.endswith("_redirect")
                 ]
-            words = _unwrap(_words(body)) if body else []
+            redirect_nodes = [
+                c for c in node.named_children if c.type.endswith("_redirect")
+            ]
+            body_words = _split_words(body) if body else []
+            if body_words is None:
+                # Fail closed: a body that will not split cannot be told from
+                # a shell, so check the feed it reads as if it were one.
+                body_words = ["bash"]
+            raw_words = [*body_words, *_hoisted_words(redirect_nodes)]
+            words = _unwrap(raw_words)
+            if body_piped and (
+                reason := captured_redirect_reason(node, raw_words, body_piped)
+            ):
+                return reason
             if words and PurePosixPath(words[0]).name in _SHELLS:
                 child_shell = PurePosixPath(words[0]).name
                 _, _, stdin_code = _shell_options(child_shell, words[1:])

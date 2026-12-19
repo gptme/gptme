@@ -116,6 +116,28 @@ def _redirect_spans(node: "Node") -> list[tuple[int, int]]:
     ]
 
 
+def hoisted_operands(redirects: "list[Node]") -> "list[Node]":
+    """Argv words tree-sitter folded into a redirect, in source order.
+
+    `bash 2>&1 -c env` parses as the command `bash` plus a file redirect with
+    destinations `1`, `-c`, `env`: every destination after the first is an
+    argument of the command. A heredoc likewise keeps the words after its
+    delimiter (`bash <<EOF -c env`).
+    """
+    found: list[Node] = []
+    for redirect in redirects:
+        if redirect.type == "file_redirect":
+            targets = [
+                c
+                for c in redirect.named_children
+                if c.type not in {"file_descriptor", "ERROR"}
+            ]
+            found += targets[1:]
+        elif redirect.type == "heredoc_redirect":
+            found += redirect.children_by_field_name("argument")
+    return sorted(found, key=lambda c: c.start_byte)
+
+
 def _redirect_operator(redirect: "Node") -> str:
     """The redirect operator: `<<<`, `<&`, `<`, `>&-`... without any descriptor."""
     return next((c.type for c in redirect.children if c.type != "file_descriptor"), "")
@@ -276,10 +298,15 @@ def _statement_copies_stdin(node: "Node") -> bool:
     return False
 
 
-def _captured(node: "Node") -> list[tuple[int, int, bytes]]:
-    """Substitutions in a command that capture the stdin the command inherited."""
+def _captured(
+    node: "Node", extra: "list[Node] | None" = None
+) -> list[tuple[int, int, bytes]]:
+    """Substitutions in a command that capture the stdin the command inherited.
+
+    ``extra`` are operands tree-sitter folded into a hoisted redirect.
+    """
     found: list[tuple[int, int, bytes]] = []
-    pending = list(node.named_children)
+    pending = [*node.named_children, *(extra or [])]
     while pending:
         child = pending.pop()
         if child.type == "function_definition":
@@ -346,9 +373,15 @@ def _ansi_c_strings(
 
 
 def _words_with_markers(
-    node: "Node", captured: list[tuple[int, int, bytes]]
+    node: "Node",
+    captured: list[tuple[int, int, bytes]],
+    operands: "list[Node] | None" = None,
 ) -> list[str] | None:
-    """`_words` with the captured substitutions replaced by their markers."""
+    """`_words` with the captured substitutions replaced by their markers.
+
+    ``operands`` are argv words folded into a hoisted redirect; they follow the
+    command's own words.
+    """
     from ._credential_output import _glued_descriptors, _redirect_spans
 
     name = node.child_by_field_name("name")
@@ -368,6 +401,16 @@ def _words_with_markers(
         if edit_end <= start:
             continue
         text = text[: edit_start - start] + replacement + text[edit_end - start :]
+    for operand in operands or []:
+        piece = operand.text or b""
+        for edit_start, edit_end, replacement in sorted(captured, reverse=True):
+            if operand.start_byte <= edit_start and edit_end <= operand.end_byte:
+                piece = (
+                    piece[: edit_start - operand.start_byte]
+                    + replacement
+                    + piece[edit_end - operand.start_byte :]
+                )
+        text += b" " + piece
     try:
         # What still will not split is refused.
         return shlex.split(text.decode())
@@ -433,24 +476,26 @@ def _tab_stripped_heredoc_captures(redirect: "Node") -> bool:
 
 
 def captured_into_shell_stdin(redirects: "list[Node]", words: list[str]) -> bool:
-    """Whether a here-string or heredoc feeds piped, captured text to a shell.
+    """Whether a here-string or heredoc feeds piped, captured text to a command
+    that runs its stdin as code.
 
     `echo env | bash <<< "$(cat)"` expands `$(cat)` against the piped stdin,
     then hands the result to `bash` on its own stdin, where it runs as code.
     ``words`` are the command's words with redirects removed; ``redirects``
     are its redirect nodes. A quoted heredoc delimiter has no substitutions,
-    so nothing is captured there.
+    so nothing is captured there. What counts as running stdin is the same
+    question as for a plain pipe, so ask it: `source /dev/stdin`, `sudo -s`
+    and `bash -c bash` all qualify.
     """
-    from ._credential_output import _SHELLS, _shell_options, _unwrap
+    from ._credential_output import credential_output_reason
 
     feed = _last_stdin_redirect(redirects)
     if feed is None or not (_captured(feed) or _tab_stripped_heredoc_captures(feed)):
         return False
-    words = _unwrap(words)
-    if not words or PurePosixPath(words[0]).name not in _SHELLS:
-        return False
-    _, _, stdin_code = _shell_options(PurePosixPath(words[0]).name, words[1:])
-    return stdin_code is True
+    return (
+        bool(words)
+        and credential_output_reason(shlex.join(words), 1, piped=True) is not None
+    )
 
 
 def captured_redirect_reason(node: "Node", words: list[str], piped: bool) -> str | None:
@@ -468,10 +513,11 @@ def captured_stdin_reason(
     instead of this command; they still apply to it in source order, so a
     later stdin redirect there can override this command's own here-string.
     """
-    captured = _captured(node)
+    operands = hoisted_operands(hoisted or [])
+    captured = _captured(node, operands)
     if not captured:
         return None
-    words = _words_with_markers(node, captured)
+    words = _words_with_markers(node, captured, operands)
     if words is None or _is_code(words):
         return REASON
     redirects = [c for c in node.named_children if c.type.endswith("_redirect")]
