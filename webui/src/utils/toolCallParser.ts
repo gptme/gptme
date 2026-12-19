@@ -33,7 +33,7 @@ export function isKnownTool(name: string): boolean {
  * Every core gptme tool name (`name=` of each ToolSpec in gptme/tools/).
  * Native `@name(call_id): {` headers are specific enough to accept any of
  * them, whereas fence detection keeps the shorter allowlist above so a
- * ```read or ```form example in prose stays an ordinary code block.
+ * ```todo or ```memory example in prose stays an ordinary code block.
  */
 const CORE_TOOL_NAMES = new Set([
   'append',
