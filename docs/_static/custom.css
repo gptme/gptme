@@ -22,8 +22,10 @@ table.genindextable td a {
 .bd-article table.wide-comparison {
   font-size: 0.9em;
 }
-/* System fonts vary by reader (the docs use system-ui), and with wider fallbacks such as DejaVu Sans the
-   9 header words still need ~38 px more than the column. Tighter cell padding fits every font tested. */
+/* The body font is self-hosted Inter (see the gptme.org look section below); before it loads, or if it
+   fails, readers get the fallback stack, and with wider fallbacks such as DejaVu Sans the 9 header words
+   need ~38 px more than the column. Tighter cell padding fits every font tested, Inter included (the
+   table fits its column at 1024, 1280 and 1440 px). */
 .bd-article table.wide-comparison :is(td, th) {
   padding-left: 0.35rem;
   padding-right: 0.35rem;
