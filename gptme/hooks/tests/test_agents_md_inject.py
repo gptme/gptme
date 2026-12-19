@@ -501,6 +501,10 @@ def test_startup_instructions_dedup_after_log_reload(
                 prompt="short",
                 interactive=False,
                 workspace=workspace,
+                # A replacement prompt without workspace context supersedes the
+                # startup instructions, so the hook must re-inject them.
+                context_mode="selective",
+                context_include=[],
                 include_user_context=False,
                 prompt_generation="replacement",
             )
