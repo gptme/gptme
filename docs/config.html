@@ -287,6 +287,7 @@
 <li class="toctree-l1"><a class="reference internal" href="plugins.html">Plugin System</a></li>
 <li class="toctree-l1"><a class="reference internal" href="custom_tool.html">Custom Tools</a></li>
 <li class="toctree-l1"><a class="reference internal" href="hooks.html">Hooks</a></li>
+<li class="toctree-l1"><a class="reference internal" href="guards.html">Command Guards</a></li>
 <li class="toctree-l1"><a class="reference internal" href="mcp.html">MCP</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Developer Guide</span></p>
@@ -1041,6 +1042,7 @@ the files they point at. See <a class="reference internal" href="security.html">
 <span class="n">enabled</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"my_project_plugin"</span><span class="p">]</span>
 </pre></div>
 </div>
+<p>Omit <code class="docutils literal notranslate"><span class="pre">enabled</span></code> to load all discovered plugins. <code class="docutils literal notranslate"><span class="pre">enabled</span> <span class="pre">=</span> <span class="pre">[]</span></code> loads none. See <a class="reference internal" href="plugins.html"><span class="doc">Plugin System</span></a>.</p>
 </li>
 <li><p><code class="docutils literal notranslate"><span class="pre">agent</span></code>, a dictionary for agent-specific settings. This is primarily used by autonomous agents like gptme-bob. Example:</p>
 <div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[agent]</span>

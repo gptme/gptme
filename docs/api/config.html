@@ -287,6 +287,7 @@
 <li class="toctree-l1"><a class="reference internal" href="../plugins.html">Plugin System</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../custom_tool.html">Custom Tools</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../hooks.html">Hooks</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../guards.html">Command Guards</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../mcp.html">MCP</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Developer Guide</span></p>
@@ -625,6 +626,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.config.Config.get_plugin_config"><code class="docutils literal notranslate"><span class="pre">Config.get_plugin_config()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.config.Config.get_script_hooks"><code class="docutils literal notranslate"><span class="pre">Config.get_script_hooks()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.config.Config.mcp"><code class="docutils literal notranslate"><span class="pre">Config.mcp</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.config.Config.plugins_disabled"><code class="docutils literal notranslate"><span class="pre">Config.plugins_disabled()</span></code></a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.config.ContextConfig"><code class="docutils literal notranslate"><span class="pre">ContextConfig</span></code></a><ul class="pst-show_toc_level nav section-nav flex-column">
@@ -902,12 +904,15 @@ process default for THINKING_EFFORT, below runtime env_overrides only.</p>
 project-level <code class="docutils literal notranslate"><span class="pre">[plugins]</span></code> (from gptme.toml). User paths are
 <code class="docutils literal notranslate"><span class="pre">~</span></code>/absolute (or expanduser-resolved); project paths resolve against
 the workspace when relative. Returns <code class="docutils literal notranslate"><span class="pre">(paths,</span> <span class="pre">enabled)</span></code>.</p>
-<p>The <code class="docutils literal notranslate"><span class="pre">enabled</span></code> allowlist is the <strong>union</strong> of the user and project lists
-(empty =&gt; <code class="docutils literal notranslate"><span class="pre">None</span></code>, meaning all discovered plugins are enabled). The
+<p>The <code class="docutils literal notranslate"><span class="pre">enabled</span></code> allowlist is the <strong>union</strong> of the user and project lists. The
 union is intentionally restrictive: a global allowlist set by the user
 also constrains plugins discovered from project paths, so a project
 cannot silently load plugins the user hasn’t opted into. To allow a
 project’s plugins under a user allowlist, add them to either list.</p>
+<p>A layer that omits <code class="docutils literal notranslate"><span class="pre">enabled</span></code> adds no constraint; if both omit it the
+allowlist is <code class="docutils literal notranslate"><span class="pre">None</span></code> (“all plugins”). <code class="docutils literal notranslate"><span class="pre">enabled</span> <span class="pre">=</span> <span class="pre">[]</span></code> is an allowlist
+with nothing in it, so <code class="docutils literal notranslate"><span class="pre">[]</span></code> is returned (“no plugins”) unless the
+other layer names some.</p>
 </dd></dl>
 
 <dl class="py method">
@@ -923,6 +928,12 @@ project’s plugins under a user allowlist, add them to either list.</p>
 <p>Chat-layer servers still win on identity (name, command, url, enabled),
 but secret env/headers for a matching user/project server are taken
 from that global layer so key rotation applies to leftover snapshots.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="gptme.config.Config.plugins_disabled">
+<span class="sig-name descname"><span class="pre">plugins_disabled</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span></span><a class="headerlink" href="#gptme.config.Config.plugins_disabled" title="Link to this definition">#</a></dt>
+<dd><p>True if the effective allowlist is empty (<code class="docutils literal notranslate"><span class="pre">[plugins]</span> <span class="pre">enabled</span> <span class="pre">=</span> <span class="pre">[]</span></code>).</p>
 </dd></dl>
 
 </dd></dl>
@@ -1092,7 +1103,7 @@ own scoped keys (e.g. <code class="docutils literal notranslate"><span class="pr
 <dd><p>Configuration for the plugin system.</p>
 <dl class="py method">
 <dt class="sig sig-object py" id="gptme.config.PluginsConfig.__init__">
-<span class="sig-name descname"><span class="pre">__init__</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">paths:</span> <span class="pre">list[str]</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">enabled:</span> <span class="pre">list[str]</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span></span><a class="headerlink" href="#gptme.config.PluginsConfig.__init__" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">__init__</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">paths:</span> <span class="pre">list[str]</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">enabled:</span> <span class="pre">list[str]</span> <span class="pre">|</span> <span class="pre">None</span> <span class="pre">=</span> <span class="pre">None</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span></span><a class="headerlink" href="#gptme.config.PluginsConfig.__init__" title="Link to this definition">#</a></dt>
 <dd></dd></dl>
 
 </dd></dl>
@@ -1504,6 +1515,7 @@ Use for secrets (API keys) that should not be in the shared config.</p></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.config.Config.get_plugin_config"><code class="docutils literal notranslate"><span class="pre">Config.get_plugin_config()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.config.Config.get_script_hooks"><code class="docutils literal notranslate"><span class="pre">Config.get_script_hooks()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.config.Config.mcp"><code class="docutils literal notranslate"><span class="pre">Config.mcp</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.config.Config.plugins_disabled"><code class="docutils literal notranslate"><span class="pre">Config.plugins_disabled()</span></code></a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.config.ContextConfig"><code class="docutils literal notranslate"><span class="pre">ContextConfig</span></code></a><ul class="pst-show_toc_level nav section-nav flex-column">

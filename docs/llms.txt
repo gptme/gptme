@@ -105,6 +105,7 @@
 - [Plugin System](https://gptme.org/docs/_sources/plugins.rst)
 - [Custom Tools](https://gptme.org/docs/_sources/custom_tool.rst)
 - [Hooks](https://gptme.org/docs/_sources/hooks.rst)
+- [Command Guards](https://gptme.org/docs/_sources/guards.rst)
 - [MCP](https://gptme.org/docs/_sources/mcp.rst)
 - [Contributing](https://gptme.org/docs/_sources/contributing.rst)
 - [PR lifecycle](https://gptme.org/docs/_sources/pr-lifecycle.rst)

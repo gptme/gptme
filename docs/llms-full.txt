@@ -83,6 +83,7 @@ Where to start
    plugins
    custom_tool
    hooks
+   guards
    mcp
 
 .. toctree::
@@ -3762,6 +3763,8 @@ This file currently supports a few options:
       [plugins]
       paths = ["./plugins", "~/.config/gptme/plugins"]
       enabled = ["my_project_plugin"]
+
+  Omit ``enabled`` to load all discovered plugins. ``enabled = []`` loads none. See :doc:`plugins`.
 
 - ``agent``, a dictionary for agent-specific settings. This is primarily used by autonomous agents like gptme-bob. Example:
 
@@ -14315,8 +14318,24 @@ Plugins can be configured at two levels:
        "./plugins",  # Project-local plugins
    ]
 
-   # Optional: only enable specific plugins (empty = all discovered)
+   # Optional: only enable specific plugins
+   # (omit to load all discovered plugins, [] to load none)
    enabled = ["my_plugin", "another_plugin"]
+
+.. note::
+
+   Leave ``enabled`` out to load **all** discovered plugins. ``enabled = []``
+   loads **none**. ``paths = []`` does not turn plugins off: plugins from
+   installed packages are still loaded.
+
+   The user and project lists are combined, so a trusted project that lists
+   plugins can load them even if your user config has ``enabled = []``.
+
+   Up to gptme 0.39, ``enabled = []`` meant all plugins, and gptme wrote
+   ``paths = []`` and ``enabled = []`` into new ``config.toml`` files
+   (``gptme-agent create`` did the same in ``gptme.toml``). If a config has those
+   lines, remove ``enabled`` to keep loading all plugins.
+   gptme logs a warning while both lines are present.
 
 Project-level plugin paths are relative to the workspace root.
 
@@ -15755,8 +15774,12 @@ scope-escape, write-storm and novel-host blocks reach every tool, including
 ``browser`` and ``gh``. Its denials carry the ``[policy-block]`` marker, and the
 block budget counts them through the ``Tool execution denied:`` wrapper.
 
+.. _guardrails-hook:
+
 Built-in Credential-Output Policy
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The same hooks also run the :doc:`command guards <guards>` (tmux server, gh quoting) on shell text.
 
 The built-in ``guardrails`` hooks (priority 200) also recognize obvious
 credential-output shell commands. Like its existing destructive-command and
@@ -16181,6 +16204,103 @@ See Also
 - :doc:`tools` - Tool system documentation
 - :doc:`config` - Configuration options
 - `Issue #156 <https://github.com/gptme/gptme/issues/156>`_ - Original feature request
+
+
+:audience: developer
+
+Command Guards
+==============
+
+``gptme.guards`` judges a shell command before it runs, for gptme and for other
+agent harnesses. The rules catch common mistakes. They are **not a sandbox**:
+tmux or gh hidden behind ``bash -c``, ``eval`` or an alias is out of scope.
+
+Rules
+-----
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - Rule id
+     - Denies
+   * - ``tmux-kill-server``
+     - ``tmux kill-server`` without ``-L``/``-S`` (or with one that still reaches
+       your server), and ``pkill``/``killall`` of tmux. ``TMUX_TMPDIR`` does not
+       help, because ``$TMUX`` takes precedence over it.
+   * - ``gh-body-quoting``
+     - ``gh`` commands whose text the shell would expand, and ``gh`` commands
+       using redirections, substitutions or wrappers. Use single quotes or
+       ``--body-file``.
+
+Inside gptme
+------------
+
+These rules are part of the :ref:`guardrail hook <guardrails-hook>`, so
+``GPTME_GUARDRAILS`` selects ``shadow`` (default, log only), ``enforce`` or
+``off``. gptme also applies its destructive-command, secret-path and
+credential-output rules. Those are **not yet** part of ``gptme.guards``, so
+other harnesses do not get them.
+
+Other harnesses
+---------------
+
+``gptme-util guard check --format claude|codex|agy`` reads the harness's
+PreToolUse JSON on stdin and answers in its format. It always enforces: wiring
+it up is the opt-in.
+
+Claude Code (``~/.claude/settings.json``):
+
+.. code-block:: json
+
+   {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+     {"type": "command", "command": "gptme-util guard check --format claude"}
+   ]}]}}
+
+Codex (``~/.codex/hooks.json``; approve the hook with ``/hooks`` before it runs):
+
+.. code-block:: json
+
+   {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+     {"type": "command", "command": "gptme-util guard check --format codex"}
+   ]}]}}
+
+Codex does not support asking for approval from a hook, so ``ask`` decisions are
+sent as ``deny``.
+
+Antigravity (``~/.gemini/config/hooks.json`` or ``.agents/hooks.json``):
+
+.. code-block:: json
+
+   {"command-guard": {"PreToolUse": [{"matcher": "run_command", "hooks": [
+     {"type": "command", "command": "gptme-util guard check --format agy"}
+   ]}]}}
+
+Use an absolute path to ``gptme-util`` if the harness does not share your
+``PATH``. A hook that cannot start does not block anything.
+
+Adding rules
+------------
+
+Agent-specific policy belongs in your own package. Register a rule through the
+``gptme.guards`` entry-point group:
+
+.. code-block:: toml
+
+   [project.entry-points."gptme.guards"]
+   no-force-push = "my_agent.guards:no_force_push"
+
+.. code-block:: python
+
+   from gptme.guards import Decision
+
+   def no_force_push(command, cwd, env):
+       if "push --force" in command:
+           return Decision("deny", "Use --force-with-lease.", "no-force-push")
+       return None
+
+A rule that raises denies the command. A plugin that fails to load is logged and
+skipped. Keep rules import-light: they run on every shell command.
 
 
 :audience: power-user
@@ -22584,7 +22704,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 351,569 source lines · 524,241 test lines · generated 2026-12-19T19:16:39+00:00
+Profile: **monorepo** · 354,176 source lines · 526,428 test lines · generated 2026-12-19T19:26:08+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22601,16 +22721,16 @@ Counts exclude prose and configuration files.
 | 3,315 | `webui/src/utils/api.ts` | Web UI | 31 |
 | 3,133 | `gptme/tools/subagent/api.py` | Tools | 38 |
 | 2,967 | `gptme/tools/computer.py` | Tools | 4 |
-| 2,781 | `gptme/cli/doctor.py` | Core | 18 |
+| 2,793 | `gptme/cli/doctor.py` | Core | 19 |
 | 2,651 | `gptme/tools/shell_background.py` | Tools | 25 |
 | 2,638 | `gptme/acp/agent.py` | Core | 20 |
 | 2,385 | `gptme/tools/subagent/execution.py` | Tools | 35 |
 | 2,311 | `gptme/llm/llm_anthropic.py` | LLM | 36 |
-| 2,305 | `gptme/cli/util.py` | Core | 22 |
+| 2,307 | `gptme/cli/util.py` | Core | 23 |
 
 # Over threshold
 
-- **≥ 1,500 lines** (45): `gptme/server/api_v2.py` (6,143), `gptme/tui/app.py` (5,925), `gptme/tools/shell.py` (4,415), `gptme/server/session_step.py` (4,075), `gptme/logmanager/manager.py` (3,729), `gptme/llm/llm_openai.py` (3,679), `webui/src/utils/api.ts` (3,315), `gptme/tools/subagent/api.py` (3,133), `gptme/tools/computer.py` (2,967), `gptme/cli/doctor.py` (2,781), `gptme/tools/shell_background.py` (2,651), `gptme/acp/agent.py` (2,638), `gptme/tools/subagent/execution.py` (2,385), `gptme/llm/llm_anthropic.py` (2,311), `gptme/cli/util.py` (2,305), `gptme/cli/cmd_computer.py` (2,192), `gptme/cli/main.py` (1,999), `gptme/server/api_v2_sessions.py` (1,999), `gptme/tools/mcp_adapter.py` (1,999), `webui/src/hooks/useConversation.ts` (1,999), `gptme/chat.py` (1,998), `gptme/hooks/_credential_output.py` (1,998), `webui/src/components/ChatInput.tsx` (1,998), `gptme/codeblock.py` (1,997), `webui/src/utils/smd.js` (1,979), `gptme/config/user.py` (1,976), `gptme/mcp/imports.py` (1,965), `gptme/util/gh.py` (1,905), `gptme/tools/base.py` (1,891), `gptme/tools/autocompact/resume.py` (1,860), `gptme/server/openapi_docs.py` (1,681), `tauri/src-tauri/src/lib.rs` (1,671), `gptme/hooks/workspace_agents.py` (1,643), `gptme/mcp/client.py` (1,630), `gptme/tools/browser.py` (1,606), `gptme/tools/_browser_playwright.py` (1,584), `gptme/tools/python.py` (1,558), `gptme/tools/subagent/batch.py` (1,552), `gptme/llm/__init__.py` (1,539), `gptme/util/context.py` (1,538), `webui/src/components/ConversationContent.tsx` (1,537), `gptme/eval/leaderboard.py` (1,531), `gptme/util/review.py` (1,514), `gptme/tools/__init__.py` (1,508), `gptme/tools/gh.py` (1,504)
+- **≥ 1,500 lines** (45): `gptme/server/api_v2.py` (6,143), `gptme/tui/app.py` (5,925), `gptme/tools/shell.py` (4,415), `gptme/server/session_step.py` (4,075), `gptme/logmanager/manager.py` (3,729), `gptme/llm/llm_openai.py` (3,679), `webui/src/utils/api.ts` (3,315), `gptme/tools/subagent/api.py` (3,133), `gptme/tools/computer.py` (2,967), `gptme/cli/doctor.py` (2,793), `gptme/tools/shell_background.py` (2,651), `gptme/acp/agent.py` (2,638), `gptme/tools/subagent/execution.py` (2,385), `gptme/llm/llm_anthropic.py` (2,311), `gptme/cli/util.py` (2,307), `gptme/cli/cmd_computer.py` (2,192), `gptme/cli/main.py` (1,999), `gptme/server/api_v2_sessions.py` (1,999), `gptme/tools/mcp_adapter.py` (1,999), `webui/src/hooks/useConversation.ts` (1,999), `gptme/chat.py` (1,998), `gptme/hooks/_credential_output.py` (1,998), `webui/src/components/ChatInput.tsx` (1,998), `gptme/codeblock.py` (1,997), `webui/src/utils/smd.js` (1,979), `gptme/config/user.py` (1,977), `gptme/mcp/imports.py` (1,965), `gptme/util/gh.py` (1,905), `gptme/tools/base.py` (1,891), `gptme/tools/autocompact/resume.py` (1,860), `gptme/server/openapi_docs.py` (1,681), `tauri/src-tauri/src/lib.rs` (1,671), `gptme/hooks/workspace_agents.py` (1,643), `gptme/mcp/client.py` (1,630), `gptme/tools/browser.py` (1,606), `gptme/tools/_browser_playwright.py` (1,584), `gptme/tools/python.py` (1,558), `gptme/tools/subagent/batch.py` (1,552), `gptme/llm/__init__.py` (1,539), `gptme/util/context.py` (1,538), `webui/src/components/ConversationContent.tsx` (1,537), `gptme/eval/leaderboard.py` (1,531), `gptme/util/review.py` (1,514), `gptme/tools/__init__.py` (1,508), `gptme/tools/gh.py` (1,504)
 - **≥ 3,000 lines** (8): `gptme/server/api_v2.py` (6,143), `gptme/tui/app.py` (5,925), `gptme/tools/shell.py` (4,415), `gptme/server/session_step.py` (4,075), `gptme/logmanager/manager.py` (3,729), `gptme/llm/llm_openai.py` (3,679), `webui/src/utils/api.ts` (3,315), `gptme/tools/subagent/api.py` (3,133)
 
 # Hotspots (size × churn)
@@ -22630,25 +22750,25 @@ Counts exclude prose and configuration files.
 | 14057 | 2,311 | 36 | `gptme/llm/llm_anthropic.py` |
 | 13518 | 2,651 | 25 | `gptme/tools/shell_background.py` |
 | 12636 | 1,998 | 39 | `gptme/chat.py` |
-| 12122 | 2,781 | 18 | `gptme/cli/doctor.py` |
+| 12491 | 2,793 | 19 | `gptme/cli/doctor.py` |
 | 12089 | 2,638 | 20 | `gptme/acp/agent.py` |
 
 # By group
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 128,723 | 11,660 | 8% | 2026-12-19 |
+| Core | 130,435 | 11,660 | 8% | 2026-12-19 |
 | Tools | 65,803 | 0 | 0% | 2026-12-19 |
-| Web UI | 58,619 | 58,701 | 50% | 2026-12-19 |
+| Web UI | 59,354 | 59,195 | 50% | 2026-12-19 |
 | Eval | 33,105 | 153 | 0% | 2026-12-14 |
-| Server | 28,879 | 0 | 0% | 2026-12-19 |
-| LLM | 17,798 | 0 | 0% | 2026-12-19 |
+| Server | 29,034 | 0 | 0% | 2026-12-19 |
+| LLM | 17,803 | 0 | 0% | 2026-12-19 |
 | scripts | 11,297 | 0 | 0% | 2026-12-19 |
 | Desktop | 3,386 | 267 | 7% | 2026-12-19 |
 | site | 3,281 | 130 | 4% | 2026-12-19 |
 | docs | 590 | 0 | 0% | 2026-12-19 |
 | .github | 88 | 0 | 0% | 2026-12-19 |
-| Tests | 0 | 453,330 | 100% | 2026-12-19 |
+| Tests | 0 | 455,023 | 100% | 2026-12-19 |
 
 # Trend (weekly git samples)
 
@@ -22661,7 +22781,7 @@ Counts exclude prose and configuration files.
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
-| 2026-W51 | 5d67ac9768 | 351,569 | 524,241 | `gptme/server/api_v2.py` (6,143) |
+| 2026-W51 | db3c71aaa5 | 354,176 | 526,428 | `gptme/server/api_v2.py` (6,143) |
 
 
    :parser: myst_parser.parsers.docutils_

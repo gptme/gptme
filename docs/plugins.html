@@ -287,6 +287,7 @@
 <li class="toctree-l1 current active"><a class="current reference internal" href="#">Plugin System</a></li>
 <li class="toctree-l1"><a class="reference internal" href="custom_tool.html">Custom Tools</a></li>
 <li class="toctree-l1"><a class="reference internal" href="hooks.html">Hooks</a></li>
+<li class="toctree-l1"><a class="reference internal" href="guards.html">Command Guards</a></li>
 <li class="toctree-l1"><a class="reference internal" href="mcp.html">MCP</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Developer Guide</span></p>
@@ -683,9 +684,23 @@
 <span class="w">    </span><span class="s2">"./plugins"</span><span class="p">,</span><span class="w">  </span><span class="c1"># Project-local plugins</span>
 <span class="p">]</span>
 
-<span class="c1"># Optional: only enable specific plugins (empty = all discovered)</span>
+<span class="c1"># Optional: only enable specific plugins</span>
+<span class="c1"># (omit to load all discovered plugins, [] to load none)</span>
 <span class="n">enabled</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"my_plugin"</span><span class="p">,</span><span class="w"> </span><span class="s2">"another_plugin"</span><span class="p">]</span>
 </pre></div>
+</div>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>Leave <code class="docutils literal notranslate"><span class="pre">enabled</span></code> out to load <strong>all</strong> discovered plugins. <code class="docutils literal notranslate"><span class="pre">enabled</span> <span class="pre">=</span> <span class="pre">[]</span></code>
+loads <strong>none</strong>. <code class="docutils literal notranslate"><span class="pre">paths</span> <span class="pre">=</span> <span class="pre">[]</span></code> does not turn plugins off: plugins from
+installed packages are still loaded.</p>
+<p>The user and project lists are combined, so a trusted project that lists
+plugins can load them even if your user config has <code class="docutils literal notranslate"><span class="pre">enabled</span> <span class="pre">=</span> <span class="pre">[]</span></code>.</p>
+<p>Up to gptme 0.39, <code class="docutils literal notranslate"><span class="pre">enabled</span> <span class="pre">=</span> <span class="pre">[]</span></code> meant all plugins, and gptme wrote
+<code class="docutils literal notranslate"><span class="pre">paths</span> <span class="pre">=</span> <span class="pre">[]</span></code> and <code class="docutils literal notranslate"><span class="pre">enabled</span> <span class="pre">=</span> <span class="pre">[]</span></code> into new <code class="docutils literal notranslate"><span class="pre">config.toml</span></code> files
+(<code class="docutils literal notranslate"><span class="pre">gptme-agent</span> <span class="pre">create</span></code> did the same in <code class="docutils literal notranslate"><span class="pre">gptme.toml</span></code>). If a config has those
+lines, remove <code class="docutils literal notranslate"><span class="pre">enabled</span></code> to keep loading all plugins.
+gptme logs a warning while both lines are present.</p>
 </div>
 <p>Project-level plugin paths are relative to the workspace root.</p>
 <p>Plugin-owned config lives under <code class="docutils literal notranslate"><span class="pre">[plugin.&lt;name&gt;]</span></code>. For example:</p>

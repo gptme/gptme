@@ -61,7 +61,7 @@
     <link rel="icon" href="_static/logo.png"/>
     <link rel="index" title="Index" href="genindex.html" />
     <link rel="search" title="Search" href="search.html" />
-    <link rel="next" title="MCP" href="mcp.html" />
+    <link rel="next" title="Command Guards" href="guards.html" />
     <link rel="prev" title="Custom Tools" href="custom_tool.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
@@ -287,6 +287,7 @@
 <li class="toctree-l1"><a class="reference internal" href="plugins.html">Plugin System</a></li>
 <li class="toctree-l1"><a class="reference internal" href="custom_tool.html">Custom Tools</a></li>
 <li class="toctree-l1 current active"><a class="current reference internal" href="#">Hooks</a></li>
+<li class="toctree-l1"><a class="reference internal" href="guards.html">Command Guards</a></li>
 <li class="toctree-l1"><a class="reference internal" href="mcp.html">MCP</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Developer Guide</span></p>
@@ -1013,7 +1014,8 @@ scope-escape, write-storm and novel-host blocks reach every tool, including
 block budget counts them through the <code class="docutils literal notranslate"><span class="pre">Tool</span> <span class="pre">execution</span> <span class="pre">denied:</span></code> wrapper.</p>
 </section>
 <section id="built-in-credential-output-policy">
-<h3>Built-in Credential-Output Policy<a class="headerlink" href="#built-in-credential-output-policy" title="Link to this heading">#</a></h3>
+<span id="guardrails-hook"></span><h3>Built-in Credential-Output Policy<a class="headerlink" href="#built-in-credential-output-policy" title="Link to this heading">#</a></h3>
+<p>The same hooks also run the <a class="reference internal" href="guards.html"><span class="doc">command guards</span></a> (tmux server, gh quoting) on shell text.</p>
 <p>The built-in <code class="docutils literal notranslate"><span class="pre">guardrails</span></code> hooks (priority 200) also recognize obvious
 credential-output shell commands. Like its existing destructive-command and
 shell secret-path rules, it follows <code class="docutils literal notranslate"><span class="pre">GPTME_GUARDRAILS</span></code>: <code class="docutils literal notranslate"><span class="pre">shadow</span></code> (default)
@@ -1465,11 +1467,11 @@ If not provided, defaults will be loaded from env/config.</p></li>
       </div>
     </a>
     <a class="right-next"
-       href="mcp.html"
+       href="guards.html"
        title="next page">
       <div class="prev-next-info">
         <p class="prev-next-subtitle">next</p>
-        <p class="prev-next-title">MCP</p>
+        <p class="prev-next-title">Command Guards</p>
       </div>
       <i class="fa-solid fa-angle-right"></i>
     </a>
