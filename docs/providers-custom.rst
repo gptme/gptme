@@ -191,6 +191,9 @@ vLLM and OpenAI-compatible servers
 
 Any server exposing ``/v1/chat/completions`` works with the ``local/`` prefix or a
 named ``[[providers]]`` entry.
+On Apple Silicon, MLX-based servers such as
+`Rapid-MLX <https://github.com/raullenchai/Rapid-MLX>`_ expose the same interface
+(``rapid-mlx serve <model>`` listens on ``http://localhost:8000/v1``).
 
 **Example (vLLM):**
 
