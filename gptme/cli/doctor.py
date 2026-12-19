@@ -2050,7 +2050,7 @@ def _check_folder_plugins(
             )
             continue
         try:
-            discovered = discover_plugins([search_path])
+            discovered = discover_plugins([search_path], config=_doctor_config())
         except Exception as exc:
             results.append(
                 CheckResult(
@@ -2239,6 +2239,18 @@ def _check_plugins(verbose: bool = False) -> list[CheckResult]:
 
     results: list[CheckResult] = []
     plugin_paths, enabled = _doctor_config().get_plugin_config()
+    if enabled == []:
+        results.append(
+            CheckResult(
+                name="Plugin: config",
+                status=CheckStatus.OK,
+                message=(
+                    "All plugins disabled by plugins.enabled = [] "
+                    "(remove the `enabled` line to load all)"
+                ),
+            )
+        )
+        return results
     enabled_normalized = (
         {_normalize(name) for name in enabled} if enabled is not None else None
     )

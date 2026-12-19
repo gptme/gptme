@@ -52,6 +52,7 @@ def test_broken_folder_plugin_tool_does_not_crash_tool_discovery(
         "gptme.tools.save" if key == "TOOL_MODULES" else default
     )
     cfg.get_plugin_config.return_value = ([broken_plugin_dir], None)
+    cfg.plugins_disabled.return_value = False
 
     with (
         caplog.at_level(logging.ERROR, logger="gptme.tools"),

@@ -28,6 +28,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from ..config import Config
+
 logger = logging.getLogger(__name__)
 
 # Cache for discovered plugins to avoid repeated discovery
@@ -69,7 +71,9 @@ class Plugin:
     command_modules: list[str] = field(default_factory=list)
 
 
-def discover_plugins(plugin_paths: list[Path]) -> list[Plugin]:
+def discover_plugins(
+    plugin_paths: list[Path], *, config: Config | None = None
+) -> list[Plugin]:
     """
     Discover plugins from the given search paths with smart src/ layout detection.
 
@@ -86,10 +90,18 @@ def discover_plugins(plugin_paths: list[Path]) -> list[Plugin]:
 
     Args:
         plugin_paths: List of paths to search for plugins
+        config: Effective configuration, or the global config if omitted
 
     Returns:
         List of discovered Plugin instances
     """
+    # Loading a plugin dir prepends to sys.path, so the off switch has to stop
+    # here: an allowlist applied to the results would be too late.
+    from ..config import get_config
+
+    if (config if config is not None else get_config()).plugins_disabled():
+        return []
+
     # Check cache first (keyed by resolved paths)
     cache_key = tuple(p.resolve() for p in plugin_paths)
     if cache_key in _plugin_cache:
@@ -326,9 +338,9 @@ def _enabled_matcher(enabled_plugins: list[str] | None) -> Callable[[str], bool]
 
     Folder plugins are matched like entry-point plugins: hyphen/underscore and
     case differences are ignored (see :func:`~gptme.plugins.plugin.normalize_plugin_name`).
-    An empty or missing allowlist enables every plugin, as before.
+    ``None`` enables every plugin, an empty allowlist enables none.
     """
-    if not enabled_plugins:
+    if enabled_plugins is None:
         return lambda name: True
     normalized = {normalize_plugin_name(n) for n in enabled_plugins}
     return lambda name: normalize_plugin_name(name) in normalized
