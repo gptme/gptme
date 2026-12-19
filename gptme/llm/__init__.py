@@ -590,7 +590,14 @@ def _reply_after_hooks(
         raise
     # gptme/gptme#6522: the non-streaming reply gets the same stripping as a
     # streamed one, so invented results never become part of the conversation.
-    response = strip_hallucinated_tool_results(response) or response
+    cleaned_response = strip_hallucinated_tool_results(response)
+    if cleaned_response != response:
+        if not cleaned_response.strip():
+            # Only invented result framing: an empty reply, not a result.
+            err = EmptyStreamError(model, metadata, received_output=True)
+            mark_llm_reply_origin(err)
+            raise err
+        response = cleaned_response
     if not json_mode and not is_output_quiet():
         rprint(" " * shutil.get_terminal_size().columns, end="\r")
         rprint(f"{prompt_assistant(agent_name)}: ", end="")

@@ -123,6 +123,12 @@ def strip_hallucinated_tool_results(content: str, *, streaming: bool = False) ->
     """
     if "Ran command:" not in content and "Ran allowlisted command:" not in content:
         return content
+    # Only markdown tool calls are fences; XML/tool-call formats carry the
+    # same text as file content.
+    from .tools import get_tool_format
+
+    if get_tool_format() != "markdown":
+        return content
     lines = content.split("\n")
     # Fence structure is read over the reply without its reasoning, and over
     # the whole text so a later fence can confirm an example inside a block.

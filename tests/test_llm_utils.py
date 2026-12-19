@@ -2287,3 +2287,37 @@ def test_reply_non_streaming_strips_ran_command(monkeypatch):
         None,
     )
     assert result.content == "```shell\nls\n```"
+
+
+def test_reply_non_streaming_only_ran_command_is_empty_error(monkeypatch):
+    """A non-streamed reply that is only invented results is an empty reply (#6522)."""
+    from gptme.llm import EmptyStreamError, _reply_after_hooks
+    from gptme.message import Message
+
+    monkeypatch.setattr("gptme.llm.init_llm", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "gptme.llm._chat_complete",
+        lambda *a, **k: ("Ran command: `ls`\nfoo\n", {}),
+    )
+    with pytest.raises(EmptyStreamError):
+        _reply_after_hooks(
+            [Message("user", "hi")],
+            "openai/gpt-4o-mini",
+            False,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+
+
+def test_strip_hallucinated_results_skips_xml_tool_format(monkeypatch):
+    """XML tool calls keep a 'Ran command:' body line: not fences (#6522)."""
+    from gptme._codeblock_fences import strip_hallucinated_tool_results
+
+    monkeypatch.setattr("gptme.tools.get_tool_format", lambda: "xml")
+    text = '<tool-use>\n<save path="a.md">\nRan command: ls\n</save>\n</tool-use>\n'
+    assert strip_hallucinated_tool_results(text) == text
