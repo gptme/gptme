@@ -3740,10 +3740,68 @@ class TestPromptToolCallOutcomes:
         okay_id, boom_id = call_ids
         assert events == [
             (okay_id, "in_progress"),
-            (boom_id, "in_progress"),
             (okay_id, "completed"),
+            (boom_id, "in_progress"),
             (boom_id, "failed"),
         ]
+
+    def test_result_is_sent_before_the_next_call_runs(self, monkeypatch):
+        """A slow second call must not hold back the first call's result (#6520)."""
+        agent = self._setup(
+            monkeypatch,
+            ["```okay\nfirst\n```\n\n```okay\nsecond\n```", "All done."],
+        )
+        from gptme.message import Message
+        from gptme.tools.base import ToolSpec
+
+        sent_when_run: dict[str, list[str]] = {}
+
+        def execute(code, args, kwargs):
+            # What the client has received at the moment this call runs.
+            sent_when_run[code.strip()] = [
+                block["content"]["text"]
+                for c in agent._conn.session_update.call_args_list
+                if isinstance(update := c.kwargs["update"], dict)
+                and update.get("sessionUpdate") == "tool_call_update"
+                for block in update.get("content") or []
+            ]
+            return Message("system", f"ran {code.strip()}")
+
+        spec = ToolSpec(name="okay", desc="", execute=execute, block_types=["okay"])
+        monkeypatch.setattr("gptme.tools.get_tool", {"okay": spec}.get)
+        monkeypatch.setattr("gptme.tools.get_tool_for_langtag", {"okay": spec}.get)
+        _run(agent.prompt(prompt=[{"type": "text", "text": "go"}], session_id="s1"))
+
+        assert sent_when_run["first"] == []
+        assert len(sent_when_run["second"]) == 1
+        assert "ran first" in sent_when_run["second"][0]
+        # Settling early must not deliver a result twice.
+        statuses = [status for _, status in self._tool_events(agent)]
+        assert statuses == ["in_progress", "completed"] * 2
+
+    def test_failed_call_is_settled_once_before_the_next_call_runs(self, monkeypatch):
+        """A raising call is failed early; the end-of-step settle must not redo it."""
+        agent = self._setup(
+            monkeypatch,
+            ["```boom\nfirst\n```\n\n```okay\nsecond\n```", "All done."],
+        )
+
+        result = _run(
+            agent.prompt(prompt=[{"type": "text", "text": "go"}], session_id="s1")
+        )
+
+        assert result.stop_reason == "end_turn"
+        events = self._tool_events(agent)
+        call_ids = list(dict.fromkeys(call_id for call_id, _ in events))
+        assert len(call_ids) == 2
+        boom_id, okay_id = call_ids
+        assert events == [
+            (boom_id, "in_progress"),
+            (boom_id, "failed"),
+            (okay_id, "in_progress"),
+            (okay_id, "completed"),
+        ]
+        assert not agent._tool_calls["s1"]
 
     def test_completed_call_stays_completed_when_a_later_step_raises(self, monkeypatch):
         """An exception later in the turn fails only the calls it left open."""
