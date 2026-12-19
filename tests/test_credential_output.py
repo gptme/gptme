@@ -1296,6 +1296,15 @@ def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None
         "fish -c 'export (echo fish_trace)=1'",
         "fish -c 'export fish_(echo trace)=1'",
         "fish -c 'export A=1 (echo fish_trace)=1'",
+        # An option after a name is passed to `set -gx`, which lists the env.
+        "fish -c 'export FOO=1 -x'",
+        "fish -c 'export FOO -g'",
+        "fish -c 'export A=1 -L'",
+        "fish -c 'export A=1 --'",
+        # A leading `fish_trace=1` assignment traces the command it prefixes.
+        "fish -c 'fish_trace=1 begin; true $API_KEY; end'",
+        "fish -c 'fish_trace=1 true $API_KEY'",
+        "fish -c 'true; and fish_trace=1 true $API_KEY'",
         "fish -c 'setenv fish_trace 1; true $API_KEY'",
         "fish -c 'setenv {fish_trace,x} 1'",
         "fish -c 'setenv $n 1'",
@@ -1435,6 +1444,7 @@ def test_fish_escaped_quote_and_quoted_substitution_do_not_hide_escapes(
         "fish -c 'export SESSION_LABEL=ready'",
         "fish -c 'export PATH=/opt/bin:$PATH'",
         "fish -c 'export FOO=fish_trace'",
+        "fish -c 'LABEL=ready true'",
         "fish -c 'export FOO=$API_KEY'",
         "fish -c 'export PATH=(echo /opt/bin)'",
         "fish -c 'setenv SESSION_LABEL ready'",

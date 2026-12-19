@@ -170,11 +170,17 @@ def fish_export_traces(args: list[str]) -> bool:
 
     `export NAME=VALUE` splits at the first `=`; only the name matters. A
     computed word may expand to `fish_trace=1`, so it counts as a name too.
-    Bare `export` lists the exported variables with values.
+    Bare `export` lists the exported variables with values. It passes
+    option-like arguments straight to `set -gx`, so an option after a name
+    (`export FOO=1 -x`) lists every exported variable too: refuse any word
+    that starts with `-`.
     """
     if not args:
         return True
-    return any(_may_name_fish_trace(arg.partition("=")[0]) for arg in args)
+    return any(
+        arg.startswith("-") or _may_name_fish_trace(arg.partition("=")[0])
+        for arg in args
+    )
 
 
 def fish_builtin_traces(name: str, args: list[str]) -> bool:
@@ -262,7 +268,16 @@ def fish_binds_trace(source: str) -> bool:
     return any(map(_fish_binds_trace_scan, variants))
 
 
+# `fish_trace=1 begin; true $API_KEY; end`: fish applies a leading `NAME=VALUE`
+# to the command that follows, and tree-sitter drops it from the command words.
+# Only a literal name can prefix-assign, so match the literal. A mention inside
+# an argument (`echo fish_trace=1`) only adds a refusal.
+_FISH_TRACE_ASSIGNMENT = re.compile(r"\bfish_trace=")
+
+
 def _fish_binds_trace_scan(source: str) -> bool:
+    if _FISH_TRACE_ASSIGNMENT.search(source):
+        return True
     for match in _FISH_FOR.finditer(source):
         raw_name = match.group(1)
         # Unlike command words, these regex captures still contain quotes.
