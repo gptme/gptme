@@ -16,6 +16,8 @@ on:
       - 'uv.lock'
       - 'Makefile'
       - 'scripts/validate_release_package.py'
+      # the push-only deploy job's post-deploy smoke test
+      - 'scripts/verify_cloudflare_pages_deep_links.py'
       - '.github/workflows/webui.yml'
       - '.github/workflows/webui-visual-diff.yml'
       - '.github/scripts/diff-screenshots.sh'
