@@ -17,12 +17,14 @@ from ..telemetry import trace_function
 from ..util.interrupt import clear_interruptible
 from ..util.terminal import terminal_state_title
 from ._allowlist import (
+    TOOL_PRESETS,
     allowlist_contains_glob,
     expand_tool_allowlist_presets,
     is_hint_pattern,
     is_mcp_allowlist_entry,
     is_tool_file_path,
     matching_allowlist_tools,
+    relative_tool_selector,
     tool_matches_allowlist,
 )
 from .base import (
@@ -580,6 +582,71 @@ def interactive_default_tools(
     )
 
 
+def resolve_tool_allowlist_spec(
+    spec: str,
+    *,
+    interactive: bool,
+) -> tuple[list[str], bool]:
+    """Expand a ``--tools`` / saved relative spec into concrete names.
+
+    Returns ``(names, implicit_watch)``. ``implicit_watch`` is True only when
+    this run added ``watch`` as an interactive default, not when the spec
+    named it. Callers persist ``+``/``-`` specs verbatim and keep this
+    expansion in memory.
+    """
+    implicit_watch = False
+    if spec.startswith("+"):
+        additional_tools = [
+            tool.strip() for tool in spec[1:].split(",") if tool.strip()
+        ]
+        default_tools = [tool.name for tool in get_toolchain(None)]
+        resolved = default_tools.copy()
+        for tool in additional_tools:
+            if tool not in resolved:
+                resolved.append(tool)
+        if interactive:
+            extra = interactive_default_tools(resolved)
+            implicit_watch = "watch" in extra
+            resolved += extra
+        return resolved, implicit_watch
+    if spec.startswith("-"):
+        excluded_tools = [tool.strip() for tool in spec[1:].split(",") if tool.strip()]
+        preset_exclusions = [t for t in excluded_tools if t in TOOL_PRESETS]
+        if preset_exclusions:
+            raise ValueError(
+                f"Cannot exclude preset name '{preset_exclusions[0]}' with '-' syntax. "
+                f"Presets select an exclusive tool boundary — use "
+                f"'--tools {preset_exclusions[0]}' to select one."
+            )
+        default_tools = [tool.name for tool in get_toolchain(None)]
+        interactive_tools = (
+            interactive_default_tools(default_tools) if interactive else []
+        )
+        non_default = [
+            t
+            for t in excluded_tools
+            if t not in default_tools + interactive_tools and t not in TOOL_PRESETS
+        ]
+        if non_default:
+            logger.warning(
+                "Tool(s) %s are not in the default toolset and cannot be excluded",
+                ", ".join(non_default),
+            )
+        resolved = [tool for tool in default_tools if tool not in excluded_tools]
+        if interactive:
+            extra = [
+                tool
+                for tool in interactive_default_tools(resolved)
+                if tool not in excluded_tools
+            ]
+            implicit_watch = "watch" in extra
+            resolved += extra
+        return resolved, implicit_watch
+    if spec == "":
+        return [], False
+    return [tool.strip() for tool in spec.split(",") if tool.strip()], False
+
+
 def init_tools(
     allowlist: list[str] | None = None,
     *,
@@ -624,6 +691,23 @@ def init_tools(
             elif config.chat and config.chat.tools is not None:
                 allowlist = config.chat.tools
 
+        # `complete` ends a turn, so it belongs to autonomous sessions only. The
+        # current frontend's mode is authoritative: a resumed conversation can
+        # carry a stale `interactive=False` from the run that created it (e.g.
+        # resuming an autonomous chat in the TUI), which must not enable it.
+        frontend_interactive = interactive
+        if frontend_interactive is None:
+            frontend_interactive = (
+                config.chat.interactive if config.chat is not None else True
+            )
+
+        # Disk and callers may pass a persisted ``+x``/``-x`` selector. Expand
+        # it before partitioning so ``+./tool.py`` is defaults plus the path.
+        if spec := relative_tool_selector(allowlist):
+            allowlist, _ = resolve_tool_allowlist_spec(
+                spec, interactive=frontend_interactive
+            )
+
         allowlist = expand_tool_allowlist_presets(allowlist)
         set_session_allowlist(allowlist)
         if read_only:
@@ -659,15 +743,6 @@ def init_tools(
         # When file paths are present, only load explicitly named built-in tools
         # (file_paths + no names = only file tools; file_paths + names = both)
         name_allowlist = tool_names if (tool_names or file_paths) else allowlist
-        # `complete` ends a turn, so it belongs to autonomous sessions only. The
-        # current frontend's mode is authoritative: a resumed conversation can
-        # carry a stale `interactive=False` from the run that created it (e.g.
-        # resuming an autonomous chat in the TUI), which must not enable it.
-        frontend_interactive = interactive
-        if frontend_interactive is None:
-            frontend_interactive = (
-                config.chat.interactive if config.chat is not None else True
-            )
         default_completion = (
             allowlist is None and config.chat is not None and not frontend_interactive
         )

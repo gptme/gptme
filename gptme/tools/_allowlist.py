@@ -46,6 +46,29 @@ def is_tool_file_path(value: str) -> bool:
     )
 
 
+def relative_tool_selector(tools: list[str] | None) -> str | None:
+    """Return the relative ``+x``/``-x`` spec if ``tools`` stores one.
+
+    Canonical persist form is a single-element list like ``["+read"]`` or
+    ``["-watch"]``, matching how presets are stored. A list of only ``+``
+    entries or only ``-`` entries is also accepted. Concrete names, presets,
+    ``none`` (empty list), and mixed lists are not relative selectors — never
+    infer intent from a frozen name list.
+    """
+    if not tools:
+        return None
+    if len(tools) == 1:
+        item = tools[0]
+        if item.startswith(("+", "-")):
+            return item
+        return None
+    if all(item.startswith("+") for item in tools):
+        return "+" + ",".join(item[1:] for item in tools)
+    if all(item.startswith("-") for item in tools):
+        return "-" + ",".join(item[1:] for item in tools)
+    return None
+
+
 def expand_tool_allowlist_presets(allowlist: list[str] | None) -> list[str] | None:
     """Expand named tool presets into concrete tool names.
 

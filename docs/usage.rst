@@ -271,6 +271,8 @@ Use ``--tools`` to control which tools are available.
 
 - ``--tools read,append`` replaces defaults with exactly those tools.
 - ``--tools +computer`` adds the ``computer`` tool on top of defaults.
+  The ``+``/``-`` expression is what the conversation remembers; resume
+  re-resolves it against the current defaults.
 
 .. code-block:: bash
 

@@ -242,6 +242,9 @@ def cmd_tools(ctx: CommandContext):
         tool_format = get_tool_format()
         chat_config = ChatConfig.from_logdir(ctx.manager.logdir)
         chat_config.tools = [tool.name for tool in get_tools()]
+        # A load is an explicit replacement: freeze the resolved names so a
+        # stored ``+x``/``-x`` selector cannot reappear on CLI resume.
+        chat_config.implicit_watch = False
         chat_config.save()
         model = get_default_model()
         if model is None:

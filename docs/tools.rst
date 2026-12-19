@@ -192,6 +192,13 @@ Pass a comma-separated list of tool names to ``--tools`` (CLI) or set the
     # Strict audit mode: only the built-in read tool, no writes or execution
     gptme --tools read-only "summarise this repo"
 
+Relative selections (``+tool`` / ``-tool``) are stored as that expression and
+re-resolved against the current default toolset when the conversation is
+resumed — so a tool that later becomes a default is included, and ``-watch``
+keeps excluding watch. An exact list, ``none``, or a named preset is a frozen
+boundary. ``/tools load`` and server config changes replace a stored selector
+with the resolved names.
+
 Glob patterns (``*``, ``?``, ``[...]``) are also supported, matched against tool
 names with :func:`fnmatch.fnmatchcase`.
 

@@ -1,0 +1,268 @@
+"""Relative ``+x``/``-x`` tool selections persist and re-resolve on resume."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from gptme.commands.base import CommandContext
+from gptme.commands.llm import cmd_tools
+from gptme.config import ChatConfig, get_config, setup_config_from_cli
+from gptme.message import Message
+from gptme.tools import clear_tools, get_toolchain, init_tools, relative_tool_selector
+from gptme.tools.base import ToolSpec
+
+NEW_DEFAULT = "new_default_tool"
+
+
+def _setup(tmp_path, tool_allowlist, interactive):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(exist_ok=True)
+    return setup_config_from_cli(
+        workspace=workspace,
+        logdir=tmp_path / "logs",
+        model=None,
+        tool_allowlist=tool_allowlist,
+        tool_format=None,
+        stream=True,
+        interactive=interactive,
+        agent_path=None,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _isolate(monkeypatch):
+    monkeypatch.delenv("TOOL_ALLOWLIST", raising=False)
+    monkeypatch.delenv("GPTME_TOOL_ALLOWLIST", raising=False)
+    config = get_config()
+    previous = config.chat
+    clear_tools()
+    yield
+    clear_tools()
+    get_config().chat = previous
+
+
+@contextmanager
+def _inject_default(name: str = NEW_DEFAULT):
+    """Make ``get_toolchain(None)`` include an extra default tool.
+
+    Patches both the tools module (resolve) and cli_setup (normalize).
+    """
+    extra = ToolSpec(name=name, desc="simulated upgrade default")
+    real = get_toolchain
+
+    def wrapped(allowlist=None, **kwargs):
+        if allowlist is not None and extra.name in allowlist:
+            filtered = [item for item in allowlist if item != extra.name]
+            result = list(real(filtered, **kwargs))
+            if extra.name not in [t.name for t in result]:
+                result.append(extra)
+            return result
+        result = list(real(allowlist, **kwargs))
+        if allowlist is None and extra.name not in [t.name for t in result]:
+            result.append(extra)
+        return result
+
+    with (
+        patch("gptme.tools.get_toolchain", wrapped),
+        patch("gptme.config.cli_setup.get_toolchain", wrapped),
+    ):
+        yield
+
+
+def test_relative_selector_shape():
+    assert relative_tool_selector(["+read"]) == "+read"
+    assert relative_tool_selector(["-watch"]) == "-watch"
+    assert relative_tool_selector(["+subagent,watch"]) == "+subagent,watch"
+    assert relative_tool_selector(["+read", "+browser"]) == "+read,browser"
+    assert relative_tool_selector(["-shell", "-watch"]) == "-shell,watch"
+    assert relative_tool_selector(["shell"]) is None
+    assert relative_tool_selector(["read-only"]) is None
+    assert relative_tool_selector([]) is None
+    assert relative_tool_selector(None) is None
+    assert relative_tool_selector(["+read", "shell"]) is None
+
+
+def test_plus_read_persists_and_picks_up_new_default(tmp_path):
+    first = _setup(tmp_path, "+read", True)
+    assert first.chat
+    assert "read" in (first.chat.tools or [])
+    assert NEW_DEFAULT not in (first.chat.tools or [])
+    saved = ChatConfig.from_logdir(tmp_path / "logs")
+    assert saved.tools == ["+read"]
+    assert not saved.implicit_watch
+
+    clear_tools()
+    with _inject_default():
+        resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    assert "read" in (resumed.chat.tools or [])
+    assert NEW_DEFAULT in (resumed.chat.tools or [])
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == ["+read"]
+
+
+def test_minus_watch_persists_and_picks_up_new_default(tmp_path):
+    first = _setup(tmp_path, "-watch", True)
+    assert first.chat
+    assert "watch" not in (first.chat.tools or [])
+    saved = ChatConfig.from_logdir(tmp_path / "logs")
+    assert saved.tools == ["-watch"]
+    assert not saved.implicit_watch
+
+    clear_tools()
+    with _inject_default():
+        resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    assert NEW_DEFAULT in (resumed.chat.tools or [])
+    assert "watch" not in (resumed.chat.tools or [])
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == ["-watch"]
+
+
+def test_historical_concrete_list_stays_frozen(tmp_path):
+    ChatConfig(_logdir=tmp_path / "logs", tools=["shell"]).save()
+    with _inject_default():
+        resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    assert resumed.chat.tools == ["shell"]
+    assert NEW_DEFAULT not in (resumed.chat.tools or [])
+
+
+def test_none_stays_empty(tmp_path):
+    first = _setup(tmp_path, "", True)
+    assert first.chat
+    assert first.chat.tools == []
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == []
+
+    clear_tools()
+    with _inject_default():
+        resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    assert resumed.chat.tools == []
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == []
+
+
+def test_preset_stays_preset(tmp_path):
+    first = _setup(tmp_path, "read-only", True)
+    assert first.chat
+    assert first.chat.tools == ["read-only"]
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == ["read-only"]
+
+    clear_tools()
+    with _inject_default():
+        resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    assert resumed.chat.tools == ["read-only"]
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == ["read-only"]
+
+
+def test_cli_replacement_clears_relative_selector(tmp_path):
+    _setup(tmp_path, "+read", True)
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == ["+read"]
+
+    clear_tools()
+    replaced = _setup(tmp_path, "shell,save", True)
+    assert replaced.chat
+    assert replaced.chat.tools == ["shell", "save"]
+    saved = ChatConfig.from_logdir(tmp_path / "logs")
+    assert saved.tools == ["shell", "save"]
+    assert not saved.implicit_watch
+
+    clear_tools()
+    with _inject_default():
+        resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    assert resumed.chat.tools == ["shell", "save"]
+    assert NEW_DEFAULT not in (resumed.chat.tools or [])
+
+
+def test_tool_allowlist_env_persists_relative(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOOL_ALLOWLIST", "+read")
+    first = _setup(tmp_path, None, True)
+    assert first.chat
+    assert "read" in (first.chat.tools or [])
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == ["+read"]
+
+
+def test_custom_tool_path_relative_spec(tmp_path):
+    tool_file = tmp_path / "custom_rel.py"
+    tool_file.write_text(
+        "from gptme.tools.base import ToolSpec\n"
+        'tool = ToolSpec(name="custom_rel", desc="custom")\n'
+    )
+    spec = f"+{tool_file}"
+    first = _setup(tmp_path, spec, True)
+    assert first.chat
+    live = first.chat.tools or []
+    assert any(Path(item).name == "custom_rel.py" for item in live)
+    assert "shell" in live
+    saved = ChatConfig.from_logdir(tmp_path / "logs")
+    assert saved.tools == [spec]
+
+    clear_tools()
+    resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    loaded = [t.name for t in init_tools(resumed.chat.tools, interactive=True)]
+    assert "custom_rel" in loaded
+    assert "shell" in loaded
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == [spec]
+
+
+def test_init_tools_expands_relative_selector():
+    loaded = [t.name for t in init_tools(["+read"], interactive=False)]
+    defaults = [t.name for t in get_toolchain(None)]
+    assert "read" in loaded
+    assert "watch" not in loaded
+    for name in defaults:
+        assert name in loaded
+
+
+def test_init_tools_relative_respects_interactive_watch():
+    interactive = [t.name for t in init_tools(["+read"], interactive=True)]
+    assert "watch" in interactive
+    clear_tools()
+    noninteractive = [t.name for t in init_tools(["+read"], interactive=False)]
+    assert "watch" not in noninteractive
+
+
+def test_cmd_tools_load_replaces_relative_selector(tmp_path):
+    _setup(tmp_path, "+read", True)
+    logdir = tmp_path / "logs"
+    assert ChatConfig.from_logdir(logdir).tools == ["+read"]
+
+    manager = MagicMock()
+    manager.log = MagicMock()
+    manager.log.messages = [Message("user", "hello")]
+    manager.logdir = logdir
+    ctx = CommandContext(
+        args=["load", "python"], full_args="load python", manager=manager
+    )
+    replacement = Message("system", "replacement")
+    model_meta = MagicMock(full="provider/model")
+
+    with (
+        patch("gptme.llm.models.get_default_model", return_value=model_meta),
+        patch("gptme.commands.llm._replacement_prompt", return_value=[replacement]),
+        patch("gptme.tools.load_tool") as load_tool,
+        patch("gptme.tools.get_tools") as get_tools_mock,
+    ):
+        load_tool.return_value = ToolSpec(name="python", desc="python")
+        get_tools_mock.return_value = [
+            ToolSpec(name="shell", desc="shell"),
+            ToolSpec(name="read", desc="read"),
+            ToolSpec(name="python", desc="python"),
+        ]
+        list(cmd_tools(ctx) or [])
+
+    saved = ChatConfig.from_logdir(logdir)
+    assert saved.tools == ["shell", "read", "python"]
+    assert not saved.implicit_watch
+
+    clear_tools()
+    with _inject_default():
+        resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    assert resumed.chat.tools == ["shell", "read", "python"]
+    assert NEW_DEFAULT not in (resumed.chat.tools or [])

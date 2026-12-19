@@ -102,8 +102,8 @@ def test_implicit_watch_dropped_on_noninteractive_resume(tmp_path, allowlist):
     loaded = [t.name for t in init_tools(resumed.chat.tools, interactive=False)]
     assert "watch" not in loaded
     saved = ChatConfig.from_logdir(tmp_path / "logs")
-    assert saved.implicit_watch
-    assert "watch" in (saved.tools or [])
+    assert saved.tools == [allowlist]
+    assert not saved.implicit_watch
 
     clear_tools()
     again = _setup(tmp_path, None, True)

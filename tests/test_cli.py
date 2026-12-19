@@ -2190,11 +2190,12 @@ def test_startup_allowlist_with_tool_companions(
     # Non-interactive completion is loaded for this run but not persisted.
     assert "complete" not in saved
     if tool_args and tool_args[-1].startswith("+"):
-        assert saved[-len(expected) :] == expected
+        assert saved == [tool_args[-1]]
         assert "shell" in loaded
+        assert loaded >= {*expected, "complete"}
     else:
         assert saved == expected
-    assert loaded == {*saved, "complete"}
+        assert loaded == {*saved, "complete"}
 
 
 def test_startup_additive_entrypoint_tool(

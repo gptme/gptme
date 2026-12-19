@@ -11,12 +11,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from ..context.config import parse_context_budget
-from ..tools import get_available_tools, get_toolchain, interactive_default_tools
+from ..tools import get_available_tools, get_toolchain, resolve_tool_allowlist_spec
 from ..tools._allowlist import (
     TOOL_PRESETS,
     expand_tool_allowlist_presets,
     is_hint_pattern,
     matching_allowlist_tools,
+    relative_tool_selector,
     tool_allowlist_deferral,
 )
 from ..tools._allowlist import is_tool_file_path as _is_tool_file_path
@@ -68,6 +69,11 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
     # resumed sessions can still detect it as a preset (not just a tool list
     # that happens to match the preset's expansion).
     if len(allowlist) == 1 and allowlist[0] in TOOL_PRESETS:
+        return list(allowlist)
+
+    # Same for a persisted ``+x``/``-x`` selector: expansion happens at the
+    # run boundary, not here.
+    if relative_tool_selector(allowlist) is not None:
         return list(allowlist)
 
     allowlist = expand_tool_allowlist_presets(allowlist)
@@ -296,78 +302,21 @@ def setup_config_from_cli(
     implicit_watch = (
         existing_chat_config.implicit_watch if existing_chat_config else False
     )
+    # Persist ``+x``/``-x`` as that expression (like presets) and re-resolve
+    # against current defaults on resume. Exact lists, ``none``, and presets
+    # stay frozen. Watch on a relative spec is re-derived each run, so disk
+    # ``implicit_watch`` is False for those conversations.
+    persist_relative_spec: str | None = None
+    if allowlist_spec is None and saved_tools is not None:
+        if spec := relative_tool_selector(saved_tools):
+            allowlist_spec = spec
     if allowlist_spec is not None:
         implicit_watch = False
-        # Check for additive syntax (starts with '+')
-        if allowlist_spec.startswith("+"):
-            # Strip the '+' prefix and parse the additional tools
-            tool_list_str = allowlist_spec[1:]
-            additional_tools = [
-                tool.strip() for tool in tool_list_str.split(",") if tool.strip()
-            ]
-            # Get default tools and add the additional ones
-            default_tools = [tool.name for tool in get_toolchain(None)]
-            resolved_tool_allowlist = default_tools.copy()
-            for tool in additional_tools:
-                if tool not in resolved_tool_allowlist:
-                    resolved_tool_allowlist.append(tool)
-            if interactive:
-                extra = interactive_default_tools(resolved_tool_allowlist)
-                implicit_watch = "watch" in extra
-                resolved_tool_allowlist += extra
-        elif allowlist_spec.startswith("-"):
-            # Exclusion syntax: start with defaults, remove specified tools
-            tool_list_str = allowlist_spec[1:]
-            excluded_tools = [
-                tool.strip() for tool in tool_list_str.split(",") if tool.strip()
-            ]
-            # Detect attempts to exclude preset names (they're not tools in the
-            # default set; '-read-only' selects nothing and is almost certainly wrong).
-            preset_exclusions = [t for t in excluded_tools if t in TOOL_PRESETS]
-            if preset_exclusions:
-                raise ValueError(
-                    f"Cannot exclude preset name '{preset_exclusions[0]}' with '-' syntax. "
-                    f"Presets select an exclusive tool boundary — use "
-                    f"'--tools {preset_exclusions[0]}' to select one."
-                )
-            default_tools = [tool.name for tool in get_toolchain(None)]
-            interactive_tools = (
-                interactive_default_tools(default_tools) if interactive else []
-            )
-            non_default = [
-                t
-                for t in excluded_tools
-                if t not in default_tools + interactive_tools and t not in TOOL_PRESETS
-            ]
-            # Unknown exclusions warn like --tools does. Validating them here
-            # would force a plugin-discovery pass during config setup, which
-            # the TUI relies on not happening, and would turn a typo into a
-            # hard startup failure rather than the CLI flag's warning.
-            if non_default:
-                logger.warning(
-                    "Tool(s) %s are not in the default toolset and cannot be excluded",
-                    ", ".join(non_default),
-                )
-            resolved_tool_allowlist = [
-                tool for tool in default_tools if tool not in excluded_tools
-            ]
-            if interactive:
-                # Recomputed after exclusion so that '-shell' drops watch too.
-                extra = [
-                    tool
-                    for tool in interactive_default_tools(resolved_tool_allowlist)
-                    if tool not in excluded_tools
-                ]
-                implicit_watch = "watch" in extra
-                resolved_tool_allowlist += extra
-        elif allowlist_spec == "":
-            # Explicitly empty: disable all tools (--tools none)
-            resolved_tool_allowlist = []
-        else:
-            # Normal mode - CLI override replaces defaults
-            resolved_tool_allowlist = [
-                tool.strip() for tool in allowlist_spec.split(",") if tool.strip()
-            ]
+        resolved_tool_allowlist, implicit_watch = resolve_tool_allowlist_spec(
+            allowlist_spec, interactive=interactive
+        )
+        if allowlist_spec.startswith(("+", "-")):
+            persist_relative_spec = allowlist_spec
     elif saved_tools is not None:
         # When resuming, use saved conversation tools unless CLI override provided.
         # Copy: the non-interactive 'complete' append below must not mutate
@@ -475,8 +424,14 @@ def setup_config_from_cli(
             "PRUNE_TOOL_OUTPUT": "1" if prune_tool_output else "0",
         }
 
-    # Set tools if not already set or if a CLI override was provided
-    if config.chat.tools is None or tool_allowlist is not None:
+    # Set tools if not already set or if a CLI override / relative resume
+    # re-resolution was provided. Live tools stay expanded; the persist copy
+    # below writes the relative spec.
+    if (
+        config.chat.tools is None
+        or tool_allowlist is not None
+        or persist_relative_spec is not None
+    ):
         config.chat.tools = _normalize_tool_allowlist(resolved_tool_allowlist)
     config.chat.implicit_watch = implicit_watch
 
@@ -500,6 +455,12 @@ def setup_config_from_cli(
             stream=saved_run_modes[0],
             interactive=saved_run_modes[1],
             no_confirm=saved_run_modes[2],
+        )
+    if persist_relative_spec is not None:
+        persist_chat = replace(
+            persist_chat,
+            tools=[persist_relative_spec],
+            implicit_watch=False,
         )
     persist_chat.save()
     # save() retires preservation for concrete replacements. Resume writes a

@@ -206,8 +206,9 @@ class ChatConfig:
     # Empty string explicitly restores inheritance; None means no PATCH override.
     reasoning_effort: str | None = None
     tools: list[str] | None = None
-    # True only when the CLI added watch as an interactive default. Saved lists
-    # without this provenance are explicit; never infer intent from their shape.
+    # True only when the CLI added watch as an interactive default on a
+    # concrete saved list. Relative ``+x``/``-x`` selectors persist False and
+    # re-derive watch each run. Never infer intent from a list's shape.
     implicit_watch: bool = False
     tool_format: "ToolFormat | None" = None
     stream: bool = True

@@ -4646,6 +4646,16 @@ def api_conversation_config_patch(conversation_id: str):
         # init_tools mutates process-wide state; must run AFTER guards, not before.
         if tool_allowlist is not None:
             try:
+                from ..tools import relative_tool_selector, resolve_tool_allowlist_spec
+
+                # Server settings freeze a resolved concrete list so a stored
+                # ``+x``/``-x`` selector cannot reappear on CLI resume.
+                if spec := relative_tool_selector(tool_allowlist):
+                    tool_allowlist, _ = resolve_tool_allowlist_spec(
+                        spec, interactive=True
+                    )
+                    if isinstance(chat_patch, dict):
+                        chat_patch["tools"] = tool_allowlist
                 init_tools(tool_allowlist)
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400

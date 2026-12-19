@@ -538,11 +538,20 @@ def main(
         Path(workspace).expanduser().resolve() if workspace else _current_dir()
     )
 
+    parsed_tool_allowlist = tool_allowlist
+    if tool_allowlist:
+        from ..config.cli_setup import parse_tool_specs
+
+        try:
+            parsed_tool_allowlist = parse_tool_specs([tool_allowlist])
+        except ValueError as e:
+            raise click.UsageError(str(e)) from e
+
     config = setup_config_from_cli(
         workspace=workspace_path,
         logdir=logdir,
         model=model,
-        tool_allowlist=tool_allowlist,
+        tool_allowlist=parsed_tool_allowlist,
         tool_format=tool_format,  # type: ignore[arg-type]
         # The TUI renders streamed output; never inherit a saved --no-stream.
         stream=True,
