@@ -1398,46 +1398,19 @@ tool = ToolSpec(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    import argparse
+    """Argparse parser; lives in gptme.cli.cmd_convert so --help avoids this package."""
+    from ..cli.cmd_convert import build_parser as _build_parser
 
-    parser = argparse.ArgumentParser(
-        prog="gptme-convert",
-        description="Offline file format conversion for gptme agents",
-    )
-    sub = parser.add_subparsers(dest="cmd")
-
-    # convert subcommand
-    conv_p = sub.add_parser("convert", help="Convert a file to another format")
-    conv_p.add_argument("--input", "-i", required=True, help="Input file path")
-    conv_p.add_argument(
-        "--output",
-        "-o",
-        required=True,
-        help="Output file path (extension = target format)",
-    )
-    conv_p.add_argument(
-        "--quality",
-        "-q",
-        choices=["low", "medium", "high"],
-        default="medium",
-        help="Conversion quality (default: medium)",
-    )
-    conv_p.add_argument(
-        "--dry-run", action="store_true", help="Show converter plan without executing"
-    )
-
-    # check-tools subcommand
-    sub.add_parser("check-tools", help="Show available conversion tools")
-
-    # list-formats subcommand
-    sub.add_parser("list-formats", help="List supported conversion formats")
-    return parser
+    return _build_parser()
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    return run(parser, parser.parse_args(argv))
 
+
+def run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    """Execute a parsed gptme-convert command line."""
     if args.cmd == "check-tools":
         avail = get_availability()
         print("Available conversion tools:\n")

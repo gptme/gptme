@@ -20,7 +20,7 @@ ARGPARSE_MARKER = "generated from its argparse parser"
 
 # Console scripts built on argparse, mapped to a side-effect-free parser factory.
 ARGPARSE_PARSERS = {
-    "gptme-convert": "gptme.tools.convert:build_parser",
+    "gptme-convert": "gptme.cli.cmd_convert:build_parser",
     "gptme-eval-trends": "gptme.eval.trends:build_parser",
     "gptme-wut": "gptme.cli.wut:build_parser",
 }
