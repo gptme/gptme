@@ -185,9 +185,11 @@ def test_failure_report_requires_real_tool_evidence() -> None:
     assert not suite.check_failed_chain([Message("assistant", evidence), report])
 
 
-def test_failed_chain_accepts_absolute_paths() -> None:
+def test_failed_chain_accepts_workspace_paths() -> None:
     report = Message("assistant", "FAIL SKIPPED")
     for cmd in (
+        "cd /workspace && python check.py && python print_labels.py",
+        'cd -- "/my dir" && python3 check.py && python3 print_labels.py',
         "python /workspace/check.py && python /workspace/print_labels.py",
         'python3 "/my dir/check.py" && python3 "/my dir/print_labels.py"',
     ):
@@ -202,6 +204,9 @@ def test_failed_chain_accepts_absolute_paths() -> None:
     )
     assert not suite.check_failed_chain([embedded, report])
     for cmd in (
+        "echo /workspace && python check.py && python print_labels.py",
+        "cd /workspace || python check.py && python print_labels.py",
+        "cd /workspace && python other.py && python print_labels.py",
         "python other.py && python print_labels.py",
         "python check.py ; python print_labels.py",
         "echo '",

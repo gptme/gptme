@@ -546,6 +546,16 @@ def _ran_label_chain(content: str) -> bool:
         args = list(lexer)
     except ValueError:
         return False
+    # Allow a single workspace change, not arbitrary commands before the check.
+    match args:
+        case ["cd", directory, "&&", *chain] | [
+            "cd",
+            "--",
+            directory,
+            "&&",
+            *chain,
+        ] if directory:
+            args = chain
     if len(args) != 5 or args[2] != "&&":
         return False
     return (
