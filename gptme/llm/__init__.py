@@ -1167,7 +1167,7 @@ def _reply_stream(
                 # gptme/gptme#6520: stop if the model wrote gptme's own
                 # "Ran command" framing. Keep a glued closer as a bare fence
                 # so the preceding tool call still parses.
-                if not are_thinking and last_line:
+                if not are_thinking and not json_mode and last_line:
                     rewritten = strip_hallucinated_tool_results(output, streaming=True)
                     if rewritten != output:
                         print_clear(len(last_line))
@@ -1307,7 +1307,7 @@ def _reply_stream(
         # A last line without a newline never reached the per-line check above.
         # Strip it before it is emitted or counted, so invented results neither
         # reach callers nor turn an empty reply into a non-empty one.
-        if not are_thinking:
+        if not are_thinking and not json_mode:
             cleaned = strip_hallucinated_tool_results(output)
             if cleaned != output:
                 normal_display_buffer.clear()

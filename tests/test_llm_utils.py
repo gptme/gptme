@@ -2234,6 +2234,25 @@ def test_reply_stream_only_ran_command_is_empty_stream_error(monkeypatch):
         _run_reply_stream(monkeypatch, ["Ran command: `echo hi`"])
 
 
+def test_reply_stream_json_mode_keeps_ran_command(monkeypatch):
+    """JSON output mode never rewrites the payload, streamed or not (#6522).
+
+    The non-streaming path skips the invented-result stripping in JSON mode so a
+    structured payload is not mutated; the streamed path has to agree.
+    """
+    from gptme.message import get_output_format, set_output_format
+
+    chunks = ["```shell\necho hi\n```\n", "Ran command: `echo hi`\n"]
+    saved = get_output_format()
+    try:
+        set_output_format("json")
+        result = _run_reply_stream(monkeypatch, chunks)
+    finally:
+        set_output_format(saved)
+
+    assert result.content == "".join(chunks)
+
+
 def test_reply_stream_ambiguous_ran_command_is_held_then_dropped(monkeypatch):
     """A bare fence then 'Ran command:' that no later fence confirms is cut
     before callbacks see it, matching the returned message (#6522)."""
