@@ -923,25 +923,37 @@ def test_reply_stream_on_token_break_on_tooluse(monkeypatch):
     assert len(collected) < len(tool_block)
 
 
-def test_reply_stream_stops_at_hallucinated_ran_command(monkeypatch):
-    """Do not keep model-written 'Ran command' output in the reply (#6520)."""
+@pytest.mark.parametrize(
+    ("chunks", "expected"),
+    [
+        pytest.param(
+            ["```save clips.py\nprint(1)\n```\n", "```shell\n", "python -m unittest\n"],
+            ("save", "print(1)"),
+            id="save-then-shell-without-blank-line",
+        ),
+        pytest.param(
+            ["```shell\necho hi\n", "```Ran command: `echo hi`\n"],
+            ("shell", "echo hi"),
+            id="ran-command-glued-to-closer",
+        ),
+    ],
+)
+def test_reply_stream_stops_before_invented_output(monkeypatch, chunks, expected):
+    """The call is recognised in time, so invented output is never read (#6520)."""
     from gptme.llm import _reply_stream, _StreamWithMetadata
     from gptme.message import Message
     from gptme.tools import init_tools
+    from gptme.tools.base import ToolUse
 
-    init_tools(["shell"])
-    tool_block = "```shell\necho hi\n```\n"
-    fake_result = "Ran command: `echo hi`\nhello\n"
-    suffix = "All tests passed.\n"
+    init_tools(["save", "shell"])
+    invented = "\nRan 10 tests in 0.002s\n\nOK\nAll 10 tests pass.\n"
 
-    def _fake_gen(chunks):
-        yield from chunks
+    def _gen():
+        yield from [*chunks, invented]
 
     monkeypatch.setattr(
         "gptme.llm._stream",
-        lambda *args, **kwargs: _StreamWithMetadata(
-            _fake_gen([tool_block, fake_result, suffix]), "test/model"
-        ),
+        lambda *args, **kwargs: _StreamWithMetadata(_gen(), "test/model"),
     )
 
     collected: list[str] = []
@@ -950,49 +962,17 @@ def test_reply_stream_stops_at_hallucinated_ran_command(monkeypatch):
         model="test/model",
         tools=None,
         on_token=collected.append,
-        break_on_tooluse=False,
+        break_on_tooluse=True,
     )
 
-    received_text = "".join(collected)
-    assert result.content == tool_block
-    assert "Ran command:" not in result.content
-    assert "All tests passed" not in result.content
-    assert "Ran command:" not in received_text
-    assert suffix not in received_text
-
-
-def test_reply_stream_glued_ran_command_keeps_shell_closer(monkeypatch):
-    """A closer with 'Ran command' glued on still yields a runnable shell (#6520)."""
-    from gptme.llm import _reply_stream, _StreamWithMetadata
-    from gptme.message import Message
-    from gptme.tools import init_tools
-    from gptme.tools.base import ToolUse
-
-    init_tools(["shell"])
-    chunks = ["```shell\necho hi\n", "```Ran command: `echo hi`\n", "OK\n"]
-
-    def _fake_gen(parts):
-        yield from parts
-
-    monkeypatch.setattr(
-        "gptme.llm._stream",
-        lambda *args, **kwargs: _StreamWithMetadata(_fake_gen(chunks), "test/model"),
-    )
-
-    result = _reply_stream(
-        messages=[Message("user", "hi")],
-        model="test/model",
-        tools=None,
-        break_on_tooluse=False,
-    )
-    assert result.content == "```shell\necho hi\n```\n"
-    assert "Ran command:" not in result.content
+    assert "10 tests" not in result.content
+    assert "10 tests" not in "".join(collected)
     tool_uses = [
-        tu
-        for tu in ToolUse.iter_from_content(result.content, "markdown")
+        (tu.tool, tu.content)
+        for tu in ToolUse.iter_from_content(result.content, "markdown", streaming=True)
         if tu.is_runnable
     ]
-    assert [(tu.tool, tu.content) for tu in tool_uses] == [("shell", "echo hi")]
+    assert tool_uses == [expected]
 
 
 def test_reply_stream_on_token_break_on_tooluse_tool_format_without_newline(
@@ -2180,184 +2160,3 @@ class TestMaxTokensEnvOverride:
         assert wrapper.metadata == {"model": "openai/gpt-4o-mini"}
         assert captured["max_tokens"] is None
         assert captured["max_tokens_explicit"] is False
-
-
-def _run_reply_stream(monkeypatch, chunks, **kwargs):
-    from gptme.llm import _reply_stream, _StreamWithMetadata
-    from gptme.message import Message
-    from gptme.tools import init_tools
-
-    def _gen():
-        yield from chunks
-
-    init_tools(["shell"])
-    monkeypatch.setattr(
-        "gptme.llm._stream",
-        lambda *args, **kw: _StreamWithMetadata(_gen(), "test/model"),
-    )
-    return _reply_stream(
-        messages=[Message("user", "hi")],
-        model="test/model",
-        tools=None,
-        break_on_tooluse=False,
-        **kwargs,
-    )
-
-
-def test_reply_stream_keeps_ran_command_inside_thinking(monkeypatch):
-    """A quoted 'Ran command:' in reasoning must not cut the real answer (#6522)."""
-    chunks = [
-        "<think>\nRan command: `pytest`\nthe tests passed earlier\n</think>\n",
-        "```shell\npytest\n```\n",
-    ]
-    result = _run_reply_stream(monkeypatch, chunks)
-    assert result.content == "".join(chunks)
-
-
-def test_reply_stream_final_line_ran_command_is_not_emitted(monkeypatch):
-    """A last 'Ran command:' line without a newline never reaches callers (#6522)."""
-    collected: list[str] = []
-    result = _run_reply_stream(
-        monkeypatch,
-        ["```shell\necho hi\n```\n", "Ran command: `echo hi`"],
-        on_token=collected.append,
-    )
-    assert result.content == "```shell\necho hi\n```\n"
-    assert "Ran command" not in "".join(collected)
-
-
-def test_reply_stream_only_ran_command_is_empty_stream_error(monkeypatch):
-    """A reply that is only invented result framing is an empty reply (#6522)."""
-    from gptme.llm import EmptyStreamError
-
-    with pytest.raises(EmptyStreamError):
-        _run_reply_stream(monkeypatch, ["Ran command: `echo hi`"])
-
-
-def test_reply_stream_json_mode_keeps_ran_command(monkeypatch):
-    """JSON output mode never rewrites the payload, streamed or not (#6522).
-
-    The non-streaming path skips the invented-result stripping in JSON mode so a
-    structured payload is not mutated; the streamed path has to agree.
-    """
-    from gptme.message import get_output_format, set_output_format
-
-    chunks = ["```shell\necho hi\n```\n", "Ran command: `echo hi`\n"]
-    saved = get_output_format()
-    try:
-        set_output_format("json")
-        result = _run_reply_stream(monkeypatch, chunks)
-    finally:
-        set_output_format(saved)
-
-    assert result.content == "".join(chunks)
-
-
-def test_reply_stream_ambiguous_ran_command_is_held_then_dropped(monkeypatch):
-    """A bare fence then 'Ran command:' that no later fence confirms is cut
-    before callbacks see it, matching the returned message (#6522)."""
-    collected: list[str] = []
-    result = _run_reply_stream(
-        monkeypatch,
-        ["```save notes.md\nSteps:\n```\n", "Ran command: `ls`\n", "ok\n"],
-        on_token=collected.append,
-    )
-    assert result.content == "```save notes.md\nSteps:\n```\n"
-    assert "".join(collected) == result.content
-
-
-def test_reply_stream_ambiguous_ran_command_released_when_confirmed(monkeypatch):
-    """A later fence confirms the bare fence opened an example: held lines are
-    delivered in order and the reply is kept whole (#6522)."""
-    chunks = [
-        "```save notes.md\nSteps:\n```\n",
-        "Ran command: `ls`\n",
-        "```\nDone\n```\n",
-    ]
-    collected: list[str] = []
-    result = _run_reply_stream(monkeypatch, chunks, on_token=collected.append)
-    assert result.content == "".join(chunks)
-    assert "".join(collected) == result.content
-
-
-def test_reply_stream_held_ran_command_never_leaks_on_fence_flip(monkeypatch):
-    """A held result line is not released when a later unclosed tagged block
-    flips the full-text verdict back to "inside the save" (#6522).
-
-    The streaming reading keeps the bare fence open, so the line is held; the
-    full-text reading then sees the unclosed ```text block and stops cutting,
-    which used to flush the invented line to callbacks before end-of-stream
-    cleanup dropped it from the message.
-    """
-    chunks = [
-        "```save notes.md\nSteps:\n```\n",
-        "Ran command: `ls`\n",
-        "```text\nout\n```\n",
-    ]
-    collected: list[str] = []
-    result = _run_reply_stream(monkeypatch, chunks, on_token=collected.append)
-    assert result.content == "```save notes.md\nSteps:\n```\n"
-    assert "Ran command:" not in "".join(collected)
-    assert "".join(collected) == result.content
-
-
-def test_reply_non_streaming_strips_ran_command(monkeypatch):
-    """stream=False replies get the same stripping as streamed ones (#6522)."""
-    from gptme.llm import _reply_after_hooks
-    from gptme.message import Message
-
-    monkeypatch.setattr("gptme.llm.init_llm", lambda *a, **k: None)
-    monkeypatch.setattr(
-        "gptme.llm._chat_complete",
-        lambda *a, **k: (
-            "```shell\nls\n```\nRan command: `ls`\nfoo\nAll tests passed\n",
-            {},
-        ),
-    )
-    result = _reply_after_hooks(
-        [Message("user", "hi")],
-        "openai/gpt-4o-mini",
-        False,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
-    assert result.content == "```shell\nls\n```"
-
-
-def test_reply_non_streaming_only_ran_command_is_empty_error(monkeypatch):
-    """A non-streamed reply that is only invented results is an empty reply (#6522)."""
-    from gptme.llm import EmptyStreamError, _reply_after_hooks
-    from gptme.message import Message
-
-    monkeypatch.setattr("gptme.llm.init_llm", lambda *a, **k: None)
-    monkeypatch.setattr(
-        "gptme.llm._chat_complete",
-        lambda *a, **k: ("Ran command: `ls`\nfoo\n", {}),
-    )
-    with pytest.raises(EmptyStreamError):
-        _reply_after_hooks(
-            [Message("user", "hi")],
-            "openai/gpt-4o-mini",
-            False,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-
-
-def test_strip_hallucinated_results_skips_xml_tool_format(monkeypatch):
-    """XML tool calls keep a 'Ran command:' body line: not fences (#6522)."""
-    from gptme._codeblock_fences import strip_hallucinated_tool_results
-
-    monkeypatch.setattr("gptme.tools.get_tool_format", lambda: "xml")
-    text = '<tool-use>\n<save path="a.md">\nRan command: ls\n</save>\n</tool-use>\n'
-    assert strip_hallucinated_tool_results(text) == text

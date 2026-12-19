@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any, cast
 from rich import print as rprint
 from rich.text import Text
 
-from .._codeblock_fences import strip_hallucinated_tool_results
 from ..config import Config, get_config
 from ..constants import prompt_assistant
 from ..message import (
@@ -588,21 +587,6 @@ def _reply_after_hooks(
     except Exception as exc:
         mark_llm_reply_origin(exc)
         raise
-    # gptme/gptme#6522: the non-streaming reply gets the same stripping as a
-    # streamed one, so invented results never become part of the conversation.
-    cleaned_response = (
-        response if json_mode else strip_hallucinated_tool_results(response)
-    )
-    if cleaned_response != response:
-        if not cleaned_response.strip():
-            # Only invented result framing: an empty reply, not a result.
-            # Imported here so `gptme.llm` stays httpx-free at import time (#6523).
-            from .recovery import EmptyStreamError
-
-            err = EmptyStreamError(model, metadata, received_output=True)
-            mark_llm_reply_origin(err)
-            raise err
-        response = cleaned_response
     if not json_mode and not is_output_quiet():
         rprint(" " * shutil.get_terminal_size().columns, end="\r")
         rprint(f"{prompt_assistant(agent_name)}: ", end="")
@@ -1020,25 +1004,6 @@ def _reply_stream(
         if on_token is not None:
             on_token(text)
 
-    # gptme/gptme#6522: while a model-written "Ran command:" line is ambiguous
-    # (a bare fence may close the block or open an example), hold completed
-    # lines back from callbacks until later text settles it, so invented
-    # results are never spoken or sent to a client and then dropped.
-    held_emit: list[str] = []
-    hold_emit = False
-
-    def _emit_line(text: str) -> None:
-        if hold_emit:
-            held_emit.append(text)
-        else:
-            _emit_chunk(text)
-
-    def _flush_held() -> None:
-        # One callback per line, as on the unheld path.
-        for held in held_emit:
-            _emit_chunk(held)
-        held_emit.clear()
-
     output = ""
     start_time = time.time()
     first_token_time = None
@@ -1164,47 +1129,6 @@ def _reply_stream(
                     output += char
                     continue
 
-                # gptme/gptme#6520: stop if the model wrote gptme's own
-                # "Ran command" framing. Keep a glued closer as a bare fence
-                # so the preceding tool call still parses.
-                if not are_thinking and not json_mode and last_line:
-                    rewritten = strip_hallucinated_tool_results(output, streaming=True)
-                    if rewritten != output:
-                        print_clear(len(last_line))
-                        normal_display_buffer.clear()
-                        line_buffer.clear()
-                        prefix = (
-                            output[: output.rfind("\n") + 1] if "\n" in output else ""
-                        )
-                        emitted_prefix = prefix[
-                            : len(prefix) - sum(len(h) for h in held_emit)
-                        ]
-                        new_line = rewritten[len(emitted_prefix) :]
-                        held_emit.clear()
-                        output = rewritten
-                        if output and not output.endswith("\n"):
-                            output += "\n"
-                        if emit_active and new_line:
-                            _emit_chunk(
-                                new_line if new_line.endswith("\n") else new_line + "\n"
-                            )
-                        logger.debug("Stopped at model-written tool result framing")
-                        _drain_toolbreak_stream(stream)
-                        break
-                    # A result line that streaming keeps as example content but
-                    # the full-text reading would cut: hold it (and every line
-                    # after it) until the reply ends. The full-text verdict can
-                    # flip back when a later unclosed tagged block arrives
-                    # (gptme/gptme#6522), so releasing on a single "not cut"
-                    # reading would stream invented output to callbacks. The
-                    # end-of-stream cleanup decides what is really content.
-                    if (
-                        emit_active
-                        and "Ran " in output
-                        and strip_hallucinated_tool_results(output) != output
-                    ):
-                        hold_emit = True
-
                 # Now print the newline, flushing any buffered content first.
                 if display_enabled:
                     if normal_display_buffer:
@@ -1250,7 +1174,7 @@ def _reply_stream(
                     if not are_thinking and not prev_thinking:
                         if line_buffer:
                             # Normal line — emit the whole line as one chunk.
-                            _emit_line("".join(line_buffer) + "\n")
+                            _emit_chunk("".join(line_buffer) + "\n")
                         elif just_closed_thinking:
                             # Suppress the one blank "\n" that Anthropic always
                             # emits after "\n</think>\n\n".  Without this guard
@@ -1259,7 +1183,7 @@ def _reply_stream(
                             pass
                         else:
                             # Intentional blank line in response content.
-                            _emit_line("\n")
+                            _emit_chunk("\n")
                         # Only reset here (inside the normal-line branch), NOT on
                         # the "\n" that triggered the </think> detection — that "\n"
                         # has prev_thinking=True so it skips this block entirely,
@@ -1307,30 +1231,6 @@ def _reply_stream(
                     _drain_toolbreak_stream(stream)
                     break
 
-        # A last line without a newline never reached the per-line check above.
-        # Strip it before it is emitted or counted, so invented results neither
-        # reach callers nor turn an empty reply into a non-empty one.
-        if not are_thinking and not json_mode:
-            cleaned = strip_hallucinated_tool_results(output)
-            if cleaned != output:
-                normal_display_buffer.clear()
-                line_buffer.clear()
-                emitted_prefix = output[: output.rfind("\n") + 1]
-                emitted_prefix = emitted_prefix[
-                    : len(emitted_prefix) - sum(len(h) for h in held_emit)
-                ]
-                tail = (
-                    cleaned[len(emitted_prefix) :]
-                    if cleaned.startswith(emitted_prefix)
-                    else ""
-                )
-                held_emit.clear()
-                output = cleaned if cleaned.endswith("\n") else cleaned + "\n"
-                if emit_active and tail:
-                    _emit_chunk(tail)
-        hold_emit = False
-        _flush_held()
-
         # Flush any remaining buffered chars (responses that end without a
         # trailing newline, or partial lines left after a break_on_tooluse break).
         if display_enabled and normal_display_buffer:
@@ -1366,8 +1266,6 @@ def _reply_stream(
             normal_display_buffer.clear()
         # Flush partial line before the interrupt suffix so callers see the
         # content that was streamed up to the interrupt point.
-        hold_emit = False
-        _flush_held()
         if emit_active and line_buffer:
             _emit_chunk("".join(line_buffer))
             line_buffer.clear()

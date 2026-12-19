@@ -2,7 +2,6 @@ from pathlib import Path
 
 import pytest
 
-from gptme._codeblock_fences import strip_hallucinated_tool_results
 from gptme.codeblock import (
     Codeblock,
     UnterminatedHeredoc,
@@ -4645,29 +4644,6 @@ def test_glued_ran_command_closes_shell_block() -> None:
     ]
 
 
-def test_strip_hallucinated_ran_command_after_tool_call() -> None:
-    """Model-written 'Ran command' after a real call is dropped (#6520)."""
-    content = (
-        "```shell\npython -m unittest\n```\n"
-        "Ran command: `python -m unittest`\n\n"
-        "Ran 10 tests in 0.002s\n\nOK\n"
-    )
-    assert (
-        strip_hallucinated_tool_results(content) == "```shell\npython -m unittest\n```"
-    )
-
-
-def test_strip_hallucinated_glued_ran_command_keeps_fence() -> None:
-    content = "```shell\necho hi\n```Ran command: `echo hi`\nhello\n"
-    assert strip_hallucinated_tool_results(content) == "```shell\necho hi\n```"
-
-
-def test_strip_hallucinated_ran_command_inside_save_is_kept() -> None:
-    """'Ran command' in a saved file is content, not fake output (#6520)."""
-    content = "```save notes.md\nRan command: `ls`\n```\n"
-    assert strip_hallucinated_tool_results(content) == content
-
-
 def test_streaming_save_then_shell_is_runnable() -> None:
     """break_on_tooluse can fire after save when the next fence is shell (#6520)."""
     from gptme.tools import init_tools
@@ -4682,27 +4658,3 @@ def test_streaming_save_then_shell_is_runnable() -> None:
         if tu.is_runnable
     ]
     assert [(tu.tool, tu.content) for tu in tool_uses] == [("save", "print(1)")]
-
-
-def test_strip_hallucinated_ran_command_leaves_nested_example_streaming() -> None:
-    """A bare fence in a save is not yet a closer while streaming (#6522 review)."""
-    content = "```save notes.md\nSteps:\n```\nRan command: `ls`\n```\nDone\n```\n"
-    assert strip_hallucinated_tool_results(content, streaming=True) == content
-    # The complete text confirms the example, so the whole save stays too.
-    assert strip_hallucinated_tool_results(content) == content
-
-
-def test_strip_hallucinated_glued_closer_inside_wide_save_is_kept() -> None:
-    """A glued 3-tick fence inside a 4-tick save is file content (#6522 review)."""
-    content = "````save n.md\n```\nx\n```Ran command: `ls`\n```\n````\n"
-    assert strip_hallucinated_tool_results(content) == content
-    assert strip_hallucinated_tool_results(content, streaming=True) == content
-
-
-def test_strip_hallucinated_ran_command_in_thinking_is_kept() -> None:
-    """Reasoning that quotes 'Ran command:' is not fake output (#6522 review)."""
-    content = (
-        "<think>\nEarlier: Ran command: `pytest`\n</think>\n```shell\npytest\n```\n"
-    )
-    assert strip_hallucinated_tool_results(content) == content
-    assert strip_hallucinated_tool_results(content, streaming=True) == content
