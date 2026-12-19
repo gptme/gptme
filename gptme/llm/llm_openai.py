@@ -2365,7 +2365,13 @@ def _stream_with_client(
     _degen_enabled = degen_threshold is not None
     # Retrying mid-stream is only safe when nothing has been emitted to the
     # caller yet; opt in with GPTME_DEGENERATION_RETRY=1.
-    _degen_retry_enabled = _degen_enabled and _degeneration_retry_enabled()
+    # Only OpenRouter can fail over to another subprovider, so only it may
+    # withhold the stream prefix for a retry.
+    _degen_retry_enabled = (
+        _degen_enabled
+        and _uses_openrouter_backend(provider, model_meta)
+        and _degeneration_retry_enabled()
+    )
     _degen_data: DegenerationData | None = None
     _ignored_providers: list[str] = []
 

@@ -111,6 +111,9 @@ class _RepetitionDetector:
         self._in_code = False
         self._line_carry = ""
         self._carry_counted_len = 0
+        # True while the next text continues a line whose start was already
+        # flushed, so it must not be read as the start of a (fence) line.
+        self._mid_line = False
         self._fence_re = re.compile(r"^[ \t]*```")
 
         self._consecutive = 0
@@ -187,17 +190,27 @@ class _RepetitionDetector:
             self._drop_buffer_tail(previous_carry_len)
             self._carry_counted_len = 0
 
+        continuation = self._mid_line
+        self._mid_line = False
         combined = self._line_carry + text
         self._line_carry = ""
         chunk_lines = combined.splitlines(keepends=True)
         if chunk_lines and not chunk_lines[-1].endswith(("\n", "\r")):
             self._line_carry = chunk_lines.pop()
+        if continuation and not chunk_lines:
+            # Still inside the line whose start was flushed earlier.
+            self._mid_line = True
 
-        for line in chunk_lines:
+        for idx, line in enumerate(chunk_lines):
             stripped = line.rstrip("\r\n")
-            if self._fence_re.match(stripped):
+            # The first line of a continuation began in an earlier chunk, so
+            # backticks at its start are line content, not a fence.
+            is_fence = not (continuation and idx == 0) and bool(
+                self._fence_re.match(stripped)
+            )
+            if is_fence:
                 self._in_code = not self._in_code
-            if self._in_code and line and not self._fence_re.match(stripped):
+            if self._in_code and line and not is_fence:
                 self._append_code(line)
             elif not self._in_code and line:
                 self._append_buffer(line, count_from=previous_carry_len)
@@ -214,6 +227,7 @@ class _RepetitionDetector:
             # long cannot be a fence marker, so flush it into the code window.
             self._append_code(self._line_carry)
             self._line_carry = ""
+            self._mid_line = True
 
     # ------------------------------------------------------------------
     def _append_buffer(self, text: str, *, count_from: int = 0) -> None:
@@ -242,8 +256,13 @@ class _RepetitionDetector:
         """Append fenced-code text to its own bounded rolling window."""
         self._code_chunks.append(text)
         self._code_window_len += len(text)
+        # Only chars past the scoring gate drive the check cadence; otherwise
+        # the pre-gate backlog would fire a burst of back-to-back checks on
+        # one unchanged window and defeat the consecutive-checks hysteresis.
+        gate = max(self._min_content, self._code_min_content)
+        before = self._code_len
         self._code_len += len(text)
-        self._code_since_check += len(text)
+        self._code_since_check += max(self._code_len - max(before, gate), 0)
         while self._code_window_len > self._window and self._code_chunks:
             head = self._code_chunks[0]
             drop = self._code_window_len - self._window

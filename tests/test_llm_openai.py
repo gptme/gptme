@@ -5592,6 +5592,32 @@ class TestDegenerationStreamBehaviour:
         assert len(calls) == 1
         assert exc_info.value.degenerate_provider is None
 
+    def test_local_provider_streams_live_with_retry_enabled(self, monkeypatch):
+        """Only OpenRouter can retry, so other backends must not withhold output."""
+        monkeypatch.setenv("GPTME_DEGENERATION_RETRY", "1")
+        chunks = [_degen_chunk(content="```\n")]
+        chunks += [_degen_chunk(content=f"x_{i} = {i}\n") for i in range(300)]
+        state = {"consumed": 0}
+
+        class _Stream:
+            response = SimpleNamespace(headers={})
+
+            def __iter__(self):
+                for item in chunks:
+                    state["consumed"] += 1
+                    yield item
+
+            def close(self):
+                pass
+
+        self._setup(monkeypatch, [_Stream()])
+
+        gen = llm_openai.stream(
+            [Message(role="user", content="Hi")], "local/test", None
+        )
+        assert next(gen)
+        assert state["consumed"] < 10  # not buffered up to the withhold cap
+
     def test_degeneration_retry_leaves_room_for_malformed_retry(self, monkeypatch):
         """A degenerate first attempt must not use up the forced-tool retry."""
         from gptme.tools.save import tool_save
@@ -6514,11 +6540,50 @@ class TestDegenerationDetectorRunawayCode:
         assert self._feed_chunked(det, "```shell\ncat games.txt\n```\n" * 4096)
 
     def test_moderately_repetitive_code_does_not_trip(self):
+        from gptme.llm._degeneration import (
+            _DEGEN_CODE_MIN_CONTENT,
+            _RepetitionDetector,
+        )
+
+        det = _RepetitionDetector()
+        # Well past the code-scoring gate, so the code window is really scored.
+        code = "```python\n" + "".join(f"assert f({i}) == {i}\n" for i in range(800))
+        assert len(code) > _DEGEN_CODE_MIN_CONTENT + 1000
+        assert not self._feed_chunked(det, code + "```\n")
+        assert det.checks_performed > 0
+
+    def test_crossing_the_code_gate_does_not_burst_checks(self):
+        """The pre-gate backlog must not fire back-to-back checks on one window."""
+        from gptme.llm._degeneration import (
+            _DEGEN_CODE_MIN_CONTENT,
+            _RepetitionDetector,
+        )
+
+        det = _RepetitionDetector()
+        unique = "".join(f"v{i} = {i * 7919 % 10007}\n" for i in range(600))
+        head = "```python\n" + unique[: _DEGEN_CODE_MIN_CONTENT - 2000]
+        tail = "cat games.txt\n" * 150  # the last 2000+ chars are a loop
+        assert not det.feed(head)
+        # One chunk carries the stream across the gate; only ~100 chars of it
+        # lie past the gate, which is less than one check interval.
+        assert not det.feed(tail[: 2000 + 100])
+        assert det.checks_performed == 0
+
+    def test_flushed_carry_does_not_turn_continuation_into_fence(self):
+        """Backticks that continue a long flushed line are not a closing fence."""
         from gptme.llm._degeneration import _RepetitionDetector
 
         det = _RepetitionDetector()
-        code = "```python\n" + "".join(f"assert f({i}) == {i}\n" for i in range(300))
-        assert not self._feed_chunked(det, code + "```\n")
+        long_line = 's = "' + "".join(f"{i:x}" for i in range(1200))
+        assert len(long_line) > 2000
+        assert not det.feed("```python\n" + long_line)
+        assert det._in_code
+        # The next chunk starts with backticks, but mid-line.
+        assert not det.feed("``` still the same string\n")
+        assert det._in_code
+        # A genuine fence on its own line afterwards closes the block.
+        assert not det.feed("```\n")
+        assert not det._in_code
 
     def test_long_unique_code_does_not_trip(self):
         from gptme.llm._degeneration import _RepetitionDetector
