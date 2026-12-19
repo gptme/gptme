@@ -253,7 +253,7 @@ class TestBm25Score:
 
         monkeypatch.setattr(hybrid_matcher, "_bm25_score", record)
         lessons = [make_lesson(f"l{i}", description="git commit") for i in range(3)]
-        HybridLessonMatcher()._match_with_bm25(
+        make_matcher_no_embedder()._match_with_bm25(
             lessons, MatchContext(message="git commit git")
         )
         assert len(seen) == 3
