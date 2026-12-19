@@ -42,6 +42,7 @@ except ImportError:  # pragma: no cover - POSIX
 
 from ..context.config import parse_context_budget as _parse_context_budget
 from ..util import path_with_tilde
+from ._plugins_migration import warn_legacy_empty_enabled
 from .models import (
     ContextConfig,
     HooksConfig,
@@ -746,8 +747,7 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     def _str_list(section: str, key: str, data: dict[str, Any]) -> list[str]:
         """Read a list-of-strings value, naming the layer that got it wrong.
 
-        Strict because a plain string would otherwise be iterated character by
-        character, and defaulting ``plugins.enabled`` to [] loads every plugin.
+        Strict: a plain string would be iterated character by character.
         """
         try:
             return _require_str_list(f"{section}.{key}", data.get(key, []))
@@ -1003,17 +1003,18 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     context = ContextConfig.from_dict(context_data)
 
     # Parse [plugins] section (search paths + enabled allowlist)
+    warn_legacy_empty_enabled(config_file, layers)  # before pop(): may share the dict
     plugins_data = config.pop("plugins", {})
     if not isinstance(plugins_data, dict):
-        # Strict, unlike hooks/context: defaulting gives an empty `enabled`
-        # allowlist, which means every discovered plugin loads.
+        # Strict, unlike hooks/context: defaulting drops the allowlist.
         raise InvalidConfigError(
             f"Invalid config {_blame('plugins')}: [plugins] should be a table, "
             f"got {type(plugins_data).__name__}"
         )
     plugins = PluginsConfig(
         paths=_str_list("plugins", "paths", plugins_data),
-        enabled=_str_list("plugins", "enabled", plugins_data),
+        # Omitted `enabled` stays None (load all); an explicit [] loads none.
+        enabled=_str_list("plugins", "enabled", {"enabled": None, **plugins_data}),
     )
 
     # Extract plugin-prefixed keys (e.g., [plugin.retrieval] -> plugin["retrieval"])

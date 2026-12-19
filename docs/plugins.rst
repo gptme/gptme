@@ -45,8 +45,24 @@ Plugins can be configured at two levels:
        "./plugins",  # Project-local plugins
    ]
 
-   # Optional: only enable specific plugins (empty = all discovered)
+   # Optional: only enable specific plugins
+   # (omit to load all discovered plugins, [] to load none)
    enabled = ["my_plugin", "another_plugin"]
+
+.. note::
+
+   Leave ``enabled`` out to load **all** discovered plugins. ``enabled = []``
+   loads **none**. ``paths = []`` does not turn plugins off: plugins from
+   installed packages are still loaded.
+
+   The user and project lists are combined, so a trusted project that lists
+   plugins can load them even if your user config has ``enabled = []``.
+
+   Up to gptme 0.39, ``enabled = []`` meant all plugins, and gptme wrote
+   ``paths = []`` and ``enabled = []`` into new ``config.toml`` files
+   (``gptme-agent create`` did the same in ``gptme.toml``). If a config has those
+   lines, remove ``enabled`` to keep loading all plugins.
+   gptme logs a warning while both lines are present.
 
 Project-level plugin paths are relative to the workspace root.
 

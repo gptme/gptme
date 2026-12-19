@@ -4241,7 +4241,7 @@ def test_get_plugin_config_layers_user_and_project(tmp_path):
     assert set(enabled) == {"user-plugin", "project-plugin"}
 
 
-def test_get_plugin_config_empty_enabled_is_none(tmp_path):
+def test_get_plugin_config_omitted_enabled_is_none(tmp_path):
     """No enabled allowlist anywhere => None (all plugins enabled)."""
     temp_user_config = str(tmp_path / "config.toml")
     with open(temp_user_config, "w") as f:
