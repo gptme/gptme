@@ -263,6 +263,7 @@ def create_app(
     from .panels_api import panels_api  # fmt: skip
     from .preview_proxy_api import preview_proxy_api  # fmt: skip
     from .skills_api import skills_api  # fmt: skip
+    from .subagents_api import subagents_api  # fmt: skip
     from .tasks_api import tasks_api  # fmt: skip
     from .tools_api import tools_api  # fmt: skip
     from .tts_api import tts_api  # fmt: skip
@@ -277,6 +278,7 @@ def create_app(
     app.register_blueprint(gptodo_api)
     app.register_blueprint(skills_api)
     app.register_blueprint(artifacts_api)
+    app.register_blueprint(subagents_api)
     app.register_blueprint(panels_api)
     app.register_blueprint(tools_api)
     app.register_blueprint(tts_api)
