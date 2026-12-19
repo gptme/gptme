@@ -1653,6 +1653,8 @@ class GptmeAgent:
             # Tool calls of the current step, keyed by their position among the
             # calls of the assistant message (execute_msg's call_index).
             step_tool_calls: dict[int, str] = {}
+            # Messages yielded so far by the current step.
+            step_msgs: list[Message] = []
             turn = _AcpTurn(
                 agent=self,
                 session_id=session_id,
@@ -1669,6 +1671,10 @@ class GptmeAgent:
                     return
                 # Text generated before the call must reach the client first.
                 _flush_batch()
+                # execute_msg has yielded every result of the previous call by
+                # now: deliver it before this call starts, not after the reply's
+                # last call (#6520).
+                settle_step_tool_calls()
                 tool_call = ToolCall(
                     tool_call_id=ToolCall.generate_id(),
                     title=f"Executing {tool_use.tool}",
@@ -1694,8 +1700,8 @@ class GptmeAgent:
             # post-turn forwarding below must not repeat them as agent text.
             delivered_as_content: set[int] = set()
 
-            def settle_step_tool_calls(step_msgs: list[Message]) -> None:
-                """Give each call of the step its own outcome and output."""
+            def settle_step_tool_calls() -> None:
+                """Give each call that ran since the last settle its own outcome and output."""
                 failed = {
                     item.metadata.get("tool_call")
                     for item in step_msgs
@@ -1825,7 +1831,7 @@ class GptmeAgent:
                         recovery_disabled(),
                         generation_gate(turn.raise_if_cancelled),
                     ):
-                        step_msgs: list[Message] = []
+                        step_msgs.clear()
                         for step_msg in chat_step(
                             log=step_log,
                             stream=True,
@@ -1841,7 +1847,7 @@ class GptmeAgent:
                             step_msgs.append(step_msg)
                             response_msgs.append(step_msg)
                             turn.completed = list(response_msgs)
-                    settle_step_tool_calls(step_msgs)
+                    settle_step_tool_calls()
                     step_log.extend(step_msgs)
                     step_count += 1
 
