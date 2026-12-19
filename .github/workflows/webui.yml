@@ -9,6 +9,8 @@ on:
     # last successful push run, so skipped commits don't hide a change.
     paths:
       - 'webui/**'
+      # webui/src/utils/audio.ts bundles the chime from media/
+      - 'media/chime.wav'
       - 'gptme/**'
       - 'pyproject.toml'
       - 'uv.lock'
@@ -21,6 +23,7 @@ on:
     branches: [ master, 'dev/*' ]
     paths:
       - 'webui/**'
+      - 'media/chime.wav'
       # The e2e exists to test the server code under review (#2943), so server
       # PRs run it before merge instead of first on master.
       - 'gptme/server/**'

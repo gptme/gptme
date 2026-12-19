@@ -102,15 +102,19 @@ jobs:
             - 'gptme/prompts.py'
             - 'gptme/session.py'
             - 'gptme/executor.py'
-            # Only conftest (the requires_api fixtures) here: a changed test file counts when it
-            # uses requires_api (the "Detect changed tests that need API keys" step below).
-            - 'tests/conftest.py'
+            # Only conftest (the requires_api fixtures), the shared helpers it loads
+            # (retry_compat, thread_leak, slow_budget, ...) and fixtures here: a changed test
+            # file counts when it uses requires_api (the "Detect changed tests that need API
+            # keys" step below).
+            - 'tests/!(test_)*.py'
+            - 'tests/fixtures/**'
             - 'uv.lock'
             - 'Makefile'
             - '.github/workflows/test.yml'
           windows:
             - 'gptme/**'
-            - 'tests/conftest.py'
+            # conftest and the shared helpers it loads
+            - 'tests/!(test_)*.py'
             - 'tests/test_dirs.py'
             - 'tests/test_cmd_init_junctions.py'
             - 'tests/test_logmanager_locking.py'
