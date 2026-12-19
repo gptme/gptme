@@ -7,6 +7,7 @@ these for code it already knows runs under one of them.
 """
 
 import re
+import shlex
 from collections.abc import Callable
 
 CSH_SHELLS = frozenset({"csh", "tcsh"})
@@ -117,10 +118,13 @@ def fish_set_prints(args: list[str], plain_name: Callable[[str], bool]) -> bool:
 
 
 def _may_name_fish_trace(word: str) -> bool:
-    # A computed name (`$n`, `(echo fish_trace)`) may resolve to fish_trace.
+    # A computed name (`$n`, `(echo fish_trace)`) may resolve to fish_trace, and
+    # so may a wildcard (`fish_tr*` expands to a file named `fish_trace=1`).
     # An index may be computed: `PATH[(count $PATH)]` still names PATH.
     name = word.partition("[")[0]
-    return "$" in name or "(" in name or _may_name_trace_variable(word, "fish_trace")
+    return any(c in name for c in "$(*?") or _may_name_trace_variable(
+        word, "fish_trace"
+    )
 
 
 def _may_name_trace_variable(word: str, variable: str) -> bool:
@@ -161,6 +165,219 @@ def fish_read_traces(args: list[str]) -> bool:
     return any(map(_may_name_fish_trace, args[i:]))
 
 
+def fish_export_traces(args: list[str]) -> bool:
+    """fish's bundled `export` function (`set -gx`) can name `fish_trace`.
+
+    `export NAME=VALUE` splits at the first `=`; only the name matters. A
+    computed word may expand to `fish_trace=1`, so it counts as a name too.
+    Bare `export` lists the exported variables with values.
+    """
+    if not args:
+        return True
+    return any(_may_name_fish_trace(arg.partition("=")[0]) for arg in args)
+
+
+def fish_builtin_traces(name: str, args: list[str]) -> bool:
+    """Whether a fish read/export/setenv call can trace or print a value."""
+    if name == "read":
+        return fish_read_traces(args)
+    if name == "export":
+        return fish_export_traces(args)
+    return name == "setenv" and fish_setenv_prints(args)
+
+
+def fish_setenv_prints(args: list[str]) -> bool:
+    """fish's bundled `setenv` runs `env` without arguments, else sets NAME."""
+    return not args or _may_name_fish_trace(args[0])
+
+
+# Do not require `in` immediately after this token: a computed variable name
+# can contain spaces (`for fish_(echo trace) in ...`). Its opening `(` is
+# enough to refuse it conservatively without parsing the substitution.
+# The capture sits in a lookahead so a match consumes only `for` and its
+# whitespace: an unquoted word `for` (`echo for` + newline + the real loop)
+# must not swallow the keyword that follows it as its "name".
+_FISH_FOR = re.compile(r"\bfor\s+(?=(\S+))")
+# A quoted description can contain command separators; only unquoted ones
+# end the header. Keep escapes intact for the conservative name check below.
+_FISH_FUNCTION = re.compile(
+    r"\bfunction\b((?:[^;\n\"'\\]|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\\.)*)"
+)
+# `export (echo fish_trace)=1`: the bash parser reads `export` as a
+# declaration and drops a substitution that starts a name. `NAME=(...)` is a
+# value, so a name part (no `=`) must precede the `(`.
+# Stay on one command: `[ \t]` (not `\s`) keeps the match from crossing a
+# newline, and `&|` end it at `&&`/`||`/`|`, so a later `(date)` substitution
+# is not read as part of the name.
+_FISH_EXPORT_COMPUTED = re.compile(
+    r"\bexport[ \t]+(?:[^\s;()&|]+[ \t]+)*[^\s=;()&|]*\("
+)
+# fish decodes `\xHH`, `\uHHHH`, `\UHHHHHHHH` and octal escapes in an unquoted
+# word (and in any keyword made only of letters, digits, quotes and
+# backslashes), but shlex does not: `fish_\x74race`, `f\x6fr`, `s\x65t`,
+# `-\x61` and `--\x61rgument-names` all read differently to us than to fish.
+# Rather than patch each construct, refuse any such escape outside a quoted
+# string. fish decodes none of them inside quotes, so a quoted value
+# (`printf 'a\x41'`) stays allowed. Over-matching only adds a refusal.
+# An escaped quote or backslash outside a string is a literal in fish and must
+# not open one, so consume it first.
+_FISH_QUOTED = re.compile(r"\\[\"'\\]|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'")
+_FISH_NUMERIC_ESCAPE = re.compile(r"\\[xXuU0-7]")
+
+
+def _strip_fish_quoted(match: re.Match[str]) -> str:
+    # fish 3.4+ runs `$(...)` inside double quotes in the same process, so
+    # keep such a string visible: a numeric escape in it names a command word.
+    text = match.group(0)
+    return text if text.startswith('"') and "$(" in text else ""
+
+
+def fish_binds_trace(source: str) -> bool:
+    """True for fish forms the bash parser cannot read that may start tracing.
+
+    A `for` variable or `function -a` argument binds a name the way `set` does
+    (`for fish_trace in 1; ...; end`, `function f -a fish_trace; ...; end; f
+    1`), and `export` followed by a computed name is lost by the parser. Scan
+    the text: a mention inside an argument only adds a refusal.
+
+    The scan is a regex, not a fish parser, so it fails closed over variants:
+    fish unquotes keywords (`'for'`, `f\\or`, `"function"`), and a quote inside
+    a comment (`# function "`) must not swallow a later header. Each variant
+    can only add a refusal.
+    """
+    # fish removes a backslash-newline continuation: it can join two halves
+    # of a word (`func\<newline>tion`) or separate words (`-a \<newline>name`).
+    # Scan both readings; each can only add a refusal.
+    variants = set()
+    for joiner in ("", " "):
+        joined = re.sub(r"\\\n", joiner, source)
+        variants |= {joined, re.sub(r"#[^\n]*", "", joined)}
+    # An unbalanced quote leaves its text unstripped, which only adds a refusal.
+    if any(
+        _FISH_NUMERIC_ESCAPE.search(_FISH_QUOTED.sub(_strip_fish_quoted, text))
+        for text in variants
+    ):
+        return True
+    variants |= {re.sub(r"[\"'\\]", "", text) for text in variants}
+    return any(map(_fish_binds_trace_scan, variants))
+
+
+def _fish_binds_trace_scan(source: str) -> bool:
+    for match in _FISH_FOR.finditer(source):
+        raw_name = match.group(1)
+        # Unlike command words, these regex captures still contain quotes.
+        # fish also decodes escapes (e.g. fish_\x74race); shlex does not.
+        if "\\" in raw_name:
+            return True
+        try:
+            names = shlex.split(raw_name)
+        except ValueError:
+            # An unbalanced quote means the capture ran into surrounding
+            # text (`echo "ready for launch"` captures `launch"`). Judge the
+            # name without its quotes; the quote-stripped variant covers the rest.
+            names = [re.sub(r"[\"']", "", raw_name)]
+        if any(map(_may_name_fish_trace, names)):
+            return True
+    if _FISH_EXPORT_COMPUTED.search(source):
+        return True
+    headers = [m.group(1) for m in _FISH_FUNCTION.finditer(source)]
+    headers += _fish_function_headers(source)
+    return any(map(_fish_header_binds_trace, headers))
+
+
+def _skip_fish_quote(source: str, i: int) -> int:
+    """Index after the quoted string opening at ``source[i]`` (or the end)."""
+    quote = source[i]
+    i += 1
+    while i < len(source) and source[i] != quote:
+        i += 2 if source[i] == "\\" else 1
+    return i + 1
+
+
+def _fish_function_headers(source: str) -> list[str]:
+    """Headers of unquoted `function` words, tracking quotes and comments.
+
+    The regex above can pair a stray quote in an earlier string
+    (`echo "function's"`) with a later one and swallow the real header. This
+    walk keeps quote state, so a `function` word in a string or comment is
+    skipped and the header ends at the first unquoted `;` or newline.
+    """
+    headers: list[str] = []
+    i = 0
+    word_start = True
+    while i < len(source):
+        c = source[i]
+        if c == "\\":
+            i += 2
+            word_start = False
+        elif c in "'\"":
+            i = _skip_fish_quote(source, i)
+            word_start = False
+        elif c == "#" and word_start:
+            end = source.find("\n", i)
+            i = len(source) if end < 0 else end
+        elif c.isspace() or c in ";|&()":
+            i += 1
+            word_start = True
+        elif word_start and re.match(r"function(?![^\s;|&()'\"\\])", source[i:]):
+            j = i = i + len("function")
+            while j < len(source) and source[j] not in ";\n":
+                if source[j] in "'\"":
+                    j = _skip_fish_quote(source, j)
+                else:
+                    j += 2 if source[j] == "\\" else 1
+            headers.append(source[i : min(j, len(source))])
+            i = j
+            word_start = True
+        else:
+            i += 1
+            word_start = False
+    return headers
+
+
+def _fish_header_binds_trace(header: str) -> bool:
+    try:
+        words = shlex.split(header)
+    except ValueError:
+        words = header.split()
+    # Normalize attached option arguments before checking the binding.
+    # fish accepts both `--argument-names=NAME` (also abbreviated) and
+    # `-aNAME`; otherwise the name stays hidden in an option token.
+    normalized: list[str] = []
+    for word in words:
+        option, equals, value = word.partition("=")
+        if (
+            equals
+            and option.startswith("--")
+            and len(option) > 2
+            and "--argument-names".startswith(option)
+        ):
+            normalized.extend([option, value])
+        elif word.startswith("-") and not word.startswith("--") and "a" in word[1:-1]:
+            # Short flags cluster (`-Safish_trace` is `-S -a fish_trace`):
+            # everything after the first `a` is its attached argument.
+            head, _, rest = word.partition("a")
+            normalized.extend([head + "a", rest])
+        else:
+            normalized.append(word)
+    words = normalized
+    # `-a` and its long spelling take every following word as a name;
+    # short flags may be combined (`-da`) and long ones abbreviated.
+    names_arguments = any(
+        (
+            word.startswith("--")
+            and len(word) > 2
+            and "--argument-names".startswith(word)
+        )
+        or (not word.startswith("--") and word.startswith("-") and "a" in word)
+        for word in words
+    )
+    return names_arguments and (
+        "\\" in header
+        or any(_may_name_fish_trace(w) for w in words if not w.startswith("-"))
+    )
+
+
 # fish keywords that run the command following them (`or not env`).
 _FISH_PREFIXES = frozenset("! and begin else if not or while".split())
 
@@ -180,7 +397,7 @@ def fish_command_words(
     while i and i < len(words) and assignment.match(words[i]):
         i += 1
     words = words[i:]
-    if glued and {"set", "read"} & set(words[:-1]):
+    if glued and {"set", "read", "export", "setenv"} & set(words[:-1]):
         words[-1] += "("
     return words
 
