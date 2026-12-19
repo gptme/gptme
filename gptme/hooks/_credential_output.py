@@ -1911,11 +1911,11 @@ def credential_output_reason(
             if shell == "fish":
                 glued = source[node.end_byte : node.end_byte + 1] == b"("
                 raw_words = fish_command_words(raw_words, _ASSIGNMENT, glued)
-            # env assignments are words rather than variable_assignment nodes.
-            if raw_words and PurePosixPath(raw_words[0]).name == "env":
-                if any(a.startswith(_TRACE_ENV) for a in raw_words[1:]):
-                    return _REASON
             words = _unwrap(raw_words)
+            tail = raw_words[-len(words) :] == words  # else rewritten: scan all
+            scan = [*raw_words[: -len(words)], *words[:1]] if tail else raw_words
+            if any(a.startswith(_TRACE_ENV) for a in scan):  # incl. unwrapped env
+                return _REASON
             if piped and (reason := captured_stdin_reason(node)):
                 return reason
             ordered_redirects = sorted(

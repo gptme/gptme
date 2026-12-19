@@ -1523,6 +1523,12 @@ def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None
         # Env-prefix launch and switch/case body tracing (#5624).
         "fish_trace=1 fish -c 'true $API_KEY'",
         "env fish_trace=1 fish -c 'true $API_KEY'",
+        # Wrappers ahead of env, or an assignment left after unwrapping.
+        "sudo env fish_trace=1 fish -c 'true $API_KEY'",
+        "nohup env fish_trace=1 fish -c 'true $API_KEY'",
+        "command env fish_trace=1 fish -c 'true $API_KEY'",
+        "timeout 5 env fish_trace=1 fish -c 'true $API_KEY'",
+        "sudo fish_trace=1 fish -c 'true $API_KEY'",
         "fish -c 'switch x; case x; set fish_trace 1; true $API_KEY; end'",
         "fish -c 'switch x; case x; env; end'",
     ],
