@@ -1239,6 +1239,26 @@ fractions in <code class="docutils literal notranslate"><span class="pre">(0,</s
 conversation log and suppressed across resume for the same start/deadline pair.
 A new runner budget starts a new warning schedule. Missing or invalid settings
 retain the default elapsed-time notices.</p>
+<p class="rubric">Persistence Budget</p>
+<p><code class="docutils literal notranslate"><span class="pre">--persist</span> <span class="pre">DURATION</span></code> (or <code class="docutils literal notranslate"><span class="pre">GPTME_PERSIST=2h</span></code>) gives a non-interactive run a
+time budget, for example <code class="docutils literal notranslate"><span class="pre">90m</span></code>, <code class="docutils literal notranslate"><span class="pre">2h</span></code> or <code class="docutils literal notranslate"><span class="pre">1h30m</span></code>. While budget remains, a
+<code class="docutils literal notranslate"><span class="pre">complete</span></code> call is answered with a pushback that states the remaining time and
+asks the agent to re-check its work against the original request, instead of
+ending the session. It is a harness policy, so it works with every provider and
+is separate from reasoning effort.</p>
+<p>Pushback stops, and <code class="docutils literal notranslate"><span class="pre">complete</span></code> is accepted, when the budget is spent, when the
+agent calls <code class="docutils literal notranslate"><span class="pre">complete</span></code> again without running any other tool in between (it
+checked and nothing is left), or after <code class="docutils literal notranslate"><span class="pre">GPTME_PERSIST_MAX_PUSHBACKS</span></code> earlier
+attempts (default 5). The budget runs from the last human message, so a new
+message renews it. It does not set the deadline reminders described above,
+because those count from process start and the persistence budget counts from
+the last human message; a runner that wants both sets <code class="docutils literal notranslate"><span class="pre">GPTME_SESSION_DEADLINE</span></code>
+itself. The budget is not enforced as a hard limit: a run that never calls
+<code class="docutils literal notranslate"><span class="pre">complete</span></code> is unaffected. Interactive sessions (including <code class="docutils literal notranslate"><span class="pre">-y</span></code> and server/web
+conversations) and subagents (thread or subprocess mode) are never pushed back,
+even when they inherit the variable, so a human or a delegated task can finish. Pushback
+needs the session log to record its attempts; when none is available it is
+skipped.</p>
 <p class="rubric">CLI Options via Environment Variables</p>
 <p>All CLI options can also be set via environment variables with the <code class="docutils literal notranslate"><span class="pre">GPTME_</span></code> prefix.
 The variable name is derived from the parameter name in uppercase.</p>

@@ -828,6 +828,12 @@ PROMPTS can be chained with the ‘-’ separator.</p>
 <dd><p>Comma-separated hostnames the agent may access via web tools (e.g. ‘github.com,*.googleapis.com’). Default: unrestricted. Wildcard subdomains supported.</p>
 </dd></dl>
 
+<dl class="std option">
+<dt class="sig sig-object std" id="cmdoption-gptme-persist">
+<span class="sig-name descname"><span class="pre">--persist</span></span><span class="sig-prename descclassname"> <span class="pre">&lt;DURATION&gt;</span></span><a class="headerlink" href="#cmdoption-gptme-persist" title="Link to this definition">#</a></dt>
+<dd><p>Persistence budget for non-interactive runs, e.g. 2h or 90m. While budget remains, <cite>complete</cite> is answered with a pushback to re-check the work instead of ending the session.</p>
+</dd></dl>
+
 <p class="rubric">Arguments</p>
 <dl class="std option">
 <dt class="sig sig-object std" id="cmdoption-gptme-arg-PROMPTS">
@@ -841,6 +847,14 @@ PROMPTS can be chained with the ‘-’ separator.</p>
 <span class="sig-name descname"><span class="pre">GPTME_ALLOW_HOSTS</span></span></dt>
 <dd><blockquote>
 <div><p>Provide a default for <a class="reference internal" href="#cmdoption-gptme-allow-hosts"><code class="xref std std-option docutils literal notranslate"><span class="pre">--allow-hosts</span></code></a></p>
+</div></blockquote>
+</dd></dl>
+
+<dl class="std envvar" id="gptme-persist-gptme-persist">
+<dt class="sig sig-object std">
+<span class="sig-name descname"><span class="pre">GPTME_PERSIST</span></span></dt>
+<dd><blockquote>
+<div><p>Provide a default for <a class="reference internal" href="#cmdoption-gptme-persist"><code class="xref std std-option docutils literal notranslate"><span class="pre">--persist</span></code></a></p>
 </div></blockquote>
 </dd></dl>
 
