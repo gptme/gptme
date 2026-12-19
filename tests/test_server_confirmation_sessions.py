@@ -560,6 +560,7 @@ def test_interrupt_answers_native_call_before_registration(
     assert openai_payload[native_index + 1]["tool_call_id"] == "call_gap"
 
 
+@pytest.mark.usefixtures("manual_approval")
 def test_rerun_interrupted_native_call_keeps_one_provider_result(client):
     """Adjacent results for a rerun are coalesced, not duplicate tool blocks."""
     from gptme.config import ChatConfig
