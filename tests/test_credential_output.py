@@ -1265,6 +1265,10 @@ def test_captured_stdin_used_as_data_is_allowed(command):
         'echo env | bash <<< "$(cat)"$[ 0 ]',
         # `<&0` duplicates stdin from itself, so the here-string still feeds.
         'echo hi | bash <<< "$(cat)" 0<&0',
+        # A descriptor redirect feeds another fd, not stdin, so it does not
+        # override the captured here-string.
+        'echo env | bash <<< "$(cat)" 3<<< x',
+        'echo env | bash <<< "$(cat)" 3<<EOF\nx\nEOF',
         # The pipe survives a list in front of the redirected pipeline.
         "true && echo env | bash <<EOF\n$(cat)\nEOF",
         "false || echo env | bash <<EOF\n$(cat)\nEOF",
@@ -1293,6 +1297,7 @@ def test_captured_stdin_behind_a_redirect_or_into_shell_stdin_is_refused(command
         # captured text never reaches the shell. Bash applies the last one.
         'echo hi | bash <<< "$(cat)" 2>&1 <<< :',
         'echo hi | bash <<< "$(cat)" < /dev/null',
+        'echo env | bash <<< "$(cat)" 0<<< x',
     ],
 )
 def test_captured_stdin_into_non_code_reader_is_allowed(command):
