@@ -357,15 +357,29 @@ class AcpApp(App[None]):
         cancelled = RequestPermissionResponse(
             outcome=DeniedOutcome(outcome="cancelled")
         )
-        choices = {o.kind: o.option_id for o in options}
+        approvals = [o for o in options if o.kind == "allow_once"]
+        rejections = [o for o in options if o.kind == "reject_once"]
         async with self._permission_lock:
             if (
                 not self.busy
                 or self.cancelling
                 or session_id != self.session_id
-                or "allow_once" not in choices
+                or not approvals
             ):
                 return cancelled
+            # A shortcut must map to exactly one action and a unique option ID.
+            if (
+                len(approvals) > 1
+                or len(rejections) > 1
+                or len({o.option_id for o in options}) != len(options)
+            ):
+                self._append(
+                    "info",
+                    "Cancelled tool request with ambiguous permission options.\n",
+                )
+                return cancelled
+            approve = approvals[0]
+            reject = rejections[0] if rejections else None
             prior = self._calls.get(tool_call.tool_call_id)
             if prior:
                 tool_call = _merge_call(prior[1], tool_call)
@@ -380,7 +394,10 @@ class AcpApp(App[None]):
                     decision.set_result(answer)
 
             self._dialog = PermissionScreen(
-                tool_call.tool_call_id, f"{title}\n{details}"
+                tool_call.tool_call_id,
+                f"Ctrl+Y: {sanitize_for_prompt(approve.name)}\n"
+                f"Enter / Esc: {sanitize_for_prompt(reject.name) if reject else 'Cancel'}\n\n"
+                f"{title}\n{details}",
             )
             self.push_screen(self._dialog, respond)
             try:
@@ -390,9 +407,9 @@ class AcpApp(App[None]):
                 self._dialog = None
             if allowed is None or self.cancelling or not self.busy:
                 return cancelled
-            selected = choices.get("allow_once" if allowed else "reject_once")
+            selected = approve if allowed else reject
             if selected is None:
                 return cancelled
             return RequestPermissionResponse(
-                outcome=AllowedOutcome(outcome="selected", option_id=selected)
+                outcome=AllowedOutcome(outcome="selected", option_id=selected.option_id)
             )

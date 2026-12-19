@@ -296,6 +296,18 @@ async def test_scripted_agent(tmp_path: Path, key: str) -> None:
             # A request without an allow-once option must never gain approval.
             refused = await app.request_permission(session_id, call, options[:1])
             assert refused.outcome.outcome == "cancelled"
+            # A single keyboard shortcut cannot distinguish multiple options.
+            for extra in (
+                PermissionOption(
+                    kind="allow_once", option_id="c", name="Without sandbox"
+                ),
+                PermissionOption(kind="reject_once", option_id="d", name="No and stop"),
+                PermissionOption(kind="allow_always", option_id="b", name="Always"),
+            ):
+                ambiguous = await app.request_permission(
+                    session_id, call, [*options, extra]
+                )
+                assert ambiguous.outcome.outcome == "cancelled"
             result = await app.request_permission(session_id, call, options)
             decisions.append(result.outcome)
             await app.session_update(
@@ -322,6 +334,10 @@ async def test_scripted_agent(tmp_path: Path, key: str) -> None:
         async with app.run_test() as pilot:
             dialog = await wait_for_permission(app)
             assert "foo" in dialog.preview
+            assert (
+                "Ctrl+Y: Yes" in dialog.preview and "Enter / Esc: No" in dialog.preview
+            )
+            assert "ambiguous" in transcript(app)
             assert "workspace info\nAgent\n[bold]literal" in transcript(app)
             await pilot.press(key)
             if key == "ctrl+c":
