@@ -31,6 +31,7 @@ import logging
 import os
 import shlex
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +69,8 @@ _UNCONFINED_LONG_OPTIONS = (
 )
 # The same as short flags, per binary; "R" and "L" count for every command.
 _UNCONFINED_SHORT_FLAGS = {"tree": "l", "ag": "f", "file": "f"}
+# Callers hold the conversation lock, so checking a glob has to stay cheap.
+_MAX_GLOB_MATCHES = 1000
 
 
 @dataclass(frozen=True)
@@ -185,21 +188,6 @@ def _separators(tokens: list[str]) -> list[str]:
     return [token for token in tokens if token in _SEPARATORS]
 
 
-def _tokens_with_line_breaks(cmd: str, posix: bool) -> list[str]:
-    """Tokenize, treating a newline as a command boundary.
-
-    ``shlex`` consumes newlines as whitespace, so ``cat -- a.py\\ngrep -R .``
-    would otherwise keep ``options_ended`` across the second command.
-    """
-    tokens: list[str] = []
-    lines = cmd.split("\n")
-    for i, line in enumerate(lines):
-        tokens.extend(_shell_tokens(line, posix=posix))
-        if i + 1 < len(lines):
-            tokens.append(";")
-    return tokens
-
-
 def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | None:
     from ..tools.shell import get_shell_command
     from ..tools.shell_validation import shell_allowlist_hook
@@ -221,24 +209,19 @@ def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | 
             _shell_tokens(line, posix=True)
     except ValueError:
         return None
-    tokens = _tokens_with_line_breaks(cmd, posix=True)
+    tokens = _shell_tokens(cmd, posix=True)
     # Escapes and quotes can turn a separator into a file name (``cat \|``
     # opens the file ``|``) that shlex reports as a bare ``|``. Count the
     # separators with quoting kept apart; if they disagree, ask.
     if "\\" in cmd or _separators(tokens) != _separators(
-        _tokens_with_line_breaks(cmd, posix=False)
+        _shell_tokens(cmd, posix=False)
     ):
         return None
     unconfined = "RL" + "".join(
         flags for name, flags in _UNCONFINED_SHORT_FLAGS.items() if name in tokens
     )
-    options_ended = False
     for token in tokens:
         if token in _SEPARATORS:
-            options_ended = False
-            continue
-        if token == "--":
-            options_ended = True
             continue
         # Expansions and input redirections hide which path is opened, and
         # ``cd`` changes what every later relative path means. Bracket globs
@@ -246,7 +229,10 @@ def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | 
         # differently from bash.
         if token == "cd" or any(char in token for char in "$~{<["):
             return None
-        if token.startswith("-") and not options_ended:
+        # Whether ``--`` ended the options can't be told without knowing every
+        # command's syntax (``grep -e -- -R``: it is the value of ``-e``). So a
+        # dash always has to pass as an option here and as a file name below.
+        if token.startswith("-"):
             # An attached path (-f/etc/x) or an option reaching further.
             if "/" in token or ".." in token:
                 return None
@@ -264,14 +250,15 @@ def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | 
                 resolved = _resolve_in_root(Path(value), root, cwd)
                 if resolved is None or _may_hold_credentials(resolved, root):
                     return None
-            continue
         # A glob can match a symlink that leads elsewhere.
         names = [token]
         if any(char in token for char in "*?"):
             # Absolute and recursive globs are not worth expanding to check.
             if token.startswith("/") or "**" in token:
                 return None
-            matches = list(cwd.glob(token))
+            matches = list(islice(cwd.glob(token), _MAX_GLOB_MATCHES + 1))
+            if len(matches) > _MAX_GLOB_MATCHES:
+                return None
             # A file named ``-R`` would reach the command as an option.
             if any(match.name.startswith("-") for match in matches):
                 return None

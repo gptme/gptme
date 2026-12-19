@@ -583,12 +583,15 @@ def test_carriage_return_is_part_of_the_file_name(workspace):
         "cat -- a.py\ngrep -fpatterns a.py",
         "cat -- a.py & grep -R private .",
         "cat -- a.py |& grep -R private .",
+        "grep -e -- -R -e . .",
+        "grep -e -- -fpatterns a.py",
+        "grep --regexp -- -R -e . .",
     ],
 )
-def test_newline_resets_options_ended(workspace, command):
-    # A newline, ``&``, or ``|&`` is a command boundary. After ``cat --``,
-    # treating the next command's ``-R``/``-L``/``-f`` as operands would
-    # auto-approve a command that follows ``link -> ..``.
+def test_double_dash_does_not_excuse_later_options(workspace, command):
+    # ``--`` only ends the options of its own command, and not even that when
+    # an option consumes it as its value. Treating a later ``-R``/``-L``/``-f``
+    # as an operand would auto-approve a command that follows ``link -> ..``.
     (workspace / "patterns").symlink_to(workspace.parent / "outside.txt")
     assert assess_tool_risk(shell(command), workspace) is None
 
@@ -599,3 +602,13 @@ def test_newline_resets_options_ended(workspace, command):
 def test_comments_and_multiple_lines_that_lex_cleanly(workspace, command):
     risk = assess_tool_risk(shell(command), workspace)
     assert (risk is None) is ("'s" in command)
+
+
+def test_glob_with_many_matches_prompts(workspace, monkeypatch):
+    from gptme.server import risk_approval
+
+    (workspace / "b.py").write_text("x\n")
+    monkeypatch.setattr(risk_approval, "_MAX_GLOB_MATCHES", 2)
+    assert assess_tool_risk(shell("cat *.py"), workspace) is not None
+    (workspace / "c.py").write_text("x\n")
+    assert assess_tool_risk(shell("cat *.py"), workspace) is None
