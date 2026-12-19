@@ -90,7 +90,7 @@ _ANSI_C_ESCAPES = {
     "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
 }  # fmt: skip
 _ANSI_C_ESCAPE = re.compile(
-    r"\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|c(.)|(.))",
+    r"\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|c(\\\\|.)|(.))",
     re.DOTALL,
 )
 
@@ -105,7 +105,7 @@ def _decode_ansi_c(body: str) -> str:
     def one(m: "re.Match[str]") -> str:
         hex_, u4, u8, octal, control, other = m.groups()
         if control is not None:
-            return "\x7f" if control == "?" else chr(ord(control) & 0x1F)
+            return "\x7f" if control == "?" else chr(ord(control[0]) & 0x1F)
         if other is not None:
             return _ANSI_C_ESCAPES.get(other, m.group(0))
         try:

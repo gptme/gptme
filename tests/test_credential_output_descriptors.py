@@ -96,3 +96,18 @@ def test_ansi_c_control_escape_decodes_as_bash_does():
 
     assert _decode_ansi_c(r"a\cAb\ca\c?") == "a\x01b\x01\x7f"
     assert _decode_ansi_c(r"/dev/stdin\c@junk") == "/dev/stdin"
+
+
+def test_ansi_c_control_escape_consumes_an_escaped_backslash():
+    from gptme.hooks._credential_words import _decode_ansi_c
+
+    # Bash reads `\c\\` as one 0x1c byte; the second backslash is not an escape.
+    assert _decode_ansi_c(r"a\c\\b") == "a\x1cb"
+
+
+@pytest.mark.parametrize("tail", ["0;env", "x00;env"])
+def test_ansi_c_escaped_backslash_after_control_does_not_hide_a_command(tail):
+    # Bash makes the script 0x1c + tail, so `env` runs. A decoder that reads the
+    # second backslash as an escape turns `\0`/`\x00` into NUL and truncates it.
+    command = "bash -c $'\\c\\\\" + tail + "' $'\\''"
+    assert credential_output_reason(command) is not None
