@@ -57,6 +57,7 @@ from ..message import (
     print_msg,
 )
 from ..tools import ToolUse
+from ..util.content import is_message_command
 from ..util.context import enrich_messages_with_context
 from ..util.conversation_ids import conversation_id_error, validate_conversation_id
 from ..util.reduce import (
@@ -2718,8 +2719,12 @@ class LogManager:
         command wrapper auto-undoes it before ``cmd_undo`` runs.
         """
         self._require_writable_transcript()
-        # don't save backup branch if undoing a command
-        if self.log and not self.log[-1].content.startswith("/"):
+        # Skip the backup only when every removed message is a user command.
+        # A prompt starting with an absolute path is ordinary conversation.
+        if n > 0 and any(
+            msg.role != "user" or not is_message_command(msg.content)
+            for msg in self.log.messages[-n:]
+        ):
             self._save_backup_branch(type="undo")
 
         peek = self.log[-1] if self.log else None
