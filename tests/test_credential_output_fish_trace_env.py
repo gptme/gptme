@@ -34,6 +34,8 @@ from gptme.hooks._credential_output import credential_output_reason
         "env 2>/dev/null fish_trace=1 fish -c 'true $API_KEY'",
         "fish_trace=1 fish < /dev/null -c 'true $API_KEY'",
         # ANSI-C / locale quoting: shlex leaves a `$` ahead of the assignment.
+        "sudo FOO=1 env -v fish_trace=1 fish -c 'true $API_KEY'",
+        "sudo FOO=1 env --debug fish_trace=1 fish -c 'true $API_KEY'",
         "env $'fish_trace=1' fish -c 'true $API_KEY'",
         "env $'fish_trace'=1 fish -c 'true $API_KEY'",
         "env $\"fish_trace=1\" fish -c 'true $API_KEY'",

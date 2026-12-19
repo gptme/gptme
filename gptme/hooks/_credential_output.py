@@ -969,7 +969,14 @@ def _trace_env_operand(words: list[str]) -> bool:
     n = 0
     while n < len(words) and _ASSIGNMENT.match(words[n].lstrip("$")):
         n += 1
-    return bool(n) and (traced(words[:n]) or _trace_env_operand(words[n:]))
+    if n:
+        return traced(words[:n]) or _trace_env_operand(words[n:])
+    # A wrapper option `_unwrap` does not model (`env -v`) leaves the words as
+    # they were: the operands cannot be told from the command, so read them all.
+    name = PurePosixPath(words[0]).name
+    return (
+        name == "env" or name in _STRICT_WRAPPERS or name in _WRAPPER_VALUE_OPTIONS
+    ) and traced(words)
 
 
 def _is_xtrace_name(option: str) -> bool:
