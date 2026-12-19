@@ -310,6 +310,8 @@ class TestPromptGptme:
         assert "Only claim what you actually ran" in content
         assert "run the real program or interface" in content
         assert "not exercised" in content
+        assert "Do not write" in content
+        assert "Ran command" in content
 
     def test_verification_guidance_present_when_compact(self):
         from gptme.prompts import prompt_gptme
@@ -317,6 +319,8 @@ class TestPromptGptme:
         content = list(prompt_gptme(interactive=True, compact=True))[0].content
         assert "Only claim what you actually ran" in content
         assert "what was not exercised" in content
+        assert "Do not write" in content
+        assert "Ran command" in content
 
     @pytest.mark.parametrize("compact", [False, True])
     def test_clarifying_question_guidance_only_in_interactive_mode(self, compact):
