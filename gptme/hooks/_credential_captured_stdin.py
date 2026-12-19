@@ -146,19 +146,24 @@ def _last_stdin_redirect(redirects: "list[Node]") -> "Node | None":
         operator = _redirect_operator(redirect)
         target = _redirect_target(redirect, operator)
         if operator in {"<&", ">&"}:
-            # The first word after the operator is the source: `3`, `3-`, `-`.
+            # The word after the operator is the source: `3`, `3-`, `-`, and
+            # also `"3"` or `\\3`, which bash unquotes before use.
             source = next(
                 (
-                    c.text or b""
+                    re.sub(rb"""["'\\]""", b"", c.text or b"")
                     for c in redirect.children
-                    if c.type in {"number", "word"}
+                    if c.type not in {"file_descriptor", operator}
                 ),
                 b"",
             )
             digits = source.rstrip(b"-")
-            # `<&N` copies whatever fd N holds now; a non-number is a guess.
-            table[target] = table.get(int(digits)) if digits.isdigit() else None
-            if source.endswith(b"-") and digits.isdigit():
+            if not digits.isdigit() and source != b"-":
+                # `<&$fd` or `<&"$x"`: the source is unknown, so keep the
+                # feed we have rather than guess that it was replaced.
+                continue
+            # `<&N` copies whatever fd N holds now; `<&-` closes.
+            table[target] = table.get(int(digits)) if digits else None
+            if source.endswith(b"-") and digits:
                 table[int(digits)] = None  # `<&3-` moves: the source closes
         elif operator in {"<&-", ">&-"}:
             table[target] = None
