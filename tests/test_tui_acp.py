@@ -52,6 +52,7 @@ def test_acp_cli(
 
         app.return_value.run.side_effect = check_completion
         app.return_value.error = None
+        app.return_value.session_id = "abc"
         result = CliRunner().invoke(main, ["-w", str(tmp_path), *args])
         assert result.exit_code == 0, result.output
         app.assert_called_once_with(command, tmp_path.resolve(), None, prompts)
@@ -291,7 +292,7 @@ async def test_failed_handshake(tmp_path: Path) -> None:
     stream.feed_data(b"first line" + b"." * 5000 + b"last line")
     stream.feed_eof()
     conn = AsyncMock()
-    conn.initialize.side_effect = ConnectionError("handshake failed")
+    conn.initialize.side_effect = ConnectionError("\x1b[2Jhandshake failed")
     with patch("acp.stdio.spawn_agent_process") as spawn:
         process = SimpleNamespace(stderr=stream)
         spawn.return_value.__aenter__.return_value = conn, process
@@ -299,4 +300,15 @@ async def test_failed_handshake(tmp_path: Path) -> None:
             await app._session
         spawn.return_value.__aexit__.assert_awaited_once()
         assert app.error and "handshake failed" in app.error
+        assert "\x1b" not in app.error
         assert app.error.endswith("last line") and "first line" not in app.error
+
+
+def test_acp_reports_session_on_error() -> None:
+    with patch("gptme.tui.acp.AcpApp") as app:
+        app.return_value.session_id = "s1\x1b[2J"
+        app.return_value.error = "connection lost"
+        result = CliRunner().invoke(main, ["--acp"])
+    assert result.exit_code == 1
+    assert "ACP session: s1" in result.output and "\x1b" not in result.output
+    assert "connection lost" in result.output

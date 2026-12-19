@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 from ..cli.completion import complete_model
 from ..config import setup_config_from_cli
+from ..config.trust import sanitize_for_prompt
 from ..dirs import get_logs_dir
 from ..init import init, init_logging
 from ..logmanager import LogManager
@@ -393,10 +394,10 @@ def _run_acp(
     with chdir(directory):
         client_app = AcpApp(command, directory, resume, group_prompt_args(prompts))
         client_app.run()
+    if client_app.session_id:
+        click.echo(f"ACP session: {sanitize_for_prompt(client_app.session_id)}")
     if client_app.error:
         raise click.ClickException(client_app.error)
-    if client_app.session_id:
-        click.echo(f"ACP session: {client_app.session_id}")
 
 
 @click.command(

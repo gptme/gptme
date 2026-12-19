@@ -16,6 +16,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Static
 
 from ..acp.client import GptmeAcpClient
+from ..config.trust import sanitize_for_prompt
 from .app import ChatInput, ChatScroll
 
 if TYPE_CHECKING:
@@ -64,7 +65,7 @@ class PermissionScreen(ModalScreen[bool]):
     def __init__(self, call_id: str, preview: str) -> None:
         super().__init__()
         self.call_id = call_id
-        self.preview = preview
+        self.preview = sanitize_for_prompt(preview, allow_newlines=True)
 
     def compose(self) -> ComposeResult:
         with Vertical():
@@ -141,7 +142,7 @@ class AcpApp(App[None]):
         queued = f" • {self._prompts.qsize()} queued" if self._prompts.qsize() else ""
         self._status.update(
             f"ACP • {self.agent} • {state}{queued} • Ctrl+C cancel • Ctrl+Q quit"
-            f" • {self.session_id or ''}"
+            f" • {sanitize_for_prompt(self.session_id or '')}"
         )
 
     def on_mount(self) -> None:
@@ -165,7 +166,6 @@ class AcpApp(App[None]):
     async def _load(self, session_id: str) -> None:
         if not self.client.can_load_session:
             raise RuntimeError(f"{self.agent} does not support session/load")
-        deadline = asyncio.get_running_loop().time() + 60
         delay = 0.1
         while True:
             response = await self.client.load_session(session_id)
@@ -173,7 +173,7 @@ class AcpApp(App[None]):
             # as an empty response) for a missing or unavailable conversation.
             if not self.builtin or response.modes is not None:
                 return
-            if not self._reloading or asyncio.get_running_loop().time() >= deadline:
+            if not self._reloading:
                 raise RuntimeError(f"Unable to load session {session_id!r}")
             # A cancelled tool may still be writing to the log. Keep prompts
             # queued until the worker releases it. Ctrl+Q remains available.
@@ -210,11 +210,9 @@ class AcpApp(App[None]):
                         self.cancelling = False
                     self._state(result.stop_reason)
         except Exception as exc:
-            self.error = f"ACP agent {self.agent}: {exc}"
+            self.error = sanitize_for_prompt(f"ACP agent {self.agent}: {exc}")
             if tail := self.client.stderr_tail.decode(errors="replace").strip():
-                self.error += "\n" + "".join(
-                    c for c in tail if c.isprintable() or c == "\n"
-                )
+                self.error += "\n" + sanitize_for_prompt(tail, allow_newlines=True)
             self.exit()
 
     def _dismiss_permission(self) -> None:
@@ -233,7 +231,7 @@ class AcpApp(App[None]):
         try:
             await self.client.cancel(self.session_id)
         except Exception as exc:
-            self.error = str(exc)
+            self.error = sanitize_for_prompt(str(exc))
             self.exit()
         finally:
             self._dismiss_permission()
@@ -244,7 +242,9 @@ class AcpApp(App[None]):
                 "You\n" if role == "user" else "Agent\n", markup=False, classes=role
             )
             self._chat.mount(self._message)
-        self._message.update(str(self._message.content) + text)
+        self._message.update(
+            str(self._message.content) + sanitize_for_prompt(text, allow_newlines=True)
+        )
 
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
         if self.session_id and session_id != self.session_id:
@@ -281,7 +281,12 @@ class AcpApp(App[None]):
             title = update.title or title
             details = _details(update) or details
             self._calls[key] = row, title, details
-            row.update(f"{title} • {update.status or 'pending'}\n{details}")
+            row.update(
+                sanitize_for_prompt(
+                    f"{title} • {update.status or 'pending'}\n{details}",
+                    allow_newlines=True,
+                )
+            )
 
     async def request_permission(
         self,

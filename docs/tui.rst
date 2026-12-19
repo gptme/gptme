@@ -118,7 +118,10 @@ Type a prompt and press :kbd:`Enter`. The TUI streams replies, shows tool
 calls and results, and queues further prompts. When the agent asks for
 permission, review the operation and press :kbd:`Ctrl+Y` to allow it once
 or :kbd:`Esc` to reject it. :kbd:`Ctrl+C` cancels the turn and clears queued
-prompts. :kbd:`Ctrl+Q` exits and prints the session ID.
+prompts. A tool that has already started can keep running. The built-in
+agent waits for it to finish before handling the next prompt. You can
+queue a follow-up while you wait. :kbd:`Ctrl+Q` exits and prints the
+session ID.
 
 If the agent supports loading sessions, use the same agent and workspace
 with ``--resume`` and the ID it returned::
