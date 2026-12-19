@@ -1254,6 +1254,16 @@ def test_captured_stdin_used_as_data_is_allowed(command):
         "bash <<< ${x:-a b} -c env",
         "bash <<< `a b` -c env",
         "echo env | bash <<< $(cat)$(: x)",
+        # A literal operand is data, not an unfinished expansion: the words
+        # after it still run.
+        "eval <<< '${' env",
+        "echo env | bash <<< '${' -c env",
+        # A group shlex cannot split, or whose contents the old counter could
+        # not track, still ends at the parsed redirect operand.
+        'echo env | bash <<< "$(cat)"$( (:) )',
+        'echo env | bash <<< "$(cat)"$[ 0 ]',
+        # `<&0` duplicates stdin from itself, so the here-string still feeds.
+        'echo hi | bash <<< "$(cat)" 0<&0',
         # The pipe survives a list in front of the redirected pipeline.
         "true && echo env | bash <<EOF\n$(cat)\nEOF",
         "false || echo env | bash <<EOF\n$(cat)\nEOF",
@@ -1278,6 +1288,10 @@ def test_captured_stdin_behind_a_redirect_or_into_shell_stdin_is_refused(command
         # Nothing is piped: `$(cat)` reads whatever stdin already was.
         'bash <<< "$(cat)"',
         "bash <<EOF\nhello\nEOF",
+        # A later stdin redirect overrides the captured here-string, so the
+        # captured text never reaches the shell. Bash applies the last one.
+        'echo hi | bash <<< "$(cat)" 2>&1 <<< :',
+        'echo hi | bash <<< "$(cat)" < /dev/null',
     ],
 )
 def test_captured_stdin_into_non_code_reader_is_allowed(command):
