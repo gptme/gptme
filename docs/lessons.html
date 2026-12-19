@@ -883,7 +883,7 @@ Clear commit history, automated changelog generation.
 <span class="c1"># Keeps a long first prompt from spending the whole session budget</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">GPTME_LESSONS_MAX_PER_TURN</span><span class="o">=</span><span class="m">8</span>
 
-<span class="c1"># Use hybrid keyword + semantic matching (default: false)</span>
+<span class="c1"># Also match on lesson titles and descriptions, scored with BM25 (default: false)</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">GPTME_LESSONS_USE_HYBRID</span><span class="o">=</span><span class="nb">true</span>
 
 <span class="c1"># Also match keyworded memory entries (default: true); see :doc:`memory`</span>
