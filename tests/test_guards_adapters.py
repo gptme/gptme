@@ -107,6 +107,7 @@ def test_unrelated_or_malformed_payload_is_left_alone(fmt, payload):
 
 def test_cwd_from_payload_selects_the_repo(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
     subprocess.run([*git, "init", "-q"], check=True)
     payload = _payload("claude", "git add -A", tmp_path)

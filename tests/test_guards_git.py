@@ -669,6 +669,20 @@ def test_real_repo_predicates(tmp_path, monkeypatch):
     _git("worktree", "add", "-q", str(tmp_path / "wt"), cwd=main)
     assert guard.shares_stash_stack(main) is True
     assert guard.shares_stash_stack(tmp_path / "wt") is True
+    meta = main / ".git" / "worktrees"
+    linked = next(p for p in meta.iterdir() if p.is_dir())
+    assert guard.shares_stash_stack(linked) is True
+    assert (
+        git.detect(
+            f"git --git-dir={linked} stash clear",
+            tmp_path,
+            shared_checkout=lambda p: False,
+            stash_stack_shared=git.shares_stash_stack,
+            autostash=lambda p, sub: False,
+            broad_staging=lambda p: False,
+        )
+        is not None
+    )
     assert guard.detect("git add -A", main) is not None
     _git("config", "rebase.autoStash", "true", cwd=main)
     assert guard.detect("git pull --rebase", main) is not None
@@ -679,7 +693,9 @@ def test_real_repo_predicates(tmp_path, monkeypatch):
 _HOOK = [sys.executable, "-m", "gptme.guards", "check", "--format", "claude"]
 
 
-def test_hook_output_and_non_bash_passthrough(tmp_path):
+def test_hook_output_and_non_bash_passthrough(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     main = tmp_path / "main"
     main.mkdir()
     _git("init", "-q", cwd=main)
@@ -777,7 +793,9 @@ def test_add_all_with_pathspecs_is_scoped():
     assert detect("git add -A .", cwd=SHARED) is not None
 
 
-def test_not_yet_created_directory_uses_its_parent_repo(tmp_path):
+def test_not_yet_created_directory_uses_its_parent_repo(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -982,16 +1000,26 @@ def test_name_only_or_unresolvable_export_is_unverifiable(command):
     assert "cannot tell which repository" in reason
 
 
-def test_later_unexported_assignment_does_not_override_an_export():
-    # Modelling whether `GIT_DIR=x;` updates an already-exported name is the
-    # shell-state work this rewrite drops. The literal export stands.
-    assert (
-        detect(
-            "export GIT_DIR=/repo/other/.git; GIT_DIR=/repo/shared/.git; git reset --hard",
-            OTHER,
-        )
-        is None
+def test_assignment_of_an_exported_repo_var_is_unverifiable():
+    # Once GIT_DIR is exported, `GIT_DIR=x;` updates it in bash. Do not
+    # guess; a later destructive git is denied.
+    reason = detect(
+        "export GIT_DIR=/repo/other/.git; GIT_DIR=/repo/shared/.git; git reset --hard",
+        OTHER,
     )
+    assert reason is not None
+    assert "cannot tell which repository" in reason
+    inherited = git.detect(
+        "GIT_DIR=/repo/shared/.git; git reset --hard",
+        OTHER,
+        env={"GIT_DIR": "/repo/other/.git"},
+        shared_checkout=lambda p: SHARED in (p, *p.parents),
+        stash_stack_shared=lambda p: False,
+        autostash=lambda p, sub: False,
+        broad_staging=lambda p: False,
+    )
+    assert inherited is not None
+    assert "cannot tell which repository" in inherited[1]
 
 
 def test_unexported_assignment_does_not_reach_git():
@@ -1033,7 +1061,9 @@ def test_pathspec_from_file_as_an_option_value_is_not_broad():
         "false && export GIT_DIR=/repo/other/.git; git reset --hard",
         "true || export GIT_DIR=/repo/other/.git; git reset --hard",
         "if false; then export GIT_DIR=/repo/other/.git; fi; git reset --hard",
+        "if false; then echo skipped; export GIT_DIR=/repo/other/.git; fi; git reset --hard",
         "export GIT_DIR=/repo/other/.git | cat; git reset --hard",
+        "export GIT_DIR=/repo/other/.git & git reset --hard",
     ],
 )
 def test_conditional_or_pipeline_export_is_unverifiable(command):
@@ -1066,6 +1096,22 @@ def test_symbolic_stash_stack_refs_are_stack_writes(ref):
 
 def test_stash_apply_of_a_commit_is_allowed():
     assert detect("git stash apply 1a2b3c4d", OTHER, worktrees=True) is None
+
+
+def test_unverifiable_pull_fails_closed_unless_autostash_is_off():
+    def run(command, *, autostash_on=True):
+        return git.detect(
+            command,
+            SHARED,
+            shared_checkout=lambda p: SHARED in (p, *p.parents),
+            stash_stack_shared=lambda p: False,
+            autostash=lambda p, sub: autostash_on,
+            broad_staging=lambda p: False,
+        )
+
+    assert run("false && export GIT_DIR=/x; git pull --rebase") is not None
+    assert run('cd "$X" && git pull --rebase') is not None
+    assert run("false && export GIT_DIR=/x; git pull --no-autostash") is None
 
 
 def test_autostash_disabled_by_command_config_skips_the_config_query():

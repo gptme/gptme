@@ -15,8 +15,8 @@ Ported from gptme-contrib's ``shared-checkout-git-guard.py``.
 Repo-env (``GIT_DIR`` / ``GIT_WORK_TREE``) is taken from the inherited
 environment, a prefix assignment on the git command, ``env``/``--git-dir``,
 or an unconditional literal ``export NAME=/path``. Conditional, name-only,
-or unresolvable exports are not modelled: a later destructive git command
-is denied as unverifiable.
+unresolvable, backgrounded, or already-exported bare assignments are not
+modelled: a later destructive git command is denied as unverifiable.
 """
 
 from __future__ import annotations
@@ -97,6 +97,11 @@ def shares_stash_stack(cwd: Path) -> bool:
     if dot_git is None:
         return False
     try:
+        if (dot_git / "commondir").is_file():
+            # ``--git-dir`` / ``GIT_DIR`` pointed at a linked worktree's
+            # metadata dir (``.../.git/worktrees/name``): stash lives in the
+            # common dir, same as every other worktree.
+            return True
         if dot_git.is_file():  # a linked worktree
             return "/worktrees/" in dot_git.read_text(errors="replace")
         linked = dot_git / "worktrees"
@@ -862,8 +867,8 @@ def detect(
     # Directories to fall back to if a `cd X && ...` chain is broken by a
     # later `;`, `||`, `|` or `&` (the rest then runs where the cd failed).
     fallback: list[Path] = []
-    # Subshell snapshots: directory stack plus the last known literal repo env.
-    scopes: list[tuple[list[Path], list[Path], dict[str, str], bool]] = []
+    # Subshell snapshots: directory stack, repo env, unverifiable, block depth.
+    scopes: list[tuple[list[Path], list[Path], dict[str, str], bool, int]] = []
     env_state = {k: v for k, v in (env or {}).items() if k in _REPO_ENV}
     # Conditional / name-only / unresolvable repo-env changes are not modelled.
     unverifiable = False
@@ -875,19 +880,34 @@ def detect(
     # Repos created by `git init` earlier in this command (only when the init
     # ran in a single known directory): their initial import may stage broadly.
     fresh: set[Path] = set()
+    # ``then``/``do`` bodies until the matching ``fi``/``done``. ``else``/``elif``
+    # stay in the current body; they do not nest.
+    block_depth = 0
     for kind, argv, separator in _split_commands(tokens):
         if kind == "(":  # a subshell: its cd's and exports end with it
-            scopes.append((list(dirs), list(fallback), dict(env_state), unverifiable))
+            scopes.append(
+                (list(dirs), list(fallback), dict(env_state), unverifiable, block_depth)
+            )
             continue
         if kind == ")":
             if scopes:
-                dirs, fallback, env_state, unverifiable = scopes.pop()
+                dirs, fallback, env_state, unverifiable, block_depth = scopes.pop()
             continue
-        # A command after `&&` / `||` or a `then`/`else`/`do` may not run.
-        conditional = previous in ("&&", "||") or bool(
-            argv and argv[0] in ("then", "else", "elif", "do")
+        raw0 = argv[0] if argv else ""
+        if raw0 in ("then", "do"):
+            block_depth += 1
+        elif raw0 in ("else", "elif"):
+            block_depth = max(block_depth, 1)
+        elif raw0 in ("fi", "done"):
+            block_depth = max(0, block_depth - 1)
+        # A command after `&&` / `||` or inside `then`/`else`/`do` may not run.
+        conditional = (
+            previous in ("&&", "||")
+            or raw0 in ("then", "else", "elif", "do")
+            or block_depth > 0
         )
         in_pipeline = previous == "|" or separator == "|"
+        backgrounded = separator == "&"
         previous = separator
         argv, prefix_env, chdirs, unset, clear = _strip_wrappers(argv)
         if any(_unresolvable(name) for name in unset) or any(
@@ -898,15 +918,20 @@ def detect(
             if (
                 conditional
                 or in_pipeline
+                or backgrounded
                 or (argv[0] == "export" and _export_repo_unverifiable(argv))
             ):
                 unverifiable = True
-            elif not in_pipeline:
+            else:
                 _apply_repo_export(argv, env_state)
             argv = []
         elif not argv:
-            # Bare `GIT_DIR=x;` is an unexported shell assignment. Ignore it;
-            # `GIT_DIR=x git ...` is a prefix and already lives in prefix_env.
+            # Bare `GIT_DIR=x;` is a shell assignment. Unexported, git does not
+            # see it (`GIT_DIR=x git ...` is a prefix in prefix_env). Once the
+            # name is already exported, bash updates it; `env GIT_DIR=x;` does
+            # not. Do not model that split: fail closed.
+            if any(name in _REPO_ENV and name in env_state for name in prefix_env):
+                unverifiable = True
             continue
         if argv:
             word = argv[0]
@@ -981,16 +1006,29 @@ def detect(
                     rule is None
                     and sub in ("pull", "rebase", "merge")
                     and _autostash_flag(_split_args(args)[0]) is not False
-                    and UNKNOWN_DIR not in targets
                     and not _autostash_overridden_off(sub, args, configs)
-                    and not unverifiable
                 ):
-                    # Autostash can also be on in config (any scope).
-                    for target in targets:
-                        if shared_checkout(target) and autostash(target, sub):
-                            return SHARED_CHECKOUT, _shared_reason(
-                                f"git {sub} (autostash enabled in config)", target
+                    # Config autostash produces no `_classify` rule. Fail closed
+                    # when the target repo cannot be determined; otherwise ask
+                    # the repo whether autostash is on.
+                    if unverifiable:
+                        return UNPARSED, _unverified_env_reason(
+                            f"git {sub} (autostash may be enabled)"
+                        )
+                    if UNKNOWN_DIR in targets:
+                        if any(
+                            shared_checkout(d) for d in sorted(seen) if d != UNKNOWN_DIR
+                        ):
+                            return UNPARSED, _unknown_reason(
+                                f"git {sub} (autostash may be enabled)"
                             )
+                    else:
+                        for target in targets:
+                            if shared_checkout(target) and autostash(target, sub):
+                                return SHARED_CHECKOUT, _shared_reason(
+                                    f"git {sub} (autostash enabled in config)",
+                                    target,
+                                )
                 if rule or stack_write:
                     name = rule or "git stash"
                     if unverifiable:
