@@ -23,6 +23,7 @@ const mockExportMarkdown = jest.fn();
 const mockExportJSON = jest.fn();
 const mockCopyToClipboard = jest.fn();
 const mockReportDownloadOutcome = jest.fn();
+const mockUseConversationSettings = jest.fn();
 
 jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
@@ -48,7 +49,8 @@ jest.mock('@/hooks/useConversationSettings', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { useForm } = require('react-hook-form');
   return {
-    useConversationSettings: () => {
+    useConversationSettings: (...args: unknown[]) => {
+      mockUseConversationSettings(...args);
       const form = useForm({
         defaultValues: {
           chat: {
@@ -194,6 +196,12 @@ describe('ConversationSettings JSON export', () => {
       activeServerId: SERVER_ID,
       connectedServerIds: [SERVER_ID, SECONDARY_SERVER_ID],
     });
+  });
+
+  it('forwards the owning server to the settings hook', () => {
+    render(<ConversationSettings conversationId="conv-1" serverId={SECONDARY_SERVER_ID} />);
+
+    expect(mockUseConversationSettings).toHaveBeenCalledWith('conv-1', SECONDARY_SERVER_ID);
   });
 
   it('fetches full history before exporting JSON for a paginated conversation', async () => {

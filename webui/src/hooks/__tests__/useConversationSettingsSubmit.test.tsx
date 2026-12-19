@@ -44,13 +44,89 @@ describe('useConversationSettings submit', () => {
   const mockedUseApi = useApi as jest.MockedFunction<typeof useApi>;
   const updateChatConfig = jest.fn().mockResolvedValue(undefined);
   const getConversation = jest.fn().mockResolvedValue({ id: 'c1', name: 'test', log: [] });
+  const getClient = jest.fn();
 
   beforeEach(() => {
     updateChatConfig.mockClear();
     getConversation.mockClear();
+    getClient.mockReset();
+    const primaryClient = { updateChatConfig, getConversation };
+    getClient.mockReturnValue(primaryClient);
     mockedUseApi.mockReturnValue({
-      api: { updateChatConfig, getConversation } as never,
+      api: primaryClient as never,
+      getClient,
     } as never);
+  });
+
+  it('loads settings through the owning server instead of the primary', async () => {
+    const config = makeConfig();
+    const primaryGetChatConfig = jest.fn().mockResolvedValue(config);
+    const secondaryGetChatConfig = jest.fn().mockResolvedValue(config);
+    const primaryClient = {
+      getChatConfig: primaryGetChatConfig,
+      updateChatConfig,
+      getConversation,
+    };
+    const secondaryClient = {
+      getChatConfig: secondaryGetChatConfig,
+      updateChatConfig,
+      getConversation,
+    };
+    getClient.mockImplementation((id?: string) =>
+      id === 'server-2' ? secondaryClient : primaryClient
+    );
+    mockedUseApi.mockReturnValue({
+      api: primaryClient as never,
+      getClient,
+    } as never);
+    conversations$.set(
+      new Map([['c1', observable({ id: 'c1', data: { id: 'c1', log: [] } })]]) as never
+    );
+
+    const { result } = renderHook(() => useConversationSettings('c1', 'server-2'));
+    await waitFor(() => expect(result.current.chatConfig).toBeTruthy());
+
+    expect(secondaryGetChatConfig).toHaveBeenCalledWith('c1');
+    expect(primaryGetChatConfig).not.toHaveBeenCalled();
+  });
+
+  it('saves settings through the owning server instead of the primary', async () => {
+    const config = makeConfig();
+    const primaryUpdateChatConfig = jest.fn().mockResolvedValue(undefined);
+    const secondaryUpdateChatConfig = jest.fn().mockResolvedValue(undefined);
+    const primaryClient = {
+      updateChatConfig: primaryUpdateChatConfig,
+      getConversation,
+    };
+    const secondaryClient = {
+      updateChatConfig: secondaryUpdateChatConfig,
+      getConversation,
+    };
+    getClient.mockImplementation((id?: string) =>
+      id === 'server-2' ? secondaryClient : primaryClient
+    );
+    mockedUseApi.mockReturnValue({
+      api: primaryClient as never,
+      getClient,
+    } as never);
+    conversations$.set(
+      new Map([
+        ['c1', observable({ id: 'c1', data: { id: 'c1', log: [] }, chatConfig: config })],
+      ]) as never
+    );
+
+    const { result } = renderHook(() => useConversationSettings('c1', 'server-2'));
+    await waitFor(() => expect(result.current.chatConfig).toBeTruthy());
+
+    act(() => {
+      result.current.form.setValue('chat.name', 'renamed');
+    });
+    await act(async () => {
+      await result.current.form.handleSubmit(result.current.onSubmit)();
+    });
+
+    expect(secondaryUpdateChatConfig).toHaveBeenCalledWith('c1', expect.anything());
+    expect(primaryUpdateChatConfig).not.toHaveBeenCalled();
   });
 
   it('preserves remote MCP settings through a mounted form on an unrelated save', async () => {
@@ -248,8 +324,11 @@ describe('useConversationSettings submit', () => {
         inherited_mcp: { ...inherited_mcp, enabled: false },
       };
       const getChatConfig = jest.fn().mockResolvedValue(reloaded);
+      const client = { updateChatConfig, getConversation, getChatConfig };
+      getClient.mockReturnValue(client);
       mockedUseApi.mockReturnValue({
-        api: { updateChatConfig, getConversation, getChatConfig } as never,
+        api: client as never,
+        getClient,
       } as never);
       const result = await mount();
       act(() => result.current.form.setValue('chat.workspace', '/tmp/other'));
