@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { iconForLangtag } from '@/utils/codeBlockIcons';
 import * as smd from '@/utils/smd';
 import { customRenderer } from '@/utils/markdownRenderer';
+import { processNestedCodeBlocks } from '@/utils/markdownUtils';
 import { CodeDisplay } from '@/components/CodeDisplay';
 
 interface MarkdownPreviewTabsProps {
@@ -27,7 +28,7 @@ export function MarkdownPreviewTabs({ content, language = 'markdown' }: Markdown
         // Use streaming markdown parser in standard mode (no chat chrome)
         const renderer = customRenderer(previewRef.current, false, false, true, true);
         const parser = smd.parser(renderer);
-        smd.parser_write(parser, content);
+        smd.parser_write(parser, processNestedCodeBlocks(content).processedContent);
         smd.parser_end(parser);
       } catch (error) {
         console.error('Error rendering markdown preview:', error);
