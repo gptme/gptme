@@ -37,3 +37,19 @@ def test_fish_escaped_quote_inside_single_quotes_is_refused(source: str) -> None
 )
 def test_fish_escaped_quote_outside_single_quotes_is_allowed(source: str) -> None:
     assert credential_output_reason(f"fish -c {shlex.quote(source)}") is None
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # fish drops a backslash-newline inside a word, so these name
+        # fish_trace; shlex keeps the newline in the name (ai-review 836a3f31ecc7).
+        "setenv fish_\\\ntrace 1; true $API_KEY",
+        "setenv \\\nfish_trace 1; true $API_KEY",
+        "export fish_\\\ntrace 1; true $API_KEY",
+        "set -gx fish_\\\ntrace 1; true $API_KEY",
+        "echo 1 | read fish_\\\ntrace; true $API_KEY",
+    ],
+)
+def test_fish_line_continuation_inside_a_name_is_refused(source: str) -> None:
+    assert credential_output_reason(f"fish -c {shlex.quote(source)}") is not None

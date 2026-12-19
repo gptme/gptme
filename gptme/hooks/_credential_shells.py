@@ -121,9 +121,15 @@ def _may_name_fish_trace(word: str) -> bool:
     # A computed name (`$n`, `(echo fish_trace)`) may resolve to fish_trace, and
     # so may a wildcard (`fish_tr*` expands to a file named `fish_trace=1`).
     # An index may be computed: `PATH[(count $PATH)]` still names PATH.
+    # fish drops a backslash-newline from an unquoted word, so
+    # `fish_\\<newline>trace` names fish_trace. shlex keeps the newline and
+    # loses the backslash. A variable name never holds whitespace or a
+    # backslash, so refuse both.
     name = word.partition("[")[0]
-    return any(c in name for c in "$(*?") or _may_name_trace_variable(
-        word, "fish_trace"
+    return (
+        any(c in name for c in "$(*?\\")
+        or any(c.isspace() for c in name)
+        or _may_name_trace_variable(word, "fish_trace")
     )
 
 
@@ -413,7 +419,13 @@ def _fish_header_binds_trace(header: str) -> bool:
     )
     return names_arguments and (
         "\\" in header
-        or any(_may_name_fish_trace(w) for w in words if not w.startswith("-"))
+        or any(
+            _may_name_fish_trace(w)
+            # A description may hold whitespace; fish_binds_trace already
+            # joins continuations before it extracts the header.
+            for w in words
+            if not w.startswith("-") and not any(c.isspace() for c in w)
+        )
     )
 
 
