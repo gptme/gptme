@@ -56,6 +56,7 @@
     <script src="../_static/scripts/sphinx-book-theme.js?v=fab101a9"></script>
     <script>DOCUMENTATION_OPTIONS.pagename = 'tools/shell';</script>
     <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
+    <script data-cf-beacon="{&quot;token&quot;: &quot;eda0bf4f83cc4d48817a028cdede9a51&quot;}" defer="defer" src="https://static.cloudflareinsights.com/beacon.min.js"></script>
     <link rel="canonical" href="https://gptme.org/docs/tools/shell.html" />
     <link rel="icon" href="../_static/logo.png"/>
     <link rel="index" title="Index" href="../genindex.html" />
@@ -218,6 +219,7 @@
 <li class="toctree-l2"><a class="reference internal" href="feedback.html">Feedback</a></li>
 <li class="toctree-l2"><a class="reference internal" href="tmux.html">Tmux</a></li>
 <li class="toctree-l2"><a class="reference internal" href="subagent.html">Subagent</a></li>
+<li class="toctree-l2"><a class="reference internal" href="jobs.html">Jobs</a></li>
 <li class="toctree-l2"><a class="reference internal" href="complete.html">Complete</a></li>
 <li class="toctree-l2"><a class="reference internal" href="restart.html">Restart</a></li>
 <li class="toctree-l2"><a class="reference internal" href="vent.html">Vent</a></li>
@@ -630,8 +632,7 @@
 Set to 0 to disable promotion. GPTME_SHELL_TIMEOUT remains the hard limit.
 A command that starts with <code class="docutils literal notranslate"><span class="pre">timeout</span> <span class="pre">DURATION</span></code> is not promoted before
 that duration (plus a short grace) has passed. Promoted jobs are managed
-with the <code class="docutils literal notranslate"><span class="pre">output</span> <span class="pre">N</span></code>, <code class="docutils literal notranslate"><span class="pre">wait</span> <span class="pre">N</span> <span class="pre">[timeout]</span></code>, <code class="docutils literal notranslate"><span class="pre">job-kill</span> <span class="pre">N</span></code> and <code class="docutils literal notranslate"><span class="pre">jobs</span></code>
-control commands, each given as the entire shell command.
+with the <code class="docutils literal notranslate"><span class="pre">jobs</span></code> tool (<code class="docutils literal notranslate"><span class="pre">job_output</span></code>, <code class="docutils literal notranslate"><span class="pre">job_wait</span></code>, <code class="docutils literal notranslate"><span class="pre">job_stop</span></code>, <code class="docutils literal notranslate"><span class="pre">jobs_list</span></code>).
 POSIX only — Windows has no process-group promotion path, so this setting
 is ignored there and long commands wait for GPTME_SHELL_TIMEOUT.</p>
 </dd>
@@ -694,10 +695,8 @@ its checkout.
 Soft-timeout automatic promotion preserves the running command/state.
 Bash <span class="sb">`&amp;`</span> inherits shell state. Managed jobs report exit/output automatically.
 <span class="sb">`timeout DURATION`</span> keeps work foreground that long.
-Job controls: <span class="sb">`output N`</span>, <span class="sb">`wait N [timeout]`</span>, <span class="sb">`job-kill N`</span>, <span class="sb">`jobs`</span>.
-Send each as an entire tool call, never in Bash pipelines/scripts.
-N is a managed job ID, not a PID or Bash job number. Do not use Bash <span class="sb">`kill N`</span>
-or <span class="sb">`kill %N`</span> to stop a managed job; use <span class="sb">`job-kill N`</span> on its own.
+Control background jobs with the <span class="sb">`jobs`</span> tool, not shell text: <span class="sb">`kill N`</span>, <span class="sb">`jobs`</span>
+and <span class="sb">`wait N`</span> here are plain Bash, and <span class="sb">`N`</span> is a PID.
 </pre></div>
 </div>
 <p class="rubric">Examples</p>
@@ -861,11 +860,11 @@ Scaffolding project in ./fancy-project...
 >
 > The command is still running. Its exit code and output will be reported automatically when it finishes.
 >
-> Manage it with these gptme job-control commands. Each must be the *entire* shell command (they are not bash commands, so they cannot be piped, chained, or used inside a script):
-> - `output 1` - show recent output (`output 1 --new` for output since the last check)
-> - `wait 1 [timeout]` - block until it finishes, e.g. `wait 1 10m`, then show its output
-> - `job-kill 1` - terminate the managed job (the job ID is not a PID)
-> - `jobs` - list background jobs</pre>
+> Control it with the `jobs` tool (typed calls, not shell commands):
+> - `job_output(1)` - show recent output (`job_output(1, new=True)` for output since the last check)
+> - `job_wait(1, timeout="10m")` - block until it finishes, then show its output
+> - `job_stop(1)` - terminate it
+> - `jobs_list()` - list background jobs</pre>
   </td>
 </tr>
 </table><table class="chat-example" style="width: 100%; margin-bottom: 1em">
@@ -879,8 +878,8 @@ Scaffolding project in ./fancy-project...
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #44cc44">Assistant</td>
   <td>
-    <pre style="margin-right: 1em; padding: 5px; margin-bottom: 0.5em; white-space: pre-wrap;">Let me check the output from the background job:<div style="opacity: 0.8;"><div style="display: inline-block; margin-bottom: -.5px; margin-top: 1em; border: 0 #888 solid; border-width: 1px 1px 0 1px; border-radius: 3px 3px 0 0; padding: 0.3em 0.6em; font-size: 0.7em; background-color: #000; color: #FFF">shell</div>
-<pre style="background-color: #000; color: #ccc; margin-right: 1em; margin-top: 0; padding: 5px; margin-bottom: 0.5em; overflow: scroll;">output 1
+    <pre style="margin-right: 1em; padding: 5px; margin-bottom: 0.5em; white-space: pre-wrap;">Let me check the output from the background job:<div style="opacity: 0.8;"><div style="display: inline-block; margin-bottom: -.5px; margin-top: 1em; border: 0 #888 solid; border-width: 1px 1px 0 1px; border-radius: 3px 3px 0 0; padding: 0.3em 0.6em; font-size: 0.7em; background-color: #000; color: #FFF">ipython</div>
+<pre style="background-color: #000; color: #ccc; margin-right: 1em; margin-top: 0; padding: 5px; margin-bottom: 0.5em; overflow: scroll;">job_output(1)
 </pre></div></pre>
   </td>
 </tr>
@@ -906,8 +905,8 @@ Command: `python train.py`
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #44cc44">Assistant</td>
   <td>
-    <pre style="margin-right: 1em; padding: 5px; margin-bottom: 0.5em; white-space: pre-wrap;">I'll block on the job for up to 20 minutes:<div style="opacity: 0.8;"><div style="display: inline-block; margin-bottom: -.5px; margin-top: 1em; border: 0 #888 solid; border-width: 1px 1px 0 1px; border-radius: 3px 3px 0 0; padding: 0.3em 0.6em; font-size: 0.7em; background-color: #000; color: #FFF">shell</div>
-<pre style="background-color: #000; color: #ccc; margin-right: 1em; margin-top: 0; padding: 5px; margin-bottom: 0.5em; overflow: scroll;">wait 1 20m
+    <pre style="margin-right: 1em; padding: 5px; margin-bottom: 0.5em; white-space: pre-wrap;">I'll block on the job for up to 20 minutes:<div style="opacity: 0.8;"><div style="display: inline-block; margin-bottom: -.5px; margin-top: 1em; border: 0 #888 solid; border-width: 1px 1px 0 1px; border-radius: 3px 3px 0 0; padding: 0.3em 0.6em; font-size: 0.7em; background-color: #000; color: #FFF">ipython</div>
+<pre style="background-color: #000; color: #ccc; margin-right: 1em; margin-top: 0; padding: 5px; margin-bottom: 0.5em; overflow: scroll;">job_wait(1, timeout="20m")
 </pre></div></pre>
   </td>
 </tr>
@@ -1067,14 +1066,14 @@ running a build/test command. For a disposable worktree, a harmless check is:</p
 </div>
 <p>Do not set a path variable in one foreground call and assume it exists in a
 later explicit background call. Files remain shared; shell process state does
-not. Managed jobs report their completion automatically. Inspect them with
-<code class="docutils literal notranslate"><span class="pre">output</span> <span class="pre">N</span></code>, <code class="docutils literal notranslate"><span class="pre">wait</span> <span class="pre">N</span> <span class="pre">[timeout]</span></code>, <code class="docutils literal notranslate"><span class="pre">job-kill</span> <span class="pre">N</span></code> or <code class="docutils literal notranslate"><span class="pre">jobs</span></code> as a complete
-shell-tool call, not as a Bash pipeline or part of a script. <code class="docutils literal notranslate"><span class="pre">N</span></code> is a managed
-job ID, not a PID or a Bash job number: Bash <code class="docutils literal notranslate"><span class="pre">kill</span> <span class="pre">N</span></code> can signal an unrelated
-process (including gptme in a PID namespace), and <code class="docutils literal notranslate"><span class="pre">kill</span> <span class="pre">%N</span></code> refers to Bash’s
-own job table. Use <code class="docutils literal notranslate"><span class="pre">job-kill</span> <span class="pre">N</span></code> on its own to stop a managed job. The old
-standalone <code class="docutils literal notranslate"><span class="pre">kill</span> <span class="pre">N</span></code> control remains supported for known managed jobs, but is
-no longer advertised because adding shell syntax changes its meaning.</p>
+not. Managed jobs report their completion automatically. Control them with the
+<a class="reference internal" href="jobs.html"><span class="doc">jobs</span></a> tool (<code class="docutils literal notranslate"><span class="pre">job_output</span></code>, <code class="docutils literal notranslate"><span class="pre">job_wait</span></code>, <code class="docutils literal notranslate"><span class="pre">job_stop</span></code>,
+<code class="docutils literal notranslate"><span class="pre">jobs_list</span></code>): typed calls with nothing to parse. The shell runs everything as
+Bash, so <code class="docutils literal notranslate"><span class="pre">kill</span></code>, <code class="docutils literal notranslate"><span class="pre">jobs</span></code>, <code class="docutils literal notranslate"><span class="pre">wait</span></code> and <code class="docutils literal notranslate"><span class="pre">output</span></code> are Bash’s own, where <code class="docutils literal notranslate"><span class="pre">N</span></code>
+is a PID. A bare legacy control such as <code class="docutils literal notranslate"><span class="pre">kill</span> <span class="pre">2</span></code> that names a managed job is
+answered once with a pointer to the jobs tool before it runs as Bash. A Bash
+<code class="docutils literal notranslate"><span class="pre">kill</span></code>, <code class="docutils literal notranslate"><span class="pre">pkill</span></code> or <code class="docutils literal notranslate"><span class="pre">killall</span></code> that statically targets gptme itself, one of
+its ancestors, or PID 1 is refused.</p>
 </section>
 <section id="command-confirmation">
 <h2>Command Confirmation<a class="headerlink" href="#command-confirmation" title="Link to this heading">#</a></h2>

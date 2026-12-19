@@ -6169,6 +6169,7 @@ Each tool has its own reference page, listed here by category.
 
 - :doc:`tools/tmux` - Manage long-running processes in terminal sessions
 - :doc:`tools/subagent` - Delegate subtasks to specialized agent instances
+- :doc:`tools/jobs` - Control background jobs started by the shell tool with typed calls
 - :doc:`tools/complete` - Signal that the autonomous session is finished
 - :doc:`tools/restart` - Restart the gptme process after configuration changes
 - :doc:`tools/vent` - Emit in-the-moment friction signals to a durable ledger
@@ -6216,6 +6217,7 @@ Each tool has its own reference page, listed here by category.
    tools/feedback
    tools/tmux
    tools/subagent
+   tools/jobs
    tools/complete
    tools/restart
    tools/vent
@@ -6732,14 +6734,14 @@ running a build/test command. For a disposable worktree, a harmless check is:
 
 Do not set a path variable in one foreground call and assume it exists in a
 later explicit background call. Files remain shared; shell process state does
-not. Managed jobs report their completion automatically. Inspect them with
-``output N``, ``wait N [timeout]``, ``job-kill N`` or ``jobs`` as a complete
-shell-tool call, not as a Bash pipeline or part of a script. ``N`` is a managed
-job ID, not a PID or a Bash job number: Bash ``kill N`` can signal an unrelated
-process (including gptme in a PID namespace), and ``kill %N`` refers to Bash's
-own job table. Use ``job-kill N`` on its own to stop a managed job. The old
-standalone ``kill N`` control remains supported for known managed jobs, but is
-no longer advertised because adding shell syntax changes its meaning.
+not. Managed jobs report their completion automatically. Control them with the
+:doc:`jobs <jobs>` tool (``job_output``, ``job_wait``, ``job_stop``,
+``jobs_list``): typed calls with nothing to parse. The shell runs everything as
+Bash, so ``kill``, ``jobs``, ``wait`` and ``output`` are Bash's own, where ``N``
+is a PID. A bare legacy control such as ``kill 2`` that names a managed job is
+answered once with a pointer to the jobs tool before it runs as Bash. A Bash
+``kill``, ``pkill`` or ``killall`` that statically targets gptme itself, one of
+its ancestors, or PID 1 is refused.
 
 Command Confirmation
 --------------------
@@ -7490,6 +7492,16 @@ result dicts:
 
 This lets the parent track cumulative cost across a fleet of delegated tasks
 and gate further spawning when a budget limit is reached.
+
+
+:audience: power-user
+
+Jobs
+====
+
+.. automodule:: gptme.tools.jobs
+    :members:
+    :noindex:
 
 
 :audience: power-user
@@ -22541,7 +22553,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 350,419 source lines · 523,070 test lines · generated 2026-12-19T18:49:14+00:00
+Profile: **monorepo** · 350,775 source lines · 523,256 test lines · generated 2026-12-19T18:57:53+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22551,7 +22563,7 @@ Counts exclude prose and configuration files.
 |---:|---|---|---:|
 | 6,143 | `gptme/server/api_v2.py` | Server | 59 |
 | 5,925 | `gptme/tui/app.py` | Core | 68 |
-| 4,429 | `gptme/tools/shell.py` | Tools | 40 |
+| 4,415 | `gptme/tools/shell.py` | Tools | 41 |
 | 4,020 | `gptme/server/session_step.py` | Server | 73 |
 | 3,729 | `gptme/logmanager/manager.py` | Core | 60 |
 | 3,679 | `gptme/llm/llm_openai.py` | LLM | 50 |
@@ -22559,16 +22571,16 @@ Counts exclude prose and configuration files.
 | 3,133 | `gptme/tools/subagent/api.py` | Tools | 38 |
 | 2,967 | `gptme/tools/computer.py` | Tools | 4 |
 | 2,781 | `gptme/cli/doctor.py` | Core | 18 |
+| 2,651 | `gptme/tools/shell_background.py` | Tools | 25 |
 | 2,638 | `gptme/acp/agent.py` | Core | 20 |
-| 2,606 | `gptme/tools/shell_background.py` | Tools | 24 |
 | 2,385 | `gptme/tools/subagent/execution.py` | Tools | 35 |
 | 2,311 | `gptme/llm/llm_anthropic.py` | LLM | 36 |
 | 2,305 | `gptme/cli/util.py` | Core | 22 |
 
 # Over threshold
 
-- **≥ 1,500 lines** (44): `gptme/server/api_v2.py` (6,143), `gptme/tui/app.py` (5,925), `gptme/tools/shell.py` (4,429), `gptme/server/session_step.py` (4,020), `gptme/logmanager/manager.py` (3,729), `gptme/llm/llm_openai.py` (3,679), `webui/src/utils/api.ts` (3,315), `gptme/tools/subagent/api.py` (3,133), `gptme/tools/computer.py` (2,967), `gptme/cli/doctor.py` (2,781), `gptme/acp/agent.py` (2,638), `gptme/tools/shell_background.py` (2,606), `gptme/tools/subagent/execution.py` (2,385), `gptme/llm/llm_anthropic.py` (2,311), `gptme/cli/util.py` (2,305), `gptme/cli/cmd_computer.py` (2,192), `gptme/cli/main.py` (1,999), `gptme/tools/mcp_adapter.py` (1,999), `webui/src/hooks/useConversation.ts` (1,999), `gptme/chat.py` (1,998), `gptme/hooks/_credential_output.py` (1,998), `webui/src/components/ChatInput.tsx` (1,998), `gptme/codeblock.py` (1,997), `gptme/server/api_v2_sessions.py` (1,996), `webui/src/utils/smd.js` (1,979), `gptme/config/user.py` (1,976), `gptme/mcp/imports.py` (1,965), `gptme/util/gh.py` (1,905), `gptme/tools/base.py` (1,891), `gptme/tools/autocompact/resume.py` (1,860), `gptme/server/openapi_docs.py` (1,681), `tauri/src-tauri/src/lib.rs` (1,671), `gptme/hooks/workspace_agents.py` (1,643), `gptme/mcp/client.py` (1,630), `gptme/tools/browser.py` (1,606), `gptme/tools/_browser_playwright.py` (1,584), `gptme/tools/python.py` (1,558), `gptme/tools/subagent/batch.py` (1,552), `gptme/llm/__init__.py` (1,539), `gptme/util/context.py` (1,538), `webui/src/components/ConversationContent.tsx` (1,537), `gptme/eval/leaderboard.py` (1,531), `gptme/util/review.py` (1,514), `gptme/tools/gh.py` (1,504)
-- **≥ 3,000 lines** (8): `gptme/server/api_v2.py` (6,143), `gptme/tui/app.py` (5,925), `gptme/tools/shell.py` (4,429), `gptme/server/session_step.py` (4,020), `gptme/logmanager/manager.py` (3,729), `gptme/llm/llm_openai.py` (3,679), `webui/src/utils/api.ts` (3,315), `gptme/tools/subagent/api.py` (3,133)
+- **≥ 1,500 lines** (44): `gptme/server/api_v2.py` (6,143), `gptme/tui/app.py` (5,925), `gptme/tools/shell.py` (4,415), `gptme/server/session_step.py` (4,020), `gptme/logmanager/manager.py` (3,729), `gptme/llm/llm_openai.py` (3,679), `webui/src/utils/api.ts` (3,315), `gptme/tools/subagent/api.py` (3,133), `gptme/tools/computer.py` (2,967), `gptme/cli/doctor.py` (2,781), `gptme/tools/shell_background.py` (2,651), `gptme/acp/agent.py` (2,638), `gptme/tools/subagent/execution.py` (2,385), `gptme/llm/llm_anthropic.py` (2,311), `gptme/cli/util.py` (2,305), `gptme/cli/cmd_computer.py` (2,192), `gptme/cli/main.py` (1,999), `gptme/tools/mcp_adapter.py` (1,999), `webui/src/hooks/useConversation.ts` (1,999), `gptme/chat.py` (1,998), `gptme/hooks/_credential_output.py` (1,998), `webui/src/components/ChatInput.tsx` (1,998), `gptme/codeblock.py` (1,997), `gptme/server/api_v2_sessions.py` (1,996), `webui/src/utils/smd.js` (1,979), `gptme/config/user.py` (1,976), `gptme/mcp/imports.py` (1,965), `gptme/util/gh.py` (1,905), `gptme/tools/base.py` (1,891), `gptme/tools/autocompact/resume.py` (1,860), `gptme/server/openapi_docs.py` (1,681), `tauri/src-tauri/src/lib.rs` (1,671), `gptme/hooks/workspace_agents.py` (1,643), `gptme/mcp/client.py` (1,630), `gptme/tools/browser.py` (1,606), `gptme/tools/_browser_playwright.py` (1,584), `gptme/tools/python.py` (1,558), `gptme/tools/subagent/batch.py` (1,552), `gptme/llm/__init__.py` (1,539), `gptme/util/context.py` (1,538), `webui/src/components/ConversationContent.tsx` (1,537), `gptme/eval/leaderboard.py` (1,531), `gptme/util/review.py` (1,514), `gptme/tools/gh.py` (1,504)
+- **≥ 3,000 lines** (8): `gptme/server/api_v2.py` (6,143), `gptme/tui/app.py` (5,925), `gptme/tools/shell.py` (4,415), `gptme/server/session_step.py` (4,020), `gptme/logmanager/manager.py` (3,729), `gptme/llm/llm_openai.py` (3,679), `webui/src/utils/api.ts` (3,315), `gptme/tools/subagent/api.py` (3,133)
 
 # Hotspots (size × churn)
 
@@ -22578,14 +22590,14 @@ Counts exclude prose and configuration files.
 | 47583 | 6,143 | 59 | `gptme/server/api_v2.py` |
 | 34581 | 4,020 | 73 | `gptme/server/session_step.py` |
 | 29124 | 3,729 | 60 | `gptme/logmanager/manager.py` |
-| 28359 | 4,429 | 40 | `gptme/tools/shell.py` |
+| 28612 | 4,415 | 41 | `gptme/tools/shell.py` |
 | 26273 | 3,679 | 50 | `gptme/llm/llm_openai.py` |
 | 19566 | 3,133 | 38 | `gptme/tools/subagent/api.py` |
 | 18752 | 3,315 | 31 | `webui/src/utils/api.ts` |
 | 14310 | 2,385 | 35 | `gptme/tools/subagent/execution.py` |
 | 14057 | 2,311 | 36 | `gptme/llm/llm_anthropic.py` |
 | 13972 | 1,996 | 48 | `gptme/server/api_v2_sessions.py` |
-| 13030 | 2,606 | 24 | `gptme/tools/shell_background.py` |
+| 13518 | 2,651 | 25 | `gptme/tools/shell_background.py` |
 | 12636 | 1,998 | 39 | `gptme/chat.py` |
 | 12122 | 2,781 | 18 | `gptme/cli/doctor.py` |
 | 12089 | 2,638 | 20 | `gptme/acp/agent.py` |
@@ -22595,17 +22607,17 @@ Counts exclude prose and configuration files.
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
 | Core | 128,655 | 11,625 | 8% | 2026-12-19 |
-| Tools | 65,434 | 0 | 0% | 2026-12-19 |
+| Tools | 65,773 | 0 | 0% | 2026-12-19 |
 | Web UI | 58,619 | 58,701 | 50% | 2026-12-19 |
 | Eval | 33,105 | 153 | 0% | 2026-12-14 |
 | Server | 28,512 | 0 | 0% | 2026-12-19 |
 | LLM | 17,798 | 0 | 0% | 2026-12-19 |
 | scripts | 10,968 | 0 | 0% | 2026-12-17 |
 | Desktop | 3,386 | 267 | 7% | 2026-12-19 |
-| site | 3,275 | 130 | 4% | 2026-12-17 |
-| docs | 579 | 0 | 0% | 2026-12-19 |
+| site | 3,281 | 130 | 4% | 2026-12-19 |
+| docs | 590 | 0 | 0% | 2026-12-19 |
 | .github | 88 | 0 | 0% | 2026-12-19 |
-| Tests | 0 | 452,194 | 100% | 2026-12-19 |
+| Tests | 0 | 452,380 | 100% | 2026-12-19 |
 
 # Trend (weekly git samples)
 
@@ -22618,7 +22630,7 @@ Counts exclude prose and configuration files.
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
-| 2026-W51 | 2280da512b | 350,419 | 523,070 | `gptme/server/api_v2.py` (6,143) |
+| 2026-W51 | ee06ded9c1 | 350,775 | 523,256 | `gptme/server/api_v2.py` (6,143) |
 
 
    :parser: myst_parser.parsers.docutils_

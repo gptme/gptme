@@ -56,6 +56,7 @@
 - [Feedback](https://gptme.org/docs/_sources/tools/feedback.rst)
 - [Tmux](https://gptme.org/docs/_sources/tools/tmux.rst)
 - [Subagent](https://gptme.org/docs/_sources/tools/subagent.rst)
+- [Jobs](https://gptme.org/docs/_sources/tools/jobs.rst)
 - [Complete](https://gptme.org/docs/_sources/tools/complete.rst)
 - [Restart](https://gptme.org/docs/_sources/tools/restart.rst)
 - [Vent](https://gptme.org/docs/_sources/tools/vent.rst)

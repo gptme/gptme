@@ -56,6 +56,7 @@
     <script src="../_static/scripts/sphinx-book-theme.js?v=fab101a9"></script>
     <script>DOCUMENTATION_OPTIONS.pagename = 'api/prompts';</script>
     <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
+    <script data-cf-beacon="{&quot;token&quot;: &quot;eda0bf4f83cc4d48817a028cdede9a51&quot;}" defer="defer" src="https://static.cloudflareinsights.com/beacon.min.js"></script>
     <link rel="canonical" href="https://gptme.org/docs/api/prompts.html" />
     <link rel="icon" href="../_static/logo.png"/>
     <link rel="index" title="Index" href="../genindex.html" />
@@ -218,6 +219,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../tools/feedback.html">Feedback</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../tools/tmux.html">Tmux</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../tools/subagent.html">Subagent</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/jobs.html">Jobs</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../tools/complete.html">Complete</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../tools/restart.html">Restart</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../tools/vent.html">Vent</a></li>
@@ -814,7 +816,7 @@ helping the assistant understand context across conversation boundaries.</p>
 </dd>
 </dl>
 <p>Example output (interactive=True, model=’claude-sonnet-5-5’):</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.39.1.dev20261217+2280da512, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.39.1.dev20261217+ee06ded9c, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
 You are designed to help users with programming tasks, such as writing code, debugging, and learning new concepts.
 You can run code, execute terminal commands, and access the filesystem on the local machine.
 You will help the user with writing code, either from scratch or in existing projects.
@@ -857,7 +859,7 @@ Only claim what you actually ran. When asked to rehearse, test or verify a progr
 If you could only check helper functions, simulate state by hand, or skip a step, say so plainly in your summary and list the parts that were not exercised. Do not call a task complete or "all passing" on the strength of tests that do not run the behaviour in question, and report discrepancies you notice (e.g. the program cannot do what the user asked). Do not write "Ran command" or command output yourself; wait for the system result.
 </pre></div>
 </div>
-<p>Tokens: 711</p>
+<p>Tokens: 712</p>
 </dd></dl>
 
 <dl class="py function">
@@ -926,7 +928,7 @@ per OpenAI best practices for function calling:
 <p>For text-based formats (markdown/xml), examples are kept even for reasoning models,
 since they serve as documentation in the system prompt rather than few-shot examples.</p>
 </div></blockquote>
-<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7f238437dee0&gt;, tool_format=’markdown’):</p>
+<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7fcad2ed9ee0&gt;, tool_format=’markdown’):</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># Tools Overview</span>
 
 <span class="gu">## append</span>
@@ -1860,6 +1862,30 @@ Use a code block with language tag: <span class="sb">`hashline_edit &lt;path&gt;
 
 <span class="sb">```</span>
 
+<span class="gu">## jobs</span>
+
+<span class="gs">**Description:**</span> Control background jobs started by the shell tool
+
+<span class="gs">**Instructions:**</span> Control jobs started by the shell tool's <span class="sb">`background: true`</span>. IDs are managed job
+IDs, not PIDs; Bash <span class="sb">`kill`</span>, <span class="sb">`jobs`</span> and <span class="sb">`wait`</span> do not touch them.
+
+The following Python functions are available:
+
+<span class="sb">```txt</span>
+<span class="s">jobs_list() -&gt; Message: List background jobs.</span>
+<span class="s">job_output(job_id: int, new: bool) -&gt; Message: Show a job's output (``new=True``: only since the last check).</span>
+<span class="s">job_wait(job_id: int, timeout: str | float | None) -&gt; Message: Wait for a job to finish, then show its output.</span>
+<span class="s">job_stop(job_id: int) -&gt; Message: Terminate a job.</span>
+<span class="sb">```</span>
+
+<span class="gu">### Examples</span>
+
+<span class="k">&gt; </span><span class="ge">User: stop the training run</span>
+<span class="k">&gt; </span><span class="ge">Assistant: The shell reported it as job 1. I'll stop it with the jobs tool, not Bash `kill`:</span>
+<span class="sb">```ipython</span>
+<span class="n">job_stop</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
+<span class="sb">```</span>
+
 <span class="gu">## lessons</span>
 
 <span class="gs">**Description:**</span> Lesson system for structured guidance
@@ -2380,10 +2406,9 @@ its checkout.
 Soft-timeout automatic promotion preserves the running command/state.
 Bash <span class="sb">`&amp;`</span> inherits shell state. Managed jobs report exit/output automatically.
 <span class="sb">`timeout DURATION`</span> keeps work foreground that long.
-Job controls: <span class="sb">`output N`</span>, <span class="sb">`wait N [timeout]`</span>, <span class="sb">`job-kill N`</span>, <span class="sb">`jobs`</span>.
-Send each as an entire tool call, never in Bash pipelines/scripts.
-N is a managed job ID, not a PID or Bash job number. Do not use Bash <span class="sb">`kill N`</span>
-or <span class="sb">`kill %N`</span> to stop a managed job; use <span class="sb">`job-kill N`</span> on its own.
+Control background jobs with the <span class="sb">`jobs`</span> tool, not shell text: <span class="sb">`kill N`</span>, <span class="sb">`jobs`</span>
+and <span class="sb">`wait N`</span> here are plain Bash, and <span class="sb">`N`</span> is a PID.
+
 
 A ```shell block runs as soon as the message ends. When the user asks for commands as examples, text, or documentation, or says not to run anything, do not use a <span class="sb">`shell`</span> block: show them in a ```bash or ```text block instead (these are never executed), once, and do not run them afterwards.
 
@@ -2440,8 +2465,8 @@ python<span class="w"> </span>train.py
 <span class="sb">```</span>
 <span class="k">&gt; </span><span class="ge">User: how is it going?</span>
 <span class="k">&gt; </span><span class="ge">Assistant: Let me check the output from the background job:</span>
-<span class="sb">```shell</span>
-output<span class="w"> </span><span class="m">1</span>
+<span class="sb">```ipython</span>
+<span class="n">job_output</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 <span class="sb">```</span>
 <span class="k">&gt; </span><span class="ge">Command: `python train.py`</span>
 <span class="k">&gt;</span>
@@ -2451,8 +2476,8 @@ output<span class="w"> </span><span class="m">1</span>
 
 <span class="k">&gt; </span><span class="ge">User: wait for it to finish</span>
 <span class="k">&gt; </span><span class="ge">Assistant: I'll block on the job for up to 20 minutes:</span>
-<span class="sb">```shell</span>
-<span class="nb">wait</span><span class="w"> </span><span class="m">1</span><span class="w"> </span>20m
+<span class="sb">```ipython</span>
+<span class="n">job_wait</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="s2">"20m"</span><span class="p">)</span>
 <span class="sb">```</span>
 <span class="k">&gt; </span><span class="ge">Command: `python train.py`</span>
 <span class="k">&gt;</span>
@@ -3147,7 +3172,7 @@ state or Python libraries.
 <span class="ge">*End of Tools List.*</span>
 </pre></div>
 </div>
-<p>Tokens: 21871</p>
+<p>Tokens: 22053</p>
 </dd></dl>
 
 <dl class="py function">
