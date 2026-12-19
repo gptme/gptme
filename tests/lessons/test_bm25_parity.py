@@ -387,6 +387,16 @@ class TestHybridMatcherBm25Fallback:
         matcher.match(corpus, ctx)
         assert id(matcher._bm25_index) == index_id_first  # same object reused
 
+    def test_bm25_index_rebuilt_when_content_changes_at_same_path(self):
+        """An edited lesson must not keep the scores of its old text."""
+        matcher = make_matcher_no_embedder()
+        ctx = MatchContext(message="git commit amend guard workflow")
+        old = make_lesson("same", description="docker container volume network")
+        new = make_lesson("same", description="git commit amend guard workflow")
+        assert old.path == new.path
+        assert matcher.match([old], ctx) == []
+        assert [r.lesson for r in matcher.match([new], ctx)] == [new]
+
     def test_bm25_index_rebuilt_on_lesson_change(self):
         """Index should rebuild when a different lesson set is passed."""
         corpus = self._make_corpus()
