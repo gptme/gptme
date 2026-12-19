@@ -81,3 +81,32 @@ dl.py.attribute + dl.py.method {
 .prev-next-area i {
   font-size: 1em;
 }
+
+/* gptme.org palette (site/next/src/styles/tokens.css): blue + copper in light mode, green + amber in
+   dark mode, in place of pydata-sphinx-theme's teal/violet/magenta. Inline literals follow the site's
+   prose: body ink on the theme's chip background, no accent of their own, so links stay the one
+   colored thing in running text. */
+html[data-theme="light"] {
+  --pst-color-primary: #2767b1;
+  --pst-color-primary-highlight: #1f528d;
+  --pst-color-primary-bg: #dbe7f5;
+  --pst-color-secondary: #a65512;
+  --pst-color-secondary-highlight: #8a440e;
+  --pst-color-secondary-bg: #f6e4d3;
+  --pst-color-accent: #c46a1c;
+  --pst-color-accent-bg: #f6e4d3;
+  --pst-color-inline-code: var(--pst-color-text-base);
+  --pst-color-inline-code-links: var(--pst-color-primary);
+}
+html[data-theme="dark"] {
+  --pst-color-primary: #4ade80;
+  --pst-color-primary-highlight: #22c55e;
+  --pst-color-primary-bg: #0f2e1c;
+  --pst-color-secondary: #f5b94a;
+  --pst-color-secondary-highlight: #e0a030;
+  --pst-color-secondary-bg: #3a2a0e;
+  --pst-color-accent: #f5b94a;
+  --pst-color-accent-bg: #3a2a0e;
+  --pst-color-inline-code: var(--pst-color-text-base);
+  --pst-color-inline-code-links: var(--pst-color-primary);
+}
