@@ -3,6 +3,8 @@
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 _SCRIPT = Path(__file__).parent.parent / "scripts" / "check_docs_assets.py"
 _spec = importlib.util.spec_from_file_location("check_docs_assets", _SCRIPT)
 assert _spec and _spec.loader
@@ -113,6 +115,21 @@ def test_reachable_single_quoted_custom_property_used_by_content(tmp_path):
         ".icon { --fa: '\\f1e0'; }\n.icon::before { content: var(--fa); }\n",
     )
     assert 0xF1E0 in sdf.reachable(root)
+
+
+@pytest.mark.parametrize("content", ["var(--a, var(--b))", '" " var(--b)'])
+def test_reachable_reads_every_content_var_reference(tmp_path, content):
+    css = f'.icon {{ --b: "\\f013"; }}\n.icon::before {{ content: {content}; }}\n'
+    root = _css_page(tmp_path, css)
+    assert 0xF013 in sdf.reachable(root)
+
+
+def test_reachable_ignores_var_names_inside_content_strings(tmp_path):
+    root = _css_page(
+        tmp_path,
+        '.icon { --b: "\\f013"; }\n.icon::before { content: "var(--b)"; }\n',
+    )
+    assert 0xF013 not in sdf.reachable(root)
 
 
 def test_reachable_does_not_split_commas_inside_not_is_where_has(tmp_path):

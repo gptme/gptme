@@ -163,6 +163,12 @@ def split_selectors(sel: str) -> list[str]:
     return out
 
 
+def var_refs(value: str) -> set[str]:
+    """Custom-property names referenced by var() outside quoted strings."""
+    value = re.sub(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'", "", value)
+    return set(re.findall(r"var\(--([\w-]+)", value))
+
+
 def reachable(html_dir: Path) -> dict[int, str]:
     """Codepoints a built page can put in a ::before/::after, from the built CSS.
 
@@ -235,7 +241,8 @@ def reachable(html_dir: Path) -> dict[int, str]:
     used_vars = {"fa"}
     for _, sels, body in rules:
         if any(ok(s) for s in sels):
-            used_vars |= set(re.findall(r"content:\s*var\(--([\w-]+)", body))
+            for value in re.findall(r"(?:^|;)\s*content:\s*([^;]+)", body):
+                used_vars |= var_refs(value)
     while True:  # --pst-icon-admonition-note: var(--pst-icon-info-circle) and the like
         more = {
             r
