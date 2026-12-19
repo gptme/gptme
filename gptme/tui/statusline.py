@@ -158,8 +158,15 @@ def _run_statusline_darwin(command: str, payload: dict, cwd: Path) -> str | None
     def _kill_group() -> None:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(pid, signal.SIGKILL)
-        with contextlib.suppress(ChildProcessError):
-            os.waitpid(pid, 0)
+        # Reap without blocking forever if the kill was not permitted or the
+        # child is stuck in the kernel.
+        end = time.monotonic() + 1.0
+        while time.monotonic() < end:
+            with contextlib.suppress(ChildProcessError):
+                finished, _ = os.waitpid(pid, os.WNOHANG)
+                if finished == pid:
+                    return
+            time.sleep(0.01)
 
     try:
         os.set_blocking(in_w, False)
@@ -181,6 +188,7 @@ def _run_statusline_darwin(command: str, payload: dict, cwd: Path) -> str | None
                 break
         with contextlib.suppress(OSError):
             os.close(in_w)
+        in_w = -1
         while True:
             if status is None:
                 finished, st = os.waitpid(pid, os.WNOHANG)
@@ -205,8 +213,9 @@ def _run_statusline_darwin(command: str, payload: dict, cwd: Path) -> str | None
             else:
                 time.sleep(min(0.01, remaining))
     finally:
-        with contextlib.suppress(OSError):
-            os.close(in_w)
+        if in_w >= 0:
+            with contextlib.suppress(OSError):
+                os.close(in_w)
         for fd in open_fds:
             with contextlib.suppress(OSError):
                 os.close(fd)
