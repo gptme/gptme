@@ -197,6 +197,9 @@ class ChatConfig:
     # Empty string explicitly restores inheritance; None means no PATCH override.
     reasoning_effort: str | None = None
     tools: list[str] | None = None
+    # True only when the CLI added watch as an interactive default. Saved lists
+    # without this provenance are explicit; never infer intent from their shape.
+    implicit_watch: bool = False
     tool_format: "ToolFormat | None" = None
     stream: bool = True
     interactive: bool = True
@@ -371,6 +374,10 @@ class ChatConfig:
             chat_data["context_budget"] = parse_context_budget(
                 context_budget, "chat.context_budget"
             )
+        if "implicit_watch" in chat_data and not isinstance(
+            chat_data["implicit_watch"], bool
+        ):
+            raise ValueError("chat.implicit_watch must be a boolean")
         watch_autowake_val = chat_data.get("watch_autowake")
         if watch_autowake_val is not None and not isinstance(watch_autowake_val, bool):
             raise ValueError(
@@ -957,6 +964,11 @@ class ChatConfig:
             ):
                 logger.debug(f"Overriding {field_name} with CLI value: {cli_value}")
                 config = replace(config, **{field_name: cli_value})
+
+        # A replacement tool list is a new explicit boundary unless its caller
+        # also supplied provenance for an interactive default.
+        if cli_config is not None and cli_config.tools is not None:
+            config = replace(config, implicit_watch=cli_config.implicit_watch)
 
         # Auto-detect agent if not explicitly set
         if config.agent is None:

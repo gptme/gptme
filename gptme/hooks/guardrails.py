@@ -801,6 +801,32 @@ def _shell_text_block_reason(
     return None
 
 
+def _watch_block_reason(tool_use: "ToolUse", preview: str | None) -> str | None:
+    """Return the block reason if a ``watch`` call runs a disallowed shell text.
+
+    ``watch run/until/stream`` hands its command to a shell, so it gets the same
+    rules as the ``shell`` tool. The other verbs run no caller-supplied command.
+    """
+    from ..tools.watch import _command_from_watch_content
+    from ..util.workspace import current_workspace
+
+    try:
+        # The watched child runs here, not in the hook's workspace (the logdir).
+        directory: Path | None = current_workspace()
+    except OSError:
+        directory = None
+
+    # Check every text that may run, not one preferred source: MCP previews are
+    # all argument values joined, while only ``content`` is executed.
+    content = (tool_use.kwargs or {}).get("content")
+    for text in (preview, tool_use.content, content):
+        command = _command_from_watch_content((text or "").strip())
+        if command is not None:
+            if reason := _shell_text_block_reason(command, "watch command", directory):
+                return reason
+    return None
+
+
 def _tmux_block_reason(tool_use: "ToolUse") -> str | None:
     """Return the block reason if a ``tmux`` call runs a disallowed shell text.
 
@@ -930,6 +956,9 @@ def _tool_block_reason(
 
     elif tool_use.tool == "tmux":
         block_reason = _tmux_block_reason(tool_use)
+
+    elif tool_use.tool == "watch":
+        block_reason = _watch_block_reason(tool_use, preview)
 
     elif tool_use.tool in _FILE_PATH_TOOLS:
         block_reason = _file_tool_secret_path_reason(tool_use)
