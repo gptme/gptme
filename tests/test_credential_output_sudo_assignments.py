@@ -30,6 +30,11 @@ from gptme.hooks._credential_output import credential_output_reason
         "echo env | doas a=b/sh",
         "sudo -- a=b/printenv",
         "sudo FOO=1 -- a=b/printenv",
+        # The shell expands these to absolute paths before sudo sees them.
+        "sudo ~/a=b/printenv",
+        "sudo $HOME/a=b/printenv",
+        "sudo $DIR=b/printenv",
+        "sudo {/tmp/a,x}=b/printenv",
     ],
 )
 def test_command_behind_sudo_assignments_is_refused(command: str) -> None:

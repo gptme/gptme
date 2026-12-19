@@ -308,8 +308,11 @@ def _wrapper_command_index(name: str, args: list[str]) -> int | None:
         if arg == "--":
             return i + 1
         if name == "sudo" and "=" in arg and arg[0] not in "-/=":
-            i += 1  # `sudo VAR=value [options] cmd`; after `--` it is the command
-            continue
+            # `sudo VAR=value [options] cmd`; after `--` it is the command. So is
+            # a word the shell may expand to an absolute path (`~/a=b/env`).
+            if arg[0] not in "~$`{" or "/" not in arg:
+                i += 1
+                continue
         if not arg.startswith("-") or arg == "-":
             break
         if name == "nice" and re.fullmatch(r"-[+-]?[0-9]+", arg):
