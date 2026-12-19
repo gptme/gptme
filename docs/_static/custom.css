@@ -171,6 +171,11 @@ html[data-theme] {
   background-color: var(--term-bg);
   color: var(--term-text);
 }
+/* Round the wrapper too: it is filled as well (pygments colors .highlight), and a child's radius does
+   not clip its parent's background, so square dark corners would show in light mode. */
+.bd-article div.highlight {
+  border-radius: var(--radius-md);
+}
 .bd-article div.highlight pre {
   border: 1px solid var(--term-border);
   border-radius: var(--radius-md);
