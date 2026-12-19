@@ -32,6 +32,7 @@ _SHELLS = {
     *("bash", "sh", "dash", "zsh", "ksh", "ash", "rbash", "mksh", "yash", "posh"),
     *("csh", "tcsh", "fish"),
 }
+_TRACE_ENV = ("BASH_XTRACEFD=", "fish_trace=")
 # su/runuser -s is only unwrapped for shells whose language this policy can
 # inspect. csh/tcsh/fish have their own option and variable-dump spellings, so
 # keep the historical refusal instead of checking them as another shell.
@@ -1881,8 +1882,8 @@ def credential_output_reason(
     # `X=1 00<<EOF bash`), so also check the script without the descriptor and
     # the assignments. Both are checked, so this can only add refusals.
     source = command.encode()
-    plain = _STDIN_DESCRIPTOR.sub(b"", source)
-    plain = _ASSIGNMENTS_BEFORE_HEREDOC.sub(rb"\1", plain)
+    plain = _ASSIGNMENTS_BEFORE_HEREDOC.sub(rb"\1", _STDIN_DESCRIPTOR.sub(b"", source))
+    plain = re.sub(rb"\bcase\b", b"_case", plain) if shell == "fish" else plain
     if plain != source:
         if reason := credential_output_reason(plain.decode(), depth + 1, shell, piped):
             return reason
@@ -1903,7 +1904,7 @@ def credential_output_reason(
             piped = _stdin_after(redirects, piped)
         if node.type == "variable_assignment":
             name = node.child_by_field_name("name")
-            if name and name.text == b"BASH_XTRACEFD":
+            if name and name.text in {b"BASH_XTRACEFD", b"fish_trace"}:
                 return _REASON
         if node.type in {"command", "declaration_command"}:
             raw_words = _command_words_only(_words(node))
@@ -1912,7 +1913,7 @@ def credential_output_reason(
                 raw_words = fish_command_words(raw_words, _ASSIGNMENT, glued)
             # env assignments are words rather than variable_assignment nodes.
             if raw_words and PurePosixPath(raw_words[0]).name == "env":
-                if any(arg.startswith("BASH_XTRACEFD=") for arg in raw_words[1:]):
+                if any(a.startswith(_TRACE_ENV) for a in raw_words[1:]):
                     return _REASON
             words = _unwrap(raw_words)
             if piped and (reason := captured_stdin_reason(node)):
