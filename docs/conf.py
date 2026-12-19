@@ -431,8 +431,10 @@ nitpick_ignore = [
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#options-for-html-output
 
 html_theme = "sphinx_book_theme"
-html_static_path = ["_static"]
-html_css_files = ["custom.css"]
+# tokens.css is the gptme.org design tokens file, shared so the docs follow the site's colors and
+# fonts (mapped onto the theme in _static/custom.css).
+html_static_path = ["_static", "../site/next/src/styles/tokens.css"]
+html_css_files = ["tokens.css", "custom.css"]
 
 html_title = "gptme"
 html_logo = "../media/logo.png"
