@@ -590,7 +590,9 @@ def _reply_after_hooks(
         raise
     # gptme/gptme#6522: the non-streaming reply gets the same stripping as a
     # streamed one, so invented results never become part of the conversation.
-    cleaned_response = strip_hallucinated_tool_results(response)
+    cleaned_response = (
+        response if json_mode else strip_hallucinated_tool_results(response)
+    )
     if cleaned_response != response:
         if not cleaned_response.strip():
             # Only invented result framing: an empty reply, not a result.
@@ -1029,9 +1031,10 @@ def _reply_stream(
             _emit_chunk(text)
 
     def _flush_held() -> None:
-        if held_emit:
-            _emit_chunk("".join(held_emit))
-            held_emit.clear()
+        # One callback per line, as on the unheld path.
+        for held in held_emit:
+            _emit_chunk(held)
+        held_emit.clear()
 
     output = ""
     start_time = time.time()
