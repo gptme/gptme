@@ -16,7 +16,6 @@ from gptme.prompt_queue import (
     drain_prompt_queue,
     get_prompt_queue_path,
 )
-from gptme.server.session_step import _pending_peer_branches
 
 separators = pytest.mark.parametrize(
     "sep", ["\u2028", "\u2029", "\x85"], ids=["u2028", "u2029", "u0085"]
@@ -52,6 +51,9 @@ def test_parking_keeps_existing_row(tmp_path, sep):
 
 @separators
 def test_pending_peer_branches(tmp_path, sep):
+    pytest.importorskip("flask", reason="flask not installed; install -E server")
+    from gptme.server.session_step import _pending_peer_branches
+
     _write(
         get_prompt_queue_path(tmp_path),
         _row(content=f"a{sep}b", peer_sender="other", branch="side"),
