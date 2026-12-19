@@ -1356,7 +1356,7 @@ def _dir_to_listing(
             check=False,
         )
         if result.returncode == 0:
-            git_entries = sorted(line for line in result.stdout.splitlines() if line)
+            git_entries = sorted(line for line in result.stdout.split("\n") if line)
             known_total = len(git_entries)
             entries = git_entries[:max_entries]
     except (subprocess.TimeoutExpired, FileNotFoundError):

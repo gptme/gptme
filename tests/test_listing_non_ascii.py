@@ -5,9 +5,10 @@ import subprocess
 import pytest
 
 from gptme.util.context import _dir_to_listing
-from gptme.util.tree import get_tree_output
+from gptme.util.tree import _reduce_tree_output_by_depth, get_tree_output
 
 NAME = "señal_文档.py"
+SEP_NAME = "z\u2028a.py"
 
 
 @pytest.fixture
@@ -22,11 +23,26 @@ def repo(tmp_path):
 
 
 def test_dir_listing_non_ascii(repo):
-    assert NAME in _dir_to_listing(repo, "dir").splitlines()
+    assert NAME in _dir_to_listing(repo, "dir").split("\n")
 
 
 def test_tree_output_non_ascii(repo, monkeypatch):
     monkeypatch.setenv("GPTME_CONTEXT_TREE", "1")
     output = get_tree_output(repo, method="git")
     assert output is not None
-    assert NAME in output.splitlines()
+    assert NAME in output.split("\n")
+
+
+def test_dir_listing_unicode_line_separator(repo):
+    (repo / SEP_NAME).write_text("x")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    lines = _dir_to_listing(repo, "dir").split("\n")
+    assert SEP_NAME in lines
+    assert "z" not in lines
+    assert "a.py" not in lines
+
+
+def test_reduce_tree_output_unicode_line_separator():
+    output = f"{SEP_NAME}\ndeep/nested/file.py\n"
+    reduced = _reduce_tree_output_by_depth(output, budget=len(SEP_NAME) + 5)
+    assert reduced == SEP_NAME

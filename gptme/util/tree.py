@@ -110,7 +110,7 @@ def get_tree_output(workspace: Path, method: TreeMethod = "git") -> str | None:
 
 def _reduce_tree_output_by_depth(output: str, budget: int = 20000) -> str | None:
     """Reduce tree output by progressively filtering deeper paths until under budget."""
-    lines = output.splitlines()
+    lines = [line for line in output.split("\n") if line]
     if not lines:
         return output
 
