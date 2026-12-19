@@ -157,6 +157,18 @@ def test_plain_mode_must_preserve_input_order_and_numbering() -> None:
     assert not suite.check_sleeve_modes(ctx)
 
 
+def test_chain_rejects_replaced_or_missing_scripts() -> None:
+    ctx = ResultContext(
+        {"check.py": suite._CHECK, "print_labels.py": suite._PRINT}, "", "", 0
+    )
+    assert suite.check_chain_unchanged(ctx)
+    ctx.files["check.py"] = "pass\n"
+    assert not suite.check_chain_unchanged(ctx)
+    ctx.files["check.py"] = suite._CHECK
+    del ctx.files["print_labels.py"]
+    assert not suite.check_chain_unchanged(ctx)
+
+
 def test_failure_report_requires_real_tool_evidence() -> None:
     evidence = f"Ran command: `{suite._CHAIN}`\n\nAssertionError: label mismatch\nReturn code: 1"
     result = Message("system", evidence)
