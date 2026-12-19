@@ -127,12 +127,13 @@ def hoisted_operands(redirects: "list[Node]") -> "list[Node]":
     found: list[Node] = []
     for redirect in redirects:
         if redirect.type == "file_redirect":
-            targets = [
-                c
-                for c in redirect.named_children
-                if c.type not in {"file_descriptor", "ERROR"}
-            ]
-            found += targets[1:]
+            # `>&-` / `<&-` close a descriptor and take no operand, so a word
+            # after them is argv (`eval 2>&- "$(cat)"`), unlike `2>&1 -c env`.
+            # tree-sitter reads the `-c` of `2>&- -c env` as an ERROR node.
+            closes = _redirect_operator(redirect) in {">&-", "<&-"}
+            skipped = {"file_descriptor"} if closes else {"file_descriptor", "ERROR"}
+            targets = [c for c in redirect.named_children if c.type not in skipped]
+            found += targets if closes else targets[1:]
         elif redirect.type == "heredoc_redirect":
             found += redirect.children_by_field_name("argument")
     return sorted(found, key=lambda c: c.start_byte)
@@ -574,8 +575,18 @@ def captured_stdin_reason(
     return None
 
 
+# A `<<<` inside `$(...)`, backticks or `<(...)` belongs to a nested command,
+# not to the statement's own stdin: `bash <<< "$(cat)"$(: <<< x)` has one.
 _QUOTED_WORD_NODES = frozenset(
-    {"heredoc_body", "comment", "string", "raw_string", "ansi_c_string"}
+    {
+        "heredoc_body",
+        "comment",
+        "string",
+        "raw_string",
+        "ansi_c_string",
+        "command_substitution",
+        "process_substitution",
+    }
 )
 
 
