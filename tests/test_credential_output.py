@@ -1281,6 +1281,16 @@ def test_captured_stdin_used_as_data_is_allowed(command):
         # fd 3 kept the here-string while stdin was closed or replaced.
         'echo env | bash <<< "$(cat)" 3<&0 <&- <&3',
         'echo env | bash <<< "$(cat)" 3<&0 </dev/null <&3',
+        # Reopening stdin by path gets the same feed back, not a new file.
+        'echo env | bash <<< "$(cat)" < /dev/stdin',
+        'echo env | bash <<< "$(cat)" < /proc/self/fd/0',
+        'echo env | bash <<< "$(cat)" < /dev//fd/0',
+        'echo env | bash <<< "$(cat)" 3<&0 < /dev/fd/3',
+        'echo env | bash <<< "$(cat)" 3<&0 0< /dev/fd/3',
+        'echo env | bash <<< "$(cat)" < $f',
+        # A later here-string after another redirect still sees the capture.
+        'echo env | bash <<< x 2>&1 <<< "$(cat)"',
+        'echo env | bash 2>&1 <<< "$(cat)"',
         # The pipe survives a list in front of the redirected pipeline.
         "true && echo env | bash <<EOF\n$(cat)\nEOF",
         "false || echo env | bash <<EOF\n$(cat)\nEOF",
@@ -1312,6 +1322,10 @@ def test_captured_stdin_behind_a_redirect_or_into_shell_stdin_is_refused(command
         'echo env | bash <<< "$(cat)" 0<<< x',
         # A copy of a later, non-captured feed replaces the captured one.
         'echo env | bash <<< "$(cat)" 3< /dev/null <&3',
+        # A path that is not an fd holding the feed replaces it.
+        'echo env | bash <<< "$(cat)" < file',
+        'echo env | bash <<< "$(cat)" 3< /dev/stdin 0< file',
+        'echo env | bash <<< "$(cat)" 0< /dev/fd/4',
     ],
 )
 def test_captured_stdin_into_non_code_reader_is_allowed(command):
