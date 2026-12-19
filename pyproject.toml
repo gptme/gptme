@@ -49,11 +49,11 @@ dependencies = [
 
     # tools
     "ipython>=8.39.0,<10",
-    "tree-sitter>=0.25,<0.27",
+    "tree-sitter>=0.25,<0.28",
     "tree-sitter-bash>=0.25.1,<0.26",
 
     # evals
-    "multiprocessing-logging>=0.3.4,<0.4",
+    "multiprocessing-logging>=0.3.4,<0.5",
 
     # datascience essentials
     "pillow",  # non-optional, needed for image scaling in vision
@@ -71,7 +71,7 @@ server = [
     "prometheus-client>=0.26.0",
 ]
 browser = [
-    "playwright==1.65.1",  # version constrained due to annoying to have to run `playwright install` on every update
+    "playwright==1.66.0",  # version constrained due to annoying to have to run `playwright install` on every update
 ]
 docs = [  # enhanced HTML/XML parsing + PDF extraction; not required for basic use
     "lxml",  # HTML/XML parsing; optional — falls back to stdlib xml.etree.ElementTree
@@ -102,8 +102,8 @@ telemetry = [
     "opentelemetry-exporter-prometheus>=0.66b1,<0.67",
     "opentelemetry-instrumentation-flask>=0.66b1,<0.67",
     "opentelemetry-instrumentation-requests>=0.66b1,<0.67",
-    "opentelemetry-instrumentation-anthropic>=0.62.4,<0.64",
-    "opentelemetry-instrumentation-openai>=0.62.4,<0.64",
+    "opentelemetry-instrumentation-anthropic>=0.62.4,<0.65",
+    "opentelemetry-instrumentation-openai>=0.62.4,<0.65",
     "opentelemetry-instrumentation-threading>=0.66b1,<0.67",
 ]
 dspy = [
@@ -128,7 +128,7 @@ all = [
     "pydantic>=2.13.4,<3",
     "agent-client-protocol>=0.11.0,<2; python_version >= '3.10' and python_version < '3.15'",
     "textual>=8,<9",
-    "playwright==1.65.1",
+    "playwright==1.66.0",
     "lxml",
     "pypdf>=6.21.4",
     "matplotlib",
@@ -144,8 +144,8 @@ all = [
     "opentelemetry-exporter-prometheus>=0.66b1,<0.67",
     "opentelemetry-instrumentation-flask>=0.66b1,<0.67",
     "opentelemetry-instrumentation-requests>=0.66b1,<0.67",
-    "opentelemetry-instrumentation-anthropic>=0.62.4,<0.64",
-    "opentelemetry-instrumentation-openai>=0.62.4,<0.64",
+    "opentelemetry-instrumentation-anthropic>=0.62.4,<0.65",
+    "opentelemetry-instrumentation-openai>=0.62.4,<0.65",
     "opentelemetry-instrumentation-threading>=0.66b1,<0.67",
 ]
 
@@ -225,7 +225,7 @@ dev = [
     "sphinx-book-theme>=1.1.4,<2",
     "sphinx-sitemap>=2.9,<3",
     "sphinx-autobuild>=2024.10.3,<2026",
-    "sphinx-llms-txt>=0.7.1,<0.8",
+    "sphinx-llms-txt>=0.7.1,<0.9",
     "sphinxext-opengraph>=0.13,<0.14",
     "sphinxcontrib-programoutput",
     "sphinxcontrib-asciinema",
