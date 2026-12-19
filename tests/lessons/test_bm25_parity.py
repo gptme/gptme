@@ -8,11 +8,15 @@ Verifies parity with the CC hook's BM25 gate (gptme-contrib#1371):
 """
 
 import math
+import random
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
 from gptme.lessons.hybrid_matcher import (
+    _BM25_B,
+    _BM25_K1,
     _BM25_MIN_Z,
     _BM25_STANDOUT_FRACTION,
     HybridConfig,
@@ -205,6 +209,56 @@ class TestBm25Score:
         s1 = _bm25_score(["git", "commit"], ["git", "commit", "amend"], idx)
         s2 = _bm25_score(["git", "commit"], ["database", "schema"], idx)
         assert s1 > s2
+
+    def test_counter_matches_per_token_reference(self):
+        """A precomputed Counter and a token list score like the per-token loop."""
+        rng = random.Random(0)
+        vocab = [f"w{i}" for i in range(80)]
+        docs = [" ".join(rng.choices(vocab, k=rng.randint(1, 25))) for _ in range(30)]
+        idx = self._index_from_docs(docs)
+        for size in (1, 50, 3000):
+            query = rng.choices([*vocab[:40], "oov1", "oov2"], k=size)
+            for doc in idx["corpus"]:
+                expected = 0.0
+                for term in set(query) & set(doc):
+                    tf, df = doc.count(term), idx["df"][term]
+                    idf = math.log((idx["N"] - df + 0.5) / (df + 0.5) + 1)
+                    norm = _BM25_K1 * (
+                        1 - _BM25_B + _BM25_B * len(doc) / max(idx["avg_dl"], 1)
+                    )
+                    weight = 1 + math.log(query.count(term))
+                    expected += weight * idf * tf * (_BM25_K1 + 1) / (tf + norm)
+                assert _bm25_score(query, doc, idx) == pytest.approx(expected)
+                assert _bm25_score(Counter(query), doc, idx) == pytest.approx(expected)
+
+    def test_term_order_in_lesson_does_not_break_ties(self):
+        """Equal lessons must tie exactly: the z-score gate separates them otherwise."""
+        idx = self._index_from_docs(
+            ["alpha beta gamma delta", "delta gamma beta alpha"]
+        )
+        for counts in ((1, 2, 4, 8), (1, 2, 3, 5), (7, 3, 2, 1), (1, 3, 9, 6)):
+            query = Counter(dict(zip(("alpha", "beta", "gamma", "delta"), counts)))
+            first, second = (_bm25_score(query, doc, idx) for doc in idx["corpus"])
+            assert first == second
+
+    def test_query_is_counted_once_per_match(self, monkeypatch):
+        """Prompt tokens must not be re-scanned for every lesson."""
+        from gptme.lessons import hybrid_matcher
+
+        seen: list[object] = []
+
+        def record(query, doc, index):
+            seen.append(query)
+            return 0.0
+
+        monkeypatch.setattr(hybrid_matcher, "_bm25_score", record)
+        lessons = [make_lesson(f"l{i}", description="git commit") for i in range(3)]
+        make_matcher_no_embedder()._match_with_bm25(
+            lessons, MatchContext(message="git commit git")
+        )
+        assert len(seen) == 3
+        assert all(q is seen[0] for q in seen)
+        assert seen[0] == {"git": 2, "commit": 1}
 
 
 # ---------------------------------------------------------------------------
