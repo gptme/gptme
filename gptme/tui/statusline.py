@@ -158,6 +158,8 @@ def _run_statusline_darwin(command: str, payload: dict, cwd: Path) -> str | None
     def _kill_group() -> None:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(pid, signal.SIGKILL)
+        if status is not None:
+            return  # already reaped by the main loop
         # Reap without blocking forever if the kill was not permitted or the
         # child is stuck in the kernel.
         end = time.monotonic() + 1.0
