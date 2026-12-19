@@ -231,6 +231,16 @@ class TestBm25Score:
                 assert _bm25_score(query, doc, idx) == pytest.approx(expected)
                 assert _bm25_score(Counter(query), doc, idx) == pytest.approx(expected)
 
+    def test_term_order_in_lesson_does_not_break_ties(self):
+        """Equal lessons must tie exactly: the z-score gate separates them otherwise."""
+        idx = self._index_from_docs(
+            ["alpha beta gamma delta", "delta gamma beta alpha"]
+        )
+        for counts in ((1, 2, 4, 8), (1, 2, 3, 5), (7, 3, 2, 1), (1, 3, 9, 6)):
+            query = Counter(dict(zip(("alpha", "beta", "gamma", "delta"), counts)))
+            first, second = (_bm25_score(query, doc, idx) for doc in idx["corpus"])
+            assert first == second
+
     def test_query_is_counted_once_per_match(self, monkeypatch):
         """Prompt tokens must not be re-scanned for every lesson."""
         from gptme.lessons import hybrid_matcher

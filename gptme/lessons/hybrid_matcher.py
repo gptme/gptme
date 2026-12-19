@@ -209,7 +209,7 @@ def _bm25_score(
     qtf = query_terms if isinstance(query_terms, Mapping) else Counter(query_terms)
 
     df = index["df"]
-    score = 0.0
+    parts: list[float] = []
     denom_base = k1 * (1 - b + b * dl / max(avg_dl, 1))
     for term, tf_td in Counter(doc_terms).items():
         q_count = qtf.get(term)
@@ -219,9 +219,11 @@ def _bm25_score(
         idf = math.log((N - df_t + 0.5) / (df_t + 0.5) + 1)
         tf_norm = (tf_td * (k1 + 1)) / (tf_td + denom_base)
         q_weight = 1.0 + math.log(q_count)
-        score += q_weight * idf * tf_norm
+        parts.append(q_weight * idf * tf_norm)
 
-    return score
+    # fsum is order-independent, so lessons with the same terms in
+    # another order tie exactly.
+    return math.fsum(parts)
 
 
 def _bm25_min_z(n_nonzero: int) -> float:
