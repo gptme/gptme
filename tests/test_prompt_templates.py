@@ -313,6 +313,19 @@ class TestPromptGptme:
         assert "Do not write" in content
         assert "Ran command" in content
 
+    @pytest.mark.parametrize("compact", [False, True])
+    @pytest.mark.parametrize("interactive", [False, True])
+    def test_task_boundaries(self, compact: bool, interactive: bool) -> None:
+        from gptme.prompts import prompt_gptme
+
+        content = list(prompt_gptme(interactive=interactive, compact=compact))[
+            0
+        ].content
+        assert "leave files unchanged" in content
+        assert "existing defaults" in content
+        assert "real implementation" in content
+        assert "skipped" in content and "&&" in content
+
     def test_verification_guidance_present_when_compact(self):
         from gptme.prompts import prompt_gptme
 
@@ -826,6 +839,9 @@ class TestPromptProject:
         ):
             content = list(prompt_gptme(interactive=True))[0].content
         assert content.startswith("BASEPROMPT_MARKER custom.")
+        assert "leave files unchanged" in content
+        assert "existing defaults" in content
+        assert "successful rerun" in content
         assert "Only claim what you actually ran" in content
 
     def test_project_with_info(self):
@@ -1334,6 +1350,7 @@ class TestPromptGptmeEditingGuidance:
         content = self._prompt_content(tools, compact=True)
         assert "patch tool" in content
         assert "save tool" in content
+        assert "When suggesting code changes" not in content
 
     def test_compact_mode_without_editing_tools(self):
         """Compact prompt shows generic editing hint when no editing tools are loaded."""

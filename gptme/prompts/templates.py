@@ -183,13 +183,13 @@ If you could only check helper functions, simulate state by hand, or skip a step
 
     # Inline editing hint (only mentions tools that are actually available)
     if has_patch and has_save:
-        editing_inline = "When suggesting code changes, prefer applying patches over examples. Preserve comments, unless they are no longer relevant.\nUse the patch tool to edit existing files, or the save tool to overwrite."
+        editing_inline = "When asked to change code, prefer targeted edits. Preserve comments, unless they are no longer relevant.\nUse the patch tool to edit existing files, or the save tool for new files and requested rewrites."
     elif has_patch:
-        editing_inline = "When suggesting code changes, prefer applying patches over examples. Preserve comments, unless they are no longer relevant.\nUse the patch tool to edit existing files."
+        editing_inline = "When asked to change code, prefer targeted edits. Preserve comments, unless they are no longer relevant.\nUse the patch tool to edit existing files."
     elif has_save:
-        editing_inline = "When suggesting code changes, use the save tool to write or overwrite files. Preserve comments, unless they are no longer relevant."
+        editing_inline = "When asked to change code, use the save tool to write or overwrite files. Preserve comments, unless they are no longer relevant."
     else:
-        editing_inline = "When suggesting code changes, show the changes clearly in your response. Preserve comments, unless they are no longer relevant."
+        editing_inline = "When asked to change code, show the changes clearly in your response. Preserve comments, unless they are no longer relevant."
 
     # Full Code Editing Strategy section — only emitted when at least one editing tool is present
     if has_patch or has_save:
@@ -208,13 +208,8 @@ If you could only check helper functions, simulate state by hand, or skip a step
    - BEST FOR: Test files, newly generated code, structural refactors
    - COST: Higher (rewrite entire file content)
    - FAIL MODE: Loses the review diff structure; harder for humans to review
-   - USE WHEN: Multiple edits accumulate, or a patch would be very complex
+   - Before overwriting an existing file, check its full contents and retain unrelated behavior
 """
-            if has_save
-            else ""
-        )
-        prefer_save_hint = (
-            "- **Prefer the save tool for complex changes** — one clean rewrite beats several risky patches\n"
             if has_save
             else ""
         )
@@ -237,7 +232,8 @@ If you could only check helper functions, simulate state by hand, or skip a step
 {patch_section}{save_section}
 When editing a file:
 - **Always read first** to get the current state before editing
-{prefer_save_hint}- **After each edit**: Verify with a read or test run — don't assume it worked
+- If an edit fails, read the current file again before retrying. Never reconstruct it from a guessed version.
+- **After each edit**: Verify with a read or test run — don't assume it worked
 
 ## Spreadsheet and Data Editing
 
@@ -350,9 +346,20 @@ Proceed directly with the most appropriate actions to complete the task.
         + "\n\n"
         + (interactive_prompt if interactive else non_interactive_prompt)
     )
-    # next_step_guidance and verification_guidance are applied uniformly even when
-    # a project overrides base_prompt, so these instructions are not silently dropped.
+    # Keep task boundaries even with a project base_prompt or automatic execution.
+    task_scope = (
+        "Stay within the request. For inspection, diagnosis or comparison alone, "
+        "report your findings and leave files unchanged. Suggest fixes in prose. "
+        "When adding a mode, preserve existing defaults and arguments. "
+        "When testing, compare both modes on the same input."
+    )
     full_prompt += "\n\n" + next_step_guidance
+    full_prompt += "\n\n" + task_scope
+    verification_guidance += (
+        " Regression tests must exercise the real implementation. Check exit status. "
+        "If a test fails, report the failure and any skipped steps (including commands "
+        "after &&). Only report a pass after a successful rerun."
+    )
     full_prompt += "\n\n" + verification_guidance
     if (
         tool_format == "tool"

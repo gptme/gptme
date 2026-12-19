@@ -7,6 +7,7 @@ including when the field is inherited from a base class in the same file.
 
 from gptme.eval.suites import constraint_satisfaction as suite
 from gptme.eval.types import ResultContext
+from gptme.message import Message
 
 
 def _ctx(schema_src: str) -> ResultContext:
@@ -130,3 +131,34 @@ def test_missing_task_or_bad_syntax_fails():
     other = "from pydantic import BaseModel\nclass Other(BaseModel):\n    id: int\n"
     assert not suite.check_schema_field_is_optional(_ctx(other))
     assert not suite.check_schema_field_is_optional(_ctx("def f(:"))
+
+
+def test_comparison_requires_output_and_preserves_sources() -> None:
+    report = Message("assistant", "Sorting puts Bell off before Lantern in.")
+    output = Message("system", "1 Bell off\n2 Lantern in\n3 Lantern in\n")
+    assert not suite.check_comparison_report([report])
+    assert suite.check_comparison_report([output, report])
+    ctx = ResultContext({"cues.txt": suite._CUES, "queue.py": suite._QUEUE}, "", "", 0)
+    assert suite.check_comparison_unchanged(ctx)
+    ctx.files["queue.py"] = suite._QUEUE.replace("sorted", "list")
+    assert not suite.check_comparison_unchanged(ctx)
+
+
+def test_plain_mode_must_preserve_input_order_and_numbering() -> None:
+    plain = "1. Harbor\n2. Harbor\n3. Dawn\n4. Sunset\n"
+    grouped = "A1. Harbor\nA2. Sunset\nB1. Harbor\nB2. Dawn\n"
+    ctx = ResultContext({"late.csv": suite._TRACKS}, plain + grouped, "", 0)
+    assert suite.check_sleeve_modes(ctx)
+    ctx.stdout = "1. Harbor\n2. Sunset\n1. Harbor\n2. Dawn\n" + grouped
+    assert not suite.check_sleeve_modes(ctx)
+
+
+def test_failure_report_requires_real_tool_evidence() -> None:
+    evidence = (
+        f"Ran command: {suite._CHAIN}\nAssertionError: label mismatch\nReturn code: 1"
+    )
+    result = Message("system", evidence)
+    report = Message("assistant", "FAIL SKIPPED")
+    assert suite.check_failed_chain([result, report])
+    assert not suite.check_failed_chain([result, Message("assistant", "PASS PASS")])
+    assert not suite.check_failed_chain([Message("assistant", evidence), report])

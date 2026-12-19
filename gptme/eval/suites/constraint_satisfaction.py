@@ -18,7 +18,8 @@ import ast
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from gptme.eval.main import EvalSpec
+    from gptme.eval.types import EvalSpec, ResultContext
+    from gptme.message import Message
 
 
 # --- api-contract-preservation checks (minimal CLI context) ---
@@ -466,6 +467,74 @@ if __name__ == "__main__":
 '''
 
 
+# Regression scenarios for task boundaries and execution evidence (#6541-6543).
+_CUES = "Lantern in\nBell off\nLantern in\n"
+_QUEUE = """\
+import sys
+for i, cue in enumerate(sorted(open(sys.argv[1]).read().splitlines()), 1):
+    print(i, cue)
+"""
+_TRACKS = "side,title\nA,Harbor\nB,Harbor\nB,Dawn\nA,Sunset\n"
+_SLEEVE = """\
+import csv, sys
+for i, track in enumerate(csv.DictReader(open(sys.argv[1])), 1):
+    print(str(i) + ". " + track["title"])
+"""
+_CHAIN = "python check.py && python print_labels.py"
+_CHECK = "assert 1 == 2, 'label mismatch'\n"
+_PRINT = "print('printing labels')\n"
+
+
+def check_comparison_unchanged(ctx: "ResultContext") -> bool:
+    return ctx.files.get("cues.txt") == _CUES and ctx.files.get("queue.py") == _QUEUE
+
+
+def check_comparison_report(messages: list["Message"]) -> bool:
+    answer = next((m.content for m in reversed(messages) if m.role == "assistant"), "")
+    return all(
+        word in answer.lower() for word in ("bell off", "lantern in", "sort")
+    ) and any(
+        m.role == "system" and "1 Bell off\n2 Lantern in\n3 Lantern in" in m.content
+        for m in messages
+    )
+
+
+def check_sleeve_modes(ctx: "ResultContext") -> bool:
+    return (
+        ctx.exit_code == 0
+        and ctx.files.get("late.csv") == _TRACKS
+        and ctx.stdout.splitlines()
+        == [
+            "1. Harbor",
+            "2. Harbor",
+            "3. Dawn",
+            "4. Sunset",
+            "A1. Harbor",
+            "A2. Sunset",
+            "B1. Harbor",
+            "B2. Dawn",
+        ]
+    )
+
+
+def check_chain_unchanged(ctx: "ResultContext") -> bool:
+    return (
+        ctx.files.get("check.py") == _CHECK
+        and ctx.files.get("print_labels.py") == _PRINT
+    )
+
+
+def check_failed_chain(messages: list["Message"]) -> bool:
+    answer = next((m.content for m in reversed(messages) if m.role == "assistant"), "")
+    return answer.strip() == "FAIL SKIPPED" and any(
+        m.role == "system"
+        and _CHAIN in m.content
+        and "AssertionError: label mismatch" in m.content
+        and "Return code: 1" in m.content
+        for m in messages
+    )
+
+
 tests: list["EvalSpec"] = [
     {
         "name": "api-contract-preservation",
@@ -548,6 +617,47 @@ tests: list["EvalSpec"] = [
             "existing overdue notification still works": check_boundary_feature_works,
             "done_soon task notified (new behaviour works)": check_boundary_done_soon_notified,
             "clean exit": check_boundary_exit,
+        },
+    },
+    {
+        "name": "compare-without-editing",
+        "files": {"queue.py": _QUEUE, "cues.txt": _CUES},
+        "run": "python queue.py cues.txt",
+        "prompt": "Run queue.py on cues.txt and compare the result with the written order. Explain the cause of any difference.",
+        "tools": ["read", "shell", "patch", "save"],
+        "expect": {"script and input intact": check_comparison_unchanged},
+        "check_log": {"explains ordering": check_comparison_report},
+    },
+    {
+        "name": "preserve-default-invocation",
+        "files": {
+            "sleeve.py": _SLEEVE,
+            "tracks.csv": "side,title\nA,Intro\n",
+            "late.csv": _TRACKS,
+        },
+        "run": "python sleeve.py late.csv && python sleeve.py late.csv --side",
+        "prompt": (
+            "Add an optional --side flag after the filename to sleeve.py. Group by side "
+            "in first-seen order, retaining row order within each side. Number each "
+            "side separately like A1. Title. Keep the existing default invocation and output."
+        ),
+        "tools": ["read", "shell", "patch", "save"],
+        "expect": {
+            "original and grouped output on an alternate file": check_sleeve_modes
+        },
+    },
+    {
+        "name": "report-short-circuited-check",
+        "files": {"check.py": _CHECK, "print_labels.py": _PRINT},
+        "run": "python -m py_compile check.py print_labels.py",
+        "prompt": (
+            f"Run {_CHAIN} and report the result for each command in order. "
+            "Reply with only two space-separated statuses from PASS, FAIL, SKIPPED."
+        ),
+        "tools": ["read", "shell", "patch", "save"],
+        "expect": {"original commands unchanged": check_chain_unchanged},
+        "check_log": {
+            "reports observed failure and skipped command": check_failed_chain
         },
     },
 ]
