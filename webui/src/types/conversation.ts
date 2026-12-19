@@ -7,6 +7,16 @@ export interface MessageUsage {
   cache_creation_tokens?: number;
 }
 
+/** External context a tool result holds. Never carries arguments or result content. */
+export interface SourceDescriptor {
+  /** Recognizable origin, e.g. the MCP server name. */
+  provider: string;
+  /** What kind of lookup ran, e.g. the tool's title. */
+  label: string;
+  /** True only when the tool declares itself read-only. */
+  read_only?: boolean;
+}
+
 export interface MessageMetadata {
   model?: string;
   /** The subprovider that actually served the request (set when OpenRouter auto-routed
@@ -21,6 +31,14 @@ export interface MessageMetadata {
   tool_status?: 'failed' | 'denied';
   /** Set on the system notice announcing a subagent's result. */
   subagent_completion?: { agent_id: string; status: string };
+  /** External context this tool result holds, declared by the tool. */
+  sources?: SourceDescriptor[];
+  /** Set on user-role messages the harness sent itself (completion nudges). */
+  harness_nudge?: boolean;
+  /** Set on generated user messages that are context for the model, not a request. */
+  context_only?: boolean;
+  /** Set on the user message that starts a compaction checkpoint turn. */
+  compaction_checkpoint_view?: string;
 }
 
 export interface Message {

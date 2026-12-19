@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-import os
 from logging import getLogger
 from threading import RLock
 from typing import TYPE_CHECKING, Literal, cast
@@ -18,6 +17,7 @@ if TYPE_CHECKING:
     from ..mcp.client import MCPClient
     from ..mcp.imports import ImportedServer, LoadDefinition
     from ..mcp.registry import MCPRegistry, RegistryResolution
+    from ..message import MessageMetadata
 
 from gptme.config import Config, MCPConfig, MCPServerConfig, get_config, set_config
 
@@ -26,6 +26,7 @@ from ..mcp.hints import annotation_hints
 from ..message import Message
 from ..util import serialized
 from ..util.ask_execute import execute_with_confirmation
+from ._mcp_results import _bound_mcp_result, _source_descriptor
 from .base import (
     MAX_MCP_SERVER_DESCRIPTION_LENGTH,
     MAX_TOOL_DESCRIPTION_LENGTH,
@@ -41,13 +42,6 @@ from .base import (
 # ConfirmFunc type removed - confirmation now uses hook system
 
 logger = getLogger(__name__)
-
-# A single MCP tool result is returned to the model verbatim, so a server that
-# answers with megabytes of text (a log dump, a full page scrape) would be
-# appended to the conversation whole. shell, tmux and read already bound their
-# output and spool the full text to the conversation's ``tool-outputs/``.
-MCP_MAX_OUTPUT_CHARS_ENV = "GPTME_MCP_MAX_OUTPUT_CHARS"
-_DEFAULT_MCP_MAX_OUTPUT_CHARS = 100_000  # about 25k tokens
 
 
 def _rendered_prefix(description: str, limit: int) -> str:
@@ -205,58 +199,6 @@ def _extract_content_text(
     from ..mcp.client import content_item_text
 
     return content_item_text(item)
-
-
-def _mcp_max_output_chars() -> int:
-    raw = os.environ.get(MCP_MAX_OUTPUT_CHARS_ENV)
-    if raw is None:
-        return _DEFAULT_MCP_MAX_OUTPUT_CHARS
-    try:
-        value = int(raw)
-    except ValueError:
-        value = 0
-    if value <= 0:
-        logger.warning(
-            "Ignoring invalid %s=%r (expected a positive integer)",
-            MCP_MAX_OUTPUT_CHARS_ENV,
-            raw,
-        )
-        return _DEFAULT_MCP_MAX_OUTPUT_CHARS
-    return value
-
-
-def _bound_mcp_result(result: str, server_name: str, tool_name: str) -> str:
-    """Keep the head and tail of an oversized MCP tool result.
-
-    The full text is saved under the conversation's ``tool-outputs/`` when a
-    conversation directory is active, and the omission marker names the file.
-    """
-    limit = _mcp_max_output_chars()
-    if len(result) <= limit:
-        return result
-
-    saved_path = None
-    try:
-        from ..logmanager import LogManager
-        from ..util.output_storage import save_large_output
-
-        manager = LogManager.get_current_log()
-        if manager and manager.logdir:
-            _, saved_path = save_large_output(
-                content=result,
-                logdir=manager.logdir,
-                output_type="mcp",
-                command_info=f"{server_name}.{tool_name}",
-            )
-    except Exception as e:  # saving is best-effort; the bound must still apply
-        logger.warning("Could not save full MCP output: %s", e)
-
-    head = limit // 2
-    tail = limit - head
-    marker = f"[... {len(result) - limit} characters omitted"
-    marker += f", full output saved to {saved_path}" if saved_path else ""
-    marker += "]"
-    return f"{result[:head]}\n{marker}\n{result[-tail:]}"
 
 
 def _restart_mcp_client(
@@ -666,7 +608,7 @@ def create_mcp_execute_function(
         content: str, tool_name: str
     ) -> Generator[Message, None, None]:
         """Actual MCP tool implementation."""
-        from ..mcp.client import MCPInterruptedError
+        from ..mcp.client import MCPErrorText, MCPInterruptedError
 
         try:
             # Get the client for getting tool definition
@@ -712,7 +654,16 @@ def create_mcp_execute_function(
             result = _call_mcp_tool_with_retry(
                 server_name, tool_name, kwargs, config, clients=clients
             )
-            yield Message("system", _bound_mcp_result(result, server_name, tool_name))
+            metadata: MessageMetadata | None = None
+            if not isinstance(result, MCPErrorText):
+                source = _source_descriptor(server_name, tool_name, tool_def)
+                if source:
+                    metadata = {"sources": [source]}
+            yield Message(
+                "system",
+                _bound_mcp_result(result, server_name, tool_name),
+                metadata=metadata,
+            )
         except MCPInterruptedError:
             # User interrupted the operation - don't log as error, just inform
             yield Message(
