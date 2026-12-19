@@ -50,11 +50,35 @@ export interface SourceSummary {
   lastIndex: number;
 }
 
+export interface ProviderLookup {
+  label: string;
+  /** Times this lookup ran. */
+  count: number;
+  /** Absolute index of the most recent result. */
+  lastIndex: number;
+  /** Start of the user message whose turn ran it most recently, when loaded. */
+  requestedBy: string | null;
+}
+
+/** Tool-supplied context (an MCP server, say), grouped by where it came from. */
+export interface ProviderSummary {
+  provider: string;
+  /** Most recent first. */
+  lookups: ProviderLookup[];
+  /** Total lookups, counting repeats. */
+  count: number;
+  lastIndex: number;
+  /** Every call declared itself read-only, so "retrieved" is accurate. */
+  readOnly: boolean;
+}
+
 export interface ConversationSummaryData {
   /** Most recently active first. */
   subagents: SubagentSummary[];
   /** Most recently retrieved first. */
   sources: SourceSummary[];
+  /** Most recently used first. */
+  providers: ProviderSummary[];
 }
 
 const KNOWN_STATUSES = new Set<SubagentRunStatus>([
@@ -209,6 +233,65 @@ function retrievedSources(call: ToolUse): { kind: SourceKind; value: string }[] 
   return [];
 }
 
+const REQUEST_PREVIEW_CHARS = 120;
+
+function requestPreview(message: Message): string | null {
+  const text = message.content.trim().replace(/\s+/g, ' ');
+  if (!text) return null;
+  return text.length > REQUEST_PREVIEW_CHARS
+    ? `${text.slice(0, REQUEST_PREVIEW_CHARS - 1).trimEnd()}…`
+    : text;
+}
+
+/** Group the sources tools declared in their result metadata by provider. */
+function buildProviders(messages: Message[], logOffset: number): ProviderSummary[] {
+  const providers = new Map<string, ProviderSummary>();
+  let requestedBy: string | null = null;
+
+  messages.forEach((message, localIndex) => {
+    if (message.role === 'user') {
+      const meta = message.metadata;
+      const generated =
+        meta?.harness_nudge ||
+        meta?.context_only ||
+        typeof meta?.compaction_checkpoint_view === 'string';
+      if (!generated) requestedBy = requestPreview(message);
+      return;
+    }
+    const declared = message.metadata?.sources;
+    if (message.role !== 'system' || !Array.isArray(declared)) return;
+    const index = logOffset + localIndex;
+    for (const source of declared) {
+      if (!source?.provider || !source.label) continue;
+      let group = providers.get(source.provider);
+      if (!group) {
+        group = {
+          provider: source.provider,
+          lookups: [],
+          count: 0,
+          lastIndex: index,
+          readOnly: true,
+        };
+        providers.set(source.provider, group);
+      }
+      group.count++;
+      group.lastIndex = index;
+      group.readOnly &&= source.read_only === true;
+      const lookup = group.lookups.find((l) => l.label === source.label);
+      if (lookup) {
+        lookup.count++;
+        lookup.lastIndex = index;
+        lookup.requestedBy = requestedBy;
+      } else {
+        group.lookups.push({ label: source.label, count: 1, lastIndex: index, requestedBy });
+      }
+    }
+  });
+
+  for (const group of providers.values()) group.lookups.sort((a, b) => b.lastIndex - a.lastIndex);
+  return Array.from(providers.values()).sort((a, b) => b.lastIndex - a.lastIndex);
+}
+
 export function buildConversationSummary(
   messages: Message[],
   logOffset = 0
@@ -284,6 +367,7 @@ export function buildConversationSummary(
   return {
     subagents: Array.from(agents.values()).sort((a, b) => b.lastIndex - a.lastIndex),
     sources: Array.from(sources.values()).sort((a, b) => b.lastIndex - a.lastIndex),
+    providers: buildProviders(messages, logOffset),
   };
 }
 
