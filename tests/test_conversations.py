@@ -781,3 +781,80 @@ def test_fast_meta_cache_invalidation_and_isolation(
     finally:
         conversations_mod._count_messages.cache_clear()
         conversations_mod._fast_meta_cached.cache_clear()
+
+
+def _large_conversation(logs_dir: Path, conv_id: str) -> Path:
+    messages: list[dict[str, object]] = [
+        {"role": "user", "content": "x" * 600, "timestamp": "2026-01-01T00:00:00Z"}
+    ] * 20
+    conv_dir = _make_conversation(logs_dir, conv_id, messages)
+    assert (conv_dir / "conversation.jsonl").stat().st_size > 8192
+    return conv_dir
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges")
+def test_fast_meta_cache_follows_retargeted_workspace_link(
+    logs_dir: Path, tmp_path: Path
+) -> None:
+    """Retargeting a linked <conv>/workspace under `@log` must reach listings."""
+    conv_dir = _large_conversation(logs_dir, "conv-ws-link")
+    (conv_dir / "config.toml").write_text(
+        '[chat]\nworkspace = "@log"\n', encoding="utf-8"
+    )
+    first, second = tmp_path / "ws-one", tmp_path / "ws-two"
+    first.mkdir()
+    second.mkdir()
+    link = conv_dir / "workspace"
+    link.symlink_to(first, target_is_directory=True)
+
+    conversations_mod._fast_meta_cached.cache_clear()
+    try:
+        assert list(get_conversations(detail=False))[0].workspace == str(first)
+        # Same config.toml and conversation.jsonl: only the link changes.
+        link.unlink()
+        link.symlink_to(second, target_is_directory=True)
+        assert list(get_conversations(detail=False))[0].workspace == str(second)
+    finally:
+        conversations_mod._fast_meta_cached.cache_clear()
+
+
+def test_fast_meta_cache_does_not_pin_failed_reads(
+    logs_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transient config/metadata read failure must be retried, not cached."""
+    import gptme.config.chat as chat_mod
+
+    conv_dir = _large_conversation(logs_dir, "conv-read-fail")
+    (conv_dir / "config.toml").write_text('[chat]\nname = "Named"\n', encoding="utf-8")
+    (conv_dir / "metadata.toml").write_text("starred = true\n", encoding="utf-8")
+
+    real_read_config = chat_mod._read_config_text
+    real_read_metadata = conversations_mod.read_metadata
+    failing = {"config": True, "metadata": True}
+
+    def flaky_config(path: Path) -> str:
+        if failing["config"]:
+            raise PermissionError("sharing violation")
+        return real_read_config(path)
+
+    def flaky_metadata(logdir: Path, **kwargs: bool):
+        if failing["metadata"]:
+            raise PermissionError("sharing violation")
+        return real_read_metadata(logdir, **kwargs)
+
+    monkeypatch.setattr(chat_mod, "_read_config_text", flaky_config)
+    monkeypatch.setattr(conversations_mod, "read_metadata", flaky_metadata)
+
+    conversations_mod._fast_meta_cached.cache_clear()
+    try:
+        broken = list(get_conversations(detail=False))[0]
+        assert broken.name == "conv-read-fail"
+        assert broken.starred is False
+
+        # Files are untouched, so the stat keys are identical to the failed read.
+        failing["config"] = failing["metadata"] = False
+        healed = list(get_conversations(detail=False))[0]
+        assert healed.name == "Named"
+        assert healed.starred is True
+    finally:
+        conversations_mod._fast_meta_cached.cache_clear()

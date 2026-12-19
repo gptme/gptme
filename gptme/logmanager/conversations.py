@@ -28,7 +28,7 @@ from ..config import ChatConfig, get_project_config
 from ..config.chat import chat_config_lock
 from ..config.user import _back_up_before_reencoding, _read_config_text
 from ..dirs import get_logs_dir
-from .metadata import read_metadata
+from .metadata import METADATA_READ_ERRORS, ConversationMetadata, read_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -401,6 +401,28 @@ def _stat_key(path: Path) -> tuple[int, int, int, int] | None:
     return (st.st_mtime_ns, st.st_size, st.st_ino, st.st_mode)
 
 
+def _workspace_link_key(conv_dir: Path) -> str | None:
+    """Return the resolved target of a linked ``workspace``, or None if not a link.
+
+    A manually linked ``<conv>/workspace`` is what ``@log`` resolves to, and
+    retargeting it changes neither config.toml nor the conversation file, so the
+    link target has to be part of the cache key.
+    """
+    link = conv_dir / "workspace"
+    try:
+        return os.path.realpath(link) if link.is_symlink() else None
+    except (OSError, ValueError):
+        return None
+
+
+class _UncacheableMeta(Exception):
+    """Carries a result built from a failed read so lru_cache does not store it."""
+
+    def __init__(self, value: Any):
+        super().__init__()
+        self.value = value
+
+
 # Cache detail=False metadata derived from a conversation's on-disk files
 # (conversation.jsonl, config.toml, metadata.toml). Keyed on each file's
 # (mtime_ns, size, inode, mode) so appends, atomic rewrites, and chmods
@@ -413,6 +435,7 @@ def _fast_meta_cached(
     conv_key: tuple[int, int, int, int],
     cfg_key: tuple[int, int, int, int] | None,
     meta_key: tuple[int, int, int, int] | None,
+    workspace_key: str | None,
 ) -> tuple[
     float | None,
     int,
@@ -476,9 +499,19 @@ def _fast_meta_cached(
         logger.warning(f"Using default chat config for {conv_id}: {e}")
         chat_config = ChatConfig(workspace=conv_dir.resolve())
     display_name = chat_config.name or conv_id
-    user_meta = read_metadata(conv_dir)
+    # Both readers swallow read errors and return defaults. A transient failure
+    # (e.g. a Windows sharing violation) must not be pinned under an unchanged
+    # stat key, so such results are returned without being cached.
+    # ChatConfig.from_logdir leaves _logdir unset when an existing config.toml
+    # could not be loaded.
+    read_failed = cfg_key is not None and chat_config._logdir is None
+    try:
+        user_meta = read_metadata(conv_dir, strict=True)
+    except METADATA_READ_ERRORS:
+        user_meta = ConversationMetadata()
+        read_failed = True
 
-    return (
+    result = (
         first_timestamp,
         len_msgs,
         display_name,
@@ -497,6 +530,23 @@ def _fast_meta_cached(
         tuple(user_meta.tags),
         user_meta.pinned_order,
     )
+    if read_failed:
+        raise _UncacheableMeta(result)
+    return result
+
+
+def _fast_meta(
+    conv_path: str,
+    conv_key: tuple[int, int, int, int],
+    cfg_key: tuple[int, int, int, int] | None,
+    meta_key: tuple[int, int, int, int] | None,
+    workspace_key: str | None,
+) -> Any:
+    """Call _fast_meta_cached, returning uncacheable (failed-read) results uncached."""
+    try:
+        return _fast_meta_cached(conv_path, conv_key, cfg_key, meta_key, workspace_key)
+    except _UncacheableMeta as e:
+        return e.value
 
 
 def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
@@ -535,11 +585,12 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
             description,
             tags_tuple,
             pinned_order,
-        ) = _fast_meta_cached(
+        ) = _fast_meta(
             str(conv_fn),
             conv_key,
             _stat_key(conv_dir / "config.toml"),
             _stat_key(conv_dir / "metadata.toml"),
+            _workspace_link_key(conv_dir),
         )
         first_timestamp = (
             first_timestamp_opt if first_timestamp_opt is not None else modified
