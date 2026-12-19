@@ -65,6 +65,10 @@ Add extras in brackets when installing:
    * - ``telemetry``
      - OpenTelemetry instrumentation for tracing and metrics
      -
+   * - ``prices``
+     - ``llm-prices`` (maintained by Tensorust): published prices for models
+       gptme has no entry for, instead of borrowing a similar model's rate card
+     -
    * - ``all``
      - The ``server``, ``acp``, ``tui``, ``browser``, ``docs``,
        ``datascience``, ``sounds``, and ``telemetry`` extras, plus ``dspy``
