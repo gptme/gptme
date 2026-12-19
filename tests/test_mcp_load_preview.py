@@ -507,6 +507,21 @@ def test_mask_url_masks_a_question_mark_inside_a_credential_value(url: str):
     assert masked.startswith("https://example.com/mcp?token=***")
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        # the value starts with "?name=": the name must still be recognized as a
+        # credential before the value boundary is applied (Greptile P1)
+        "https://example.com/mcp?token=?part=SECRET",
+        "https://example.com/mcp?token=?part=SECRET&x=1",
+        "https://example.com/mcp?region=?token=SECRET",
+    ],
+)
+def test_mask_url_masks_a_credential_value_starting_with_a_parameter(url: str):
+    """An empty value prefix must not skip the credential name."""
+    assert "SECRET" not in imports._mask_url(url)
+
+
 def test_registry_preview_lists_headers_the_registry_adds():
     """The approval preview names registry-added headers, not caller-supplied ones."""
     from gptme.tools.mcp import _load_confirm_preview

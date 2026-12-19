@@ -1375,8 +1375,10 @@ _URL_SPECIAL_USERINFO_RE = _userinfo_re("/\\\\")
 # the name excludes "?" too: each "?" in a run is a separator that anchors a new
 # match, so a name allowed to span them made a long run of "?" quadratic
 # the value stops before a "?" that begins another parameter, so a credential
-# after an earlier parameter with a value ("?region=us?token=X") is still seen
-_URL_PARAM_RE = re.compile(r"([?&#])([^=?&#]*)=((?:[^?&#]|\?(?![^=?&#]*=))+)")
+# after an earlier parameter with a value ("?region=us?token=X") is still seen.
+# The value may be empty so a credential whose value *starts* with "?name="
+# ("?token=?part=X") still matches by name and is masked to the next "&"/"#"
+_URL_PARAM_RE = re.compile(r"([?&#])([^=?&#]*)=((?:[^?&#]|\?(?![^=?&#]*=))*)")
 # signature and OAuth code parameters: whole names only ("zipcode" stays visible)
 _URL_SECRET_PARAMS = frozenset({"sig", "code"})
 
