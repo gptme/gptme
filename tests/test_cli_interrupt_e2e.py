@@ -306,7 +306,13 @@ def _resume(spawn_cli, replies: list[str], *extra_args: str):
     The stub picks its reply by counting assistant messages in the saved log. An
     interrupted streamed reply is not saved, so it does not count.
     """
-    return spawn_cli(replies, "--resume", *extra_args, prompt="")
+    child = spawn_cli(replies, "--resume", *extra_args, prompt="")
+    # The replayed history also prints "User", which is what _submit() waits for.
+    # prompt_toolkit turns on bracketed paste only once it reads input, so wait
+    # for that first; keys typed earlier reach the tty in cooked mode, where
+    # Enter arrives as a newline and does not submit.
+    child.expect_exact("\x1b[?2004h")
+    return child
 
 
 # Appends instead of touching, so a replayed command shows up as a second line.
