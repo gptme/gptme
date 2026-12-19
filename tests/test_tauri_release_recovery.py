@@ -74,6 +74,30 @@ def test_release_jobs_do_not_require_the_desktop_build_matrix() -> None:
     assert "verify-linux-callback.sh" in release_script.read_text()
 
 
+def test_linux_callback_check_runs_only_on_the_linux_release_leg() -> None:
+    """The verifier hangs off tauriScript, so macOS/Windows legs never run it.
+
+    release-appimage.sh is the only caller in the release job, and the matrix
+    sets tauriScript to it for ubuntu-24.04 alone (empty string elsewhere,
+    which makes tauri-action use its default build). The verifier ships in the
+    same tree as release-appimage.sh, so a tag that has one has the other.
+    """
+    root = Path(__file__).resolve().parents[1]
+    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["release"]["steps"]
+    script_steps = [s for s in steps if "tauriScript" in (s.get("with") or {})]
+    # Real expression from the workflow, not a paraphrase.
+    assert [s["with"]["tauriScript"] for s in script_steps] == [
+        "${{ matrix.platform == 'ubuntu-24.04' && 'bash scripts/release-appimage.sh' || '' }}"
+    ]
+    # No release step invokes the verifier directly; only the Linux script does.
+    assert not [s for s in steps if "verify-linux-callback" in s.get("run", "")]
+    assert (
+        "verify-linux-callback.sh"
+        in (root / "tauri/scripts/release-appimage.sh").read_text()
+    )
+    assert (root / "tauri/scripts/verify-linux-callback.sh").is_file()
+
+
 @pytest.mark.parametrize(
     ("ref", "tag", "valid"),
     [
