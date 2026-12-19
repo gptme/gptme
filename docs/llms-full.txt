@@ -22501,7 +22501,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 349,290 source lines · 521,678 test lines · generated 2026-12-19T09:05:58+00:00
+Profile: **monorepo** · 349,290 source lines · 521,678 test lines · generated 2026-12-19T10:40:35+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22546,7 +22546,7 @@ Counts exclude prose and configuration files.
 | 14057 | 2,311 | 36 | `gptme/llm/llm_anthropic.py` |
 | 13972 | 1,996 | 48 | `gptme/server/api_v2_sessions.py` |
 | 13030 | 2,606 | 24 | `gptme/tools/shell_background.py` |
-| 12793 | 1,998 | 40 | `gptme/chat.py` |
+| 12636 | 1,998 | 39 | `gptme/chat.py` |
 | 12122 | 2,781 | 18 | `gptme/cli/doctor.py` |
 | 11686 | 2,613 | 19 | `gptme/acp/agent.py` |
 
