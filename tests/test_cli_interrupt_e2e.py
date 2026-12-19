@@ -298,3 +298,72 @@ def test_ctrl_c_holds_queued_prompts_and_keeps_session(spawn_cli):
     out = _assert_back_at_prompt_then_exit(child)
     assert "QUEUED_PROMPT_ANSWERED" not in out, "queued prompt ran after Ctrl-C"
     assert "STREAM_START" not in out, "generation restarted after Ctrl-C"
+
+
+def _resume(spawn_cli, replies: list[str], *extra_args: str):
+    """Reopen the conversation in a new process, stopping at the idle prompt.
+
+    The stub picks its reply by counting assistant messages in the saved log. An
+    interrupted streamed reply is not saved, so it does not count.
+    """
+    child = spawn_cli(replies, "--resume", *extra_args, prompt="")
+    # The replayed history also prints "User", which is what _submit() waits for.
+    # prompt_toolkit turns on bracketed paste only once it reads input, so wait
+    # for that first; keys typed earlier reach the tty in cooked mode, where
+    # Enter arrives as a newline and does not submit.
+    child.expect_exact("\x1b[?2004h")
+    return child
+
+
+# Appends instead of touching, so a replayed command shows up as a second line.
+RECEIPT_FILE = "receipt.txt"
+RECEIPT_TOOL = _shell(f"echo approved >> {RECEIPT_FILE} && printf 'RECEIPT_%s\\n' DONE")
+
+
+def test_resume_after_interrupted_stream_keeps_effects_once(spawn_cli, tmp_path):
+    """Approve an effect, interrupt the next reply, exit, resume in a new process.
+
+    The approved command must not run again and the follow-up must be answered
+    (gptme/gptme#6555).
+    """
+    receipt = tmp_path / "workspace" / RECEIPT_FILE
+
+    child = spawn_cli([RECEIPT_TOOL, STREAM_FOREVER], "--stream")
+    child.expect(r"Execute shell\?")
+    child.send("y\r")
+    child.expect("RECEIPT_DONE")
+    child.expect("STREAM_START")
+    _ctrl_c(child)
+    child.expect("Interrupted during response generation", timeout=INTERRUPT_TIMEOUT)
+    _assert_back_at_prompt_then_exit(child)
+    assert receipt.read_text() == "approved\n"
+
+    child = _resume(spawn_cli, [RECEIPT_TOOL, "FOLLOW_UP_ANSWERED"], "--stream")
+    _submit(child, "carry on")
+    child.expect("FOLLOW_UP_ANSWERED")
+    _assert_back_at_prompt_then_exit(child)
+    assert receipt.read_text() == "approved\n", "resume replayed an approved command"
+
+
+def test_resume_after_interrupted_tool_does_not_rerun_it(spawn_cli, tmp_path):
+    """A command stopped with Ctrl-C stays stopped after a resume.
+
+    ``--no-confirm`` on both runs: nothing but the saved log stands between the
+    resumed session and running the command again (gptme/gptme#6555).
+    """
+    replies = [SLOW_TOOL, "FOLLOW_UP_ANSWERED"]
+    workspace = tmp_path / "workspace"
+
+    child = spawn_cli(replies, "--no-confirm")
+    _wait_for_tool_start(workspace)
+    _ctrl_c(child)
+    child.expect("Interrupted", timeout=INTERRUPT_TIMEOUT)
+    _assert_back_at_prompt_then_exit(child)
+    (workspace / STARTED_FILE).unlink()
+
+    child = _resume(spawn_cli, replies, "--no-confirm")
+    _submit(child, "carry on")
+    child.expect("FOLLOW_UP_ANSWERED")
+    _assert_back_at_prompt_then_exit(child)
+    assert not (workspace / STARTED_FILE).exists(), "resume re-ran the stopped tool"
+    assert not (workspace / FINISHED_FILE).exists()

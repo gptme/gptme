@@ -923,6 +923,58 @@ def test_reply_stream_on_token_break_on_tooluse(monkeypatch):
     assert len(collected) < len(tool_block)
 
 
+@pytest.mark.parametrize(
+    ("chunks", "expected"),
+    [
+        pytest.param(
+            ["```save clips.py\nprint(1)\n```\n", "```shell\n", "python -m unittest\n"],
+            ("save", "print(1)"),
+            id="save-then-shell-without-blank-line",
+        ),
+        pytest.param(
+            ["```shell\necho hi\n", "```Ran command: `echo hi`\n"],
+            ("shell", "echo hi"),
+            id="ran-command-glued-to-closer",
+        ),
+    ],
+)
+def test_reply_stream_stops_before_invented_output(monkeypatch, chunks, expected):
+    """The call is recognised in time, so invented output is never read (#6520)."""
+    from gptme.llm import _reply_stream, _StreamWithMetadata
+    from gptme.message import Message
+    from gptme.tools import init_tools
+    from gptme.tools.base import ToolUse
+
+    init_tools(["save", "shell"])
+    invented = "\nRan 10 tests in 0.002s\n\nOK\nAll 10 tests pass.\n"
+
+    def _gen():
+        yield from [*chunks, invented]
+
+    monkeypatch.setattr(
+        "gptme.llm._stream",
+        lambda *args, **kwargs: _StreamWithMetadata(_gen(), "test/model"),
+    )
+
+    collected: list[str] = []
+    result = _reply_stream(
+        messages=[Message("user", "hi")],
+        model="test/model",
+        tools=None,
+        on_token=collected.append,
+        break_on_tooluse=True,
+    )
+
+    assert "10 tests" not in result.content
+    assert "10 tests" not in "".join(collected)
+    tool_uses = [
+        (tu.tool, tu.content)
+        for tu in ToolUse.iter_from_content(result.content, "markdown", streaming=True)
+        if tu.is_runnable
+    ]
+    assert tool_uses == [expected]
+
+
 def test_reply_stream_on_token_break_on_tooluse_tool_format_without_newline(
     monkeypatch,
 ):
@@ -1231,6 +1283,25 @@ def test_extract_thinking_content_no_signature():
     thinking, signature = blocks[0]
     assert thinking == "some reasoning"
     assert signature == ""
+
+
+def test_extract_thinking_content_leading_unsigned_disabled() -> None:
+    """Display callers can skip the leading-unsigned heuristic (gptme/gptme#6424)."""
+    from gptme.llm.llm_anthropic import _extract_thinking_content, _thinking_footer
+
+    literal = "<think>reasoning</think> goes first, then the answer."
+    assert _extract_thinking_content(literal, leading_unsigned=False) == ([], literal)
+    assert _extract_thinking_content(literal) == (
+        [("reasoning", "")],
+        "goes first, then the answer.",
+    )
+
+    thinking = "Hmm, the log says parser.py."
+    footer = _thinking_footer("c2lnbmF0dXJl" * 20, thinking)
+    signed = f"<think>\n{thinking}\n{footer}\n</think>\n\nIt is a state machine."
+    blocks, cleaned = _extract_thinking_content(signed, leading_unsigned=False)
+    assert blocks == [(thinking, "c2lnbmF0dXJl" * 20)]
+    assert cleaned == "It is a state machine."
 
 
 def test_extract_thinking_content_multi_block():
@@ -1928,8 +1999,11 @@ class TestMaxTokensEnvOverride:
             max_tokens=None,
             temperature=None,
             top_p=None,
+            *,
+            max_tokens_explicit=False,
         ):
             captured["max_tokens"] = max_tokens
+            captured["max_tokens_explicit"] = max_tokens_explicit
             return "ok", {"model": model}
 
         monkeypatch.setenv("GPTME_MAX_TOKENS", "8192")
@@ -1944,6 +2018,7 @@ class TestMaxTokensEnvOverride:
         assert response == "ok"
         assert metadata == {"model": "openrouter/anthropic/claude-haiku-4-5"}
         assert captured["max_tokens"] == 8192
+        assert captured["max_tokens_explicit"] is True
 
     def test_chat_complete_prefers_explicit_max_tokens(self, monkeypatch):
         from gptme.llm import _chat_complete
@@ -1959,8 +2034,11 @@ class TestMaxTokensEnvOverride:
             max_tokens=None,
             temperature=None,
             top_p=None,
+            *,
+            max_tokens_explicit=False,
         ):
             captured["max_tokens"] = max_tokens
+            captured["max_tokens_explicit"] = max_tokens_explicit
             return "ok", {"model": model}
 
         monkeypatch.setenv("GPTME_MAX_TOKENS", "8192")
@@ -1974,6 +2052,7 @@ class TestMaxTokensEnvOverride:
         )
 
         assert captured["max_tokens"] == 2048
+        assert captured["max_tokens_explicit"] is True
 
     def test_chat_complete_ignores_env_override_for_openai(self, monkeypatch):
         from gptme.llm import _chat_complete
@@ -1989,8 +2068,11 @@ class TestMaxTokensEnvOverride:
             max_tokens=None,
             temperature=None,
             top_p=None,
+            *,
+            max_tokens_explicit=False,
         ):
             captured["max_tokens"] = max_tokens
+            captured["max_tokens_explicit"] = max_tokens_explicit
             return "ok", {"model": model}
 
         monkeypatch.setenv("GPTME_MAX_TOKENS", "8192")
@@ -2003,6 +2085,7 @@ class TestMaxTokensEnvOverride:
         )
 
         assert captured["max_tokens"] is None
+        assert captured["max_tokens_explicit"] is False
 
     def test_stream_uses_env_override(self, monkeypatch):
         from gptme.llm import _stream
@@ -2018,8 +2101,11 @@ class TestMaxTokensEnvOverride:
             max_tokens=None,
             temperature=None,
             top_p=None,
+            *,
+            max_tokens_explicit=False,
         ):
             captured["max_tokens"] = max_tokens
+            captured["max_tokens_explicit"] = max_tokens_explicit
             if False:
                 yield ""
             return {"model": model}
@@ -2036,6 +2122,7 @@ class TestMaxTokensEnvOverride:
         assert list(wrapper) == []
         assert wrapper.metadata == {"model": "openrouter/anthropic/claude-haiku-4-5"}
         assert captured["max_tokens"] == 4096
+        assert captured["max_tokens_explicit"] is True
 
     def test_stream_ignores_env_override_for_openai(self, monkeypatch):
         from gptme.llm import _stream
@@ -2051,8 +2138,11 @@ class TestMaxTokensEnvOverride:
             max_tokens=None,
             temperature=None,
             top_p=None,
+            *,
+            max_tokens_explicit=False,
         ):
             captured["max_tokens"] = max_tokens
+            captured["max_tokens_explicit"] = max_tokens_explicit
             if False:
                 yield ""
             return {"model": model}
@@ -2069,3 +2159,4 @@ class TestMaxTokensEnvOverride:
         assert list(wrapper) == []
         assert wrapper.metadata == {"model": "openai/gpt-4o-mini"}
         assert captured["max_tokens"] is None
+        assert captured["max_tokens_explicit"] is False

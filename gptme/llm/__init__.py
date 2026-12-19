@@ -6,9 +6,8 @@ import time
 from collections.abc import Callable, Generator, Iterator
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
-import httpx
 from rich import print as rprint
 from rich.text import Text
 
@@ -42,6 +41,9 @@ from .provider_plugins import (
     get_provider_plugin,
     is_plugin_provider,
 )
+
+if TYPE_CHECKING:
+    from .recovery import EmptyStreamError as EmptyStreamError
 
 logger = logging.getLogger(__name__)
 _max_tokens_env_warned = False
@@ -142,10 +144,11 @@ PROVIDER_API_KEYS: dict[str, str] = {
 _subscription_initialized = False
 
 
-# PEP 562 lazy attribute resolution for provider-specific functions.
-# Preserves `from gptme.llm import init_anthropic` (and similar) for external
-# callers without eagerly importing openai/anthropic at module load time.
+# PEP 562 lazy attribute resolution for provider-specific functions and error types.
+# Preserves `from gptme.llm import init_anthropic` / `EmptyStreamError` for external
+# callers without eagerly importing openai/anthropic/httpx at module load time.
 _LAZY_PROVIDER_ATTRS = {
+    "EmptyStreamError": (".recovery", "EmptyStreamError"),
     "chat_anthropic": (".llm_anthropic", "chat"),
     "stream_anthropic": (".llm_anthropic", "stream"),
     "init_anthropic": (".llm_anthropic", "init"),
@@ -272,6 +275,44 @@ def _openrouter_default_max_tokens(model: str) -> int:
     return min(meta.max_output, window_cap, _OPENROUTER_MAX_TOKENS_CEILING)
 
 
+def _parse_env_max_tokens() -> int | None:
+    """Return GPTME_MAX_TOKENS when it is a positive integer."""
+    global _max_tokens_env_warned
+    raw = get_config().get_env("GPTME_MAX_TOKENS")
+    if raw is None or raw == "":
+        return None
+    try:
+        parsed = int(raw)
+    except ValueError:
+        if not _max_tokens_env_warned:
+            logger.warning("Invalid GPTME_MAX_TOKENS value: %r, ignoring", raw)
+            _max_tokens_env_warned = True
+        return None
+    if parsed > 0:
+        return parsed
+    if not _max_tokens_env_warned:
+        logger.warning(
+            "GPTME_MAX_TOKENS must be a positive integer, got %r; ignoring",
+            raw,
+        )
+        _max_tokens_env_warned = True
+    return None
+
+
+def _max_tokens_is_explicit(model: str, max_tokens: int | None) -> bool:
+    """True when the caller or GPTME_MAX_TOKENS chose the size, not a default.
+
+    Call this on the unresolved ``max_tokens`` argument. After
+    ``_resolve_max_tokens`` a default and an explicit size are both ints.
+    """
+    if max_tokens is not None:
+        return True
+    provider = get_provider_from_model(model)
+    if provider not in ("openrouter", "gptme"):
+        return False
+    return _parse_env_max_tokens() is not None
+
+
 def _resolve_max_tokens(model: str, max_tokens: int | None) -> int | None:
     """Apply the GPTME_MAX_TOKENS env override or a sane default for providers that require it.
 
@@ -279,7 +320,9 @@ def _resolve_max_tokens(model: str, max_tokens: int | None) -> int | None:
     input (see ``_openrouter_default_max_tokens``). A fixed 16k cap used to
     cut off long replies mid tool call (gptme/gptme#6382). A partially-spent
     key that cannot afford the reservation answers HTTP 402 with the
-    affordable size, and the request is retried once at that size.
+    affordable size, and the request is retried once at that size when the
+    size was a provider default. An explicit ``--max-tokens`` or
+    ``GPTME_MAX_TOKENS`` is not lowered (gptme/gptme#6423).
 
     The gptme cloud provider (Supabase messages function) requires max_tokens
     explicitly — omitting it returns HTTP 400 Field required.
@@ -294,24 +337,9 @@ def _resolve_max_tokens(model: str, max_tokens: int | None) -> int | None:
     if provider not in ("openrouter", "gptme"):
         return None
 
-    raw = get_config().get_env("GPTME_MAX_TOKENS")
-    if raw is not None and raw != "":
-        global _max_tokens_env_warned
-        try:
-            parsed = int(raw)
-        except ValueError:
-            if not _max_tokens_env_warned:
-                logger.warning("Invalid GPTME_MAX_TOKENS value: %r, ignoring", raw)
-                _max_tokens_env_warned = True
-        else:
-            if parsed > 0:
-                return parsed
-            if not _max_tokens_env_warned:
-                logger.warning(
-                    "GPTME_MAX_TOKENS must be a positive integer, got %r; ignoring",
-                    raw,
-                )
-                _max_tokens_env_warned = True
+    env = _parse_env_max_tokens()
+    if env is not None:
+        return env
 
     if provider == "openrouter":
         return _openrouter_default_max_tokens(model)
@@ -334,62 +362,6 @@ _LLM_REPLY_ORIGIN_ATTR = "_gptme_from_llm_reply"
 _LLM_REPLY_OUTPUT_EMITTED_ATTR = "_gptme_llm_reply_output_emitted"
 _LLM_REPLY_VISIBLE_OUTPUT_EMITTED_ATTR = "_gptme_llm_reply_visible_output_emitted"
 _LLM_CHUNK_HOOK_EMITTED_ATTR = "_gptme_generation_chunk_hook_emitted"
-
-
-class EmptyStreamError(httpx.RemoteProtocolError):
-    """A provider stream ended normally without producing any assistant output.
-
-    Subclasses ``RemoteProtocolError`` so it takes the same provider-error
-    recovery path as an explicit stream failure (see ``ResponsesStreamError``)
-    instead of being persisted as an empty assistant turn that the no-tool
-    nudge then treats as a completed reply.
-    """
-
-    def __init__(
-        self,
-        model: str,
-        metadata: MessageMetadata | None,
-        *,
-        received_output: bool = False,
-    ):
-        self.model = model
-        self.metadata = metadata
-        # e.g. Gemini's MALFORMED_RESPONSE: deterministic for the same request,
-        # so not worth replaying (see recovery.is_transient_provider_error)
-        self.native_finish_reason = (metadata or {}).get("native_finish_reason")
-        # Responses API `response.incomplete`: the provider cut the reply off.
-        self.incomplete = bool((metadata or {}).get("incomplete"))
-        usage = (metadata or {}).get("usage")
-        # The provider billed visible (non-reasoning) output that never reached
-        # the stream: the zero-chunk glitch, not the model choosing silence.
-        # `received_output` guards the converse: a reply that streamed text which
-        # strips to nothing (e.g. a billed trailing newline) did arrive, so
-        # replaying it only repeats the same blank answer.
-        output_tokens = (usage or {}).get("output_tokens")
-        reasoning_tokens = (usage or {}).get("reasoning_tokens") or 0
-        self.lost_output = (
-            not received_output
-            and isinstance(output_tokens, int)
-            and output_tokens - reasoning_tokens > 0
-        )
-        detail = f" (usage: {usage})" if usage else ""
-        if self.native_finish_reason:
-            detail += (
-                f"; provider finish reason {self.native_finish_reason}: the model's"
-                " response could not be parsed, likely a malformed tool call"
-            )
-        super().__init__(
-            f"Provider stream for {model} ended without any output{detail}"
-        )
-
-    @property
-    def normal_finish(self) -> bool:
-        """Whether the provider finished normally (the model chose to say nothing)."""
-        return (
-            not self.native_finish_reason
-            and not self.incomplete
-            and not self.lost_output
-        )
 
 
 _CONTEXT_LENGTH_ERROR_CODES = frozenset(
@@ -696,6 +668,7 @@ def _chat_complete(
 ) -> tuple[str, MessageMetadata | None]:
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError(f"max_tokens must be a positive integer, got {max_tokens}")
+    max_tokens_explicit = _max_tokens_is_explicit(model, max_tokens)
     max_tokens = _resolve_max_tokens(model, max_tokens)
     provider = get_provider_from_model(model)
 
@@ -760,6 +733,7 @@ def _chat_complete(
             max_tokens=max_tokens,
             temperature=temperature,
             top_p=top_p,
+            max_tokens_explicit=max_tokens_explicit,
         )
     if provider == "anthropic":
         from .llm_anthropic import chat as chat_anthropic
@@ -869,6 +843,7 @@ def _stream(
 ) -> _StreamWithMetadata:
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError(f"max_tokens must be a positive integer, got {max_tokens}")
+    max_tokens_explicit = _max_tokens_is_explicit(model, max_tokens)
     max_tokens = _resolve_max_tokens(model, max_tokens)
     provider = get_provider_from_model(model)
 
@@ -933,6 +908,7 @@ def _stream(
             max_tokens=max_tokens,
             temperature=temperature,
             top_p=top_p,
+            max_tokens_explicit=max_tokens_explicit,
         )
         return _StreamWithMetadata(gen, model)
     if provider == "anthropic":
@@ -1353,6 +1329,8 @@ def _reply_stream(
         # with positive output usage in metadata) must not become an empty
         # assistant turn. Partial/interrupted output and reasoning-only text
         # are non-empty here and are left alone.
+        from .recovery import EmptyStreamError
+
         err = EmptyStreamError(model, stream.metadata, received_output=bool(output))
         setattr(err, _LLM_CHUNK_HOOK_EMITTED_ATTR, chunk_hook_emitted)
         # Tag here rather than relying on `reply()`'s outer handler: direct

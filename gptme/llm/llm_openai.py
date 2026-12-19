@@ -1025,6 +1025,11 @@ def _handle_openai_transient_error(
         httpx = importlib.import_module("httpx")
     except ImportError:
         httpx = None
+    # openai 3 streams over httpx2, so mid-stream transport errors are httpx2's.
+    try:
+        httpx2 = importlib.import_module("httpx2")
+    except ImportError:
+        httpx2 = None
 
     # Allow tests to override max_retries via environment variable
     # This breaks out of the retry loop early to prevent test timeouts
@@ -1061,6 +1066,13 @@ def _handle_openai_transient_error(
         should_retry = True
     elif httpx is not None and isinstance(e, httpx.NetworkError | httpx.ProtocolError):
         # httpx transport/protocol errors (server disconnects mid-stream, incomplete reads)
+        should_retry = True
+    elif httpx2 is not None and isinstance(
+        e, httpx2.NetworkError | httpx2.ProtocolError | httpx2.TimeoutException
+    ):
+        # openai 3 streams over httpx2. Stalled streams surface as raw
+        # TimeoutExceptions (the SDK doesn't wrap body-iteration errors), and
+        # they were retried before they stopped being converted to httpx errors.
         should_retry = True
     elif isinstance(e, APIStatusError):
         # Retry on all 5xx server errors (transient)
@@ -1219,10 +1231,16 @@ def _retry_at_affordable_size(
     corrected resends. When neither has a request left, the original 402 and
     its diagnostic are raised instead of a budget-exceeded error. A bound
     generation gate (Stop) aborts the resend by raising.
+
+    An explicit size (``--max-tokens`` or ``GPTME_MAX_TOKENS``, flagged as
+    ``max_tokens_explicit``) is not lowered: the 402 and its diagnostic
+    surface instead (gptme/gptme#6423).
     """
     from .recovery import check_generation_gate, recovery_request_available
 
     if already_retried or "max_tokens" not in kwargs:
+        return False
+    if kwargs.get("max_tokens_explicit"):
         return False
     if request_budget_exhausted() or not recovery_request_available():
         return False
@@ -1427,9 +1445,12 @@ def chat(
     max_tokens: int | None = None,
     temperature: float | None = None,
     top_p: float | None = None,
+    *,
+    max_tokens_explicit: bool = False,
 ) -> tuple[str, MessageMetadata | None]:
     # This will generate code and such, so we need appropriate temperature and top_p params
     # top_p controls diversity, temperature controls randomness
+    # max_tokens_explicit is read from kwargs by _retry_at_affordable_size.
 
     from . import _get_base_model, get_provider_from_model  # fmt: skip
     from .models import get_model  # fmt: skip
@@ -2177,13 +2198,14 @@ def _reraise_openai_stream_iteration_error(
     when a provider sends a malformed SSE chunk. That is not an
     ``openai.APIError``, so wrapping it as ``ValueError`` would skip
     ``_handle_openai_transient_error`` and ``is_provider_error()`` — the
-    session still dies opaque. Preserve real SDK and httpx errors; convert
+    session still dies opaque. Preserve real SDK and httpx/httpx2 errors; convert
     the rest to ``httpx.RemoteProtocolError``.
     """
     from openai import OpenAIError  # fmt: skip
 
     httpx = importlib.import_module("httpx")
-    if isinstance(exc, OpenAIError | httpx.HTTPError):
+    httpx2 = importlib.import_module("httpx2")
+    if isinstance(exc, OpenAIError | httpx.HTTPError | httpx2.HTTPError):
         raise exc
     raise httpx.RemoteProtocolError(
         f"OpenAI stream iteration failed while parsing a chunk from "
@@ -2228,7 +2250,10 @@ def stream(
     max_tokens: int | None = None,
     temperature: float | None = None,
     top_p: float | None = None,
+    *,
+    max_tokens_explicit: bool = False,
 ) -> Generator[str, None, MessageMetadata | None]:
+    # max_tokens_explicit is read from kwargs by _retry_at_affordable_size.
     from . import get_provider_from_model  # fmt: skip
 
     provider = get_provider_from_model(model)
@@ -2331,17 +2356,22 @@ def _stream_with_client(
         optional_kwargs[_max_tokens_param_name(provider, api_model)] = max_tokens
     reasoning_effort = _resolve_reasoning_effort(provider, model_meta)
 
-    # Degeneration guard: detect repetition mid-stream and (when retry is
-    # enabled) retry once on a different OpenRouter subprovider.  Only active
-    # for OpenRouter backends; the guard is a no-op when the threshold env-var
-    # is set to 0/false/off.
+    # Degeneration guard: detect repetition mid-stream and abort the response
+    # (or, when retry is enabled on OpenRouter, retry once on a different
+    # subprovider).  Active for every OpenAI-compatible backend, including local
+    # servers, which can loop until max_tokens; a no-op when the threshold
+    # env-var is set to 0/false/off.
     degen_threshold = _degeneration_threshold()
-    _degen_enabled = degen_threshold is not None and _uses_openrouter_backend(
-        provider, model_meta
-    )
+    _degen_enabled = degen_threshold is not None
     # Retrying mid-stream is only safe when nothing has been emitted to the
     # caller yet; opt in with GPTME_DEGENERATION_RETRY=1.
-    _degen_retry_enabled = _degen_enabled and _degeneration_retry_enabled()
+    # Only OpenRouter can fail over to another subprovider, so only it may
+    # withhold the stream prefix for a retry.
+    _degen_retry_enabled = (
+        _degen_enabled
+        and _uses_openrouter_backend(provider, model_meta)
+        and _degeneration_retry_enabled()
+    )
     _degen_data: DegenerationData | None = None
     _ignored_providers: list[str] = []
 

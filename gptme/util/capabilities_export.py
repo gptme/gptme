@@ -511,7 +511,11 @@ def _collect_live_impl(
         generated_at=stamp,
         config={
             "mcp_enabled": mcp_enabled,
-            "plugin_enabled": list(enabled_plugins or [p.name for p in plugins]),
+            "plugin_enabled": (
+                [p.name for p in plugins]
+                if enabled_plugins is None
+                else list(enabled_plugins)
+            ),
             "tool_allowlist": getattr(chat, "tools", None),
             "profile": getattr(chat, "agent", None) if chat else None,
         },

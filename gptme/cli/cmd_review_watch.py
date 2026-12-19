@@ -235,7 +235,7 @@ def _build_review_prompt(
         for c in inline_comments:
             path = c.get("path", "")
             line = c.get("original_line") or c.get("line") or "?"
-            user = c.get("user", {}).get("login", "reviewer")
+            user = (c.get("user") or {}).get("login") or "reviewer"
             body = c.get("body", "").strip()
             lines.append(f"**{user}** on `{path}` line {line}:")
             lines.append(f"> {body}")
@@ -245,7 +245,7 @@ def _build_review_prompt(
         lines.append("## Conversation comments")
         lines.append("")
         for c in conversation_comments:
-            user = c.get("user", {}).get("login", "reviewer")
+            user = (c.get("user") or {}).get("login") or "reviewer"
             body = c.get("body", "").strip()
             lines.append(f"**{user}:**")
             lines.append(f"> {body}")
@@ -383,7 +383,7 @@ def _verify_comment_reviewer(
         )
         return False, ""
 
-    actual_login = data.get("user", {}).get("login", "")
+    actual_login = (data.get("user") or {}).get("login") or ""
     if actual_login.casefold() != expected_reviewer.casefold():
         logger.warning(
             "GitHub comment %d reviewer mismatch: artifact claims '%s', "

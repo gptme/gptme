@@ -65,3 +65,19 @@ dl.py.attribute + dl.py.method {
 .asciicast iframe {
   height: 470px !important;
 }
+
+/* sphinx-book-theme sizes header icons with `.bd-header-article .btn svg { width: 1.3rem }`, which
+   only matches Font Awesome's SVG/JS kit; an SVG icon also scales down to fit that width (so the
+   fa-lg theme-switch icon renders at 1.3rem). The docs load the webfont icons instead
+   (docs/_templates/layout.html), so size those the same way. */
+.bd-header-article .btn :is(.fa, .fas, .far, .fab, .fa-solid, .fa-regular, .fa-brands) {
+  width: 1.3rem;
+}
+.bd-header-article .btn .fa-lg {
+  font-size: 1.3rem;
+}
+/* pydata-sphinx-theme's `.prev-next-area i { font-size: 1.2em }` never applied to the SVG icons,
+   so keep the prev/next arrows at the size they have always rendered at. */
+.prev-next-area i {
+  font-size: 1em;
+}

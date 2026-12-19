@@ -86,8 +86,11 @@ def compute_shell_hash(context_cmd: str | None, hook_commands: list[str]) -> str
 
 
 # Zero-width and bidi controls are invisible but reorder or hide what follows.
+# The Unicode tag block (U+E0000-E007F) is invisible too and encodes ASCII text
+# ("ASCII smuggling").
 _CONTROL_CHARS = re.compile(
-    "[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]"
+    "[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff"
+    "\U000e0000-\U000e007f]"
 )
 
 
@@ -104,7 +107,9 @@ def sanitize_for_prompt(text: str, *, allow_newlines: bool = False) -> str:
         code = ord(match.group())
         if allow_newlines and code == 0x0A:
             return "\n"
-        return f"\\x{code:02x}" if code <= 0xFF else f"\\u{code:04x}"
+        if code <= 0xFF:
+            return f"\\x{code:02x}"
+        return f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}"
 
     return _CONTROL_CHARS.sub(_escape, text)
 
@@ -124,9 +129,10 @@ def _sensitive_extras(project: ProjectConfig) -> dict:
         extras["env"] = dict(project.env)
     if project.plugins.paths:
         extras["plugin_paths"] = list(project.plugins.paths)
-    if project.plugins.enabled:
+    if project.plugins.enabled is not None:
         # The user allowlist and the project allowlist are unioned, so a project
-        # list can widen what the user opted into.
+        # list can widen what the user opted into. An empty one turns plugins
+        # off, which also changes what runs.
         extras["plugin_enabled"] = list(project.plugins.enabled)
     if project.rag.enabled:
         extras["rag"] = dataclasses.asdict(project.rag)
@@ -152,7 +158,8 @@ def compute_project_hash(project: ProjectConfig) -> str:
 
 
 def _needs_trust(content: dict) -> bool:
-    return any(v for v in content.values())
+    # An empty plugin allowlist is falsy but still a setting: it turns plugins off.
+    return any(content.values()) or "plugin_enabled" in content
 
 
 def _project_lines(content: dict) -> list[str]:
@@ -188,6 +195,8 @@ def _project_lines(content: dict) -> list[str]:
         f"  plugin enabled (widens the allowlist): {name}"
         for name in content.get("plugin_enabled", [])
     )
+    if content.get("plugin_enabled") == []:
+        lines.append("  plugin enabled: [] (no plugins, unless your config lists some)")
     lines.extend(
         f"  env: {key}={value}" for key, value in content.get("env", {}).items()
     )
@@ -212,7 +221,9 @@ def _trust_db_path() -> Path:
 
 
 def _load_db() -> dict:
-    import tomlkit
+    # tomllib, not tomlkit: startup reads this several times, and on a 30 KB db
+    # tomlkit takes 10x (0.15) to 350x (0.13) as long.
+    import tomllib
 
     p = _trust_db_path()
     if not p.exists():
@@ -220,7 +231,7 @@ def _load_db() -> dict:
     try:
         from .user import _read_config_text
 
-        return tomlkit.loads(_read_config_text(p)).unwrap()
+        return tomllib.loads(_read_config_text(p))
     except Exception as exc:  # pragma: no cover
         logger.warning("Could not read project trust db %s: %s", p, exc)
         return {}
@@ -477,6 +488,44 @@ def check_project_shell_trust(
     )
 
 
+def _project_denied(project: ProjectConfig, workspace: Path | None) -> bool:
+    """Honor pre-upgrade denials too, unless the new full config was approved."""
+    current_hash = compute_project_hash(project)
+    if _is_approved(current_hash, workspace):
+        return False
+    if _is_denied(current_hash, workspace):
+        return True
+    if project.plugins.enabled == []:
+        previous = dataclasses.replace(
+            project, plugins=dataclasses.replace(project.plugins, enabled=None)
+        )
+        return _is_denied(compute_project_hash(previous), workspace)
+    return False
+
+
+def _approved_without_empty_allowlist(
+    project: ProjectConfig, workspace: Path | None
+) -> ProjectConfig | None:
+    """*project* minus ``plugins.enabled = []``, if that much is already approved.
+
+    An empty allowlist used to mean "all plugins" and was left out of the hash.
+    Keep honouring such an approval for what it covered, and withhold only the
+    empty list, instead of dropping MCP, ``[env]`` and the rest of an unchanged
+    config. An explicit "no" to the full config still wins.
+    """
+    project = trust_source(project)
+    if project.plugins.enabled != []:
+        return None
+    if _project_denied(project, workspace):
+        return None
+    rest = dataclasses.replace(
+        project, plugins=dataclasses.replace(project.plugins, enabled=None)
+    )
+    if not is_project_trusted(rest, workspace):
+        return None
+    return dataclasses.replace(rest, _untrusted_original=project)
+
+
 def check_project_trust(
     project: ProjectConfig,
     workspace: Path | None,
@@ -491,12 +540,16 @@ def check_project_trust(
     content = project_trust_content(project)
     if not _needs_trust(content):
         return True
+    if not _can_prompt(interactive) and _approved_without_empty_allowlist(
+        project, workspace
+    ):
+        return True
     if not _can_prompt(interactive) and _legacy_shell_approved(project, workspace):
         # An explicit full-config "no" wins over a pre-upgrade shell approval.
         # Otherwise every later unattended run would execute context_cmd/hooks
         # the user just refused. Interactive re-prompt of a stored "no" is
         # unchanged: only this unattended fallback is skipped.
-        if _is_denied(_hash_content(content), workspace):
+        if _project_denied(project, workspace):
             return False
         if _sensitive_extras(project):
             logger.warning(
@@ -548,6 +601,9 @@ def approve_project_config(
         # re-introduce MCP, plugins, [env] or RAG.
         if approved and is_project_trusted(project, project_workspace):
             config.project = project
+        elif not approved:
+            # A "no" just now also revokes what an older approval let through.
+            config.project = withhold_untrusted(project)
     # After the project decision, so an approved ``[env] GPTME_CHECK`` applies.
     approve_precommit_config(
         interactive=interactive, server=server, workspace=workspace
@@ -596,6 +652,8 @@ def withhold_untrusted(project: ProjectConfig) -> ProjectConfig:
         return project
     if is_project_trusted(project, project._workspace):
         return project
+    if rest := _approved_without_empty_allowlist(project, project._workspace):
+        return rest
     mcp = project.mcp
     if mcp is not None and mcp.enabled is False and mcp.enabled_declared:
         # Keep an explicit enabled=false so it still overrides the user's
@@ -609,7 +667,7 @@ def withhold_untrusted(project: ProjectConfig) -> ProjectConfig:
         project,
         env={},
         mcp=mcp,
-        plugins=dataclasses.replace(project.plugins, paths=[], enabled=[]),
+        plugins=dataclasses.replace(project.plugins, paths=[], enabled=None),
         rag=dataclasses.replace(project.rag, enabled=False),
         _untrusted_original=project,
     )

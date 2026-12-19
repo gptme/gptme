@@ -636,6 +636,57 @@ def test_scan_cache_returns_stale_and_refreshes_once_in_background():
     assert scan.calls == 2
 
 
+def test_scan_cache_recovers_from_refresh_spawn_failure() -> None:
+    clock = _Clock()
+    attempts = 0
+
+    def spawn(fn: Callable[[], None]) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("cannot start thread")
+        fn()
+
+    cache: ExternalScanCache[str] = ExternalScanCache(ttl=60, clock=clock, spawn=spawn)
+    owner = object()
+    scan = _Scanner(["old"], ["new"])
+    cache.get(owner, 7, scan)
+    clock.now += 60
+    items, meta = cache.get(owner, 7, scan)
+    assert items == ["old"] and meta["stale"]
+    assert not meta["refreshing"] and meta["refresh_error"] == "RuntimeError"
+    clock.now += 59
+    cache.get(owner, 7, scan)
+    assert attempts == 1
+    clock.now += 1
+    cache.get(owner, 7, scan)
+    items, meta = cache.get(owner, 7, scan)
+    assert items == ["new"] and meta["refresh_error"] is None
+    assert attempts == 2
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_scan_cache_discards_superseded_refresh(failed: bool) -> None:
+    clock = _Clock()
+    pending: list[Callable[[], None]] = []
+    cache: ExternalScanCache[str] = ExternalScanCache(
+        ttl=60, clock=clock, spawn=pending.append
+    )
+    owner = object()
+    scan = _Scanner(
+        ["old"], ["replacement"], RuntimeError("obsolete") if failed else ["late"]
+    )
+    cache.get(owner, 7, scan)
+    clock.now += 60
+    cache.get(owner, 7, scan)
+    cache.clear()
+    cache.get(owner, 7, scan)
+    pending.pop()()
+    items, meta = cache.get(owner, 7, scan)
+    assert items == ["replacement"]
+    assert meta["refresh_error"] is None
+
+
 def test_scan_cache_keeps_previous_scan_when_refresh_fails():
     clock = _Clock()
     cache: ExternalScanCache[str] = ExternalScanCache(

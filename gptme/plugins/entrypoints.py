@@ -16,8 +16,12 @@ import time
 from functools import cache
 from importlib.metadata import entry_points
 
-from .plugin import GptmePlugin
-from .security import PluginSecurityError, scan_plugin_entry_point
+from .plugin import GptmePlugin, normalize_plugin_name
+from .security import (
+    _BUDGET_CATEGORY,
+    PluginSecurityError,
+    scan_plugin_entry_point,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +32,8 @@ ENTRYPOINT_GROUP = "gptme.plugins"
 _SLOW_LOAD_THRESHOLD = 1.0
 
 
-def _normalize(name: str) -> str:
-    return name.replace("-", "_").lower()
+# Backwards-compatible alias (also imported by gptme-doctor and /plugin).
+_normalize = normalize_plugin_name
 
 
 @cache
@@ -75,7 +79,18 @@ def _discover_entrypoint_plugins_cached(
                 blocked = "security scan blocked import: " + ", ".join(
                     finding.verdict() for finding in scan.findings
                 )
-                logger.warning("Skipping plugin %r: %s", ep.name, blocked)
+                if all(f.category == _BUDGET_CATEGORY for f in scan.findings):
+                    logger.warning(
+                        "Skipping plugin %r: %s. The scan could not finish within "
+                        "its fixed work budget, so the plugin is not loaded; there "
+                        "is no setting to raise the budget or trust the plugin. "
+                        "Reduce repeated open(/write( calls in its source, or "
+                        "uninstall the package",
+                        ep.name,
+                        blocked,
+                    )
+                else:
+                    logger.warning("Skipping plugin %r: %s", ep.name, blocked)
                 failures.append((ep.name, PluginSecurityError(blocked)))
                 continue
             if not scan.entry_point_scanned:

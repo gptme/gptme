@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -293,20 +294,34 @@ def memory_save(
 
 
 def _read_recall_prompt(prompt: str | None) -> str:
+    return _read_recall_payload(prompt)[0]
+
+
+def _read_recall_payload(prompt: str | None) -> tuple[str, str | None, bool]:
+    """Return ``(text, session_id, raw_stdin)``.
+
+    Only a JSON hook payload carries a session. ``raw_stdin`` is true when
+    ``--prompt -`` read stdin that is not a JSON hook payload.
+    """
     if prompt == "-":
         raw = sys.stdin.read()
         try:
             payload = json.loads(raw)
         except json.JSONDecodeError:
-            return raw
+            return raw, None, True
         if isinstance(payload, dict):
             value = payload.get("prompt")
-            return value if isinstance(value, str) else ""
-        return ""
+            session = payload.get("session_id")
+            return (
+                value if isinstance(value, str) else "",
+                session if isinstance(session, str) and session else None,
+                False,
+            )
+        return "", None, True
     if prompt is not None:
-        return prompt
+        return prompt, None, False
     if not sys.stdin.isatty():
-        return sys.stdin.read()
+        return sys.stdin.read(), None, False
     raise click.UsageError("provide QUERY or --prompt - to read stdin")
 
 
@@ -539,6 +554,15 @@ def memory_match(
     show_default=True,
     help="Maximum body characters to inject per text result.",
 )
+@click.option(
+    "--dedup-session",
+    is_flag=True,
+    help="Deliver each entry once per session (session_id from the hook payload, "
+    "or --session-id). Shares delivery state with `memory match`.",
+)
+@click.option(
+    "--session-id", help="Session key for --dedup-session without a hook payload."
+)
 def memory_recall(
     query: str | None,
     prompt: str | None,
@@ -546,17 +570,49 @@ def memory_recall(
     backend: Literal["auto", "tfidf", "overlap"],
     format_: str,
     body_chars: int,
+    dedup_session: bool,
+    session_id: str | None,
 ):
-    """Recall relevant entries from every layered memory root."""
+    """Recall relevant entries from every layered memory root.
+
+    A UserPromptSubmit hook fires on every turn, so without ``--dedup-session``
+    the same entries are re-injected whenever the prompt still matches them.
+    """
     from ..memory import RecallBackendUnavailable, recall, render_recall
+    from ..memory.match import filter_unseen
 
     if query is not None and prompt is not None:
         raise click.UsageError("use either QUERY or --prompt, not both")
-    prompt_text = _read_recall_prompt(prompt if prompt is not None else query)
+    source = prompt if prompt is not None else query
+    prompt_text, payload_session, raw_stdin = _read_recall_payload(source)
+    session_key = session_id or payload_session
+    if dedup_session and not session_key:
+        # Never fail a hook: --format hook-json is always fail-open (exit 2
+        # from UserPromptSubmit blocks the user's prompt), as is a JSON hook
+        # payload without session_id in any format. Only a hand-typed call
+        # outside hook-json is a usage error.
+        if format_ != "hook-json" and (source != "-" or raw_stdin):
+            raise click.UsageError(
+                "--dedup-session requires --session-id "
+                "(or a hook payload with session_id via --prompt -)"
+            )
+        click.echo(
+            "Warning: --dedup-session has no effect without a hook payload session_id",
+            err=True,
+        )
+    store = _store()
+    dedup = dedup_session and bool(session_key)
+    # Rank every living entry before filtering, so already-delivered entries
+    # never crowd unseen ones out of the -k cap.
+    pool = max(limit, len(store.entries(status="living"))) if dedup else limit
     try:
-        result = recall(_store(), prompt_text, limit=limit, backend=backend)
+        result = recall(store, prompt_text, limit=pool, backend=backend)
     except (RecallBackendUnavailable, ValueError) as e:
         raise click.ClickException(str(e)) from e
+    if dedup and session_key:
+        result = replace(
+            result, hits=filter_unseen(result.hits, session_key, limit=limit)
+        )
 
     if format_ == "json":
         click.echo(json.dumps(result.to_dict(), indent=2, default=str))

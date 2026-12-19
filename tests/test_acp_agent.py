@@ -1515,12 +1515,21 @@ class TestSessionPersistence:
         logfile.write_text(json.dumps(entry) + "\n")
 
         agent = GptmeAgent()
-
-        with patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path):
-            result = _run(agent.load_session(session_id="test-disk-modes"))
-
-        assert result is not None
-        assert result.modes is not None
+        agent._model = "global/default"
+        sid = session_dir.name
+        with (
+            patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+            patch("gptme.acp.agent.get_project_config") as project,
+        ):
+            project.return_value.env = {"MODEL": "mock/echo"}
+            result = _run(agent.load_session(session_id=sid, cwd=str(tmp_path)))
+            assert result is not None and result.modes is not None
+            # The TUI reopens this conversation after Ctrl+C clears agent state.
+            _run(agent.cancel(session_id=sid))
+            assert sid not in agent._session_models
+            _run(agent.load_session(session_id=sid, cwd=str(tmp_path)))
+            project.assert_called_with(tmp_path)
+            assert agent._session_models[sid] == "mock/echo"
 
 
 class TestBuildModesState:
@@ -3502,6 +3511,155 @@ class TestSessionOpenNotifications:
         update = call_args.kwargs.get("update") or call_args.args[0]
         assert "New session" in str(update)
 
+    def test_resumed_banner_is_separated_from_replayed_answer(self):
+        """ACP clients concatenate chunks: the banner must not join the last answer."""
+        if not _import_acp():
+            pytest.skip("acp not installed")
+        from gptme.message import Message
+
+        agent = _make_agent_with_conn()
+        log = MagicMock()
+        log.log = [Message("user", "hello"), Message("assistant", "last answer")]
+
+        async def load():
+            await agent._replay_history("session_1", log)
+            await agent._send_session_open_notifications(
+                "session_1", "anthropic/claude-haiku-4-5", "/tmp", resumed=True
+            )
+
+        _run(load())
+        updates = [
+            c.kwargs["update"] for c in agent._conn.session_update.await_args_list
+        ]
+        text = "".join(
+            u.content.text
+            for u in updates
+            if getattr(u, "session_update", None) == "agent_message_chunk"
+        )
+        assert text.startswith("last answer\n\nℹ️ Resumed session")
+
+    @pytest.mark.parametrize(
+        "messages",
+        [
+            [("user", "interrupted turn")],
+            [("system", "system prompt")],
+        ],
+        ids=["trailing-user", "no-visible-messages"],
+    )
+    def test_resumed_banner_no_leading_newlines_without_replayed_answer(self, messages):
+        """Do not prepend blank lines when the last visible chunk was not an agent chunk."""
+        if not _import_acp():
+            pytest.skip("acp not installed")
+        from gptme.message import Message
+
+        agent = _make_agent_with_conn()
+        log = MagicMock()
+        log.log = [Message(role, content) for role, content in messages]
+
+        async def load():
+            await agent._replay_history("session_1", log)
+            await agent._send_session_open_notifications(
+                "session_1", "anthropic/claude-haiku-4-5", "/tmp", resumed=True
+            )
+
+        _run(load())
+        updates = [
+            c.kwargs["update"] for c in agent._conn.session_update.await_args_list
+        ]
+        text = "".join(
+            u.content.text
+            for u in updates
+            if getattr(u, "session_update", None) == "agent_message_chunk"
+        )
+        assert text.startswith("ℹ️ Resumed session")
+
+    @pytest.mark.parametrize(
+        ("loads", "init_error", "last_role", "separated"),
+        [
+            (2, None, "assistant", 2),
+            (2, None, "user", 1),
+            (2, "No API key configured", "user", 1),
+            (1, "No API key configured", "assistant", 1),
+        ],
+        ids=[
+            "two-loads-in-one-tick",
+            "two-loads-trailing-user",
+            "two-loads-trailing-user-init-error",
+            "init-error",
+        ],
+    )
+    def test_load_session_separates_agent_chunks(
+        self, loads, init_error, last_role, separated
+    ):
+        """A banner is separated only when the chunk sent before it is an agent chunk."""
+        if not _import_acp():
+            pytest.skip("acp not installed")
+        from gptme.message import Message
+
+        agent = _make_agent_with_conn()
+        agent._init_error = init_error
+        log = MagicMock()
+        log.log = [Message("user", "hi"), Message(last_role, "last")]
+
+        async def run():
+            agent._registry.create("session_1", log=log, cwd="/tmp")
+            for _ in range(loads):
+                assert await agent._load_session("session_1", "/tmp", None) is not None
+            await asyncio.wait(list(agent._background_tasks), timeout=5)
+
+        _run(run())
+        text = "".join(
+            c.kwargs["update"].content.text
+            for c in agent._conn.session_update.await_args_list
+            if getattr(c.kwargs.get("update"), "session_update", None)
+            == "agent_message_chunk"
+        )
+        assert text.count("ℹ️ Resumed session") == loads, text
+        assert text.count("\n\nℹ️ Resumed session") == separated, text
+        if init_error:
+            assert f"/tmp\n\n⚠️ {init_error}" in text, text
+
+    def test_replay_separates_answer_from_banner_sent_mid_replay(self):
+        """An earlier load's banner may be sent while a later replay is in flight."""
+        if not _import_acp():
+            pytest.skip("acp not installed")
+        from gptme.message import Message
+
+        agent = _make_agent_with_conn()
+        log = MagicMock()
+        log.log = [Message("user", "hi"), Message("assistant", "answer")]
+        user_chunks = 0
+
+        async def send(**kwargs):
+            nonlocal user_chunks
+            kind = getattr(kwargs["update"], "session_update", None)
+            if kind == "user_message_chunk":
+                user_chunks += 1
+                if user_chunks == 2:
+                    # Hold the second replay until the first load's banner is out.
+                    await asyncio.wait(list(agent._background_tasks), timeout=5)
+
+        agent._conn.session_update.side_effect = send
+
+        async def run():
+            agent._registry.create("session_1", log=log, cwd="/tmp")
+            for _ in range(2):
+                assert await agent._load_session("session_1", "/tmp", None) is not None
+            await asyncio.wait(list(agent._background_tasks), timeout=5)
+
+        _run(run())
+        chunks = [
+            (u.session_update, u.content.text)
+            for c in agent._conn.session_update.await_args_list
+            if getattr(u := c.kwargs.get("update"), "session_update", None)
+            in ("user_message_chunk", "agent_message_chunk")
+        ]
+        second_user = [i for i, c in enumerate(chunks) if c[0] == "user_message_chunk"][
+            1
+        ]
+        assert "ℹ️ Resumed session" in chunks[second_user + 1][1], chunks
+        assert chunks[second_user + 2] == ("agent_message_chunk", "\n\nanswer"), chunks
+
 
 class TestPromptToolCallOutcomes:
     """Each ACP tool call is reported, and settled from its own result.
@@ -3591,10 +3749,68 @@ class TestPromptToolCallOutcomes:
         okay_id, boom_id = call_ids
         assert events == [
             (okay_id, "in_progress"),
-            (boom_id, "in_progress"),
             (okay_id, "completed"),
+            (boom_id, "in_progress"),
             (boom_id, "failed"),
         ]
+
+    def test_result_is_sent_before_the_next_call_runs(self, monkeypatch):
+        """A slow second call must not hold back the first call's result (#6520)."""
+        agent = self._setup(
+            monkeypatch,
+            ["```okay\nfirst\n```\n\n```okay\nsecond\n```", "All done."],
+        )
+        from gptme.message import Message
+        from gptme.tools.base import ToolSpec
+
+        sent_when_run: dict[str, list[str]] = {}
+
+        def execute(code, args, kwargs):
+            # What the client has received at the moment this call runs.
+            sent_when_run[code.strip()] = [
+                block["content"]["text"]
+                for c in agent._conn.session_update.call_args_list
+                if isinstance(update := c.kwargs["update"], dict)
+                and update.get("sessionUpdate") == "tool_call_update"
+                for block in update.get("content") or []
+            ]
+            return Message("system", f"ran {code.strip()}")
+
+        spec = ToolSpec(name="okay", desc="", execute=execute, block_types=["okay"])
+        monkeypatch.setattr("gptme.tools.get_tool", {"okay": spec}.get)
+        monkeypatch.setattr("gptme.tools.get_tool_for_langtag", {"okay": spec}.get)
+        _run(agent.prompt(prompt=[{"type": "text", "text": "go"}], session_id="s1"))
+
+        assert sent_when_run["first"] == []
+        assert len(sent_when_run["second"]) == 1
+        assert "ran first" in sent_when_run["second"][0]
+        # Settling early must not deliver a result twice.
+        statuses = [status for _, status in self._tool_events(agent)]
+        assert statuses == ["in_progress", "completed"] * 2
+
+    def test_failed_call_is_settled_once_before_the_next_call_runs(self, monkeypatch):
+        """A raising call is failed early; the end-of-step settle must not redo it."""
+        agent = self._setup(
+            monkeypatch,
+            ["```boom\nfirst\n```\n\n```okay\nsecond\n```", "All done."],
+        )
+
+        result = _run(
+            agent.prompt(prompt=[{"type": "text", "text": "go"}], session_id="s1")
+        )
+
+        assert result.stop_reason == "end_turn"
+        events = self._tool_events(agent)
+        call_ids = list(dict.fromkeys(call_id for call_id, _ in events))
+        assert len(call_ids) == 2
+        boom_id, okay_id = call_ids
+        assert events == [
+            (boom_id, "in_progress"),
+            (boom_id, "failed"),
+            (okay_id, "in_progress"),
+            (okay_id, "completed"),
+        ]
+        assert not agent._tool_calls["s1"]
 
     def test_completed_call_stays_completed_when_a_later_step_raises(self, monkeypatch):
         """An exception later in the turn fails only the calls it left open."""
@@ -3858,10 +4074,10 @@ class TestPromptToolPermission:
 
         assert ran == []
         request = agent._conn.request_permission.call_args.kwargs
-        reported_id = agent._conn.session_update.call_args_list[0].kwargs["update"][
-            "toolCallId"
-        ]
-        assert request["tool_call"] == {"toolCallId": reported_id}
+        reported = agent._conn.session_update.call_args_list[0].kwargs["update"]
+        assert request["tool_call"]["toolCallId"] == reported["toolCallId"]
+        assert request["tool_call"]["title"] == reported["title"]
+        assert request["tool_call"]["rawInput"]["tool"] == "guarded"
         assert self._statuses(agent) == ["in_progress", "failed"]
 
     def test_allowed_call_runs_and_completes(self, monkeypatch):
@@ -4012,10 +4228,10 @@ class TestPromptToolPermission:
 
         assert ran == []
         request = agent._conn.request_permission.call_args.kwargs
-        reported_id = agent._conn.session_update.call_args_list[0].kwargs["update"][
-            "toolCallId"
-        ]
-        assert request["tool_call"] == {"toolCallId": reported_id}
+        reported = agent._conn.session_update.call_args_list[0].kwargs["update"]
+        assert request["tool_call"]["toolCallId"] == reported["toolCallId"]
+        assert request["tool_call"]["title"] == reported["title"]
+        assert request["tool_call"]["rawInput"]["tool"] == "owner"
         assert self._statuses(agent) == ["in_progress", "failed"]
 
     def test_timed_out_permission_is_cancelled_without_caching_policy(

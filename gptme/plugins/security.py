@@ -8,6 +8,7 @@ it defeats the point of the check.
 from __future__ import annotations
 
 import ast
+import importlib.util
 import io
 import json
 import os
@@ -373,11 +374,15 @@ class _ScanBudget:
 
     def __init__(self, units: int | None = None) -> None:
         self.remaining = _SCAN_WORK_BUDGET if units is None else units
+        # Set once a pattern did not fit, so exhaustion is reported once per
+        # scan instead of once per later pattern and file.
+        self.exhausted = False
 
     def charge(self, units: int) -> bool:
         """Spend ``units``; return ``False`` (spending nothing) if over budget."""
         if units > self.remaining:
             self.remaining = 0
+            self.exhausted = True
             return False
         self.remaining -= units
         return True
@@ -627,10 +632,14 @@ def _scan_source(
             normalized = _python_scan_text(_without_python_attributes(content))
             if normalized is not None:
                 pattern_haystack = normalized[0]
+        already_exhausted = budget.exhausted
         cost, first_anchor = _estimated_work(
             pattern, pattern_haystack, budget.remaining
         )
         if not budget.charge(cost):
+            if already_exhausted:
+                # Reported once for this scan already; the plugin is blocked.
+                continue
             line = physical_lines[first_anchor] if first_anchor is not None else 1
             findings.append(
                 PluginSecurityFinding(
@@ -639,7 +648,8 @@ def _scan_source(
                     category=_BUDGET_CATEGORY,
                     message=(
                         f"scan work budget exhausted before the {pattern.category} "
-                        "check could finish; the file is too repetitive to inspect"
+                        "check could finish; the plugin's source is too large or too "
+                        "repetitive to inspect within the budget"
                     ),
                 )
             )
@@ -711,18 +721,48 @@ def _iter_scannable_sources(directory: Path) -> list[Path]:
     return sources
 
 
-def _find_editable_module(
+def _imported_top_level(name: str) -> Path | None:
+    """Package directory or module file Python would import ``name`` from.
+
+    Asks the import system, which does not import a top-level name to find it.
+    Reading the install's ``.pth`` files instead would have to match how each
+    Python version parses them, and would miss earlier ``sys.path`` entries.
+    Returns ``None`` unless there is exactly one such location.
+    """
+    try:
+        spec = importlib.util.find_spec(name)
+        if spec is None:
+            return None
+        if spec.submodule_search_locations is None:
+            return Path(spec.origin).resolve() if spec.origin else None
+        # A namespace package can span several directories.
+        (location,) = spec.submodule_search_locations
+        package = Path(location).resolve()
+        if spec.origin and Path(spec.origin).parent.resolve() != package:
+            return None
+        return package
+    except Exception:
+        # Finders and loaded modules are third-party code; any failure leaves
+        # the module unresolved, so the plugin stays unverified.
+        return None
+
+
+def _find_editable_modules(
     source_dir: Path, relative_paths: frozenset[str]
-) -> tuple[str, Path] | None:
+) -> list[tuple[str, Path]]:
     """Locate a distribution-relative module inside an editable checkout.
+
+    Returns every copy, with the one Python imports first, or nothing when that
+    copy is not known.
 
     The project root from ``direct_url.json`` is not necessarily the import
     root: flat, ``src/``, and arbitrary ``package_dir`` mappings are all valid
     editable layouts. Search all depths for competing copies: a bounded search
     can mistake a shallow stale copy for the actual, deeper import target.
-    Without executing the editable shim we cannot choose between multiple
-    copies; reject ambiguity instead of trusting a stale copy. This enumerates
-    candidates only; source inspection remains limited to the selected package.
+    Several copies are common (a wheel build leaves ``build/lib`` behind), and
+    none may be dismissed by its directory name: ``package_dir`` can map the
+    import root to any of them. Reject the ambiguity unless the import system
+    singles one out.
     """
     # A module.py and a module/__init__.py are competing forms of the same
     # entry point, even when each form has only one matching layout.
@@ -730,7 +770,7 @@ def _find_editable_module(
     try:
         files = _walk_source_files(source_dir)
     except OSError:
-        return None
+        return []
     for relative in sorted(relative_paths):
         parts = Path(relative).parts
         candidates.extend(
@@ -739,7 +779,26 @@ def _find_editable_module(
             if path.relative_to(source_dir).parts[-len(parts) :] == parts
             and path.is_file()
         )
-    return candidates[0] if len(candidates) == 1 else None
+    if len(candidates) < 2:
+        return candidates
+    # Every candidate is a form of the same module, so they share a top level.
+    top_level = _imported_top_level(Path(candidates[0][0]).parts[0].removesuffix(".py"))
+    if top_level is None:
+        return []
+    try:
+        imported = [
+            (relative, path)
+            for relative, path in candidates
+            if path.parents[len(Path(relative).parts) - 1]
+            .joinpath(Path(relative).parts[0])
+            .resolve()
+            == top_level
+        ]
+    except (OSError, RuntimeError):
+        return []
+    if len(imported) != 1:
+        return []
+    return imported + [found for found in candidates if found != imported[0]]
 
 
 def _iter_import_root_sources(directory: Path) -> list[Path]:
@@ -781,24 +840,27 @@ def _editable_scan_targets(
     its top-level package, including parent initializers and siblings. A
     standalone module is scanned together with its import root, since that is
     where ``import <sibling>`` resolves.
+
+    Other copies in the checkout are scanned the same way: the imported package
+    can extend ``__path__`` to load its submodules from one of them.
     """
-    resolved = _find_editable_module(source_dir, relative_paths)
-    if resolved is None:
+    copies = _find_editable_modules(source_dir, relative_paths)
+    if not copies:
         return None, []
-    relative, candidate = resolved
-    # Strip the entire module-relative path, not just its basename: importing
-    # pkg.sub.cli executes pkg/__init__.py before the nested module. This
-    # also covers namespace packages, which need not have an __init__.py.
-    parts = Path(relative).parts
-    import_root = candidate.parents[len(parts) - 1]
-    package_root = import_root / parts[0]
-    if package_root.is_dir():
-        reachable = _iter_scannable_sources(package_root)
-    else:
-        reachable = _iter_import_root_sources(import_root)
-    targets = [candidate]
-    targets.extend(path for path in reachable if path != candidate)
-    return candidate, targets
+    targets: dict[Path, None] = {}
+    for relative, candidate in copies:
+        # Strip the entire module-relative path, not just its basename: importing
+        # pkg.sub.cli executes pkg/__init__.py before the nested module. This
+        # also covers namespace packages, which need not have an __init__.py.
+        parts = Path(relative).parts
+        import_root = candidate.parents[len(parts) - 1]
+        package_root = import_root / parts[0]
+        targets[candidate] = None
+        if package_root.is_dir():
+            targets.update(dict.fromkeys(_iter_scannable_sources(package_root)))
+        else:
+            targets.update(dict.fromkeys(_iter_import_root_sources(import_root)))
+    return copies[0][1], list(targets)
 
 
 def scan_plugin_entry_point(entry_point: object) -> PluginSecurityScan | None:

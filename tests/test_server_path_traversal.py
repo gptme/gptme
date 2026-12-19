@@ -417,7 +417,7 @@ class TestAvatarPathSecurity:
         )
         monkeypatch.setattr(
             "gptme.server.api_v2.ChatConfig.load_or_create",
-            lambda logdir, default: mock_chat_config,
+            lambda *args: mock_chat_config,
         )
         response = client.get("/api/v2/conversations/test-conv/agent/avatar")
         assert response.status_code == 400

@@ -37,7 +37,7 @@ Add extras in brackets when installing:
      - Textual-based terminal UI (``gptme-tui``)
      - :doc:`tui`
    * - ``acp``
-     - Agent Client Protocol server for editors such as Zed
+     - Agent Client Protocol agent and Python client
      - :doc:`acp`
    * - ``browser``
      - Playwright for the browser tool (browser binaries are installed

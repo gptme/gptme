@@ -50,11 +50,11 @@ import {
   leftSidebarVisible$,
   rightSidebarVisible$,
   rightSidebarActiveTab$,
-  selectedStep$,
-  selectedToolBlock$,
+  rightSidebarOpenTabs$,
   leftSidebarCollapsed$,
   setLeftPanelRef,
   setRightPanelRef,
+  setRightSidebarSheetOpen,
 } from '@/stores/sidebar';
 import { useTasksQuery, useTaskQuery, useCreateTaskMutation } from '@/stores/tasks';
 import { getPrimaryClient } from '@/stores/serverClients';
@@ -150,6 +150,12 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   const leftCollapsed = use$(leftSidebarCollapsed$);
   const rightVisible = use$(rightSidebarVisible$);
   const rightActiveTab = use$(rightSidebarActiveTab$);
+  const rightOpenTabs = use$(rightSidebarOpenTabs$);
+  // The step bottom sheet is only for a workspace that holds nothing but Step Details.
+  // Choosing it per active tab would swap sheet trees on every tab switch and unmount
+  // the other open panels.
+  const stepOnlyWorkspace =
+    rightActiveTab === 'step' && rightOpenTabs.every((tabId) => tabId === 'step');
   // Reactive read: the chat section is rendered by renderMainContent(), a plain
   // function rather than a <Memo> block, so a bare conversation$.get() there
   // never subscribes.  Without this, a freshly created conversation renders as
@@ -803,16 +809,9 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         {currentSection === 'chat' && (
           <Sheet
             open={rightVisible && !!rightActiveTab && !!currentConversation}
-            onOpenChange={(open) => {
-              rightSidebarVisible$.set(open);
-              if (!open && rightSidebarActiveTab$.peek() === 'step') {
-                selectedStep$.set(null);
-                selectedToolBlock$.set(null);
-                rightSidebarActiveTab$.set(null);
-              }
-            }}
+            onOpenChange={setRightSidebarSheetOpen}
           >
-            {rightActiveTab === 'step' ? (
+            {stepOnlyWorkspace ? (
               <SheetContent
                 side="bottom"
                 // The sheet brings its own close button; hide the panel's to avoid two overlapping X's.
@@ -841,7 +840,10 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                       {() => {
                         const conversation = conversation$.get();
                         return conversation ? (
-                          <RightSidebar conversationId={conversation.id} />
+                          <RightSidebar
+                            conversationId={conversation.id}
+                            serverId={serverParam || conversation.serverId}
+                          />
                         ) : null;
                       }}
                     </Memo>
@@ -849,7 +851,11 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                 </div>
               </SheetContent>
             ) : (
-              <SheetContent side="right" className="h-full w-full p-0 sm:max-w-md">
+              <SheetContent
+                side="right"
+                // The tab bar closes tabs and the sheet closes the workspace; hide the panel's own X.
+                className="h-full w-full p-0 sm:max-w-md [&_[data-step-panel-close]]:hidden"
+              >
                 <div className="flex h-full">
                   <div className="flex-1">
                     <Memo>
@@ -877,7 +883,10 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                       {() => {
                         const conversation = conversation$.get();
                         return conversation ? (
-                          <RightSidebar conversationId={conversation.id} />
+                          <RightSidebar
+                            conversationId={conversation.id}
+                            serverId={serverParam || conversation.serverId}
+                          />
                         ) : null;
                       }}
                     </Memo>
@@ -1014,7 +1023,10 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
             const conversation = conversation$.get();
             return currentSection === 'chat' && conversation ? (
               <div className="w-12 flex-shrink-0">
-                <RightSidebar conversationId={conversation.id} />
+                <RightSidebar
+                  conversationId={conversation.id}
+                  serverId={serverParam || conversation.serverId}
+                />
               </div>
             ) : null;
           }}
