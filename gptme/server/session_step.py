@@ -986,6 +986,10 @@ def _try_auto_name_and_notify(
 
     name = try_auto_name(config, messages, model)
     if name:
+        # The step's config may predate a settings change made while the name was
+        # generated; clients replace their copy with what this event carries.
+        if config._logdir is not None:
+            config = ChatConfig.from_logdir(config._logdir, create_workspace=False)
         config_event: ConfigChangedEvent = {
             "type": "config_changed",
             "config": _conversation_config_response(config, conversation_id),

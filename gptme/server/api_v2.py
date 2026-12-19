@@ -4439,6 +4439,13 @@ def api_conversation_config_patch(conversation_id: str):
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
 
+        if not workspace_in_patch:
+            # from_dict infers a missing workspace from logdir/workspace, and
+            # falls back to the logdir when that link is absent (e.g. Windows
+            # without symlinks). load_or_create would apply that guess over the
+            # saved workspace.
+            request_config.workspace = existing_config.workspace
+
         stored_mcp = existing_config.mcp
         if _mcp_patch_is_inherit_default(request_config.mcp) and stored_mcp is None:
             request_config.mcp = None
