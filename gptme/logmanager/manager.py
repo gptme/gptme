@@ -305,7 +305,7 @@ def _disk_snapshot(
         return merged
     disk = [
         msg
-        for line in raw.decode("utf-8", "replace").splitlines()
+        for line in raw.decode("utf-8", "replace").split("\n")
         if (msg := _parse_jsonl_message(line, target, mtime)) is not None
     ]
     if len(disk) != len(merged.messages):

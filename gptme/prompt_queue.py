@@ -178,7 +178,7 @@ def _write_parked_lines(
                 line
                 for line in queue_path.read_text(
                     encoding="utf-8", errors="surrogateescape"
-                ).splitlines()
+                ).split("\n")
                 if line.strip()
             ]
         lines = new_lines + existing if prepend else existing + new_lines
@@ -302,9 +302,11 @@ def _drain_prompts(
         if not queue_path.exists():
             return []
 
-        lines = queue_path.read_text(
-            encoding="utf-8", errors="surrogateescape"
-        ).splitlines()
+        # JSONL: str.splitlines() would also split on U+2028/U+2029/U+0085,
+        # which are valid unescaped inside JSON strings.
+        lines = queue_path.read_text(encoding="utf-8", errors="surrogateescape").split(
+            "\n"
+        )
         drained: list[Message] = []
         remaining: list[str] = []
         for line in lines:

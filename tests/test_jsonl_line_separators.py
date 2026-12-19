@@ -1,0 +1,86 @@
+"""JSONL readers must split rows on newlines only.
+
+``str.splitlines()`` also splits on U+2028, U+2029 and U+0085, which JSON allows
+unescaped inside strings (``JSON.stringify``, ``jq``, ``ensure_ascii=False``).
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from gptme.cli.cmd_resume import _last_reasoning, _user_message
+from gptme.logmanager.manager import Log, _disk_snapshot, _MergedSnapshot
+from gptme.prompt_queue import (
+    _write_parked_lines,
+    drain_prompt_queue,
+    get_prompt_queue_path,
+)
+from gptme.server.session_step import _pending_peer_branches
+
+separators = pytest.mark.parametrize(
+    "sep", ["\u2028", "\u2029", "\x85"], ids=["u2028", "u2029", "u0085"]
+)
+
+
+def _row(**record) -> str:
+    return json.dumps(record, ensure_ascii=False)
+
+
+def _write(path: Path, *rows: str) -> Path:
+    path.write_text("".join(row + "\n" for row in rows), encoding="utf-8")
+    return path
+
+
+@separators
+def test_drain_prompt_queue(tmp_path, sep):
+    _write(get_prompt_queue_path(tmp_path), _row(content=f"a{sep}b"))
+
+    assert [m.content for m in drain_prompt_queue(tmp_path)] == [f"a{sep}b"]
+
+
+@separators
+def test_parking_keeps_existing_row(tmp_path, sep):
+    row = _row(content=f"a{sep}b")
+    path = _write(get_prompt_queue_path(tmp_path), row)
+    new = _row(content="c")
+
+    _write_parked_lines(tmp_path, path, [new], prepend=False)
+
+    assert path.read_text(encoding="utf-8") == f"{row}\n{new}\n"
+
+
+@separators
+def test_pending_peer_branches(tmp_path, sep):
+    _write(
+        get_prompt_queue_path(tmp_path),
+        _row(content=f"a{sep}b", peer_sender="other", branch="side"),
+    )
+
+    assert _pending_peer_branches(tmp_path) == {"main", "side"}
+
+
+@separators
+def test_disk_snapshot(tmp_path, sep):
+    path = _write(
+        tmp_path / "conversation.jsonl", _row(role="user", content=f"a{sep}b")
+    )
+    log = Log.read_jsonl(path)
+    merged = _MergedSnapshot((0, 0), path.stat().st_size, tuple(log.messages))
+
+    snapshot = _disk_snapshot(merged, path.read_bytes(), path)
+
+    assert snapshot is not merged
+    assert [m.content for m in snapshot.messages] == [f"a{sep}b"]
+
+
+@separators
+def test_resume_readers(tmp_path, sep):
+    _write(
+        tmp_path / "conversation.jsonl",
+        _row(role="user", content=f"first{sep}second"),
+        _row(role="assistant", content=f"third{sep}fourth"),
+    )
+
+    assert _user_message(tmp_path) == f"first{sep}second"
+    assert _last_reasoning(tmp_path) == f"third{sep}fourth"

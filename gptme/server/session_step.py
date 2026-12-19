@@ -184,7 +184,7 @@ def _pending_peer_branches(logdir: Path) -> set[str]:
         text = (logdir / "prompt-queue.jsonl").read_text(encoding="utf-8")
     except OSError:
         return branches
-    for line in text.splitlines():
+    for line in text.split("\n"):
         line = line.strip()
         if not line:
             continue
