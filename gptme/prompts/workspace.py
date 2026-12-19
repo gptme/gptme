@@ -762,6 +762,7 @@ def prompt_workspace(
     captured_instructions: dict[Path, str] = {}
     captured_sources: dict[str, str] = {}
     context_files: list[Path] = []  # Regular context files (README, etc.)
+    independent_prompt = seen_paths is None
     if seen_paths is None:
         seen_paths = set()
     context_exclude = reserved_instruction_paths or set()
@@ -773,10 +774,18 @@ def prompt_workspace(
     # Initialize the loaded agent files ContextVar so the agents_md_inject hook
     # (gptme/hooks/agents_md_inject.py) can check which files were already loaded
     # and skip re-injecting them when the CWD changes mid-session.
-    loaded_agent_files = _loaded_agent_files_var.get()
-    if loaded_agent_files is None:
+    #
+    # Always publish a fresh set object. ContextVar bindings are copied by
+    # copy_context() (server/TUI/ACP step threads) and survive on pooled worker
+    # threads, so mutating an inherited set would leak this prompt's files into
+    # another conversation. An independent prompt_workspace() call starts a new
+    # prompt assembly and does not inherit a stale set at all; get_prompt()
+    # passes a shared seen_paths so its agent and project workspaces accumulate.
+    if independent_prompt:
         loaded_agent_files = set()
-        _loaded_agent_files_var.set(loaded_agent_files)
+    else:
+        loaded_agent_files = set(_loaded_agent_files_var.get() or ())
+    _loaded_agent_files_var.set(loaded_agent_files)
 
     # 1. Load user-level agent files from ~/.config/gptme/ (global)
     if include_user_context:
