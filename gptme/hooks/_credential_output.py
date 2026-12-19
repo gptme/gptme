@@ -39,6 +39,7 @@ _SHELLS = {
     *("bash", "sh", "dash", "zsh", "ksh", "ash", "rbash", "mksh", "yash", "posh"),
     *("csh", "tcsh", "fish"),
 }
+_TRACE_ENV = ("BASH_XTRACEFD=", "fish_trace=")
 # su/runuser -s is only unwrapped for shells whose language this policy can
 # inspect. csh/tcsh/fish have their own option and variable-dump spellings, so
 # keep the historical refusal instead of checking them as another shell.
@@ -943,6 +944,41 @@ def _unwrap(
     return words
 
 
+def _trace_env_operand(words: list[str]) -> bool:
+    """True when a trace assignment is an operand ahead of the launched command.
+
+    Only words before the unwrapped command count: `grep 'fish_trace=' f` and
+    `git commit -m 'BASH_XTRACEFD=2 is refused'` pass the same text as data.
+    """
+
+    def traced(operands: list[str]) -> bool:
+        # shlex leaves a `$` ahead of ANSI-C / locale-quoted words (`$'fish_trace=1'`).
+        return any(w.lstrip("$").startswith(_TRACE_ENV) for w in operands)
+
+    if not words:
+        return False
+    if PurePosixPath(words[0]).name == "find":
+        return any(_trace_env_operand(a) for a in _find_exec_commands(words[1:]))
+    inner = _unwrap(words)
+    if inner != words:
+        cut = len(words) - len(inner)
+        if not inner or words[cut:] != inner:
+            return traced(words)  # no command left, or a rewritten one
+        return traced(words[:cut]) or _trace_env_operand(inner)
+    # sudo/doas leave `VAR=value` operands in front of the command they run.
+    n = 0
+    while n < len(words) and "=" in words[n]:  # env takes `a-b=1` too
+        n += 1
+    if n:
+        return traced(words[:n]) or _trace_env_operand(words[n:])
+    # A wrapper option `_unwrap` does not model (`env -v`) leaves the words as
+    # they were: the operands cannot be told from the command, so read them all.
+    name = PurePosixPath(words[0]).name
+    return (
+        name == "env" or name in _STRICT_WRAPPERS or name in _WRAPPER_VALUE_OPTIONS
+    ) and traced(words)
+
+
 def _is_xtrace_name(option: str) -> bool:
     """True for an option name enabling tracing in bash or zsh.
 
@@ -1801,8 +1837,8 @@ def credential_output_reason(
     # `X=1 00<<EOF bash`), so also check the script without the descriptor and
     # the assignments. Both are checked, so this can only add refusals.
     source = command.encode()
-    plain = _STDIN_DESCRIPTOR.sub(b"", source)
-    plain = _ASSIGNMENTS_BEFORE_HEREDOC.sub(rb"\1", plain)
+    plain = _ASSIGNMENTS_BEFORE_HEREDOC.sub(rb"\1", _STDIN_DESCRIPTOR.sub(b"", source))
+    plain = re.sub(rb"\bcase\b", b"_case", plain) if shell == "fish" else plain
     if plain != source:
         if reason := credential_output_reason(plain.decode(), depth + 1, shell, piped):
             return reason
@@ -1823,7 +1859,7 @@ def credential_output_reason(
             piped = _stdin_after(redirects, piped)
         if node.type == "variable_assignment":
             name = node.child_by_field_name("name")
-            if name and name.text == b"BASH_XTRACEFD":
+            if name and name.text in {b"BASH_XTRACEFD", b"fish_trace"}:
                 return _REASON
         if node.type in {"command", "declaration_command"}:
             node_words = _split_words(node)
@@ -1834,11 +1870,9 @@ def credential_output_reason(
             if shell == "fish":
                 glued = source[node.end_byte : node.end_byte + 1] == b"("
                 raw_words = fish_command_words(raw_words, _ASSIGNMENT, glued)
-            # env assignments are words rather than variable_assignment nodes.
-            if raw_words and PurePosixPath(raw_words[0]).name == "env":
-                if any(arg.startswith("BASH_XTRACEFD=") for arg in raw_words[1:]):
-                    return _REASON
             words = _unwrap(raw_words)
+            if _trace_env_operand(raw_words):
+                return _REASON
             # A later statement-level here-string overrides this command's
             # captured operand; the raw recovery below judges that one.
             span = (node.start_byte, node.end_byte, node.type)
