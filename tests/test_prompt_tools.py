@@ -395,3 +395,23 @@ def test_prompt_project_xml_escapes_project_info(tmp_path: Path):
     # Raw special chars must not appear unescaped in the project_info portion
     assert "<template>" not in content
     assert "C++ &amp; Python" in content or "&amp;" in content
+
+
+@pytest.mark.parametrize("tool_format", ["markdown", "xml"])
+def test_shell_prompt_explains_how_to_show_commands_without_running(
+    tool_format: ToolFormat,
+):
+    """Examples-as-text requests must not be run (#6545): the prompt has to say how."""
+    from gptme.tools.shell import tool as shell_tool
+
+    prompt = shell_tool.get_tool_prompt(False, tool_format)
+    assert "runs as soon as the message ends" in prompt
+    assert "do not run them afterwards" in prompt
+    assert "text" in prompt
+
+
+def test_shell_prompt_native_tool_format_unchanged():
+    """Native tool-calling has no stray-codeblock hazard; keep its schema text lean."""
+    from gptme.tools.shell import tool as shell_tool
+
+    assert "runs as soon as" not in shell_tool.get_tool_prompt(False, "tool")
