@@ -154,6 +154,42 @@ def _redirect_target(redirect: "Node", operator: str) -> int:
     return 1 if operator.startswith((">", "&>")) else 0
 
 
+def _stdin_path_source(redirect: "Node") -> int | None:
+    """The descriptor a `< path` redirect reopens, -1 if unknown, None for a file.
+
+    `/dev/stdin`, `/dev/fd/N` and `/proc/self/fd/N` name a descriptor this
+    process already holds; a path that expands or globs may name one too.
+    """
+    import posixpath
+
+    from ._credential_output import _DYNAMIC_PATH, _STDIN_PATHS, _unquoted
+
+    target = next(
+        (
+            c
+            for c in redirect.named_children
+            if c.type not in {"file_descriptor", "ERROR"}
+        ),
+        None,
+    )
+    if target is None:
+        return None
+    path = _unquoted(target)
+    if "$(" in path or "`" in path:
+        # tree-sitter reads `bash 2>&1 <<< "$(cat)"` as a `<` file redirect
+        # whose operand is the here-string text, so it is the feed itself.
+        return None
+    if _DYNAMIC_PATH.search(path):
+        return -1
+    if not path.startswith("/"):
+        return None
+    path = posixpath.normpath("/" + path.lstrip("/"))
+    if path in _STDIN_PATHS:
+        return 0
+    match = re.fullmatch(r"/(?:dev|proc/self)/fd/(\d+)", path)
+    return int(match.group(1)) if match else None
+
+
 def _last_stdin_redirect(redirects: "list[Node]") -> "Node | None":
     """The redirect that supplies stdin after all of them ran, in source order.
 
@@ -189,6 +225,10 @@ def _last_stdin_redirect(redirects: "list[Node]") -> "Node | None":
                 table[int(digits)] = None  # `<&3-` moves: the source closes
         elif operator in {"<&-", ">&-"}:
             table[target] = None
+        elif operator == "<" and (source := _stdin_path_source(redirect)) is not None:
+            # `< /dev/stdin` reopens what stdin already is, so the feed
+            # survives; `< /dev/fd/3` copies fd 3. An unknown path keeps it.
+            table[target] = table.get(source if source >= 0 else target)
         elif operator in {"<<<", "<<", "<<-", "<"}:
             table[target] = redirect
         else:  # `>`, `>>`, `<>`...: stdin (if it is fd 0) is no longer a capture
