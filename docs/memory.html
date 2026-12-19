@@ -1188,7 +1188,16 @@ directory makes <code class="docutils literal notranslate"><span class="pre">sav
 <p><code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">memory</span> <span class="pre">recall</span></code> (and the Claude Code hook) search every
 layered root, so other harnesses see the entry on their next recall.
 gptme’s session-start workspace prompt also loads the indexes of every
-existing root, within a shared 64 KB budget. Claude Code’s native
+existing root, within a shared 64 KB budget. Set
+<code class="docutils literal notranslate"><span class="pre">GPTME_MEMORY_PROMPT_BUDGET</span></code> (bytes) to lower that cap for short, narrow
+sessions, or to <code class="docutils literal notranslate"><span class="pre">0</span></code> to skip the always-on view entirely; the value can only
+lower the cap, and roots, <code class="docutils literal notranslate"><span class="pre">save</span></code> and recall are unaffected. Policy-managed
+roots keep their required selection atomic: if that view exceeds the remaining
+session budget, the root is skipped with a warning rather than partially loaded.
+Later roots can still use the remaining budget. To load a smaller managed view,
+revise its selection in <code class="docutils literal notranslate"><span class="pre">.memory-index.json</span></code>; the session cap never rewrites
+that policy or its index. Unmanaged indexes may be truncated to fit.
+Claude Code’s native
 <code class="docutils literal notranslate"><span class="pre">MEMORY.md</span></code> auto-load reads only the Claude Code root, so pass
 <code class="docutils literal notranslate"><span class="pre">--scope</span> <span class="pre">cc</span></code> when the memory must appear in Claude Code without running
 recall.</p>
