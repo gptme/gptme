@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from .app import GptmeApp
 
 from ..cli.completion import complete_model
+from ..commands.resume_prompt import ResumePromptArgs, append_cli_resume_prompt
 from ..config import setup_config_from_cli
 from ..dirs import get_logs_dir
 from ..init import init, init_logging
@@ -497,6 +498,14 @@ def main(
         # UnreadableConversationError (a ValueError): the transcript has bytes
         # but no readable rows; it was left untouched.
         raise click.ClickException(str(e)) from e
+    # A resume keeps the persisted system prompt. When -m switched the model,
+    # append a replacement prompt for the new model/tool format, as /model does.
+    if is_existing:
+        config._cli_resume_prompt = ResumePromptArgs()
+        append_cli_resume_prompt(
+            manager, model=config.chat.model, tool_format=config.chat.tool_format
+        )
+
     os.chdir(workspace_path)
 
     app = GptmeApp(

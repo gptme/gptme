@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
     from ..config import ChatConfig
     from ..message import Message
+    from ..prompts import ContextMode
     from ..tools import ToolFormat
 
 
@@ -75,6 +76,8 @@ def _replacement_prompt(
     model: str,
     tool_format: "ToolFormat",
     previous_messages: "Iterable[Message]",
+    context_mode: "ContextMode | None" = None,
+    context_include: list[str] | None = None,
 ) -> list["Message"]:
     """Generate a replacement startup prompt after runtime configuration changes."""
     from ..config import (  # fmt: skip
@@ -108,6 +111,8 @@ def _replacement_prompt(
         workspace=chat_config.workspace,
         agent_path=chat_config.agent,
         profile=profile,
+        context_mode=context_mode,
+        context_include=context_include,
         prompt_generation=uuid4().hex,
         previous_messages=previous_messages,
     )
