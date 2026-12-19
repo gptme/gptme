@@ -1273,6 +1273,11 @@ def test_captured_stdin_used_as_data_is_allowed(command):
         'echo env | bash <<< "$(cat)" 3<&0 <&3',
         'echo env | bash <<< "$(cat)" 3<&0 0<&3',
         'echo env | bash <<< "$(cat)" 3<&0 <&3-',
+        # A quoted or expanded source is still a descriptor copy.
+        'echo env | bash <<< "$(cat)" 0>&"0"',
+        'echo env | bash <<< "$(cat)" 3<&0 <&"3"',
+        'echo env | bash <<< "$(cat)" 3<&0 <&\\3',
+        'echo env | bash <<< "$(cat)" 3<&0 <&$fd',
         # fd 3 kept the here-string while stdin was closed or replaced.
         'echo env | bash <<< "$(cat)" 3<&0 <&- <&3',
         'echo env | bash <<< "$(cat)" 3<&0 </dev/null <&3',
