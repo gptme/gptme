@@ -3,20 +3,9 @@ name: Build
 on:
   push:
     branches: [ master ]
-    # Same inputs as PRs (below): docs-, test- and workflow-only commits would
-    # rebuild identical Docker images and binaries.
-    paths:
-      - 'gptme/**'
-      - 'webui/**'
-      - 'scripts/**'
-      - 'media/**'
-      - 'pyproject.toml'
-      - 'uv.lock'
-      - 'README.md'
-      - 'Makefile'
-      - '.dockerignore'
-      - '*.spec'
-      - '.github/workflows/build.yml'
+    # No `paths` on master pushes: release.yml judges only the runs on the release
+    # commit itself, and a path-filtered workflow creates no run at all, so an
+    # earlier commit's failure here would go unseen at a later docs-only HEAD.
   pull_request:
     # Stacked PRs target feature branches before their base lands on master.
     branches: [ master, 'feat/*' ]

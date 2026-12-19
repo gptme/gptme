@@ -3,24 +3,9 @@ name: WebUI
 on:
   push:
     branches: [ master ]
-    # The post-merge build/e2e/deploy runs on web UI changes and on any gptme/
-    # change (the e2e drives the real server and tools); docs-, test-, site- and
-    # workflow-only commits skip it. The e2e's stable-pass gate diffs against the
-    # last successful push run, so skipped commits don't hide a change.
-    paths:
-      - 'webui/**'
-      # webui/src/utils/audio.ts bundles the chime from media/
-      - 'media/chime.wav'
-      - 'gptme/**'
-      - 'pyproject.toml'
-      - 'uv.lock'
-      - 'Makefile'
-      - 'scripts/validate_release_package.py'
-      # the push-only deploy job's post-deploy smoke test
-      - 'scripts/verify_cloudflare_pages_deep_links.py'
-      - '.github/workflows/webui.yml'
-      - '.github/workflows/webui-visual-diff.yml'
-      - '.github/scripts/diff-screenshots.sh'
+    # No `paths` on master pushes: release.yml judges only the runs on the release
+    # commit itself, and a path-filtered workflow creates no run at all, so an
+    # earlier commit's failure here would go unseen at a later docs-only HEAD.
   pull_request:
     branches: [ master, 'dev/*' ]
     paths:
