@@ -167,6 +167,35 @@ class TestFailureSummaries:
         )
         assert failure_summaries(msgs) == []
 
+    def test_timeout_header_inside_stdout_is_ignored(self) -> None:
+        # `cat` of a gptme log that quotes a timeout header: the header sits
+        # inside the stdout fence, so it is output rather than a new result.
+        msgs = _convo(
+            _result(
+                "Ran command: `cat session.log`\n\n"
+                "```stdout\nCommand timed out (after 5s)\n```\n",
+            )
+        )
+        assert failure_summaries(msgs) == []
+
+    def test_quoted_ran_command_return_code_inside_stdout_is_ignored(self) -> None:
+        msgs = _convo(
+            _result(
+                "Ran command: `cat session.log`\n\n"
+                "```stdout\nRan command: `false`\n\nReturn code: 2\n```\n",
+            )
+        )
+        assert failure_summaries(msgs) == []
+
+    def test_real_timeout_after_fenced_result_is_still_reported(self) -> None:
+        msgs = _convo(
+            _result(
+                "Ran command: `echo hi`\n\n```stdout\nhi\n```\n\n"
+                "Command timed out (after 5s)\n",
+            )
+        )
+        assert failure_summaries(msgs) == ["Command timed out (after 5s)"]
+
     def test_patch_error_quoted_in_stdout_is_ignored(self) -> None:
         msgs = _convo(
             _result(

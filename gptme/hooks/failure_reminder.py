@@ -32,9 +32,8 @@ _MAX_LINE = 160
 _RETURN_CODE_RE = re.compile(r"^Return code: (-?\d+)\s*$", re.MULTILINE)
 _OPEN_FENCE_RE = re.compile(r"^(`{3,})([^`\r\n]*)$")
 _CLOSE_FENCE_RE = re.compile(r"^(`{3,})[ \t]*$")
-_SHELL_BLOCK_RE = re.compile(
-    r"(?=^(?:Ran (?:allowlisted )?command|Command (?:timed out|killed|interrupted)))",
-    re.MULTILINE,
+_SHELL_HEADER_RE = re.compile(
+    r"(?:Ran (?:allowlisted )?command|Command (?:timed out|killed|interrupted))"
 )
 # Headers shell.py prints when the process did not exit on its own. These
 # results carry no "Return code:" line, so the header itself is the failure.
@@ -90,7 +89,7 @@ def _is_tool_result(msg: Message) -> bool:
     content = msg.content or ""
     return (
         "Ran command" in content
-        or _SHELL_BLOCK_RE.search(content) is not None
+        or bool(_iter_shell_blocks(content))
         or "Error during execution" in content
         or "Error executing tool" in content
         or "Atomic patch aborted:" in content
@@ -239,11 +238,35 @@ def _shell_return_code(block: str) -> int | None:
 
 
 def _iter_shell_blocks(content: str) -> list[str]:
-    parts = _SHELL_BLOCK_RE.split(content)
+    """Split merged results at shell headers that sit outside a fenced block.
+
+    A header-looking line inside a command's ``stdout`` fence is output (``cat``
+    of a gptme log), not a new result, so it must not start a block.
+    """
+    parts: list[list[str]] = []
+    fence_len = 0
+    for line in content.splitlines(keepends=True):
+        stripped = line.rstrip("\r\n")
+        if fence_len:
+            close = _CLOSE_FENCE_RE.match(stripped)
+            if close and len(close.group(1)) >= fence_len:
+                fence_len = 0
+        else:
+            open_m = _OPEN_FENCE_RE.match(stripped)
+            if open_m:
+                fence_len = len(open_m.group(1))
+            elif _SHELL_HEADER_RE.match(stripped) or not parts:
+                parts.append([])
+        if parts:
+            parts[-1].append(line)
     return [
-        part
+        "".join(part)
         for part in parts
-        if part.lstrip().startswith("Ran ") or _TERMINATED_RE.match(part.lstrip())
+        if part
+        and (
+            part[0].lstrip().startswith("Ran ")
+            or _TERMINATED_RE.match(part[0].lstrip())
+        )
     ]
 
 
