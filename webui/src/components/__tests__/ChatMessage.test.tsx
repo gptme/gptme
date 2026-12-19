@@ -228,6 +228,31 @@ describe('ChatMessage', () => {
     expect(outer!.textContent).not.toContain('After the report.');
   });
 
+  it('keeps an earlier block the user opened when a later nested fence widens', async () => {
+    const head = 'Ran it:\n```shell\nls -la\n```\n\nReport:\n```markdown\n# Title\n';
+    const message$ = observable<StreamingMessage>({
+      role: 'assistant',
+      content: head,
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    const shell = () =>
+      [...view.container.querySelectorAll('details')].find((el) =>
+        el.textContent?.includes('ls -la')
+      );
+    expect(shell()).toBeDefined();
+    const opened = !shell()!.open;
+    act(() => {
+      shell()!.open = opened;
+    });
+    act(() => message$.content.set(head + '```python\nprint(1)\n```\nend\n```\n'));
+    act(() => message$.isComplete.set(true));
+    await waitFor(() => expect(view.container).toHaveTextContent('print(1)'));
+    expect(shell()!.open).toBe(opened);
+  });
+
   it('renders native calls collapsed from the first argument and streams their payload', async () => {
     const message$ = observable<StreamingMessage>({
       role: 'assistant',

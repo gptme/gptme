@@ -404,6 +404,21 @@ const ChatMessageComponent: FC<Props> = ({
       previousContent$.set('');
       previousProcessed$.set('');
       if (contentRef.current) {
+        // A widening rebuild changes fence lines only, so everything before the
+        // first changed line renders the same blocks again. Keep the user's
+        // open/collapsed choices for those instead of resetting to defaults.
+        let stablePrefix = 0;
+        let openStates: boolean[] = [];
+        if (content.startsWith(previousContent)) {
+          let diff = 0;
+          while (
+            diff < previousProcessed.length &&
+            processedContent[diff] === previousProcessed[diff]
+          )
+            diff++;
+          stablePrefix = processedContent.lastIndexOf('\n', diff - 1) + 1;
+          openStates = Array.from(contentRef.current.querySelectorAll('details'), (el) => el.open);
+        }
         contentRef.current.innerHTML = '';
         const renderer = customRenderer(
           contentRef.current,
@@ -414,7 +429,15 @@ const ChatMessageComponent: FC<Props> = ({
         renderer$.set(ObservableHint.opaque(renderer));
         const newParser = smd.parser(renderer);
         parser$.set(ObservableHint.opaque(newParser));
-        smd.parser_write(newParser, processedContent);
+        if (stablePrefix > 0) {
+          smd.parser_write(newParser, processedContent.slice(0, stablePrefix));
+          contentRef.current.querySelectorAll('details').forEach((el, i) => {
+            if (i < openStates.length) el.open = openStates[i];
+          });
+          smd.parser_write(newParser, processedContent.slice(stablePrefix));
+        } else {
+          smd.parser_write(newParser, processedContent);
+        }
         if (!('isComplete' in message) || message.isComplete) {
           smd.parser_end(newParser);
           renderer$.set(null);
