@@ -90,16 +90,22 @@ _ANSI_C_ESCAPES = {
     "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
 }  # fmt: skip
 _ANSI_C_ESCAPE = re.compile(
-    r"\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|(.))",
+    r"\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|c(.)|(.))",
     re.DOTALL,
 )
 
 
 def _decode_ansi_c(body: str) -> str:
-    """The text bash makes of `$'body'`, e.g. `\\'` is a quote character."""
+    """The text bash makes of `$'body'`, e.g. `\\'` is a quote character.
+
+    Bash keeps the result as a C string: it stops at the first NUL, whether
+    that came from `\\x00`, `\\0`, `\\u0000` or `\\c@`.
+    """
 
     def one(m: "re.Match[str]") -> str:
-        hex_, u4, u8, octal, other = m.groups()
+        hex_, u4, u8, octal, control, other = m.groups()
+        if control is not None:
+            return "\x7f" if control == "?" else chr(ord(control) & 0x1F)
         if other is not None:
             return _ANSI_C_ESCAPES.get(other, m.group(0))
         try:
@@ -111,7 +117,7 @@ def _decode_ansi_c(body: str) -> str:
         except (ValueError, OverflowError):
             return m.group(0)
 
-    return _ANSI_C_ESCAPE.sub(one, body)
+    return _ANSI_C_ESCAPE.sub(one, body).split("\0", 1)[0]
 
 
 def _ansi_c_nodes(node: "Node") -> list["Node"]:

@@ -78,3 +78,21 @@ def test_ansi_c_quoted_quote_in_a_harmless_command_is_allowed(command):
 )
 def test_ansi_c_in_leading_assignment_does_not_hide_the_command(command):
     assert credential_output_reason(command) is not None
+
+
+# Bash cuts a `$'..'` word at the first NUL, so `$'/dev/stdin\x00'` is
+# `/dev/stdin`. The trailing `$'\''` forces the decode path.
+@pytest.mark.parametrize(
+    "nul",
+    ["\\x00", "\\0", "\\000", "\\u0000", "\\U00000000", "\\c@"],
+)
+def test_ansi_c_nul_still_reads_the_stdin_path(nul):
+    command = f"echo env | bash $'/dev/stdin{nul}ignored' $'\\''"
+    assert credential_output_reason(command) is not None
+
+
+def test_ansi_c_control_escape_decodes_as_bash_does():
+    from gptme.hooks._credential_words import _decode_ansi_c
+
+    assert _decode_ansi_c(r"a\cAb\ca\c?") == "a\x01b\x01\x7f"
+    assert _decode_ansi_c(r"/dev/stdin\c@junk") == "/dev/stdin"
