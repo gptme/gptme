@@ -234,6 +234,7 @@ Control lesson behavior with these variables:
     export GPTME_LESSONS_MAX_PER_TURN=8
 
     # Use hybrid keyword + semantic matching (default: false)
+    # Without sentence-transformers installed, BM25 text scoring replaces embeddings
     export GPTME_LESSONS_USE_HYBRID=true
 
     # Also match keyworded memory entries (default: true); see :doc:`memory`

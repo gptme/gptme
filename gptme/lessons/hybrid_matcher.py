@@ -177,6 +177,7 @@ def _build_bm25_index(lessons: list["Lesson"]) -> dict:
             df[term] = df.get(term, 0) + 1
 
     return {
+        "lessons": list(lessons),
         "corpus": corpus,
         "doc_sets": doc_sets,
         "df": df,
@@ -466,10 +467,9 @@ class HybridLessonMatcher(LessonMatcher):
         self._lesson_embed_cache: dict[str, Any] = {}
 
         # BM25 index cache — used as semantic fallback when embeddings are
-        # unavailable.  Keyed on the tuple of lesson paths so it rebuilds
-        # automatically when the lesson set changes.
+        # unavailable.  Holds the lessons it was built from, so it rebuilds
+        # automatically when the lesson set or a lesson's content changes.
         self._bm25_index: dict | None = None
-        self._bm25_index_key: tuple[str, ...] = ()
 
     def match(
         self, lessons: list[Lesson], context: MatchContext, threshold: float = 0.0
@@ -523,12 +523,15 @@ class HybridLessonMatcher(LessonMatcher):
         return filtered[: self.config.max_lessons]
 
     def _get_bm25_index(self, lessons: list[Lesson]) -> dict:
-        """Return a cached BM25 index, rebuilding when the lesson set changes."""
-        key = tuple(str(lesson.path) for lesson in lessons)
-        if self._bm25_index is None or key != self._bm25_index_key:
-            self._bm25_index = _build_bm25_index(lessons)
-            self._bm25_index_key = key
-        return self._bm25_index
+        """Return a cached BM25 index, rebuilding when the lessons change.
+
+        Works on a local reference: sessions on other threads may share this
+        matcher and replace the cached index at any time.
+        """
+        index = self._bm25_index
+        if index is None or index["lessons"] != lessons:
+            index = self._bm25_index = _build_bm25_index(lessons)
+        return index
 
     def _match_with_bm25(
         self,

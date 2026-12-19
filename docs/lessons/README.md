@@ -67,6 +67,7 @@ export GPTME_LESSONS_AUTO_INCLUDE=false
 export GPTME_LESSONS_MAX_SESSION=10
 
 # Use hybrid keyword + semantic matching (default: false)
+# Without sentence-transformers installed, BM25 text scoring replaces embeddings
 export GPTME_LESSONS_USE_HYBRID=true
 
 

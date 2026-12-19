@@ -12,13 +12,14 @@ Commands provided:
 - ``/lesson refresh`` - Reload lessons from disk
 """
 
+import functools
 import hashlib
-import importlib
 import json
 import logging
 import os
 import re
 import stat
+import sys
 import uuid
 from collections.abc import Generator
 from contextvars import ContextVar
@@ -92,21 +93,16 @@ def _is_holdout_lesson(lesson: "Lesson", holdout_lessons: set[str]) -> bool:
     return False
 
 
-def _get_ace_components() -> tuple[type | None, type | None]:
-    """Lazily import ACE components when needed.
+@functools.cache
+def _get_hybrid_matcher() -> LessonMatcher:
+    """Process-wide hybrid matcher, so the embedding model loads only once.
 
-    Returns:
-        Tuple of (LessonEmbedder class, GptmeHybridMatcher class), or (None, None) if unavailable.
+    ``max_lessons`` is lifted because the hook applies its own session and
+    per-turn limits after dropping lessons that are already in the log.
     """
-    try:
-        _embedder_mod = importlib.import_module("ace.embedder")
-        _integration_mod = importlib.import_module("ace.gptme_integration")
-        LessonEmbedder = _embedder_mod.LessonEmbedder
-        GptmeHybridMatcher = _integration_mod.GptmeHybridMatcher
-        return LessonEmbedder, GptmeHybridMatcher
-    except (ImportError, AttributeError):
-        logger.debug("ACE not available - sentence-transformers not installed")
-        return None, None
+    from ..lessons.hybrid_matcher import HybridConfig, HybridLessonMatcher
+
+    return HybridLessonMatcher(HybridConfig(max_lessons=sys.maxsize))
 
 
 # Context-local storage for lesson index
@@ -620,46 +616,7 @@ def _auto_include_lessons(
     # Get lesson index and find matching lessons
     index = _get_lesson_index()
 
-    # Choose matcher based on configuration
-    if use_hybrid:
-        # Only import ACE when explicitly requested
-        LessonEmbedder, GptmeHybridMatcher = _get_ace_components()
-
-        if LessonEmbedder is not None and GptmeHybridMatcher is not None:
-            logger.info("Using ACE hybrid lesson matching")
-            # Initialize embedder with lesson directories from LessonIndex
-            lesson_dirs = index.lesson_dirs
-
-            # Use first lesson directory for embedder (typically workspace lessons)
-            # Embeddings stored in .gptme/embeddings/lessons/
-            embeddings_dir = current_workspace() / ".gptme" / "embeddings" / "lessons"
-
-            try:
-                embedder = LessonEmbedder(
-                    lessons_dir=lesson_dirs[0]
-                    if lesson_dirs
-                    else current_workspace() / "lessons",
-                    embeddings_dir=embeddings_dir,
-                )
-                logger.info(
-                    f"Initialized ACE embedder with lessons_dir={lesson_dirs[0] if lesson_dirs else 'lessons'}"
-                )
-                matcher = GptmeHybridMatcher(embedder=embedder)
-            except Exception as e:
-                logger.warning(
-                    f"Failed to initialize embedder: {e}. Falling back to keyword matching."
-                )
-                # Fall back to keyword-only (not hybrid with None embedder)
-                matcher = LessonMatcher()
-        else:
-            logger.warning(
-                "Hybrid matching requested but ACE not available "
-                "(install sentence-transformers), falling back to keyword-only"
-            )
-            matcher = LessonMatcher()
-    else:
-        logger.debug("Using keyword-only lesson matcher")
-        matcher = LessonMatcher()
+    matcher = _get_hybrid_matcher() if use_hybrid else LessonMatcher()
 
     # Match lessons, plus keyworded memories, against context
     workspace = getattr(manager, "workspace", None)
