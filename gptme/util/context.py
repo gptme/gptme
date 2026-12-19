@@ -281,8 +281,12 @@ def use_fresh_context() -> bool:
     """
     config = get_config()
 
-    # Check new unified config first
-    if config.project and config.project.context:
+    # Check new unified config first — only when the project explicitly
+    # declared [context].enabled (or set enabled=True programmatically),
+    # so a gptme.toml without [context] does not shadow GPTME_FRESH.
+    if config.project and (
+        config.project.context._enabled_declared or config.project.context.enabled
+    ):
         return config.project.context.enabled
 
     # Backward compatibility: check GPTME_FRESH env var

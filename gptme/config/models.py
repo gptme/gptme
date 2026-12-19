@@ -6,7 +6,7 @@ including their serialization helpers (from_dict, to_dict, merge).
 
 import logging
 import re
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import MISSING, asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
@@ -261,6 +261,7 @@ class MCPConfig:
     # configs are explicit, including merged configs returned by Config.mcp.
     enabled_declared: bool = field(default=True, repr=False, compare=False)
     auto_start_declared: bool = field(default=True, repr=False, compare=False)
+    servers_declared: bool = field(default=True, repr=False, compare=False)
 
     def to_dict(self) -> dict:
         """Serialize only the on-disk ``[mcp]`` schema.
@@ -281,6 +282,7 @@ class MCPConfig:
         """Create a MCPConfig instance from a dictionary. Warns about unknown keys."""
         enabled_declared = "enabled" in doc
         auto_start_declared = "auto_start" in doc
+        servers_declared = "servers" in doc
         enabled = doc.pop("enabled", False)
         auto_start = doc.pop("auto_start", False)
         raw_servers = doc.pop("servers", [])
@@ -302,6 +304,7 @@ class MCPConfig:
             servers=servers,
             enabled_declared=enabled_declared,
             auto_start_declared=auto_start_declared,
+            servers_declared=servers_declared,
         )
 
 
@@ -779,6 +782,108 @@ class SubagentConfig:
     """
 
 
+# Raw project-config keys (top level, or inside a [prompt] table) and the
+# ProjectConfig field each one sets.
+_PROJECT_KEY_FIELDS = {
+    "system": "system",
+    "base_prompt": "base_prompt",
+    "files": "files",
+    "exclude": "exclude",
+    "context_cmd": "context_cmd",
+    "hooks": "hooks",
+    "rag": "rag",
+    "agent": "agent",
+    "lessons": "lessons",
+    "context": "context",
+    "context_selector": "context",
+    "plugins": "plugins",
+    "plugin": "plugin",
+    "env": "env",
+    "mcp": "mcp",
+    "subagent": "subagent",
+    "shell": "shell",
+    "settings": "settings",
+}
+# Fields that hold a table of keys of their own, as opposed to a plain value.
+_SECTION_FIELDS = (
+    "hooks",
+    "rag",
+    "agent",
+    "lessons",
+    "context",
+    "plugins",
+    "plugin",
+    "env",
+    "mcp",
+    "subagent",
+    "shell",
+    "settings",
+)
+_PROMPT_SECTION_FIELDS = (
+    "prompt",
+    "system",
+    "base_prompt",
+    "files",
+    "exclude",
+    "context_cmd",
+)
+
+
+def _explicit_project_fields(config_data: dict) -> frozenset[str]:
+    """ProjectConfig fields that ``config_data`` sets, mirroring ``from_dict``."""
+    explicit: set[str] = set()
+    prompt_data = config_data.get("prompt")
+    if isinstance(prompt_data, dict):
+        # A [prompt] table owns these keys; from_dict ignores top-level copies.
+        explicit.update(
+            k for k in _PROMPT_SECTION_FIELDS if prompt_data.get(k) is not None
+        )
+        flat_prompt_keys = set(_PROMPT_SECTION_FIELDS)
+    else:
+        if prompt_data is not None:
+            explicit.add("prompt")
+        flat_prompt_keys = set()
+    explicit.update(
+        name
+        for key, name in _PROJECT_KEY_FIELDS.items()
+        if config_data.get(key) is not None and key not in flat_prompt_keys
+    )
+    # An empty section table (``mcp = {}``, ``hooks = {}``) declares no key:
+    # from_dict builds plain defaults for it, which must not clear the
+    # inherited section.
+    for section in _SECTION_FIELDS:
+        if not any(
+            config_data.get(key)
+            for key, name in _PROJECT_KEY_FIELDS.items()
+            if name == section
+        ):
+            explicit.discard(section)
+    return frozenset(explicit)
+
+
+def _merge_mcp(base: MCPConfig | None, override: MCPConfig | None) -> MCPConfig | None:
+    """Layer ``override`` over ``base`` per key, honouring the declared flags.
+
+    A key the override did not declare (``enabled``, ``auto_start``) inherits
+    from ``base``; replacing the whole object would leave it undeclared, so the
+    written ``gptme.toml`` would omit it and read back as ``False``. Servers
+    come from the override when it declares ``servers`` (even an empty list,
+    which clears them), else from ``base``.
+    """
+    if base is None or override is None:
+        return override
+    return MCPConfig(
+        enabled=override.enabled if override.enabled_declared else base.enabled,
+        auto_start=(
+            override.auto_start if override.auto_start_declared else base.auto_start
+        ),
+        servers=override.servers if override.servers_declared else base.servers,
+        enabled_declared=base.enabled_declared or override.enabled_declared,
+        auto_start_declared=base.auto_start_declared or override.auto_start_declared,
+        servers_declared=base.servers_declared or override.servers_declared,
+    )
+
+
 @dataclass
 class ProjectConfig:
     """Project-level configuration, such as which files to include in the context by default.
@@ -824,10 +929,16 @@ class ProjectConfig:
     _untrusted_original: "ProjectConfig | None" = field(
         default=None, repr=False, compare=False
     )
+    # Fields the source dict set explicitly (from_dict only). merge() uses it to
+    # tell an explicit reset (``hooks.scripts = []``) from an omitted section.
+    _explicit_fields: frozenset[str] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     @classmethod
     def from_dict(cls, config_data: dict, workspace: Path | None = None) -> Self:
         """Create a ProjectConfig instance from a dictionary. Warns about unknown keys."""
+        explicit_fields = _explicit_project_fields(config_data)
         # Support new "prompt" section or old-style base_prompt + files + context_cmd
         prompt_data = config_data.pop("prompt", None)
         system: str | None = None
@@ -835,26 +946,31 @@ class ProjectConfig:
             # New format: [prompt] section with nested values
             prompt = prompt_data.pop("prompt", None)
             system = prompt_data.pop("system", None)
-            if system is not None and (
-                not isinstance(system, str)
-                or system not in VALID_PROJECT_SYSTEM_PROMPTS
-            ):
-                valid = ", ".join(sorted(VALID_PROJECT_SYSTEM_PROMPTS))
-                raise ValueError(f"prompt.system must be one of: {valid}")
             base_prompt = prompt_data.pop("base_prompt", None)
             files = _require_str_list("prompt.files", prompt_data.pop("files", None))
             exclude = _require_str_list(
                 "prompt.exclude", prompt_data.pop("exclude", [])
             )
             context_cmd = prompt_data.pop("context_cmd", None)
+            if prompt_data:
+                logger.warning(
+                    f"Unknown keys in prompt config: {list(prompt_data)} (ignored)"
+                )
         else:
             # Old format: flat structure, prompt_data contains the prompt string
             prompt = prompt_data
+            # to_dict() writes system and exclude at the top level, so read them back here
+            system = config_data.pop("system", None)
             base_prompt = config_data.pop("base_prompt", None)
             files = _require_str_list("files", config_data.pop("files", None))
-            # to_dict() writes exclude at the top level, so read it back here
             exclude = _require_str_list("exclude", config_data.pop("exclude", []))
             context_cmd = config_data.pop("context_cmd", None)
+
+        if system is not None and (
+            not isinstance(system, str) or system not in VALID_PROJECT_SYSTEM_PROMPTS
+        ):
+            valid = ", ".join(sorted(VALID_PROJECT_SYSTEM_PROMPTS))
+            raise ValueError(f"prompt.system must be one of: {valid}")
 
         hooks_data = _pop_object_section(config_data, "hooks")
         script_hooks_data = hooks_data.pop("scripts", [])
@@ -886,8 +1002,12 @@ class ProjectConfig:
 
         lessons_data = _pop_object_section(config_data, "lessons")
         lessons = LessonsConfig(
-            dirs=_require_str_list("lessons.dirs", lessons_data.get("dirs", []))
+            dirs=_require_str_list("lessons.dirs", lessons_data.pop("dirs", []))
         )
+        if lessons_data:
+            logger.warning(
+                f"Unknown keys in lessons config: {list(lessons_data)} (ignored)"
+            )
 
         # Handle unified context config (replaces GPTME_FRESH + context_selector)
         # Support both old and new config formats for backward compatibility
@@ -908,11 +1028,15 @@ class ProjectConfig:
 
         plugins_data = _pop_object_section(config_data, "plugins")
         plugins = PluginsConfig(
-            paths=_require_str_list("plugins.paths", plugins_data.get("paths", [])),
+            paths=_require_str_list("plugins.paths", plugins_data.pop("paths", [])),
             enabled=_require_str_list(
-                "plugins.enabled", plugins_data.get("enabled", [])
+                "plugins.enabled", plugins_data.pop("enabled", [])
             ),
         )
+        if plugins_data:
+            logger.warning(
+                f"Unknown keys in plugins config: {list(plugins_data)} (ignored)"
+            )
         env_source = (
             path_with_tilde(workspace / "gptme.toml")
             if workspace is not None
@@ -978,11 +1102,49 @@ class ProjectConfig:
             subagent=subagent,
             shell=shell,
             settings=settings,
+            _explicit_fields=explicit_fields,
         )
 
     def merge(self, other: Self) -> Self:
-        """Merge another ProjectConfig into this one."""
-        merged = replace(self, **dict(other.to_dict().items()))
+        """Merge another ProjectConfig into this one.
+
+        Fields ``other`` sets override this config's value; the rest are kept.
+        For a config parsed by ``from_dict`` "sets" means the source dict named
+        the field with a non-null value. An explicit empty or default value
+        (``hooks.scripts = []``) clears the inherited one. For a config built
+        in code, which carries no
+        presence record, it means the value differs from the default. Values stay
+        typed: merging through ``to_dict()`` turned nested configs such as
+        ``agent`` into plain dicts and replaced every field of ``self`` with
+        ``other``'s defaults.
+        """
+        explicit = other._explicit_fields
+        overrides: dict[str, Any] = {}
+        for f in fields(other):
+            if not f.init or f.name.startswith("_"):
+                continue
+            value = getattr(other, f.name)
+            if explicit is not None:
+                if f.name in explicit:
+                    overrides[f.name] = (
+                        _merge_mcp(self.mcp, value) if f.name == "mcp" else value
+                    )
+                continue
+            default = (
+                f.default_factory() if f.default_factory is not MISSING else f.default
+            )
+            if value != default:
+                overrides[f.name] = value
+        merged = replace(self, **overrides)
+        # Keep the base's presence record through a merge with a code-built
+        # config, adding the fields that merge overrode, so a later merge still
+        # sees an explicit clear (``exclude = []``) as an override.
+        merged._explicit_fields = (
+            self._explicit_fields
+            | (explicit if explicit is not None else overrides.keys())
+            if self._explicit_fields is not None
+            else None
+        )
         # ``to_dict`` skips private fields, so the withheld source pointer would
         # be dropped and a withheld config would look like its own full config
         # (the trust prompt would then disclose only the shell surfaces).
@@ -993,31 +1155,51 @@ class ProjectConfig:
         return merged
 
     def to_dict(self) -> dict:
-        """Convert ProjectConfig to a dictionary. Returns a dict with non-'mcp' and non-'env' keys nested under a 'project' key, and 'env' and 'mcp' as top-level keys."""
+        """Convert ProjectConfig to a sparse dictionary, omitting fields at their dataclass defaults."""
 
-        # Custom function to handle Path objects during serialization
+        # Custom function to handle Path objects and skip private fields during serialization
         def _dict_factory(items):
             result = {}
             for key, value in items:
+                if key.startswith("_"):
+                    continue
                 if isinstance(value, Path):
                     result[key] = str(path_with_tilde(value))
                 else:
                     result[key] = value
             return result
 
-        # Convert to dict and remove None values (including in nested dicts), using custom dict factory to handle Path objects
+        # Remove None values (including in nested dicts)
         def remove_none_values(d):
             if not isinstance(d, dict):
                 return d
             return {k: remove_none_values(v) for k, v in d.items() if v is not None}
 
-        config_dict = remove_none_values(
-            {
-                k: v
-                for k, v in asdict(self, dict_factory=_dict_factory).items()
-                if not k.startswith("_")
-            }
-        )
+        defaults = type(self)()
+        raw = asdict(self, dict_factory=_dict_factory)
+        config_dict: dict = {}
+        for f in fields(self):
+            name = f.name
+            if name.startswith("_") or name == "mcp":
+                continue
+            val = getattr(self, name)
+            default_val = getattr(defaults, name)
+            if name == "context":
+                if val == default_val:
+                    if val._enabled_declared:
+                        config_dict["context"] = {"enabled": val.enabled}
+                    continue
+                context_dict = remove_none_values(raw[name])
+                # An undeclared, disabled `enabled` must stay absent: writing it
+                # makes the reloaded config look declared and shadow GPTME_FRESH.
+                if not val._enabled_declared and not val.enabled:
+                    context_dict.pop("enabled", None)
+                config_dict[name] = context_dict
+                continue
+            if val is None or val == default_val:
+                continue
+            config_dict[name] = remove_none_values(raw[name])
+
         if self.mcp is not None:
             config_dict["mcp"] = self.mcp.to_dict()
 

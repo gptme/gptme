@@ -79,6 +79,10 @@ class ContextConfig:
     # Set 0 to disable (checkpoint only, no recent tail).
     keep_recent_tokens: int = 20_000
 
+    # Tracks whether ``enabled`` was explicitly declared in TOML so an absent
+    # [context] section in gptme.toml does not shadow GPTME_FRESH.
+    _enabled_declared: bool = field(default=False, repr=False, compare=False)
+
     @classmethod
     def from_dict(cls, config_dict: dict[str, Any]) -> "ContextConfig":
         """Create config from dictionary (typically from gptme.toml).
@@ -125,4 +129,5 @@ class ContextConfig:
             budget=budget,
             compact_instructions=config_dict.get("compact_instructions"),
             keep_recent_tokens=keep_recent,
+            _enabled_declared="enabled" in config_dict,
         )
