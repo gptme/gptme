@@ -113,6 +113,10 @@ def test_fish_function_header_scan_is_not_quadratic() -> None:
         ("export ROOT=(dirname (status filename)) B=1", False),
         ("export FOO=1\necho (date)", False),
         ("export FOO=1 && echo (date)", False),
+        # An `export` inside a substitution is its own command.
+        ("export A=(export (echo fish_trace)=1)", True),
+        ('export A=(echo "export (x)=1")', True),
+        ("export A=(export B=(x)) C=(y)", False),
     ],
 )
 def test_fish_export_computed_name_scan_tracks_value_parentheses(
@@ -131,4 +135,25 @@ def test_fish_export_scan_is_not_quadratic_over_repeated_export_words() -> None:
 
     start = time.monotonic()
     assert _fish_export_names_computed("export a " * 20_000) is False
+    assert time.monotonic() - start < 2
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "export A=(x) ",  # greptile/ai-review: every pass sets nested
+        "export A=(export B=(x)) ",
+        'export A=("export B=(x)") ',
+    ],
+)
+def test_fish_export_scan_is_not_quadratic_with_parenthesized_values(
+    unit: str,
+) -> None:
+    import time
+
+    from gptme.hooks._credential_shells import _fish_export_names_computed
+
+    start = time.monotonic()
+    # The nested shapes may fail closed; they must still return quickly.
+    _fish_export_names_computed(unit * 20_000)
     assert time.monotonic() - start < 2

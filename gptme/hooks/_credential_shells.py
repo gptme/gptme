@@ -352,12 +352,23 @@ def _fish_export_names_computed(source: str) -> bool:
     at depth zero, so a later `(date)` substitution is not read as a name.
     """
     pos = 0
-    while m := _FISH_EXPORT.search(source, pos):
-        i, depth, in_value, nested = m.end(), 0, False, False
+    inner: list[int] = []  # `export` words found inside a substitution
+    budget = 4 * len(source) + 4096  # nested exports can still rewalk the tail
+    while True:
+        if inner:
+            i = inner.pop()
+        elif m := _FISH_EXPORT.search(source, pos):
+            i = pos = m.end()
+        else:
+            return False
+        start, depth, in_value = i, 0, False
         while i < len(source):
             c = source[i]
             if c in "'\"":
-                i = _skip_fish_quote(source, i)
+                j = _skip_fish_quote(source, i)
+                if depth:
+                    inner.extend(mm.end() for mm in _FISH_EXPORT.finditer(source, i, j))
+                i = j
                 continue
             if c == "\\":
                 i += 2
@@ -371,16 +382,20 @@ def _fish_export_names_computed(source: str) -> bool:
                     in_value = True
                 elif c == "(" and not in_value:
                     return True
+            elif c == "e" and (mm := _FISH_EXPORT.match(source, i)):
+                inner.append(mm.end())
             if c == "(":
                 depth += 1
-                nested = True
             elif c == ")":
                 depth = max(0, depth - 1)
             i += 1
-        # Resume after this command so a run of `export` words is linear. A
-        # substitution may hold its own `export`: rescan inside it instead.
-        pos = m.end() if nested else i
-    return False
+        # An `export` word at depth zero was already read by this walk with the
+        # same state a fresh walk starts in, so a run of them is linear. One
+        # inside a substitution is its own command: walk it from `inner`.
+        pos = max(pos, i)
+        budget -= i - start
+        if budget < 0:
+            return True  # fail closed on pathological nesting
 
 
 def _fish_function_headers(source: str) -> list[str]:
