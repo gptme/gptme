@@ -1,6 +1,11 @@
 import { test, expect, type Page } from '@playwright/test';
 
 const TARGET_SENTENCE = 'Collapsible sections for code and thinking';
+// Visible band (viewport-relative px) the tracked sentence must sit in before the source opens.
+const ANCHOR_BAND_MIN_Y = 150;
+const ANCHOR_BAND_MAX_Y = 550;
+// A no-pause run must click well before the 500ms pause variants settle.
+const NO_PAUSE_MAX_WHEEL_TO_CLICK_MS = 500;
 const EDITABLE_TARGET = 'Track this exact sentence across opening and closing the source tab.';
 
 async function findTextRangeY(page: Page, phrase: string): Promise<number | null> {
@@ -56,13 +61,23 @@ async function wheelToPhrase(page: Page, phrase: string): Promise<number> {
   let wheelAt = Date.now();
   for (let i = 0; i < 40; i++) {
     const y = await findTextRangeY(page, phrase);
-    if (y !== null && y >= 150 && y <= 550) break;
-    const delta = y === null || y < 150 ? -200 : 200;
+    if (y !== null && y >= ANCHOR_BAND_MIN_Y && y <= ANCHOR_BAND_MAX_Y) return wheelAt;
+    const delta = y === null || y < ANCHOR_BAND_MIN_Y ? -200 : 200;
     await page.mouse.wheel(0, delta);
     wheelAt = Date.now();
     await page.waitForTimeout(30);
   }
-  return wheelAt;
+  const y = await findTextRangeY(page, phrase);
+  if (y !== null && y >= ANCHOR_BAND_MIN_Y && y <= ANCHOR_BAND_MAX_Y) return wheelAt;
+  throw new Error(`"${phrase}" never reached the visible band after wheeling (last y=${y})`);
+}
+
+function expectClickTiming(wheelToClickMs: number, pauseMs: number) {
+  if (pauseMs > 0) {
+    expect(wheelToClickMs).toBeGreaterThanOrEqual(pauseMs);
+  } else {
+    expect(wheelToClickMs).toBeLessThan(NO_PAUSE_MAX_WHEEL_TO_CLICK_MS);
+  }
 }
 
 async function measureScrollCloseSource(
@@ -79,9 +94,9 @@ async function measureScrollCloseSource(
 
   const beforeY = await findTextRangeY(page, phrase);
   const scrollTopBefore = await viewport.evaluate((el) => el.scrollTop);
-  const wheelToClickMs = Date.now() - wheelAt;
 
   await page.getByTestId('conversation-summary-trigger').click();
+  const wheelToClickMs = Date.now() - wheelAt;
   const summary = page.getByTestId('conversation-summary');
   await expect(summary).toBeVisible();
   await summary.getByTestId('conversation-summary-source').first().click();
@@ -146,9 +161,7 @@ for (const width of [1280, 1440] as const) {
 
       expect(metrics.beforeY).not.toBeNull();
       expect(metrics.afterY).not.toBeNull();
-      if (pauseMs > 0) {
-        expect(metrics.wheelToClickMs).toBeGreaterThanOrEqual(pauseMs);
-      }
+      expectClickTiming(metrics.wheelToClickMs, pauseMs);
       expect(Math.abs(metrics.closeDeltaPx!)).toBeLessThanOrEqual(2);
     });
   }
@@ -295,6 +308,7 @@ for (const { width, pauseMs, faultShiftPx } of [
     expect(metrics.beforeY).not.toBeNull();
     expect(metrics.afterY).not.toBeNull();
     await expect(input).toHaveValue(draft);
+    expectClickTiming(metrics.wheelToClickMs, pauseMs);
     if (faultShiftPx) {
       expect(Math.abs(metrics.closeDeltaPx!)).toBeGreaterThanOrEqual(40);
     } else {
