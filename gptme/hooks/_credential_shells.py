@@ -183,8 +183,12 @@ def fish_export_traces(args: list[str]) -> bool:
     """
     if not args:
         return True
+    # An empty name (`export =-x`) is no name: fish passes the whole word on
+    # to `set -gx`, which reads it as an option.
     return any(
-        arg.startswith("-") or _may_name_fish_trace(arg.partition("=")[0])
+        arg.startswith("-")
+        or not (name := arg.partition("=")[0])
+        or _may_name_fish_trace(name)
         for arg in args
     )
 
@@ -199,8 +203,12 @@ def fish_builtin_traces(name: str, args: list[str]) -> bool:
 
 
 def fish_setenv_prints(args: list[str]) -> bool:
-    """fish's bundled `setenv` runs `env` without arguments, else sets NAME."""
-    return not args or _may_name_fish_trace(args[0])
+    """fish's bundled `setenv` runs `env` without arguments, else sets NAME.
+
+    A leading-dash first argument (`setenv -S API_KEY`) is not a name: recent
+    fish rejects it, older fish hands it to `set -gx` as an option.
+    """
+    return not args or args[0].startswith("-") or _may_name_fish_trace(args[0])
 
 
 # Do not require `in` immediately after this token: a computed variable name
@@ -220,10 +228,10 @@ _FISH_FUNCTION = re.compile(
 # value, so a name part (no `=`) must precede the `(`.
 # Stay on one command: `[ \t]` (not `\s`) keeps the match from crossing a
 # newline, and `&|` end it at `&&`/`||`/`|`, so a later `(date)` substitution
-# is not read as part of the name.
-_FISH_EXPORT_COMPUTED = re.compile(
-    r"\bexport[ \t]+(?:[^\s;()&|]+[ \t]+)*[^\s=;()&|]*\("
-)
+# is not read as part of the name. An earlier argument may hold parentheses in
+# its value (`A=(echo 1)`, `A='('`), so skipped words may contain them.
+_FISH_EXPORT_COMPUTED = re.compile(r"\bexport[ \t]+(?:[^\s;&|]+[ \t]+)*[^\s=;()&|]*\(")
+_FISH_FUNCTION_WORD = re.compile(r"function(?![^\s;|&()'\"\\])")
 # fish decodes `\xHH`, `\uHHHH`, `\UHHHHHHHH` and octal escapes in an unquoted
 # word (and in any keyword made only of letters, digits, quotes and
 # backslashes), but shlex does not: `fish_\x74race`, `f\x6fr`, `s\x65t`,
@@ -364,7 +372,7 @@ def _fish_function_headers(source: str) -> list[str]:
         elif c.isspace() or c in ";|&()":
             i += 1
             word_start = True
-        elif word_start and re.match(r"function(?![^\s;|&()'\"\\])", source[i:]):
+        elif word_start and _FISH_FUNCTION_WORD.match(source, i):
             j = i = i + len("function")
             while j < len(source) and source[j] not in ";\n":
                 if source[j] in "'\"":

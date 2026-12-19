@@ -53,3 +53,48 @@ def test_fish_escaped_quote_outside_single_quotes_is_allowed(source: str) -> Non
 )
 def test_fish_line_continuation_inside_a_name_is_refused(source: str) -> None:
     assert credential_output_reason(f"fish -c {shlex.quote(source)}") is not None
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # gptme/gptme#6562: an empty export name and a dash-led setenv name.
+        "export =-x; true $API_KEY",
+        "setenv -S API_KEY",
+        # A paren in an earlier argument's value must not hide a computed name
+        # (ai-review 044574b4bcbf).
+        "export A=(echo 1) (echo fish_trace)=1; true $API_KEY",
+        "export A=$(echo 1) (echo fish_trace)=1; true $API_KEY",
+        "export A='(' (echo fish_trace)=1; true $API_KEY",
+        "export PATH=(echo /opt/bin) (echo fish_trace)=1; true $API_KEY",
+    ],
+)
+def test_fish_export_setenv_followup_shapes_are_refused(source: str) -> None:
+    assert credential_output_reason(f"fish -c {shlex.quote(source)}") is not None
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "export PATH=(echo /opt/bin)",
+        "export A=(echo 1) B=2",
+        "export FOO=1\necho (date)",
+        "setenv FOO bar",
+    ],
+)
+def test_fish_export_setenv_plain_values_stay_allowed(source: str) -> None:
+    assert credential_output_reason(f"fish -c {shlex.quote(source)}") is None
+
+
+def test_fish_function_header_scan_is_not_quadratic() -> None:
+    # ai-review 75420aaddba1: slicing source[i:] at every word copied the rest
+    # of the script each time. The end-to-end guard pays other costs (shlex),
+    # so time the header walk itself.
+    import time
+
+    from gptme.hooks._credential_shells import _fish_function_headers
+
+    source = "echo word; " * 160_000
+    start = time.monotonic()
+    assert _fish_function_headers(source) == []
+    assert time.monotonic() - start < 2
