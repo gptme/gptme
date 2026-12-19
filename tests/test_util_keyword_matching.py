@@ -585,3 +585,41 @@ def test_lesson_matcher_long_prompt_matches_per_keyword_reference():
         if hits:
             expected[lesson.title] = [f"keyword:{k}" for k in hits]
     assert got == expected
+
+
+@pytest.mark.parametrize(
+    "keyword",
+    [
+        "git",
+        "Git commit",
+        "  ",
+        "",
+        "*",
+        "deploy*",
+        "error*message",
+        "straße",
+        "İ",
+        "c++",
+        "k",
+    ],
+)
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "git commit now",
+        "GIT COMMIT",
+        "deploying errors: message",
+        "strasse straße",
+        "K kelvin",
+    ],
+)
+def test_short_prompt_fast_path_matches_match_keyword(keyword, text):
+    """Prompts below the trigram threshold skip the per-keyword cache; same result."""
+    from gptme.util.keyword_matching import PromptKeywordMatcher
+
+    assert len(text) < 2048
+    assert PromptKeywordMatcher(text.lower())(keyword) == _match_keyword(
+        keyword, text.lower()
+    )
+    assert PromptKeywordMatcher(text)(keyword) == _match_keyword(keyword, text)

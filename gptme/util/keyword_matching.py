@@ -184,15 +184,37 @@ class PromptKeywordMatcher:
       run only when each of their ASCII runs is in the prompt.
     """
 
-    __slots__ = ("_text", "_folded", "_cache", "_trigrams")
+    __slots__ = ("_text", "_folded", "_cache", "_trigrams", "_short")
 
     def __init__(self, text: str) -> None:
         self._text = text
         self._folded: str | None = None
         self._cache: dict[str, bool] = {}
         self._trigrams: dict[str, list[int]] | None = None
+        self._short = len(text) < _TRIGRAM_INDEX_MIN_CHARS
+
+    def _folded_text(self) -> str:
+        folded = self._folded
+        if folded is None:
+            folded = self._folded = _ascii_folded(self._text)
+        return folded
+
+    def _match_slow(self, keyword: str) -> bool:
+        hit = self._cache.get(keyword)
+        if hit is None:
+            hit = self._cache[keyword] = self._match(keyword)
+        return hit
 
     def __call__(self, keyword: str) -> bool:
+        if self._short:
+            # Short prompt: one substring scan per keyword is cheaper than the
+            # per-keyword bookkeeping below (same result as _match_keyword).
+            normalized = keyword.lower().strip()
+            if "*" not in normalized and normalized.isascii():
+                if not normalized:
+                    return False
+                return normalized in self._folded_text()
+            return self._match_slow(keyword)
         hit = self._cache.get(keyword)
         if hit is None:
             hit = self._cache[keyword] = self._match(keyword)
