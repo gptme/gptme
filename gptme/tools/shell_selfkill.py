@@ -83,12 +83,16 @@ _WRAPPERS: dict[str, frozenset[str]] = {
     "command": frozenset(),
     "builtin": frozenset(),
     "exec": frozenset({"-a"}),
-    "sudo": frozenset({"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"}),
+    "sudo": frozenset(
+        {"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"}
+        | {"--user", "--group", "--host", "--prompt", "--close-from", "--chdir"}
+        | {"--chroot", "--role", "--type", "--command-timeout", "--other-user"}
+    ),
     "nohup": frozenset(),
-    "env": frozenset({"-u", "-C", "-S"}),
-    "time": frozenset({"-f", "-o"}),
-    "nice": frozenset({"-n"}),
-    "timeout": frozenset({"-s", "-k"}),
+    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
+    "time": frozenset({"-f", "-o", "--format", "--output"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "timeout": frozenset({"-s", "-k", "--signal", "--kill-after"}),
 }
 # Wrappers whose first non-option word is a value (`timeout 5 kill 2`).
 _WRAPPER_POSITIONAL = frozenset({"timeout"})
