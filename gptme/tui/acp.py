@@ -17,12 +17,31 @@ from textual.widgets import Static
 
 from ..acp.client import GptmeAcpClient
 from ..config.trust import sanitize_for_prompt
+from ..util.conversation_ids import conversation_id_lookup_error
 from .app import ChatInput, ChatScroll
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from acp.schema import PermissionOption, ToolCallUpdate
+
+
+def _merge_call(prior: Any, update: Any) -> Any:
+    """A partial ACP update leaves omitted tool fields unchanged."""
+    return update.model_copy(
+        update={
+            name: getattr(prior, name)
+            for name in (
+                "title",
+                "status",
+                "raw_input",
+                "raw_output",
+                "locations",
+                "content",
+            )
+            if getattr(update, name) is None
+        }
+    )
 
 
 def _details(call: Any) -> str:
@@ -106,14 +125,14 @@ class AcpApp(App[None]):
     ) -> None:
         super().__init__()
         self.agent = command[0]
-        self.builtin = command == ["gptme-acp"]
+        builtin = command == ["gptme-acp"]
         # Use the same installation, including pipx environments. Only our own
         # agent inherits the full environment (MODEL, provider keys, etc.).
         self.client = GptmeAcpClient(
-            command=sys.executable if self.builtin else command[0],
-            extra_args=["-P", "-m", "gptme.acp"] if self.builtin else command[1:],
+            command=sys.executable if builtin else command[0],
+            extra_args=["-P", "-m", "gptme.acp"] if builtin else command[1:],
             workspace=workspace,
-            env=dict(os.environ) if self.builtin else None,
+            env=dict(os.environ) if builtin else None,
             client_factory=lambda: self,
         )
         self.session_id = resume
@@ -127,7 +146,7 @@ class AcpApp(App[None]):
             self._prompts.put_nowait(prompt)
         self._permission_lock = asyncio.Lock()
         self._dialog: PermissionScreen | None = None
-        self._calls: dict[str, tuple[Static, str, str]] = {}
+        self._calls: dict[str, tuple[Static, Any]] = {}
         self._message: Static | None = None
         self._chat = ChatScroll()
         self._composer = ChatInput()
@@ -166,12 +185,17 @@ class AcpApp(App[None]):
     async def _load(self, session_id: str) -> None:
         if not self.client.can_load_session:
             raise RuntimeError(f"{self.agent} does not support session/load")
+        # Recognize gptme through wrappers too. The reported name only affects
+        # session handling, never which environment we pass to the process.
+        gptme = self.client.agent_name == "gptme"
+        if gptme and (error := conversation_id_lookup_error(session_id)):
+            raise ValueError(f"Invalid session ID: {error}")
         delay = 0.1
         while True:
             response = await self.client.load_session(session_id)
             # gptme returns its mode list on success, null (decoded by the SDK
             # as an empty response) for a missing or unavailable conversation.
-            if not self.builtin or response.modes is not None:
+            if not gptme or response.modes is not None:
                 return
             if not self._reloading:
                 raise RuntimeError(f"Unable to load session {session_id!r}")
@@ -202,7 +226,7 @@ class AcpApp(App[None]):
                     if self.cancelling:
                         # gptme releases its session on cancel. Restore it without
                         # printing the same transcript twice.
-                        if self.builtin:
+                        if self.client.agent_name == "gptme":
                             self._reloading = True
                             self._hide_resume_banner = True
                             await self._load(self.session_id)
@@ -239,7 +263,9 @@ class AcpApp(App[None]):
     def _append(self, role: str, text: str) -> None:
         if self._message is None or not self._message.has_class(role):
             self._message = Static(
-                "You\n" if role == "user" else "Agent\n", markup=False, classes=role
+                {"user": "You\n", "agent": "Agent\n", "info": ""}[role],
+                markup=False,
+                classes=role,
             )
             self._chat.mount(self._message)
         self._message.update(
@@ -251,15 +277,17 @@ class AcpApp(App[None]):
             return
         # The agent schedules its banner independently of the load response.
         # Ignore this tagged update even if the next prompt has already started.
-        if self._hide_resume_banner and kwargs.get("gptme_session_open") == "resumed":
+        banner = kwargs.get("gptme_session_open")
+        if self._hide_resume_banner and banner == "resumed":
             self._hide_resume_banner = False
             return
         if self._reloading:
             return
         kind = update.session_update
         if kind in ("agent_message_chunk", "user_message_chunk"):
+            role = "user" if kind == "user_message_chunk" else "agent"
             self._append(
-                "user" if kind == "user_message_chunk" else "agent",
+                "info" if banner else role,
                 getattr(update.content, "text", f"[{update.content.type}]"),
             )
         elif kind in ("tool_call", "tool_call_update"):
@@ -272,18 +300,16 @@ class AcpApp(App[None]):
                 and update.status in ("failed", "completed")
             ):
                 self._dismiss_permission()
-            if key in self._calls:
-                row, title, details = self._calls[key]
+            if kind == "tool_call_update" and key in self._calls:
+                row, prior = self._calls[key]
+                update = _merge_call(prior, update)
             else:
                 row = Static(markup=False, classes="tool")
                 self._chat.mount(row)
-                title, details = key, ""
-            title = update.title or title
-            details = _details(update) or details
-            self._calls[key] = row, title, details
+            self._calls[key] = row, update
             row.update(
                 sanitize_for_prompt(
-                    f"{title} • {update.status or 'pending'}\n{details}",
+                    f"{update.title or key} • {update.status or 'pending'}\n{_details(update)}",
                     allow_newlines=True,
                 )
             )
@@ -308,8 +334,10 @@ class AcpApp(App[None]):
             ):
                 return cancelled
             prior = self._calls.get(tool_call.tool_call_id)
-            title = tool_call.title or (prior[1] if prior else "")
-            details = _details(tool_call) or (prior[2] if prior else "")
+            if prior:
+                tool_call = _merge_call(prior[1], tool_call)
+            title = tool_call.title or ""
+            details = _details(tool_call)
             if not title and not details:
                 return cancelled
             decision = asyncio.get_running_loop().create_future()

@@ -77,8 +77,16 @@ def test_acp_cli_rejects_invalid_options(args: list[str]) -> None:
     assert "Error:" in result.output
 
 
-def _app(workspace: Path, prompt: str = "", resume: str | None = None) -> AcpApp:
-    app = AcpApp(["gptme-acp"], workspace, resume, [prompt] if prompt else [])
+def _app(
+    workspace: Path,
+    prompt: str = "",
+    resume: str | None = None,
+    *,
+    command: list[str] | None = None,
+) -> AcpApp:
+    app = AcpApp(
+        command or ["gptme-acp"], workspace, resume, [prompt] if prompt else []
+    )
     app.client.env = {
         "HOME": str(workspace),
         "USERPROFILE": str(workspace),
@@ -197,7 +205,11 @@ async def test_acp_startup_diagnostics(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_acp_cancel_running_tool(tmp_path: Path) -> None:
     # Let the shell run longer than the agent's cancellation grace period.
-    app = _app(tmp_path, "Run this:\n```shell\ntouch started && sleep 3\n```")
+    app = _app(
+        tmp_path,
+        "Run this:\n```shell\ntouch started && sleep 3\n```",
+        command=[sys.executable, "-P", "-m", "gptme.acp"],
+    )
     assert app.client.env
     app.client.env.update(TOOL_ALLOWLIST="shell", GPTME_MAX_STEPS="1")
     async with app.run_test() as pilot:
@@ -220,6 +232,7 @@ async def test_scripted_agent(tmp_path: Path, key: str) -> None:
     """Drive the real client callbacks with opaque option IDs and an ID-only request."""
     app = _app(tmp_path, "edit")
     conn = AsyncMock()
+    conn.initialize.return_value.agent_info.name = "gptme"
     conn.initialize.return_value.agent_capabilities.load_session = True
     conn.new_session.return_value.session_id = "s"
     conn.load_session.side_effect = [
@@ -234,6 +247,11 @@ async def test_scripted_agent(tmp_path: Path, key: str) -> None:
 
     async def prompt(session_id: str, prompt: list[TextContentBlock]) -> Any:
         if prompt[0].text == "edit":
+            await app.session_update(
+                session_id,
+                update_agent_message(text_block("workspace info")),
+                gptme_session_open="new",
+            )
             for text in ["[bold]", "literal"]:
                 await app.session_update(
                     session_id, update_agent_message(text_block(text))
@@ -253,6 +271,13 @@ async def test_scripted_agent(tmp_path: Path, key: str) -> None:
                 ToolCallProgress(
                     tool_call_id="1",
                     status="completed" if key == "ctrl+y" else "failed",
+                ),
+            )
+            # ACP updates can include output without repeating the final status.
+            await app.session_update(
+                session_id,
+                ToolCallProgress(
+                    tool_call_id="1",
                     content=[ContentToolCallContent(content=text_block("tool output"))],
                 ),
             )
@@ -264,7 +289,8 @@ async def test_scripted_agent(tmp_path: Path, key: str) -> None:
         spawn.return_value.__aenter__.return_value = conn, SimpleNamespace(stderr=None)
         async with app.run_test() as pilot:
             dialog = await wait_for_permission(app)
-            assert "foo" in dialog.preview and "[bold]literal" in transcript(app)
+            assert "foo" in dialog.preview
+            assert "workspace info\nAgent\n[bold]literal" in transcript(app)
             await pilot.press(key)
             if key == "ctrl+c":
                 await wait_for_status(app, "cancelled")
@@ -279,6 +305,8 @@ async def test_scripted_agent(tmp_path: Path, key: str) -> None:
                 await wait_for_status(app, "end_turn")
                 assert decisions[0].option_id == ("b" if key == "ctrl+y" else "a")
                 assert transcript(app).count("Edit •") == 1
+                status = "completed" if key == "ctrl+y" else "failed"
+                assert f"Edit • {status}" in transcript(app)
                 assert "tool output" in transcript(app)
             await pilot.press("h", "i", "enter")
             await wait_for_status(app, "end_turn")

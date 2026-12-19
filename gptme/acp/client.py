@@ -260,6 +260,7 @@ class GptmeAcpClient:
         self._client_factory = client_factory
 
         # Set by __aenter__
+        self.agent_name: str | None = None
         self.can_load_session = False
         self.stderr_tail = b""
         self._stderr_task: asyncio.Task[None] | None = None
@@ -313,6 +314,7 @@ class GptmeAcpClient:
 
         try:
             init = await self._conn.initialize(protocol_version=PROTOCOL_VERSION)
+            self.agent_name = init.agent_info.name if init.agent_info else None
             caps = init.agent_capabilities
             self.can_load_session = bool(caps and caps.load_session)
         except BaseException:

@@ -3,7 +3,6 @@
 import atexit
 import logging
 import os
-import shlex
 import signal
 import sys
 import threading
@@ -34,6 +33,7 @@ from ..util.conversation_ids import (
     conversation_id_lookup_error,
 )
 from ..util.multiprompt import group_prompt_args, parse_args_keeping_dash_text
+from ..util.useredit import split_command
 
 logger = logging.getLogger(__name__)
 
@@ -369,7 +369,7 @@ def _run_acp(
     if resume == "":
         raise click.UsageError("--acp requires a session ID after --resume")
     try:
-        command = shlex.split(acp)
+        command = split_command(acp)
     except ValueError as e:
         raise click.UsageError(f"Invalid --acp command: {e}") from e
     if not command or not command[0]:
