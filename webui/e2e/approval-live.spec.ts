@@ -58,11 +58,35 @@ test('approve, skip, stop and resume after reload', { tag: '@dev-only' }, async 
   expect((await interrupted).ok()).toBe(true);
   await expect(stop).toBeHidden();
   await expect(execute).toBeHidden();
+  // The persisted history can render before SSE reconnects. Observe the
+  // browser's actual subscription through the next turn, including replays.
+  const network = await page.context().newCDPSession(page);
+  await network.send('Network.enable');
+  const streams = new Set<string>();
+  const snapshots: unknown[] = [];
+  const proposals: unknown[] = [];
+  network.on('Network.requestWillBeSent', ({ requestId, request }) => {
+    if (new URL(request.url).pathname === `/api/v2/conversations/${id}/events`) {
+      streams.add(requestId);
+    }
+  });
+  network.on('Network.eventSourceMessageReceived', ({ requestId, data }) => {
+    if (!streams.has(requestId)) return;
+    const event = JSON.parse(data);
+    if (event.type === 'connected') snapshots.push(event);
+    if (event.type === 'tool_pending') proposals.push(event);
+  });
   await page.reload();
+  await expect.poll(() => snapshots.length).toBeGreaterThan(0);
   await expect(twoSteps).toBeVisible();
   await expect(execute).toBeHidden();
   await input.fill('resume-check');
   await input.press('Enter');
   await expect(pane.getByText('Echo: resume-check')).toBeVisible();
+  await expect(execute).toBeHidden();
+  for (const snapshot of snapshots) {
+    expect(snapshot).toMatchObject({ pending_tools: [], executing_tools: [], generating: false });
+  }
+  expect(proposals).toEqual([]);
   expect(readFileSync(receipt, 'utf8')).toBe('approved\n');
 });
