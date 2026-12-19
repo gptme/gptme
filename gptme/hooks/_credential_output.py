@@ -15,10 +15,9 @@ from typing import TYPE_CHECKING
 
 from ._credential_captured_stdin import (
     _herestring_offsets,
-    _redirect_spans,
+    _names_new_descriptor,
     captured_redirect_reason,
     captured_stdin_reason,
-    hoisted_operands,
     last_command_piped,
 )
 from ._credential_shells import (
@@ -31,6 +30,7 @@ from ._credential_shells import (
     fish_command_words,
     fish_set_prints,
 )
+from ._credential_words import _glued_descriptors, _hoisted_words, _split_words
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -60,6 +60,10 @@ _REASON = "Credential output blocked: shell tracing or variable-value dump."
 _UNKNOWN_OPTION_REASON = (
     "Credential output blocked: cannot tell what a command runner would run "
     "(unknown option or ambiguous long option). Spell the option out."
+)
+_UNSPLITTABLE_REASON = (
+    "Credential output blocked: cannot split this command into words, so what "
+    "it runs cannot be checked. Use plain quoting."
 )
 _UNPARSED_REASON = (
     "Credential output blocked: cannot tell what su/runuser/watch/parallel would "
@@ -94,37 +98,6 @@ _ASSIGNMENTS_BEFORE_HEREDOC = re.compile(
 )
 
 
-# `{fd}` before a redirect operator: bash allocates a descriptor for it, and
-# tree-sitter reads it as an argument (`bash {fd}<&0`).
-_FD_NAME = re.compile(rb"\{[A-Za-z_]\w*\}")
-
-
-def _glued_descriptors(node: "Node") -> list[tuple[int, int]]:
-    """Spans of descriptors that tree-sitter parsed as arguments.
-
-    `bash 0< f` gives `bash` an argument `0`, which would look like a script
-    (and `env 0< f` like a command). The shell runs `bash` with no argument.
-    """
-    numbers = [
-        c
-        for c in node.children
-        if c.type == "number"
-        or (c.type == "concatenation" and _FD_NAME.fullmatch(c.text or b""))
-    ]
-    if not numbers:
-        return []
-    root = node
-    while root.parent is not None:
-        root = root.parent
-    source = root.text or b""
-    return [
-        (c.start_byte, c.end_byte)
-        for c in numbers
-        if source[c.end_byte - root.start_byte : c.end_byte - root.start_byte + 1]
-        in {b"<", b">"}
-    ]
-
-
 def _is_stdin_path(path: str) -> bool:
     """True for any lexical spelling of stdin (`/dev//stdin`, `/dev/./fd/0`)."""
     if not path.startswith("/"):
@@ -134,39 +107,6 @@ def _is_stdin_path(path: str) -> bool:
 
 # Expansions and globs: the shell decides at run time which file this names.
 _DYNAMIC_PATH = re.compile(r"[$`*?\[{]")
-
-
-def _hoisted_words(redirects: list["Node"]) -> list[str]:
-    """Argv words tree-sitter folded into a hoisted redirect (`bash 2>&1 -c env`)."""
-    text = b" ".join(c.text or b"" for c in hoisted_operands(redirects)).decode()
-    try:
-        return shlex.split(text)
-    except ValueError:
-        return text.split()
-
-
-def _words(node: "Node") -> list[str]:
-    """Read literal argv after leading assignment nodes, preserving quoted args."""
-    return _split_words(node) or []
-
-
-def _split_words(node: "Node") -> list[str] | None:
-    """`_words`, but None when the text will not split (`$'a\\'b'`)."""
-    # Slice from the name first: a redirect can precede it (`<<<env bash`).
-    name = node.child_by_field_name("name")
-    start = name.start_byte if name is not None else node.start_byte
-    text = (node.text or b"")[start - node.start_byte :]
-    # Last first, so earlier offsets stay valid.
-    for span_start, span_end in reversed(
-        _glued_descriptors(node) + _redirect_spans(node)
-    ):
-        if span_end <= start:
-            continue
-        text = text[: span_start - start] + text[span_end - start :]
-    try:
-        return shlex.split(text.decode())
-    except ValueError:
-        return None
 
 
 # Wrappers that run their operand as a command. Each maps option words that
@@ -664,7 +604,9 @@ def _parallel_runs_inputs(text: str, placeholders: re.Pattern[str]) -> bool:
     while pending:
         node = pending.pop()
         if node.type in {"command", "declaration_command"}:
-            words = _words(node)  # skips leading shell assignments
+            words = _split_words(node)  # skips leading shell assignments
+            if words is None:
+                return True  # cannot tell what it runs: assume the worst
             if words and (marker in words[0] or _names(words[0]) & _runs_arguments()):
                 return True
         pending.extend(node.named_children)
@@ -1338,8 +1280,9 @@ def _parallel_stdin_is_code(
     pending = [root]
     while pending:
         node = pending.pop()
-        if node.type in {"command", "declaration_command"} and _runner_input_is_code(
-            _words(node), _RUNNER_INPUT_PATTERN
+        if node.type in {"command", "declaration_command"} and (
+            (words := _split_words(node)) is None
+            or _runner_input_is_code(words, _RUNNER_INPUT_PATTERN)
         ):
             return True
         pending.extend(node.named_children)
@@ -1419,6 +1362,8 @@ def _stdin_after(redirects: list["Node"], piped: bool) -> bool:
         )
         if descriptor is not None and descriptor.strip(b"0"):
             continue
+        if descriptor is None and _names_new_descriptor(redirect):
+            continue  # `{fd}<file` opens a new descriptor; stdin is untouched
         if redirect.type in {"heredoc_redirect", "herestring_redirect"}:
             piped = False
         elif redirect.type == "file_redirect" and any(
@@ -1881,7 +1826,11 @@ def credential_output_reason(
             if name and name.text == b"BASH_XTRACEFD":
                 return _REASON
         if node.type in {"command", "declaration_command"}:
-            raw_words = [*_words(node), *_hoisted_words(redirects)]
+            node_words = _split_words(node)
+            if node_words is None:
+                # Not `[]`: an empty command would pass unchecked.
+                return _UNSPLITTABLE_REASON
+            raw_words = [*node_words, *_hoisted_words(redirects)]
             if shell == "fish":
                 glued = source[node.end_byte : node.end_byte + 1] == b"("
                 raw_words = fish_command_words(raw_words, _ASSIGNMENT, glued)

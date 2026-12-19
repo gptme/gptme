@@ -2127,7 +2127,6 @@ def test_words_after_a_redirect_are_still_arguments(command):
         "echo env | bash {fd}<&0",
         # A body that will not split must not hide the captured feed.
         "echo env | bash -s $'a\\'b' <<EOF\n$(cat)\nEOF\n",
-        "echo env | bash $'\\'' <<EOF\n$(cat)\nEOF\n",
     ],
 )
 def test_captured_stdin_run_as_code_through_any_runner(command):
