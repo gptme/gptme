@@ -6,6 +6,8 @@ import logging
 import math
 import os
 import re
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -185,11 +187,18 @@ def _build_bm25_index(lessons: list["Lesson"]) -> dict:
     }
 
 
-def _bm25_score(query_terms: list[str], doc_terms: list[str], index: dict) -> float:
+def _bm25_score(
+    query_terms: Sequence[str] | Mapping[str, int],
+    doc_terms: list[str],
+    index: dict,
+) -> float:
     """Compute BM25 score for query_terms against a document's term list.
 
     Uses sublinear query-term frequency weighting (``1 + log(qtf)``) so long
     prompts that repeat common terms do not inflate raw scores linearly.
+
+    ``query_terms`` may be a token list or a precomputed ``Counter`` of it. Only the
+    document's vocabulary is iterated, so cost does not scale with prompt length.
     """
     k1, b = _BM25_K1, _BM25_B
     N, avg_dl = index["N"], index["avg_dl"]
@@ -197,23 +206,15 @@ def _bm25_score(query_terms: list[str], doc_terms: list[str], index: dict) -> fl
     if not dl or not query_terms:
         return 0.0
 
-    tf: dict[str, int] = {}
-    for term in doc_terms:
-        tf[term] = tf.get(term, 0) + 1
-
-    qtf: dict[str, int] = {}
-    for term in query_terms:
-        if term in tf:
-            qtf[term] = qtf.get(term, 0) + 1
-
-    if not qtf:
-        return 0.0
+    qtf = query_terms if isinstance(query_terms, Mapping) else Counter(query_terms)
 
     df = index["df"]
     score = 0.0
     denom_base = k1 * (1 - b + b * dl / max(avg_dl, 1))
-    for term, q_count in qtf.items():
-        tf_td = tf[term]
+    for term, tf_td in Counter(doc_terms).items():
+        q_count = qtf.get(term)
+        if not q_count:
+            continue
         df_t = df.get(term, 0)
         idf = math.log((N - df_t + 0.5) / (df_t + 0.5) + 1)
         tf_norm = (tf_td * (k1 + 1)) / (tf_td + denom_base)
@@ -544,11 +545,12 @@ class HybridLessonMatcher(LessonMatcher):
         """
         index = self._get_bm25_index(lessons)
         query_terms = _tokenize_bm25(context.message)
-        query_term_set = frozenset(query_terms)
+        query_counts = Counter(query_terms)  # count once per query, not per lesson
+        query_term_set = frozenset(query_counts)
 
         # Compute all BM25 scores up-front (z-gate is per-query, not per-lesson)
         bm_scores: list[float] = [
-            _bm25_score(query_terms, doc_terms, index) for doc_terms in index["corpus"]
+            _bm25_score(query_counts, doc_terms, index) for doc_terms in index["corpus"]
         ]
         bm_zs = _bm25_zscores(bm_scores)
         bm_n_nonzero = sum(1 for s in bm_scores if s > 0)
