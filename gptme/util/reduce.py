@@ -10,7 +10,6 @@ from collections.abc import Generator
 from typing import Literal
 
 from ..codeblock import Codeblock
-from ..llm.models import get_default_model, get_model
 from ..message import Message, len_tokens
 from . import console
 
@@ -57,6 +56,8 @@ def reduce_log(
     _truncations: int = 0,
 ) -> Generator[Message, None, None]:
     """Reduces log until it is below `limit` tokens by continually summarizing the longest messages until below the limit."""
+    from ..llm.models import get_default_model, get_model
+
     # get the token limit
     model = get_default_model() or get_model("gpt-4")
     if limit is None:
@@ -390,6 +391,8 @@ def limit_log(log: list[Message]) -> list[Message]:
     then removes the last message to get below the limit.
     Will always pick the first few system messages and any pinned messages.
     """
+    from ..llm.models import get_default_model
+
     model = get_default_model()
     assert model, "No model loaded"
 

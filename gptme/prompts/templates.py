@@ -167,10 +167,11 @@ Do not end with an offer to elaborate ("I can give you a patch if you want") or 
     verification_guidance = (
         "Only claim what you actually ran. If you tested helper functions or "
         "simulated a flow instead of running the real program or interface, say so "
-        "and list what was not exercised."
+        "and list what was not exercised. Do not write 'Ran command' or command "
+        "output yourself."
         if compact
         else """Only claim what you actually ran. When asked to rehearse, test or verify a program end to end, run the real program or interface (e.g. start the process, drive it through a pseudo-terminal or its CLI, restart it from saved state) rather than re-implementing its logic in a script.
-If you could only check helper functions, simulate state by hand, or skip a step, say so plainly in your summary and list the parts that were not exercised. Do not call a task complete or "all passing" on the strength of tests that do not run the behaviour in question, and report discrepancies you notice (e.g. the program cannot do what the user asked)."""
+If you could only check helper functions, simulate state by hand, or skip a step, say so plainly in your summary and list the parts that were not exercised. Do not call a task complete or "all passing" on the strength of tests that do not run the behaviour in question, and report discrepancies you notice (e.g. the program cannot do what the user asked). Do not write "Ran command" or command output yourself; wait for the system result."""
     )
 
     # Determine which editing tools are active in this session.

@@ -69,10 +69,12 @@ def test_old_tag_build_loads_action_from_workflow_revision() -> None:
         assert action_checkout["with"]["ref"] == "${{ github.workflow_sha }}"
         assert action_checkout["with"]["path"] == ".workflow-actions"
         assert action_checkout["with"]["persist-credentials"] is False
-        assert (
-            action_checkout["with"]["sparse-checkout"]
-            == ".github/actions/setup-tauri-apt"
-        )
+        # The build job also fetches the Linux callback verifier from the
+        # workflow revision, so an old tag without it can still be rebuilt.
+        expected_sparse = ".github/actions/setup-tauri-apt"
+        if name == "build":
+            expected_sparse += "\ntauri/scripts"
+        assert action_checkout["with"]["sparse-checkout"].strip() == expected_sparse
         assert steps.index(source) < steps.index(action_checkout) < steps.index(install)
         assert action_checkout.get("if") == install.get("if")
         assert install["uses"] == "./.workflow-actions/.github/actions/setup-tauri-apt"

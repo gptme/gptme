@@ -13,7 +13,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from .entrypoints import discover_entrypoint_plugins
-from .plugin import GptmePlugin
+from .plugin import GptmePlugin, normalize_plugin_name
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -43,7 +43,9 @@ def discover_all_plugins(
     Args:
         folder_paths: Paths to search for folder-based plugins.
         enabled_plugins: Optional allowlist (None = all). Entry-point plugins
-            match by entry-point or package name; other plugins match by name.
+            match by entry-point or package name, folder plugins by folder name;
+            both ignore case and hyphen/underscore differences. Legacy
+            ``gptme.providers`` plugins match by exact name.
         errors: Optional sink for per-plugin failures that discovery normally
             tolerates (and only logs): entry points that fail to load or
             coerce, and plugin-level ``init()`` exceptions. Tolerant runtime
@@ -57,6 +59,13 @@ def discover_all_plugins(
     global _initialized
     plugins: list[GptmePlugin] = []
     enabled_set = frozenset(enabled_plugins) if enabled_plugins is not None else None
+    # Folder plugins match the allowlist like entry-point plugins do:
+    # hyphen/underscore and case differences are ignored.
+    enabled_normalized = (
+        frozenset(normalize_plugin_name(name) for name in enabled_plugins)
+        if enabled_plugins is not None
+        else None
+    )
 
     # 1. Folder plugins
     if folder_paths:
@@ -65,7 +74,8 @@ def discover_all_plugins(
         plugins.extend(
             _folder_plugin_to_gptme_plugin(fp)
             for fp in discover_plugins(folder_paths)
-            if enabled_set is None or fp.name in enabled_set
+            if enabled_normalized is None
+            or normalize_plugin_name(fp.name) in enabled_normalized
         )
 
     # 2. Entry-point plugins (new gptme.plugins group)

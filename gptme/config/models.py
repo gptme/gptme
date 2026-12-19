@@ -8,7 +8,7 @@ import logging
 import re
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from typing_extensions import Self
@@ -44,6 +44,32 @@ def _pop_object_section(config_data: dict, key: str) -> dict:
     if not isinstance(value, dict):
         raise ValueError(f"{key} must be an object")
     return value
+
+
+def _pop_table_or_default(config_data: dict, key: str) -> dict:
+    """Pop a user config section, warning and using ``{}`` if it isn't a table."""
+    value = config_data.pop(key, {})
+    if not isinstance(value, dict):
+        logger.warning(f"[{key}] should be a table, got {type(value).__name__}")
+        return {}
+    return value
+
+
+def _drop_malformed_plugin_tables(plugin: dict) -> dict:
+    """Drop non-table ``[plugin]`` entries from a project config with a warning.
+
+    Plugins read their entry as a table. One stray value must not discard the
+    rest of the project config.
+    """
+    for name, section in list(plugin.items()):
+        if not isinstance(section, dict):
+            logger.warning(
+                "plugin.%s in the project config must be a table, got %s (skipped)",
+                name,
+                type(section).__name__,
+            )
+            del plugin[name]
+    return plugin
 
 
 def _drop_malformed_env_entries(env: dict, source: str | Path) -> dict:
@@ -91,6 +117,16 @@ def _require_str_list(key: str, value):
     return value
 
 
+def _require_bool(key: str, value):
+    """Require a config value to be a TOML boolean (None passes through).
+
+    A quoted ``"false"`` is a non-empty string, so it would read as true.
+    """
+    if value is not None and not isinstance(value, bool):
+        raise ValueError(f"{key} must be true or false, got {type(value).__name__}")
+    return value
+
+
 def _build_section(section_name: str, section_cls, section_data: dict):
     """Construct a config dataclass and normalize constructor errors."""
     try:
@@ -120,6 +156,9 @@ class ScriptHookConfig:
     priority: int = 0
 
     def __post_init__(self) -> None:
+        for key in ("event", "command"):
+            if not isinstance(getattr(self, key), str):
+                raise ValueError(f"hooks.scripts {key} must be a string")
         if self.event not in {"session.start", "session.end", "turn.blocked"}:
             raise ValueError(
                 f"unsupported hooks.scripts event {self.event!r}; "
@@ -164,6 +203,11 @@ class MCPServerConfig:
     oauth_client_id: str = ""
     oauth_client_secret_env: str = ""
     oauth_redirect_port: int = 0
+
+    def __post_init__(self) -> None:
+        # Dataclasses do not type-check fields. A quoted ``"false"`` is
+        # truthy, so it would start a server the user meant to disable.
+        _require_bool(f"mcp.servers[{self.name!r}].enabled", self.enabled)
 
     @property
     def is_http(self) -> bool:
@@ -259,6 +303,67 @@ class MCPConfig:
             enabled_declared=enabled_declared,
             auto_start_declared=auto_start_declared,
         )
+
+
+def _mcp_server_entry_constructs(server: dict[str, Any]) -> bool:
+    """Return True if ``server`` can construct an ``MCPServerConfig``."""
+    try:
+        MCPServerConfig(**server)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _parse_mcp_config(mcp_data: Any, *, strict: bool) -> MCPConfig:
+    """Parse the ``[mcp]`` section.
+
+    ``strict=True`` is for admin-managed ``config.runtime.toml``: schema
+    errors must fail loudly so ``load_user_config`` can attribute them to the
+    runtime path. ``strict=False`` skips malformed user/local entries with
+    a warning. Activation flags are an exception: ``load_user_config``
+    rejects non-booleans before calling this parser (per-server flags before
+    merging), since ignoring a disable override can leave a server enabled.
+    The stricter ``MCPConfig.from_dict``
+    (used for per-chat/project config validated over the HTTP API) always
+    raises, so that path can turn client input into a clean 4xx.
+    """
+    if not isinstance(mcp_data, dict):
+        msg = f"[mcp] should be a table, got {type(mcp_data).__name__}"
+        if strict:
+            raise ValueError(msg)
+        logger.warning(msg)
+        return MCPConfig()
+    mcp_data = dict(mcp_data)
+    enabled = mcp_data.pop("enabled", False)
+    auto_start = mcp_data.pop("auto_start", False)
+    if strict:
+        _require_bool("mcp.enabled", enabled)
+        _require_bool("mcp.auto_start", auto_start)
+    raw_servers = mcp_data.pop("servers", [])
+    if not isinstance(raw_servers, list):
+        msg = f"mcp.servers should be a list, got {type(raw_servers).__name__}"
+        if strict:
+            raise ValueError(msg)
+        logger.warning(msg)
+        raw_servers = []
+    servers: list[MCPServerConfig] = []
+    for server in raw_servers:
+        if not isinstance(server, dict):
+            msg = f"mcp.servers entries must be objects, got {type(server).__name__}"
+            if strict:
+                raise ValueError(msg)
+            logger.warning(f"{msg} (skipped)")
+            continue
+        try:
+            servers.append(MCPServerConfig(**server))
+        except (TypeError, ValueError) as e:
+            name = server.get("name", "<unnamed>")
+            if strict:
+                raise ValueError(f"mcp.servers entry invalid: {e}") from e
+            logger.warning(f"Skipping invalid mcp.servers entry {name!r}: {e}")
+    if mcp_data:
+        logger.warning(f"Unknown keys in MCP config: {sorted(mcp_data.keys())}")
+    return MCPConfig(enabled=enabled, auto_start=auto_start, servers=servers)
 
 
 def mcp_servers_by_name(*layers: MCPConfig | None) -> dict[str, MCPServerConfig]:
@@ -832,7 +937,7 @@ class ProjectConfig:
             # Handle [plugin] section with nested subsections
             if not isinstance(plugin_data, dict):
                 raise ValueError("plugin must be an object")
-            plugin_config = plugin_data
+            plugin_config = _drop_malformed_plugin_tables(plugin_data)
 
         subagent = _build_section(
             "subagent", SubagentConfig, _pop_object_section(config_data, "subagent")

@@ -170,6 +170,7 @@ jobs:
         # and exercises the full SSE streaming path without any real LLM call.
         # This lets the generation.spec.ts E2E tests run in CI without secrets.
         MODEL: mock/echo
+        GPTME_LOGS_HOME: ${{ runner.temp }}/gptme-dev-logs
         GPTME_DISABLE_AUTH: "1"
       run: |
         "$GITHUB_WORKSPACE/.venv/bin/gptme-server" --cors-origin="http://127.0.0.1:5701,http://localhost:5701" &
@@ -181,6 +182,8 @@ jobs:
 
     - name: Run e2e tests (dev)
       id: e2e-dev
+      env:
+        E2E_MOCK_LOGS: ${{ runner.temp }}/gptme-dev-logs
       continue-on-error: true
       run: npm run test:e2e
 
@@ -283,7 +286,8 @@ jobs:
         # Latest PyPI release still has the workspace-containment create
         # regression (#2943, fixed by #3319). Remove after the next release.
         E2E_SKIP_CREATE_CONVERSATION: '1'
-      run: npm run test:e2e
+      # Run mock-only and explicitly tagged browser-only cases once, on dev.
+      run: npm run test:e2e -- --grep-invert '@dev-only'
 
     - name: Upload stable test results
       if: always() && steps.e2e-stable.outcome != 'skipped'

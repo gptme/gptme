@@ -46,8 +46,6 @@ from .models import (
     ContextConfig,
     HooksConfig,
     LessonsConfig,
-    MCPConfig,
-    MCPServerConfig,
     ModelConfig,
     ModelsConfig,
     PluginsConfig,
@@ -58,8 +56,13 @@ from .models import (
     UserConfig,
     UserIdentityConfig,
     UserPromptConfig,
+    _build_section,
     _drop_malformed_env_entries,
+    _mcp_server_entry_constructs,
+    _parse_mcp_config,
     _pop_object_section,
+    _pop_table_or_default,
+    _require_bool,
     _require_str_list,
     _stringify_env,
 )
@@ -613,62 +616,6 @@ def _with_builtin_defaults(config: dict[str, Any]) -> dict[str, Any]:
     return _merge_config_data(defaults, config)
 
 
-def _mcp_server_entry_constructs(server: dict[str, Any]) -> bool:
-    """Return True if ``server`` can construct an ``MCPServerConfig``."""
-    try:
-        MCPServerConfig(**server)
-    except TypeError:
-        return False
-    return True
-
-
-def _parse_mcp_config(mcp_data: Any, *, strict: bool) -> MCPConfig:
-    """Parse the ``[mcp]`` section.
-
-    ``strict=True`` is for admin-managed ``config.runtime.toml``: schema
-    errors must fail loudly so ``load_user_config`` can attribute them to the
-    runtime path. ``strict=False`` is for user/local config: a malformed
-    entry must not crash every gptme invocation (including ``--help``) —
-    skip it with a warning instead. The stricter ``MCPConfig.from_dict``
-    (used for per-chat/project config validated over the HTTP API) always
-    raises, so that path can turn client input into a clean 4xx.
-    """
-    if not isinstance(mcp_data, dict):
-        msg = f"[mcp] should be a table, got {type(mcp_data).__name__}"
-        if strict:
-            raise ValueError(msg)
-        logger.warning(msg)
-        return MCPConfig()
-    mcp_data = dict(mcp_data)
-    enabled = mcp_data.pop("enabled", False)
-    auto_start = mcp_data.pop("auto_start", False)
-    raw_servers = mcp_data.pop("servers", [])
-    if not isinstance(raw_servers, list):
-        msg = f"mcp.servers should be a list, got {type(raw_servers).__name__}"
-        if strict:
-            raise ValueError(msg)
-        logger.warning(msg)
-        raw_servers = []
-    servers: list[MCPServerConfig] = []
-    for server in raw_servers:
-        if not isinstance(server, dict):
-            msg = f"mcp.servers entries must be objects, got {type(server).__name__}"
-            if strict:
-                raise ValueError(msg)
-            logger.warning(f"{msg} (skipped)")
-            continue
-        try:
-            servers.append(MCPServerConfig(**server))
-        except TypeError as e:
-            name = server.get("name", "<unnamed>")
-            if strict:
-                raise ValueError(f"mcp.servers entry invalid: {e}") from e
-            logger.warning(f"Skipping invalid mcp.servers entry {name!r}: {e}")
-    if mcp_data:
-        logger.warning(f"Unknown keys in MCP config: {sorted(mcp_data.keys())}")
-    return MCPConfig(enabled=enabled, auto_start=auto_start, servers=servers)
-
-
 def _provider_entry_constructs(provider: dict[str, Any]) -> bool:
     """Return True if ``provider`` can construct a ``ProviderConfig``."""
     try:
@@ -722,11 +669,26 @@ def _drop_malformed_config_env(config: dict, source: str | Path) -> None:
         _drop_malformed_env_entries(env, source)
 
 
+def _validate_mcp_server_flags(config: dict, source: str | Path) -> None:
+    """Reject invalid activation flags before merge can discard an override."""
+    mcp = config.get("mcp")
+    servers = mcp.get("servers") if isinstance(mcp, dict) else None
+    if not isinstance(servers, list):
+        return
+    for server in servers:
+        if isinstance(server, dict) and "enabled" in server:
+            try:
+                _require_bool("mcp.servers.enabled", server["enabled"])
+            except ValueError as exc:
+                raise InvalidConfigError(f"Invalid config {source}: {exc}") from exc
+
+
 def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> UserConfig:
     config_file_path = path or config_path
     config_file, local_path = get_user_config_paths(config_file_path)
     main_config = _load_config_doc(path).unwrap()
     _drop_malformed_config_env(main_config, path_with_tilde(config_file))
+    _validate_mcp_server_flags(main_config, path_with_tilde(config_file))
     # Validate operator-managed providers before merging: a user/local overlay
     # must not repair or hide an invalid runtime default.
     if runtime_doc is not None:
@@ -747,6 +709,7 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     if has_local:
         local_config = _load_config_doc(str(local_path)).unwrap()
         _drop_malformed_config_env(local_config, path_with_tilde(local_path))
+        _validate_mcp_server_flags(local_config, path_with_tilde(local_path))
         writable_keys.update(local_config)
         config = _merge_config_data(config, local_config)
 
@@ -769,12 +732,14 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         for section in layer_doc:
             section_origin[str(section)] = layer_path
 
-    def _blame(section: str, key: str | None = None) -> str:
-        """Name the layer that supplies ``section`` (or ``section.key``)."""
-        if key is not None:
+    def _blame(section: str, *keys: str) -> str:
+        """Name the layer that supplies ``section`` (or ``section.key...``)."""
+        if keys:
             for layer_path, layer_doc in reversed(layers):
-                table = layer_doc.get(section)
-                if isinstance(table, dict) and key in table:
+                node: Any = layer_doc.get(section)
+                for k in keys:
+                    node = node.get(k) if isinstance(node, dict) else None
+                if node is not None:
                     return layer_path
         return section_origin.get(section, str(path_with_tilde(config_file)))
 
@@ -790,6 +755,28 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
             raise InvalidConfigError(
                 f"Invalid config {_blame(section, key)}: {exc}"
             ) from exc
+
+    def _check(value: Any, kind: str, section: str, *keys: str) -> None:
+        """Reject a wrong-typed scalar/table value, naming the layer that set it."""
+        if value is not None and not isinstance(
+            value, str if kind == "string" else dict
+        ):
+            raise InvalidConfigError(
+                f"Invalid config {_blame(section, *keys)}: {'.'.join((section, *keys))}"
+                f" must be a {kind}, got {type(value).__name__}"
+            )
+
+    def _bools(section: str, data: object, keys: tuple[str, ...]) -> None:
+        """Reject a non-boolean flag, naming the layer that set it."""
+        if not isinstance(data, dict):
+            return
+        for key in keys:
+            try:
+                _require_bool(f"{section}.{key}", data.get(key))
+            except ValueError as exc:
+                raise InvalidConfigError(
+                    f"Invalid config {_blame(section, key)}: {exc}"
+                ) from exc
 
     def _blame_model_key(model_id: str, key: str) -> str:
         """Name the layer that supplies ``models.<id>.<key>``.
@@ -835,6 +822,12 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         prompt_data = {}
     prompt_fields = _filter_known_fields(UserPromptConfig, prompt_data, "prompt")
     prompt_fields["files"] = _str_list("prompt", "files", prompt_fields)
+    for key in ("about_user", "response_preference"):
+        _check(prompt_fields.get(key), "string", "prompt", key)
+    project_prompts = prompt_fields.get("project")
+    _check(project_prompts, "table", "prompt", "project")
+    for name, text in (project_prompts or {}).items():
+        _check(text, "string", "prompt", "project", name)
     prompt = UserPromptConfig(**prompt_fields)
 
     # Parse [user] section (validate it's a dict in case of e.g. user = "Erik")
@@ -842,9 +835,10 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     if not isinstance(user_data, dict):
         logger.warning(f"[user] should be a table, got {type(user_data).__name__}")
         user_data = {}
-    user_identity = UserIdentityConfig(
-        **_filter_known_fields(UserIdentityConfig, user_data, "user")
-    )
+    user_fields = _filter_known_fields(UserIdentityConfig, user_data, "user")
+    for key in ("name", "about", "response_preference", "avatar"):
+        _check(user_fields.get(key), "string", "user", key)
+    user_identity = UserIdentityConfig(**user_fields)
 
     # Backward compat: if about/response_preference not set in [user],
     # fall back to [prompt].about_user / [prompt].response_preference
@@ -863,22 +857,26 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
 
     # Parse [mcp] and [[providers]]. Runtime overlays are admin-managed: if
     # config.runtime.toml itself defines mcp/providers, those entries fail
-    # loud (load_user_config wraps with the runtime path). User/local
-    # malformed entries are always skipped — the mere presence of a runtime
-    # overlay must not make user-originated mcp/provider errors fatal.
+    # loud (load_user_config wraps with the runtime path). Other malformed
+    # user/local mcp/provider entries are skipped; activation flags are an
+    # exception: non-booleans fail loud rather than enabling a server by mistake.
     if runtime_doc is not None:
         runtime_raw = runtime_doc.unwrap()
         if "mcp" in runtime_raw:
             _parse_mcp_config(runtime_raw["mcp"], strict=True)
         # The user-layer warn-and-default below must not hide a broken
         # operator file: load_user_config names the runtime path on this error.
-        for section in ("hooks", "context", "plugins"):
+        for section in ("hooks", "context", "plugins", "plugin", "lessons"):
             value = runtime_raw.get(section)
             if value is not None and not isinstance(value, dict):
                 raise ValueError(
                     f"[{section}] should be a table, got {type(value).__name__}"
                 )
-    mcp = _parse_mcp_config(config.pop("mcp", {}), strict=False)
+            if section == "context" and value is not None:
+                _require_bool("context.enabled", value.get("enabled"))
+    mcp_raw = config.pop("mcp", {})
+    _bools("mcp", mcp_raw, ("enabled", "auto_start"))
+    mcp = _parse_mcp_config(mcp_raw, strict=False)
     providers = _parse_providers(config.pop("providers", []), strict=False)
 
     settings_data = config.pop("settings", {})
@@ -897,10 +895,7 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         **{k: v for k, v in settings_data.items() if k in settings_known}
     )
     tui = _parse_tui_config(config.pop("tui", {}))
-    hooks_data = config.pop("hooks", {})
-    if not isinstance(hooks_data, dict):
-        logger.warning(f"[hooks] should be a table, got {type(hooks_data).__name__}")
-        hooks_data = {}
+    hooks_data = _pop_table_or_default(config, "hooks")
     scripts_data = hooks_data.pop("scripts", [])
     if not isinstance(scripts_data, list):
         raise InvalidConfigError(
@@ -914,14 +909,17 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         raise InvalidConfigError(
             f"Invalid config {_blame('hooks', 'scripts')}: each hooks.scripts entry must be an object"
         )
-    hooks = HooksConfig(
-        scripts=[
-            ScriptHookConfig(
-                **_filter_known_fields(ScriptHookConfig, item, "hooks.scripts")
+    try:
+        hooks = HooksConfig()
+        for item in scripts_data:
+            item = _filter_known_fields(ScriptHookConfig, item, "hooks.scripts")
+            hooks.scripts.append(
+                _build_section("hooks.scripts", ScriptHookConfig, item)
             )
-            for item in scripts_data
-        ]
-    )
+    except ValueError as exc:
+        raise InvalidConfigError(
+            f"Invalid config {_blame('hooks', 'scripts')}: {exc}"
+        ) from exc
 
     # Parse [models] section (model-related preferences like favorites)
     models_data = config.pop("models", {})
@@ -988,10 +986,10 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     )
 
     # Parse lessons config
-    lessons_data = config.pop("lessons", None)
+    lessons_data = _pop_table_or_default(config, "lessons")
     lessons = (
         LessonsConfig(dirs=_str_list("lessons", "dirs", lessons_data))
-        if lessons_data and isinstance(lessons_data, dict)
+        if lessons_data
         else None
     )
 
@@ -1001,6 +999,7 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
             f"[context] should be a table, got {type(context_data).__name__}"
         )
         context_data = {}
+    _bools("context", context_data, ("enabled",))
     context = ContextConfig.from_dict(context_data)
 
     # Parse [plugins] section (search paths + enabled allowlist)
@@ -1019,10 +1018,9 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
 
     # Extract plugin-prefixed keys (e.g., [plugin.retrieval] -> plugin["retrieval"])
     # This allows plugins to have their own config sections without triggering warnings
-    plugin_config: dict[str, dict] = {}
-    if plugin_data := config.pop("plugin", None):
-        if isinstance(plugin_data, dict):
-            plugin_config = plugin_data
+    plugin_config = _pop_table_or_default(config, "plugin")
+    for name, section in plugin_config.items():
+        _check(section, "table", "plugin", name)
 
     unknown = set(config)
     runtime_unknown = unknown - writable_keys
