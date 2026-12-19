@@ -1282,14 +1282,34 @@ class ProjectConfig:
         # Keep the base's presence record through a merge with a code-built
         # config, adding the fields that merge overrode, so a later merge still
         # sees an explicit clear (``exclude = []``) as an override.
+        base_fields = self._explicit_fields
+        base_keys = self._explicit_keys
+        if base_fields is None and explicit is not None:
+            # Materialize the code-built base's non-default presence before
+            # combining it with a parsed override (including explicit clears).
+            inferred: dict[str, set[str]] = {}
+            present = set()
+            for f in fields(self):
+                if not f.init or f.name.startswith("_"):
+                    continue
+                default = (
+                    f.default_factory()
+                    if f.default_factory is not MISSING
+                    else f.default
+                )
+                value = getattr(self, f.name)
+                if value != default:
+                    present.add(f.name)
+                    _layer(default, value, f.name, None, inferred)
+            base_fields = frozenset(present)
+            base_keys = {path: frozenset(keys) for path, keys in inferred.items()}
         merged._explicit_fields = (
-            self._explicit_fields
-            | (explicit if explicit is not None else overrides.keys())
-            if self._explicit_fields is not None
+            base_fields | (explicit if explicit is not None else overrides.keys())
+            if base_fields is not None
             else None
         )
-        if self._explicit_keys is not None:
-            keys = dict(self._explicit_keys)
+        if base_keys is not None:
+            keys = dict(base_keys)
             for path, applied in (
                 declared if declared is not None else touched
             ).items():
@@ -1354,5 +1374,7 @@ class ProjectConfig:
 
         if self.mcp is not None:
             config_dict["mcp"] = self.mcp.to_dict()
+            if not self.mcp.servers_declared and not self.mcp.servers:
+                config_dict["mcp"].pop("servers", None)
 
         return config_dict

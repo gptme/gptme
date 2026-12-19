@@ -649,3 +649,31 @@ def test_explicit_context_disable_survives_layer_and_write(tmp_path: Path) -> No
     written = tomlkit.parse(path.read_text())
     assert written["context"]["enabled"] is False
     assert written["context"]["budget"] == 0.5
+
+
+@pytest.mark.parametrize("payload", [{"exclude": []}, {"context": {"enabled": False}}])
+def test_programmatic_base_keeps_parsed_clear_on_remerge(payload: dict) -> None:
+    composed = ProjectConfig().merge(ProjectConfig.from_dict(deepcopy(payload)))
+    template = ProjectConfig.from_dict(
+        {"exclude": ["generated/**"], "context": {"enabled": True}}
+    )
+    result = template.merge(composed)
+    if "exclude" in payload:
+        assert result.exclude == []
+    else:
+        assert result.context.enabled is False
+        assert result.to_dict()["context"]["enabled"] is False
+
+
+def test_mcp_roundtrip_keeps_omitted_servers() -> None:
+    partial = ProjectConfig.from_dict({"mcp": {"enabled": False}})
+    roundtripped = ProjectConfig.from_dict(
+        tomlkit.parse(tomlkit.dumps(partial.to_dict())).unwrap()
+    )
+    template = ProjectConfig.from_dict(
+        {"mcp": {"enabled": True, "servers": [{"name": "local", "command": "local"}]}}
+    )
+    result = template.merge(roundtripped)
+    assert result.mcp is not None
+    assert result.mcp.enabled is False
+    assert [s.name for s in result.mcp.servers] == ["local"]
