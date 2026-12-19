@@ -128,6 +128,24 @@ def test_nondefault_context_round_trip_keeps_fresh_unshadowed(
     assert use_fresh_context() is True
 
 
+def test_null_context_enabled_inherits_env_before_and_after_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    payload = {"context": {"enabled": None, "budget": 0.5}}
+    config = ProjectConfig.from_dict(payload)
+    monkeypatch.setenv("GPTME_FRESH", "1")
+    set_config(Config(user=UserConfig(), project=config))
+    assert use_fresh_context() is True
+    assert config.context.enabled is False
+    assert config.context._enabled_declared is False
+    _merge_project_config(tmp_path, "null-enabled", config)
+    saved = tomlkit.parse((tmp_path / "gptme.toml").read_text()).unwrap()
+    reloaded = ProjectConfig.from_dict(saved)
+    set_config(Config(user=UserConfig(), project=reloaded))
+    assert use_fresh_context() is True
+    assert "enabled" not in saved.get("context", {})
+
+
 def test_merge_explicit_empty_list_clears_inherited_value():
     """An explicit ``exclude = []`` in the override must still clear the base's list."""
     base = ProjectConfig(exclude=["generated/**"])

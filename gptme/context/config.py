@@ -123,11 +123,15 @@ class ContextConfig:
         keep_recent = keep_recent_raw
 
         return cls(
-            enabled=config_dict.get("enabled", False),
+            enabled=(
+                config_dict["enabled"]
+                if config_dict.get("enabled") is not None
+                else False
+            ),
             scout_model=config_dict.get("scout_model"),
             selector=selector,
             budget=budget,
             compact_instructions=config_dict.get("compact_instructions"),
             keep_recent_tokens=keep_recent,
-            _enabled_declared="enabled" in config_dict,
+            _enabled_declared=config_dict.get("enabled") is not None,
         )
