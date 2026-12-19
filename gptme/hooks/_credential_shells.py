@@ -240,10 +240,16 @@ def _fish_single_quote_escapes_quote(text: str) -> bool:
     Refuse the construct rather than model fish word splitting; a legitimate
     script almost never needs an escaped quote inside single quotes.
     """
-    return any(
-        m.group(0).startswith("'") and "\\'" in m.group(0)[1:-1]
-        for m in _FISH_QUOTED.finditer(text)
-    )
+    for m in _FISH_QUOTED.finditer(text):
+        quoted = m.group(0)
+        inner = quoted[1:-1]
+        if quoted.startswith("'") and "\\'" in inner:
+            return True
+        # fish 3.4+ runs `$(...)` inside double quotes: scan its code too.
+        if quoted.startswith('"') and "$(" in inner:
+            if _fish_single_quote_escapes_quote(inner):
+                return True
+    return False
 
 
 def _strip_fish_quoted(match: re.Match[str]) -> str:
