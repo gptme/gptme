@@ -361,3 +361,53 @@ def test_chat_config_agent_profile_from_dict_validation(tmp_path: Path):
     data["chat"]["agent_profile"] = {"nested": "dict"}
     with pytest.raises(ValueError, match="chat.agent_profile must be a string"):
         ChatConfig.from_dict(data)
+
+
+def test_chat_config_name_from_dict_validation(tmp_path: Path):
+    """Non-string name in from_dict raises ValueError.
+
+    A non-string name (e.g. int or dict) must be rejected at the API boundary.
+    Otherwise it is saved and later causes conversation search to 500 for every
+    caller when code does ``conv.name.lower()``.
+    """
+
+    def fresh():
+        config = ChatConfig(_logdir=tmp_path)
+        return config.to_dict()
+
+    data = fresh()
+    data["chat"]["name"] = 123
+    with pytest.raises(ValueError, match="chat.name must be a string"):
+        ChatConfig.from_dict(data)
+
+    data = fresh()
+    data["chat"]["name"] = {"bad": "object"}
+    with pytest.raises(ValueError, match="chat.name must be a string"):
+        ChatConfig.from_dict(data)
+
+    # Valid values still work
+    data = fresh()
+    data["chat"]["name"] = "valid name"
+    cfg = ChatConfig.from_dict(data)
+    assert cfg.name == "valid name"
+
+    data = fresh()
+    data["chat"]["name"] = None
+    cfg = ChatConfig.from_dict(data)
+    assert cfg.name is None
+
+
+def test_chat_config_name_load_degrades_non_string(tmp_path: Path):
+    """Non-string name in a saved config is degraded on load so the conversation remains readable.
+
+    from_logdir uses tolerate_malformed_env=True; a poisoned name must not raise,
+    allowing the chat to be opened and then repaired.
+    """
+    logdir = tmp_path / "conv"
+    logdir.mkdir()
+    # Write a config with a non-string name (TOML can represent integers)
+    (logdir / "config.toml").write_text("[chat]\nname = 123\n")
+    cfg = ChatConfig.from_logdir(logdir)
+    assert cfg.name is None  # degraded to default
+    # And the conversation is still loadable
+    assert cfg.workspace is not None
