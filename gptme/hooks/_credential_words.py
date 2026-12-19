@@ -81,7 +81,7 @@ def _split_words(node: "Node") -> list[str] | None:
         return words
     # shlex does not know `$'...'`, where `\\'` is a quote character rather
     # than a terminator. Spell each one out as the plain word bash makes of it.
-    edits = [(s, e, b"") for s, e in removed] + ansi_c_edits(node, removed)
+    edits = [(s, e, b"") for s, e in removed] + ansi_c_edits(node, removed, start)
     return split(edits)
 
 
@@ -126,17 +126,21 @@ def _ansi_c_nodes(node: "Node") -> list["Node"]:
 
 
 def ansi_c_edits(
-    node: "Node", removed: list[tuple[int, int]]
+    node: "Node", removed: list[tuple[int, int]], start: int
 ) -> list[tuple[int, int, bytes]]:
     """Edits that replace each `$'...'` in `node` with the word bash makes of it.
 
-    Spans inside `removed` (redirects dropped from the argv) are left alone.
+    Spans inside `removed` (redirects dropped from the argv) are left alone, and
+    so is anything before `start` (the command name): `split` slices from there,
+    so a `$'..'` in a leading assignment would get a negative offset.
     """
     edits = []
     for ansi in _ansi_c_nodes(node):
+        if ansi.start_byte < start:
+            continue
         if any(s <= ansi.start_byte and ansi.end_byte <= e for s, e in removed):
             continue
         body = (ansi.text or b"")[2:-1].decode(errors="replace")
-        quoted = shlex.quote(_decode_ansi_c(body)).encode()
+        quoted = shlex.quote(_decode_ansi_c(body)).encode(errors="surrogatepass")
         edits.append((ansi.start_byte, ansi.end_byte, quoted))
     return edits

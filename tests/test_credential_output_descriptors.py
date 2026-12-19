@@ -63,3 +63,18 @@ def test_ansi_c_quoted_quote_does_not_hide_the_command(command):
 )
 def test_ansi_c_quoted_quote_in_a_harmless_command_is_allowed(command):
     assert credential_output_reason(command) is None
+
+
+# `split` slices the command text from the name, so a `$'..'` in a leading
+# assignment must not become an edit (negative offset overwrote the name).
+@pytest.mark.parametrize(
+    "command",
+    [
+        "X=$'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' printenv GITHUB_TOKEN $'\\'' x",
+        "X=$'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' env printenv GITHUB_TOKEN $'\\'' x",
+        # A lone surrogate cannot be encoded; it must not crash the checker.
+        "printenv GITHUB_TOKEN $'\\ud800' $'\\''",
+    ],
+)
+def test_ansi_c_in_leading_assignment_does_not_hide_the_command(command):
+    assert credential_output_reason(command) is not None
