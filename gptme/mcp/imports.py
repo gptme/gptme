@@ -1372,13 +1372,12 @@ def _userinfo_re(slashes: str) -> re.Pattern[str]:
 
 _URL_USERINFO_RE = _userinfo_re("/")
 _URL_SPECIAL_USERINFO_RE = _userinfo_re("/\\\\")
-# the name excludes "?" too: each "?" in a run is a separator that anchors a new
-# match, so a name allowed to span them made a long run of "?" quadratic
-# the value stops before a "?" that begins another parameter, so a credential
-# after an earlier parameter with a value ("?region=us?token=X") is still seen.
-# The value may be empty so a credential whose value *starts* with "?name="
-# ("?token=?part=X") still matches by name and is masked to the next "&"/"#"
-_URL_PARAM_RE = re.compile(r"([?&#])([^=?&#]*)=((?:[^?&#]|\?(?![^=?&#]*=))*)")
+# the name may hold ONE "?" ("?token?x=" is the key "token?x"); more made a run of
+# "?" quadratic. The value stops before a "?" that starts another parameter and may
+# be empty, so "?token=?part=X" is still masked by name to the next "&"/"#"
+_URL_PARAM_RE = re.compile(
+    r"([?&#])((?:[^=?&#]*\?)?[^=?&#]*)=((?:[^?&#]|\?(?![^=?&#]*=))*)"
+)
 # signature and OAuth code parameters: whole names only ("zipcode" stays visible)
 _URL_SECRET_PARAMS = frozenset({"sig", "code"})
 
@@ -1400,17 +1399,19 @@ def _mask_url_params(url: str) -> str:
     out: list[str] = []
     last = 0
     pos = 0
-    fragment = url.find("#")
+    # next "#", advanced only once passed: a find per match rescans the URL
+    hash_at = url.find("#")
     while m := _URL_PARAM_RE.search(url, pos):
+        if 0 <= hash_at < m.start(3):
+            hash_at = url.find("#", m.start(3))
         name = unquote(m[2])
         # a hash route puts its own "?" before the name: "#/cb?code="
         if (
             _CREDENTIAL_NAME_RE.search(name)
             or name.rpartition("?")[2].lower() in _URL_SECRET_PARAMS
         ):
-            # ">=" so an empty value right before the fragment ("?token=#/route")
-            # leaves the fragment visible instead of masking it to the end
-            end = fragment if fragment >= m.start(3) else len(url)
+            # the next "#" ends the value, even a second one ("#/a?token=X#tail")
+            end = hash_at if hash_at != -1 else len(url)
             amp = url.find("&", m.start(3))
             if amp != -1 and amp < end:
                 end = amp

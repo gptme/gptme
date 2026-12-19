@@ -467,6 +467,11 @@ def test_redact_url_masks_ambiguous_components(url: str, shown: str) -> None:
         # many "?name=" blocks with a long run before "=": each lookahead stops
         # at the next "?" or "=", so the scan stays linear in the input length
         "https://example.com/mcp?foo=" + ("?" + "a" * 100 + "=") * 4_000,
+        # a name may hold one "?": "?a?a=" blocks must not chain across blocks
+        "https://example.com/mcp" + "?a?a=" * 40_000,
+        # many credential values, none followed by a "#": the next-"#" lookup
+        # must not rescan the rest of the URL for each one
+        "https://example.com/mcp?" + "&token=a" * 40_000,
     ],
 )
 @pytest.mark.perf
@@ -544,6 +549,37 @@ def test_mask_url_keeps_the_fragment_after_an_empty_credential_value(
     url: str, shown: str
 ) -> None:
     """An empty credential value ends at the fragment, not at the end of the URL."""
+    assert imports._mask_url(url) == shown
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        ("https://h/cb#/a?token=X#tail", "https://h/cb#/a?token=***#tail"),
+        ("https://h/cb?x=1#/a?token=X#tail", "https://h/cb?x=1#/a?token=***#tail"),
+        ("https://h/cb#/a?token=X&y=1#tail", "https://h/cb#/a?token=***&y=1#tail"),
+    ],
+)
+def test_mask_url_ends_a_credential_value_at_the_next_hash(
+    url: str, shown: str
+) -> None:
+    """A credential after the first "#" still stops at the next one, not the end."""
+    assert imports._mask_url(url) == shown
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        ("https://h/mcp?token?x=SECRET", "https://h/mcp?token?x=***"),
+        ("https://h/mcp?api_key?=SECRET", "https://h/mcp?api_key?=***"),
+        ("https://h/mcp?a=1&token?x=SECRET&b=2", "https://h/mcp?a=1&token?x=***&b=2"),
+        ("https://h/mcp?region?token=SECRET", "https://h/mcp?region?token=***"),
+    ],
+)
+def test_mask_url_masks_a_credential_name_with_a_later_question_mark(
+    url: str, shown: str
+) -> None:
+    """The query key ``token?x`` is one key (RFC 3986); its value stays masked."""
     assert imports._mask_url(url) == shown
 
 
