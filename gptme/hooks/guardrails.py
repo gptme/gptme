@@ -702,8 +702,15 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
                 # Nothing here can print a file, and the word names no path.
                 # Any command can still open a path it is given as an operand
                 # (`curl -T ~/.{a..z}w{a..z}/config`), so a path-shaped word is
-                # refused whatever runs it.
-                if not (has_reader or word_names_a_path(token)):
+                # refused whatever runs it. Brace alternatives count too:
+                # `{x0,...,.env}` is not path-shaped as a whole, but `.env` is.
+                if not (
+                    has_reader
+                    or word_names_a_path(
+                        token,
+                        lambda s: _is_secret_path(s.translate(_UNMASK), workspace),
+                    )
+                ):
                     continue
                 return token.translate(_UNMASK)  # unchecked: never fail open
             for variant in variants:

@@ -23,12 +23,92 @@ _LIMIT = 256
 _NAME_LIMIT = 16384
 
 
-def word_names_a_path(word: str) -> bool:
+def _path_shaped(word: str) -> bool:
+    """Whether ``word`` itself looks like a path, ignoring brace alternatives."""
+    return bool(re.search(r"[/~]|\$(?!\{)", word)) or word.startswith(".")
+
+
+def _matching_brace(word: str, open_at: int) -> int:
+    """Index of the ``}`` matching the ``{`` at ``open_at``, or -1."""
+    depth = 0
+    for i in range(open_at, len(word)):
+        if word[i] == "{":
+            depth += 1
+        elif word[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+# Nesting ceiling matches the expander's `{` cap. A linear comma scan has no
+# yield budget: the secret in `{x0,...,.env}` is the last part, and truncating
+# the walk would skip it (fail open). Recursing into ``part`` only keeps a
+# 70-deep `{a,{a,...}}` linear; cartesian expansion is never built.
+_BRACE_NEST_LIMIT = 64
+
+
+def _brace_list_spellings(word: str, *, _depth: int = 0) -> Iterator[str]:
+    """Yield each comma-list alternative without cartesian expansion.
+
+    ``{x0,x1,.env}`` yields ``x0``, ``x1``, ``.env`` and the prefix+part+suffix
+    spelling. Nested lists recurse into the part only.
+    """
+    if _depth > _BRACE_NEST_LIMIT:
+        return
+    start = 0
+    while (open_at := word.find("{", start)) >= 0:
+        if open_at > 0 and word[open_at - 1] == "$":
+            close_at = _matching_brace(word, open_at)
+            start = close_at + 1 if close_at >= 0 else open_at + 1
+            continue
+        close_at = _matching_brace(word, open_at)
+        if close_at < 0:
+            start = open_at + 1
+            continue
+        body = word[open_at + 1 : close_at]
+        prefix, suffix = word[:open_at], word[close_at + 1 :]
+        parts: list[str] = []
+        depth = 0
+        last = 0
+        for i, char in enumerate(body):
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+            elif char == "," and depth == 0:
+                parts.append(body[last:i])
+                last = i + 1
+        if parts:
+            parts.append(body[last:])
+            for part in parts:
+                spelling = prefix + part + suffix
+                yield spelling
+                if part != spelling:
+                    yield part
+                if "{" in part:
+                    yield from _brace_list_spellings(part, _depth=_depth + 1)
+        # Skip the group we just split; nested commas were walked via ``part``.
+        start = close_at + 1
+
+
+def word_names_a_path(
+    word: str, is_secret: Callable[[str], bool] | None = None
+) -> bool:
     """Whether ``word`` is shaped like a path operand, not a bare command word.
 
     A ``${...}`` parameter alone is not: ``echo "${A} ${A}"`` names no path.
+    Brace-list alternatives are also checked: ``{x,.env}`` names ``.env``, and
+    ``{x,id_rsa}`` names a secret even though ``id_rsa`` is not path-shaped.
     """
-    return bool(re.search(r"[/~]|\$(?!\{)", word)) or word.startswith(".")
+    if _path_shaped(word):
+        return True
+    if "{" not in word:
+        return False
+    for spelling in _brace_list_spellings(word):
+        if _path_shaped(spelling) or (is_secret is not None and is_secret(spelling)):
+            return True
+    return False
 
 
 _READERS = {
@@ -1013,12 +1093,13 @@ def find_secret_reach(
                 return (node.text or b"").decode()
             # Any command can open a path it is handed, so an over-budget word
             # that names a path is refused whatever runs it
-            # (`curl -T ~/.{a..z}w{a..z}/config`).
+            # (`curl -T ~/.{a..z}w{a..z}/config`). Brace alternatives count
+            # too (`curl -T {x0,...,.env}`).
             for word in literal_words:
                 try:
                     brace_expand(word)
                 except ValueError:
-                    if word_names_a_path(word):
+                    if word_names_a_path(word, is_secret):
                         return (node.text or b"").decode()
             continue
         words = _unwrap(raw_words)
