@@ -153,3 +153,44 @@ html[data-theme] {
   --pst-heading-color: var(--color-heading);
   --pst-color-border: var(--color-border);
 }
+
+/* Callouts: notes take the site accent, warnings the second accent (copper / amber). */
+html[data-theme] {
+  --pst-color-info: var(--color-accent);
+  --pst-color-info-bg: color-mix(in srgb, var(--color-accent) 12%, var(--color-bg));
+  --pst-color-warning: var(--color-accent-2);
+  --pst-color-warning-bg: color-mix(in srgb, var(--color-accent-2) 12%, var(--color-bg));
+  /* The heading a #fragment link points at (pydata: olive #675c04 in dark mode). */
+  --pst-color-target: color-mix(in srgb, var(--color-accent-2) 25%, var(--color-bg));
+}
+
+/* Code blocks: the site's terminal card (--term-*), identical in both themes. The highlighting is
+   github-dark in both modes (docs/conf.py), so it reads on the dark card. */
+.bd-article div.highlight,
+.bd-article div.highlight pre {
+  background-color: var(--term-bg);
+  color: var(--term-text);
+}
+.bd-article div.highlight pre {
+  border: 1px solid var(--term-border);
+  border-radius: var(--radius-md);
+}
+
+/* Header: the site's mark at its header size, with the wordmark in Plex Mono beside it (sphinx-book-theme
+   stacks a centered logo above the title). */
+.bd-sidebar-primary .navbar-brand {
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 10px;
+}
+.navbar-brand img.logo__image {
+  height: 34px;
+  width: auto;
+}
+.navbar-brand .logo__title {
+  text-align: left;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-size: 1.25rem;
+  color: var(--color-heading);
+}
