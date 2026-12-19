@@ -464,6 +464,9 @@ def test_redact_url_masks_ambiguous_components(url: str, shown: str) -> None:
         # a run of "?" inside a value: the value lookahead must stay constant
         # per "?" rather than scanning the rest of the run
         "https://example.com/mcp?foo=" + "?" * 200_000,
+        # many "?name=" blocks with a long run before "=": each lookahead stops
+        # at the next "?" or "=", so the scan stays linear in the input length
+        "https://example.com/mcp?foo=" + ("?" + "a" * 100 + "=") * 4_000,
     ],
 )
 @pytest.mark.perf
