@@ -404,7 +404,9 @@ def setup_config_from_cli(
     elif (
         cli_model_changed and existing_chat_config and existing_chat_config.tool_format
     ):
-        env_tool_format = config.get_env("TOOL_FORMAT")
+        # resolution_config carries the chat's own [env] even where the
+        # frontend (TUI) has not attached config.chat yet.
+        env_tool_format = resolution_config.get_env("TOOL_FORMAT")
         model_tool_format = _get_model_default_tool_format(resolved_model)
         if env_tool_format:
             resolved_tool_format = cast("ToolFormat", env_tool_format)

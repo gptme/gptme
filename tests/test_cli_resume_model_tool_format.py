@@ -125,6 +125,23 @@ def test_tool_format_env_wins_over_model_switch(tmp_path, monkeypatch):
     assert cfg.chat is not None and cfg.chat.tool_format == "xml"
 
 
+def test_chat_env_tool_format_wins_over_model_switch_without_plugin_discovery(
+    tmp_path,
+):
+    """TUI path: ``setup_config_from_cli`` is called without ``discover_plugins``,
+    so ``config.chat`` is unattached and only the resolution copy carries the
+    saved chat's own ``[env].TOOL_FORMAT``."""
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    text = (logdir / "config.toml").read_text()
+    assert "[env]\n" in text
+    (logdir / "config.toml").write_text(
+        text.replace("[env]\n", '[env]\nTOOL_FORMAT = "xml"\n', 1)
+    )
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=OPENAI)
+    assert cfg.chat is not None and cfg.chat.tool_format == "xml"
+    assert _saved(logdir)["tool_format"] == "xml"
+
+
 def test_tool_format_env_does_not_override_saved_format_without_model_switch(
     tmp_path, monkeypatch
 ):
