@@ -1941,6 +1941,12 @@ def test_csh_set_lines_do_not_decode_the_rest_of_the_script():
     "command",
     [
         'echo env | eval 2>&1 "$(cat)"',
+        'echo env | eval 2>&- "$(cat)"',
+        'echo env | eval <&- "$(cat)"',
+        "bash 2>&- -c env",
+        'echo env | bash <<< "$(cat)"$(: <<< x) 2>/dev/null',
+        'echo env | bash <<< "$(cat)"$(: <<< x)',
+        'echo env | bash <<< "$(cat)" 2> >(cat <<< x >&2)',
         "bash 2>&1 -c env",
         "bash &>/dev/null -c env",
         "bash <<< x 2>&1 -c env",
