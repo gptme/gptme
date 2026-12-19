@@ -14,6 +14,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 from ._credential_captured_stdin import (
+    _herestring_offsets,
     _redirect_spans,
     captured_redirect_reason,
     captured_stdin_reason,
@@ -1778,47 +1779,6 @@ def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None
             if reason := credential_output_reason(code, depth + 1, shell=shell):
                 return reason
     return None
-
-
-_QUOTED_WORD_NODES = frozenset(
-    {"heredoc_body", "comment", "string", "raw_string", "ansi_c_string"}
-)
-
-
-def _herestring_offsets(node: "Node") -> list[tuple[bytes, int]]:
-    """Return (text, offset) for every `<<<` that is real redirect syntax.
-
-    A `<<<` inside a comment, a heredoc body or a quoted word is not redirect
-    syntax: `bash <<'EOF'\\n# <<< bash -x\\nEOF` runs only a comment, and in
-    `bash --rcfile 'a<<<b' 2>&1 <<< env` the first `<<<` is part of a quoted
-    argument, not the operator that feeds `env`.
-    """
-    text = node.text or b""
-    excluded: list[tuple[int, int]] = []
-    pending = list(node.named_children)
-    while pending:
-        child = pending.pop()
-        # Any quoted-word node can contain a literal `<<<` that is not the
-        # redirect operator: `string`/`raw_string` (`"…"`, `'…'`) and
-        # `ansi_c_string` (`$'…'`). Missing the ANSI-C spelling let
-        # `bash --rcfile $'a<<<b' 2>&1 <<< printenv` hide the real operator.
-        # Match the node types explicitly: a substring test also matches
-        # `herestring_redirect`, which hid the first real operator in
-        # `bash <<< printenv 2>&1 <<< 'echo MARKER'`.
-        if child.type in _QUOTED_WORD_NODES:
-            excluded.append(
-                (child.start_byte - node.start_byte, child.end_byte - node.start_byte)
-            )
-        pending.extend(child.named_children)
-    offsets: list[tuple[bytes, int]] = []
-    search_from = 0
-    while True:
-        index = text.find(b"<<<", search_from)
-        if index < 0:
-            return offsets
-        if not any(start <= index < end for start, end in excluded):
-            offsets.append((text, index))
-        search_from = index + 3
 
 
 def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:

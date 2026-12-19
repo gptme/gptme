@@ -117,12 +117,14 @@ def _redirect_spans(node: "Node") -> list[tuple[int, int]]:
 
 
 def _redirects_stdin(redirect: "Node") -> bool:
-    """Whether a file_redirect replaces stdin rather than stdout or another fd."""
+    """Whether a redirect replaces stdin rather than stdout or another fd."""
     descriptor = next(
         (c for c in redirect.children if c.type == "file_descriptor"), None
     )
     if descriptor is not None and (descriptor.text or b"").strip(b"0"):
         return False
+    if redirect.type in {"herestring_redirect", "heredoc_redirect"}:
+        return True
     return re.match(rb"^\d*<", redirect.text or b"") is not None
 
 
@@ -134,13 +136,12 @@ def _last_stdin_redirect(redirects: "list[Node]") -> "Node | None":
     """
     last = None
     for redirect in sorted(redirects, key=lambda r: r.start_byte):
-        if redirect.type in {"herestring_redirect", "heredoc_redirect"}:
-            last = redirect
-        elif redirect.type == "file_redirect" and _redirects_stdin(redirect):
-            # `<&0` duplicates stdin from itself, so it leaves the feed alone.
-            if (redirect.text or b"").replace(b" ", b"").endswith(b"<&0"):
-                continue
-            last = redirect
+        if not _redirects_stdin(redirect):
+            continue
+        # `<&0` duplicates stdin from itself, so it leaves the feed alone.
+        if (redirect.text or b"").replace(b" ", b"").endswith(b"<&0"):
+            continue
+        last = redirect
     return last
 
 
@@ -448,3 +449,48 @@ def captured_stdin_reason(
     if captured_into_shell_stdin([*redirects, *(hoisted or [])], words):
         return REASON
     return None
+
+
+_QUOTED_WORD_NODES = frozenset(
+    {"heredoc_body", "comment", "string", "raw_string", "ansi_c_string"}
+)
+
+
+def _herestring_offsets(node: "Node") -> list[tuple[bytes, int]]:
+    """Return (text, offset) for every `<<<` that is real redirect syntax.
+
+    A `<<<` inside a comment, a heredoc body or a quoted word is not redirect
+    syntax: `bash <<'EOF'\\n# <<< bash -x\\nEOF` runs only a comment, and in
+    `bash --rcfile 'a<<<b' 2>&1 <<< env` the first `<<<` is part of a quoted
+    argument, not the operator that feeds `env`.
+    """
+    text = node.text or b""
+    excluded: list[tuple[int, int]] = []
+    pending = list(node.named_children)
+    while pending:
+        child = pending.pop()
+        # Any quoted-word node can contain a literal `<<<` that is not the
+        # redirect operator: `string`/`raw_string` (`"…"`, `'…'`) and
+        # `ansi_c_string` (`$'…'`). Missing the ANSI-C spelling let
+        # `bash --rcfile $'a<<<b' 2>&1 <<< printenv` hide the real operator.
+        # Match the node types explicitly: a substring test also matches
+        # `herestring_redirect`, which hid the first real operator in
+        # `bash <<< printenv 2>&1 <<< 'echo MARKER'`.
+        if child.type in _QUOTED_WORD_NODES:
+            excluded.append(
+                (child.start_byte - node.start_byte, child.end_byte - node.start_byte)
+            )
+        pending.extend(child.named_children)
+    offsets: list[tuple[bytes, int]] = []
+    search_from = 0
+    while True:
+        index = text.find(b"<<<", search_from)
+        if index < 0:
+            return offsets
+        # `3<<< x` feeds fd 3; only a stdin descriptor (or none) counts.
+        descriptor = re.search(rb"(?:^|[\s;|&()])(\d+)$", text[:index])
+        if not any(start <= index < end for start, end in excluded) and not (
+            descriptor and descriptor.group(1).strip(b"0")
+        ):
+            offsets.append((text, index))
+        search_from = index + 3
