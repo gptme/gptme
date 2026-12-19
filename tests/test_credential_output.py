@@ -1268,6 +1268,14 @@ def test_captured_stdin_used_as_data_is_allowed(command):
         # override the captured here-string.
         'echo env | bash <<< "$(cat)" 3<<< x',
         'echo env | bash <<< "$(cat)" 3<<EOF\nx\nEOF',
+        # A copy of the here-string back onto stdin still feeds it: fd 3 saves
+        # the captured text and `<&3` restores it.
+        'echo env | bash <<< "$(cat)" 3<&0 <&3',
+        'echo env | bash <<< "$(cat)" 3<&0 0<&3',
+        'echo env | bash <<< "$(cat)" 3<&0 <&3-',
+        # fd 3 kept the here-string while stdin was closed or replaced.
+        'echo env | bash <<< "$(cat)" 3<&0 <&- <&3',
+        'echo env | bash <<< "$(cat)" 3<&0 </dev/null <&3',
         # The pipe survives a list in front of the redirected pipeline.
         "true && echo env | bash <<EOF\n$(cat)\nEOF",
         "false || echo env | bash <<EOF\n$(cat)\nEOF",
@@ -1297,6 +1305,8 @@ def test_captured_stdin_behind_a_redirect_or_into_shell_stdin_is_refused(command
         'echo hi | bash <<< "$(cat)" 2>&1 <<< :',
         'echo hi | bash <<< "$(cat)" < /dev/null',
         'echo env | bash <<< "$(cat)" 0<<< x',
+        # A copy of a later, non-captured feed replaces the captured one.
+        'echo env | bash <<< "$(cat)" 3< /dev/null <&3',
     ],
 )
 def test_captured_stdin_into_non_code_reader_is_allowed(command):
