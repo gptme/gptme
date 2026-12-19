@@ -157,6 +157,165 @@ def _ascii_folded(text: str) -> str:
     return text.lower() if text.isascii() else text.translate(_ASCII_FOLD_TABLE)
 
 
+# Below this many characters a plain substring scan per keyword is already
+# cheap, so the prompt-side trigram index is not worth building.
+_TRIGRAM_INDEX_MIN_CHARS = 2048
+# Building the index costs about as much as ~350 plain substring scans at any
+# prompt length (measured 2k-50k chars), so fewer expected lookups never repay it.
+_TRIGRAM_MIN_EXPECTED_LOOKUPS = 350
+
+
+class PromptKeywordMatcher:
+    """Match many keywords against one text, exactly like :func:``_match_keyword``.
+
+    ``PromptKeywordMatcher(text)(keyword) == _match_keyword(keyword, text)`` for
+    every keyword. Build one per prompt; it holds no state across prompts, so it
+    also speeds up callers that construct a fresh lesson matcher every turn.
+
+    Scanning a long prompt once per keyword costs O(keywords x prompt length):
+    ~280 ms for ~8,500 keywords over a 50k-char prompt. Instead:
+
+    - Each distinct keyword is evaluated once per prompt (lessons share many).
+    - For a long prompt, literal ASCII keywords (the substring-search path of
+      ``_match_keyword``) are found via an index from each 3-character slice of
+      the folded prompt to its start offsets. ``needle`` occurs at offset ``p``
+      iff ``folded.startswith(needle, p)``, and then each of its trigrams
+      ``needle[j:j+3]`` starts at ``p + j``. So a trigram missing from the
+      index proves no match, and otherwise checking ``startswith`` at the
+      offsets of the needle's rarest trigram finds every occurrence.
+    - Wildcard and non-ASCII keywords keep the regex path of ``_match_keyword``,
+      run only when each of their ASCII runs is in the prompt.
+    """
+
+    __slots__ = ("_text", "_folded", "_cache", "_trigrams", "_short")
+
+    def __init__(self, text: str, expected_lookups: int | None = None) -> None:
+        """Build a matcher for text.
+
+        expected_lookups, when the caller knows it (e.g. the total keyword count
+        of the lessons it is about to check), lets a long prompt skip the
+        trigram index if too few keywords will be looked up to repay it.
+        """
+        self._text = text
+        self._folded: str | None = None
+        self._cache: dict[str, bool] = {}
+        self._trigrams: dict[str, list[int]] | None = None
+        self._short = len(text) < _TRIGRAM_INDEX_MIN_CHARS or (
+            expected_lookups is not None
+            and expected_lookups < _TRIGRAM_MIN_EXPECTED_LOOKUPS
+        )
+
+    def _folded_text(self) -> str:
+        folded = self._folded
+        if folded is None:
+            folded = self._folded = _ascii_folded(self._text)
+        return folded
+
+    def _match_slow(self, keyword: str) -> bool:
+        hit = self._cache.get(keyword)
+        if hit is None:
+            hit = self._cache[keyword] = self._match(keyword)
+        return hit
+
+    def __call__(self, keyword: str) -> bool:
+        if self._short:
+            # Short prompt: one substring scan per keyword is cheaper than the
+            # per-keyword bookkeeping below (same result as _match_keyword).
+            normalized = keyword.lower().strip()
+            if "*" not in normalized and normalized.isascii():
+                if not normalized:
+                    return False
+                return normalized in self._folded_text()
+            return self._match_slow(keyword)
+        hit = self._cache.get(keyword)
+        if hit is None:
+            hit = self._cache[keyword] = self._match(keyword)
+        return hit
+
+    def _match(self, keyword: str) -> bool:
+        normalized = keyword.lower().strip()
+        # A leading or trailing "*" (\w*) can match the empty string, so it
+        # never decides whether the pattern occurs: "deploy*" occurs iff
+        # "deploy" does. (A keyword of only "*"s keeps its special cases.)
+        core = normalized.strip("*")
+        if core and "*" not in core and core.isascii():
+            return self._contains(core)
+        # Regex path. Every match of the pattern contains each ASCII run of
+        # the keyword between wildcards and non-ASCII characters, matched
+        # case-insensitively, i.e. as a substring of the folded text. A
+        # missing run rules out a match without running the regex.
+        for piece in _ASCII_PIECE.findall(normalized):
+            if not self._contains(piece):
+                return False
+        if core and core.isascii():
+            return self._match_ascii_wildcard(core)
+        return _match_keyword(keyword, self._text)
+
+    def _match_ascii_wildcard(self, core: str) -> bool:
+        """Match ASCII ``core`` with inner wildcards, e.g. ``error*message``.
+
+        A match must start with the literal run before the first ``*``, so
+        try the regex anchored at each offset where that run occurs in the
+        folded text (folding keeps offsets) instead of scanning everywhere.
+        """
+        pattern = _keyword_to_pattern_cached(core)
+        head = core.split("*", 1)[0]
+        folded = self._folded
+        assert folded is not None  # set by _contains() for the pieces above
+        budget = len(folded) >> 7
+        start = folded.find(head)
+        while start != -1:
+            if pattern.match(self._text, start):
+                return True
+            budget -= 1
+            if budget < 0:
+                return pattern.search(self._text, start) is not None
+            start = folded.find(head, start + 1)
+        return False
+
+    def _contains(self, needle: str) -> bool:
+        """Whether ASCII lowercase ``needle`` occurs in the folded text."""
+        folded = self._folded
+        if folded is None:
+            folded = self._folded = _ascii_folded(self._text)
+        if self._short or len(needle) < 3 or len(folded) < _TRIGRAM_INDEX_MIN_CHARS:
+            return needle in folded
+        trigrams = self._trigrams
+        if trigrams is None:
+            trigrams = self._trigrams = _trigram_offsets(folded)
+        best_j, best = 0, None
+        for j in range(len(needle) - 2):
+            offsets = trigrams.get(needle[j : j + 3])
+            if offsets is None:
+                return False
+            if best is None or len(offsets) < len(best):
+                best_j, best = j, offsets
+        assert best is not None
+        # Past this many candidates, one substring scan beats startswith() calls.
+        if len(best) > len(folded) >> 7:
+            return needle in folded
+        startswith = folded.startswith
+        return any(startswith(needle, q - best_j) for q in best if q >= best_j)
+
+
+# Maximal runs of ASCII characters other than the "*" wildcard.
+_ASCII_PIECE = re.compile(r"[\x00-\x29\x2b-\x7f]+")
+
+
+def _trigram_offsets(text: str) -> dict[str, list[int]]:
+    """Map each 3-character slice of ``text`` to its start offsets, ascending."""
+    index: dict[str, list[int]] = {}
+    get = index.get
+    for i in range(len(text) - 2):
+        gram = text[i : i + 3]
+        offsets = get(gram)
+        if offsets is None:
+            index[gram] = [i]
+        else:
+            offsets.append(i)
+    return index
+
+
 def _match_pattern(pattern_str: str, text: str) -> bool:
     """Check if a regex pattern matches the text.
 
