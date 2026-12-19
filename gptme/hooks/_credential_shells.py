@@ -223,14 +223,7 @@ _FISH_FOR = re.compile(r"\bfor\s+(?=(\S+))")
 _FISH_FUNCTION = re.compile(
     r"\bfunction\b((?:[^;\n\"'\\]|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\\.)*)"
 )
-# `export (echo fish_trace)=1`: the bash parser reads `export` as a
-# declaration and drops a substitution that starts a name. `NAME=(...)` is a
-# value, so a name part (no `=`) must precede the `(`.
-# Stay on one command: `[ \t]` (not `\s`) keeps the match from crossing a
-# newline, and `&|` end it at `&&`/`||`/`|`, so a later `(date)` substitution
-# is not read as part of the name. An earlier argument may hold parentheses in
-# its value (`A=(echo 1)`, `A='('`), so skipped words may contain them.
-_FISH_EXPORT_COMPUTED = re.compile(r"\bexport[ \t]+(?:[^\s;&|]+[ \t]+)*[^\s=;()&|]*\(")
+_FISH_EXPORT = re.compile(r"\bexport[ \t]+")
 _FISH_FUNCTION_WORD = re.compile(r"function(?![^\s;|&()'\"\\])")
 # fish decodes `\xHH`, `\uHHHH`, `\UHHHHHHHH` and octal escapes in an unquoted
 # word (and in any keyword made only of letters, digits, quotes and
@@ -331,7 +324,7 @@ def _fish_binds_trace_scan(source: str) -> bool:
             names = [re.sub(r"[\"']", "", raw_name)]
         if any(map(_may_name_fish_trace, names)):
             return True
-    if _FISH_EXPORT_COMPUTED.search(source):
+    if _fish_export_names_computed(source):
         return True
     headers = [m.group(1) for m in _FISH_FUNCTION.finditer(source)]
     headers += _fish_function_headers(source)
@@ -345,6 +338,44 @@ def _skip_fish_quote(source: str, i: int) -> int:
     while i < len(source) and source[i] != quote:
         i += 2 if source[i] == "\\" else 1
     return i + 1
+
+
+def _fish_export_names_computed(source: str) -> bool:
+    """Whether an `export` word starts its name with a `(` substitution.
+
+    `export (echo fish_trace)=1`: the bash parser reads `export` as a
+    declaration and drops a substitution that starts a name. `NAME=(...)` is a
+    value, so only a `(` outside any earlier value's own parentheses and before
+    that word's `=` counts. An earlier value may hold parentheses, even nested
+    ones (`A=(echo 1)`, `A='('`, `PATH=(dirname (which python))`), so track
+    depth and quotes. The command ends at an unquoted `;`, `&`, `|` or newline
+    at depth zero, so a later `(date)` substitution is not read as a name.
+    """
+    for m in _FISH_EXPORT.finditer(source):
+        i, depth, in_value = m.end(), 0, False
+        while i < len(source):
+            c = source[i]
+            if c in "'\"":
+                i = _skip_fish_quote(source, i)
+                continue
+            if c == "\\":
+                i += 2
+                continue
+            if depth == 0:
+                if c in ";&|\n":
+                    break
+                if c in " \t":
+                    in_value = False
+                elif c == "=":
+                    in_value = True
+                elif c == "(" and not in_value:
+                    return True
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                depth = max(0, depth - 1)
+            i += 1
+    return False
 
 
 def _fish_function_headers(source: str) -> list[str]:

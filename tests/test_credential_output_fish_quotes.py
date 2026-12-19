@@ -98,3 +98,26 @@ def test_fish_function_header_scan_is_not_quadratic() -> None:
     start = time.monotonic()
     assert _fish_function_headers(source) == []
     assert time.monotonic() - start < 2
+
+
+@pytest.mark.parametrize(
+    ("source", "computed"),
+    [
+        ("export (echo fish_trace)=1", True),
+        ("export fish_(echo trace)=1", True),
+        ("export A=(echo 1) (echo fish_trace)=1", True),
+        ("export A='(' (echo fish_trace)=1", True),
+        ("export A=(dirname (which python)) (echo fish_trace)=1", True),
+        # ai-review: a nested substitution inside a value is not a name.
+        ("export PATH=(dirname (which python))", False),
+        ("export ROOT=(dirname (status filename)) B=1", False),
+        ("export FOO=1\necho (date)", False),
+        ("export FOO=1 && echo (date)", False),
+    ],
+)
+def test_fish_export_computed_name_scan_tracks_value_parentheses(
+    source: str, computed: bool
+) -> None:
+    from gptme.hooks._credential_shells import _fish_export_names_computed
+
+    assert _fish_export_names_computed(source) is computed
