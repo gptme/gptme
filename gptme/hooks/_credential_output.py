@@ -1912,9 +1912,8 @@ def credential_output_reason(
                 glued = source[node.end_byte : node.end_byte + 1] == b"("
                 raw_words = fish_command_words(raw_words, _ASSIGNMENT, glued)
             words = _unwrap(raw_words)
-            tail = raw_words[-len(words) :] == words  # else rewritten: scan all
-            scan = [*raw_words[: -len(words)], *words[:1]] if tail else raw_words
-            if any(a.startswith(_TRACE_ENV) for a in scan):  # incl. unwrapped env
+            # Any word: sudo/doas/env/find -exec each hide a different prefix of it.
+            if any(a.startswith(_TRACE_ENV) for a in raw_words):
                 return _REASON
             if piped and (reason := captured_stdin_reason(node)):
                 return reason
