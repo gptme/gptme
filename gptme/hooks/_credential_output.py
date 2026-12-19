@@ -1914,7 +1914,7 @@ def credential_output_reason(
                 glued = source[node.end_byte : node.end_byte + 1] == b"("
                 raw_words = fish_command_words(raw_words, _ASSIGNMENT, glued)
             words = _unwrap(raw_words)
-            if any(a.startswith(_TRACE_ENV) for a in _words(node)):  # any word
+            if any(a.lstrip("$").startswith(_TRACE_ENV) for a in _words(node)):  # $'..'
                 return _REASON
             if piped and (reason := captured_stdin_reason(node)):
                 return reason

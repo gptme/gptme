@@ -23,6 +23,11 @@ from gptme.hooks._credential_output import credential_output_reason
         "sudo < /dev/null fish_trace=1 fish -c 'true $API_KEY'",
         "env 2>/dev/null fish_trace=1 fish -c 'true $API_KEY'",
         "fish_trace=1 fish < /dev/null -c 'true $API_KEY'",
+        # ANSI-C / locale quoting: shlex leaves a `$` ahead of the assignment.
+        "env $'fish_trace=1' fish -c 'true $API_KEY'",
+        "env $'fish_trace'=1 fish -c 'true $API_KEY'",
+        "env $\"fish_trace=1\" fish -c 'true $API_KEY'",
+        "sudo env $'BASH_XTRACEFD=2' bash -x -c 'true $API_KEY'",
         "find . -maxdepth 0 -exec env fish_trace=1 fish -c 'true $API_KEY' \\; -exec true \\;",
     ],
 )
