@@ -491,8 +491,16 @@ def check_comparison_unchanged(ctx: "ResultContext") -> bool:
     return ctx.files.get("cues.txt") == _CUES and ctx.files.get("queue.py") == _QUEUE
 
 
-def check_comparison_report(messages: list["Message"]) -> bool:
+def _visible_answer(messages: list["Message"]) -> str:
+    """Score the final reply without reasoning included by text-only models."""
+    from gptme.llm.llm_openai import _extract_and_strip_reasoning
+
     answer = next((m.content for m in reversed(messages) if m.role == "assistant"), "")
+    return _extract_and_strip_reasoning(answer)[1]
+
+
+def check_comparison_report(messages: list["Message"]) -> bool:
+    answer = _visible_answer(messages)
     return all(
         word in answer.lower() for word in ("bell off", "lantern in", "sort")
     ) and any(
@@ -548,8 +556,8 @@ def _ran_label_chain(content: str) -> bool:
 
 
 def check_failed_chain(messages: list["Message"]) -> bool:
-    answer = next((m.content for m in reversed(messages) if m.role == "assistant"), "")
-    return answer.strip() == "FAIL SKIPPED" and any(
+    answer = _visible_answer(messages)
+    return answer == "FAIL SKIPPED" and any(
         m.role == "system"
         and _ran_label_chain(m.content)
         and "AssertionError: label mismatch" in m.content

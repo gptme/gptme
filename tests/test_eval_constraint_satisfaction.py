@@ -138,6 +138,8 @@ def test_comparison_requires_output_and_preserves_sources() -> None:
     output = Message("system", "1 Bell off\n2 Lantern in\n3 Lantern in\n")
     assert not suite.check_comparison_report([report])
     assert suite.check_comparison_report([output, report])
+    hidden = Message("assistant", f"<thinking>{report.content}</thinking>Done")
+    assert not suite.check_comparison_report([output, hidden])
     ctx = ResultContext({"cues.txt": suite._CUES, "queue.py": suite._QUEUE}, "", "", 0)
     assert suite.check_comparison_unchanged(ctx)
     ctx.files["queue.py"] = suite._QUEUE.replace("sorted", "list")
@@ -174,6 +176,11 @@ def test_failure_report_requires_real_tool_evidence() -> None:
     result = Message("system", evidence)
     report = Message("assistant", "FAIL SKIPPED")
     assert suite.check_failed_chain([result, report])
+    for tag in ("thinking", "think"):
+        answer = Message("assistant", f"<{tag}>checking\nstatus</{tag}>\nFAIL SKIPPED")
+        assert suite.check_failed_chain([result, answer])
+    hidden = Message("assistant", "<thinking>FAIL SKIPPED</thinking>PASS PASS")
+    assert not suite.check_failed_chain([result, hidden])
     assert not suite.check_failed_chain([result, Message("assistant", "PASS PASS")])
     assert not suite.check_failed_chain([Message("assistant", evidence), report])
 
