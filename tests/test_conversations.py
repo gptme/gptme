@@ -669,14 +669,115 @@ def test_count_messages_cache_survives_large_listing(logs_dir: Path) -> None:
         assert (conv_dir / "conversation.jsonl").stat().st_size > 8192
 
     conversations_mod._count_messages.cache_clear()
+    conversations_mod._fast_meta_cached.cache_clear()
     try:
         first = [meta.messages for meta in get_conversations(detail=False)]
-        after_first = conversations_mod._count_messages.cache_info()
+        after_first_count = conversations_mod._count_messages.cache_info()
+        after_first_meta = conversations_mod._fast_meta_cached.cache_info()
         second = [meta.messages for meta in get_conversations(detail=False)]
-        after_second = conversations_mod._count_messages.cache_info()
+        after_second_count = conversations_mod._count_messages.cache_info()
+        after_second_meta = conversations_mod._fast_meta_cached.cache_info()
         assert first == second == [20] * count
-        assert after_first.misses == count
-        assert after_second.misses == count, "second listing recounted unchanged logs"
-        assert after_second.hits == count
+        assert after_first_count.misses == count
+        assert after_first_meta.misses == count
+        assert after_second_count.misses == count, (
+            "second listing recounted unchanged logs"
+        )
+        assert after_second_meta.misses == count, (
+            "second listing re-read unchanged metadata"
+        )
+        assert after_second_meta.hits == count
     finally:
         conversations_mod._count_messages.cache_clear()
+        conversations_mod._fast_meta_cached.cache_clear()
+
+
+def test_fast_meta_cache_invalidation_and_isolation(
+    logs_dir: Path, tmp_path: Path
+) -> None:
+    """_fast_meta_cached must invalidate on conv/config/metadata/agent edits and isolate mutables."""
+    import os
+
+    messages: list[dict[str, object]] = [
+        {
+            "role": "user",
+            "content": "x" * 600,
+            "timestamp": "2026-01-01T00:00:00Z",
+        }
+    ] * 20
+    conv_dir = _make_conversation(logs_dir, "conv-cache-test", messages)
+    conv_file = conv_dir / "conversation.jsonl"
+    assert conv_file.stat().st_size > 8192
+
+    agent_dir = tmp_path / "agent"
+    agent_dir.mkdir()
+    agent_toml = agent_dir / "gptme.toml"
+    agent_toml.write_text('[agent]\nname = "AgentOne"\n', encoding="utf-8")
+
+    cfg_file = conv_dir / "config.toml"
+    cfg_file.write_text(
+        f'[chat]\nname = "NameOne"\nagent = "{agent_dir}"\n', encoding="utf-8"
+    )
+    meta_file = conv_dir / "metadata.toml"
+    meta_file.write_text('starred = false\ntags = ["alpha"]\n', encoding="utf-8")
+
+    ts = 1_800_000_000_000_000_000
+    for f in (conv_file, cfg_file, meta_file, agent_toml):
+        os.utime(f, ns=(ts, ts))
+
+    conversations_mod._count_messages.cache_clear()
+    conversations_mod._fast_meta_cached.cache_clear()
+    try:
+        # Pass 1: miss; Pass 2: hit
+        m1 = list(get_conversations(detail=False))[0]
+        assert m1.name == "NameOne"
+        assert m1.agent_name == "AgentOne"
+        assert m1.starred is False
+        assert m1.tags == ["alpha"]
+        assert m1.messages == 20
+
+        # Mutating returned containers must not poison cached values
+        m1.tags.append("poisoned")
+        m2 = list(get_conversations(detail=False))[0]
+        assert m2.tags == ["alpha"]
+        assert conversations_mod._fast_meta_cached.cache_info().hits == 1
+
+        # Same-tick metadata.toml atomic update invalidates _fast_meta_cached
+        # while _count_messages STILL hits (conversation.jsonl unchanged).
+        tmp_meta = conv_dir / "metadata.toml.tmp"
+        tmp_meta.write_text('starred = true\ntags = ["beta"]\n', encoding="utf-8")
+        os.utime(tmp_meta, ns=(ts, ts))
+        os.replace(tmp_meta, meta_file)
+        m3 = list(get_conversations(detail=False))[0]
+        assert m3.starred is True
+        assert m3.tags == ["beta"]
+        assert conversations_mod._count_messages.cache_info().hits == 1
+
+        # Same-tick config.toml atomic update invalidates _fast_meta_cached
+        tmp_cfg = conv_dir / "config.toml.tmp"
+        tmp_cfg.write_text(
+            f'[chat]\nname = "NameTwo"\nagent = "{agent_dir}"\n', encoding="utf-8"
+        )
+        os.utime(tmp_cfg, ns=(ts, ts))
+        os.replace(tmp_cfg, cfg_file)
+        m4 = list(get_conversations(detail=False))[0]
+        assert m4.name == "NameTwo"
+
+        # Editing agent's gptme.toml is seen immediately (resolved outside _fast_meta_cached)
+        agent_toml.write_text('[agent]\nname = "AgentTwo"\n', encoding="utf-8")
+        os.utime(agent_toml, ns=(ts + 1_000_000_000, ts + 1_000_000_000))
+        m5 = list(get_conversations(detail=False))[0]
+        assert m5.agent_name == "AgentTwo"
+
+        # Same-tick append to conversation.jsonl invalidates both caches
+        with open(conv_file, "ab") as fh:
+            fh.write(
+                b'{"role": "assistant", "content": "new-reply", "timestamp": "2026-01-01T00:01:00Z"}\n'
+            )
+        os.utime(conv_file, ns=(ts, ts))
+        m6 = list(get_conversations(detail=False))[0]
+        assert m6.messages == 21
+        assert m6.last_message_preview == "new-reply"
+    finally:
+        conversations_mod._count_messages.cache_clear()
+        conversations_mod._fast_meta_cached.cache_clear()
