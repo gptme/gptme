@@ -308,6 +308,10 @@ module = "matplotlib.*"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
+module = "fontTools.*"  # scripts/subset_docs_fonts.py; fontTools comes from uv run --with
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
 module = "numpy.*"
 ignore_missing_imports = true
 
