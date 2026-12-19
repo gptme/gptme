@@ -1,20 +1,30 @@
-"""Drive the Textual ACP client through a real agent, offline."""
+"""Exercise the Textual ACP client with scripted updates and a real agent offline."""
 
 from __future__ import annotations
 
 import asyncio
 import sys
-from typing import TYPE_CHECKING
-from unittest.mock import patch
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 pytest.importorskip("textual")
 pytest.importorskip("acp")
 
+from acp.schema import (
+    ContentToolCallContent,
+    PermissionOption,
+    TextContentBlock,
+    ToolCallProgress,
+    ToolCallStart,
+    ToolCallUpdate,
+)
 from click.testing import CliRunner
 from textual.widgets import Static
 
+from gptme.acp.adapter import text_block, update_agent_message
 from gptme.tui.acp import AcpApp, PermissionScreen
 from gptme.tui.app import ChatInput, complete_input
 from gptme.tui.main import main
@@ -48,11 +58,22 @@ def test_acp_cli(
         app.return_value.run.assert_called_once()
 
 
-@pytest.mark.parametrize("args", [["--no-confirm"], ["--tools", "read"], ["--resume"]])
-def test_acp_cli_rejects_native_options(args: list[str]) -> None:
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--no-confirm"],
+        ["--tools", "read"],
+        ["--resume"],
+        ["--resume", "../bad"],
+        [" "],
+        ["'"],
+        ["-w", __file__],
+    ],
+)
+def test_acp_cli_rejects_invalid_options(args: list[str]) -> None:
     result = CliRunner().invoke(main, ["--acp", *args])
     assert result.exit_code == 2
-    assert "--acp" in result.output
+    assert "Error:" in result.output
 
 
 def _app(workspace: Path, prompt: str = "", resume: str | None = None) -> AcpApp:
@@ -76,9 +97,17 @@ def transcript(app: AcpApp) -> str:
 
 async def wait_for_status(app: AcpApp, status: str) -> None:
     async with asyncio.timeout(15):
-        while status not in str(app._status.content):
+        while f"• {status} •" not in str(app._status.content):
             assert not app.error, app.error
             await asyncio.sleep(0.02)
+
+
+async def wait_for_permission(app: AcpApp) -> PermissionScreen:
+    async with asyncio.timeout(15):
+        while not isinstance(app.screen, PermissionScreen):
+            assert not app.error, app.error
+            await asyncio.sleep(0.02)
+        return app.screen
 
 
 @pytest.mark.slow
@@ -90,11 +119,8 @@ async def test_acp_save(
     target = tmp_path / "example.txt"
     app = _app(tmp_path, "Write this:\n```save example.txt\nhello\n```")
     async with app.run_test() as pilot:
-        async with asyncio.timeout(15):
-            while not isinstance(app.screen, PermissionScreen):
-                assert not app.error, app.error
-                await asyncio.sleep(0.02)
-        assert "example.txt" in app.screen.preview and "hello" in app.screen.preview
+        dialog = await wait_for_permission(app)
+        assert "example.txt" in dialog.preview and "hello" in dialog.preview
         assert not target.exists()
         if key == "ctrl+c":
             app._prompts.put_nowait("queued")
@@ -174,11 +200,9 @@ async def test_acp_cancel_running_tool(tmp_path: Path) -> None:
     assert app.client.env
     app.client.env.update(TOOL_ALLOWLIST="shell", GPTME_MAX_STEPS="1")
     async with app.run_test() as pilot:
+        await wait_for_permission(app)
+        await pilot.press("ctrl+y")
         async with asyncio.timeout(15):
-            while not isinstance(app.screen, PermissionScreen):
-                assert not app.error, app.error
-                await asyncio.sleep(0.02)
-            await pilot.press("ctrl+y")
             while not (tmp_path / "started").exists():
                 assert not app.error, app.error
                 await asyncio.sleep(0.02)
@@ -187,3 +211,92 @@ async def test_acp_cancel_running_tool(tmp_path: Path) -> None:
         await pilot.press("h", "i", "enter")
         await wait_for_status(app, "max_turn_requests")
         assert "Echo: hi" in transcript(app)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["ctrl+y", "escape", "ctrl+c"])
+async def test_scripted_agent(tmp_path: Path, key: str) -> None:
+    """Drive the real client callbacks with opaque option IDs and an ID-only request."""
+    app = _app(tmp_path, "edit")
+    conn = AsyncMock()
+    conn.initialize.return_value.agent_capabilities.load_session = True
+    conn.new_session.return_value.session_id = "s"
+    conn.load_session.side_effect = [
+        SimpleNamespace(modes=None),
+        SimpleNamespace(modes="default"),
+    ]
+    options = [
+        PermissionOption(kind="reject_once", option_id="a", name="No"),
+        PermissionOption(kind="allow_once", option_id="b", name="Yes"),
+    ]
+    decisions = []
+
+    async def prompt(session_id: str, prompt: list[TextContentBlock]) -> Any:
+        if prompt[0].text == "edit":
+            for text in ["[bold]", "literal"]:
+                await app.session_update(
+                    session_id, update_agent_message(text_block(text))
+                )
+            start = ToolCallStart(
+                tool_call_id="1", title="Edit", raw_input={"path": "foo"}
+            )
+            await app.session_update(session_id, start)
+            call = ToolCallUpdate(tool_call_id="1")
+            # A request without an allow-once option must never gain approval.
+            refused = await app.request_permission(session_id, call, options[:1])
+            assert refused.outcome.outcome == "cancelled"
+            result = await app.request_permission(session_id, call, options)
+            decisions.append(result.outcome)
+            await app.session_update(
+                session_id,
+                ToolCallProgress(
+                    tool_call_id="1",
+                    status="completed" if key == "ctrl+y" else "failed",
+                    content=[ContentToolCallContent(content=text_block("tool output"))],
+                ),
+            )
+        reason = "cancelled" if app.cancelling else "end_turn"
+        return SimpleNamespace(stop_reason=reason)
+
+    conn.prompt.side_effect = prompt
+    with patch("acp.stdio.spawn_agent_process") as spawn:
+        spawn.return_value.__aenter__.return_value = conn, SimpleNamespace(stderr=None)
+        async with app.run_test() as pilot:
+            dialog = await wait_for_permission(app)
+            assert "foo" in dialog.preview and "[bold]literal" in transcript(app)
+            await pilot.press(key)
+            if key == "ctrl+c":
+                await wait_for_status(app, "cancelled")
+                assert decisions[0].outcome == "cancelled"
+                conn.cancel.assert_awaited_once_with(session_id="s")
+                assert conn.load_session.await_count == 2
+                banner = update_agent_message(text_block("late"))
+                await app.session_update("s", banner, gptme_session_open="resumed")
+                await app.session_update("other", banner)
+                assert "late" not in transcript(app)
+            else:
+                await wait_for_status(app, "end_turn")
+                assert decisions[0].option_id == ("b" if key == "ctrl+y" else "a")
+                assert transcript(app).count("Edit •") == 1
+                assert "tool output" in transcript(app)
+            await pilot.press("h", "i", "enter")
+            await wait_for_status(app, "end_turn")
+            assert conn.prompt.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_handshake(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    stream = asyncio.StreamReader()
+    stream.feed_data(b"first line" + b"." * 5000 + b"last line")
+    stream.feed_eof()
+    conn = AsyncMock()
+    conn.initialize.side_effect = ConnectionError("handshake failed")
+    with patch("acp.stdio.spawn_agent_process") as spawn:
+        process = SimpleNamespace(stderr=stream)
+        spawn.return_value.__aenter__.return_value = conn, process
+        async with app.run_test():
+            await app._session
+        spawn.return_value.__aexit__.assert_awaited_once()
+        assert app.error and "handshake failed" in app.error
+        assert app.error.endswith("last line") and "first line" not in app.error
