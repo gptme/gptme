@@ -123,3 +123,16 @@ src/
 
 The docs.gptme.org move and sharing these tokens with `webui/` are separate steps.
 The pandoc template at `site/template.html` is unused and can be deleted after soak.
+
+## Project history film
+
+The poster, text timeline and timed WebVTT milestones live in `public/history/`.
+The 3:53 silent Gource film is hosted separately. The homepage only attaches
+the MP4 to the player when someone activates the poster. Without JavaScript,
+the poster links directly to the video. Keep the dated URL in
+`src/components/HistoryFilm.tsx` in sync with the runtime and companion files.
+
+For a new cut, use a fresh video URL so cached byte ranges cannot mix versions.
+Check that a range request returns 206 and that playback, seeking, closing and
+reopening work on desktop and a narrow portrait screen. The text below the
+portrait player should follow the on-screen milestones.
