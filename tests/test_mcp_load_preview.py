@@ -472,6 +472,9 @@ def test_redact_url_masks_ambiguous_components(url: str, shown: str) -> None:
         # many credential values, none followed by a "#": the next-"#" lookup
         # must not rescan the rest of the URL for each one
         "https://example.com/mcp?" + "&token=a" * 40_000,
+        # many fragment credentials and no "&": the "&" lookup must stop at the
+        # value's end. The non-Latin tail slows str.find enough to show a rescan
+        "https://example.com/cb" + "#token=a" * 250_000 + "\u0416",
     ],
 )
 @pytest.mark.perf

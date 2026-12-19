@@ -1412,8 +1412,8 @@ def _mask_url_params(url: str) -> str:
         ):
             # the next "#" ends the value, even a second one ("#/a?token=X#tail")
             end = hash_at if hash_at != -1 else len(url)
-            amp = url.find("&", m.start(3))
-            if amp != -1 and amp < end:
+            amp = url.find("&", m.start(3), end)  # bounded: linear overall
+            if amp != -1:
                 end = amp
             out.append(url[last : m.start(3)])
             out.append(_mask(url[m.start(3) : end]))
