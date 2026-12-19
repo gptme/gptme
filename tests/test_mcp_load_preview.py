@@ -456,12 +456,21 @@ def test_redact_url_masks_ambiguous_components(url: str, shown: str) -> None:
     assert "SECRET" not in display.redact_url(url)
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        # a run of "?" with no "=" at all: the name class used to span the run
+        "https://example.com/mcp" + "?" * 200_000,
+        # a run of "?" inside a value: the value lookahead must stay constant
+        # per "?" rather than scanning the rest of the run
+        "https://example.com/mcp?foo=" + "?" * 200_000,
+    ],
+)
 @pytest.mark.perf
-def test_mask_url_is_linear_on_a_long_run_of_question_marks():
+def test_mask_url_is_linear_on_a_long_run_of_question_marks(url: str):
     """A run of "?" took ~80s per 200k before the name class excluded "?"."""
     import time
 
-    url = "https://example.com/mcp" + "?" * 200_000
     start = time.perf_counter()
     imports._mask_url(url)
     assert time.perf_counter() - start < 2
