@@ -456,6 +456,97 @@ def test_redact_url_masks_ambiguous_components(url: str, shown: str) -> None:
     assert "SECRET" not in display.redact_url(url)
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        # a run of "?" with no "=" at all: the name class used to span the run
+        "https://example.com/mcp" + "?" * 200_000,
+        # a run of "?" inside a value: the value lookahead must stay constant
+        # per "?" rather than scanning the rest of the run
+        "https://example.com/mcp?foo=" + "?" * 200_000,
+        # many "?name=" blocks with a long run before "=": each lookahead stops
+        # at the next "?" or "=", so the scan stays linear in the input length
+        "https://example.com/mcp?foo=" + ("?" + "a" * 100 + "=") * 4_000,
+    ],
+)
+@pytest.mark.perf
+def test_mask_url_is_linear_on_a_long_run_of_question_marks(url: str):
+    """A run of "?" took ~80s per 200k before the name class excluded "?"."""
+    import time
+
+    start = time.perf_counter()
+    imports._mask_url(url)
+    assert time.perf_counter() - start < 2
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/mcp?a?token=SECRET",
+        "https://example.com/mcp#/route?token=SECRET",
+        "https://example.com/mcp?a=1&b?secret=SECRET",
+        # an earlier parameter with a value must not swallow the next one
+        "https://example.com/mcp?region=us?token=SECRET",
+        "https://example.com/mcp?region=us&token=SECRET",
+    ],
+)
+def test_mask_url_still_masks_credentials_after_an_earlier_question_mark(url: str):
+    assert "SECRET" not in imports._mask_url(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/mcp?token=ab?cd",
+        # a credential value may contain "?name=" unencoded: mask to "&"/"#"
+        "https://example.com/mcp?token=ab?cd=ef",
+        "https://example.com/mcp?token=ab?cd=ef&x=1",
+    ],
+)
+def test_mask_url_masks_a_question_mark_inside_a_credential_value(url: str):
+    """A credential value runs to the next hard separator, not the next "?"."""
+    masked = imports._mask_url(url)
+    assert "ab" not in masked and "cd" not in masked and "ef" not in masked
+    assert masked.startswith("https://example.com/mcp?token=***")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # the value starts with "?name=": the name must still be recognized as a
+        # credential before the value boundary is applied (Greptile P1)
+        "https://example.com/mcp?token=?part=SECRET",
+        "https://example.com/mcp?token=?part=SECRET&x=1",
+        "https://example.com/mcp?region=?token=SECRET",
+    ],
+)
+def test_mask_url_masks_a_credential_value_starting_with_a_parameter(url: str):
+    """An empty value prefix must not skip the credential name."""
+    assert "SECRET" not in imports._mask_url(url)
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        # an empty credential value right before the fragment must not hide it:
+        # the value and the fragment start at the same index (Greptile P2)
+        (
+            "git+https://example.com/repo?token=#subdirectory=server",
+            "git+https://example.com/repo?token=***#subdirectory=server",
+        ),
+        (
+            "https://example.com/mcp?token=#/route?code=X",
+            "https://example.com/mcp?token=***#/route?code=***",
+        ),
+    ],
+)
+def test_mask_url_keeps_the_fragment_after_an_empty_credential_value(
+    url: str, shown: str
+) -> None:
+    """An empty credential value ends at the fragment, not at the end of the URL."""
+    assert imports._mask_url(url) == shown
+
+
 def test_registry_preview_lists_headers_the_registry_adds():
     """The approval preview names registry-added headers, not caller-supplied ones."""
     from gptme.tools.mcp import _load_confirm_preview
