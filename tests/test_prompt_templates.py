@@ -301,6 +301,27 @@ class TestPromptGptme:
         content = msgs[0].content
         assert "End with a concrete next step" in content
 
+    @pytest.mark.parametrize("interactive", [False, True])
+    def test_verification_guidance_present_default(self, interactive):
+        """Agents must not claim end-to-end verification they did not run (#6491)."""
+        from gptme.prompts import prompt_gptme
+
+        content = list(prompt_gptme(interactive=interactive))[0].content
+        assert "Only claim what you actually ran" in content
+        assert "run the real program or interface" in content
+        assert "not exercised" in content
+        assert "Do not write" in content
+        assert "Ran command" in content
+
+    def test_verification_guidance_present_when_compact(self):
+        from gptme.prompts import prompt_gptme
+
+        content = list(prompt_gptme(interactive=True, compact=True))[0].content
+        assert "Only claim what you actually ran" in content
+        assert "what was not exercised" in content
+        assert "Do not write" in content
+        assert "Ran command" in content
+
     @pytest.mark.parametrize("compact", [False, True])
     def test_clarifying_question_guidance_only_in_interactive_mode(self, compact):
         """Non-interactive agents must proceed instead of asking questions."""
@@ -790,6 +811,22 @@ class TestPromptProject:
         base = base_msgs[0].content
         # The default base prompt ("You are ...") is replaced, not prepended.
         assert base.startswith("BASEPROMPT_MARKER custom base.")
+
+    def test_verification_guidance_survives_base_prompt_override(self, tmp_path):
+        """A project base_prompt override must not drop the verification guidance."""
+        from gptme.prompts import prompt_gptme
+        from gptme.util.workspace import workspace_scope
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        (ws / "gptme.toml").write_text('base_prompt = "BASEPROMPT_MARKER custom."\n')
+        with (
+            patch("gptme.prompts.templates.get_project_git_dir", return_value=None),
+            workspace_scope(ws),
+        ):
+            content = list(prompt_gptme(interactive=True))[0].content
+        assert content.startswith("BASEPROMPT_MARKER custom.")
+        assert "Only claim what you actually ran" in content
 
     def test_project_with_info(self):
         """Project with info shows project name and description."""

@@ -22,6 +22,7 @@ import uuid
 from collections import Counter
 from collections.abc import Iterator
 from contextvars import copy_context
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 
@@ -32,6 +33,7 @@ from ...util.workspace import current_workspace
 from .. import (
     clear_tools,
     get_available_tools,
+    get_native_tools,
     get_session_allowlist,
     get_tools,
     load_tool,
@@ -50,12 +52,14 @@ from .._allowlist import (
 from ..base import (
     ToolFormat,
     ToolSpec,
+    get_tool_format,
 )
 from ..shell_process import _proc_start_ticks, _process_start_marker
 from .concurrency import get_slot_sem
 from .hooks import _remember_progress, notify_completion, notify_progress
 from .persistence import load_subagent_meta, persist_subagent_meta
 from .types import (
+    ForkToolSchema,
     ReturnType,
     _subagents,
     _subagents_lock,
@@ -224,6 +228,51 @@ def _ensure_subagent_signal_tools_loaded() -> None:
             loaded_names.add(tool_name)
 
 
+def _capture_fork_tool_schema(model: str | None) -> ForkToolSchema | None:
+    """Capture the calling session's schema, before the child thread starts.
+
+    ``None`` when the fork runs another model: no cache to share, and that
+    model may not support the parent's tool format.
+    """
+    from ...llm.models import get_default_model, get_model
+
+    parent_model = get_default_model()
+    if not model or not parent_model or get_model(model).full != parent_model.full:
+        return None
+    return ForkToolSchema(get_tool_format(), [t.name for t in get_native_tools()])
+
+
+def _match_fork_tool_schema(native_tools: list[str]) -> list[ToolSpec]:
+    """Return the child's tools arranged to send exactly ``native_tools``.
+
+    Tools the parent does not send (the signal tools) become text-only: their
+    hooks and fenced blocks keep working. Tools the parent loaded mid-session
+    are loaded here too, unless the session allowlist excludes them.
+    """
+    allowlist = get_session_allowlist()
+    loaded = {tool.name for tool in get_tools()}
+    for tool in get_available_tools():
+        if tool.name not in native_tools or tool.name in loaded:
+            continue
+        if allowlist is not None and not tool_matches_allowlist(
+            tool.name, allowlist, tool.hints
+        ):
+            continue
+        try:
+            load_tool(tool.name)
+        except ValueError as e:
+            logger.debug("Fork cannot load parent tool '%s': %s", tool.name, e)
+
+    by_name = {tool.name: tool for tool in get_tools()}
+    if missing := [name for name in native_tools if name not in by_name]:
+        logger.info(
+            "Fork lacks parent tools %s; its first request will miss the prompt cache",
+            ", ".join(missing),
+        )
+    matched = [by_name.pop(name) for name in native_tools if name in by_name]
+    return matched + [replace(tool, text_only=True) for tool in by_name.values()]
+
+
 def _subprocess_tools_arg(
     profile_tools: list[str] | None,
     parent_tool_allowlist: list[str] | None,
@@ -300,7 +349,8 @@ def _resolve_profile_tools(
     Matching mirrors ``get_toolchain`` so name globs and ``hint:`` patterns
     work too (e.g. ``hint:read-only`` or ``*.read``). The operator's session
     allowlist stays authoritative: a profile can restrict further, never grant
-    a capability the operator excluded.
+    a capability the operator excluded (pinned by
+    ``test_thread_child_profile_cannot_escape_parent_allowlist``).
     """
     session_allowlist = get_session_allowlist()
     # Tools already loaded were vetted against the session allowlist by
@@ -335,6 +385,28 @@ def _resolve_profile_tools(
         if not is_hint_pattern(pattern)
         and not matching_allowlist_tools(pattern, loaded_tools)
     }
+    # A real tool the session allowlist excluded is not "unknown"; say so, since
+    # the typo/missing-extra hint sends debugging the wrong way.
+    # Only when a session allowlist actually denied the tool: a tool missing for
+    # another reason (missing extra, failed availability check) stays "unknown".
+    excluded = {
+        pattern
+        for pattern in unknown
+        if session_allowlist is not None
+        and any(
+            tool_matches_allowlist(t.name, [pattern], t.hints)
+            and not tool_matches_allowlist(t.name, session_allowlist, t.hints)
+            for t in get_available_tools()
+        )
+    }
+    unknown -= excluded
+    if excluded:
+        logger.warning(
+            "Profile '%s' tools excluded by the session tool allowlist: %s "
+            "(add them to the session's tools to give the subagent access)",
+            profile_name or "?",
+            ", ".join(sorted(excluded)),
+        )
     if unknown:
         logger.warning(
             "Profile '%s' references unknown tools: %s (available: %s)",
@@ -576,6 +648,7 @@ def _create_subagent_thread(
     *,
     resume: bool = False,
     parent_tool_allowlist: list[str] | None = None,
+    fork_tool_schema: ForkToolSchema | None = None,
 ) -> None:
     """Shared function for running subagent threads.
 
@@ -611,6 +684,9 @@ def _create_subagent_thread(
             before the thread starts. The child thread starts with an empty
             context, so without this it would load the full default toolset
             and a profile could re-grant tools the operator excluded.
+        fork_tool_schema: The parent's tool format and native tools, for a fork
+            that should reuse the parent's prompt cache. Ignored when a profile
+            restricts the tools: enforcing the restriction comes first.
     """
     # Store agent_id in thread-local so the progress tool can identify this subagent
     if agent_id is not None:
@@ -653,6 +729,7 @@ def _create_subagent_thread(
     from ...profiles import get_profile  # fmt: skip
     from ...prompts import get_prompt  # fmt: skip
     from .hooks import (
+        _FORK_TASK_INSTRUCTION,  # fmt: skip
         _get_complete_instruction,  # fmt: skip
         _subagent_control_hook,  # fmt: skip
     )
@@ -671,6 +748,9 @@ def _create_subagent_thread(
     tool_allowlist = None
     if profile and profile.tools is not None:
         tool_allowlist = profile.tools
+        fork_tool_schema = None
+    if fork_tool_schema is not None:
+        tool_format = fork_tool_schema.tool_format
 
     prepare_execution_environment(
         workspace=workspace,
@@ -700,6 +780,9 @@ def _create_subagent_thread(
             profile.name if profile else None,
             read_only=bool(profile and profile.behavior.read_only),
         )
+        set_tools(available_tools)
+    elif fork_tool_schema is not None and tool_format == "tool":
+        available_tools = _match_fork_tool_schema(fork_tool_schema.native_tools)
         set_tools(available_tools)
     else:
         available_tools = get_tools()
@@ -870,13 +953,15 @@ def _create_subagent_thread(
         # because the model can't write markdown code blocks while also being forced to
         # output raw JSON. Schema contract is enforced at the complete-block layer in
         # Subagent._read_log() instead.
-        complete_instruction = Message(
-            "system",
-            _get_complete_instruction(
-                target, output_schema=output_schema, tool_format=tool_format
-            ),
+        instruction = _get_complete_instruction(
+            target,
+            output_schema=output_schema,
+            tool_format=tool_format,
+            text_signals=fork_tool_schema is not None and tool_format == "tool",
         )
-        initial_msgs.append(complete_instruction)
+        if context_mode == "fork" and fork_messages is not None:
+            instruction = f"{_FORK_TASK_INSTRUCTION}\n\n{instruction}"
+        initial_msgs.append(Message("system", instruction))
         initial_msgs = _record_checkout_trust(initial_msgs, workspace)
 
     # Note: workspace parameter is always passed to chat() (required parameter)
@@ -903,8 +988,6 @@ def _create_subagent_thread(
     # clear_tools() note above) and get_config() would otherwise return the
     # parent's Config object.  The parent's Config is never mutated.
     if reasoning_effort:
-        from dataclasses import replace  # fmt: skip
-
         from ...config.core import get_config, set_config  # fmt: skip
 
         current = get_config()
@@ -1918,6 +2001,26 @@ def _monitor_subprocess(
         logger.warning(f"Failed to notify subagent completion: {e}")
 
 
+def _lean_context_window(
+    profile: str | None, context_window: int | None, context_mode: str
+) -> int | None:
+    """Default ``context_window`` to 0 for ``lean_context`` profiles.
+
+    One-line children otherwise pay the full workspace prompt (~63k tokens
+    measured, gptme/gptme#6483). A caller-chosen ``context_window`` or a
+    non-"full" ``context_mode`` is left untouched.
+    """
+    if context_window is not None or context_mode != "full" or profile is None:
+        return context_window
+    from ...profiles import get_profile  # fmt: skip
+
+    resolved = get_profile(profile)
+    if resolved is not None and resolved.lean_context:
+        logger.info(f"Profile '{profile}' is lean_context: defaulting context_window=0")
+        return 0
+    return context_window
+
+
 def _run_planner(
     agent_id: str,
     prompt: str,
@@ -2006,6 +2109,11 @@ def _run_planner(
                 f"isolated={resolved_isolated}"
             )
 
+        # Lean default follows the subtask's own resolved profile, not the planner's.
+        executor_context_window = _lean_context_window(
+            resolved_profile, context_window, context_mode
+        )
+
         # Explicit workdir > session workspace. Capture before spawning
         # to avoid FileNotFoundError if cwd is deleted (e.g., tmpdir cleanup in tests)
         if workdir is not None:
@@ -2085,7 +2193,7 @@ def _run_planner(
                 worktree_path=worktree_path,
                 repo_path=repo_path,
                 role=subtask_role,
-                context_window=context_window,
+                context_window=executor_context_window,
                 parent_logdir=parent_logdir,
                 parent_branch=parent_branch,
             )
@@ -2098,6 +2206,7 @@ def _run_planner(
                 _workspace=workspace,
                 _profile=resolved_profile,
                 _tools_arg=tools_arg,
+                _context_window=executor_context_window,
             ):
                 # Bind retry generation at thread birth so test-teardown
                 # interrupts abort backoffs even post-teardown (see retry_abort).
@@ -2125,7 +2234,7 @@ def _run_planner(
                             context_include=context_include,
                             profile=_profile,
                             reasoning_effort=reasoning_effort,
-                            context_window=context_window,
+                            context_window=_context_window,
                         )
                     except Exception as e:
                         logger.error(
@@ -2192,6 +2301,7 @@ def _run_planner(
                 ws=workspace,
                 subtask_profile=resolved_profile,
                 cleanup_subagent=cleanup_sa,
+                subtask_context_window=executor_context_window,
             ):
                 # Bind retry generation at thread birth so test-teardown
                 # interrupts abort backoffs even post-teardown (see retry_abort).
@@ -2218,7 +2328,7 @@ def _run_planner(
                         profile_name=subtask_profile,
                         agent_id=executor_agent_id,
                         redact_secrets=redact_secrets,
-                        context_window=context_window,
+                        context_window=subtask_context_window,
                         reasoning_effort=reasoning_effort,
                     )
                 finally:

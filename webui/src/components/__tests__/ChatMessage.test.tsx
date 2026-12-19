@@ -187,6 +187,116 @@ describe('ChatMessage', () => {
     );
   });
 
+  it('keeps a streamed ```markdown block whole when nested fences arrive', async () => {
+    const full = [
+      'Report below.',
+      '```markdown',
+      '# Bug report',
+      '',
+      '```python',
+      'print("inner")',
+      '```',
+      '',
+      'Text after the inner block.',
+      '```',
+      '',
+      'After the report.',
+    ].join('\n');
+    // Cut right after an inner fence's backticks, before its tag: the worst case,
+    // where the bare ``` looks like the outer closer until "python" arrives.
+    const cut = full.indexOf('```python') + 3;
+    const message$ = observable<StreamingMessage>({
+      role: 'assistant',
+      content: full.slice(0, cut),
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    for (const end of [cut + 6, full.indexOf('Text after'), full.length]) {
+      act(() => message$.content.set(full.slice(0, end)));
+    }
+    act(() => message$.isComplete.set(true));
+    await waitFor(() => expect(view.container).toHaveTextContent('After the report.'));
+    const codeBlocks = [...view.container.querySelectorAll('pre')].filter(
+      (pre) => !pre.parentElement?.closest('pre')
+    );
+    const outer = codeBlocks.find((pre) => pre.textContent?.includes('# Bug report'));
+    expect(outer).toBeDefined();
+    expect(outer!.textContent).toContain('print("inner")');
+    expect(outer!.textContent).toContain('Text after the inner block.');
+    expect(outer!.textContent).not.toContain('After the report.');
+  });
+
+  it('keeps an earlier block the user opened when a later nested fence widens', async () => {
+    const head = 'Ran it:\n```shell\nls -la\n```\n\nReport:\n```markdown\n# Title\n';
+    const message$ = observable<StreamingMessage>({
+      role: 'assistant',
+      content: head,
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    const shell = () =>
+      [...view.container.querySelectorAll('details')].find((el) =>
+        el.textContent?.includes('ls -la')
+      );
+    expect(shell()).toBeDefined();
+    const opened = !shell()!.open;
+    act(() => {
+      shell()!.open = opened;
+    });
+    act(() => message$.content.set(head + '```python\nprint(1)\n```\nend\n```\n'));
+    act(() => message$.isComplete.set(true));
+    await waitFor(() => expect(view.container).toHaveTextContent('print(1)'));
+    expect(shell()!.open).toBe(opened);
+  });
+
+  it('keeps the streaming block itself toggled when its fence widens', async () => {
+    const head = 'Report:\n```markdown\n# Title\nsome text\n';
+    const message$ = observable<StreamingMessage>({
+      role: 'assistant',
+      content: head,
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    const report = () =>
+      [...view.container.querySelectorAll('details')].find((el) =>
+        el.textContent?.includes('# Title')
+      );
+    expect(report()).toBeDefined();
+    const toggled = !report()!.open;
+    act(() => {
+      report()!.open = toggled;
+    });
+    act(() => message$.content.set(head + '```python\nprint(1)\n```\nmore\n'));
+    expect(report()!.open).toBe(toggled);
+    act(() => message$.content.set(head + '```python\nprint(1)\n```\nmore\n```\n'));
+    act(() => message$.isComplete.set(true));
+    await waitFor(() => expect(view.container).toHaveTextContent('print(1)'));
+    expect(report()!.open).toBe(toggled);
+  });
+
+  it('rebuilds after content is cleared and replaced', async () => {
+    // System role: an empty assistant message swaps in a React placeholder.
+    const message$ = observable<StreamingMessage>({
+      role: 'system',
+      content: 'first answer',
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    act(() => message$.content.set(''));
+    act(() => message$.content.set('second answer'));
+    act(() => message$.isComplete.set(true));
+    await waitFor(() => expect(view.container).toHaveTextContent('second answer'));
+    expect(view.container).not.toHaveTextContent('first answer');
+  });
+
   it('renders native calls collapsed from the first argument and streams their payload', async () => {
     const message$ = observable<StreamingMessage>({
       role: 'assistant',

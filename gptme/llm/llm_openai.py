@@ -2359,17 +2359,22 @@ def _stream_with_client(
         optional_kwargs[_max_tokens_param_name(provider, api_model)] = max_tokens
     reasoning_effort = _resolve_reasoning_effort(provider, model_meta)
 
-    # Degeneration guard: detect repetition mid-stream and (when retry is
-    # enabled) retry once on a different OpenRouter subprovider.  Only active
-    # for OpenRouter backends; the guard is a no-op when the threshold env-var
-    # is set to 0/false/off.
+    # Degeneration guard: detect repetition mid-stream and abort the response
+    # (or, when retry is enabled on OpenRouter, retry once on a different
+    # subprovider).  Active for every OpenAI-compatible backend, including local
+    # servers, which can loop until max_tokens; a no-op when the threshold
+    # env-var is set to 0/false/off.
     degen_threshold = _degeneration_threshold()
-    _degen_enabled = degen_threshold is not None and _uses_openrouter_backend(
-        provider, model_meta
-    )
+    _degen_enabled = degen_threshold is not None
     # Retrying mid-stream is only safe when nothing has been emitted to the
     # caller yet; opt in with GPTME_DEGENERATION_RETRY=1.
-    _degen_retry_enabled = _degen_enabled and _degeneration_retry_enabled()
+    # Only OpenRouter can fail over to another subprovider, so only it may
+    # withhold the stream prefix for a retry.
+    _degen_retry_enabled = (
+        _degen_enabled
+        and _uses_openrouter_backend(provider, model_meta)
+        and _degeneration_retry_enabled()
+    )
     _degen_data: DegenerationData | None = None
     _ignored_providers: list[str] = []
 

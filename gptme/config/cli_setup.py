@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from ..context.config import parse_context_budget
-from ..tools import get_available_tools, get_toolchain
+from ..tools import get_available_tools, get_toolchain, interactive_default_tools
 from ..tools._allowlist import (
     TOOL_PRESETS,
     expand_tool_allowlist_presets,
@@ -293,7 +293,11 @@ def setup_config_from_cli(
                         tools_env,
                         e,
                     )
+    implicit_watch = (
+        existing_chat_config.implicit_watch if existing_chat_config else False
+    )
     if allowlist_spec is not None:
+        implicit_watch = False
         # Check for additive syntax (starts with '+')
         if allowlist_spec.startswith("+"):
             # Strip the '+' prefix and parse the additional tools
@@ -307,6 +311,10 @@ def setup_config_from_cli(
             for tool in additional_tools:
                 if tool not in resolved_tool_allowlist:
                     resolved_tool_allowlist.append(tool)
+            if interactive:
+                extra = interactive_default_tools(resolved_tool_allowlist)
+                implicit_watch = "watch" in extra
+                resolved_tool_allowlist += extra
         elif allowlist_spec.startswith("-"):
             # Exclusion syntax: start with defaults, remove specified tools
             tool_list_str = allowlist_spec[1:]
@@ -323,10 +331,13 @@ def setup_config_from_cli(
                     f"'--tools {preset_exclusions[0]}' to select one."
                 )
             default_tools = [tool.name for tool in get_toolchain(None)]
+            interactive_tools = (
+                interactive_default_tools(default_tools) if interactive else []
+            )
             non_default = [
                 t
                 for t in excluded_tools
-                if t not in default_tools and t not in TOOL_PRESETS
+                if t not in default_tools + interactive_tools and t not in TOOL_PRESETS
             ]
             # Unknown exclusions warn like --tools does. Validating them here
             # would force a plugin-discovery pass during config setup, which
@@ -340,6 +351,15 @@ def setup_config_from_cli(
             resolved_tool_allowlist = [
                 tool for tool in default_tools if tool not in excluded_tools
             ]
+            if interactive:
+                # Recomputed after exclusion so that '-shell' drops watch too.
+                extra = [
+                    tool
+                    for tool in interactive_default_tools(resolved_tool_allowlist)
+                    if tool not in excluded_tools
+                ]
+                implicit_watch = "watch" in extra
+                resolved_tool_allowlist += extra
         elif allowlist_spec == "":
             # Explicitly empty: disable all tools (--tools none)
             resolved_tool_allowlist = []
@@ -458,6 +478,7 @@ def setup_config_from_cli(
     # Set tools if not already set or if a CLI override was provided
     if config.chat.tools is None or tool_allowlist is not None:
         config.chat.tools = _normalize_tool_allowlist(resolved_tool_allowlist)
+    config.chat.implicit_watch = implicit_watch
 
     if tool_format is None and ("chat", "tool_format") in config.chat._preserved:
         # The saved format is unknown to this version. The resolved runtime
@@ -489,10 +510,16 @@ def setup_config_from_cli(
     # without turning that default into an operator boundary (which would
     # incorrectly disable ACP delegation). Only an explicit boundary is extended.
     if not interactive and not tool_preset_selected and config.chat.tools is not None:
-        tools = config.chat.tools
+        tools = list(config.chat.tools)
         if "complete" not in tools:
             # Copy rather than mutate saved lists; preserve hint/glob filters.
-            config.chat = replace(config.chat, tools=[*tools, "complete"])
-        logger.debug("Added 'complete' tool to allowlist for non-interactive mode")
+            tools.append("complete")
+        # Only remove a default we actually recorded adding. Saved lists with
+        # no provenance predate this feature and remain explicit boundaries.
+        if config.chat.implicit_watch:
+            tools = [name for name in tools if name != "watch"]
+        if tools != list(config.chat.tools):
+            config.chat = replace(config.chat, tools=tools)
+        logger.debug("Adjusted non-interactive tool allowlist")
     set_config(config)
     return config

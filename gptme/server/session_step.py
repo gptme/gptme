@@ -37,14 +37,14 @@ from ..logmanager import LogManager, prepare_messages
 from ..message import Message, MessageMetadata
 from ..prompt_queue import drain_steer_prompts, get_prompt_queue_path
 from ..telemetry import trace_function
-from ..tools import ToolUse, get_tools, stamp_tool_result_timing
+from ..tools import ToolUse, get_native_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
 from ..tools.autocompact.recovery import recover_reply
 from ..tools.base import toolcall_re, unanswered_call_ids
 from ..util.context_measurement import anchor_context_usage, input_log_digest
 from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
-from ..util.workspace import start_workspace_context
+from ..util.workspace import current_workspace, start_workspace_context
 from .acp_session_runtime import (
     AcpPromptNotSent,
 )
@@ -58,10 +58,12 @@ from .api_v2_common import (
     msg2dict,
 )
 from .approval_policy import (
+    SOURCE_RISK_CLASS,
     SOURCE_SESSION_POLICY,
     SOURCE_TURN,
     session_policy_allows,
 )
+from .risk_approval import assess_tool_risk
 from .session_cwd import publish_cwd, start_cwd
 from .session_models import (
     ConversationSession,
@@ -986,6 +988,10 @@ def _try_auto_name_and_notify(
 
     name = try_auto_name(config, messages, model)
     if name:
+        # The step's config may predate a settings change made while the name was
+        # generated; clients replace their copy with what this event carries.
+        if config._logdir is not None:
+            config = ChatConfig.from_logdir(config._logdir, create_workspace=False)
         config_event: ConfigChangedEvent = {
             "type": "config_changed",
             "config": _conversation_config_response(config, conversation_id),
@@ -1510,7 +1516,7 @@ async def _acp_step(
         acp_runtime = session.acp_runtime  # snapshot to avoid TOCTOU races
 
         logdir = get_logs_dir() / conversation_id
-        chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+        chat_config = ChatConfig.load_or_create(logdir)
         effective_max_tokens = (
             max_tokens if max_tokens is not None else chat_config.max_tokens
         )
@@ -1905,6 +1911,38 @@ def _start_acp_step_thread(
 # ---------------------------------------------------------------------------
 
 
+def _refuse_degraded_step(
+    conversation_id: str,
+    session: ConversationSession,
+    branch: str,
+    my_step_seq: int,
+) -> None:
+    """Fail a step whose saved chat config could not be read faithfully."""
+    message = (
+        "Chat config is degraded or unreadable; repair config.toml before continuing"
+    )
+    # Publish nothing before ownership is confirmed: an interrupt bumps
+    # step_seq without waiting for this worker, so a superseded worker must not
+    # append an error to the new turn or leave last_error / an error event that
+    # fails the replacement step.
+    with SessionManager.conversation_lock(conversation_id), session.step_lock:
+        if session.step_seq != my_step_seq:
+            return
+        try:
+            manager = LogManager.load(conversation_id, branch=branch, lock=False)
+            _persist_generation_error(manager, session, message)
+        except Exception:
+            logger.exception("Failed to persist degraded-config refusal")
+        session.last_error = message
+        SessionManager.add_event(conversation_id, {"type": "error", "error": message})
+        _keep_steer_prompts(conversation_id, session, branch)
+        session.finish_skill_turn("failed")
+        session.generating = False
+        session.generating_since = None
+        # Emit while still holding step_lock — see step() finally.
+        SessionManager.add_event(conversation_id, {"type": "step_complete"})
+
+
 @trace_function("api_v2.step", attributes={"component": "api_v2"})
 def step(
     conversation_id: str,
@@ -1952,7 +1990,19 @@ def step(
     from .tool_palette import capture_tool_palette, config_revision
 
     logdir = get_logs_dir() / conversation_id
-    chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+    chat_config = ChatConfig.load_or_create(logdir)
+    # Recovery defaults (a degraded or logdir-less read) may serve metadata but
+    # never run a step: dropped [mcp]/[chat] sections would widen tools, MCP
+    # servers and host limits. The HTTP handlers refuse earlier; this covers the
+    # wake and A2A paths, which reach step() without them.
+    if chat_config._degraded is True or chat_config._logdir is None:
+        _refuse_degraded_step(
+            conversation_id,
+            session,
+            branch,
+            step_seq if step_seq is not None else session.step_seq,
+        )
+        return
     palette_revision = config_revision(logdir)
     effective_max_tokens = (
         max_tokens if max_tokens is not None else chat_config.max_tokens
@@ -2219,7 +2269,7 @@ def step(
     )
     tools = None
     if tool_format == "tool":
-        tools = [t for t in get_tools() if t.is_runnable]
+        tools = get_native_tools()
 
     skill_outcome: SkillPhase | None = None
     skill_error_type = None
@@ -2551,23 +2601,38 @@ def step(
             if session.step_seq != my_step_seq or session.interrupted:
                 return
             policy_auto = bool(tooluses) and session_policy_allows(conversation_id)
+            # Risk approval covers only a leading run of the batch: a later safe
+            # call must not run ahead of one still waiting for the user.
+            batch_auto = True
             for tooluse in tooluses:
                 # Create a tool execution record
                 tool_id = str(uuid.uuid4())
 
                 turn_auto = session.auto_confirm_count > 0 or auto_confirm
+                risk = (
+                    # ``start_cwd`` bound this step to the last completed
+                    # directory, so an earlier reply's ``cd`` still applies.
+                    assess_tool_risk(tooluse, workspace, cwd=current_workspace())
+                    if batch_auto and not (turn_auto or policy_auto)
+                    else None
+                )
+                batch_auto = batch_auto and (turn_auto or policy_auto or bool(risk))
                 tool_exec = ToolExecution(
                     tool_id=tool_id,
                     tooluse=tooluse,
                     workspace=workspace,
-                    auto_confirm=turn_auto or policy_auto,
+                    auto_confirm=turn_auto or policy_auto or risk is not None,
                     approval_source=(
                         SOURCE_TURN
                         if turn_auto
                         else SOURCE_SESSION_POLICY
                         if policy_auto
+                        else SOURCE_RISK_CLASS
+                        if risk
                         else None
                     ),
+                    risk_class=risk.risk_class if risk else None,
+                    approval_reason=risk.reason if risk else None,
                     branch=branch,
                     assistant_msg_timestamp=msg.timestamp,
                     max_tokens=max_tokens,
@@ -3420,6 +3485,9 @@ def start_tool_execution(
                         # Under the lock the endpoint writes with, so a
                         # revocation cannot land between this read and claim.
                         policy_live = session_policy_allows(conversation_id)
+                        # Never start a risk approval beside another worker's
+                        # tool or ahead of one still waiting for the user.
+                        risk_open = not session._executing_tools - {claimed_tool_id}
                         for tid, texec in list(session.pending_tools.items()):
                             if tid in session._executing_tools or (
                                 texec.step_seq is not None and texec.step_seq > my_seq
@@ -3431,6 +3499,7 @@ def start_tool_execution(
                             ):
                                 texec.auto_confirm = False
                                 texec.approval_source = None
+                                risk_open = False
                                 continue
                             if (
                                 not texec.auto_confirm
@@ -3439,6 +3508,40 @@ def start_tool_execution(
                             ):
                                 texec.auto_confirm = True
                                 texec.approval_source = SOURCE_SESSION_POLICY
+                            elif tid not in session.handled_tools and (
+                                texec.approval_source == SOURCE_RISK_CLASS
+                                or (not texec.auto_confirm and risk_open)
+                            ):
+                                # Assess against the shell's current directory,
+                                # which earlier calls in this batch may have moved.
+                                risk = (
+                                    assess_tool_risk(
+                                        texec.tooluse,
+                                        chat_config.workspace,
+                                        cwd=current_workspace(),
+                                    )
+                                    if risk_open
+                                    else None
+                                )
+                                was_auto = texec.auto_confirm
+                                texec.auto_confirm = risk is not None
+                                texec.approval_source = (
+                                    SOURCE_RISK_CLASS if risk else None
+                                )
+                                texec.risk_class = risk.risk_class if risk else None
+                                texec.approval_reason = risk.reason if risk else None
+                                if was_auto != texec.auto_confirm:
+                                    # Keep clients in sync when approval is
+                                    # either granted or withdrawn after a call.
+                                    SessionManager.add_event(
+                                        conversation_id,
+                                        {
+                                            "type": "tool_pending",
+                                            **texec.to_pending_dict(),
+                                        },
+                                    )
+                            if not texec.auto_confirm:
+                                risk_open = False
                             if texec.auto_confirm:
                                 next_auto_id = tid
                                 session._executing_tools.add(next_auto_id)

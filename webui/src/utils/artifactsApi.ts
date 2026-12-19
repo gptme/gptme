@@ -4,7 +4,7 @@ import { useApi } from '@/contexts/ApiContext';
 import { withLocalAddressSpace } from '@/utils/addressSpace';
 import { useMemo } from 'react';
 
-async function readApiError(response: Response, fallback: string): Promise<string> {
+export async function readApiError(response: Response, fallback: string): Promise<string> {
   try {
     const error = (await response.json()) as ApiError;
     if (typeof error.error === 'string') {

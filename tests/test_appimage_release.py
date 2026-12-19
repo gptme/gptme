@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "tauri/scripts/release-appimage.sh"
@@ -22,7 +23,16 @@ def bundled_signature(trusted_comment: str) -> str:
 
 @pytest.mark.parametrize(
     "failure",
-    ["", "unversioned", "build", "patch", "sign", "missing-signature", "missing-key"],
+    [
+        "",
+        "unversioned",
+        "build",
+        "verify",
+        "patch",
+        "sign",
+        "missing-signature",
+        "missing-key",
+    ],
 )
 def test_release_appimage_order(
     tmp_path: Path, failure: str, monkeypatch: pytest.MonkeyPatch
@@ -42,6 +52,11 @@ def test_release_appimage_order(
         '[[ "$FAILURE" != patch ]]\n'
         "printf patched > src-tauri/target/release/bundle/appimage/test.AppImage\n"
     )
+    verifier = scripts / "verify-linux-callback.sh"
+    verifier.write_text(
+        '#!/bin/bash\nset -eu\necho verify >> "$LEDGER"\n[[ "$FAILURE" != verify ]]\n'
+    )
+    verifier.chmod(0o755)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     npm = bin_dir / "npm"
@@ -89,7 +104,7 @@ def test_release_appimage_order(
     sign = "sign --app-version 0.35.2-dev.20261026"
     if failure in ("", "unversioned"):
         assert result.returncode == 0, result.stderr
-        assert events == ["build", "patch", "sign" if failure else sign]
+        assert events == ["build", "verify", "patch", "sign" if failure else sign]
         assert (
             scripts.parent
             / "src-tauri/target/release/bundle/appimage/test.AppImage.sig"
@@ -98,12 +113,25 @@ def test_release_appimage_order(
         assert result.returncode != 0
         expected = {
             "build": ["build"],
-            "patch": ["build", "patch"],
-            "sign": ["build", "patch", sign],
-            "missing-signature": ["build", "patch", sign],
+            "verify": ["build", "verify"],
+            "patch": ["build", "verify", "patch"],
+            "sign": ["build", "verify", "patch", sign],
+            "missing-signature": ["build", "verify", "patch", sign],
             "missing-key": [],
         }
         assert events == expected[failure]
+
+
+def test_release_installs_gio_for_callback_verifier() -> None:
+    # verify-linux-callback.sh runs `gio launch` inside the release leg's
+    # tauriScript, so the release job must install the package providing it.
+    workflow = yaml.safe_load((ROOT / ".github/workflows/tauri.yml").read_text())
+    install = next(
+        step
+        for step in workflow["jobs"]["release"]["steps"]
+        if step.get("uses", "").endswith("/.github/actions/setup-tauri-apt")
+    )
+    assert "libglib2.0-bin" in install["with"]["extra-packages"].split()
 
 
 def test_workflow_uploads_only_final_appimage() -> None:
@@ -111,6 +139,10 @@ def test_workflow_uploads_only_final_appimage() -> None:
     release = workflow.split("  release:\n", 1)[1].split("\n  build-android:", 1)[0]
     assert "tauriScript:" in release
     assert "bash scripts/release-appimage.sh" in release
+    assert (
+        "verify-linux-callback.sh"
+        in (ROOT / "tauri/scripts/release-appimage.sh").read_text()
+    )
     assert "Patch AppImage libgpg-error dependency" not in release
     assert "gh api -X DELETE" not in release
     assert "gh release upload" not in release

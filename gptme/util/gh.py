@@ -87,7 +87,7 @@ def infer_owner_repo() -> str | None:
     return None
 
 
-def is_bot_user(user: dict) -> bool:
+def is_bot_user(user: dict | None) -> bool:
     """Return ``True`` when a GitHub user dict describes a bot account.
 
     GitHub bots can be detected by either ``type == "Bot"`` or a login
@@ -96,8 +96,10 @@ def is_bot_user(user: dict) -> bool:
     consumes PR comments) to exclude bot-generated noise from trusted-reviewer
     filtering.
     """
-    utype = user.get("type", "")
-    login = user.get("login", "")
+    if not user:
+        return False
+    utype = user.get("type") or ""
+    login = user.get("login") or ""
     return utype == "Bot" or login.endswith("[bot]")
 
 
@@ -111,7 +113,7 @@ def is_trusted_reviewer(comment: dict) -> bool:
     Used by review-watch to gate autonomous fix sessions against prompt
     injection from untrusted users who can comment on a public PR.
     """
-    user = comment.get("user", {})
+    user = comment.get("user") or {}
     if is_bot_user(user):
         return False
     assoc = comment.get("author_association", "")
@@ -995,7 +997,7 @@ def get_github_pr_content(url: str) -> str | None:
                 if unresolved_comments:
                     content += "\n\n## Review Comments (Unresolved)\n"
                     for comment in unresolved_comments:
-                        user = comment.get("user", {}).get("login", "unknown")
+                        user = (comment.get("user") or {}).get("login") or "unknown"
                         original_body = comment.get("body", "")
                         body = _truncate_body(original_body)
                         path = comment.get("path", "")

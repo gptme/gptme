@@ -34,7 +34,9 @@ def test_step_pre_completion_retries_wakes_only_after_owned_release(
     ]
     monkeypatch.setattr(session_step, "get_logs_dir", lambda: tmp_path)
     monkeypatch.setattr(
-        ChatConfig, "load_or_create", lambda *args: ChatConfig(interactive=False)
+        ChatConfig,
+        "load_or_create",
+        lambda *args: ChatConfig(interactive=False, _logdir=tmp_path),
     )
     monkeypatch.setattr(
         session_step, "prepare_execution_environment", lambda **kw: None
@@ -126,7 +128,9 @@ def test_step_pre_completion_runs_turn_post(
     ]
     monkeypatch.setattr(session_step, "get_logs_dir", lambda: tmp_path)
     monkeypatch.setattr(
-        ChatConfig, "load_or_create", lambda *args: ChatConfig(interactive=False)
+        ChatConfig,
+        "load_or_create",
+        lambda *args: ChatConfig(interactive=False, _logdir=tmp_path),
     )
     monkeypatch.setattr(
         session_step, "prepare_execution_environment", lambda **kw: None

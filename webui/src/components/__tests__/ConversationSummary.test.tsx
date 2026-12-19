@@ -1,6 +1,9 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ConversationSummary } from '../ConversationSummary';
+import { initConversation } from '@/stores/conversations';
+import { rightSidebarVisible$ } from '@/stores/sidebar';
 import type { Artifact } from '@/types/artifact';
+import type { Message } from '@/types/conversation';
 
 const mockListArtifacts = jest.fn();
 const mockOpenArtifactsPanel = jest.fn();
@@ -108,5 +111,50 @@ describe('ConversationSummary', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Conversation summary' }));
     await screen.findByText('No outputs yet');
     expect(mockUseArtifactsApi).toHaveBeenCalledWith('remote-2');
+  });
+
+  describe('tool-declared sources', () => {
+    const lookup = (readOnly?: boolean): Message => ({
+      role: 'system',
+      content: 'raw personal record',
+      metadata: {
+        sources: [{ provider: 'activitywatch', label: 'Query events', read_only: readOnly }],
+      },
+    });
+    const openWith = async (log: Message[]) => {
+      mockListArtifacts.mockResolvedValue([]);
+      initConversation('conv-src', { id: 'conv-src', name: 'x', log, branches: {} } as never);
+      render(<ConversationSummary conversationId="conv-src" />);
+      fireEvent.click(screen.getByRole('button', { name: 'Conversation summary' }));
+      return screen.findByTestId('conversation-summary-provider');
+    };
+
+    it('expands a provider to its lookups without showing the result', async () => {
+      const provider = await openWith([
+        { role: 'user', content: 'How was Monday?' },
+        lookup(true),
+        lookup(true),
+      ]);
+      expect(provider).toHaveTextContent('activitywatch2 calls');
+      expect(provider).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.getByTestId('conversation-summary-lookup')).not.toBeVisible();
+
+      fireEvent.click(provider);
+      expect(provider).toHaveAttribute('aria-expanded', 'true');
+      const row = screen.getByTestId('conversation-summary-lookup');
+      expect(row).toBeVisible();
+      expect(row).toHaveTextContent('Query events×2Asked in “How was Monday?”');
+      expect(screen.getByText('Retrieved, not cited')).toBeTruthy();
+      expect(screen.queryByText(/raw personal record/)).toBeNull();
+
+      fireEvent.click(row);
+      await waitFor(() => expect(screen.queryByTestId('conversation-summary')).toBeNull());
+      expect(rightSidebarVisible$.get()).toBe(true);
+    });
+
+    it('does not call it retrieval when a tool never said it was read-only', async () => {
+      await openWith([lookup(true), lookup()]);
+      expect(screen.getByText('Used, not cited')).toBeTruthy();
+    });
   });
 });

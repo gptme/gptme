@@ -120,8 +120,9 @@ origin). The preview is for the person approving the load, so values substituted
 from the environment are shown: any argument may be what an interpreter or
 package runner is asked to run. In the arguments it masks only credentials: the
 value of a credential flag, the value in a whole argument such as
-``API_KEY=...`` or ``Authorization: ...``, and URL userinfo and credential-named
-query parameters. Without a space after the colon, a ``name:value`` argument is
+``API_KEY=...`` or ``Authorization: ...``, the password fields of a connection
+string (see below), and URL userinfo and credential-named query parameters.
+Without a space after the colon, a ``name:value`` argument is
 masked only if the last word of the name is such a word or ``auth``, so the tag
 of an image like ``vault-token-mcp:2.1.0`` stays visible. A credential flag has a word such as ``token``, ``key``,
 ``secret``, ``password``, ``cookie`` or ``authorization`` in its name, or ends
@@ -139,8 +140,12 @@ starts with ``-`` or contains whitespace (other than after ``Bearer``,
 ``-D`` system property is masked only in its ``-Dname=value`` form. A
 ``NAME=value`` argument is masked if any word of the name is a credential word
 or ``auth`` (``AUTH_HEADER=...``), unless the last word says the value is
-something else (``TOKEN_COMMAND``; not ``url``, ``uri`` or ``header``). The
-preview can therefore show a secret rather than hide code. Environment settings
+something else (``TOKEN_COMMAND``; not ``url``, ``uri`` or ``header``). An
+upper-case name whose last word ends in ``PASSWORD``, ``PASSWD``, ``TOKEN`` or
+``SECRET`` also counts (``PGPASSWORD=...``), as do a few short ones such as
+``DBPASS``. A private key is masked only as the value of such a flag or name: on
+its own, or under any other name, it is shown, since a key block has room for
+text that is not part of the key. The preview can therefore show a secret rather than hide code. Environment settings
 that make a process load or execute code, such as ``NODE_OPTIONS``,
 ``JAVA_TOOL_OPTIONS``, ``PYTHONPATH``, ``BASH_ENV``, ``LD_*``, ``DYLD_*`` and
 askpass programs, are never masked, including any credentials inside them,
@@ -156,21 +161,38 @@ credential-like names) or the load overrides ``env``. A credential-like name
 whose last word says the value is something else, as for flags
 (``TOKEN_COMMAND``, ``KEY_FILE``, ``API_KEY_HELPER``), is shown too, except when
 that word is ``url``, ``uri`` or ``header``, whose value can be the secret
-itself. Two secret shapes are recognised before these rules, never in a
-code-loading or package-source key or under a name ending in such a "something
-else" word (``SERVER_COMMAND``, ``KEY_FILE``). Under a credential-like name, a
-value that consists only of well-formed PEM blocks (the ``-----BEGIN`` line,
-optional ``Proc-Type`` and ``DEK-Info`` lines, base64 lines and the matching
-``-----END`` line; newlines may be written as a literal ``\n``) is hidden.
-Under a credential-like name or a key with a word such as ``DSN``,
-``CONNECTION`` or ``DB``, a value that consists only of ``;``-separated
-``name=value`` segments (names of letters, digits, spaces, dots and
-underscores) and has no newline, backtick or one of ``| & $ ( ) < >`` has the
-value of a ``password``, ``pwd``, ``accountkey``, ``sharedaccesskey``,
-``secret`` or ``token`` field masked, unless it contains whitespace or has
-whitespace before it. No field is masked if any field value has a quote
-character, unless that value is one quoted string of only letters, digits and
-``. _ - + / = @ : ! % ^ * ~``.
+itself.
+
+Two secret shapes are recognised before these ``env`` rules, but never in a
+code-loading or package-source key:
+
+- **Private keys.** Under a credential-like name, a value that consists only of
+  well-formed PEM blocks (the ``-----BEGIN`` line, optional ``Proc-Type`` and
+  ``DEK-Info`` lines, base64 lines and the matching ``-----END`` line; newlines
+  may be written as a literal ``\n``) is hidden. If the last word says the value
+  is something else (``KEY_FILE``, ``GOOGLE_APPLICATION_CREDENTIALS``), it is
+  hidden only if it parses as a private key, and it is always shown if that word
+  says the value is run (``TOKEN_COMMAND``, ``AUTH_HOOK``, ``AUTH_PLUGIN``).
+- **Connection strings.** The value of a ``password``, ``sslpassword``, ``pwd``,
+  ``accountkey``, ``sharedaccesskey``, ``secret`` or ``token`` field is masked,
+  under a credential-like name or a key with a word such as ``DSN``,
+  ``CONNECTION`` or ``DB``, unless the last word says the value is something
+  else. The whole value has to be ``name=value`` fields, separated either by
+  ``;`` (``Server=db;Password=...``) or by spaces (``host=db password=...``),
+  with no newline, backtick or one of ``| & $ ( ) < >``. The string is shown if
+  its password may be code: quoted or in braces and looking like a path
+  (``password="./run.sh"``), or holding a character other than letters, digits
+  and ``. _ - + / = @ : ! % ^ * ~``. With ``;``, that last limit applies only to
+  a quoted or braced password; an unquoted one is shown if it contains
+  whitespace. Quotes in any other field can also leave the whole string visible,
+  password included, if they hold anything outside that set
+  (``Server="my db";Password=...``).
+
+An argument that is a connection string as a whole is masked too, whatever its
+name, unless the name says the value is run or it is the operand of a code flag.
+``password=x ./run.sh`` is not a connection string: it may be a command line, so
+all of it is shown.
+
 Generated Claude plugin paths stay readable before the directories
 exist.
 ``gptme-util mcp list --json`` is

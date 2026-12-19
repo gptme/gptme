@@ -352,11 +352,11 @@ def test_cyclic_lesson_scan_reuses_compiled_patterns(kind: str) -> None:
     match: Callable[[str, str], bool]
     if kind == "keyword":
         match = _match_keyword
-        entries = [f"corpus keyword {i}" for i in range(5000)]
+        entries = [f"corpus*keyword {i}" for i in range(5000)]
     else:
         match = _match_pattern
         entries = [rf"error in module{i}\b" for i in range(600)]
-    text = "“error in module5” — corpus keyword 4999"
+    text = "“error in module5” — corpusXkeyword 4999"
     cache.cache_clear()
     try:
         first = [match(entry, text) for entry in entries]
@@ -370,3 +370,72 @@ def test_cyclic_lesson_scan_reuses_compiled_patterns(kind: str) -> None:
         assert warm.hits - cold.hits == len(entries)
     finally:
         cache.cache_clear()
+
+
+def test_ascii_literal_fast_path_skips_regex_cache_on_non_ascii_text() -> None:
+    """Literal ASCII keywords must not compile regexes even on non-ASCII text."""
+    entries = [f"corpus keyword {i:04d}" for i in range(500)]
+    text = "“error” — åäö corpus keyword 0499 日本語"
+    _keyword_to_pattern_cached.cache_clear()
+    try:
+        matches = [_match_keyword(entry, text) for entry in entries]
+        info = _keyword_to_pattern_cached.cache_info()
+        assert matches[-1] is True
+        assert sum(matches) == 1
+        assert info.misses == 0
+        assert info.currsize == 0
+    finally:
+        _keyword_to_pattern_cached.cache_clear()
+
+
+def test_ascii_fast_path_matches_re_ignorecase_across_all_unicode() -> None:
+    """_ascii_folded matches re.IGNORECASE identically across all Unicode code points."""
+    non_ascii = "".join(chr(u) for u in range(128, 0x110000))
+    # Verify no new Unicode version added a non-ASCII char matching [a-z] under re.IGNORECASE
+    # outside our fold table.
+    re_hits = re.compile(r"[a-z]", re.IGNORECASE).findall(non_ascii)
+    assert re_hits == ["\u0130", "\u0131", "\u017f", "\u212a"]
+
+    # Verify tricky multi-char and single-char pairs against raw re.IGNORECASE.
+    tricky_texts = [
+        "İstanbul",
+        "Diyarbakır",
+        "ſimple",
+        "100K",
+        "straße",
+        "ﬁle",
+        "ﬂow",
+        "Fix the CI timeout — check why åäö fails",
+        "Σίγμα ς",
+        "日本語テスト ERROR",
+    ]
+    tricky_keywords = [
+        "istanbul",
+        "bakir",
+        "simple",
+        "100k",
+        "strasse",
+        "file",
+        "flow",
+        "timeout",
+        "error",
+        "ss",
+        "k",
+        "i",
+        "s",
+        "K",
+        "İ",
+        "ı",
+        "ſ",
+        "σ",
+        "ς",
+        "ß",
+        "åäö",
+    ]
+    for text in tricky_texts:
+        for kw in tricky_keywords:
+            pat = _keyword_to_pattern(kw)
+            expected = pat.search(text) is not None if pat is not None else False
+            assert _match_keyword(kw, text) is expected, (
+                f"mismatch for kw={kw!r}, text={text!r}"
+            )

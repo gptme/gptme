@@ -31,15 +31,9 @@ from ..dirs import get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
 from .completion import complete_model, complete_prompt, complete_tools
-from .fatal_error import (
-    EXIT_AUTH_ERROR as EXIT_AUTH_ERROR,
-)
-from .fatal_error import (
-    EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL,
-)
-from .fatal_error import (
-    EXIT_RATE_LIMIT as EXIT_RATE_LIMIT,
-)
+from .fatal_error import EXIT_AUTH_ERROR as EXIT_AUTH_ERROR
+from .fatal_error import EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL
+from .fatal_error import EXIT_RATE_LIMIT as EXIT_RATE_LIMIT
 from .fatal_error import (
     _classify_fatal_error,
     _format_fatal_error,
@@ -49,6 +43,7 @@ from .fatal_error import (
     _is_conversation_lock_error as _is_conversation_lock_error,
 )
 from .named_resume import ensure_new_conversation, warn_named_resume
+from .persist_option import persist_option
 
 # NOTE: keep module-level imports of the wider gptme package out of this file.
 # Importing gptme.cli.main should stay cheap: `gptme --help`, `--version`, and
@@ -980,6 +975,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     envvar="GPTME_ALLOW_HOSTS",
     help="Comma-separated hostnames the agent may access via web tools (e.g. 'github.com,*.googleapis.com'). Default: unrestricted. Wildcard subdomains supported.",
 )
+@persist_option
 def main(
     ctx: click.Context,
     prompts: list[str],

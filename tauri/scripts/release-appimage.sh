@@ -16,6 +16,13 @@ if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
 fi
 
 npm run tauri -- "$@"
+# Gate upload on the same launcher-callback check the Linux CI build uses.
+# This must stay in the Linux release path: release no longer waits on the
+# desktop `build` matrix, so a starved macOS runner cannot skip Linux, and
+# this check is what still blocks a broken .desktop file from publishing.
+# (A re-dispatch of a tag cut before this script existed runs that tag's own
+# release-appimage.sh and so skips the check.)
+bash "$SCRIPT_DIR/verify-linux-callback.sh"
 bash "$SCRIPT_DIR/build-appimage.sh" --patch-only
 
 shopt -s nullglob

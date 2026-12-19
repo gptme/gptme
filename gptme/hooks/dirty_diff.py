@@ -150,7 +150,11 @@ def _git_capture_bounded(
             [*git_inspect_cmd(), "-C", str(workspace), *args],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            text=True,
+            # Diffs and (with core.quotePath=false) paths are raw bytes in any
+            # encoding. A strict decode would raise in the reader thread and
+            # silently drop the section, so escape what isn't UTF-8.
+            encoding="utf-8",
+            errors="backslashreplace",
         )
     except OSError as e:
         logger.debug("dirty diff: git %s failed for %s: %s", args, workspace, e)

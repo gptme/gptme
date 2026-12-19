@@ -74,9 +74,12 @@ export function processNestedCodeBlocks(content: string) {
       needed,
       block.closerWidth ?? 0
     );
-    if (needed > block.marker.length && block.closerLine !== null) {
+    if (needed > block.marker.length) {
+      // A still-open block (streaming, or never closed) widens its opener too:
+      // otherwise the first inner fence closes it in smd before the outer
+      // closer arrives.
       adjustments.set(block.openerLine, needed);
-      adjustments.set(block.closerLine, needed);
+      if (block.closerLine !== null) adjustments.set(block.closerLine, needed);
     }
   }
 

@@ -96,9 +96,13 @@ class ToolExecution:
     # start one.
     step_seq: int | None = None
     # Why this tool needs no manual confirmation: "turn" (request flag or
-    # count grant) or "session_policy" (the saved conversation policy, which
-    # an explicit revocation withdraws while the tool has not started).
+    # count grant), "session_policy" (the saved conversation policy, which
+    # an explicit revocation withdraws while the tool has not started) or
+    # "risk_class" (see risk_approval, rechecked before a queued tool runs).
     approval_source: str | None = None
+    # Set with approval_source "risk_class", for clients to show.
+    risk_class: str | None = None
+    approval_reason: str | None = None
 
     def __post_init__(self) -> None:
         if self.tooluse.tool == "memory":
@@ -127,6 +131,8 @@ class ToolExecution:
             "tooluse": tooluse,
             "auto_confirm": self.auto_confirm,
             "approval_source": self.approval_source,
+            "risk_class": self.risk_class,
+            "approval_reason": self.approval_reason,
         }
 
 
@@ -879,9 +885,7 @@ class SessionManager:
                     session.interrupted or session.shell_wake_stopped
                 ):
                     return False
-                config = ChatConfig.load_or_create(
-                    get_logs_dir() / conversation_id, ChatConfig()
-                )
+                config = ChatConfig.load_or_create(get_logs_dir() / conversation_id)
                 if config.watch_autowake is False:
                     return False
                 model = _resolve_watch_wake_model(config.model)
@@ -1072,7 +1076,7 @@ class SessionManager:
                     or any(item.use_acp for item in sessions)
                 ):
                     return False
-                config = ChatConfig.load_or_create(logdir, ChatConfig())
+                config = ChatConfig.load_or_create(logdir)
                 # Same autowake policy as watch wake and the TUI: an explicit
                 # opt-out disables automatic peer wakes too.
                 if config.watch_autowake is False:
