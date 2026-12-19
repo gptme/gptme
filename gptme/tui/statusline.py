@@ -10,11 +10,12 @@ import contextlib
 import json
 import logging
 import os
-import shlex
+import select
 import shutil
 import signal
 import subprocess
 import sys
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -100,39 +101,119 @@ def build_payload(
     return payload
 
 
+def _run_statusline_darwin(command: str, payload: dict, cwd: Path) -> str | None:
+    """Run the statusline via posix_spawn on macOS.
+
+    Popen with cwd=/start_new_session= forces fork/vfork on macOS; the forked
+    child trips libmalloc's atfork handler and writes "MallocStackLogging:
+    can't turn off..." to the inherited stderr, corrupting the TUI. posix_spawn
+    avoids the fork and supports setsid(), so the command still gets its own
+    process group that a timeout can kill.
+    """
+    sh = shutil.which("sh") or "/bin/sh"
+    in_r, in_w = os.pipe()
+    out_r, out_w = os.pipe()
+    err_r, err_w = os.pipe()
+    actions: list[tuple[int, ...]] = []
+    for src, dst in ((in_r, 0), (out_w, 1), (err_w, 2)):
+        if src != dst:
+            actions.append((os.POSIX_SPAWN_DUP2, src, dst))
+            actions.append((os.POSIX_SPAWN_CLOSE, src))
+    actions.extend((os.POSIX_SPAWN_CLOSE, fd) for fd in (in_w, out_r, err_r))
+    # POSIX_SPAWN has no chdir on macOS: run a prologue that changes directory
+    # before starting the command shell. A failed cd exits before any part of
+    # `command` runs (unlike a trailing `&&` on a compound command).
+    script = 'cd "$1" || exit 127; exec "$2" -c "$3"'
+    argv = [sh, "-c", script, "statusline", str(cwd), sh, command]
+    try:
+        pid = os.posix_spawn(
+            sh,
+            argv,
+            os.environ,
+            file_actions=actions or None,
+            setsid=True,
+            setsigdef=[signal.SIGPIPE],
+        )
+    except OSError as e:
+        for fd in (in_r, in_w, out_r, out_w, err_r, err_w):
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        logger.warning("statusline command failed: %s", e)
+        return None
+    for fd in (in_r, out_w, err_w):
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+    readers = {out_r: out_chunks, err_r: err_chunks}
+    open_fds = [out_r, err_r]
+    try:
+        with contextlib.suppress(BrokenPipeError, OSError):
+            os.write(in_w, json.dumps(payload).encode())
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(in_w)
+    deadline = time.monotonic() + TIMEOUT
+    status: int | None = None
+    try:
+        while True:
+            if status is None:
+                finished, st = os.waitpid(pid, os.WNOHANG)
+                if finished == pid:
+                    status = st
+            if status is not None and not open_fds:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.warning("statusline command timed out after %ss", TIMEOUT)
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(pid, signal.SIGKILL)
+                with contextlib.suppress(ChildProcessError):
+                    os.waitpid(pid, 0)
+                return None
+            if open_fds:
+                ready, _, _ = select.select(open_fds, [], [], min(0.05, remaining))
+                for fd in ready:
+                    chunk = os.read(fd, 65536)
+                    if chunk:
+                        readers[fd].append(chunk)
+                    else:
+                        open_fds.remove(fd)
+                        os.close(fd)
+            else:
+                time.sleep(min(0.01, remaining))
+    finally:
+        for fd in open_fds:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+    returncode = os.waitstatus_to_exitcode(status) if status is not None else -1
+    stdout = b"".join(out_chunks).decode("utf-8", errors="replace")
+    stderr = b"".join(err_chunks).decode("utf-8", errors="replace")
+    if returncode != 0:
+        logger.warning(
+            "statusline command exited %d: %s", returncode, stderr.strip()[:200]
+        )
+        return None
+    return stdout.rstrip("\n") or None
+
+
 def run_statusline(command: str, payload: dict, cwd: Path) -> str | None:
     """Run the command; its output, or None if it failed (use the built-in)."""
+    if sys.platform == "darwin":
+        return _run_statusline_darwin(command, payload, cwd)
     try:
-        if sys.platform == "darwin":
-            # On macOS, cwd=/start_new_session= force fork/vfork, whose child
-            # trips libmalloc's atfork handler and writes "MallocStackLogging:
-            # can't turn off..." to the inherited stderr, corrupting the TUI.
-            # Use a leading `cd`, close_fds=False and an absolute shell path
-            # so CPython takes the posix_spawn path.
-            proc = subprocess.Popen(
-                f"cd {shlex.quote(str(cwd))} && {command}",
-                shell=True,
-                executable=shutil.which("sh") or "/bin/sh",
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                errors="replace",
-                close_fds=False,
-            )
-        else:
-            proc = subprocess.Popen(
-                command,
-                shell=True,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                errors="replace",
-                cwd=cwd,
-                # own process group, so a timeout stops the command, not just the shell
-                start_new_session=os.name == "posix",
-            )
+        proc = subprocess.Popen(
+            command,
+            shell=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            cwd=cwd,
+            # own process group, so a timeout stops the command, not just the shell
+            start_new_session=os.name == "posix",
+        )
     except OSError as e:
         logger.warning("statusline command failed: %s", e)
         return None
@@ -151,12 +232,7 @@ def run_statusline(command: str, payload: dict, cwd: Path) -> str | None:
 
 
 def _kill(proc: subprocess.Popen) -> None:
-    if sys.platform == "darwin":
-        # No separate process group: start_new_session forces fork/vfork,
-        # whose child trips the libmalloc diagnostic (see run_statusline).
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            proc.kill()
-    elif os.name == "posix":
+    if os.name == "posix":
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
     else:
