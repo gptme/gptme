@@ -1,0 +1,19 @@
+{
+  "pydata_sphinx_theme": "0.20.0",
+  "fonts": {
+    "fa-solid-900": {
+      "unicodes": "U+0023,U+F002,U+F00D,U+F010,U+F019,U+F03A,U+F03B,U+F042,U+F057,U+F05A,U+F062,U+F065,U+F06A,U+F071,U+F078,U+F0C9,U+F0EB,U+F0F3,U+F104,U+F105,U+F107,U+F15B,U+F185,U+F186,U+F1C1,U+F303,U+F35D",
+      "source_sha256": "ff58a6b0a01dbce082458f6e5a58719df4e80e0c2b50f744bb5871e21eca6878",
+      "source_bytes": 114740,
+      "subset_sha256": "530744050c5487c1f4311139de07efa140dfbf50e10ec5bb4315ddc455ec0407",
+      "subset_bytes": 2900
+    },
+    "fa-brands-400": {
+      "unicodes": "U+F09B",
+      "source_sha256": "70c632ba73c7ad942141bb2f56994b8eddf0a284c01aab9f21e0cd10021530c4",
+      "source_bytes": 110088,
+      "subset_sha256": "c7738909ee67ce480eb36eb4c573e0903e8aa499869132613f6113299d6cf054",
+      "subset_bytes": 1072
+    }
+  }
+}

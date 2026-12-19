@@ -110,6 +110,12 @@ async def _list_all_tools(session: ClientSession) -> types.ListToolsResult:
     return result.model_copy(update={"tools": tools, "nextCursor": None})
 
 
+class MCPErrorText(str):
+    """Text of a result the server marked ``isError``, readable as plain ``str``."""
+
+    __slots__ = ()
+
+
 class MCPInterruptedError(Exception):
     """Raised when an MCP operation is interrupted by the user.
 
@@ -1414,7 +1420,7 @@ class MCPClient:
                 output = str(result)
             # a server-reported failure is an error message like any other
             if result.isError:
-                return scrub_error(output, self._server_name)
+                return MCPErrorText(scrub_error(output, self._server_name))
             return output
 
         # Wrap the synchronous _run_async call with the circuit breaker so that

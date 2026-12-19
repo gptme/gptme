@@ -142,8 +142,9 @@ class PluginsConfig:
     # Plugin search paths (relative to config directory or absolute)
     paths: list[str] = field(default_factory=list)
 
-    # Optional: plugin allowlist (empty = all discovered plugins enabled)
-    enabled: list[str] = field(default_factory=list)
+    # Optional: plugin allowlist. None (key omitted) = all discovered plugins,
+    # [] = no plugins.
+    enabled: list[str] | None = None
 
 
 @dataclass
@@ -909,8 +910,10 @@ class ProjectConfig:
         plugins_data = _pop_object_section(config_data, "plugins")
         plugins = PluginsConfig(
             paths=_require_str_list("plugins.paths", plugins_data.get("paths", [])),
-            enabled=_require_str_list(
-                "plugins.enabled", plugins_data.get("enabled", [])
+            enabled=(
+                _require_str_list("plugins.enabled", plugins_data["enabled"])
+                if "enabled" in plugins_data
+                else None
             ),
         )
         env_source = (

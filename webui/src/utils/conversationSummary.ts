@@ -12,6 +12,7 @@ import { executedToolCalls } from './toolActivity';
 
 export type SubagentRunStatus =
   | 'started'
+  | 'running'
   | 'success'
   | 'failure'
   | 'timeout'
@@ -50,11 +51,35 @@ export interface SourceSummary {
   lastIndex: number;
 }
 
+export interface ProviderLookup {
+  label: string;
+  /** Times this lookup ran. */
+  count: number;
+  /** Absolute index of the most recent result. */
+  lastIndex: number;
+  /** Start of the user message whose turn ran it most recently, when loaded. */
+  requestedBy: string | null;
+}
+
+/** Tool-supplied context (an MCP server, say), grouped by where it came from. */
+export interface ProviderSummary {
+  provider: string;
+  /** Most recent first. */
+  lookups: ProviderLookup[];
+  /** Total lookups, counting repeats. */
+  count: number;
+  lastIndex: number;
+  /** Every call declared itself read-only, so "retrieved" is accurate. */
+  readOnly: boolean;
+}
+
 export interface ConversationSummaryData {
   /** Most recently active first. */
   subagents: SubagentSummary[];
   /** Most recently retrieved first. */
   sources: SourceSummary[];
+  /** Most recently used first. */
+  providers: ProviderSummary[];
 }
 
 const KNOWN_STATUSES = new Set<SubagentRunStatus>([
@@ -68,19 +93,31 @@ const KNOWN_STATUSES = new Set<SubagentRunStatus>([
   'cleanup_required',
 ]);
 
+/** A terminal status reported by the server; unrecognized ones read as `unknown`. */
+export function terminalStatus(status: string): SubagentRunStatus {
+  return KNOWN_STATUSES.has(status as SubagentRunStatus)
+    ? (status as SubagentRunStatus)
+    : 'unknown';
+}
+
 // `subagent("id", ...)` / `subagent(agent_id="id", ...)`, not `subagent_wait(...)`
-// or `obj.subagent(...)`.
+// or `obj.subagent(...)`. Continuing or answering a finished agent starts
+// another run of it.
 //
 // The string body allows the other quote character, so `search("what's new")`
 // and `search('"exact phrase" docs')` match.
 const STR = String.raw`(['"])((?:\\.|(?!\1)[^\\\n])+)\1`;
-const SPAWN_RE = new RegExp(String.raw`(?<![\w.])subagent\(\s*(?:agent_id\s*=\s*)?${STR}`, 'g');
+const SPAWN_RE = new RegExp(
+  String.raw`(?<![\w.])subagent(?:_continue|_reply)?\(\s*(?:agent_id\s*=\s*)?${STR}`,
+  'g'
+);
 const URL_CALL_RE = new RegExp(
   String.raw`(?<![\w.])(?:read_url|screenshot_url|snapshot_url|open_page)\(\s*(?:url\s*=\s*)?${STR}`,
   'g'
 );
 const SEARCH_CALL_RE = new RegExp(String.raw`(?<![\w.])search\(\s*(?:query\s*=\s*)?${STR}`, 'g');
 
+const SPAWN_FUNCTIONS = new Set(['subagent', 'subagent_continue', 'subagent_reply']);
 const URL_FUNCTIONS = new Set(['read_url', 'screenshot_url', 'snapshot_url', 'open_page']);
 
 /** Literal text of an f-string body, excluding `{...}` fields (`{{`/`}}` are literal). */
@@ -182,7 +219,7 @@ function nativeFunction(call: ToolUse, tool: string): string | null {
 function spawnedAgentIds(call: ToolUse): string[] {
   const code = pythonCode(call);
   if (code) return matches(SPAWN_RE, code);
-  if (nativeFunction(call, 'subagent') === 'subagent') {
+  if (SPAWN_FUNCTIONS.has(nativeFunction(call, 'subagent') ?? '')) {
     const id = stringKwarg(call, 'agent_id');
     return id ? [id] : [];
   }
@@ -207,6 +244,65 @@ function retrievedSources(call: ToolUse): { kind: SourceKind; value: string }[] 
     return query ? [{ kind: 'search', value: query }] : [];
   }
   return [];
+}
+
+const REQUEST_PREVIEW_CHARS = 120;
+
+function requestPreview(message: Message): string | null {
+  const text = message.content.trim().replace(/\s+/g, ' ');
+  if (!text) return null;
+  return text.length > REQUEST_PREVIEW_CHARS
+    ? `${text.slice(0, REQUEST_PREVIEW_CHARS - 1).trimEnd()}…`
+    : text;
+}
+
+/** Group the sources tools declared in their result metadata by provider. */
+function buildProviders(messages: Message[], logOffset: number): ProviderSummary[] {
+  const providers = new Map<string, ProviderSummary>();
+  let requestedBy: string | null = null;
+
+  messages.forEach((message, localIndex) => {
+    if (message.role === 'user') {
+      const meta = message.metadata;
+      const generated =
+        meta?.harness_nudge ||
+        meta?.context_only ||
+        typeof meta?.compaction_checkpoint_view === 'string';
+      if (!generated) requestedBy = requestPreview(message);
+      return;
+    }
+    const declared = message.metadata?.sources;
+    if (message.role !== 'system' || !Array.isArray(declared)) return;
+    const index = logOffset + localIndex;
+    for (const source of declared) {
+      if (!source?.provider || !source.label) continue;
+      let group = providers.get(source.provider);
+      if (!group) {
+        group = {
+          provider: source.provider,
+          lookups: [],
+          count: 0,
+          lastIndex: index,
+          readOnly: true,
+        };
+        providers.set(source.provider, group);
+      }
+      group.count++;
+      group.lastIndex = index;
+      group.readOnly &&= source.read_only === true;
+      const lookup = group.lookups.find((l) => l.label === source.label);
+      if (lookup) {
+        lookup.count++;
+        lookup.lastIndex = index;
+        lookup.requestedBy = requestedBy;
+      } else {
+        group.lookups.push({ label: source.label, count: 1, lastIndex: index, requestedBy });
+      }
+    }
+  });
+
+  for (const group of providers.values()) group.lookups.sort((a, b) => b.lastIndex - a.lastIndex);
+  return Array.from(providers.values()).sort((a, b) => b.lastIndex - a.lastIndex);
 }
 
 export function buildConversationSummary(
@@ -260,9 +356,7 @@ export function buildConversationSummary(
     const completion = message.metadata?.subagent_completion;
     if (message.role !== 'system' || !completion?.agent_id) return;
     const index = logOffset + localIndex;
-    const status = KNOWN_STATUSES.has(completion.status as SubagentRunStatus)
-      ? (completion.status as SubagentRunStatus)
-      : 'unknown';
+    const status = terminalStatus(completion.status);
     events.push({
       index,
       apply: () => {
@@ -284,6 +378,7 @@ export function buildConversationSummary(
   return {
     subagents: Array.from(agents.values()).sort((a, b) => b.lastIndex - a.lastIndex),
     sources: Array.from(sources.values()).sort((a, b) => b.lastIndex - a.lastIndex),
+    providers: buildProviders(messages, logOffset),
   };
 }
 
@@ -294,6 +389,7 @@ export function latestRun(summary: SubagentSummary): SubagentRun {
 
 export const SUBAGENT_STATUS_LABELS: Record<SubagentRunStatus, string> = {
   started: 'No result yet',
+  running: 'Running',
   success: 'Done',
   failure: 'Failed',
   timeout: 'Timed out',

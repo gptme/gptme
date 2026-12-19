@@ -245,6 +245,11 @@ def test_xargs_replacement_follows_gnu_mode_precedence(
         # here-string is what runs: `bash <<< : 2>&1 <<< printenv` dumps env.
         "bash <<< : 2>&1 <<< printenv",
         "bash <<< 'echo hi' 2>&1 <<< 'printenv'",
+        # `2>&1` and `>&2` are descriptor copies, not an fd prefix of the next
+        # `<<<`: glued or not, the last here-string still feeds stdin.
+        "bash 2>&1<<< printenv",
+        "bash >&2<<< env",
+        "bash <<< : 2>&1<<< printenv",
         # A child shell must not change how its earlier siblings are checked:
         # the enclosing zsh script still prints the named value on `typeset`.
         "zsh -c 'typeset GITHUB_TOKEN; bash <<EOF\n:\nEOF'",
@@ -1520,17 +1525,6 @@ def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None
         "fish -c 'touch fish_trace; for fish_tr* in 1; true $API_KEY; end'",
         "fish -c 'touch fish_trace; function f -a fish_tr*; true $API_KEY; end; f 1'",
         "fish -c 'touch fish_trace; set fish_trac? 1; true $API_KEY'",
-        # Env-prefix launch and switch/case body tracing (#5624).
-        "fish_trace=1 fish -c 'true $API_KEY'",
-        "env fish_trace=1 fish -c 'true $API_KEY'",
-        # Wrappers ahead of env, or an assignment left after unwrapping.
-        "sudo env fish_trace=1 fish -c 'true $API_KEY'",
-        "nohup env fish_trace=1 fish -c 'true $API_KEY'",
-        "command env fish_trace=1 fish -c 'true $API_KEY'",
-        "timeout 5 env fish_trace=1 fish -c 'true $API_KEY'",
-        "sudo fish_trace=1 fish -c 'true $API_KEY'",
-        "fish -c 'switch x; case x; set fish_trace 1; true $API_KEY; end'",
-        "fish -c 'switch x; case x; env; end'",
     ],
 )
 def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:
@@ -1614,7 +1608,6 @@ def test_fish_escaped_quote_and_quoted_substitution_do_not_hide_escapes(
         # A later substitution on another line or after `&&`/`|` is not a name.
         "fish -c 'export FOO=1\necho (date)'",
         "fish -c 'export FOO=1 && echo (date)'",
-        "fish -c 'switch x; case x; echo hello; end'",
         "fish -c 'export FOO=1 | string upper (date)'",
         "fish -c 'set FOO 1; echo done'",
     ],

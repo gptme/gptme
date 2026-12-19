@@ -1,0 +1,163 @@
+"""Pre-execution command guards shared by gptme and other agent harnesses.
+
+``check()`` runs every registered rule against a shell command line and returns
+a :class:`Decision`. The rules are guards against common mistakes, not a sandbox.
+
+This package must stay import-light (stdlib plus its own modules): external
+harnesses run it once per tool call. Do not import ``gptme.tools``,
+``gptme.message`` or anything that reaches the LLM stack.
+
+Plugins add rules through the ``gptme.guards`` entry-point group. The entry
+point's name is the rule's registry name and its value is a :data:`Rule`::
+
+    [project.entry-points."gptme.guards"]
+    merge-policy = "my_agent.guards:check_merge"
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from . import gh, tmux
+
+__all__ = ["ALLOW", "Decision", "Rule", "check", "register_rule"]
+
+ENTRYPOINT_GROUP = "gptme.guards"
+
+
+@dataclass(frozen=True)
+class Decision:
+    """What to do with a command, why, and which rule said so."""
+
+    action: Literal["allow", "deny", "ask"] = "allow"
+    reason: str = ""
+    rule: str = ""
+
+
+ALLOW = Decision()
+
+# ``(command, cwd, env)``; return None (or ALLOW) to leave the command alone.
+Rule = Callable[[str, Path, Mapping[str, str]], "Decision | None"]
+
+_rules: dict[str, Rule] = {}
+_plugins_loaded = False
+# Reentrant: a plugin that calls check() while loading must not deadlock.
+_plugins_lock = threading.RLock()
+_plugins_loading = False  # only touched while holding _plugins_lock
+
+
+def _warn(message: str, name: str) -> None:
+    import logging  # only on failure: keeps hook startup cheap
+
+    logging.getLogger(__name__).warning(message, name, exc_info=True)
+
+
+def register_rule(name: str, rule: Rule) -> None:
+    """Add a rule. Names are unique, so a plugin cannot replace a built-in."""
+    if _rules.get(name, rule) is not rule:
+        raise ValueError(f"guard rule {name!r} is already registered")
+    _rules[name] = rule
+
+
+def _tmux_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
+    reason = tmux.detect(command, env.get("TMUX"))
+    return Decision("deny", reason, tmux.RULE) if reason else None
+
+
+def _gh_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
+    reason = gh.evaluate(command)
+    return Decision("deny", reason, "gh-body-quoting") if reason else None
+
+
+register_rule("tmux-server", _tmux_rule)
+register_rule("gh-quoting", _gh_rule)
+
+
+def _load_plugins() -> None:
+    global _plugins_loaded, _plugins_loading
+    if _plugins_loaded:
+        return
+    # Concurrent conversations: other threads wait on the lock until every
+    # plugin rule is registered, so none runs check() with a half-loaded rule
+    # set. A plugin that calls check() while loading re-enters on its own thread
+    # and sees _plugins_loading, so it returns instead of recursing.
+    with _plugins_lock:
+        if _plugins_loaded or _plugins_loading:
+            return
+        _plugins_loading = True
+        try:
+            from importlib.metadata import entry_points
+
+            for ep in entry_points(group=ENTRYPOINT_GROUP):
+                try:
+                    register_rule(ep.name, ep.load())
+                except Exception:
+                    # A broken plugin must not make every command unrunnable.
+                    _warn("Failed to load guard rule %r", ep.name)
+        finally:
+            _plugins_loading = False
+            _plugins_loaded = True
+
+
+def check(
+    command: str,
+    *,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> Decision:
+    """Judge *command* as run from *cwd* with environment *env*.
+
+    The first ``deny`` wins; otherwise the first ``ask``; otherwise ``allow``.
+    A rule that raises, or returns anything but ``None`` or a ``Decision``,
+    denies the command (fail closed).
+    """
+    _load_plugins()
+    environ = os.environ if env is None else env
+    if cwd is None:
+        try:
+            cwd = Path(os.getcwd())
+        except OSError:
+            # The process cwd was removed. That says nothing about the command,
+            # so it must not make every rule fail closed.
+            cwd = Path(os.sep)
+    result = ALLOW
+    for name, rule in list(_rules.items()):
+        try:
+            decision = rule(command, cwd, environ)
+        except Exception:
+            _warn("Guard rule %r failed", name)
+            decision = Decision(
+                "deny",
+                f"Blocked: guard rule {name!r} failed internally (fail closed).",
+                name,
+            )
+        if decision is None:
+            continue
+        if not isinstance(decision, Decision):
+            # A bare string or True is a plugin bug; treat it like a raise.
+            _warn("Guard rule %r returned a non-Decision result", name)
+            return Decision(
+                "deny",
+                f"Blocked: guard rule {name!r} returned a non-Decision result "
+                "(fail closed).",
+                name,
+            )
+        if decision.action not in ("allow", "ask", "deny"):
+            # A typo such as "block" must not silently disable the rule.
+            _warn("Guard rule %r returned an unknown action", name)
+            return Decision(
+                "deny",
+                f"Blocked: guard rule {name!r} returned an unknown action "
+                f"{decision.action!r} (fail closed).",
+                name,
+            )
+        if decision.action == "deny":
+            return decision
+        if decision.action == "ask" and result.action == "allow":
+            result = decision
+    return result

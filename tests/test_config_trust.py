@@ -654,7 +654,7 @@ def test_withhold_keeps_an_explicit_mcp_disable(tmp_path, monkeypatch):
     assert withheld.mcp.enabled is False
     assert withheld.mcp.servers == []
     # Project plugin names stay off the allowlist until approved.
-    assert withheld.plugins.enabled == []
+    assert withheld.plugins.enabled is None
     assert withheld.plugins.paths == []
 
 
@@ -803,7 +803,7 @@ def test_plugin_allowlist_is_trust_gated(tmp_path, monkeypatch):
     _write_project(ws, '[plugins]\nenabled = ["project-only"]\n')
 
     project = _load(ws)
-    assert project.plugins.enabled == []
+    assert project.plugins.enabled is None
 
     content = trust_mod.project_trust_content(project)
     assert content["plugin_enabled"] == ["project-only"]

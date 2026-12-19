@@ -769,8 +769,19 @@ def _rag_index_secret_path_reason(
     return None
 
 
+def _shell_cwd(workspace: Path | None) -> Path | None:
+    """Where the ``shell`` tool will run: its persistent shell may have moved."""
+    from ..tools.shell import _shell_var
+
+    shell = _shell_var.get(None)
+    return shell.get_cwd() if shell is not None else workspace
+
+
 def _shell_text_block_reason(
-    cmd: str, subject: str, workspace: Path | None = None
+    cmd: str,
+    subject: str,
+    workspace: Path | None = None,
+    cwd: Path | None = None,
 ) -> str | None:
     """Return the block reason for shell text, or None if it is allowed.
 
@@ -798,6 +809,46 @@ def _shell_text_block_reason(
             f"Secret path access blocked: {subject} references {secret!r}. "
             "Use a dedicated secrets manager or explicit user approval."
         )
+
+    # Rules shared with other harnesses (``gptme-util guard check``).
+    from ..guards import check
+
+    decision = check(cmd, cwd=cwd or workspace)
+    if decision.action == "ask":
+        # Fail closed: the guardrail can't prompt, and passing ``ask`` on to
+        # gptme's confirmation chain would auto-run under auto-confirm.
+        return (
+            f"{decision.reason} [rule: {decision.rule}; the rule asked for "
+            "confirmation, which gptme's guardrail treats as a block]"
+        )
+    if decision.action != "allow":
+        return f"{decision.reason} [rule: {decision.rule}]"
+    return None
+
+
+def _watch_block_reason(tool_use: "ToolUse", preview: str | None) -> str | None:
+    """Return the block reason if a ``watch`` call runs a disallowed shell text.
+
+    ``watch run/until/stream`` hands its command to a shell, so it gets the same
+    rules as the ``shell`` tool. The other verbs run no caller-supplied command.
+    """
+    from ..tools.watch import _command_from_watch_content
+    from ..util.workspace import current_workspace
+
+    try:
+        # The watched child runs here, not in the hook's workspace (the logdir).
+        directory: Path | None = current_workspace()
+    except OSError:
+        directory = None
+
+    # Check every text that may run, not one preferred source: MCP previews are
+    # all argument values joined, while only ``content`` is executed.
+    content = (tool_use.kwargs or {}).get("content")
+    for text in (preview, tool_use.content, content):
+        command = _command_from_watch_content((text or "").strip())
+        if command is not None:
+            if reason := _shell_text_block_reason(command, "watch command", directory):
+                return reason
     return None
 
 
@@ -916,7 +967,9 @@ def _tool_block_reason(
     if tool_use.tool == "shell":
         cmd = (preview or tool_use.preview_content or "").strip()
         if cmd:
-            block_reason = _shell_text_block_reason(cmd, "shell command", workspace)
+            block_reason = _shell_text_block_reason(
+                cmd, "shell command", workspace, _shell_cwd(workspace)
+            )
 
     elif tool_use.tool == "read":
         # Not dead code: reads dispatched by ToolUse.execute() are policed at
@@ -930,6 +983,9 @@ def _tool_block_reason(
 
     elif tool_use.tool == "tmux":
         block_reason = _tmux_block_reason(tool_use)
+
+    elif tool_use.tool == "watch":
+        block_reason = _watch_block_reason(tool_use, preview)
 
     elif tool_use.tool in _FILE_PATH_TOOLS:
         block_reason = _file_tool_secret_path_reason(tool_use)
