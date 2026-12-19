@@ -13,7 +13,7 @@ itself; the others cover setup, utilities, agents, and evaluation. Every tool ac
 - :doc:`gptme-server <cli/gptme-server>` — the web UI and REST API server; see :doc:`server`.
 - :doc:`gptme-tui <cli/gptme-tui>` — the interactive terminal UI; see :doc:`tui`.
 - :doc:`gptme-mcp-server <cli/gptme-mcp-server>` — expose gptme's tools as an MCP server over stdio; see :doc:`mcp`.
-- ``gptme-acp`` — run gptme as an Agent Client Protocol agent for editors; see :doc:`acp`.
+- ``gptme-acp`` — run gptme as an Agent Client Protocol agent. See :doc:`acp`.
 
 **Utilities**
 
