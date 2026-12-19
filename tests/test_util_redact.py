@@ -288,3 +288,41 @@ def test_redaction_preserves_the_original_line_ending(line, expected, ending):
         redact_secrets_from_text(f"{line}{ending or chr(10)}plain\r\n")
         == f"{expected}{ending or chr(10)}plain\r\n"
     )
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "\r\n",
+        "\n",
+        "\r",
+        "\v",
+        "\f",
+        "\x1c",
+        "\x1d",
+        "\x1e",
+        "\x85",
+        "\u2028",
+        "\u2029",
+        "",
+    ],
+)
+def test_redact_secret_values_from_output_all_splitlines_endings(ending, monkeypatch):
+    """redact_secret_values_from_output must not leak secrets before non-CRLF splitlines() separators."""
+    monkeypatch.setenv("TEST_SHORT_PASSWORD", "hunter2")
+    suffix = f"{ending}plain\n" if ending else ""
+    text = f"API_KEY={OPAQUE}{suffix}"
+    assert redact_secret_values_from_output(text, live_literals=[]) == (
+        f"API_KEY=[REDACTED]{suffix}",
+        1,
+    )
+    colon_text = f"api_key: {OPAQUE}{suffix}"
+    assert redact_secret_values_from_output(colon_text, live_literals=[]) == (
+        f"api_key: [REDACTED]{suffix}",
+        1,
+    )
+    known_text = f"TEST_SHORT_PASSWORD=hunter2{suffix}"
+    assert redact_secret_values_from_output(known_text, live_literals=[]) == (
+        f"TEST_SHORT_PASSWORD=[REDACTED]{suffix}",
+        1,
+    )
