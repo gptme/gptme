@@ -98,46 +98,50 @@ def _statements_copy_stdin(parent: "Node") -> bool:
     return False
 
 
-_REDIRECT_WORDS = frozenset(
-    {"<<<", "<<", "<<-", "<", ">", ">>", "<>", ">|", "&>", "&>>", ">&", "<&"}
+# Redirects that belong to a command. Their operands are not argv, and their
+# boundaries are only reliable from the parse tree: shlex-splitting cannot tell
+# where `<<< '${'` ends, and character counting mistakes literal data for an
+# unfinished expansion (`eval <<< '${' env` must still see `env`).
+_REDIRECT_TYPES = frozenset(
+    {"file_redirect", "herestring_redirect", "heredoc_redirect"}
 )
 
 
-def _scan_groups(word: str, depth: int, tick: bool) -> tuple[int, bool]:
-    """Open `$(`/`${` depth and backtick state after ``word``."""
-    depth += word.count("$(") + word.count("${") - word.count(")") - word.count("}")
-    return max(depth, 0), tick != (word.count("`") % 2 == 1)
+def _redirect_spans(node: "Node") -> list[tuple[int, int]]:
+    """Byte spans of the redirect nodes attached to this command."""
+    return [
+        (child.start_byte, child.end_byte)
+        for child in node.children
+        if child.type in _REDIRECT_TYPES
+    ]
 
 
-def _command_words_only(words: list[str]) -> list[str]:
-    """Drop redirection operators and their operands from a command's words.
+def _redirects_stdin(redirect: "Node") -> bool:
+    """Whether a file_redirect replaces stdin rather than stdout or another fd."""
+    descriptor = next(
+        (c for c in redirect.children if c.type == "file_descriptor"), None
+    )
+    if descriptor is not None and (descriptor.text or b"").strip(b"0"):
+        return False
+    return re.match(rb"^\d*<", redirect.text or b"") is not None
 
-    `_words` shlex-splits the whole node, so `bash <<< :` yields `["bash",
-    "<<<", ":"]` and the here-string operand looks like a script operand. A
-    shell only reads stdin when nothing after its options is a script, so the
-    redirect tokens must not count as one. Only the operator and its operand
-    go: the shell expands command substitutions before it applies redirects,
-    so `eval <<< x "$(cat)"` still evals what follows the redirect. shlex
-    splits `${x:-a b}` at the space, so an operand that leaves a `$(`, `${` or
-    backtick group open takes the following words up to where it closes (or
-    the rest, which keeps the shell reading stdin: the safe side).
+
+def _last_stdin_redirect(redirects: "list[Node]") -> "Node | None":
+    """The redirect that supplies stdin last, in source order.
+
+    Later redirects override earlier ones, so `bash <<< "$(cat)" 2>&1 <<< :`
+    runs only `:` and its earlier captured operand never reaches the shell.
     """
-    kept: list[str] = []
-    operand = False  # the previous word was a redirect operator
-    depth, tick = 0, False  # groups the current operand has left open
-    for word in words:
-        if depth or tick:
-            depth, tick = _scan_groups(word, depth, tick)
-            continue
-        if operand:
-            operand = False
-            depth, tick = _scan_groups(word, 0, False)
-            continue
-        if word in _REDIRECT_WORDS:
-            operand = True
-        else:
-            kept.append(word)
-    return kept
+    last = None
+    for redirect in sorted(redirects, key=lambda r: r.start_byte):
+        if redirect.type in {"herestring_redirect", "heredoc_redirect"}:
+            last = redirect
+        elif redirect.type == "file_redirect" and _redirects_stdin(redirect):
+            # `<&0` duplicates stdin from itself, so it leaves the feed alone.
+            if (redirect.text or b"").replace(b" ", b"").endswith(b"<&0"):
+                continue
+            last = redirect
+    return last
 
 
 def last_command_piped(body: "Node") -> bool:
@@ -182,7 +186,7 @@ def _statement_copies_stdin(node: "Node") -> bool:
     )
 
     if node.type == "command":
-        words = _unwrap(_command_words_only(_words(node)))
+        words = _unwrap(_words(node))
         if _copies_stdin(words):
             return True
         if (
@@ -315,26 +319,28 @@ def _words_with_markers(
     node: "Node", captured: list[tuple[int, int, bytes]]
 ) -> list[str] | None:
     """`_words` with the captured substitutions replaced by their markers."""
-    from ._credential_output import _glued_descriptors
+    from ._credential_output import _glued_descriptors, _redirect_spans
 
     name = node.child_by_field_name("name")
-    name_start = name.start_byte if name is not None else node.start_byte
-    edits = [(start, end, b"") for start, end in _glued_descriptors(node)]
+    start = name.start_byte if name is not None else node.start_byte
+    redirects = _redirect_spans(node)
+    edits = [(s, e, b"") for s, e in _glued_descriptors(node) + redirects]
+
+    def in_redirect(edit: tuple[int, int, bytes]) -> bool:
+        return any(s <= edit[0] and edit[1] <= e for s, e in redirects)
+
     replaced = captured + _ansi_c_strings(node, captured)
-    edits += [edit for edit in replaced if edit[0] >= name_start]
-    text = node.text or b""
+    edits += [edit for edit in replaced if edit[1] > start and not in_redirect(edit)]
+    # Slice from the command name first: offsets shift once a span is removed.
+    text = (node.text or b"")[start - node.start_byte :]
     # Last first, so earlier offsets stay valid.
-    for start, end, replacement in sorted(edits, reverse=True):
-        text = (
-            text[: start - node.start_byte]
-            + replacement
-            + text[end - node.start_byte :]
-        )
-    if name is not None:
-        text = text[name.start_byte - node.start_byte :]
+    for edit_start, edit_end, replacement in sorted(edits, reverse=True):
+        if edit_end <= start:
+            continue
+        text = text[: edit_start - start] + replacement + text[edit_end - start :]
     try:
         # What still will not split is refused.
-        return _command_words_only(shlex.split(text.decode()))
+        return shlex.split(text.decode())
     except ValueError:
         return None
 
@@ -407,13 +413,8 @@ def captured_into_shell_stdin(redirects: "list[Node]", words: list[str]) -> bool
     """
     from ._credential_output import _SHELLS, _shell_options, _unwrap
 
-    feeds = [
-        r
-        for r in redirects
-        if r.type in {"herestring_redirect", "heredoc_redirect"}
-        and (_captured(r) or _tab_stripped_heredoc_captures(r))
-    ]
-    if not feeds:
+    feed = _last_stdin_redirect(redirects)
+    if feed is None or not (_captured(feed) or _tab_stripped_heredoc_captures(feed)):
         return False
     words = _unwrap(words)
     if not words or PurePosixPath(words[0]).name not in _SHELLS:
@@ -428,16 +429,22 @@ def captured_redirect_reason(node: "Node", words: list[str], piped: bool) -> str
     return REASON if piped and captured_into_shell_stdin(redirects, words) else None
 
 
-def captured_stdin_reason(node: "Node") -> str | None:
-    """Refuse `eval "$(cat)"`, `sh -c "$(cat)"` and `source <(cat)` on a pipe."""
+def captured_stdin_reason(
+    node: "Node", hoisted: "list[Node] | None" = None
+) -> str | None:
+    """Refuse `eval "$(cat)"`, `sh -c "$(cat)"` and `source <(cat)` on a pipe.
+
+    ``hoisted`` are redirects tree-sitter attached to the enclosing statement
+    instead of this command; they still apply to it in source order, so a
+    later stdin redirect there can override this command's own here-string.
+    """
     captured = _captured(node)
     if not captured:
         return None
     words = _words_with_markers(node, captured)
     if words is None or _is_code(words):
         return REASON
-    if captured_into_shell_stdin(
-        [c for c in node.named_children if c.type.endswith("_redirect")], words
-    ):
+    redirects = [c for c in node.named_children if c.type.endswith("_redirect")]
+    if captured_into_shell_stdin([*redirects, *(hoisted or [])], words):
         return REASON
     return None

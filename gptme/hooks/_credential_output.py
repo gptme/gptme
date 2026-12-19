@@ -14,7 +14,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 from ._credential_captured_stdin import (
-    _command_words_only,
+    _redirect_spans,
     captured_redirect_reason,
     captured_stdin_reason,
     last_command_piped,
@@ -126,13 +126,17 @@ _DYNAMIC_PATH = re.compile(r"[$`*?\[{]")
 
 def _words(node: "Node") -> list[str]:
     """Read literal argv after leading assignment nodes, preserving quoted args."""
-    text = node.text or b""
-    # Last first, so earlier offsets stay valid.
-    for start, end in reversed(_glued_descriptors(node)):
-        text = text[: start - node.start_byte] + text[end - node.start_byte :]
+    # Slice from the name first: a redirect can precede it (`<<<env bash`).
     name = node.child_by_field_name("name")
-    if name is not None:
-        text = text[name.start_byte - node.start_byte :]
+    start = name.start_byte if name is not None else node.start_byte
+    text = (node.text or b"")[start - node.start_byte :]
+    # Last first, so earlier offsets stay valid.
+    for span_start, span_end in reversed(
+        _glued_descriptors(node) + _redirect_spans(node)
+    ):
+        if span_end <= start:
+            continue
+        text = text[: span_start - start] + text[span_end - start :]
     try:
         return shlex.split(text.decode())
     except ValueError:
@@ -1309,7 +1313,7 @@ def _parallel_stdin_is_code(
     while pending:
         node = pending.pop()
         if node.type in {"command", "declaration_command"} and _runner_input_is_code(
-            _command_words_only(_words(node)), _RUNNER_INPUT_PATTERN
+            _words(node), _RUNNER_INPUT_PATTERN
         ):
             return True
         pending.extend(node.named_children)
@@ -1892,7 +1896,7 @@ def credential_output_reason(
             if name and name.text == b"BASH_XTRACEFD":
                 return _REASON
         if node.type in {"command", "declaration_command"}:
-            raw_words = _command_words_only(_words(node))
+            raw_words = _words(node)
             if shell == "fish":
                 glued = source[node.end_byte : node.end_byte + 1] == b"("
                 raw_words = fish_command_words(raw_words, _ASSIGNMENT, glued)
@@ -1901,7 +1905,15 @@ def credential_output_reason(
                 if any(arg.startswith("BASH_XTRACEFD=") for arg in raw_words[1:]):
                     return _REASON
             words = _unwrap(raw_words)
-            if piped and (reason := captured_stdin_reason(node)):
+            # A later statement-level here-string overrides this command's
+            # captured operand; the raw recovery below judges that one.
+            span = (node.start_byte, node.end_byte, node.type)
+            overridden = span in herestring_overridden
+            if (
+                piped
+                and not overridden
+                and (reason := captured_stdin_reason(node, redirects))
+            ):
                 return reason
             ordered_redirects = sorted(
                 [*node.named_children, *redirects], key=lambda child: child.start_byte
@@ -1948,7 +1960,7 @@ def credential_output_reason(
                 redirected[(body.start_byte, body.end_byte, body.type)] = [
                     c for c in node.named_children if c.type.endswith("_redirect")
                 ]
-            words = _unwrap(_command_words_only(_words(body))) if body else []
+            words = _unwrap(_words(body)) if body else []
             if words and PurePosixPath(words[0]).name in _SHELLS:
                 child_shell = PurePosixPath(words[0]).name
                 _, _, stdin_code = _shell_options(child_shell, words[1:])
