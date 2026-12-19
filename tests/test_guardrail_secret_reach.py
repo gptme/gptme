@@ -226,6 +226,53 @@ def test_attached_option_filename_containing_equals(
     assert _find_secret_path_in_cmd(command) == "-notes=backup"
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "xargs -a.env",
+        "xargs -ra.env",
+        "grep -f.env x",
+        "grep -rf.env x",
+        "grep -if.env x",
+        "ssh -F.env host",
+        "tar -xf.env",
+        "tar -xzf.env",
+        "sudo -E xargs -a.env",
+        "echo before && xargs -a.env",
+    ],
+)
+def test_plain_attached_file_option_value_reaches_secret(
+    secret_tree: Path, command: str
+) -> None:
+    """A plain value attached to a file-taking short option is still a read."""
+    assert _find_secret_path_in_cmd(command) == ".env"
+
+
+def test_plain_attached_file_option_value_reaches_a_linked_secret(
+    secret_tree: Path,
+) -> None:
+    (secret_tree / "config-link").symlink_to(".env")
+    assert _find_secret_path_in_cmd("xargs -aconfig-link") == "config-link"
+    assert _find_secret_path_in_cmd("grep -fconfig-link x") == "config-link"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -e.env x",
+        "grep -m.env x",
+        "xargs -d.env",
+        "xargs -E.env",
+        "ls -la.env",
+    ],
+)
+def test_attached_non_file_option_values_stay_allowed(
+    secret_tree: Path, command: str
+) -> None:
+    """Only file-taking options read their attached value; patterns and delimiters do not."""
+    assert _find_secret_path_in_cmd(command) is None
+
+
 @pytest.mark.parametrize("filename", ["-notes\n", "-no\ntes", "-\n"])
 @pytest.mark.parametrize("option", ["-a", "-ra", "-0a"])
 def test_attached_option_preserves_newlines(
