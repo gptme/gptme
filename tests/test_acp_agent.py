@@ -4016,10 +4016,9 @@ class TestPromptToolPermission:
 
         assert ran == []
         request = agent._conn.request_permission.call_args.kwargs
-        reported_id = agent._conn.session_update.call_args_list[0].kwargs["update"][
-            "toolCallId"
-        ]
-        assert request["tool_call"]["toolCallId"] == reported_id
+        reported = agent._conn.session_update.call_args_list[0].kwargs["update"]
+        assert request["tool_call"]["toolCallId"] == reported["toolCallId"]
+        assert request["tool_call"]["title"] == reported["title"]
         assert request["tool_call"]["rawInput"]["tool"] == "guarded"
         assert self._statuses(agent) == ["in_progress", "failed"]
 
@@ -4171,10 +4170,9 @@ class TestPromptToolPermission:
 
         assert ran == []
         request = agent._conn.request_permission.call_args.kwargs
-        reported_id = agent._conn.session_update.call_args_list[0].kwargs["update"][
-            "toolCallId"
-        ]
-        assert request["tool_call"]["toolCallId"] == reported_id
+        reported = agent._conn.session_update.call_args_list[0].kwargs["update"]
+        assert request["tool_call"]["toolCallId"] == reported["toolCallId"]
+        assert request["tool_call"]["title"] == reported["title"]
         assert request["tool_call"]["rawInput"]["tool"] == "owner"
         assert self._statuses(agent) == ["in_progress", "failed"]
 

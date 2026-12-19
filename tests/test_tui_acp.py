@@ -250,6 +250,10 @@ async def test_acp_cancel_running_tool(tmp_path: Path) -> None:
         await wait_for_status(app, "Waiting for cancelled tool")
         assert "Executing shell • turn cancelled" in transcript(app)
         await pilot.press("h", "i", "enter")
+        assert "1 queued" in str(app._status.content)
+        assert "Ctrl+C cancel" not in str(app._status.content)
+        await pilot.press("ctrl+c")
+        assert not app._session.done()
         await wait_for_status(app, "max_turn_requests")
         assert "Echo: hi" in transcript(app)
 

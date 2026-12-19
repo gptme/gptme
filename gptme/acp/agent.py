@@ -714,9 +714,11 @@ class GptmeAgent:
         # Show the actual operation being confirmed, including nested calls.
         tool_call = replace(
             tool_call,
-            title=tool_use.confirmation_question or f"Execute {tool_use.tool}?",
+            # Clients can merge permission requests into the original card.
+            # Keep its title stable and include the question with the inputs.
             raw_input={
                 "tool": tool_use.tool,
+                "question": tool_use.confirmation_question,
                 "args": tool_use.args,
                 "kwargs": tool_use.kwargs,
                 "content": tool_use.content,

@@ -168,9 +168,11 @@ class AcpApp(App[None]):
         yield self._status
 
     def _state(self, state: str) -> None:
+        self._current_state = state
         queued = f" • {self._prompts.qsize()} queued" if self._prompts.qsize() else ""
+        cancel = " • Ctrl+C cancel" if self.busy and not self.cancelling else ""
         self._status.update(
-            f"ACP • {self.agent} • {state}{queued} • Ctrl+C cancel • Ctrl+Q quit"
+            f"ACP • {self.agent} • {state}{queued}{cancel} • Ctrl+Q quit"
             f" • {sanitize_for_prompt(self.session_id or '')}"
         )
 
@@ -189,8 +191,7 @@ class AcpApp(App[None]):
             self._composer._push_history(event.value)
             self._composer.clear()
             self._prompts.put_nowait(event.value)
-            if self.busy:
-                self._state("Working")
+            self._state(self._current_state)
 
     async def _load(self, session_id: str) -> None:
         if not self.client.can_load_session:
@@ -279,7 +280,10 @@ class AcpApp(App[None]):
             self._dialog.dismiss(None)
 
     async def action_interrupt(self) -> None:
-        if not self.busy or self.cancelling or not self.session_id:
+        if self.cancelling:
+            # Follow-ups queued during recovery belong to the next turn.
+            return
+        if not self.busy or not self.session_id:
             self.exit()
             return
         self.cancelling = True
