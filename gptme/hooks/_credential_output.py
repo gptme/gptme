@@ -307,6 +307,9 @@ def _wrapper_command_index(name: str, args: list[str]) -> int | None:
         arg = args[i]
         if arg == "--":
             return i + 1
+        if name in {"sudo", "doas"} and "=" in arg and arg[0] not in "-/":
+            i += 1  # `sudo VAR=value [options] cmd`: sudo resumes its options
+            continue
         if not arg.startswith("-") or arg == "-":
             break
         if name == "nice" and re.fullmatch(r"-[+-]?[0-9]+", arg):
