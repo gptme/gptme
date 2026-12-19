@@ -231,6 +231,21 @@ _FISH_QUOTED = re.compile(r"\\[\"'\\]|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'")
 _FISH_NUMERIC_ESCAPE = re.compile(r"\\[xXuU0-7]")
 
 
+def _fish_single_quote_escapes_quote(text: str) -> bool:
+    """A single-quoted fish string holding `\\'`: shlex ends it there, fish doesn't.
+
+    fish keeps reading after `\\'` inside single quotes, so a name word like
+    `'x\\'='` is one word to fish but splits differently under POSIX rules.
+    Every word-based check then reads a different command than fish runs.
+    Refuse the construct rather than model fish word splitting; a legitimate
+    script almost never needs an escaped quote inside single quotes.
+    """
+    return any(
+        m.group(0).startswith("'") and "\\'" in m.group(0)[1:-1]
+        for m in _FISH_QUOTED.finditer(text)
+    )
+
+
 def _strip_fish_quoted(match: re.Match[str]) -> str:
     # fish 3.4+ runs `$(...)` inside double quotes in the same process, so
     # keep such a string visible: a numeric escape in it names a command word.
@@ -258,6 +273,8 @@ def fish_binds_trace(source: str) -> bool:
     for joiner in ("", " "):
         joined = re.sub(r"\\\n", joiner, source)
         variants |= {joined, re.sub(r"#[^\n]*", "", joined)}
+    if any(map(_fish_single_quote_escapes_quote, variants)):
+        return True
     # An unbalanced quote leaves its text unstripped, which only adds a refusal.
     if any(
         _FISH_NUMERIC_ESCAPE.search(_FISH_QUOTED.sub(_strip_fish_quoted, text))
