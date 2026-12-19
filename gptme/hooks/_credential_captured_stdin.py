@@ -152,7 +152,26 @@ def _redirect_target(redirect: "Node", operator: str) -> int:
     digits = (descriptor.text or b"") if descriptor is not None else b""
     if digits.isdigit():
         return int(digits)
+    if descriptor is None and _names_new_descriptor(redirect):
+        # `{fd}<file` opens a fresh descriptor (>= 10) and leaves 0, 1 and 2
+        # alone. Keyed by position so two of them never share a table slot.
+        return -1 - redirect.start_byte
     return 1 if operator.startswith((">", "&>")) else 0
+
+
+def _names_new_descriptor(redirect: "Node") -> bool:
+    """Whether a `{name}` word is glued to the front of this redirect.
+
+    tree-sitter does not see `{fd}` as a descriptor: it parses it as a word of
+    the command, or as the tail of the statement the redirect is attached to.
+    """
+    from ._credential_words import _FD_NAME
+
+    previous = redirect.prev_sibling
+    if previous is None or previous.end_byte != redirect.start_byte:
+        return False
+    words = (previous.text or b"").split()
+    return bool(words) and bool(_FD_NAME.fullmatch(words[-1]))
 
 
 def _stdin_path_source(redirect: "Node") -> int | None:
@@ -280,14 +299,17 @@ def _statement_copies_stdin(node: "Node") -> bool:
         _SHELLS,
         _is_stdin_operand,
         _shell_options,
+        _split_words,
         _stdin_after,
         _unquoted,
         _unwrap,
-        _words,
     )
 
     if node.type == "command":
-        words = _unwrap(_words(node))
+        split = _split_words(node)
+        if split is None:
+            return True  # cannot tell what it runs: assume it copies stdin
+        words = _unwrap(split)
         if _copies_stdin(words):
             return True
         if (
@@ -431,7 +453,7 @@ def _words_with_markers(
     ``operands`` are argv words folded into a hoisted redirect; they follow the
     command's own words.
     """
-    from ._credential_output import _glued_descriptors, _redirect_spans
+    from ._credential_words import _glued_descriptors
 
     name = node.child_by_field_name("name")
     start = name.start_byte if name is not None else node.start_byte
@@ -625,8 +647,12 @@ def _herestring_offsets(node: "Node") -> list[tuple[bytes, int]]:
         # The `&` of `2>&1` or `>&2` belongs to the copy, not to a separator,
         # so `bash 2>&1<<< env` still has a stdin here-string.
         descriptor = re.search(rb"(?:^|[\s;|()]|(?<![<>])&)(\d+)$", text[:index])
-        if not any(start <= index < end for start, end in excluded) and not (
-            descriptor and descriptor.group(1).strip(b"0")
+        # `{fd}<<< x` opens a new descriptor, so stdin keeps what it had.
+        named = re.search(rb"(?:^|[\s;|()&])\{[A-Za-z_]\w*\}$", text[:index])
+        if (
+            not any(start <= index < end for start, end in excluded)
+            and not (descriptor and descriptor.group(1).strip(b"0"))
+            and not named
         ):
             offsets.append((text, index))
         search_from = index + 3
