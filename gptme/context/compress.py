@@ -198,14 +198,16 @@ def analyze_incremental_compression(
 
     # Filter messages by size - build mapping to maintain positions
     sized_messages = [
-        (i, msg) for i, msg in enumerate(messages) if len(msg.content) >= min_size
+        (i, msg)
+        for i, msg in enumerate(messages)
+        if len(msg.content.encode("utf-8")) >= min_size
     ]
 
     if not sized_messages:
         return trajectory
 
     # First message has no context, so use independent compression
-    first_idx, first_msg = sized_messages[0]
+    _, first_msg = sized_messages[0]
     first_stats = analyze_message_compression(first_msg, level=level)
     trajectory.append((first_msg, first_stats))
 
