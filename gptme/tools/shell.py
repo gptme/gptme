@@ -1661,7 +1661,14 @@ class ShellSession:
                                     )
                             continue
 
-                        if "ReturnCode:" in line and delimiter_pattern in line:
+                        # With `set -x` / `set -v` bash echoes the injected printf (format
+                        # string, literal `%s`) to stderr. Only the printed marker, with a
+                        # numeric return code, ends a command.
+                        if (
+                            "ReturnCode:" in line
+                            and delimiter_pattern in line
+                            and re_returncode.search(line)
+                        ):
                             # Extract any command output that precedes the
                             # delimiter on the same line.  This happens when
                             # command output lacks a trailing newline (e.g.
@@ -2196,7 +2203,14 @@ class ShellSession:
                                     )
                             continue
 
-                        if "ReturnCode:" in line and delimiter_pattern in line:
+                        # With `set -x` / `set -v` bash echoes the injected printf (format
+                        # string, literal `%s`) to stderr. Only the printed marker, with a
+                        # numeric return code, ends a command.
+                        if (
+                            "ReturnCode:" in line
+                            and delimiter_pattern in line
+                            and re_returncode.search(line)
+                        ):
                             # Extract any command output that precedes the
                             # delimiter on the same line.  This happens when
                             # command output lacks a trailing newline (e.g.

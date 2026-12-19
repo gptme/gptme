@@ -491,6 +491,28 @@ def test_split_commands_syntax_error_uses_bash_message():
         split_commands("ls |")
 
 
+def test_xtrace_does_not_break_return_code_detection(shell, tmp_path):
+    """`set -x` echoes the injected printf to stderr; that echo is not the end marker."""
+    shell.run(f"cd {shlex.quote(str(tmp_path))}")
+    ret, out, _err = shell.run("set -euxo pipefail\necho STEP1 > step1.txt\necho STEP2")
+    assert ret == 0
+    assert out.strip() == "STEP2"
+    assert (tmp_path / "step1.txt").exists()
+
+    ret, out, _err = shell.run("echo hello; false")
+    assert ret == 1
+    assert out.strip() == "hello"
+    shell.run("set +x")
+
+
+def test_verbose_mode_does_not_break_return_code_detection(shell):
+    shell.run("set -v")
+    ret, out, _err = shell.run("echo hello")
+    assert ret == 0
+    assert out.strip() == "hello"
+    shell.run("set +v")
+
+
 def test_split_commands_without_bash_returns_script_on_parse_error(monkeypatch):
     """Without bash, tree-sitter errors are treated as unparseable, not invalid.
 
