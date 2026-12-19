@@ -4,9 +4,11 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from click.testing import CliRunner
 
 from gptme.cli.cmd_chats import chats_rename
+from gptme.config import ChatConfig
 from gptme.logmanager import ConversationMeta, rename_conversation
 
 # --- Helpers ---
@@ -137,6 +139,23 @@ def test_rename_conversation_no_workspace_symlink(tmp_path: Path):
     assert not (conv_dir / "workspace").exists(), (
         "rename must not create a workspace symlink as a side effect"
     )
+
+
+def test_rename_conversation_without_config_keeps_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Creating config.toml on rename must not move a legacy chat's workspace."""
+    conv_dir = _make_conv_dir(tmp_path, "test-conv")
+    monkeypatch.setattr("gptme.logmanager.conversations.get_logs_dir", lambda: tmp_path)
+    before = ChatConfig.from_logdir(conv_dir, create_workspace=False).workspace
+    assert before == (conv_dir / "workspace").resolve()
+
+    assert rename_conversation("test-conv", "Renamed") is True
+
+    # The new config must keep the logdir/workspace default instead of falling
+    # back to the logdir itself, which holds conversation.jsonl.
+    after = ChatConfig.from_logdir(conv_dir, create_workspace=False).workspace
+    assert after == before
 
 
 # --- CLI tests ---
