@@ -11,7 +11,6 @@ import json
 import logging
 import os
 import select
-import shutil
 import signal
 import subprocess
 import sys
@@ -110,7 +109,9 @@ def _run_statusline_darwin(command: str, payload: dict, cwd: Path) -> str | None
     avoids the fork and supports setsid(), so the command still gets its own
     process group that a timeout can kill.
     """
-    sh = shutil.which("sh") or "/bin/sh"
+    # Popen(shell=True) uses /bin/sh on POSIX; keep that exact shell instead
+    # of a PATH-resolved one.
+    sh = "/bin/sh"
     fds: list[int] = []
     try:
         in_r, in_w = os.pipe()
