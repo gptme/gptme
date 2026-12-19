@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from gptme.util.keyword_matching import PromptKeywordMatcher
+
 from .matcher import (
     LessonMatcher,
     MatchContext,
@@ -575,6 +577,7 @@ class HybridLessonMatcher(LessonMatcher):
         realpath = _RealpathResolver()
         results: list[MatchResult] = []
         message_lower = context.message.lower()
+        keyword_matches = PromptKeywordMatcher(message_lower)
 
         for i, lesson in enumerate(lessons):
             resolved = realpath(lesson.path)
@@ -586,7 +589,7 @@ class HybridLessonMatcher(LessonMatcher):
             matched_by: list[str] = []
 
             for keyword in lesson.metadata.keywords:
-                if _match_keyword(keyword, message_lower):
+                if keyword_matches(keyword):
                     score += 1.0
                     matched_by.append(f"keyword:{keyword}")
 

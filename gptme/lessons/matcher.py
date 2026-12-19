@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from gptme.util.keyword_matching import (
+    PromptKeywordMatcher,
     _compile_pattern,
     _keyword_to_pattern,
     _match_keyword,
@@ -129,6 +130,7 @@ class LessonMatcher:
         # Track seen lesson paths for deduplication (handles symlinks and duplicate dirs)
         seen_paths: set[str] = set()
         realpath = _RealpathResolver()
+        keyword_matches = PromptKeywordMatcher(message_lower)
 
         for lesson in lessons:
             # Deduplicate by resolved path to handle symlinks and duplicate directories
@@ -146,7 +148,7 @@ class LessonMatcher:
 
             # Keyword matching (lesson format) - supports wildcards (*)
             for keyword in lesson.metadata.keywords:
-                if _match_keyword(keyword, message_lower):
+                if keyword_matches(keyword):
                     score += 1.0
                     matched_by.append(f"keyword:{keyword}")
 
