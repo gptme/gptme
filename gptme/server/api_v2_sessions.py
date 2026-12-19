@@ -1378,17 +1378,22 @@ def api_conversation_rerun(conversation_id: str):
     session_id = _get_required_string_field(req_json, "session_id")
     if not isinstance(session_id, str):
         return session_id
+    branch = req_json.get("branch", "main")
+    if error := _validate_branch(branch):
+        return error
 
     session = SessionManager.get_session(session_id)
     if not session:
         return flask.jsonify({"error": f"Session not found: {session_id}"}), 404
     # Validate conversation exists before checking ownership (same as step).
     try:
-        LogManager.load(conversation_id, lock=False)
+        LogManager.load(conversation_id, branch=branch, lock=False)
     except FileNotFoundError:
-        return flask.jsonify(
-            {"error": f"Conversation not found: {conversation_id}"}
-        ), 404
+        if branch == "main":
+            return flask.jsonify(
+                {"error": f"Conversation not found: {conversation_id}"}
+            ), 404
+        return flask.jsonify({"error": f"Branch not found: {branch}"}), 404
     if session.conversation_id != conversation_id:
         return flask.jsonify(
             {
@@ -1443,11 +1448,13 @@ def api_conversation_rerun(conversation_id: str):
 
         # Load conversation and find the last assistant message
         try:
-            manager = LogManager.load(conversation_id, lock=False)
+            manager = LogManager.load(conversation_id, branch=branch, lock=False)
         except FileNotFoundError:
-            return flask.jsonify(
-                {"error": f"Conversation not found: {conversation_id}"}
-            ), 404
+            if branch == "main":
+                return flask.jsonify(
+                    {"error": f"Conversation not found: {conversation_id}"}
+                ), 404
+            return flask.jsonify({"error": f"Branch not found: {branch}"}), 404
 
         current_chat = ChatConfig.load_or_create(logdir)
         if error := _execution_config_error(current_chat):
@@ -1516,6 +1523,7 @@ def api_conversation_rerun(conversation_id: str):
                     else None
                 ),
                 assistant_msg_timestamp=last_assistant.timestamp,
+                branch=branch,
                 step_seq=session.step_seq,
             )
             session.pending_tools[tool_id] = tool_exec
@@ -1542,7 +1550,7 @@ def api_conversation_rerun(conversation_id: str):
         # _start_step_thread (reserved=True) when it starts the continuation, or
         # releases it itself if the continuation is not needed.
         if first_auto_id is not None:
-            session.generating_branch = "main"
+            session.generating_branch = branch
             session.generating = True
             session.generating_since = datetime.now(tz=timezone.utc)
             start_tool_execution(
@@ -1553,6 +1561,7 @@ def api_conversation_rerun(conversation_id: str):
                 model,
                 chat_config,
                 reserved=True,
+                branch=branch,
             )
         # Other viewers may still show a card from the replaced batch.
         if superseded:
