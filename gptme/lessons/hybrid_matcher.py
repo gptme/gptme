@@ -20,7 +20,7 @@ from .matcher import (
     MatchResult,
     _match_keyword,
     _RealpathResolver,
-    _skill_name_pattern,
+    _skill_name_mentioned,
 )
 from .parser import Lesson
 
@@ -602,9 +602,9 @@ class HybridLessonMatcher(LessonMatcher):
 
             # Skill name matching (Anthropic format) — parity with LessonMatcher.match:
             # word boundaries, never a raw substring ("end" must not fire on "send").
-            if lesson.metadata.name and _skill_name_pattern(
-                lesson.metadata.name
-            ).search(message_lower):
+            if lesson.metadata.name and _skill_name_mentioned(
+                lesson.metadata.name, message_lower
+            ):
                 score += 1.5
                 matched_by.append(f"skill:{lesson.metadata.name}")
 

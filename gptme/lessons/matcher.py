@@ -58,6 +58,37 @@ def _skill_name_pattern(name: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![\w-])(?:{alternation})(?![\w-])")
 
 
+@lru_cache(maxsize=1024)
+def _skill_name_literals(name: str) -> tuple[str, ...]:
+    """Substrings of which at least one must occur for the skill name to match.
+
+    Every alternative of _skill_name_pattern contains the lowercased name
+    (short names) or is one of its separator variants (hyphenated names), so a
+    plain "in" scan can rule a skill out before the regex runs.
+    """
+    name_lower = name.lower()
+    if len(name_lower) < _SHORT_SKILL_NAME_LEN and "-" not in name_lower:
+        return (name_lower,)
+    return tuple(
+        dict.fromkeys(
+            [name_lower, name_lower.replace("-", " "), name_lower.replace("-", "")]
+        )
+    )
+
+
+def _skill_name_mentioned(name: str, message_lower: str) -> bool:
+    """Whether message_lower mentions the skill name.
+
+    Equivalent to _skill_name_pattern(name).search(message_lower) is not None
+    but skips the regex when no literal form of the name occurs: most skills do
+    not appear in a given prompt, and the regex scans the whole prompt per skill.
+    """
+    for literal in _skill_name_literals(name):
+        if literal in message_lower:
+            return _skill_name_pattern(name).search(message_lower) is not None
+    return False
+
+
 class _RealpathResolver:
     """os.path.realpath for many files, resolving each directory once.
 
@@ -159,9 +190,9 @@ class LessonMatcher:
                     matched_by.append(f"pattern:{pattern[:30]}...")
 
             # Skill name matching (Anthropic format), on word boundaries
-            if lesson.metadata.name and _skill_name_pattern(
-                lesson.metadata.name
-            ).search(message_lower):
+            if lesson.metadata.name and _skill_name_mentioned(
+                lesson.metadata.name, message_lower
+            ):
                 score += 1.5  # Slightly higher weight for name matches
                 matched_by.append(f"skill:{lesson.metadata.name}")
 
