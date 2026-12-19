@@ -337,10 +337,10 @@ gptme-mcp-server --tools shell,ipython,save,read
 </code></pre>
 <p>The server keeps shell and Python state across tool calls. See the <a href="https://gptme.org/docs/mcp.html">MCP docs</a>
 for a ready-to-paste Claude Desktop configuration and MCP client setup.</p>
-<p><strong><a href="https://gptme.org/docs/acp.html">ACP (Agent Client Protocol)</a></strong> — use gptme as a coding agent directly from your editor:</p>
+<p><strong><a href="https://gptme.org/docs/acp.html">ACP (Agent Client Protocol)</a></strong> — connect a terminal UI, editor, or script to gptme.</p>
 <pre><code class="language-sh">pipx install 'gptme[acp]'
 </code></pre>
-<p>This makes gptme available as a drop-in coding agent in <a href="https://zed.dev/">Zed</a> and JetBrains IDEs. Your editor sends requests, gptme executes with its full toolset (shell, browser, files, etc.) and streams results back.</p>
+<p>Configure your client to launch <code>gptme-acp</code> to stream replies and review tool calls. To drive gptme or another ACP agent from Python, install <code>gptme[acp]</code> in your project environment and follow the <a href="https://gptme.org/docs/acp.html#use-gptme-as-a-python-client">Python client example</a>.</p>
 <h3 id="-autonomous-agents" class="group relative"><a class="absolute -left-[1.1em] font-normal text-muted opacity-0 group-hover:opacity-100" href="#-autonomous-agents" aria-hidden="true" tabindex="-1">#</a>🤖 Autonomous Agents</h3>
 <p>gptme is designed to run not just interactively but as a <strong>persistent autonomous agent</strong> — an AI that runs continuously, remembers everything, and gets better over time. The <a href="https://github.com/gptme/gptme-agent-template">gptme-agent-template</a> provides a complete scaffold:</p>
 <ul>
@@ -673,8 +673,8 @@ See <a href="https://gptme.org/docs/tools.html">Tools</a> for the full list and 
 <h3 id="does-it-support-mcp" class="group relative"><a class="absolute -left-[1.1em] font-normal text-muted opacity-0 group-hover:opacity-100" href="#does-it-support-mcp" aria-hidden="true" tabindex="-1">#</a>Does it support MCP?</h3>
 <p>Both directions: gptme consumes external MCP servers as tools, and <code>gptme-mcp-server</code>
 exposes gptme's session-backed shell, Python, and file tools to Claude Desktop, Cursor,
-and other MCP clients. See <a href="https://gptme.org/docs/mcp.html">MCP</a>. For editor integration (Zed, JetBrains),
-gptme also speaks <a href="https://gptme.org/docs/acp.html">ACP</a>.</p>
+and other MCP clients. See <a href="https://gptme.org/docs/mcp.html">MCP</a>. For conversations with agents,
+gptme supports <a href="https://gptme.org/docs/acp.html">ACP</a> as both a client and an agent.</p>
 <h3 id="how-do-i-teach-it-my-conventions-and-make-it-remember" class="group relative"><a class="absolute -left-[1.1em] font-normal text-muted opacity-0 group-hover:opacity-100" href="#how-do-i-teach-it-my-conventions-and-make-it-remember" aria-hidden="true" tabindex="-1">#</a>How do I teach it my conventions and make it remember?</h3>
 <ul>
 <li><a href="https://gptme.org/docs/lessons.html">Lessons</a> — guidance auto-included when keywords, patterns, or tools match.</li>
