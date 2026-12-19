@@ -1386,6 +1386,40 @@ def _mask(value: str) -> str:
     return value if _may_be_code(value) else "***"
 
 
+def _mask_url_params(url: str) -> str:
+    """Mask credential-named query and fragment values.
+
+    ``_URL_PARAM_RE`` stops a value at a ``?`` that begins another parameter, so
+    a credential after an earlier parameter with a value is still examined. A
+    credential value, however, may itself contain ``?`` and ``=`` (RFC 3986), so
+    once the name is a credential the value runs to the next hard separator
+    (``&``/``#``) instead.
+    """
+    out: list[str] = []
+    last = 0
+    pos = 0
+    fragment = url.find("#")
+    while m := _URL_PARAM_RE.search(url, pos):
+        name = unquote(m[2])
+        # a hash route puts its own "?" before the name: "#/cb?code="
+        if (
+            _CREDENTIAL_NAME_RE.search(name)
+            or name.rpartition("?")[2].lower() in _URL_SECRET_PARAMS
+        ):
+            end = fragment if fragment > m.start(3) else len(url)
+            amp = url.find("&", m.start(3))
+            if amp != -1 and amp < end:
+                end = amp
+            out.append(url[last : m.start(3)])
+            out.append(_mask(url[m.start(3) : end]))
+            last = pos = end
+        else:
+            # keep scanning inside the value: a "?" may start another parameter
+            pos = m.start(3)
+    out.append(url[last:])
+    return "".join(out)
+
+
 def _mask_url(url: str) -> str:
     """Mask a URL's userinfo and credential-named query or fragment values."""
     for scheme in _URL_SCHEME_RE.finditer(url):
@@ -1394,16 +1428,7 @@ def _mask_url(url: str) -> str:
         if userinfo := pattern.match(url, scheme.end()):
             url = url[: userinfo.start()] + _mask(userinfo[0]) + url[userinfo.end() :]
             break
-    return _URL_PARAM_RE.sub(
-        lambda m: (
-            f"{m[1]}{m[2]}={_mask(m[3])}"
-            if _CREDENTIAL_NAME_RE.search(unquote(m[2]))
-            # a hash route puts its own "?" before the name: "#/cb?code="
-            or unquote(m[2]).rpartition("?")[2].lower() in _URL_SECRET_PARAMS
-            else m[0]
-        ),
-        url,
-    )
+    return _mask_url_params(url)
 
 
 def _mask_value(value: str, *, pem_shape: bool = True) -> str:

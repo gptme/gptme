@@ -491,11 +491,20 @@ def test_mask_url_still_masks_credentials_after_an_earlier_question_mark(url: st
     assert "SECRET" not in imports._mask_url(url)
 
 
-def test_mask_url_keeps_a_question_mark_inside_a_credential_value():
-    """A "?" inside a value that does not start a parameter stays in the value."""
-    assert imports._mask_url("https://example.com/mcp?token=ab?cd") == (
-        "https://example.com/mcp?token=***"
-    )
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/mcp?token=ab?cd",
+        # a credential value may contain "?name=" unencoded: mask to "&"/"#"
+        "https://example.com/mcp?token=ab?cd=ef",
+        "https://example.com/mcp?token=ab?cd=ef&x=1",
+    ],
+)
+def test_mask_url_masks_a_question_mark_inside_a_credential_value(url: str):
+    """A credential value runs to the next hard separator, not the next "?"."""
+    masked = imports._mask_url(url)
+    assert "ab" not in masked and "cd" not in masked and "ef" not in masked
+    assert masked.startswith("https://example.com/mcp?token=***")
 
 
 def test_registry_preview_lists_headers_the_registry_adds():
