@@ -625,8 +625,15 @@ until gh pr checks 42 --repo gptme/gptme --every 60s --timeout 30m
 </pre></div>
 </div>
 <p>Sources include <code class="docutils literal notranslate"><span class="pre">run</span></code>, <code class="docutils literal notranslate"><span class="pre">until</span></code>, <code class="docutils literal notranslate"><span class="pre">stream</span></code>, <code class="docutils literal notranslate"><span class="pre">timer</span></code> and <code class="docutils literal notranslate"><span class="pre">tmux</span></code>, with
-<code class="docutils literal notranslate"><span class="pre">list</span></code>, <code class="docutils literal notranslate"><span class="pre">cancel</span></code> and <code class="docutils literal notranslate"><span class="pre">wait</span></code> to manage them. The tool is opt-in
-(<code class="docutils literal notranslate"><span class="pre">disabled_by_default</span></code>); enable it with <code class="docutils literal notranslate"><span class="pre">-t</span> <span class="pre">+watch</span></code>.</p>
+<code class="docutils literal notranslate"><span class="pre">list</span></code>, <code class="docutils literal notranslate"><span class="pre">cancel</span></code> and <code class="docutils literal notranslate"><span class="pre">wait</span></code> to manage them.</p>
+<p>Interactive sessions (<code class="docutils literal notranslate"><span class="pre">gptme</span></code> and <code class="docutils literal notranslate"><span class="pre">gptme-tui</span></code>) load it by default when
+<code class="docutils literal notranslate"><span class="pre">shell</span></code> is loaded; disable it with <code class="docutils literal notranslate"><span class="pre">-t</span> <span class="pre">-watch</span></code>. Non-interactive runs, new
+server conversations and explicit tool lists only get it when asked for
+(<code class="docutils literal notranslate"><span class="pre">-t</span> <span class="pre">+watch</span></code>). A conversation saved with a tool list keeps that list on
+resume. When a <code class="docutils literal notranslate"><span class="pre">+tool</span></code> or <code class="docutils literal notranslate"><span class="pre">-tool</span></code> selection adds <code class="docutils literal notranslate"><span class="pre">watch</span></code> implicitly, the
+saved configuration records that provenance: non-interactive resumes omit it
+without changing the saved interactive tool list. Explicit <code class="docutils literal notranslate"><span class="pre">watch</span></code> selections
+(including older saved lists without provenance) are preserved on resume.</p>
 <p>Watch tool — arm event sources and get woken when they fire.</p>
 <p>Claude Code Monitor + ScheduleWakeup parity: arm a probe/timer/stream/tmux
 source, keep working, and receive one system message when it fires. Events
