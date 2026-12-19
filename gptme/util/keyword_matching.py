@@ -160,6 +160,9 @@ def _ascii_folded(text: str) -> str:
 # Below this many characters a plain substring scan per keyword is already
 # cheap, so the prompt-side trigram index is not worth building.
 _TRIGRAM_INDEX_MIN_CHARS = 2048
+# Building the index costs about as much as ~350 plain substring scans at any
+# prompt length (measured 2k-50k chars), so fewer expected lookups never repay it.
+_TRIGRAM_MIN_EXPECTED_LOOKUPS = 350
 
 
 class PromptKeywordMatcher:
@@ -186,12 +189,21 @@ class PromptKeywordMatcher:
 
     __slots__ = ("_text", "_folded", "_cache", "_trigrams", "_short")
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, expected_lookups: int | None = None) -> None:
+        """Build a matcher for text.
+
+        expected_lookups, when the caller knows it (e.g. the total keyword count
+        of the lessons it is about to check), lets a long prompt skip the
+        trigram index if too few keywords will be looked up to repay it.
+        """
         self._text = text
         self._folded: str | None = None
         self._cache: dict[str, bool] = {}
         self._trigrams: dict[str, list[int]] | None = None
-        self._short = len(text) < _TRIGRAM_INDEX_MIN_CHARS
+        self._short = len(text) < _TRIGRAM_INDEX_MIN_CHARS or (
+            expected_lookups is not None
+            and expected_lookups < _TRIGRAM_MIN_EXPECTED_LOOKUPS
+        )
 
     def _folded_text(self) -> str:
         folded = self._folded
@@ -266,7 +278,7 @@ class PromptKeywordMatcher:
         folded = self._folded
         if folded is None:
             folded = self._folded = _ascii_folded(self._text)
-        if len(needle) < 3 or len(folded) < _TRIGRAM_INDEX_MIN_CHARS:
+        if self._short or len(needle) < 3 or len(folded) < _TRIGRAM_INDEX_MIN_CHARS:
             return needle in folded
         trigrams = self._trigrams
         if trigrams is None:

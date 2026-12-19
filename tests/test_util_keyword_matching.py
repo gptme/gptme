@@ -623,3 +623,19 @@ def test_short_prompt_fast_path_matches_match_keyword(keyword, text):
         keyword, text.lower()
     )
     assert PromptKeywordMatcher(text)(keyword) == _match_keyword(keyword, text)
+
+
+def test_few_expected_lookups_skip_trigram_index_on_long_prompt():
+    """A long prompt checked against few keywords never builds the trigram index."""
+    from gptme.util.keyword_matching import PromptKeywordMatcher
+
+    text = ("lorem ipsum dolor sit amet " * 200) + "needle phrase here"
+    few = PromptKeywordMatcher(text, expected_lookups=10)
+    many = PromptKeywordMatcher(text, expected_lookups=10_000)
+    default = PromptKeywordMatcher(text)
+    for kw in ["needle phrase", "dolor sit", "absent words", "ip*um", "lorem"]:
+        expected = _match_keyword(kw, text)
+        assert few(kw) == many(kw) == default(kw) == expected
+    assert few._trigrams is None
+    assert many._trigrams is not None
+    assert default._trigrams is not None

@@ -161,7 +161,9 @@ class LessonMatcher:
         # Track seen lesson paths for deduplication (handles symlinks and duplicate dirs)
         seen_paths: set[str] = set()
         realpath = _RealpathResolver()
-        keyword_matches = PromptKeywordMatcher(message_lower)
+        keyword_matches = PromptKeywordMatcher(
+            message_lower, sum(len(le.metadata.keywords) for le in lessons)
+        )
 
         for lesson in lessons:
             # Deduplicate by resolved path to handle symlinks and duplicate directories

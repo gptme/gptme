@@ -577,7 +577,9 @@ class HybridLessonMatcher(LessonMatcher):
         realpath = _RealpathResolver()
         results: list[MatchResult] = []
         message_lower = context.message.lower()
-        keyword_matches = PromptKeywordMatcher(message_lower)
+        keyword_matches = PromptKeywordMatcher(
+            message_lower, sum(len(le.metadata.keywords) for le in lessons)
+        )
 
         for i, lesson in enumerate(lessons):
             resolved = realpath(lesson.path)
