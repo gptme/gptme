@@ -496,6 +496,7 @@ def isolate_user_config(
 ) -> Iterator[Path]:
     """Keep default config reads/writes (including OAuth threads) off real HOME."""
     import gptme.config as config_module
+    import gptme.config.trust as trust_module
     import gptme.config.user as user_module
     from gptme.config.core import _config_var
 
@@ -504,6 +505,10 @@ def isolate_user_config(
     config_file = tmp_path_factory.mktemp("user-config") / "config.toml"
     monkeypatch.setattr(user_module, "config_path", str(config_file))
     monkeypatch.setattr(config_module, "config_path", str(config_file))
+    # The trust db is located separately from config_path, so a recorded decision
+    # would otherwise land in the developer's real ~/.config/gptme.
+    trust_db = config_file.with_name("project-trust.toml")
+    monkeypatch.setattr(trust_module, "_trust_db_path", lambda: trust_db)
     # Config is context-local and can have been loaded during collection or by
     # the preceding test. Do not reuse it after changing the on-disk location.
     token = _config_var.set(None)
