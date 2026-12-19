@@ -1,5 +1,6 @@
 """Steering a running turn through the V2 API (gptme/gptme#5743)."""
 
+import inspect
 import time
 import unittest.mock
 
@@ -8,6 +9,20 @@ import requests
 
 from gptme.prompt_queue import drain_steer_prompts
 from gptme.tools import ToolUse
+
+
+def test_conversation_setup_request_uses_timeout() -> None:
+    import conftest
+
+    with (
+        unittest.mock.patch.object(
+            requests, "put", side_effect=requests.ReadTimeout
+        ) as put,
+        pytest.raises(requests.ReadTimeout),
+    ):
+        inspect.unwrap(conftest.setup_conversation)(12345)
+
+    assert 0 < put.call_args.kwargs["timeout"] < 30
 
 
 def _url(port: int, conversation_id: str, suffix: str = "") -> str:

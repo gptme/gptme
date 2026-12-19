@@ -1095,6 +1095,8 @@ def setup_conversation(server_thread):
                 }
             },
         },
+        # pytest-timeout only covers the test body, not fixture setup.
+        timeout=10,
     )
     assert resp.status_code == 200
     session_id = resp.json()["session_id"]
