@@ -24,8 +24,11 @@ _NAME_LIMIT = 16384
 
 
 def word_names_a_path(word: str) -> bool:
-    """Whether ``word`` is shaped like a path operand, not a bare command word."""
-    return bool(re.search(r"[/~$]", word)) or word.startswith(".")
+    """Whether ``word`` is shaped like a path operand, not a bare command word.
+
+    A ``${...}`` parameter alone is not: ``echo "${A} ${A}"`` names no path.
+    """
+    return bool(re.search(r"[/~]|\$(?!\{)", word)) or word.startswith(".")
 
 
 _READERS = {
