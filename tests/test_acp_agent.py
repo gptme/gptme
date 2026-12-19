@@ -1515,12 +1515,21 @@ class TestSessionPersistence:
         logfile.write_text(json.dumps(entry) + "\n")
 
         agent = GptmeAgent()
-
-        with patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path):
-            result = _run(agent.load_session(session_id="test-disk-modes"))
-
-        assert result is not None
-        assert result.modes is not None
+        agent._model = "global/default"
+        sid = session_dir.name
+        with (
+            patch("gptme.acp.agent.get_logs_dir", return_value=tmp_path),
+            patch("gptme.acp.agent.get_project_config") as project,
+        ):
+            project.return_value.env = {"MODEL": "mock/echo"}
+            result = _run(agent.load_session(session_id=sid, cwd=str(tmp_path)))
+            assert result is not None and result.modes is not None
+            # The TUI reopens this conversation after Ctrl+C clears agent state.
+            _run(agent.cancel(session_id=sid))
+            assert sid not in agent._session_models
+            _run(agent.load_session(session_id=sid, cwd=str(tmp_path)))
+            project.assert_called_with(tmp_path)
+            assert agent._session_models[sid] == "mock/echo"
 
 
 class TestBuildModesState:

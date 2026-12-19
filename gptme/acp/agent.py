@@ -1045,6 +1045,11 @@ class GptmeAgent:
             raise
         return injected_tools, session_clients
 
+    def _workspace_model(self, cwd: str | None) -> str | None:
+        """Resolve the same trusted project override for new and restored sessions."""
+        project = get_project_config(Path(cwd)) if cwd else None
+        return (project.env.get("MODEL") if project else None) or self._model
+
     async def new_session(
         self,
         cwd: str,
@@ -1079,23 +1084,12 @@ class GptmeAgent:
         if self._tools is not None:
             set_tools(self._tools)
 
+        session_model = self._workspace_model(cwd)
         base_tools = list(self._tools or get_tools())
         injected_tools, session_clients = await self._create_session_mcp_tools(
             mcp_servers
         )
         requested_session_tools = [*base_tools, *injected_tools]
-
-        # Resolve per-project model from gptme.toml in the session's cwd.
-        # Each Zed window may have its own project with a different MODEL in gptme.toml,
-        # so we check the project config and override the global model for this session.
-        session_model = self._model
-        if cwd:
-            project_cfg = get_project_config(Path(cwd))
-            if project_cfg and project_cfg.env.get("MODEL"):
-                session_model = project_cfg.env["MODEL"]
-                logger.info(
-                    f"ACP NewSession: using per-project model {session_model!r} from {cwd}/gptme.toml"
-                )
 
         logs_dir = get_logs_dir()
         session_id = generate_conversation_id(name=None, logs_dir=logs_dir)
@@ -2272,6 +2266,10 @@ class GptmeAgent:
                 cwd = str(workspace) if workspace else None
             except Exception as e:
                 logger.debug("load_session: no ChatConfig for %s: %s", session_id, e)
+
+        # Cancellation clears the model along with the session. Reapply the
+        # workspace override before preparing tools or sending the open banner.
+        self._session_models.setdefault(session_id, self._workspace_model(cwd))
 
         # Raises like new_session() does: a host MCP server that cannot start
         # is a client configuration error, not a missing conversation.
