@@ -209,3 +209,20 @@ def test_explicit_majority_of_defaults_keeps_watch(tmp_path):
     assert "watch" in [
         t.name for t in init_tools(resumed.chat.tools, interactive=False)
     ]
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+def test_plain_delegate_keeps_interactive_defaults(tmp_path, monkeypatch, interactive):
+    """``gptme --delegate`` with no ``-t`` is the default toolset plus
+    ``subagent``; it must not lose ``watch`` in an interactive session."""
+    monkeypatch.setenv("GPTME_DELEGATE", "3")
+    config = _setup(tmp_path, None, interactive)
+
+    assert config.chat
+    tools = config.chat.tools or []
+    assert "subagent" in tools
+    assert ("watch" in tools) is interactive
+    assert config.chat.implicit_watch is interactive
+
+    loaded = [t.name for t in init_tools(config.chat.tools, interactive=interactive)]
+    assert ("watch" in loaded) is interactive

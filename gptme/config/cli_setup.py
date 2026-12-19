@@ -379,6 +379,13 @@ def setup_config_from_cli(
         from ..util.delegate import default_tools_with_subagent
 
         resolved_tool_allowlist = default_tools_with_subagent()
+        if resolved_tool_allowlist is not None and interactive:
+            # The explicit list replaces ``None``, which is what lets
+            # ``init_tools`` add the interactive defaults. Add them here, as
+            # the ``+tool`` branch does, so delegation never drops ``watch``.
+            extra = interactive_default_tools(resolved_tool_allowlist)
+            implicit_watch = "watch" in extra
+            resolved_tool_allowlist += extra
 
     # A preset is "selected" if the allowlist is a literal preset name.
     # Preset names are now persisted verbatim (not expanded) so that resumed

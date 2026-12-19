@@ -311,7 +311,9 @@ def is_delegation_default_allowlist(allowlist: list[str] | None) -> bool:
     if allowlist is None:
         return False
     expected = default_tools_with_subagent()
-    # Non-interactive runs append ``complete`` to whatever list was chosen.
-    return expected is not None and set(allowlist) - {"complete"} == set(expected) - {
-        "complete"
-    }
+    # Non-interactive runs append ``complete`` and interactive ones add the
+    # implicit ``watch`` to whatever list was chosen.
+    implicit = {"complete", "watch"}
+    return (
+        expected is not None and set(allowlist) - implicit == set(expected) - implicit
+    )
