@@ -20,6 +20,7 @@ import { shortcutsDialogOpen$ } from '@/stores/shortcutsDialog';
 import { leftSidebarVisible$, toggleLeftSidebar } from '@/stores/sidebar';
 import { use$ } from '@legendapp/state/react';
 import { settingsModal$ } from '@/stores/settingsModal';
+import { setMenuBarTitleSlot } from '@/stores/menuBarTitleSlot';
 
 import { Fragment, type FC } from 'react';
 
@@ -59,7 +60,7 @@ export const MenuBar: FC = () => {
         paddingTop: 'env(safe-area-inset-top, 0px)',
       }}
     >
-      <div className="flex items-center gap-1 sm:gap-4">
+      <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-4">
         <Button
           variant="ghost"
           size="icon"
@@ -76,6 +77,11 @@ export const MenuBar: FC = () => {
           <img src="/logo.png" alt="gptme logo" className="w-4" />
           <span className="font-mono text-sm font-semibold sm:text-base">gptme</span>
         </Link>
+        <div
+          ref={setMenuBarTitleSlot}
+          className="flex min-w-0 flex-1 items-center"
+          data-testid="menubar-title-slot"
+        />
       </div>
 
       <div className="flex items-center gap-1 sm:gap-4">

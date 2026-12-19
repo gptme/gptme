@@ -1,0 +1,156 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { act } from 'react';
+import { ConversationTitleBar } from '../ConversationTitleBar';
+import { setMenuBarTitleSlot } from '@/stores/menuBarTitleSlot';
+import type { ConversationSummary } from '@/types/conversation';
+
+const mockGetChatConfig = jest.fn();
+const mockUpdateChatConfig = jest.fn();
+const mockFork = jest.fn();
+const mockApi = {
+  baseUrl: 'http://primary',
+  getChatConfig: (...a: unknown[]) => mockGetChatConfig(...a),
+  updateChatConfig: (...a: unknown[]) => mockUpdateChatConfig(...a),
+  forkConversation: (...a: unknown[]) => mockFork(...a),
+};
+const mockToggleStar = jest.fn();
+const mockNavigate = jest.fn();
+const mockInvalidate = jest.fn();
+let mockOwner: typeof mockApi | null = mockApi;
+
+jest.mock('@/contexts/ApiContext', () => ({ useApi: () => ({ api: mockApi }) }));
+jest.mock('@/stores/serverClients', () => ({ getClientForServer: () => mockOwner }));
+jest.mock('@/hooks/useConversationMetadata', () => ({
+  useConversationMetadata: () => ({ toggleStar: mockToggleStar }),
+}));
+jest.mock('@tanstack/react-query', () => ({
+  useQueryClient: () => ({ invalidateQueries: mockInvalidate }),
+}));
+jest.mock('react-router-dom', () => ({ useNavigate: () => mockNavigate }));
+jest.mock('@/components/DeleteConversationConfirmationDialog', () => ({
+  DeleteConversationConfirmationDialog: ({ open }: { open: boolean }) =>
+    open ? <div data-testid="delete-dialog" /> : null,
+}));
+jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+
+const conv = (over: Partial<ConversationSummary> = {}): ConversationSummary =>
+  ({
+    id: '2026-12-17-chat',
+    name: 'Planning chat',
+    modified: 0,
+    messages: 3,
+    ...over,
+  }) as ConversationSummary;
+
+const openMenu = async (user: ReturnType<typeof userEvent.setup>) =>
+  user.click(screen.getByRole('button', { name: /^Conversation actions for / }));
+
+describe('ConversationTitleBar', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockOwner = mockApi;
+  });
+
+  it('shows the conversation name as the menu trigger', () => {
+    render(<ConversationTitleBar conversation={conv()} onOpenInSplitView={jest.fn()} />);
+    expect(screen.getByTestId('conversation-title-bar-name')).toHaveTextContent('Planning chat');
+  });
+
+  it('groups session actions with delete last and marked destructive', async () => {
+    const user = userEvent.setup();
+    render(<ConversationTitleBar conversation={conv()} onOpenInSplitView={jest.fn()} />);
+    await openMenu(user);
+    const items = screen.getAllByRole('menuitem').map((i) => i.textContent?.trim());
+    expect(items).toEqual(['Rename', 'Star', 'Fork', 'Copy link', 'Open in split view', 'Delete']);
+    expect(screen.getByRole('menuitem', { name: 'Delete' })).toHaveClass('text-destructive');
+    await user.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    expect(screen.getByTestId('delete-dialog')).toBeInTheDocument();
+  });
+
+  it('hides mutating actions for read-only conversations', async () => {
+    const user = userEvent.setup();
+    const onSplit = jest.fn();
+    render(
+      <ConversationTitleBar conversation={conv({ readonly: true })} onOpenInSplitView={onSplit} />
+    );
+    await openMenu(user);
+    expect(screen.getAllByRole('menuitem').map((i) => i.textContent?.trim())).toEqual([
+      'Copy link',
+      'Open in split view',
+    ]);
+    await user.click(screen.getByRole('menuitem', { name: 'Open in split view' }));
+    expect(onSplit).toHaveBeenCalled();
+  });
+
+  it('renames inline through the owning server', async () => {
+    const user = userEvent.setup();
+    mockGetChatConfig.mockResolvedValue({ chat: { name: 'Planning chat', model: 'm' } });
+    mockUpdateChatConfig.mockResolvedValue(undefined);
+    render(<ConversationTitleBar conversation={conv()} onOpenInSplitView={jest.fn()} />);
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    const input = await screen.findByRole('textbox', { name: 'Conversation name' });
+    await user.clear(input);
+    await user.type(input, 'Roadmap{Enter}');
+    await waitFor(() =>
+      expect(mockUpdateChatConfig).toHaveBeenCalledWith('2026-12-17-chat', {
+        chat: { name: 'Roadmap', model: 'm' },
+      })
+    );
+    expect(mockUpdateChatConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it('Escape cancels a rename without saving', async () => {
+    const user = userEvent.setup();
+    render(<ConversationTitleBar conversation={conv()} onOpenInSplitView={jest.fn()} />);
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    const input = await screen.findByRole('textbox', { name: 'Conversation name' });
+    await user.type(input, 'x{Escape}');
+    expect(mockGetChatConfig).not.toHaveBeenCalled();
+    expect(screen.getByTestId('conversation-title-bar-name')).toHaveTextContent('Planning chat');
+  });
+
+  it('does not rename on the active server when the owner is gone', async () => {
+    const user = userEvent.setup();
+    mockOwner = null;
+    render(
+      <ConversationTitleBar
+        conversation={conv({ serverId: 'gone' })}
+        onOpenInSplitView={jest.fn()}
+      />
+    );
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    const input = await screen.findByRole('textbox', { name: 'Conversation name' });
+    await user.type(input, '2{Enter}');
+    expect(mockGetChatConfig).not.toHaveBeenCalled();
+    expect(mockUpdateChatConfig).not.toHaveBeenCalled();
+  });
+
+  it('toggles the star through the metadata API', async () => {
+    const user = userEvent.setup();
+    mockToggleStar.mockResolvedValue(true);
+    render(<ConversationTitleBar conversation={conv()} onOpenInSplitView={jest.fn()} />);
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Star' }));
+    expect(mockToggleStar).toHaveBeenCalledWith('2026-12-17-chat', false, undefined);
+    await openMenu(user);
+    expect(screen.getByRole('menuitem', { name: 'Unstar' })).toBeInTheDocument();
+  });
+
+  it('renders into the top bar slot when one is registered, and falls back without it', () => {
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    act(() => setMenuBarTitleSlot(slot));
+    const { container } = render(
+      <ConversationTitleBar conversation={conv()} onOpenInSplitView={jest.fn()} />
+    );
+    expect(slot).toContainElement(screen.getByTestId('conversation-title-bar-name'));
+    expect(container).not.toContainElement(screen.getByTestId('conversation-title-bar-name'));
+    act(() => setMenuBarTitleSlot(null));
+    expect(container).toContainElement(screen.getByTestId('conversation-title-bar-name'));
+    slot.remove();
+  });
+});
