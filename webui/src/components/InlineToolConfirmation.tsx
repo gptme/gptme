@@ -76,6 +76,10 @@ export function InlineToolConfirmation({
   // Track which tool was being confirmed so reconnect restoring the same tool doesn't
   // prematurely clear the lock (Greptile: "Reconnect releases confirmation lock").
   const confirmedToolId = React.useRef<string | null>(null);
+  // Track the tool whose editable state was last initialized. Kept separate from
+  // confirmedToolId (only set on submit) so a reconnect re-delivering the same
+  // pending tool as a fresh object does not reset an in-progress edit.
+  const toolStateId = React.useRef<string | null>(null);
   // Safety timeout ref — releases the lock if tool_executing SSE is missed after a
   // successful POST (Greptile: "Missed SSE leaves controls locked").
   const lockTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -106,19 +110,23 @@ export function InlineToolConfirmation({
   // Reset state when the pending tool changes (including when it becomes null after confirmation)
   React.useEffect(() => {
     if (pendingTool) {
-      // Only release the lock when a genuinely new tool arrives (different ID).
-      // If reconnect restores the same pending tool with a fresh object reference,
-      // pendingTool.id matches confirmedToolId — retain the lock to prevent a
-      // duplicate submission on that already-confirmed tool.
-      const isNewTool =
-        confirmedToolId.current === null || pendingTool.id !== confirmedToolId.current;
+      // Compare against the last tool we initialized, not confirmedToolId: the
+      // latter is null until submit, so it cannot tell a reconnect redelivery
+      // apart from a genuinely new tool while the user is editing.
+      const isNewTool = toolStateId.current !== pendingTool.id;
       if (isNewTool) {
+        toolStateId.current = pendingTool.id;
         setEditedContent(pendingTool.tooluse.content ?? '');
         setIsEditing(false);
         setShowCustomInput(false);
-        releaseLock();
       }
-      // else: same tool restored by reconnect — lock retained intentionally
+      // Only release the lock when this is not the already-confirmed tool.
+      // If reconnect restores the same pending tool with a fresh object
+      // reference, pendingTool.id matches confirmedToolId — retain the lock to
+      // prevent a duplicate submission on that already-confirmed tool.
+      const isConfirmedTool =
+        confirmedToolId.current !== null && pendingTool.id === confirmedToolId.current;
+      if (!isConfirmedTool) releaseLock();
     } else {
       // pendingTool became null — tool_executing SSE arrived, canonical release point.
       releaseLock();
