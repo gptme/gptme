@@ -351,8 +351,9 @@ def _fish_export_names_computed(source: str) -> bool:
     depth and quotes. The command ends at an unquoted `;`, `&`, `|` or newline
     at depth zero, so a later `(date)` substitution is not read as a name.
     """
-    for m in _FISH_EXPORT.finditer(source):
-        i, depth, in_value = m.end(), 0, False
+    pos = 0
+    while m := _FISH_EXPORT.search(source, pos):
+        i, depth, in_value, nested = m.end(), 0, False, False
         while i < len(source):
             c = source[i]
             if c in "'\"":
@@ -372,9 +373,13 @@ def _fish_export_names_computed(source: str) -> bool:
                     return True
             if c == "(":
                 depth += 1
+                nested = True
             elif c == ")":
                 depth = max(0, depth - 1)
             i += 1
+        # Resume after this command so a run of `export` words is linear. A
+        # substitution may hold its own `export`: rescan inside it instead.
+        pos = m.end() if nested else i
     return False
 
 

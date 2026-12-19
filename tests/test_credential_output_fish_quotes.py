@@ -121,3 +121,14 @@ def test_fish_export_computed_name_scan_tracks_value_parentheses(
     from gptme.hooks._credential_shells import _fish_export_names_computed
 
     assert _fish_export_names_computed(source) is computed
+
+
+def test_fish_export_scan_is_not_quadratic_over_repeated_export_words() -> None:
+    # ai-review: every `export` word restarted a walk to the end of the command.
+    import time
+
+    from gptme.hooks._credential_shells import _fish_export_names_computed
+
+    start = time.monotonic()
+    assert _fish_export_names_computed("export a " * 20_000) is False
+    assert time.monotonic() - start < 2
