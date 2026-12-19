@@ -1567,7 +1567,7 @@ def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
         # explicit user overrides (notably empty lists).
         toml = tomlkit.dumps(_initial_config_data(path))
         try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
             created = _write_config_text(path, toml, exclusive=True)
         except OSError as e:
             # Read-only HOME / XDG_CONFIG_HOME that is a file: run with the
