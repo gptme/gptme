@@ -602,6 +602,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#inspecting-and-guiding-child-agents">Inspecting and guiding child agents</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#installation">Installation</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#usage">Usage</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#run-an-acp-agent">Run an ACP agent</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#inline-mode-experimental">Inline mode (experimental)</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#display-settings">Display settings</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#status-line">Status line</a></li>
@@ -704,6 +705,42 @@ so they can be opened interchangeably: start in the TUI, resume in the CLI
 <code class="docutils literal notranslate"><span class="pre">/restart</span> <span class="pre">tui</span></code> in the CLI. <code class="docutils literal notranslate"><span class="pre">/restart</span> <span class="pre">web</span></code> opens the conversation in the
 <a class="reference internal" href="webui.html"><span class="doc">web UI</span></a> of a running <code class="docutils literal notranslate"><span class="pre">gptme-server</span></code>
 (see <a class="reference internal" href="commands.html"><span class="doc">Commands</span></a>).</p>
+</section>
+<section id="run-an-acp-agent">
+<h2>Run an ACP agent<a class="headerlink" href="#run-an-acp-agent" title="Link to this heading">#</a></h2>
+<p>Use <code class="docutils literal notranslate"><span class="pre">--acp</span></code> to run the TUI as an <a class="reference internal" href="acp.html"><span class="doc">ACP client</span></a>. Install both
+extras and start a session with gptme or another installed agent:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">pipx</span> <span class="n">install</span> <span class="s1">'gptme[tui,acp]'</span>
+<span class="n">gptme</span><span class="o">-</span><span class="n">tui</span> <span class="o">--</span><span class="n">acp</span>
+<span class="n">gptme</span><span class="o">-</span><span class="n">tui</span> <span class="o">--</span><span class="n">acp</span> <span class="o">--</span> <span class="s2">"Explain the project structure"</span>
+<span class="n">gptme</span><span class="o">-</span><span class="n">tui</span> <span class="o">--</span><span class="n">acp</span> <span class="s2">"opencode acp"</span> <span class="o">-</span><span class="n">w</span> <span class="o">~/</span><span class="n">project</span>
+</pre></div>
+</div>
+<p>The optional value after <code class="docutils literal notranslate"><span class="pre">--acp</span></code> is a <strong>command</strong>. Quote the whole
+command, including its arguments. The TUI runs it without a shell.
+Use <code class="docutils literal notranslate"><span class="pre">--</span></code> before a startup prompt when using the default agent.</p>
+<p>Type a prompt and press <kbd class="kbd docutils literal notranslate">Enter</kbd>. The TUI streams replies, shows tool
+calls and results, and queues further prompts. When the agent asks for
+permission, review the operation and press <kbd class="kbd docutils literal notranslate">Ctrl</kbd>+<kbd class="kbd docutils literal notranslate">Y</kbd> to allow it once
+or <kbd class="kbd docutils literal notranslate">Esc</kbd> to reject it. <kbd class="kbd docutils literal notranslate">Ctrl</kbd>+<kbd class="kbd docutils literal notranslate">C</kbd> cancels the turn and clears queued
+prompts. A tool that has already started can keep running. The built-in
+agent waits for it to finish before handling the next prompt. You can
+queue a follow-up while you wait. <kbd class="kbd docutils literal notranslate">Ctrl</kbd>+<kbd class="kbd docutils literal notranslate">Q</kbd> exits and prints the
+session ID.</p>
+<p>If the agent supports loading sessions, use the same agent and workspace
+with <code class="docutils literal notranslate"><span class="pre">--resume</span></code> and the ID it returned:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">gptme</span><span class="o">-</span><span class="n">tui</span> <span class="o">--</span><span class="n">acp</span> <span class="o">--</span><span class="n">resume</span> <span class="n">SESSION_ID</span>
+<span class="n">gptme</span><span class="o">-</span><span class="n">tui</span> <span class="o">--</span><span class="n">acp</span> <span class="s2">"opencode acp"</span> <span class="o">-</span><span class="n">w</span> <span class="o">~/</span><span class="n">project</span> <span class="o">--</span><span class="n">resume</span> <span class="n">SESSION_ID</span>
+</pre></div>
+</div>
+<p>The agent manages its own history, slash commands, model and tools.
+Configure them in the agent. Native TUI options such as <code class="docutils literal notranslate"><span class="pre">--tools</span></code>,
+<code class="docutils literal notranslate"><span class="pre">--model</span></code>, <code class="docutils literal notranslate"><span class="pre">--no-confirm</span></code> and <code class="docutils literal notranslate"><span class="pre">--inline</span></code> are unavailable in ACP mode.
+The default gptme agent inherits your environment. Other commands get
+the ACP SDK’s limited environment, so configure credentials in the
+agent or use a wrapper script.</p>
+<p>Only start agents you trust. They can run tools directly in your account.
+The TUI only prompts when the agent requests permission.</p>
 </section>
 <section id="inline-mode-experimental">
 <h2>Inline mode (experimental)<a class="headerlink" href="#inline-mode-experimental" title="Link to this heading">#</a></h2>
@@ -913,6 +950,7 @@ keep using <code class="docutils literal notranslate"><span class="pre">gptme</s
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#inspecting-and-guiding-child-agents">Inspecting and guiding child agents</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#installation">Installation</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#usage">Usage</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#run-an-acp-agent">Run an ACP agent</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#inline-mode-experimental">Inline mode (experimental)</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#display-settings">Display settings</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#status-line">Status line</a></li>
