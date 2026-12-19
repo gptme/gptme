@@ -95,7 +95,8 @@ for (const { width, height, fault } of [
   { width: 390, height: 844, fault: 'buffer everything' },
   { width: 390, height: 844, fault: 'buffer after mount' },
 ] as const) {
-  test(`stream UX at ${width}px${fault ? ' detects ' + fault : ''}`, async ({ page }, testInfo) => {
+  const name = `stream UX at ${width}px${fault ? ' detects ' + fault : ''}`;
+  test(name, { tag: '@dev-only' }, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height });
     await page.addInitScript(() => {
       document.addEventListener('click', () => performance.mark('journey-click'), true);
