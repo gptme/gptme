@@ -130,7 +130,6 @@ def test_quoted_or_escaped_brace_inside_a_list_still_expands(command: str) -> No
         "curl -d '{" + ",".join(f'"k{i}":1' for i in range(600)) + "}' http://x",
         'python3 -c "' + ";".join("d={'a':1,'b':2,'c':3}" for _ in range(6)) + '"',
         "echo '{a,b}' # it's",
-        "cat ~/.'{aws,x}'/config",
     ],
 )
 def test_quoted_braces_and_big_numeric_ranges_do_not_trip_the_budget(
@@ -187,3 +186,26 @@ def test_own_parameter_expansions_next_to_braces_stay_allowed(
     secret_tree: Path, command: str
 ) -> None:
     assert _find_secret_path_in_cmd(command, secret_tree) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Bash starts a comment after `)`; the quote scan does not, so it masked
+        # the braces on the middle line. Bash runs that line as a command.
+        "(true)#'\ncat ~/.{aws,x}/credentials\n(true)#'",
+        "(true)#'\ncat ~/.config/{gptme,x}/config.toml\n(true)#'",
+        # Same blind spot, other construct: a quote nested in `${...}`.
+        'echo "${x:-"\'"}"; cat ~/.{aws,x}/config; echo \\\'',
+    ],
+)
+def test_a_wrong_quote_mask_cannot_hide_a_secret_read(
+    secret_tree: Path, command: str
+) -> None:
+    assert _find_secret_path_in_cmd(command, secret_tree) is not None
+
+
+def test_a_quoted_list_that_spells_a_secret_path_is_still_blocked() -> None:
+    # Bash reads a file literally named `{aws,x}` here. The mask is not trusted
+    # to say so: only budget refusals follow it, secret-path hits never do.
+    assert _find_secret_path_in_cmd("cat ~/.'{aws,x}'/config") is not None

@@ -639,25 +639,31 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
     # Brace expansion is as static as the globs checked below:
     # `cat ~/.{aws,x}/config` reads ~/.aws/config. Only unquoted braces expand,
     # so quoted and escaped ones are masked first (`cat ~/.{a,\\}}ws/config`
-    # reads ~/.aws/config, `-d '{"a":1,"b":2}'` expands nothing). Where the
-    # mask may be wrong (see _mask_quoted_braces) the unmasked reading is
-    # checked too, which can only over-block.
+    # reads ~/.aws/config, `-d '{"a":1,"b":2}'` expands nothing). The mask is a
+    # heuristic that bash can fool (a comment started after `)`, a quote nested
+    # in `${...}`), so it only decides when an over-budget word is refused. A
+    # secret-path hit in the unmasked readings always blocks: a wrong mask must
+    # never hide a secret read, and the cost of that is only an over-block.
     masked, reliable = _mask_quoted_braces(cmd)
     reliable = reliable and not any(
         t.rsplit("/", 1)[-1] in _SCRIPT_RUNNERS for t in tokens
     )
     readings = [masked]
-    if masked != cmd and not reliable:
-        # shlex shares the scanner's blind spots (a quote nested in `${...}`),
-        # so also read the command with its quote characters removed.
+    if masked != cmd:
+        # shlex shares the scanner's blind spots, so also read the command with
+        # its quote characters removed.
         readings += [cmd, re.sub(r"['\"\\]", "", cmd)]
     for reading in readings:
+        # Over budget in a reading that only the mask excludes: not a refusal.
+        strict = reading is masked or not reliable
         for token in _lex_command(reading):
             if "{" not in token:
                 continue
             try:
                 variants = _brace_expand(token)
             except ValueError:
+                if not strict:
+                    continue
                 return token.translate(_UNMASK)  # unchecked: never fail open
             for variant in variants:
                 if variant == token:
@@ -728,10 +734,23 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
         base = workspace or current_workspace()
     except OSError:
         base = None  # the process cwd was removed; keep the lexical scan
+
     # Words are dequoted, so `grep -r 'a{1,3}'` and `grep -r a{1,3}` look alike
     # but differ in argv. Check the literal reading and the expanded ones.
+    def lenient(word: str) -> list[str]:
+        try:
+            return _brace_expand_masked(word)
+        except ValueError:
+            return [word]
+
     passes = [(cmd, lambda word: [word])]
-    passes += [(reading, _brace_expand_masked) for reading in readings]
+    passes += [
+        (
+            reading,
+            _brace_expand_masked if reading is masked or not reliable else lenient,
+        )
+        for reading in readings
+    ]
     for text, expand in passes:
         if hit := find_secret_reach(
             text,
