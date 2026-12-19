@@ -22,8 +22,10 @@ table.genindextable td a {
 .bd-article table.wide-comparison {
   font-size: 0.9em;
 }
-/* System fonts vary by reader (the docs use system-ui), and with wider fallbacks such as DejaVu Sans the
-   9 header words still need ~38 px more than the column. Tighter cell padding fits every font tested. */
+/* The body font is self-hosted Inter (see the gptme.org look section below); before it loads, or if it
+   fails, readers get the fallback stack, and with wider fallbacks such as DejaVu Sans the 9 header words
+   need ~38 px more than the column. Tighter cell padding fits every font tested, Inter included (the
+   table fits its column at 1024, 1280 and 1440 px). */
 .bd-article table.wide-comparison :is(td, th) {
   padding-left: 0.35rem;
   padding-right: 0.35rem;
@@ -82,31 +84,72 @@ dl.py.attribute + dl.py.method {
   font-size: 1em;
 }
 
-/* gptme.org palette (site/next/src/styles/tokens.css): blue + copper in light mode, green + amber in
-   dark mode, in place of pydata-sphinx-theme's teal/violet/magenta. Inline literals follow the site's
-   prose: body ink on the theme's chip background, no accent of their own, so links stay the one
-   colored thing in running text. */
-html[data-theme="light"] {
-  --pst-color-primary: #2767b1;
-  --pst-color-primary-highlight: #1f528d;
-  --pst-color-primary-bg: #dbe7f5;
-  --pst-color-secondary: #a65512;
-  --pst-color-secondary-highlight: #8a440e;
-  --pst-color-secondary-bg: #f6e4d3;
-  --pst-color-accent: #c46a1c;
-  --pst-color-accent-bg: #f6e4d3;
-  --pst-color-inline-code: var(--pst-color-text-base);
-  --pst-color-inline-code-links: var(--pst-color-primary);
+/* gptme.org look: colors and fonts come from the site's design tokens. tokens.css is
+   site/next/src/styles/tokens.css, copied into _static by html_static_path (docs/conf.py). It defines
+   --color-* for light mode and, under :root[data-theme="dark"], for dark mode. pydata-sphinx-theme sets
+   data-theme on <html> from its own toggle, so both follow the same switch. */
+
+/* Fonts: the site's Inter and IBM Plex Mono, self-hosted as the site does (fontsource, latin subset,
+   SIL OFL 1.1, licenses next to the files). */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("fonts/inter-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
 }
-html[data-theme="dark"] {
-  --pst-color-primary: #4ade80;
-  --pst-color-primary-highlight: #22c55e;
-  --pst-color-primary-bg: #0f2e1c;
-  --pst-color-secondary: #f5b94a;
-  --pst-color-secondary-highlight: #e0a030;
-  --pst-color-secondary-bg: #3a2a0e;
-  --pst-color-accent: #f5b94a;
-  --pst-color-accent-bg: #3a2a0e;
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url("fonts/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url("fonts/ibm-plex-mono-latin-600-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+:root {
+  --pst-font-family-base: var(--font-sans);
+  --pst-font-family-heading: var(--font-sans);
+  --pst-font-family-monospace: var(--font-mono);
+}
+/* Page titles in Plex Mono, as the site sets its h1s; section headings stay in Inter. */
+.bd-article h1 {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  letter-spacing: var(--tracking-display);
+}
+
+/* Colors: links and theme accents take the site's accent (blue in light, green in dark) and second
+   accent (copper / amber); the -bg and -highlight shades are mixed from them. Inline literals follow
+   the site's prose: body ink on the chip background, no accent of their own, so links stay the one
+   colored thing in running text. Surfaces and text take the site's ink and backgrounds. */
+html[data-theme] {
+  --pst-color-primary: var(--color-accent);
+  --pst-color-primary-highlight: color-mix(in srgb, var(--color-accent) 80%, var(--color-ink));
+  --pst-color-primary-bg: color-mix(in srgb, var(--color-accent) 15%, var(--color-bg));
+  --pst-color-secondary: var(--color-accent-2-text);
+  --pst-color-secondary-highlight: color-mix(in srgb, var(--color-accent-2-text) 80%, var(--color-ink));
+  --pst-color-secondary-bg: color-mix(in srgb, var(--color-accent-2) 15%, var(--color-bg));
+  --pst-color-accent: var(--color-accent-2);
+  --pst-color-accent-bg: color-mix(in srgb, var(--color-accent-2) 15%, var(--color-bg));
   --pst-color-inline-code: var(--pst-color-text-base);
   --pst-color-inline-code-links: var(--pst-color-primary);
+
+  --pst-color-background: var(--color-bg);
+  --pst-color-on-background: var(--color-surface);
+  --pst-color-surface: var(--color-chip);
+  --pst-color-on-surface: var(--color-ink);
+  --pst-color-text-base: var(--color-ink);
+  --pst-color-text-muted: var(--color-muted-text);
+  --pst-color-heading: var(--color-heading);
+  --pst-heading-color: var(--color-heading);
+  --pst-color-border: var(--color-border);
 }
