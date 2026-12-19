@@ -168,6 +168,21 @@ def requeue_prompts(
     return len(records)
 
 
+def park_prompts(logdir: Path, messages: list[Message], *, prepend: bool = True) -> int:
+    """``requeue_prompts`` for the chat loop, which has no caller to reject to.
+
+    Encodable prompts are parked as usual; unencodable ones are logged and
+    dropped, since no later write could encode them either. Returns the number
+    handled so the caller clears its in-memory copies: keeping them would run
+    the already-parked prompts again when the disk queue is drained.
+    """
+    try:
+        return requeue_prompts(logdir, messages, prepend=prepend)
+    except PromptQueueError:
+        logger.exception("Dropped unencodable queued prompt(s) while parking")
+        return len(messages)
+
+
 def _write_parked_lines(
     logdir: Path, queue_path: Path, new_lines: list[str], prepend: bool
 ) -> None:
