@@ -569,6 +569,19 @@ def test_glob_cannot_expand_into_an_option(workspace):
     assert assess_tool_risk(shell("grep private ?R ."), workspace) is None
 
 
+@pytest.mark.parametrize(
+    "command", ["cat .*/outside.txt", "ls .*", "cat .?/outside.txt", "cat ..?"]
+)
+def test_dot_glob_cannot_reach_the_parent_directory(workspace, command):
+    # bash before 5.2 expands ``.*`` to ``..``; pathlib's glob never does.
+    (workspace / "zz").write_text("x\n")
+    assert assess_tool_risk(shell(command), workspace) is None
+
+
+def test_non_dot_glob_is_still_read_only(workspace):
+    assert assess_tool_risk(shell("cat *.py"), workspace) is not None
+
+
 def test_carriage_return_is_part_of_the_file_name(workspace):
     (workspace / "zz").write_text("x\n")
     (workspace / "zz\r").symlink_to(workspace.parent / "outside.txt")

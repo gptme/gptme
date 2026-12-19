@@ -256,6 +256,14 @@ def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | 
             # Absolute and recursive globs are not worth expanding to check.
             if token.startswith("/") or "**" in token:
                 return None
+            # bash before 5.2 (no globskipdots) lets ``.*`` and ``.?`` match
+            # ``..``, which pathlib never yields, so the parent directory
+            # would be read without being checked.
+            if any(
+                part.startswith(".") and any(char in part for char in "*?")
+                for part in token.split("/")
+            ):
+                return None
             matches = list(islice(cwd.glob(token), _MAX_GLOB_MATCHES + 1))
             if len(matches) > _MAX_GLOB_MATCHES:
                 return None
