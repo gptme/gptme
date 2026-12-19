@@ -77,8 +77,11 @@ jobs:
             - '.github/workflows/test.yml'
             # Tests read real repo docs (docs/lessons/, tool-formats.rst,
             # hooks.rst, plugins.rst, models/providers pages, README.md), so a
-            # docs-only change can break them (gptme/gptme#4997 did).
-            - 'docs/**'
+            # docs-only change can break them (gptme/gptme#4997 did). Sphinx's
+            # _static/ and _templates/ (theme CSS, fonts, layout) are read by no
+            # test, so they don't count; the docs build checks them.
+            - 'docs/*'
+            - 'docs/!(_*)/**'
             - 'README.md'
           api-related:
             - 'gptme/llm/**'
