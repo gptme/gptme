@@ -110,9 +110,9 @@ def get_tree_output(workspace: Path, method: TreeMethod = "git") -> str | None:
 
 def _reduce_tree_output_by_depth(output: str, budget: int = 20000) -> str | None:
     """Reduce tree output by progressively filtering deeper paths until under budget."""
-    lines = [line for line in output.split("\n") if line]
-    if not lines:
+    if not output:
         return output
+    lines = output.removesuffix("\n").split("\n")
 
     # Find the current maximum depth
     max_depth = max(line.count("/") for line in lines)

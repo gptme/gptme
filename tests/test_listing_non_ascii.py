@@ -46,3 +46,9 @@ def test_reduce_tree_output_unicode_line_separator():
     output = f"{SEP_NAME}\ndeep/nested/file.py\n"
     reduced = _reduce_tree_output_by_depth(output, budget=len(SEP_NAME) + 5)
     assert reduced == SEP_NAME
+
+
+def test_reduce_tree_output_preserves_blank_lines():
+    output = "./a:\nx\n\n./a/b:\ny\n"
+    reduced = _reduce_tree_output_by_depth(output, budget=12)
+    assert reduced == "./a:\nx\n\ny"
