@@ -694,6 +694,29 @@ conversation log and suppressed across resume for the same start/deadline pair.
 A new runner budget starts a new warning schedule. Missing or invalid settings
 retain the default elapsed-time notices.
 
+.. rubric:: Persistence Budget
+
+``--persist DURATION`` (or ``GPTME_PERSIST=2h``) gives a non-interactive run a
+time budget, for example ``90m``, ``2h`` or ``1h30m``. While budget remains, a
+``complete`` call is answered with a pushback that states the remaining time and
+asks the agent to re-check its work against the original request, instead of
+ending the session. It is a harness policy, so it works with every provider and
+is separate from reasoning effort.
+
+Pushback stops, and ``complete`` is accepted, when the budget is spent, when the
+agent calls ``complete`` again without running any other tool in between (it
+checked and nothing is left), or after ``GPTME_PERSIST_MAX_PUSHBACKS`` earlier
+attempts (default 5). The budget runs from the last human message, so a new
+message renews it. It does not set the deadline reminders described above,
+because those count from process start and the persistence budget counts from
+the last human message; a runner that wants both sets ``GPTME_SESSION_DEADLINE``
+itself. The budget is not enforced as a hard limit: a run that never calls
+``complete`` is unaffected. Interactive sessions (including ``-y`` and server/web
+conversations) and subagents (thread or subprocess mode) are never pushed back,
+even when they inherit the variable, so a human or a delegated task can finish. Pushback
+needs the session log to record its attempts; when none is available it is
+skipped.
+
 .. rubric:: CLI Options via Environment Variables
 
 All CLI options can also be set via environment variables with the ``GPTME_`` prefix.
