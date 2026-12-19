@@ -38,6 +38,12 @@ _SHELL_HEADER_RE = re.compile(
 # Headers shell.py prints when the process did not exit on its own. These
 # results carry no "Return code:" line, so the header itself is the failure.
 _TERMINATED_RE = re.compile(r"^(Command (?:timed out|killed|interrupted)\b[^\n]*)")
+# What is restated for such a header: the fixed words plus shell.py's own
+# numeric parenthetical. Any other tail of the line is untrusted text.
+_TERMINATED_RESTATE_RE = re.compile(
+    r"^Command (?:timed out|killed|interrupted)"
+    r"(?: \((?:after \d+(?:\.\d+)?s|output exceeded \d+(?:\.\d+)? [KMG]?i?B cap)\))?"
+)
 
 # First-line / body hints that a non-zero exit is a real failure, not grep.
 _ERROR_HINT_RE = re.compile(
@@ -244,9 +250,12 @@ def _failures_in_message(msg: Message) -> list[str]:
     if not blocks and _shell_return_code(content) is not None:
         blocks = [content]
     for block in blocks:
-        terminated = _TERMINATED_RE.match(block.lstrip())
-        if terminated:
-            summaries.append(_clip(terminated.group(1)))
+        header = block.lstrip()
+        if _TERMINATED_RE.match(header):
+            # Always matches: the numeric parenthetical is optional.
+            restated = _TERMINATED_RESTATE_RE.match(header)
+            assert restated is not None
+            summaries.append(_clip(restated.group(0)))
             continue
         code = _shell_return_code(block)
         if code is None or code == 0:
