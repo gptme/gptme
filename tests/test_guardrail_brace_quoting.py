@@ -209,3 +209,40 @@ def test_a_quoted_list_that_spells_a_secret_path_is_still_blocked() -> None:
     # Bash reads a file literally named `{aws,x}` here. The mask is not trusted
     # to say so: only budget refusals follow it, secret-path hits never do.
     assert _find_secret_path_in_cmd("cat ~/.'{aws,x}'/config") is not None
+
+
+PADS = "{,}" * 9
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # A `${Q,HOME` already in the word must not hide the `${` the expansion
+        # builds: bash reads $HOME/.aws/config (verified with echo).
+        "cat ${Q,HOME}{$,$}{Q,HOME}/.aws/config",
+        # Padding the line past the budget must not make the unmasked readings
+        # skip it: the comment after `)` ends the quote for bash, not the mask.
+        f"(true)#'\ncat ~/.{{aws,x}}/config{PADS}\n(true)#'",
+        f"(true)#'\ncat ~/.{{aws,x}}/config {PADS}\n(true)#'",
+        f"cat < /dev/null\n(true)#'\ncat ~/.{{aws,x}}/config{PADS}\n(true)#'",
+    ],
+)
+def test_review_round_four_bypasses_are_refused(
+    secret_tree: Path, command: str
+) -> None:
+    assert _find_secret_path_in_cmd(command, secret_tree) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # No reader can print a file here, so a big brace list is not a refusal.
+        "timeout 30 curl -d '[" + ",".join(['{"a":1,"b":2}'] * 10) + "]' x.test",
+        "timeout 30 curl -d '[" + ",".join(['{"a":1,"b":2}'] * 10) + "]' x.test # post",
+        "echo {a..z}{a..z}",
+    ],
+)
+def test_over_budget_brace_lists_are_allowed_without_a_reader(
+    secret_tree: Path, command: str
+) -> None:
+    assert _find_secret_path_in_cmd(command, secret_tree) is None
