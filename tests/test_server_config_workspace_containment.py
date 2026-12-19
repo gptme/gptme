@@ -243,6 +243,34 @@ class TestPatchWithoutWorkspaceKey:
         # Cleanup
         shutil.rmtree(external_ws, ignore_errors=True)
 
+    def test_patch_without_workspace_keeps_saved_workspace_without_link(
+        self, client: FlaskClient, tmp_path: Path
+    ):
+        """The saved workspace survives when logdir/workspace does not exist
+        (Windows without symlinks), instead of being reset to the logdir."""
+        external = tmp_path / "project"
+        external.mkdir()
+        cid = _conv_id()
+        resp = client.put(
+            f"/api/v2/conversations/{cid}",
+            json={
+                "prompt": "none",
+                "config": {"chat": {"workspace": str(external)}},
+            },
+        )
+        assert resp.status_code == 200
+        logdir = get_logs_dir() / cid
+        (logdir / "workspace").unlink()
+
+        resp = client.patch(
+            f"/api/v2/conversations/{cid}/config", json={"chat": {"name": "renamed"}}
+        )
+        assert resp.status_code == 200, resp.get_json()
+
+        saved = ChatConfig.from_logdir(logdir, create_workspace=False)
+        assert saved.name == "renamed"
+        assert saved.workspace == external.resolve()
+
 
 class TestConfiglessConversationWorkspace:
     """A conversation without a config.toml must not adopt the server's cwd."""

@@ -13,13 +13,15 @@ from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+from ._credential_captured_stdin import captured_stdin_reason
 from ._credential_shells import (
     CSH_SHELLS,
     csh_options,
     csh_set_prints,
-    csh_statement_args,
+    csh_statement_args_at,
+    fish_binds_trace,
+    fish_builtin_traces,
     fish_command_words,
-    fish_read_traces,
     fish_set_prints,
 )
 
@@ -1491,7 +1493,7 @@ def _command_reason(
         )
     if name == "set" and shell == "fish":
         return _REASON if fish_set_prints(args, _plain_name) else None
-    if name == "read" and shell == "fish" and fish_read_traces(args):
+    if shell == "fish" and fish_builtin_traces(name, args):
         return _REASON
     if shell in CSH_SHELLS and name in {"set", "setenv", "@"}:
         return _REASON if csh_set_prints(name, args) else None
@@ -1868,9 +1870,9 @@ def credential_output_reason(
     refused. Does not resolve sourced files or scripts. `piped` says the whole
     command already reads a pipe.
     """
-    if depth > 8:
-        # Nesting this deep is not a real command: refuse rather than let
-        # `bash -c` x10 around `env` pass unchecked.
+    if depth > 8 or (shell == "fish" and fish_binds_trace(command)):
+        # Too deep to be a real command (refuse rather than let `bash -c` x10
+        # around `env` pass), or fish tracing the bash parser cannot see.
         return _REASON
     # Already a shell runtime dependency; load lazily to preserve CLI startup.
     from ..tools.shell import _parse_bash
@@ -1913,6 +1915,8 @@ def credential_output_reason(
                 if any(arg.startswith("BASH_XTRACEFD=") for arg in raw_words[1:]):
                     return _REASON
             words = _unwrap(raw_words)
+            if piped and (reason := captured_stdin_reason(node)):
+                return reason
             ordered_redirects = sorted(
                 [*node.named_children, *redirects], key=lambda child: child.start_byte
             )
@@ -1924,8 +1928,7 @@ def credential_output_reason(
             # a backquoted value, so csh set/@ re-read the whole statement.
             csh_args = None
             if shell in CSH_SHELLS and raw_words[:1] in (["set"], ["@"]):
-                statement = source[node.start_byte :].decode(errors="replace")
-                csh_args = csh_statement_args(statement)
+                csh_args = csh_statement_args_at(source, node.start_byte)
             if csh_args and csh_args[:1] == raw_words[:1]:
                 if csh_set_prints(csh_args[0], csh_args[1:]):
                     return _REASON

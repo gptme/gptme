@@ -29,6 +29,10 @@ QUEUE_FILENAME = "prompt-queue.jsonl"
 LOCK_FILENAME = ".prompt-queue.lock"
 
 
+class PromptQueueError(ValueError):
+    """A prompt cannot be queued as written (e.g. it is not valid UTF-8)."""
+
+
 def get_prompt_queue_path(logdir: Path) -> Path:
     return logdir / QUEUE_FILENAME
 
@@ -138,13 +142,43 @@ def requeue_prompts(
         return 0
 
     queue_path = get_prompt_queue_path(logdir)
-    new_lines = [json.dumps(record) for record in records]
+    # Park what is encodable and report the rest afterwards: a drained batch is
+    # only on disk again once written, so one undeliverable record must not
+    # drop its valid siblings. JSON's ASCII escapes would otherwise hide
+    # surrogates, so check the UTF-8 encoding explicitly, as queue_prompt does.
+    deliverable: list[dict[str, Any]] = []
+    first_error: UnicodeEncodeError | None = None
+    for record in records:
+        try:
+            json.dumps(record, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError as error:
+            first_error = first_error or error
+        else:
+            deliverable.append(record)
+    new_lines = [json.dumps(record) for record in deliverable]
+    if new_lines:
+        _write_parked_lines(logdir, queue_path, new_lines, prepend)
+    if first_error is not None:
+        rejected = len(records) - len(deliverable)
+        # Same typed rejection as queue_prompt so HTTP callers get 400, not 500.
+        raise PromptQueueError(
+            f"Prompt content is not encodable as UTF-8 ({rejected} of "
+            f"{len(records)} rejected, {len(deliverable)} parked): {first_error}"
+        ) from first_error
+    return len(records)
+
+
+def _write_parked_lines(
+    logdir: Path, queue_path: Path, new_lines: list[str], prepend: bool
+) -> None:
     with _prompt_queue_lock(logdir):
         existing: list[str] = []
         if queue_path.exists():
             existing = [
                 line
-                for line in queue_path.read_text(encoding="utf-8").splitlines()
+                for line in queue_path.read_text(
+                    encoding="utf-8", errors="surrogateescape"
+                ).splitlines()
                 if line.strip()
             ]
         lines = new_lines + existing if prepend else existing + new_lines
@@ -155,11 +189,12 @@ def requeue_prompts(
         staged = Path(name)
         try:
             os.close(fd)
-            staged.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            staged.write_text(
+                "\n".join(lines) + "\n", encoding="utf-8", errors="surrogateescape"
+            )
             staged.replace(queue_path)
         finally:
             staged.unlink(missing_ok=True)
-    return len(records)
 
 
 def queue_prompt(
@@ -209,6 +244,15 @@ def queue_prompt(
     if peer_sender_logdir is not None:
         record["peer_sender_logdir"] = peer_sender_logdir
 
+    try:
+        json.dumps(record, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as error:
+        # JSON escapes such as "\\udcff" decode to lone surrogates, which strict
+        # UTF-8 encoding rejects. Reject the prompt here with a typed error so
+        # HTTP callers can answer 400 instead of surfacing an unhandled 500.
+        raise PromptQueueError(
+            f"Prompt content is not encodable as UTF-8: {error}"
+        ) from error
     with _prompt_queue_lock(logdir), queue_path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
 
@@ -258,7 +302,9 @@ def _drain_prompts(
         if not queue_path.exists():
             return []
 
-        lines = queue_path.read_text(encoding="utf-8").splitlines()
+        lines = queue_path.read_text(
+            encoding="utf-8", errors="surrogateescape"
+        ).splitlines()
         drained: list[Message] = []
         remaining: list[str] = []
         for line in lines:
@@ -269,7 +315,12 @@ def _drain_prompts(
                 continue
             try:
                 record = json.loads(line)
-            except json.JSONDecodeError:
+                # Lone surrogates make a line corrupt, so keep it rather than
+                # drain it. They come from undecodable bytes (surrogateescape
+                # read) or from JSON escapes such as "\udcff" in an ASCII line;
+                # encoding the decoded record catches both.
+                json.dumps(record, ensure_ascii=False).encode("utf-8")
+            except (ValueError, RecursionError):
                 logger.warning("Skipping malformed queued prompt in %s", queue_path)
                 remaining.append(line)
                 continue
@@ -300,7 +351,9 @@ def _drain_prompts(
             drained.append(message)
 
         if remaining:
-            queue_path.write_text("\n".join(remaining) + "\n", encoding="utf-8")
+            queue_path.write_text(
+                "\n".join(remaining) + "\n", encoding="utf-8", errors="surrogateescape"
+            )
         else:
             queue_path.unlink(missing_ok=True)
         return drained

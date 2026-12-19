@@ -5,10 +5,10 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { conversations$ } from '@/stores/conversations';
 import {
   openArtifactsPanel,
-  openStepInPanel,
+  openMessageInPanel,
+  openSubagentsPanel,
   rightSidebarActiveTab$,
   rightSidebarVisible$,
-  stepGroupMembers$,
 } from '@/stores/sidebar';
 import type { Artifact } from '@/types/artifact';
 import type { Message } from '@/types/conversation';
@@ -28,25 +28,6 @@ interface Props {
   conversationId: string;
   /** Server that owns the conversation; defaults to the primary server. */
   serverId?: string;
-}
-
-/**
- * Open the step that contains a message, so the reader sees the call and its
- * result in the workspace without the chat scrolling. Falls back to the tool
- * activity panel when the message is not part of a collapsed step.
- */
-function openMessageInPanel(conversationId: string, messageIndex: number | null) {
-  const groups = stepGroupMembers$[conversationId]?.peek() ?? {};
-  const groupId =
-    messageIndex === null
-      ? undefined
-      : Object.entries(groups).find(([, members]) => members.includes(messageIndex))?.[0];
-  if (groupId !== undefined) {
-    openStepInPanel(conversationId, Number(groupId));
-  } else {
-    rightSidebarVisible$.set(true);
-    rightSidebarActiveTab$.set('tools');
-  }
 }
 
 const Section: FC<{
@@ -256,12 +237,7 @@ export const ConversationSummary: FC<Props> = ({ conversationId, serverId }) => 
               label={agent.agentId}
               detail={subagentDetail(agent)}
               testId="conversation-summary-subagent"
-              onSelect={() =>
-                select(() => {
-                  const run = latestRun(agent);
-                  openMessageInPanel(conversationId, run.spawnIndex ?? run.completionIndex);
-                })
-              }
+              onSelect={() => select(() => openSubagentsPanel(conversationId, agent.agentId))}
             />
           ))}
         </Section>

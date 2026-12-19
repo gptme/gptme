@@ -443,6 +443,9 @@ html_favicon = "../media/logo.png"
 html_context = {"default_mode": "auto"}
 
 html_theme_options = {
+    # Disable PyData’s hidden navbar so its duplicate toggles cannot capture
+    # the sidebar handlers intended for the visible Sphinx Book Theme buttons.
+    "navbar_persistent": [],
     "repository_url": "https://github.com/gptme/gptme",
     # Theme defaults to "main" when unset; gptme's default branch is master.
     "repository_branch": "master",
@@ -458,3 +461,14 @@ html_theme_options = {
     # Right sidebar: show sections and subsections of the current page.
     "show_toc_level": 2,
 }
+
+# Cloudflare Web Analytics: cookieless page views for gptme.org (incl. /docs/).
+html_js_files = [
+    (
+        "https://static.cloudflareinsights.com/beacon.min.js",
+        {
+            "defer": "defer",
+            "data-cf-beacon": '{"token": "eda0bf4f83cc4d48817a028cdede9a51"}',
+        },
+    ),
+]

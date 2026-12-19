@@ -104,7 +104,12 @@ from ..logmanager.metadata import (
     validate_metadata_patch,
 )
 from ..message import Message
-from ..prompt_queue import drain_prompt_queue, drain_steer_prompts, queue_prompt
+from ..prompt_queue import (
+    PromptQueueError,
+    drain_prompt_queue,
+    drain_steer_prompts,
+    queue_prompt,
+)
 from ..tools import get_toolchain, get_tools, init_tools
 from ..tools.base import ToolFormat
 from ..util.content import is_message_command
@@ -1351,11 +1356,31 @@ def _etag_conversations(conversations: "list[ConversationMeta]") -> str:
     return h.hexdigest()[:16]
 
 
-def _etag_conversation(logdir: "Path") -> str:
-    """Compute ETag from the conversation log file's mtime and size.
+def _latest_session_state(conversation_id: str) -> dict | None:
+    """State of the conversation's most recently active session, if any.
+
+    Lets REST polling clients see generation status and the last step error
+    without subscribing to SSE. Errors during /step propagate via SSE error
+    events, but clients that only poll the conversation would otherwise see
+    {"status": "ok"} from /step and never learn the LLM call failed.
+    """
+    sessions = SessionManager.get_sessions_for_conversation(conversation_id)
+    if not sessions:
+        return None
+    latest = max(sessions, key=lambda s: s.last_activity)
+    return {
+        "id": latest.id,
+        "generating": latest.generating,
+        "last_error": latest.last_error,
+    }
+
+
+def _etag_conversation(logdir: "Path", session_state: dict | None) -> str:
+    """Compute ETag from the log file's mtime and size, config and session state.
 
     Including size prevents stale 304s on filesystems with 1-second mtime
     granularity where two writes within the same tick leave mtime unchanged.
+    The config is hashed by content because the GET itself may re-save it.
     """
     logfile = logdir / "conversation.jsonl"
     try:
@@ -1364,7 +1389,12 @@ def _etag_conversation(logdir: "Path") -> str:
         size = stat.st_size
     except OSError:
         return ""
-    return hashlib.md5(f"{mtime}:{size}".encode()).hexdigest()[:16]
+    h = hashlib.md5(f"{mtime}:{size}:{json.dumps(session_state)}\n".encode())
+    try:
+        h.update((logdir / "config.toml").read_bytes())
+    except OSError:
+        pass  # missing or unreadable: the GET serves defaults
+    return h.hexdigest()[:16]
 
 
 v2_api = flask.Blueprint("v2_api", __name__)
@@ -2540,7 +2570,10 @@ def api_conversation(conversation_id: str):
         return flask.jsonify({"error": "before requires limit to be set"}), 400
 
     logdir = get_logs_dir() / conversation_id
-    etag = _etag_conversation(logdir)
+    # One snapshot for both the ETag and the body: if a step started in between, a
+    # "generating" body would be cached under the idle ETag and outlive the step.
+    session_state = _latest_session_state(conversation_id)
+    etag = _etag_conversation(logdir, session_state)
     # Pagination params change the response body, so incorporate them into the ETag.
     etag_paged = f"{etag}-{limit}-{before}" if (etag and limit is not None) else etag
     if etag_paged and request.if_none_match.contains_weak(etag_paged):
@@ -2566,7 +2599,22 @@ def api_conversation(conversation_id: str):
                 {"error": f"Conversation not found: {conversation_id}"}
             ), 404
         with chat_config_lock(logdir):
-            chat_config = ChatConfig.load_or_create(logdir).save()
+            # Keep GET-driven migrations (inherited MCP secret stripping and
+            # legacy encoding), but never persist defaults from a degraded read.
+            chat_config = ChatConfig.load_or_create(logdir)
+            # An unreadable saved config comes back without a logdir so that
+            # nothing overwrites it; there is nothing to persist, and the GET
+            # must still succeed.
+            if chat_config._logdir is not None and not chat_config._degraded:
+                try:
+                    chat_config = chat_config.save()
+                except (OSError, ValueError) as e:
+                    # e.g. a workspace path the filesystem cannot link, or one
+                    # that would displace a non-empty ``@log`` directory: serve
+                    # the read, keep the file as it is.
+                    logger.warning(
+                        "Could not re-save chat config for %s: %s", conversation_id, e
+                    )
     log_dict = manager.to_dict(branches=True)
     log_dict["logdir"] = str(logdir)
 
@@ -2615,21 +2663,8 @@ def api_conversation(conversation_id: str):
     elif assistant_color:
         log_dict["agent"] = {"color": assistant_color}
 
-    # Surface session-level state so REST polling clients can see generation
-    # status and the last step error without subscribing to SSE.
-    # Errors during /step propagate via SSE error events, but clients that
-    # only poll the conversation would otherwise see {"status": "ok"} from
-    # /step and never learn the LLM call failed.
-    sessions = SessionManager.get_sessions_for_conversation(conversation_id)
-    if sessions:
-        # Pick the most recently active session — it's the one a polling
-        # client would care about.
-        latest = max(sessions, key=lambda s: s.last_activity)
-        log_dict["session"] = {
-            "id": latest.id,
-            "generating": latest.generating,
-            "last_error": latest.last_error,
-        }
+    if session_state:
+        log_dict["session"] = session_state
 
     resp = flask.make_response(flask.jsonify(log_dict))
     if etag_paged:
@@ -3571,7 +3606,10 @@ def api_conversation_steer(conversation_id: str):
         )
         if not busy:
             return flask.jsonify({"error": "No turn that can be steered"}), 409
-        queue_prompt(logdir, content, steer=True)
+        try:
+            queue_prompt(logdir, content, steer=True)
+        except PromptQueueError as error:
+            return flask.jsonify({"error": str(error)}), 400
     return flask.jsonify({"status": "ok"})
 
 
@@ -3659,6 +3697,14 @@ def api_conversation_fork(conversation_id: str):
                 400,
             )
 
+        # Validate before copying attachments or publishing the destination log.
+        # A recovered config contains defaults that must not become fork settings.
+        source_config = ChatConfig.from_logdir(manager.logdir, create_workspace=False)
+        if source_config._degraded or source_config._logdir is None:
+            return flask.jsonify(
+                {"error": "Cannot fork: repair config.toml before forking"}
+            ), 409
+
         new_conversation_id = _generate_fork_conversation_id()
         new_logdir = get_logs_dir() / new_conversation_id
 
@@ -3670,7 +3716,6 @@ def api_conversation_fork(conversation_id: str):
         )
         fork_manager.write()
 
-        source_config = ChatConfig.from_logdir(manager.logdir)
         fork_name = f"Fork of {manager.name} @ msg {after_message + 1}"
         # A fork is a new conversation: it asks again until granted there.
         replace(
@@ -4332,6 +4377,17 @@ def api_conversation_config_patch(conversation_id: str):
                 409,
             )
 
+        # Recovery is read-only: even an explicit replacement of one bad field
+        # cannot safely persist defaults for other dropped or unreadable values.
+        existing_config = ChatConfig.from_logdir(logdir, create_workspace=False)
+        if existing_config._degraded or existing_config._logdir is None:
+            return flask.jsonify(
+                {
+                    "error": "Cannot save degraded chat config; repair config.toml "
+                    "before changing settings"
+                }
+            ), 400
+
         # Read the saved model and effort under the lock that writes them, so
         # a save that landed while this request waited is what we compare to.
         saved_model, saved_effort, saved_effective = _saved_model_and_effort(
@@ -4383,7 +4439,13 @@ def api_conversation_config_patch(conversation_id: str):
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
 
-        existing_config = ChatConfig.from_logdir(logdir, create_workspace=False)
+        if not workspace_in_patch:
+            # from_dict infers a missing workspace from logdir/workspace, and
+            # falls back to the logdir when that link is absent (e.g. Windows
+            # without symlinks). load_or_create would apply that guess over the
+            # saved workspace.
+            request_config.workspace = existing_config.workspace
+
         stored_mcp = existing_config.mcp
         if _mcp_patch_is_inherit_default(request_config.mcp) and stored_mcp is None:
             request_config.mcp = None

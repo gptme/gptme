@@ -161,6 +161,19 @@ Do not end with an offer to elaborate ("I can give you a patch if you want") or 
             else "\nAsk a clarifying question only when the request is genuinely ambiguous and you cannot proceed without the answer."
         )
 
+    # Applied uniformly (see #6491): a "dress rehearsal" of a program was reported
+    # complete although the script only called helper functions and never started
+    # the program. Claims of verification must match what was actually executed.
+    verification_guidance = (
+        "Only claim what you actually ran. If you tested helper functions or "
+        "simulated a flow instead of running the real program or interface, say so "
+        "and list what was not exercised. Do not write 'Ran command' or command "
+        "output yourself."
+        if compact
+        else """Only claim what you actually ran. When asked to rehearse, test or verify a program end to end, run the real program or interface (e.g. start the process, drive it through a pseudo-terminal or its CLI, restart it from saved state) rather than re-implementing its logic in a script.
+If you could only check helper functions, simulate state by hand, or skip a step, say so plainly in your summary and list the parts that were not exercised. Do not call a task complete or "all passing" on the strength of tests that do not run the behaviour in question, and report discrepancies you notice (e.g. the program cannot do what the user asked). Do not write "Ran command" or command output yourself; wait for the system result."""
+    )
+
     # Determine which editing tools are active in this session.
     # Tool names are the registered .name values: "patch" (gptme/tools/patch.py)
     # and "save" (gptme/tools/save.py). Not "write" — that is an alias in some docs.
@@ -337,9 +350,10 @@ Proceed directly with the most appropriate actions to complete the task.
         + "\n\n"
         + (interactive_prompt if interactive else non_interactive_prompt)
     )
-    # next_step_guidance is applied uniformly even when a project overrides
-    # base_prompt, so the concrete-next-step instruction is not silently dropped.
+    # next_step_guidance and verification_guidance are applied uniformly even when
+    # a project overrides base_prompt, so these instructions are not silently dropped.
     full_prompt += "\n\n" + next_step_guidance
+    full_prompt += "\n\n" + verification_guidance
     if (
         tool_format == "tool"
         and model_meta

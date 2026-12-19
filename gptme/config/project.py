@@ -12,6 +12,7 @@ from pathlib import Path
 import tomlkit
 
 from ..util import path_with_tilde
+from ._plugins_migration import warn_legacy_empty_enabled
 from .models import ProjectConfig
 from .trust import withhold_untrusted
 from .user import InvalidConfigError, _merge_config_data, _read_config_text
@@ -52,7 +53,9 @@ def get_project_config(
     # key, then return the wrong config when that previous content is restored.
     # The files are small; reading them is cheap next to parsing and validation.
     try:
-        config = _get_project_config_cached(workspace, config_text, local_text)
+        config = _get_project_config_cached(
+            workspace, config_text, local_text, config_path
+        )
     except (tomlkit.exceptions.TOMLKitError, ValueError) as exc:
         culprit = _blame_project_config(
             config_path, config_text, local_config_path, local_text
@@ -136,6 +139,7 @@ def _get_project_config_cached(
     workspace: Path,
     config_text: str,
     local_text: str | None,
+    config_path: Path,
 ) -> ProjectConfig:
     """Parse and validate the exact text snapshots used as cache keys.
 
@@ -143,12 +147,17 @@ def _get_project_config_cached(
         workspace: Path to the workspace directory
         config_text: Project config contents
         local_text: Local override contents, or None if absent
+        config_path: Actual main config path, including the .github fallback
     """
     config_data = tomlkit.loads(config_text).unwrap()
+    layers = [(str(path_with_tilde(config_path)), config_data)]
 
     # Merge local config into main config
     if local_text is not None:
         local_config_data = tomlkit.loads(local_text).unwrap()
+        local_path = config_path.parent / "gptme.local.toml"
+        layers.append((str(path_with_tilde(local_path)), local_config_data))
         config_data = _merge_config_data(config_data, local_config_data)
 
+    warn_legacy_empty_enabled(config_path, layers)
     return ProjectConfig.from_dict(config_data, workspace=workspace)
