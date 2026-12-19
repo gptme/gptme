@@ -111,21 +111,26 @@ def _run_statusline_darwin(command: str, payload: dict, cwd: Path) -> str | None
     process group that a timeout can kill.
     """
     sh = shutil.which("sh") or "/bin/sh"
-    in_r, in_w = os.pipe()
-    out_r, out_w = os.pipe()
-    err_r, err_w = os.pipe()
-    actions: list[tuple[int, ...]] = []
-    for src, dst in ((in_r, 0), (out_w, 1), (err_w, 2)):
-        if src != dst:
-            actions.append((os.POSIX_SPAWN_DUP2, src, dst))
-            actions.append((os.POSIX_SPAWN_CLOSE, src))
-    actions.extend((os.POSIX_SPAWN_CLOSE, fd) for fd in (in_w, out_r, err_r))
-    # POSIX_SPAWN has no chdir on macOS: run a prologue that changes directory
-    # before starting the command shell. A failed cd exits before any part of
-    # `command` runs (unlike a trailing `&&` on a compound command).
-    script = 'cd "$1" || exit 127; exec "$2" -c "$3"'
-    argv = [sh, "-c", script, "statusline", str(cwd), sh, command]
+    fds: list[int] = []
     try:
+        in_r, in_w = os.pipe()
+        fds.extend((in_r, in_w))
+        out_r, out_w = os.pipe()
+        fds.extend((out_r, out_w))
+        err_r, err_w = os.pipe()
+        fds.extend((err_r, err_w))
+        actions: list[tuple[int, ...]] = []
+        for src_fd, dst_fd in ((in_r, 0), (out_w, 1), (err_w, 2)):
+            if src_fd != dst_fd:
+                actions.append((os.POSIX_SPAWN_DUP2, src_fd, dst_fd))
+                actions.append((os.POSIX_SPAWN_CLOSE, src_fd))
+        actions.extend((os.POSIX_SPAWN_CLOSE, fd) for fd in (in_w, out_r, err_r))
+        # POSIX_SPAWN has no chdir on macOS: run a prologue that changes
+        # directory before starting the command shell. A failed cd exits
+        # before any part of `command` runs (unlike a trailing `&&` on a
+        # compound command).
+        script = 'cd "$1" || exit 127; exec "$2" -c "$3"'
+        argv = [sh, "-c", script, "statusline", str(cwd), sh, command]
         pid = os.posix_spawn(
             sh,
             argv,
@@ -135,7 +140,7 @@ def _run_statusline_darwin(command: str, payload: dict, cwd: Path) -> str | None
             setsigdef=[signal.SIGPIPE],
         )
     except (OSError, NotImplementedError) as e:
-        for fd in (in_r, in_w, out_r, out_w, err_r, err_w):
+        for fd in fds:
             with contextlib.suppress(OSError):
                 os.close(fd)
         logger.warning("statusline command failed: %s", e)
@@ -147,15 +152,35 @@ def _run_statusline_darwin(command: str, payload: dict, cwd: Path) -> str | None
     err_chunks: list[bytes] = []
     readers = {out_r: out_chunks, err_r: err_chunks}
     open_fds = [out_r, err_r]
-    try:
-        with contextlib.suppress(BrokenPipeError, OSError):
-            os.write(in_w, json.dumps(payload).encode())
-    finally:
-        with contextlib.suppress(OSError):
-            os.close(in_w)
     deadline = time.monotonic() + TIMEOUT
     status: int | None = None
+
+    def _kill_group() -> None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pid, signal.SIGKILL)
+        with contextlib.suppress(ChildProcessError):
+            os.waitpid(pid, 0)
+
     try:
+        os.set_blocking(in_w, False)
+        view = memoryview(json.dumps(payload).encode())
+        while view:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.warning("statusline command timed out after %ss", TIMEOUT)
+                _kill_group()
+                return None
+            _, writable, _ = select.select([], [in_w], [], min(0.05, remaining))
+            if not writable:
+                continue
+            try:
+                view = view[os.write(in_w, view) :]
+            except BlockingIOError:
+                continue
+            except (BrokenPipeError, OSError):
+                break
+        with contextlib.suppress(OSError):
+            os.close(in_w)
         while True:
             if status is None:
                 finished, st = os.waitpid(pid, os.WNOHANG)
@@ -166,10 +191,7 @@ def _run_statusline_darwin(command: str, payload: dict, cwd: Path) -> str | None
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 logger.warning("statusline command timed out after %ss", TIMEOUT)
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(pid, signal.SIGKILL)
-                with contextlib.suppress(ChildProcessError):
-                    os.waitpid(pid, 0)
+                _kill_group()
                 return None
             if open_fds:
                 ready, _, _ = select.select(open_fds, [], [], min(0.05, remaining))
@@ -183,6 +205,8 @@ def _run_statusline_darwin(command: str, payload: dict, cwd: Path) -> str | None
             else:
                 time.sleep(min(0.01, remaining))
     finally:
+        with contextlib.suppress(OSError):
+            os.close(in_w)
         for fd in open_fds:
             with contextlib.suppress(OSError):
                 os.close(fd)
