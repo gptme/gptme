@@ -6351,6 +6351,220 @@ def test_v2_edit_message_allows_attachment_only_edits(client: FlaskClient):
     assert resp4.get_json() == {"error": "content must not be empty"}
 
 
+def test_v2_uploaded_attachment_resolves_against_logdir_for_external_workspace(
+    client: FlaskClient, tmp_path: Path
+):
+    """Uploaded attachments stay logdir-relative when the workspace is external."""
+    from gptme.dirs import get_logs_dir
+    from gptme.logmanager import LogManager
+    from gptme.util.context import embed_attached_file_content
+
+    workspace = tmp_path / "external-workspace"
+    workspace.mkdir()
+    workspace_attachments = workspace / "attachments"
+    workspace_attachments.mkdir()
+    workspace_file = workspace_attachments / "workspace.txt"
+    workspace_file.write_text("hello workspace", encoding="utf-8")
+    conversation_id = f"test-server-v2-{random.randint(0, 1000000)}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}",
+        json={
+            "prompt": "Test.",
+            "config": {"chat": {"workspace": str(workspace)}},
+        },
+    )
+    assert response.status_code == 200
+
+    upload = client.post(
+        f"/api/v2/conversations/{conversation_id}/workspace/upload",
+        data={"file": (io.BytesIO(b"hello attachment"), "note.txt")},
+        content_type="multipart/form-data",
+    )
+    assert upload.status_code == 200
+    uploaded_path = upload.get_json()["files"][0]["path"]
+    assert uploaded_path == "attachments/note.txt"
+
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}",
+        json={"role": "user", "content": "see file", "files": [uploaded_path]},
+    )
+    assert response.status_code == 200
+
+    logdir = get_logs_dir() / conversation_id
+    expected = (logdir / "attachments" / "note.txt").resolve()
+    assert expected.exists()
+
+    manager = LogManager.load(conversation_id, lock=False)
+    user_index = len(manager.log.messages) - 1
+    user_msg = manager.log.messages[user_index]
+    assert user_msg.files == [expected]
+    embedded = embed_attached_file_content(user_msg, workspace=manager.workspace)
+    assert "hello attachment" in embedded.content
+
+    # Re-sending the unchanged upload path with a content-only edit must not
+    # repoint the attachment at a nonexistent workspace copy.
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/messages/{user_index}",
+        json={"content": "see file (edited)", "files": [uploaded_path]},
+    )
+    assert response.status_code == 200
+
+    manager = LogManager.load(conversation_id, lock=False)
+    edited = manager.log.messages[user_index]
+    assert edited.content == "see file (edited)"
+    assert edited.files == [expected]
+    assert expected.exists()
+
+    # Echoing the stored absolute path on a later edit must remain valid.
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/messages/{user_index}",
+        json={"content": "see file (edited again)", "files": [str(expected)]},
+    )
+    assert response.status_code == 200
+    assert LogManager.load(conversation_id, lock=False).log[user_index].files == [
+        expected
+    ]
+
+    # Paths without a matching upload still refer to the external workspace.
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}",
+        json={
+            "role": "user",
+            "content": "see workspace file",
+            "files": ["attachments/workspace.txt"],
+        },
+    )
+    assert response.status_code == 200
+    workspace_msg = LogManager.load(conversation_id, lock=False).log[-1]
+    assert workspace_msg.files == [workspace_file.resolve()]
+
+
+@pytest.mark.parametrize("role", ["user", "assistant", "system"])
+def test_v2_edit_message_preserves_get_file_echo_with_same_named_upload(
+    client: FlaskClient, tmp_path: Path, role: str
+) -> None:
+    """Echoing GET keeps the original attachment, including on pure truncation."""
+    from gptme.logmanager import LogManager
+
+    workspace = tmp_path / "external-workspace"
+    workspace_attachments = workspace / "attachments"
+    workspace_attachments.mkdir(parents=True)
+    original = workspace_attachments / "report.txt"
+    original.write_text("workspace report", encoding="utf-8")
+    relative = "attachments/report.txt"
+
+    conversation_id = f"test-attachment-echo-{uuid.uuid4().hex}"
+    url = f"/api/v2/conversations/{conversation_id}"
+    assert (
+        client.put(
+            url,
+            json={"prompt": "Test.", "config": {"chat": {"workspace": str(workspace)}}},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            url, json={"role": role, "content": "Keep this report", "files": [relative]}
+        ).status_code
+        == 200
+    )
+
+    manager = LogManager.load(conversation_id, lock=False)
+    index = len(manager.log) - 1
+    assert manager.log[index].files == [original.resolve()]
+
+    upload = client.post(
+        f"{url}/workspace/upload",
+        data={"file": (io.BytesIO(b"uploaded report"), "report.txt")},
+        content_type="multipart/form-data",
+    )
+    assert upload.status_code == 200
+    assert upload.get_json()["files"][0]["path"] == relative
+
+    assert client.post(url, json={"role": "user", "content": "Tail"}).status_code == 200
+    echo = client.get(url).get_json()["log"][index]["files"]
+    assert echo == [relative]
+
+    target = f"{url}/messages/{index}"
+    if role == "user":
+        no_op = client.patch(target, json={"files": echo})
+        assert no_op.status_code == 400
+        assert no_op.get_json() == {"error": "No changes requested"}
+        result = client.patch(
+            target, json={"content": "Edited report caption", "files": echo}
+        )
+        assert result.status_code == 200
+        assert result.get_json()["log"][-1]["content"] == "Tail"
+        expected_content = "Edited report caption"
+    else:
+        target += "?truncate=1"
+        changes: tuple[dict[str, Any], ...] = (
+            {"files": []},
+            {"content": "Changed caption", "files": echo},
+        )
+        for change in changes:
+            rejected = client.patch(target, json=change)
+            assert rejected.status_code == 400
+            assert rejected.get_json() == {"error": "Can only edit user messages"}
+        assert client.get(url).get_json()["log"][-1]["content"] == "Tail"
+        result = client.patch(target, json={"files": echo})
+        assert result.status_code == 200
+        assert len(result.get_json()["log"]) == index + 1
+        expected_content = "Keep this report"
+
+    message = LogManager.load(conversation_id, lock=False).log[index]
+    assert message.content == expected_content
+    assert message.files == [original.resolve()]
+
+    if role == "user":
+        other = workspace / "notes.txt"
+        other.write_text("additional notes", encoding="utf-8")
+        appended = client.patch(target, json={"files": [relative, other.name]})
+        assert appended.status_code == 200, appended.get_json()
+        message = LogManager.load(conversation_id, lock=False).log[index]
+        assert message.files == [original.resolve(), other.resolve()]
+
+        removed = client.patch(target, json={"files": echo})
+        assert removed.status_code == 200, removed.get_json()
+        message = LogManager.load(conversation_id, lock=False).log[index]
+        assert message.files == [original.resolve()]
+
+
+@pytest.mark.parametrize("error_type", [OSError, RuntimeError])
+def test_v2_edit_message_replaces_unreadable_stored_attachment(
+    client: FlaskClient, monkeypatch: pytest.MonkeyPatch, error_type: type[Exception]
+) -> None:
+    """A stored-path rendering error must not prevent replacing that attachment."""
+    import gptme.server.api_v2 as api_v2
+    from gptme.logmanager import LogManager
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conversation_id}"
+    response = client.post(
+        url,
+        json={"role": "user", "content": "See file", "files": ["old.txt"]},
+    )
+    assert response.status_code == 200
+    manager = LogManager.load(conversation_id, lock=False)
+    index = len(manager.log) - 1
+    original = manager.log[index].files[0]
+    render_path = api_v2._abs_to_rel_workspace
+
+    def render_unreadable(path, workspace, logdir):
+        if path == original:
+            raise error_type("Stored attachment cannot be resolved")
+        return render_path(path, workspace, logdir)
+
+    monkeypatch.setattr(api_v2, "_abs_to_rel_workspace", render_unreadable)
+    response = client.patch(
+        f"{url}/messages/{index}", json={"files": ["replacement.txt"]}
+    )
+    assert response.status_code == 200, response.get_json()
+    edited = LogManager.load(conversation_id, lock=False).log[index]
+    assert edited.content == "See file"
+    assert edited.files == [(manager.workspace / "replacement.txt").resolve()]
+
+
 def test_v2_edit_message_pure_truncate_keeps_content(client: FlaskClient):
     """PATCH /messages/<i>?truncate=1 with no content still truncates cleanly."""
     conversation_id = create_conversation(client)["conversation_id"]
