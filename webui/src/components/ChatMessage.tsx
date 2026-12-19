@@ -358,6 +358,7 @@ const ChatMessageComponent: FC<Props> = ({
       );
       if (existingContent) {
         previousContent$.set('');
+        previousProcessed$.set('');
         // Preprocess to widen outer fences for nested code blocks (gptme convention)
         // before feeding to smd, which doesn't understand ```lang = opener nesting.
         const { processedContent } = processNestedCodeBlocks(existingContent);
@@ -368,6 +369,7 @@ const ChatMessageComponent: FC<Props> = ({
           parser$.set(null);
         }
         previousContent$.set(existingContent);
+        previousProcessed$.set(processedContent);
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -376,6 +378,7 @@ const ChatMessageComponent: FC<Props> = ({
 
   // Send any new content to the parser
   const previousContent$ = useObservable('');
+  const previousProcessed$ = useObservable('');
   useObserveEffect(message$.content, ({ value }) => {
     const message = message$.peek();
     if (!message) return;
@@ -385,9 +388,21 @@ const ChatMessageComponent: FC<Props> = ({
       'isComplete' in message && !message.isComplete
     );
 
-    // If content was replaced (not appended), reinitialize the parser
-    if (content && !content.startsWith(previousContent) && previousContent.length > 0) {
+    // smd sees the nested-fence-widened text (gptme convention). Widening can
+    // rewrite an earlier opener line once a nested fence streams in, so the
+    // processed text is not always an append of what smd already has.
+    const { processedContent } = processNestedCodeBlocks(content);
+    const previousProcessed = previousProcessed$.get();
+
+    // If content was replaced (not appended), or widening rewrote earlier
+    // fence lines, reinitialize the parser
+    if (
+      content &&
+      previousContent.length > 0 &&
+      (!content.startsWith(previousContent) || !processedContent.startsWith(previousProcessed))
+    ) {
       previousContent$.set('');
+      previousProcessed$.set('');
       if (contentRef.current) {
         contentRef.current.innerHTML = '';
         const renderer = customRenderer(
@@ -399,8 +414,6 @@ const ChatMessageComponent: FC<Props> = ({
         renderer$.set(ObservableHint.opaque(renderer));
         const newParser = smd.parser(renderer);
         parser$.set(ObservableHint.opaque(newParser));
-        // Preprocess nested code blocks before feeding to smd
-        const { processedContent } = processNestedCodeBlocks(content);
         smd.parser_write(newParser, processedContent);
         if (!('isComplete' in message) || message.isComplete) {
           smd.parser_end(newParser);
@@ -408,13 +421,15 @@ const ChatMessageComponent: FC<Props> = ({
           parser$.set(null);
         }
         previousContent$.set(content);
+        previousProcessed$.set(processedContent);
       }
       return;
     }
 
-    const newChars = content.slice(previousContent.length);
-    if (!newChars) return;
+    const newChars = processedContent.slice(previousProcessed.length);
     previousContent$.set(content);
+    previousProcessed$.set(processedContent);
+    if (!newChars) return;
     if (!contentRef.current) return;
     const parser = parser$.get();
     if (!parser) return;

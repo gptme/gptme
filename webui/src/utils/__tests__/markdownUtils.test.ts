@@ -83,6 +83,13 @@ describe('processNestedCodeBlocks', () => {
     expect(lines[6]).toBe('```');
   });
 
+  it('widens the opener of a still-open block that already has a nested child', () => {
+    // A streaming (or never closed) outer block must not be closed by its child.
+    const input = '```markdown\n# Title\n```python\nprint(1)\n```\nmore';
+    const result = processNestedCodeBlocks(input);
+    expect(result.processedContent).toBe('````markdown\n# Title\n```python\nprint(1)\n```\nmore');
+  });
+
   it('handles already-widened 4-backtick fences from system prompts', () => {
     const input = '````\n> content\n```ipython\nopen_page("url")\n```\n````';
 

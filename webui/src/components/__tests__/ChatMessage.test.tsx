@@ -187,6 +187,47 @@ describe('ChatMessage', () => {
     );
   });
 
+  it('keeps a streamed ```markdown block whole when nested fences arrive', async () => {
+    const full = [
+      'Report below.',
+      '```markdown',
+      '# Bug report',
+      '',
+      '```python',
+      'print("inner")',
+      '```',
+      '',
+      'Text after the inner block.',
+      '```',
+      '',
+      'After the report.',
+    ].join('\n');
+    // Cut right after an inner fence's backticks, before its tag: the worst case,
+    // where the bare ``` looks like the outer closer until "python" arrives.
+    const cut = full.indexOf('```python') + 3;
+    const message$ = observable<StreamingMessage>({
+      role: 'assistant',
+      content: full.slice(0, cut),
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    for (const end of [cut + 6, full.indexOf('Text after'), full.length]) {
+      act(() => message$.content.set(full.slice(0, end)));
+    }
+    act(() => message$.isComplete.set(true));
+    await waitFor(() => expect(view.container).toHaveTextContent('After the report.'));
+    const codeBlocks = [...view.container.querySelectorAll('pre')].filter(
+      (pre) => !pre.parentElement?.closest('pre')
+    );
+    const outer = codeBlocks.find((pre) => pre.textContent?.includes('# Bug report'));
+    expect(outer).toBeDefined();
+    expect(outer!.textContent).toContain('print("inner")');
+    expect(outer!.textContent).toContain('Text after the inner block.');
+    expect(outer!.textContent).not.toContain('After the report.');
+  });
+
   it('renders native calls collapsed from the first argument and streams their payload', async () => {
     const message$ = observable<StreamingMessage>({
       role: 'assistant',
