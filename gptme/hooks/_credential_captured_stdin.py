@@ -175,9 +175,17 @@ def _stdin_path_source(redirect: "Node") -> int | None:
     if target is None:
         return None
     path = _unquoted(target)
-    if "$(" in path or "`" in path:
-        # tree-sitter reads `bash 2>&1 <<< "$(cat)"` as a `<` file redirect
-        # whose operand is the here-string text, so it is the feed itself.
+    previous = redirect.prev_sibling
+    if (
+        ("$(" in path or "`" in path)
+        and previous is not None
+        and previous.type == "ERROR"
+        and previous.end_byte == redirect.start_byte
+    ):
+        # tree-sitter reads `bash 2>&1 <<< "$(cat)"` as an `ERROR <<` followed
+        # by a `<` file redirect whose operand is the here-string text, so it
+        # is the feed itself. A real `< "$(echo /dev/stdin)"` has no such
+        # neighbour and falls through to the dynamic-path rule below.
         return None
     if _DYNAMIC_PATH.search(path):
         return -1
@@ -603,7 +611,9 @@ def _herestring_offsets(node: "Node") -> list[tuple[bytes, int]]:
         if index < 0:
             return offsets
         # `3<<< x` feeds fd 3; only a stdin descriptor (or none) counts.
-        descriptor = re.search(rb"(?:^|[\s;|&()])(\d+)$", text[:index])
+        # The `&` of `2>&1` or `>&2` belongs to the copy, not to a separator,
+        # so `bash 2>&1<<< env` still has a stdin here-string.
+        descriptor = re.search(rb"(?:^|[\s;|()]|(?<![<>])&)(\d+)$", text[:index])
         if not any(start <= index < end for start, end in excluded) and not (
             descriptor and descriptor.group(1).strip(b"0")
         ):

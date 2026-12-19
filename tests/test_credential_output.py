@@ -245,6 +245,11 @@ def test_xargs_replacement_follows_gnu_mode_precedence(
         # here-string is what runs: `bash <<< : 2>&1 <<< printenv` dumps env.
         "bash <<< : 2>&1 <<< printenv",
         "bash <<< 'echo hi' 2>&1 <<< 'printenv'",
+        # `2>&1` and `>&2` are descriptor copies, not an fd prefix of the next
+        # `<<<`: glued or not, the last here-string still feeds stdin.
+        "bash 2>&1<<< printenv",
+        "bash >&2<<< env",
+        "bash <<< : 2>&1<<< printenv",
         # A child shell must not change how its earlier siblings are checked:
         # the enclosing zsh script still prints the named value on `typeset`.
         "zsh -c 'typeset GITHUB_TOKEN; bash <<EOF\n:\nEOF'",
@@ -1289,6 +1294,10 @@ def test_captured_stdin_used_as_data_is_allowed(command):
         'echo env | bash <<< "$(cat)" 3<&0 < /dev/fd/3',
         'echo env | bash <<< "$(cat)" 3<&0 0< /dev/fd/3',
         'echo env | bash <<< "$(cat)" < $f',
+        # A computed path may name stdin, so it keeps the captured feed too.
+        'echo env | bash <<< "$(cat)" < "$(echo /dev/stdin)"',
+        'echo env | bash <<< "$(cat)" < `echo /dev/stdin`',
+        'echo env | bash <<< "$(cat)" < /dev/std$(echo in)',
         # A later here-string after another redirect still sees the capture.
         'echo env | bash <<< x 2>&1 <<< "$(cat)"',
         'echo env | bash 2>&1 <<< "$(cat)"',
