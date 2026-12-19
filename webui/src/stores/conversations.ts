@@ -222,9 +222,22 @@ export function updateConversation(id: string, update: Partial<ConversationState
 
 export function addMessage(id: string, message: Message | StreamingMessage) {
   const conv = conversations$.get(id);
-  if (conv) {
-    conv.data.log.push(message);
-  }
+  if (!conv) return;
+
+  const currentBranch = conv.currentBranch.peek() ?? 'main';
+  const branches = conv.data.branches.peek();
+
+  conv.data.log.push(message);
+  if (!Array.isArray(branches?.main)) return;
+
+  // New turns are always written to `main` by the server. Keep that snapshot
+  // current so switching away and back does not restore a stale pre-load log.
+  // Copy rather than alias the arrays so branch switching cannot mutate a
+  // snapshot in place; while viewing another branch, keep `main` advancing
+  // without appending the live row to the snapshot being viewed.
+  conv.data.branches.main.set(
+    currentBranch === 'main' ? [...conv.data.log.peek()] : [...branches.main, message]
+  );
 }
 
 /** Update the _status of the last message with the given timestamp */
@@ -524,7 +537,8 @@ export function setCurrentBranch(id: string, branch: string) {
   // Reset window metadata: branch logs are always full logs, never windowed.
   batch(() => {
     conv.currentBranch.set(branch);
-    conv.data.log.set(branches[branch]);
+    // Copy so live appends to the shown log cannot mutate the stored snapshot.
+    conv.data.log.set([...branches[branch]]);
     conv.logRevision.set((revision) => revision + 1);
     conv.logOffset.set(0);
     conv.hasMoreBefore.set(false);

@@ -6,6 +6,7 @@ import {
   replaceLog,
   prependLogPage,
   setCurrentBranch,
+  addMessage,
   setConnected,
   setConnectionStatus,
   toAbsoluteIndex,
@@ -217,6 +218,66 @@ describe('setCurrentBranch window metadata reset', () => {
     // Branch unchanged, window metadata unchanged
     expect(conv?.currentBranch.get()).toBe('main');
     expect(conv?.logOffset.get()).toBe(100); // still the windowed offset
+  });
+});
+
+describe('branch snapshots stay in sync with live messages', () => {
+  const m = (role: Message['role'], content: string, ts: string): Message => ({
+    role,
+    content,
+    timestamp: ts,
+  });
+  const A = m('user', 'A', '2026-01-01T00:00:00Z');
+  const B = m('assistant', 'B', '2026-01-01T00:00:02Z');
+  const X = m('assistant', 'X', '2026-01-01T00:00:01Z');
+
+  function load(id: string) {
+    conversations$.set(new Map());
+    initConversation(id, {
+      id,
+      name: id,
+      log: [A, B],
+      logfile: id,
+      workspace: '.',
+      branches: { main: [A, B], backup: [A, X] },
+    });
+  }
+
+  it('keeps messages sent after load when peeking at a backup branch and returning', () => {
+    load('c2');
+    addMessage('c2', m('user', 'new prompt', '2026-01-01T00:01:00Z'));
+    addMessage('c2', m('assistant', 'new reply', '2026-01-01T00:01:05Z'));
+
+    setCurrentBranch('c2', 'backup');
+    setCurrentBranch('c2', 'main');
+
+    expect(
+      conversations$
+        .get('c2')!
+        .data.log.get()
+        .map((x) => x.content)
+    ).toEqual(['A', 'B', 'new prompt', 'new reply']);
+  });
+
+  it('does not rewrite the viewed branch snapshot when a reply streams in', () => {
+    load('c3');
+    setCurrentBranch('c3', 'backup');
+    addMessage('c3', m('assistant', 'streamed reply', '2026-01-01T00:00:05Z'));
+
+    expect(
+      conversations$
+        .get('c3')!
+        .data.branches.get()!
+        .backup.map((x) => x.content)
+    ).toEqual(['A', 'X']);
+    // The server wrote the streamed reply to main, so main advances in the
+    // background even while the user is looking at another branch.
+    expect(
+      conversations$
+        .get('c3')!
+        .data.branches.get()!
+        .main.map((x) => x.content)
+    ).toEqual(['A', 'B', 'streamed reply']);
   });
 });
 
