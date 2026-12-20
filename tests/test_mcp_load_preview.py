@@ -626,6 +626,24 @@ def test_mask_url_still_masks_a_hash_route_credential(url: str, shown: str) -> N
     assert imports._mask_url(url) == shown
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://h/cb#/a?token?x=SECRET",
+        "https://h/cb#/a?token?a?b=SECRET",
+        "https://h/cb#token%2F?x=SECRET",
+        "https://h/cb#token%2F%3Fx=SECRET",
+        "https://h/cb#/a?token%3Fx=SECRET",
+    ],
+)
+def test_load_prompt_masks_hash_route_credential_args(url: str) -> None:
+    """The stdio approval preview, not just the URL helper, hides the value."""
+    server = MCPServerConfig(name="s", command="/bin/false", args=[url])
+    prompt = _load_prompt(_config_with([server]), "load s")
+    assert "SECRET" not in prompt
+    assert url.replace("SECRET", "***") in prompt
+
+
 def test_registry_preview_lists_headers_the_registry_adds():
     """The approval preview names registry-added headers, not caller-supplied ones."""
     from gptme.tools.mcp import _load_confirm_preview

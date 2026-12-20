@@ -1382,14 +1382,9 @@ def _mask(value: str) -> str:
 
 
 def _mask_url_params(url: str) -> str:
-    """Mask credential-named query and fragment values.
-
-    A parameter name runs from a ``?``/``&``/``#`` to the next ``=`` and may
-    itself hold any number of ``?`` (RFC 3986), so the segments are scanned
-    directly: a regex name class that spanned a run of ``?`` backtracked over
-    it at every start. A credential value may hold ``?`` and ``=`` too, so once
-    the name is a credential the value runs to the next hard separator
-    (``&``/``#``); in a fragment, a route path before a ``?`` is not the key.
+    """Mask credential values; scan names directly to allow any number of ``?``.
+    Credential values may hold ``?`` and ``=``; only ``&``/``#`` end them.
+    A raw fragment route ends at its first ``?``; encoded separators are key data.
     """
     out: list[str] = []
     last = 0
@@ -1405,12 +1400,16 @@ def _mask_url_params(url: str) -> str:
         if eq >= n or url[eq] != "=":
             i = eq  # no "name=value" here: skip the whole segment
             continue
-        name = unquote(url[i + 1 : eq])
-        # a hash route's own "?" ends its path: "#/auth/cb?state=abc" -> "state"
-        path, _, tail = name.rpartition("?")
-        if url[i] == "#" and "/" in path:
+        name = url[i + 1 : eq]
+        # Split the raw route at its first "?"; encoded separators are key data.
+        path, sep, tail = name.partition("?")
+        if url[i] == "#" and sep and "/" in path:
             name = tail
-        if _CREDENTIAL_NAME_RE.search(name) or tail.lower() in _URL_SECRET_PARAMS:
+        name = unquote(name)
+        if (
+            _CREDENTIAL_NAME_RE.search(name)
+            or name.rpartition("?")[2].lower() in _URL_SECRET_PARAMS
+        ):
             # the next "#" ends the value, even a second one ("#/a?token=X#tail")
             end = eq + 1
             while end < n and url[end] not in "&#":
