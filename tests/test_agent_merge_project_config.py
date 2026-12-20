@@ -285,6 +285,24 @@ def test_clear_survives_chained_merge_with_code_built_config():
     assert base.merge(chained).exclude == []
 
 
+def test_clear_survives_chained_merge_onto_code_built_config():
+    """A code-built base keeps a parsed override's explicit clears and resets."""
+    chained = ProjectConfig(agent=AgentConfig(name="A")).merge(
+        ProjectConfig.from_dict({"exclude": [], "rag": {"enabled": False}})
+    )
+    assert chained.agent is not None and chained.agent.name == "A"
+
+    base = ProjectConfig.from_dict(
+        {"exclude": ["generated/**"], "rag": {"enabled": True, "paths": ["docs"]}}
+    )
+    merged = base.merge(chained)
+
+    assert merged.exclude == []
+    assert merged.rag.enabled is False
+    assert merged.rag.paths == ["docs"]
+    assert merged.agent is not None and merged.agent.name == "A"
+
+
 def test_explicit_empty_mcp_servers_clears_template_servers(tmp_path: Path):
     (tmp_path / "gptme.toml").write_text(MCP_TEMPLATE_TOML)
     payload = {"agent": {"name": "X"}, "mcp": {"servers": []}}

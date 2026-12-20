@@ -1008,6 +1008,29 @@ def _explicit_project_keys(config_data: dict) -> dict[str, frozenset[str]]:
     return explicit
 
 
+def _field_default(f: Any) -> Any:
+    return f.default_factory() if f.default_factory is not MISSING else f.default
+
+
+def _implicit_keys(obj: Any, path: str, out: dict[str, frozenset[str]]) -> None:
+    """Record the keys of a code-built section that differ from their default.
+
+    This is the presence rule ``_layer`` applies to a config with no record,
+    written down so it survives a merge with a parsed config.
+    """
+    if not is_dataclass(obj) or isinstance(obj, type):
+        return
+    keys = set()
+    for f in fields(obj):
+        if not f.init or f.name.startswith("_"):
+            continue
+        value = getattr(obj, f.name)
+        if value != _field_default(f):
+            keys.add(f.name)
+            _implicit_keys(value, f"{path}.{f.name}", out)
+    out[path] = frozenset(keys)
+
+
 def _layer_dict(base: dict, override: dict) -> dict:
     """Layer ``override`` over ``base`` per key; nested tables layer recursively.
 
@@ -1352,15 +1375,21 @@ class ProjectConfig:
         merged = replace(self, **overrides)
         # Keep the base's presence record through a merge with a code-built
         # config, adding the fields that merge overrode, so a later merge still
-        # sees an explicit clear (``exclude = []``) as an override.
+        # sees an explicit clear (``exclude = []``) as an override. A code-built
+        # base merged with a parsed config gets a record of its non-default
+        # values, so ``other``'s explicit clears are not lost either.
+        base_fields = self._explicit_fields
+        base_keys = self._explicit_keys
+        if base_fields is None and explicit is not None:
+            base_fields, implicit_keys = self._implicit_record()
+            base_keys = implicit_keys
         merged._explicit_fields = (
-            self._explicit_fields
-            | (explicit if explicit is not None else overrides.keys())
-            if self._explicit_fields is not None
+            base_fields | (explicit if explicit is not None else overrides.keys())
+            if base_fields is not None
             else None
         )
-        if self._explicit_keys is not None:
-            keys = dict(self._explicit_keys)
+        if base_keys is not None:
+            keys = dict(base_keys)
             for path, applied in (
                 declared if declared is not None else touched
             ).items():
@@ -1379,6 +1408,19 @@ class ProjectConfig:
                 other._untrusted_original or other
             )
         return merged
+
+    def _implicit_record(self) -> tuple[frozenset[str], dict[str, frozenset[str]]]:
+        """Presence record of a code-built config: its non-default values."""
+        names: set[str] = set()
+        keys: dict[str, frozenset[str]] = {}
+        for f in fields(self):
+            if not f.init or f.name.startswith("_"):
+                continue
+            value = getattr(self, f.name)
+            if value != _field_default(f):
+                names.add(f.name)
+                _implicit_keys(value, f.name, keys)
+        return frozenset(names), keys
 
     def to_dict(self) -> dict:
         """Convert ProjectConfig to a dictionary. Returns a dict with non-'mcp' and non-'env' keys nested under a 'project' key, and 'env' and 'mcp' as top-level keys."""
