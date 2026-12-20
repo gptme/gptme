@@ -1153,8 +1153,19 @@ class ProjectConfig:
     )
 
     @classmethod
-    def from_dict(cls, config_data: dict, workspace: Path | None = None) -> Self:
-        """Create a ProjectConfig instance from a dictionary. Warns about unknown keys."""
+    def from_dict(
+        cls,
+        config_data: dict,
+        workspace: Path | None = None,
+        *,
+        partial: bool = False,
+    ) -> Self:
+        """Parse a config, allowing a nameless agent only for a merge override.
+
+        ``partial`` defers the required agent name to the workspace merge. The
+        placeholder is not recorded as explicit, so it cannot erase a template's
+        name. Ordinary project-file parsing remains strict.
+        """
         # Before the presence record: a null declares nothing (it is omitted).
         _drop_null_keys(config_data.get("mcp"), _MCP_NULLABLE_KEYS)
         # ``scripts`` is the only recognised ``hooks`` key, so a null there
@@ -1220,6 +1231,8 @@ class ProjectConfig:
         agent_data = config_data.pop("agent", None)
         if agent_data is not None and not isinstance(agent_data, dict):
             raise ValueError("agent must be an object")
+        if partial and agent_data is not None and agent_data.get("name") is None:
+            agent_data = {**agent_data, "name": ""}
         agent = (
             _build_section("agent", AgentConfig, agent_data)
             if agent_data is not None

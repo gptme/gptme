@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import tomlkit
 
-from gptme.agent.workspace import _merge_project_config
+from gptme.agent.workspace import _merge_project_config, write_agent_config
 from gptme.config.models import (
     AgentConfig,
     ProjectConfig,
@@ -533,3 +533,24 @@ def test_legacy_context_selector_table_layers_per_key():
     # The migrated table never set ``enabled``; the template's value stays.
     assert merged.context.enabled is True
     assert merged.context.budget == 0.5
+
+
+@pytest.mark.parametrize("agent_data", [{}, {"avatar": "face.png"}])
+def test_partial_agent_parsing_is_opt_in(agent_data):
+    """Ordinary project files still require a name; merge overrides do not."""
+    with pytest.raises(ValueError, match="name"):
+        ProjectConfig.from_dict({"agent": agent_data.copy()})
+    override = ProjectConfig.from_dict({"agent": agent_data.copy()}, partial=True)
+    merged = ProjectConfig.from_dict({"agent": {"name": "Template"}}).merge(override)
+    assert merged.agent is not None
+    assert merged.agent.name == "Template"
+    assert merged.agent.avatar == agent_data.get("avatar")
+
+
+@pytest.mark.parametrize("write_config", [_merge_project_config, write_agent_config])
+def test_partial_agent_fallback_name_preserves_metadata(tmp_path, write_config):
+    override = ProjectConfig.from_dict({"agent": {"avatar": "face.png"}}, partial=True)
+    write_config(tmp_path, "NewAgent", override)
+    saved = tomlkit.parse((tmp_path / "gptme.toml").read_text())
+    assert saved["agent"]["name"] == "NewAgent"
+    assert saved["agent"]["avatar"] == "face.png"

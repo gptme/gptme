@@ -139,7 +139,9 @@ def api_agents_put():
     project_config: ProjectConfig | None = None
     if project_config_raw:
         try:
-            project_config = ProjectConfig.from_dict(project_config_raw, workspace=path)
+            project_config = ProjectConfig.from_dict(
+                project_config_raw, workspace=path, partial=True
+            )
         except (ValueError, TypeError) as exc:
             return flask.jsonify({"error": f"Invalid project_config: {exc}"}), 400
 

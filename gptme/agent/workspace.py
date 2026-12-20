@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import tomlkit
@@ -348,9 +348,11 @@ def write_agent_config(
             agent=AgentConfig(name=agent_name),
         )
 
-    # Ensure agent name is set
-    if not final_config.agent or not final_config.agent.name:
+    # Ensure agent name is set without discarding partial metadata.
+    if not final_config.agent:
         final_config.agent = AgentConfig(name=agent_name)
+    elif not final_config.agent.name:
+        final_config.agent = replace(final_config.agent, name=agent_name)
 
     # The existing config was read through _read_config_text, which may have
     # guessed a legacy codec; keep the original bytes before rewriting as UTF-8.
@@ -625,9 +627,11 @@ def _merge_project_config(
         assert project_config is not None
         final_config = project_config
 
-    # Ensure agent name is set
-    if not final_config.agent or not final_config.agent.name:
+    # Ensure agent name is set without discarding partial metadata.
+    if not final_config.agent:
         final_config.agent = AgentConfig(name=agent_name)
+    elif not final_config.agent.name:
+        final_config.agent = replace(final_config.agent, name=agent_name)
 
     # _config_for_rewrite reads through _read_config_text, which may have guessed
     # a legacy codec; keep the original bytes before rewriting as UTF-8.

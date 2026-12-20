@@ -7452,7 +7452,10 @@ def test_v2_agents_put_parses_project_config_object(
     parsed_project_config = object()
     called: dict[str, Any] = {}
 
-    def fake_project_config_from_dict(raw_config: dict[str, Any], workspace: Path):
+    def fake_project_config_from_dict(
+        raw_config: dict[str, Any], workspace: Path, *, partial: bool = False
+    ):
+        assert partial is True
         called["project_config_raw"] = raw_config
         called["project_config_workspace"] = workspace
         return parsed_project_config
