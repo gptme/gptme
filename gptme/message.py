@@ -271,6 +271,9 @@ class MessageMetadata(TypedDict, total=False):
     startup_agent_instructions: dict[str, str]
     # Provider-visible context, not a conversational turn or retrieval query.
     context_only: bool
+    # Set on a startup prompt message when the conversation was started without
+    # workspace context (``--no-workspace``, subagent ``context_window=0``).
+    no_workspace: bool
     # Marks the hidden log entry --persist records for each pushed-back complete.
     persist_pushback: bool
     model: str

@@ -635,6 +635,27 @@ def _recorded_checkout_trust(
     return None
 
 
+def mark_no_workspace(messages: list[Message]) -> list[Message]:
+    """Record that the conversation was started without workspace context.
+
+    Stored as metadata on the first startup message, so hooks that would add
+    workspace content can still tell after a resume (gptme/gptme#6641).
+    """
+    if not messages:
+        return messages
+    first = messages[0]
+    metadata: MessageMetadata = {**(first.metadata or {}), "no_workspace": True}
+    return [first.replace(metadata=metadata), *messages[1:]]
+
+
+def has_no_workspace(messages: Iterable[Message]) -> bool:
+    """Whether :func:`mark_no_workspace` marked this conversation."""
+    return any(
+        msg.role == "system" and bool(msg.metadata and msg.metadata.get("no_workspace"))
+        for msg in messages
+    )
+
+
 def _checkout_for_workspace(
     trust: dict[str, CheckoutTrustMetadata], workspace: Path | None
 ) -> CheckoutTrust | None:
