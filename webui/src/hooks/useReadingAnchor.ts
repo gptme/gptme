@@ -53,6 +53,12 @@ function highestLine(node: Node, top: number, best: Line | null): Line | null {
     const rect = charRect(node, low);
     return rect && (!best || rect.top < best.y) ? { node, offset: low, y: rect.top } : best;
   }
+  // A closed disclosure shows only its summary. Its hidden text has no boxes,
+  // so searching it would read every character for nothing.
+  if (node instanceof HTMLDetailsElement && !node.open) {
+    const summary = node.querySelector(':scope > summary');
+    return summary ? highestLine(summary, top, best) : best;
+  }
   if (node instanceof Element) {
     const rect = node.getBoundingClientRect();
     // Skip subtrees above the viewport or below the best line so far. A
@@ -97,6 +103,8 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
       cleanupRef.current = null;
       const container = list?.parentElement;
       if (!list || !container || typeof ResizeObserver === 'undefined') return;
+      // The minimap and scroll-to-bottom button sit beside the viewport.
+      const pane = container.parentElement ?? container;
 
       let width = container.clientWidth;
       let scrollTop = container.scrollTop;
@@ -201,8 +209,9 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
       const heightObserver = new MutationObserver(onLayout);
 
       container.addEventListener('scroll', onScroll, { passive: true });
+      // Capture, so the hold is gone before a control's own handler scrolls.
       USER_INPUT_EVENTS.forEach((type) =>
-        container.addEventListener(type, release, { passive: true })
+        pane.addEventListener(type, release, { capture: true, passive: true })
       );
       resizeObserver.observe(container);
       heightObserver.observe(list, { attributeFilter: ['style'] });
@@ -212,7 +221,9 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
         resizeObserver.disconnect();
         heightObserver.disconnect();
         container.removeEventListener('scroll', onScroll);
-        USER_INPUT_EVENTS.forEach((type) => container.removeEventListener(type, release));
+        USER_INPUT_EVENTS.forEach((type) =>
+          pane.removeEventListener(type, release, { capture: true })
+        );
       };
     },
     [virtualizerRef]

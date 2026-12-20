@@ -479,6 +479,10 @@ for (const pauseMs of [0, 500] as const) {
 
     // The fixture only exercises the bug if the group really wraps.
     expect(narrowHeight).toBeGreaterThan(wideHeight);
+    // A missing sentence gives null deltas, which Math.abs would read as 0.
+    expect(metrics.beforeY).not.toBeNull();
+    expect(metrics.openY).not.toBeNull();
+    expect(metrics.afterY).not.toBeNull();
     // Text between the top of the viewport and the sentence still rewraps while open.
     expect(Math.abs(metrics.openDeltaPx!)).toBeLessThan(100);
     expect(Math.abs(metrics.closeDeltaPx!)).toBeLessThanOrEqual(2);

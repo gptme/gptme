@@ -74,7 +74,7 @@ function setup() {
     resizeCallback();
   };
 
-  return { layout, container, virtualizer, scrollTo, resize, ref: result.current };
+  return { layout, container, row, virtualizer, scrollTo, resize, ref: result.current };
 }
 
 let resizeCallback: () => void;
@@ -153,6 +153,51 @@ describe('useReadingAnchor', () => {
 
     expect(layout.scrollTop).toBe(500);
     expect(container.style.overflowAnchor).toBe('');
+  });
+
+  it('lets a control beside the viewport take over', () => {
+    const { layout, container, scrollTo, resize } = setup();
+    const pane = document.createElement('main');
+    const button = document.createElement('button');
+    document.body.append(pane);
+    pane.append(container, button);
+    // Reattach so the hook sees the pane.
+    const { result } = renderHook(() =>
+      useReadingAnchor({ current: {} as Virtualizer<Element, Element> })
+    );
+    result.current(container.firstElementChild as HTMLElement);
+    scrollTo(300);
+    resize(600, 70);
+
+    button.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+
+    expect(container.style.overflowAnchor).toBe('');
+    layout.scrollTop = 900;
+    runFrames();
+    expect(layout.scrollTop).toBe(900);
+  });
+
+  it('does not search the hidden body of a closed disclosure', () => {
+    const { row, scrollTo } = setup();
+    const details = document.createElement('details');
+    details.innerHTML = '<summary>Output</summary><pre>hidden output</pre>';
+    row.prepend(details);
+    const searched: Node[] = [];
+    const createRange = jest.mocked(document.createRange).getMockImplementation()!;
+    jest.mocked(document.createRange).mockImplementation(() => {
+      const range = createRange.call(document);
+      const setStart = range.setStart.bind(range);
+      range.setStart = (node: Node, offset: number) => {
+        searched.push(node);
+        setStart(node, offset);
+      };
+      return range;
+    });
+
+    scrollTo(300);
+
+    expect(searched.length).toBeGreaterThan(0);
+    expect(searched).not.toContain(details.querySelector('pre')!.firstChild);
   });
 
   it('stops listening once the list is detached', () => {
