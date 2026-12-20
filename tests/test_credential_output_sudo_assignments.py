@@ -31,6 +31,10 @@ def _nested_sudo_shell(depth: int, inner: str = "make") -> str:
         "sudo $'FOO=1' env",
         "sudo FOO=1 sudo BAR=1 env",
         "sudo FOO=1 nohup env",
+        # An option's value can be `--`; it does not end sudo's options there.
+        "sudo -p -- FOO=1 printenv",
+        "sudo --prompt -- FOO=1 env",
+        "sudo FOO=1 -p -- BAR=1 env",
         # doas takes no assignments, and neither does sudo after `--`: there a
         # word with a `=` is the command itself.
         "doas a=b/printenv",

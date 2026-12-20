@@ -17,15 +17,37 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING
+from functools import wraps
+from typing import TYPE_CHECKING, ParamSpec
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
+
+P = ParamSpec("P")
 
 MAX_READINGS = 512
 _BUDGET: ContextVar[list[int] | None] = ContextVar(
     "credential_output_reading_budget", default=None
 )
+
+
+def budgeted_reading(
+    refusal: str,
+) -> Callable[[Callable[P, str | None]], Callable[P, str | None]]:
+    """Bound one top-level invocation's readings; refuse when they run out."""
+
+    def decorate(fn: Callable[P, str | None]) -> Callable[P, str | None]:
+        @wraps(fn)
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> str | None:
+            with reading_budget() as budget:
+                if budget[0] <= 0:
+                    return refusal
+                budget[0] -= 1
+                return fn(*args, **kwargs)
+
+        return wrapper
+
+    return decorate
 
 
 @contextmanager

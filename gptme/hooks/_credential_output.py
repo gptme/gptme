@@ -13,7 +13,7 @@ from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
-from ._credential_budget import reading_budget
+from ._credential_budget import budgeted_reading
 from ._credential_captured_stdin import (
     _herestring_offsets,
     _names_new_descriptor,
@@ -1781,18 +1781,8 @@ def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
     return credential_output_reason(" ".join(parts), depth + 1, shell=shell)
 
 
+@budgeted_reading(_REASON)
 def credential_output_reason(
-    command: str, depth: int = 0, shell: str = "bash", piped: bool = False
-) -> str | None:
-    """Return a static refusal reason, never matched source or variable values."""
-    with reading_budget() as budget:
-        if budget[0] <= 0:
-            return _REASON
-        budget[0] -= 1
-        return _credential_output_reason_body(command, depth, shell, piped)
-
-
-def _credential_output_reason_body(
     command: str, depth: int = 0, shell: str = "bash", piped: bool = False
 ) -> str | None:
     """Return a static refusal reason, never matched source or variable values.
@@ -1820,14 +1810,13 @@ def _credential_output_reason_body(
         if reason := credential_output_reason(plain.decode(), depth + 1, shell, piped):
             return reason
     root = _parse_bash(source)
-    plain = without_sudo_assignments(root, source, _wrapper_command_index)
-    if plain != source:
-        # The stripped reading is an alternative parse of this same command,
-        # not a deeper one: dropping a `VAR=value` operand adds no nesting, so
-        # charging it to the depth budget would refuse benign `sudo A=1 sh -c`
-        # chains at half the nesting the guard allows.
-        if reason := credential_output_reason(plain.decode(), depth, shell, piped):
-            return reason
+    plain = without_sudo_assignments(root, source)
+    # The stripped reading is an alternative parse of this same command, not a
+    # deeper one: dropping a `VAR=value` operand adds no nesting.
+    if plain != source and (
+        reason := credential_output_reason(plain.decode(), depth, shell, piped)
+    ):
+        return reason
     pending = [(root, piped)]
     # Statements whose redirect tree-sitter hoisted above the command it feeds.
     redirected: dict[tuple[int, int, str], list[Node]] = {}
