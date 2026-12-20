@@ -47,7 +47,7 @@ def _words(n: int) -> str:
     [
         ("openai", 128_000, 16_000, None, 118_808),  # no cap sent: 8192 default
         ("openai", 128_000, 16_000, 32_000, 95_000),  # the cap the request sends
-        ("openrouter", 128_000, 8_192, None, 111_000),  # provider default cap: 16k
+        ("openrouter", 128_000, 8_192, None, 118_808),  # metadata-bounded provider cap
         ("openai", 8_192, None, None, 5_144),  # default shrinks to a quarter
         ("xai", 16_000, 16_000, None, 11_000),  # max_output == context
         ("openai", 2_000, None, None, 1_000),  # tiny window: half
@@ -60,6 +60,7 @@ def test_request_input_limit(
     max_output: int | None,
     cap: int | None,
     expected: int,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     set_config(Config(user=UserConfig(), chat=ChatConfig(max_tokens=cap)))
     model = ModelMeta(
@@ -68,6 +69,8 @@ def test_request_input_limit(
         context=context,
         max_output=max_output,
     )
+    # The provider resolves metadata by ID; never depend on the live model list.
+    monkeypatch.setattr("gptme.llm.models.get_model", lambda _name: model)
     assert get_request_input_limit(model) == expected
 
 
@@ -81,6 +84,41 @@ def test_limit_stays_above_compaction_budget(max_output: int) -> None:
         model.context, max_output=max_output, model_id=model.full
     )
     assert get_request_input_limit(model) > budget
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+@pytest.mark.parametrize("max_output", [1_000, 4_096, 8_192])
+def test_prepare_messages_preserves_history_before_compaction(
+    provider: str, max_output: int
+) -> None:
+    """The real request path must retain history below the compaction budget."""
+    from gptme.logmanager import prepare_messages
+
+    model = replace(
+        get_model("openai/gpt-4"),
+        provider=provider,  # type: ignore[arg-type]
+        context=32_768,
+        max_output=max_output,
+    )
+    budget = get_context_budget(
+        model.context, max_output=max_output, model_id=model.full
+    )
+    messages = [Message("system", "prompt"), Message("user", "EARLY-REQUIREMENT")]
+    while True:
+        candidate = [
+            *messages,
+            Message("assistant", _words(250)),
+            Message("user", _words(250)),
+        ]
+        if len_tokens(candidate, model.model) > budget - 100:
+            break
+        messages = candidate
+    assert budget - 700 < len_tokens(messages, model.model) < budget
+    token = _default_model_var.set(model)
+    try:
+        assert prepare_messages(messages) == messages
+    finally:
+        _default_model_var.reset(token)
 
 
 def test_limit_log_leaves_room_for_output(gpt4: ModelMeta) -> None:

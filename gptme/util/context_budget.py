@@ -51,9 +51,10 @@ def get_request_input_limit(model: "ModelMeta") -> int:
 
     This is the hard limit for ``limit_log``, not the compaction trigger. It
     reserves the resolved ``max_tokens`` of the request, or a default when there
-    is none. It deliberately ignores ``model.max_output``, even though the
-    Anthropic provider falls back to it: ``get_context_budget`` already subtracts
-    that, so doing it here too would drop history at the very size where
+    is none. The default reserve is bounded by ``model.max_output`` when it is
+    smaller, so this limit never trims history below the compaction budget.
+    Large metadata output limits are not reserved here, even though Anthropic
+    falls back to them: doing so would drop history at the very size where
     compaction should start.
 
     Anything ``_checkpoint_fits`` accepts must fit this limit, or a checkpoint
@@ -72,7 +73,9 @@ def get_request_input_limit(model: "ModelMeta") -> int:
             return limit
         # The cap takes (nearly) the whole window, so it cannot be honoured
         # without discarding the conversation. Use the default reserve.
-    reserve = min(_DEFAULT_MAX_OUTPUT, model.context // 4)
+    reserve = min(
+        _DEFAULT_MAX_OUTPUT, model.max_output or _DEFAULT_MAX_OUTPUT, model.context // 4
+    )
     return max(model.context - reserve - _DEFAULT_HEADROOM, model.context // 2)
 
 
