@@ -279,13 +279,20 @@ class Patch:
                         "Use only one ======= between original and updated content."
                     )
 
-            if "<<<<<<< ORIGINAL" in rest:
+            remainder = rest.replace("\r\n", "\n")
+            if (
+                "<<<<<<< ORIGINAL" in rest
+                or DIVIDER in "\n" + remainder
+                or UPDATED in "\n" + remainder
+            ):
                 # Hunks are split on the LF ORIGINAL marker above, so a following
                 # hunk whose markers use CRLF never becomes its own segment: it
                 # used to be dropped here while the earlier hunks still applied.
                 # Collapse only its CRLF endings and parse it instead of losing
-                # the edit without an error.
-                remainder = rest.replace("\r\n", "\n")
+                # the edit without an error. The divider and closing markers are
+                # checked too: a near-miss opener (different case or spacing)
+                # still leaves those in the remainder and must not be dropped
+                # in silence either.
                 if ORIGINAL not in remainder:
                     raise ValueError(
                         "invalid patch format: a hunk after `>>>>>>> UPDATED` "

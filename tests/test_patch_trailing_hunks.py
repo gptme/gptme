@@ -55,10 +55,29 @@ def test_a_crlf_hunk_between_lf_hunks_is_applied_in_order():
     )
 
 
-def test_a_following_hunk_with_a_near_miss_lf_marker_is_rejected():
-    # Any opening marker that is not exactly ``<<<<<<< ORIGINAL\n`` (here a
-    # trailing space) is not a hunk marker; it must not be dropped in silence.
-    near_miss = LATER_LF_HUNK.replace("<<<<<<< ORIGINAL\n", "<<<<<<< ORIGINAL \n")
+@pytest.mark.parametrize(
+    "opener",
+    [
+        "<<<<<<< ORIGINAL ",
+        "<<<<<<< original",
+        "<<<<<<<  ORIGINAL",
+        "<<<<<<<ORIGINAL",
+    ],
+    ids=["trailing-space", "lowercase", "double-space", "no-space"],
+)
+def test_a_following_hunk_with_a_near_miss_lf_marker_is_rejected(opener):
+    # Any opening marker that is not exactly ``<<<<<<< ORIGINAL\n`` is not a
+    # hunk marker; it must not be dropped in silence. The leftover divider and
+    # closing markers in the remainder are what catch openers spelled
+    # differently (case or spacing), not only the exact ORIGINAL substring.
+    near_miss = LATER_LF_HUNK.replace("<<<<<<< ORIGINAL", opener)
+
+    with pytest.raises(ValueError, match=UNPARSED_ERROR):
+        apply(LF_HUNK + near_miss, FILE)
+
+
+def test_a_crlf_following_hunk_with_a_near_miss_opener_is_rejected():
+    near_miss = CRLF_HUNK.replace("<<<<<<< ORIGINAL", "<<<<<<<  ORIGINAL")
 
     with pytest.raises(ValueError, match=UNPARSED_ERROR):
         apply(LF_HUNK + near_miss, FILE)
