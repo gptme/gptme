@@ -18,7 +18,15 @@ interface WorkspaceExplorerProps {
   serverId?: string;
 }
 
-export function WorkspaceExplorer({ conversationId, serverId }: WorkspaceExplorerProps) {
+export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
+  // A file opened from the other split pane belongs to a conversation the panel is
+  // not showing. Browse that one until the panel itself moves to another conversation.
+  const [source, setSource] = useState<{
+    panelConversationId: string;
+    target: WorkspaceExplorerProps;
+  } | null>(null);
+  const { conversationId, serverId } =
+    source?.panelConversationId === props.conversationId ? source.target : props;
   const [files, setFiles] = useState<FileType[]>([]);
   const [currentPath, setCurrentPath] = useState('');
   const [selectedFile, setSelectedFile] = useState<FileType | null>(null);
@@ -50,25 +58,26 @@ export function WorkspaceExplorer({ conversationId, serverId }: WorkspaceExplore
   useEffect(() => {
     if (!navigateTo) return;
     const { root, path, selectName } = navigateTo;
+    const target = navigateTo.source ?? { conversationId: props.conversationId };
     workspaceNavigateTo$.set(null);
+    setSource(navigateTo.source ? { panelConversationId: props.conversationId, target } : null);
     // Always list again: the shown files may predate the requested one, or be an error.
     // An older listing still in flight must not consume the new selection.
     latestRequestRef.current++;
-    pendingSelectRef.current = selectName ? { conversationId, root, path, name: selectName } : null;
+    pendingSelectRef.current = selectName
+      ? { conversationId: target.conversationId, root, path, name: selectName }
+      : null;
     setNavigationCount((count) => count + 1);
     // A dotfile is absent from the default listing, so show hidden files to find it.
     if (selectName?.startsWith('.')) setShowHidden(true);
     setActiveRoot(root);
     setCurrentPath(path);
     setSelectedFile(null);
-  }, [navigateTo, conversationId]);
+  }, [navigateTo, props.conversationId]);
 
   const loadFiles = useCallback(async () => {
     const requestId = ++latestRequestRef.current;
     const isCurrent = () => requestId === latestRequestRef.current;
-    if (pendingSelectRef.current?.conversationId !== conversationId) {
-      pendingSelectRef.current = null;
-    }
     try {
       setLoading(true);
       setError(null);
@@ -76,8 +85,13 @@ export function WorkspaceExplorer({ conversationId, serverId }: WorkspaceExplore
       if (isCurrent()) {
         setFiles(data);
         const pending = pendingSelectRef.current;
-        // On mount, the initial listing may still be current for another directory.
-        if (pending && pending.root === activeRoot && pending.path === currentPath) {
+        // On mount, the initial listing may still be current for another directory
+        // or conversation.
+        if (
+          pending?.conversationId === conversationId &&
+          pending.root === activeRoot &&
+          pending.path === currentPath
+        ) {
           pendingSelectRef.current = null;
           setSelectedFile(data.find((f) => f.type === 'file' && f.name === pending.name) ?? null);
         }

@@ -674,6 +674,7 @@ const ChatMessageComponent: FC<Props> = ({
                               selectName: sanitizedPath.substring(
                                 sanitizedPath.lastIndexOf('/') + 1
                               ),
+                              source: { conversationId, serverId },
                             });
                             rightSidebarVisible$.set(true);
                             rightSidebarActiveTab$.set('workspace');

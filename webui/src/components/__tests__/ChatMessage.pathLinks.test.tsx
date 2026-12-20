@@ -60,6 +60,7 @@ describe('ChatMessage workspace path links', () => {
       path: 'out',
       root: 'workspace',
       selectName: 'report.md',
+      source: { conversationId: 'conv-1', serverId: 'server-2' },
     });
     expect(rightSidebarVisible$.get()).toBe(true);
     expect(rightSidebarActiveTab$.get()).toBe('workspace');

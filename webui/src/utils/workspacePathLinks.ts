@@ -53,9 +53,9 @@ export function toWorkspacePath(path: string, roots: string[]): WorkspacePath | 
   }
   const segments: string[] = [];
   for (const segment of relative.split('/')) {
-    if (segment === '' || segment === '.') continue;
-    if (segment !== '..') segments.push(segment);
-    else if (segments.pop() === undefined) return null;
+    // `link/..` depends on where a symlink points, which only the server knows.
+    if (segment === '..') return null;
+    if (segment !== '' && segment !== '.') segments.push(segment);
   }
   const name = segments.pop();
   return name === undefined ? null : { dir: segments.join('/'), name };

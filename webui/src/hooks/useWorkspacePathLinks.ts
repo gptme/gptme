@@ -63,7 +63,12 @@ export function useWorkspacePathLinks({
             [chat.workspace, workspace_path].filter((root) => root !== undefined)
           )),
       onOpen: ({ dir, name }) => {
-        workspaceNavigateTo$.set({ path: dir, root: 'workspace', selectName: name });
+        workspaceNavigateTo$.set({
+          path: dir,
+          root: 'workspace',
+          selectName: name,
+          source: { conversationId, serverId },
+        });
         rightSidebarVisible$.set(true);
         rightSidebarActiveTab$.set('workspace');
       },

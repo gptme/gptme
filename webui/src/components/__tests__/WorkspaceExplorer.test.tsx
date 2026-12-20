@@ -7,7 +7,7 @@ const mockListWorkspace = jest.fn();
 const mockWorkspaceServer = jest.fn();
 const mockGetClient = jest.fn();
 const mockClient = {
-  getChatConfig: jest.fn().mockResolvedValue({ chat: { workspace: '/ws' } }),
+  getChatConfig: async () => ({ chat: { workspace: '/ws' } }),
 };
 
 jest.mock('@/utils/workspaceApi', () => ({
@@ -230,6 +230,28 @@ describe('WorkspaceExplorer external navigation', () => {
 
     expect(await screen.findByText('report.md')).toBeInTheDocument();
     expect(screen.queryByTestId('file-preview')).not.toBeInTheDocument();
+  });
+
+  it('browses the conversation a file was opened from until the panel moves on', async () => {
+    mockListWorkspace.mockImplementation(async (id: string) => [file(`${id}.md`)]);
+    act(() => {
+      workspaceNavigateTo$.set({
+        path: 'docs',
+        root: 'workspace',
+        selectName: 'conv-2.md',
+        source: { conversationId: 'conv-2', serverId: 'server-2' },
+      });
+    });
+    // Split view: the panel belongs to conv-1, the clicked message to conv-2.
+    const { rerender } = render(<WorkspaceExplorer conversationId="conv-1" />);
+
+    expect(await screen.findByTestId('file-preview')).toHaveTextContent('conv-2.md');
+    expect(mockListWorkspace).toHaveBeenLastCalledWith('conv-2', 'docs', false, 'workspace');
+    expect(mockWorkspaceServer).toHaveBeenLastCalledWith('server-2');
+
+    rerender(<WorkspaceExplorer conversationId="conv-3" />);
+    expect(await screen.findByText('conv-3.md')).toBeInTheDocument();
+    expect(mockWorkspaceServer).toHaveBeenLastCalledWith(undefined);
   });
 
   it('shows hidden files to select a requested dotfile', async () => {

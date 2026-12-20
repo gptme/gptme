@@ -54,7 +54,7 @@ describe('parsePathToken', () => {
 
 describe('toWorkspacePath', () => {
   it('splits relative and absolute paths', () => {
-    expect(toWorkspacePath('./a/../b/c.md', [])).toEqual({ dir: 'b', name: 'c.md' });
+    expect(toWorkspacePath('./b//c.md', [])).toEqual({ dir: 'b', name: 'c.md' });
     expect(toWorkspacePath('/ws/a/c.md', ['/ws/'])).toEqual({ dir: 'a', name: 'c.md' });
     for (const path of ['~/ws/c.md', '/home/me/ws/c.md']) {
       expect(toWorkspacePath(path, ['~/ws', '/home/me/ws'])).toEqual({ dir: '', name: 'c.md' });
@@ -63,6 +63,7 @@ describe('toWorkspacePath', () => {
 
   it.each([
     ['../secret.md', ['/ws']],
+    ['link/../report.md', ['/ws']],
     ['/ws/../etc/passwd', ['/ws']],
     ['/ws-other/a.md', ['/ws']],
     ['/etc/passwd', ['/ws']],
