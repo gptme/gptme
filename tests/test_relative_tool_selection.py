@@ -83,6 +83,8 @@ def _inject_default(name: str = NEW_DEFAULT):
 def test_relative_selector_shape():
     assert relative_tool_selector(["+read"]) == "+read"
     assert relative_tool_selector(["-watch"]) == "-watch"
+    assert relative_tool_selector(["-save,-shell"]) == "-save,shell"
+    assert relative_tool_selector(["+read,+browser"]) == "+read,browser"
     assert relative_tool_selector(["+subagent,watch"]) == "+subagent,watch"
     assert relative_tool_selector(["+read", "+browser"]) == "+read,browser"
     assert relative_tool_selector(["-shell", "-watch"]) == "-shell,watch"
@@ -433,6 +435,8 @@ def test_cmd_tools_load_watch_clears_implicit_watch(tmp_path):
         ("+read", "python", True),
         ("-save", "python", True),
         ("+watch", "python", False),
+        ("+wat*", "python", False),
+        ("+w*", "python", False),
         ("-watch", "watch", False),
     ],
 )
@@ -470,6 +474,14 @@ def test_relative_tools_load_preserves_watch_provenance(
     saved = ChatConfig.from_logdir(logdir)
     assert "watch" in (saved.tools or [])
     assert saved.implicit_watch is implicit
+    # Auto-naming later saves this same live object, not the disk copy used by
+    # cmd_tools. It must not restore the old selector or stale watch provenance.
+    assert first.chat._relative_tool_spec is None
+    assert first.chat.tools == saved.tools
+    assert first.chat.implicit_watch is implicit
+    first.chat.name = "named after loading"
+    first.chat.save()
+    assert ChatConfig.from_logdir(logdir).tools == saved.tools
     clear_tools()
     resumed = _setup(tmp_path, None, False)
     assert resumed.chat

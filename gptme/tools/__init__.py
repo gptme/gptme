@@ -611,7 +611,14 @@ def resolve_tool_allowlist_spec(
                 resolved.append(tool)
         if interactive:
             extra = interactive_default_tools(resolved, include_mcp=include_mcp)
-            implicit_watch = "watch" in extra
+            # A glob or hint can explicitly select watch without spelling its
+            # name. Such a match must survive later non-interactive resumes.
+            explicit_watch = any(
+                tool.name == "watch"
+                and tool_matches_allowlist(tool.name, additional_tools, tool.hints)
+                for tool in get_available_tools(include_mcp=include_mcp)
+            )
+            implicit_watch = "watch" in extra and not explicit_watch
             resolved += extra
         return resolved, implicit_watch
     if spec.startswith("-"):

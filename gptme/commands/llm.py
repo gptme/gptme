@@ -208,7 +208,7 @@ def cmd_tools(ctx: CommandContext):
         /tools --all        Show all available tools including unloaded
         /tools load <name>  Load a tool into the current conversation
     """
-    from ..config import ChatConfig  # fmt: skip
+    from ..config import ChatConfig, get_config  # fmt: skip
     from ..llm.models import get_default_model  # fmt: skip
     from ..tools import (  # fmt: skip
         get_available_tools,
@@ -264,6 +264,13 @@ def cmd_tools(ctx: CommandContext):
         if new_tool.name == "watch":
             chat_config.implicit_watch = False
         chat_config.save()
+        # Auto-naming and other later saves use the session's live ChatConfig.
+        # Update it too, or its persistence hint would resurrect the selector.
+        live_chat = get_config().chat
+        if live_chat is not None and live_chat._logdir == ctx.manager.logdir:
+            live_chat.tools = resolved_names.copy()
+            live_chat._relative_tool_spec = None
+            live_chat.implicit_watch = chat_config.implicit_watch
         model = get_default_model()
         if model is None:
             raise ValueError("No model configured")

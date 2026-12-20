@@ -62,12 +62,15 @@ def relative_tool_selector(tools: list[str] | None) -> str | None:
     if len(tools) == 1:
         item = tools[0]
         if item.startswith(("+", "-")):
-            return item
+            prefix = item[0]
+            return prefix + ",".join(
+                part.strip().removeprefix(prefix) for part in item[1:].split(",")
+            )
         return None
     if all(item.startswith("+") for item in tools):
-        return "+" + ",".join(item[1:] for item in tools)
+        return relative_tool_selector(["+" + ",".join(item[1:] for item in tools)])
     if all(item.startswith("-") for item in tools):
-        return "-" + ",".join(item[1:] for item in tools)
+        return relative_tool_selector(["-" + ",".join(item[1:] for item in tools)])
     return None
 
 

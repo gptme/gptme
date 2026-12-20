@@ -3955,8 +3955,38 @@ def test_v2_chat_config_patch_freezes_relative_tool_selector(client: FlaskClient
     assert not any(name.startswith(("+", "-")) for name in saved.tools)
 
 
+@pytest.mark.parametrize("operation", ["create", "patch"])
+@pytest.mark.parametrize("selector", ["-save,-shell", "+read,+save"])
+def test_v2_comma_joined_prefixed_selector(client: FlaskClient, operation, selector):
+    """Raw API lists accept the documented per-name prefixes, too."""
+    from gptme.dirs import get_logs_dir
+
+    convname = f"test-server-v2-{random.randint(0, 1000000)}"
+    payload = {"chat": {"tools": [selector]}}
+    if operation == "create":
+        response = client.put(
+            f"/api/v2/conversations/{convname}",
+            json={"prompt": "Test prompt", "config": payload},
+        )
+    else:
+        convname = create_conversation(client)["conversation_id"]
+        response = client.patch(
+            f"/api/v2/conversations/{convname}/config", json=payload
+        )
+    assert response.status_code == 200, response.get_json()
+    saved = ChatConfig.from_logdir(get_logs_dir() / convname)
+    assert saved.tools is not None
+    if selector.startswith("-"):
+        assert "save" not in saved.tools
+        assert "shell" not in saved.tools
+    else:
+        assert "read" in saved.tools
+        assert "save" in saved.tools
+    assert not any(name.startswith(("+", "-")) for name in saved.tools)
+
+
 @pytest.mark.parametrize("interactive", [False, True])
-@pytest.mark.parametrize("selector", ["+read", "-save", "+watch"])
+@pytest.mark.parametrize("selector", ["+read", "-save", "+watch", "+wat*", "+w*"])
 def test_v2_relative_patch_matches_create_watch_boundary(
     client: FlaskClient, interactive: bool, selector: str
 ):
@@ -3981,8 +4011,9 @@ def test_v2_relative_patch_matches_create_watch_boundary(
     assert response.status_code == 200, response.get_json()
     saved = ChatConfig.from_logdir(get_logs_dir() / convname)
     assert saved.tools == created.tools
-    assert ("watch" in (saved.tools or [])) is (interactive or selector == "+watch")
-    assert saved.implicit_watch is (interactive and selector != "+watch")
+    explicit_watch = selector in ("+watch", "+wat*", "+w*")
+    assert ("watch" in (saved.tools or [])) is (interactive or explicit_watch)
+    assert saved.implicit_watch is (interactive and not explicit_watch)
     assert saved.tools is not None
     # The frozen names must still drop automatic watch on autonomous resume.
     from gptme.config import setup_config_from_cli
@@ -4000,7 +4031,7 @@ def test_v2_relative_patch_matches_create_watch_boundary(
     assert resumed.chat
     clear_tools()
     loaded = init_tools(resumed.chat.tools, interactive=False)
-    assert ("watch" in [tool.name for tool in loaded]) is (selector == "+watch")
+    assert ("watch" in [tool.name for tool in loaded]) is explicit_watch
 
 
 def test_v2_create_invalid_relative_selector_does_not_block_retry(
