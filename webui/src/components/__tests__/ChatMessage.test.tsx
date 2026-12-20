@@ -315,6 +315,123 @@ describe('ChatMessage', () => {
     expect(view.container.querySelector('details')).not.toHaveAttribute('open');
   });
 
+  it('renders a bare plugin call when a following tool result supplies its call_id', async () => {
+    const message$ = observable<Message>({
+      role: 'assistant',
+      content: 'Recorded.\n@feedback-extra(call_plugin_1): {"rating":5}',
+    });
+    const tree = (knownCallIdsKey: string) => (
+      <SettingsProvider>
+        <ChatMessage
+          message$={message$}
+          conversationId={testConversationId}
+          knownCallIdsKey={knownCallIdsKey}
+        />
+      </SettingsProvider>
+    );
+    const view = render(tree(''));
+    // No matching call_id yet: the bare plugin name stays raw prose.
+    expect(view.container).toHaveTextContent('@feedback-extra(call_plugin_1)');
+
+    // The tool result arrives after mount; the prop change must re-render it.
+    view.rerender(tree(JSON.stringify(['call_plugin_1'])));
+    await waitFor(() =>
+      expect(view.container).not.toHaveTextContent('@feedback-extra(call_plugin_1)')
+    );
+    expect(view.container).toHaveTextContent('feedback-extra');
+  });
+
+  it('keeps expanded blocks toggled when a following tool result rewrites a plugin call', async () => {
+    const message$ = observable<Message>({
+      role: 'assistant',
+      content: '@shell(call_1): {"command":"ls -la"}\n@feedback-extra(call_plugin_1): {"rating":5}',
+    });
+    const tree = (knownCallIdsKey: string) => (
+      <SettingsProvider>
+        <ChatMessage
+          message$={message$}
+          conversationId={testConversationId}
+          knownCallIdsKey={knownCallIdsKey}
+        />
+      </SettingsProvider>
+    );
+    const view = render(tree(''));
+    const block = () =>
+      [...view.container.querySelectorAll('details')].find((el) =>
+        el.textContent?.includes('ls -la')
+      );
+    expect(block()).toBeDefined();
+    const toggled = !block()!.open;
+    act(() => {
+      block()!.open = toggled;
+    });
+
+    // The tool result arrives after mount, so the plugin call is rewritten as a
+    // fence. Blocks before it render identically and must keep their state.
+    view.rerender(tree(JSON.stringify(['call_plugin_1'])));
+    await waitFor(() =>
+      expect(view.container).not.toHaveTextContent('@feedback-extra(call_plugin_1)')
+    );
+    expect(block()!.open).toBe(toggled);
+  });
+
+  it('keeps a later block toggled when a plugin call before it is rewritten', async () => {
+    const message$ = observable<Message>({
+      role: 'assistant',
+      content:
+        '@shell(call_1): {"command":"ls -la"}\n' +
+        '@feedback-extra(call_plugin_1): {"rating":5}\n' +
+        '@shell(call_2): {"command":"pwd"}',
+    });
+    const tree = (knownCallIdsKey: string) => (
+      <SettingsProvider>
+        <ChatMessage
+          message$={message$}
+          conversationId={testConversationId}
+          knownCallIdsKey={knownCallIdsKey}
+        />
+      </SettingsProvider>
+    );
+    const view = render(tree(''));
+    const block = (text: string) =>
+      [...view.container.querySelectorAll('details')].find((el) => el.textContent?.includes(text));
+    expect(view.container.querySelectorAll('details')).toHaveLength(2);
+    act(() => {
+      block('pwd')!.open = true;
+    });
+
+    // The tool result for the middle plugin call arrives, so that line is
+    // rewritten as a fence and a new block is inserted before the `pwd` block.
+    view.rerender(tree(JSON.stringify(['call_plugin_1'])));
+    await waitFor(() =>
+      expect(view.container).not.toHaveTextContent('@feedback-extra(call_plugin_1)')
+    );
+    expect(view.container.querySelectorAll('details')).toHaveLength(3);
+    expect(block('pwd')!.open).toBe(true);
+    expect(block('rating')!.open).toBe(false);
+  });
+
+  it('renders existing content exactly once after cancelling an edit', () => {
+    const message$ = observable<Message>({ role: 'user', content: 'original' });
+    const view = renderWithProviders(
+      <ChatMessage
+        message$={message$}
+        conversationId={testConversationId}
+        messageIndex={0}
+        onEdit={jest.fn()}
+      />
+    );
+    expect(view.container.querySelector('.prose')?.textContent).toBe('original');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Edit draft' }), {
+        target: { value: 'discarded draft' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel edit' }));
+      expect(view.container.querySelector('.prose')?.textContent).toBe('original');
+    }
+  });
+
   it('keeps the edit draft open when saving is blocked, then closes after success', async () => {
     const onEdit = jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     const message$ = observable<Message>({ role: 'user', content: 'original' });

@@ -4,6 +4,7 @@ import { measureElement, useVirtualizer } from '@tanstack/react-virtual';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChatMessage, isSystemErrorContent } from './ChatMessage';
+import { followingToolCallIdsKey } from '@/utils/nativeToolCalls';
 import { MergedUserMessage } from './MergedUserMessage';
 import { mergeUserRuns } from '@/utils/messageUtils';
 import { deriveTurnTicks, turnPreview, type TurnTick } from '@/utils/turnMinimap';
@@ -1344,11 +1345,21 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               : undefined;
             const agentName = conversation$.data.agent?.name?.peek();
             const agentColor = conversation$.data.agent?.color?.peek();
+            // Bare plugin tool names are recognized by matching a following
+            // tool-result `call_id`. Peek (not get) so this stays a structural
+            // read; the parent re-renders when the log grows. Pass the
+            // serialized key, not a Set, so `memo(ChatMessage)` keeps skipping
+            // unchanged rows.
+            const knownCallIdsKey = followingToolCallIdsKey(
+              (conversation$.data.log.peek() ?? []) as Message[],
+              index + 1
+            );
             const messageProps = {
               previousMessage$,
               nextMessage$,
               nextLogMessage$,
               messagesAfterNextLog$,
+              knownCallIdsKey,
               conversationId,
               serverId,
               agentAvatarUrl,
