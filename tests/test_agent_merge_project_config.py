@@ -303,6 +303,21 @@ def test_clear_survives_chained_merge_onto_code_built_config():
     assert merged.agent is not None and merged.agent.name == "A"
 
 
+def test_code_built_section_inserted_into_empty_base_keeps_metadata():
+    """A code-built agent added where the base has none records its keys."""
+    a = ProjectConfig.from_dict({}).merge(
+        ProjectConfig(agent=AgentConfig(name="A", avatar="custom.png"))
+    )
+    b = a.merge(ProjectConfig.from_dict({"agent": {"name": "B"}}))
+    assert b.agent is not None and b.agent.avatar == "custom.png"
+
+    template = ProjectConfig(agent=AgentConfig(name="T", avatar="template.png"))
+    applied = template.merge(b)
+    assert applied.agent is not None
+    assert applied.agent.name == "B"
+    assert applied.agent.avatar == "custom.png"
+
+
 def test_explicit_empty_mcp_servers_clears_template_servers(tmp_path: Path):
     (tmp_path / "gptme.toml").write_text(MCP_TEMPLATE_TOML)
     payload = {"agent": {"name": "X"}, "mcp": {"servers": []}}

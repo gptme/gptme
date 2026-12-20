@@ -1064,6 +1064,13 @@ def _layer(
     it differs from its default. ``touched`` collects the keys that applied.
     """
     if base is None or override is None:
+        if base is None and declared is None:
+            # A code-built section inserted where the base has none: record its
+            # non-default keys so a later merge still sees them as set.
+            implicit: dict[str, frozenset[str]] = {}
+            _implicit_keys(override, path, implicit)
+            for key_path, implicit_set in implicit.items():
+                touched.setdefault(key_path, set()).update(implicit_set)
         return override
     if isinstance(base, dict) and isinstance(override, dict):
         return _layer_dict(base, override)
