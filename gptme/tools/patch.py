@@ -153,7 +153,9 @@ class Patch:
             return new_content
 
         # Fallback: try relaxed matching (treat whitespace-only lines as equivalent)
-        match_span = self._find_relaxed_match(content)
+        # Use the last exact-match candidate so a retry-normalized ORIGINAL is
+        # compared in the same line-ending form.
+        match_span = self._find_relaxed_match(content, chunk)
         if match_span is None:
             # if original chunk not found, include file contents in error for fast recovery
             file_contents = (
@@ -175,14 +177,18 @@ class Patch:
             )
         return new_content
 
-    def _find_relaxed_match(self, content: str) -> tuple[int, int] | None:
+    def _find_relaxed_match(
+        self, content: str, original: str | None = None
+    ) -> tuple[int, int] | None:
         """
         Find a match for self.original in content using relaxed whitespace matching.
         Returns the (start, end) character span of the matched lines in content,
         or None if no match found.
         Treats lines with only whitespace as equivalent regardless of whitespace content.
         """
-        original_lines = self.original.splitlines(keepends=True)
+        if original is None:
+            original = self.original
+        original_lines = original.splitlines(keepends=True)
         content_lines = content.splitlines(keepends=True)
 
         # Slide a window through content looking for matches

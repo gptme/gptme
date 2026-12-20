@@ -217,3 +217,16 @@ def test_the_inner_crlf_retry_keeps_a_lone_cr_as_content():
     patch = "<<<<<<< ORIGINAL\nalpha\rbeta\r\ngamma\n=======\ndone\n>>>>>>> UPDATED\n"
 
     assert apply(patch, content) == "done\n"
+
+
+def test_a_crlf_original_with_a_whitespace_line_matches_relaxed():
+    # The exact retry normalizes ORIGINAL, but the relaxed whitespace fallback
+    # used to compare self.original raw, so every CRLF line mismatched. An LF
+    # ORIGINAL of a\n\nb matches the whitespace-only line; the same text
+    # pasted with CRLF before an LF divider must match it too.
+    content = "a\n    \nb"
+    lf_patch = "<<<<<<< ORIGINAL\na\n\nb\n=======\nnew\n>>>>>>> UPDATED\n"
+    crlf_patch = "<<<<<<< ORIGINAL\na\r\n\r\nb\r\n=======\nnew\n>>>>>>> UPDATED\n"
+
+    assert apply(lf_patch, content) == "new"
+    assert apply(crlf_patch, content) == "new"
