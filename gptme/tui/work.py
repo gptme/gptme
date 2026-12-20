@@ -77,13 +77,19 @@ def viewed_path(logdir: Path) -> Path:
     return logdir / VIEWED_FILENAME
 
 
-def load_viewed(logdir: Path | None) -> set[WorkKey]:
+def load_viewed(logdir: Path | None, *, strict_io: bool = False) -> set[WorkKey]:
     if logdir is None:
         return set()
     path = viewed_path(logdir)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+    except FileNotFoundError:
+        return set()
+    except OSError:
+        if strict_io:
+            raise
+        return set()
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return set()
     if not isinstance(raw, list):
         return set()
@@ -117,7 +123,7 @@ def save_viewed(logdir: Path | None, viewed: set[WorkKey]) -> bool:
         # Merge inside the shared cross-process gate: two TUIs can both have
         # stale in-memory sets. The gate also excludes conversation deletion.
         with conversation_lifecycle_lock(logdir):
-            merged = viewed | load_viewed(logdir)
+            merged = viewed | load_viewed(logdir, strict_io=True)
             payload = [
                 [branch, run_id, started_at, status]
                 for stored_log, branch, run_id, started_at, status in sorted(

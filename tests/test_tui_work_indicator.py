@@ -150,7 +150,18 @@ def test_concurrent_viewed_saves_keep_both_markers(
         replace(src, dst)
 
     def second_save() -> bool:
-        second_started.set()
+        from gptme.logmanager.locking import conversation_lifecycle_lock
+
+        try:
+            # Prove the first save holds the real cross-process gate before
+            # releasing it. Removing the lock must fail, not depend on timing.
+            with (
+                pytest.raises(OSError, match=r"\[Errno (11|13|36)\]"),
+                conversation_lifecycle_lock(tmp_path, blocking=False),
+            ):
+                pass
+        finally:
+            second_started.set()
         return save_viewed(tmp_path, {second})
 
     monkeypatch.setattr("gptme.tui.work.os.replace", paused_replace)
@@ -168,6 +179,35 @@ def test_concurrent_viewed_saves_keep_both_markers(
     assert load_viewed(tmp_path) == {first, second}
     assert len(set(sources)) == 2
     assert all(not src.exists() for src in sources)
+
+
+def test_save_viewed_read_error_preserves_unreadable_markers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = work_key(
+        tmp_path,
+        "main",
+        SimpleNamespace(run_id="first", started_at=1, status="success"),
+    )
+    second = work_key(
+        tmp_path,
+        "main",
+        SimpleNamespace(run_id="second", started_at=2, status="success"),
+    )
+    assert save_viewed(tmp_path, {first})
+    marker = tmp_path / "tui-work-viewed.json"
+    original = marker.read_bytes()
+    read_text = Path.read_text
+
+    def unreadable(path: Path, encoding: str | None = None) -> str:
+        if path == marker:
+            raise PermissionError("unreadable markers")
+        return read_text(path, encoding=encoding)
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+    assert load_viewed(tmp_path) == set()  # TUI startup still tolerates it.
+    assert save_viewed(tmp_path, {second}) is False
+    assert marker.read_bytes() == original
 
 
 @pytest.mark.parametrize("failure", ["create", "replace", "lock"])
