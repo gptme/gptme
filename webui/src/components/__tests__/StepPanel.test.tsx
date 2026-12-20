@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { StepPanel, countLines } from '../StepPanel';
+import { StepPanel, countLines, previewLanguageForToolBlock } from '../StepPanel';
 import { conversations$ } from '@/stores/conversations';
 import {
   openStepInPanel,
@@ -93,6 +93,35 @@ describe('StepPanel', () => {
     );
     await user.click(screen.getByRole('button', { name: 'Copy output' }));
     expect(writeText).toHaveBeenCalledWith(text);
+  });
+
+  it('previews a saved HTML file instead of showing only its source (gptme/gptme#6581)', () => {
+    selectedToolBlock$.set({
+      conversationId: 'c1',
+      blockIndex: 0,
+      lang: 'save game_of_life.html',
+      text: '<h1>Life</h1>',
+    });
+    render(<StepPanel conversationId="c1" />);
+
+    expect(screen.getByRole('tab', { name: /preview/i })).toHaveAttribute('aria-selected', 'true');
+    const frame = screen.getByTitle('HTML Preview');
+    expect(frame.getAttribute('sandbox')).toBe('');
+    expect(frame.getAttribute('srcdoc')).toContain('<h1>Life</h1>');
+  });
+
+  it.each([
+    ['save report.md', 'md'],
+    ['save page.HTML', 'HTML'],
+    ['markdown', 'markdown'],
+    ['html', 'html'],
+    ['patch page.html', null],
+    ['append notes.md', null],
+    ['save script.py', null],
+    ['result', null],
+    ['tool-call read', null],
+  ])('previewLanguageForToolBlock(%j) is %j', (lang, expected) => {
+    expect(previewLanguageForToolBlock(lang)).toBe(expected);
   });
 
   it('shows an empty state when nothing is selected', () => {

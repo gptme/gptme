@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { ChatMessage } from './ChatMessage';
 import { CodeDisplay } from './CodeDisplay';
+import { PreviewTabs, previewKindFor } from './PreviewTabs';
 import { ToolPreview } from './ToolPreview';
 import { followingToolCallIdsKey } from '@/utils/nativeToolCalls';
 import type { Message } from '@/types/conversation';
@@ -24,6 +25,19 @@ import type { Message } from '@/types/conversation';
 export function countLines(text: string | undefined): number {
   if (!text) return 0;
   return text.replace(/\n$/, '').split('\n').length;
+}
+
+/**
+ * The preview language for a tool block that holds a whole markdown or HTML
+ * document: a bare `md`/`html` fence or a `save <file>.html` block. `patch` and
+ * `append` blocks hold diffs and fragments, so they stay code.
+ */
+export function previewLanguageForToolBlock(lang: string): string | null {
+  const [command, ...rest] = lang.trim().split(/\s+/);
+  if (rest.length === 0) return previewKindFor(command) ? command : null;
+  if (command !== 'save') return null;
+  const ext = rest.join(' ').split('.').pop();
+  return previewKindFor(ext) ? ext! : null;
 }
 
 interface Props {
@@ -72,6 +86,18 @@ export const StepPanel: FC<Props> = () => {
 
   if (toolBlock) {
     const lineCount = countLines(toolBlock.text);
+    const previewLanguage =
+      !toolBlock.toolUse && toolBlock.text ? previewLanguageForToolBlock(toolBlock.lang) : null;
+    if (previewLanguage) {
+      return (
+        <div className="flex h-full min-h-0 flex-col" data-testid="step-panel">
+          {header(`Tool output — ${toolBlock.lang}`)}
+          <div className="flex min-h-0 flex-1 flex-col" data-testid="step-panel-tool-block">
+            <PreviewTabs variant="panel" content={toolBlock.text} language={previewLanguage} />
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="flex h-full min-h-0 flex-col" data-testid="step-panel">
         {header(toolBlock.lang ? `Tool output — ${toolBlock.lang}` : 'Tool output')}

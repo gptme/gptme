@@ -41,7 +41,7 @@ describe('TabbedCodeBlock HTML preview', () => {
 
   it('opens as a static preview with an empty sandbox', () => {
     render(block(HTML));
-    fireEvent.click(screen.getByRole('button', { name: /preview/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /preview/i }));
 
     expect(frame().getAttribute('sandbox')).toBe('');
     expect(frame().getAttribute('srcdoc')).toContain('Content-Security-Policy');
@@ -49,7 +49,7 @@ describe('TabbedCodeBlock HTML preview', () => {
 
   it('runs scripts only after the explicit click, and asks again for new content', () => {
     const { rerender } = render(block(HTML));
-    fireEvent.click(screen.getByRole('button', { name: /preview/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /preview/i }));
     fireEvent.click(runButton()!);
 
     expect(frame().getAttribute('sandbox')).toBe('allow-scripts');
@@ -72,7 +72,7 @@ describe('TabbedCodeBlock markdown preview nested fences', () => {
         code={document.createElement('code')}
       />
     );
-    fireEvent.click(screen.getByRole('button', { name: /preview/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /preview/i }));
     const preview = container.querySelector('.preview-content');
     await waitFor(() => expect(preview).toHaveTextContent('After the report.'));
     expect(preview!.querySelectorAll('pre')).toHaveLength(1);
@@ -96,7 +96,7 @@ describe('TabbedCodeBlock markdown preview nested fences', () => {
         smd.parser_write(parser, processNestedCodeBlocks(message).processedContent);
         smd.parser_end(parser);
       });
-      fireEvent.click(screen.getByRole('button', { name: /preview/i }));
+      fireEvent.click(screen.getByRole('tab', { name: /preview/i }));
 
       const preview = container.querySelector('.preview-content');
       await waitFor(() => expect(preview).toHaveTextContent('After the report.'));
@@ -128,7 +128,7 @@ describe('TabbedCodeBlock preview height cap', () => {
       code={document.createElement('code')}
     />
   );
-  const openPreview = () => fireEvent.click(screen.getByRole('button', { name: /preview/i }));
+  const openPreview = () => fireEvent.click(screen.getByRole('tab', { name: /preview/i }));
 
   it('gives a short markdown preview no toggle, fade or bottom padding', () => {
     const { container } = render(mdBlock(markdown(3)));
