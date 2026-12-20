@@ -13,6 +13,7 @@ from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+from ._credential_budget import budgeted_reading
 from ._credential_captured_stdin import (
     _herestring_offsets,
     _names_new_descriptor,
@@ -30,6 +31,7 @@ from ._credential_shells import (
     fish_command_words,
     fish_set_prints,
 )
+from ._credential_sudo import without_sudo_assignments
 from ._credential_words import _glued_descriptors, _hoisted_words, _split_words
 
 if TYPE_CHECKING:
@@ -58,6 +60,10 @@ _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
 # It never begins with another letter.
 _TIMEOUT_DURATION = re.compile(r"(?:\+?[.0-9][0-9A-Za-z.]*|inf(?:inity)?)")
 _REASON = "Credential output blocked: shell tracing or variable-value dump."
+_BUDGET_REASON = (
+    "Credential output blocked: this command has too many nested shells to "
+    "check. Split it into smaller commands."
+)
 _UNKNOWN_OPTION_REASON = (
     "Credential output blocked: cannot tell what a command runner would run "
     "(unknown option or ambiguous long option). Spell the option out."
@@ -1815,6 +1821,7 @@ def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
     return credential_output_reason(" ".join(parts), depth + 1, shell=shell)
 
 
+@budgeted_reading(_BUDGET_REASON)
 def credential_output_reason(
     command: str, depth: int = 0, shell: str = "bash", piped: bool = False
 ) -> str | None:
@@ -1843,6 +1850,14 @@ def credential_output_reason(
         if reason := credential_output_reason(plain.decode(), depth + 1, shell, piped):
             return reason
     root = _parse_bash(source)
+    plain = without_sudo_assignments(root, source, _wrapper_command_index)
+    if plain != source:
+        # The stripped reading is an alternative parse of this same command,
+        # not a deeper one: dropping a `VAR=value` operand adds no nesting, so
+        # charging it to the depth budget would refuse benign `sudo A=1 sh -c`
+        # chains at half the nesting the guard allows.
+        if reason := credential_output_reason(plain.decode(), depth, shell, piped):
+            return reason
     pending = [(root, piped)]
     # Statements whose redirect tree-sitter hoisted above the command it feeds.
     redirected: dict[tuple[int, int, str], list[Node]] = {}
