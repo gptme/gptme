@@ -124,7 +124,11 @@ _WRAPPER_VALUE_OPTIONS: dict[str, set[str]] = {
     "command": set(),
     "builtin": set(),
     "exec": {"-a"},
-    "sudo": {"-C", "-D", "-g", "-h", "-p", "-R", "-r", "-T", "-t", "-U", "-u"},
+    # -a (BSD auth type) and -c (login class) exist only on BSD-auth builds.
+    "sudo": {
+        *("-a", "-C", "-c", "-D", "-g", "-h", "-p", "-R", "-r", "-T", "-t"),
+        *("-U", "-u"),
+    },
     # GNU time: -f/--format and -o/--output take a value.
     "time": {"-f", "-o"},
     "nohup": set(),
@@ -139,7 +143,7 @@ _WRAPPER_VALUE_OPTIONS: dict[str, set[str]] = {
     "ionice": {"-c", "-n", "-P", "-u"},
     "taskset": {"-c"},
     "flock": {"-w", "-E"},
-    "doas": {"-u", "-C"},
+    "doas": {"-a", "-u", "-C"},
     # `busybox APPLET ...` runs the applet (`busybox sh`, `busybox env`).
     "busybox": set(),
     # util-linux `unshare [options] [program]`: only -R/-w/-S/-G/-l take a value
