@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
@@ -29,6 +30,7 @@ def test_reader_reach_keeps_home_workspace_exemption(
 def test_hook_without_workspace_does_not_exempt_shell_cwd(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: bool
 ) -> None:
+    from gptme.tools.shell import ShellSession
     from gptme.util import workspace as ws
 
     home = tmp_path / "home"
@@ -42,20 +44,21 @@ def test_hook_without_workspace_does_not_exempt_shell_cwd(
     monkeypatch.setattr(secret_path, "_SECRET_ABS_PREFIXES", (str(home) + "/",))
     monkeypatch.chdir(project)
     shell = SimpleNamespace(_cwd=str(home), get_cwd=lambda: home)
-    tokens = [
-        (ws._workspace_cwd, ws._workspace_cwd.set(str(project) if session else None)),
-        (ws._sandbox_root, ws._sandbox_root.set(str(project) if session else None)),
-        (ws._workspace_override, ws._workspace_override.set(None)),
-        (ws._shell_var, ws._shell_var.set(shell)),
-    ]
+    workspace_token = ws._workspace_cwd.set(str(project) if session else None)
+    root_token = ws._sandbox_root.set(str(project) if session else None)
+    override_token = ws._workspace_override.set(None)
+    shell_token = ws._shell_var.set(cast(ShellSession, shell))
     try:
         result = guardrail_hook(ToolUse("shell", [], f"cat {private}"))
         assert result is not None
         assert result.action.value == "skip"
+        assert result.message is not None
         assert "Secret path access blocked" in result.message
     finally:
-        for var, token in reversed(tokens):
-            var.reset(token)
+        ws._shell_var.reset(shell_token)
+        ws._workspace_override.reset(override_token)
+        ws._sandbox_root.reset(root_token)
+        ws._workspace_cwd.reset(workspace_token)
 
 
 @pytest.mark.parametrize(
