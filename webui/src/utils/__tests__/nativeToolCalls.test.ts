@@ -1,4 +1,4 @@
-import { nativeToolCalls, renderNativeToolCalls } from '../nativeToolCalls';
+import { followingToolCallIds, nativeToolCalls, renderNativeToolCalls } from '../nativeToolCalls';
 import { parseToolCalls, getToolSummary } from '../toolCallParser';
 
 describe('native tool transcripts', () => {
@@ -98,5 +98,26 @@ describe('native tool transcripts', () => {
     const text = '@save(call_1): {"path":"/tmp/x","content":"```python\\nx=1\\n```"}';
     expect(renderNativeToolCalls(text)).toContain('````tool-call save');
     expect(parseToolCalls(text)[0].kwargs?.path).toBe('/tmp/x');
+  });
+
+  it('recognizes plugin tool names without a dot or slash when call_id matches a tool result', () => {
+    const pluginCall = '@feedback-extra(call_plugin_1): {"rating":5}';
+    const proseMention = '@mention(bob): {"text":"hi"}';
+    const callIds = followingToolCallIds([
+      { role: 'system', call_id: 'call_plugin_1' },
+      { role: 'assistant', call_id: 'bob' },
+    ]);
+    expect(callIds).toEqual(new Set(['call_plugin_1']));
+
+    // Without matching call_id, unknown bare names stay prose.
+    expect(nativeToolCalls(pluginCall)).toEqual([]);
+    // With matching call_id, the plugin tool renders as a tool-call block.
+    expect(nativeToolCalls(pluginCall, callIds).map((c) => c.tool)).toEqual(['feedback-extra']);
+    expect(renderNativeToolCalls(pluginCall, false, callIds)).toContain(
+      '```tool-call feedback-extra\n{"rating":5}\n```'
+    );
+    // Prose mentions remain untouched even when callIds is provided.
+    expect(nativeToolCalls(proseMention, callIds)).toEqual([]);
+    expect(renderNativeToolCalls(proseMention, false, callIds)).toBe(proseMention);
   });
 });

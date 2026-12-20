@@ -22,7 +22,7 @@ import * as smd from '@/utils/smd';
 import { customRenderer, type CustomRenderer } from '@/utils/markdownRenderer';
 import { attachToolBlockPanelOpener } from '@/utils/toolBlockPanel';
 import { processNestedCodeBlocks } from '@/utils/markdownUtils';
-import { renderNativeToolCalls } from '@/utils/nativeToolCalls';
+import { followingToolCallIds, renderNativeToolCalls } from '@/utils/nativeToolCalls';
 import {
   Clipboard,
   Check,
@@ -352,9 +352,14 @@ const ChatMessageComponent: FC<Props> = ({
       // Write existing content to the new parser (handles re-mount after edit mode)
       const message = message$.peek();
       if (!message) return;
+      const knownCallIds = followingToolCallIds([
+        nextLogMessage$?.peek(),
+        ...(messagesAfterNextLog$?.peek() ?? []),
+      ]);
       const existingContent = renderNativeToolCalls(
         message$.content.peek() || '',
-        'isComplete' in message && !message.isComplete
+        'isComplete' in message && !message.isComplete,
+        knownCallIds
       );
       if (existingContent) {
         previousContent$.set('');
@@ -379,13 +384,19 @@ const ChatMessageComponent: FC<Props> = ({
   // Send any new content to the parser
   const previousContent$ = useObservable('');
   const previousProcessed$ = useObservable('');
-  useObserveEffect(message$.content, ({ value }) => {
+  useObserveEffect(() => {
+    const value = message$.content.get();
     const message = message$.peek();
     if (!message) return;
+    const knownCallIds = followingToolCallIds([
+      nextLogMessage$?.get(),
+      ...(messagesAfterNextLog$?.get() ?? []),
+    ]);
     const previousContent = previousContent$.get();
     const content = renderNativeToolCalls(
       value || '',
-      'isComplete' in message && !message.isComplete
+      'isComplete' in message && !message.isComplete,
+      knownCallIds
     );
 
     // smd sees the nested-fence-widened text (gptme convention). Widening can
