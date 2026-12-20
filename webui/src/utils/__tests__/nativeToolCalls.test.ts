@@ -110,6 +110,32 @@ describe('native tool transcripts', () => {
     }
   );
 
+  it.each([
+    '{"items": ["line1\nline2" "next"]}',
+    '{"items": [{"value": 1} {"value": 2}]}',
+    '{"items": [1 true]}',
+    '{"items": [1-2]}',
+    '{"items": [1.2.3]}',
+    '{"items": [1e+]}',
+  ])('does not invent array boundaries or numeric values: %s', (json) => {
+    const text = `@feedback(call_1): ${json}`;
+    expect(nativeToolCalls(text)[0]).toMatchObject({ complete: true, json });
+    expect(parseToolCalls(text)).toEqual([]);
+    expect(renderNativeToolCalls(text)).toContain(json);
+  });
+
+  it('repairs nested object members without changing array elements or escapes', () => {
+    const text =
+      '@feedback(call_1): {"items": [{"message": "line1\nline2" "count": -1.5e+2}, {"text": "echo ,}\\\\end\\"" "ok": true,}], "done": null}';
+    expect(parseToolCalls(text)[0].kwargs).toEqual({
+      items: [
+        { message: 'line1\nline2', count: -150 },
+        { text: 'echo ,}\\end"', ok: true },
+      ],
+      done: null,
+    });
+  });
+
   it('repairs brace-complete native JSON the way the server does', () => {
     const missingComma = '@shell(call_1): {"command": "echo hi" "background": true}';
     expect(parseToolCalls(missingComma)[0].kwargs).toEqual({

@@ -113,19 +113,6 @@ function isJsonWs(ch: string): boolean {
   return ch === ' ' || ch === '\n' || ch === '\r' || ch === '\t';
 }
 
-function startsValue(ch: string): boolean {
-  return (
-    ch === '"' ||
-    ch === '{' ||
-    ch === '[' ||
-    ch === '-' ||
-    (ch >= '0' && ch <= '9') ||
-    ch === 't' ||
-    ch === 'f' ||
-    ch === 'n'
-  );
-}
-
 /**
  * Conservative repairs for the cases gptme's json_repair already accepts.
  * Structural edits stay outside strings so a value like `"echo ,}"` is unchanged.
@@ -135,6 +122,7 @@ function repairNativeJson(text: string): string | null {
   let inString = false;
   let escaped = false;
   let pendingValue = false;
+  const containers: string[] = [];
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (inString) {
@@ -191,11 +179,21 @@ function repairNativeJson(text: string): string | null {
       continue;
     }
     if (ch === '}' || ch === ']') {
+      if (containers.pop() !== (ch === '}' ? '{' : '[')) return null;
       out += ch;
       pendingValue = true;
       continue;
     }
-    if (pendingValue && startsValue(ch)) {
+    if (pendingValue) {
+      // Only a quoted object key followed by ':' identifies a missing comma
+      // unambiguously. Never invent boundaries between array elements.
+      if (
+        containers[containers.length - 1] !== '{' ||
+        !isJsonWs(text[i - 1]) ||
+        !/^"(?:[^"\\]|\\.)*"\s*:/.test(text.slice(i))
+      ) {
+        return null;
+      }
       out += ',';
       pendingValue = false;
     }
@@ -205,28 +203,24 @@ function repairNativeJson(text: string): string | null {
       continue;
     }
     if (ch === '{' || ch === '[') {
+      containers.push(ch);
       out += ch;
       pendingValue = false;
       continue;
     }
-    out += ch;
-    if (ch === 't' || ch === 'f' || ch === 'n') {
-      while (i + 1 < text.length && text[i + 1] >= 'a' && text[i + 1] <= 'z') {
-        i++;
-        out += text[i];
-      }
-      pendingValue = true;
-      continue;
+    // Copy only complete JSON scalar tokens. Invalid signs, decimal points,
+    // exponents and unquoted text must remain raw, not become new values.
+    let end = i;
+    while (end < text.length && !isJsonWs(text[end]) && !',}]'.includes(text[end])) end++;
+    const token = text.slice(i, end);
+    if (!/^(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)$/.test(token)) {
+      return null;
     }
-    if (ch === '-' || (ch >= '0' && ch <= '9')) {
-      while (i + 1 < text.length && /[0-9.eE+-]/.test(text[i + 1])) {
-        i++;
-        out += text[i];
-      }
-      pendingValue = true;
-    }
+    out += token;
+    i = end - 1;
+    pendingValue = true;
   }
-  return out;
+  return containers.length === 0 && !inString ? out : null;
 }
 
 /**

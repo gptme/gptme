@@ -641,8 +641,17 @@ describe('shared historical tool previews', () => {
     expect(div.textContent).toContain('{"command":"echo');
   });
 
-  it.each(['{"items": ["fix "null" check"]}', '{"items": ["wait "5" s"]}'])(
-    'keeps ambiguous inner quotes visible without a preview: %s',
+  it.each([
+    '{"items": ["fix "null" check"]}',
+    '{"items": ["wait "5" s"]}',
+    '{"items": ["line1\nline2" "next"]}',
+    '{"items": [{"value": 1} {"value": 2}]}',
+    '{"items": [1 true]}',
+    '{"items": [1-2]}',
+    '{"items": [1.2.3]}',
+    '{"items": [1e+]}',
+  ])(
+    'keeps ambiguous boundaries and malformed tokens visible without a preview: %s',
     async (json) => {
       const div = document.createElement('div');
       const parser = smd.parser(customRenderer(div, false, true));
