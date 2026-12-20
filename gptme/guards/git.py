@@ -451,6 +451,10 @@ def _git_invocation(
         # inside its .git too); --work-tree only adds the tree it touches.
         if git_dir is not None:
             targets.append(_resolve(git_dir, repo))
+            if work_tree is None:
+                # Explicit metadata without a work tree makes cwd the tree
+                # by default; core.worktree may override it. Check both.
+                targets.append(repo)
         else:
             targets.append(repo)
         if work_tree is not None:
@@ -968,7 +972,14 @@ def detect(
         in_pipeline = previous == "|" or separator == "|"
         backgrounded = separator == "&"
         previous = separator
+        privilege_wrapper = any(
+            os.path.basename(word) in ("sudo", "doas") for word in argv
+        )
         argv, prefix_env, chdirs, unset, clear = _strip_wrappers(argv)
+        if privilege_wrapper and (env_state or any(k in _REPO_ENV for k in prefix_env)):
+            # Environment preservation is sudoers/doas-policy dependent.
+            # Neither inherited nor stripped repo vars are a verified target.
+            unverifiable = True
         if any(_unresolvable(name) for name in unset) or any(
             k in _REPO_ENV and _unresolvable(v) for k, v in prefix_env.items()
         ):

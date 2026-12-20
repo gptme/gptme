@@ -420,7 +420,7 @@ def test_quoted_option_paths_with_spaces(tmp_path):
 def test_git_dir_option_targets_that_repo():
     assert detect(f"git --git-dir={SHARED}/.git stash drop", cwd=OTHER) is not None
     assert detect(f"git --git-dir {SHARED}/.git reset --hard", cwd=OTHER) is not None
-    assert detect(f"git --git-dir={OTHER}/.git reset --hard", cwd=SHARED) is None
+    assert detect(f"git --git-dir={OTHER}/.git reset --hard", cwd=SHARED) is not None
 
 
 @pytest.mark.parametrize(
@@ -492,7 +492,11 @@ def test_commit_parent_pathspec_is_broad_from_a_subdirectory(tmp_path: Path) -> 
 )
 def test_finished_elif_chain_does_not_taint_later_export(branches: str) -> None:
     assert (
-        detect(f"{branches}; export GIT_DIR=/repo/other/.git; git reset --hard", SHARED)
+        detect(
+            f"{branches}; export GIT_DIR=/repo/other/.git; "
+            "export GIT_WORK_TREE=/repo/other; git reset --hard",
+            SHARED,
+        )
         is None
     )
 
@@ -1048,7 +1052,7 @@ def test_inherited_repo_variable_still_applies_when_not_removed():
     found = git.detect(
         "env -u PAGER git reset --hard",
         SHARED,
-        env={"GIT_DIR": f"{OTHER}/.git"},
+        env={"GIT_DIR": f"{OTHER}/.git", "GIT_WORK_TREE": str(OTHER)},
         shared_checkout=lambda p: SHARED in (p, *p.parents),
         stash_stack_shared=lambda p: False,
         autostash=lambda p, sub: False,
@@ -1059,7 +1063,7 @@ def test_inherited_repo_variable_still_applies_when_not_removed():
     found = git.detect(
         "(unset GIT_DIR); git reset --hard",
         SHARED,
-        env={"GIT_DIR": f"{OTHER}/.git"},
+        env={"GIT_DIR": f"{OTHER}/.git", "GIT_WORK_TREE": str(OTHER)},
         shared_checkout=lambda p: SHARED in (p, *p.parents),
         stash_stack_shared=lambda p: False,
         autostash=lambda p, sub: False,
@@ -1168,7 +1172,9 @@ def test_conditional_or_pipeline_export_is_unverifiable(command):
 
 
 def test_unconditional_export_still_moves_the_repository():
-    assert detect("export GIT_DIR=/repo/other/.git; git reset --hard", SHARED) is None
+    assert (
+        detect("export GIT_DIR=/repo/other/.git; git reset --hard", SHARED) is not None
+    )
 
 
 @pytest.mark.parametrize(
@@ -1304,6 +1310,18 @@ def test_in_command_commit_respects_global_broad_staging_setting(
         f" && git -C {new} add -A"
     )
     assert (git.detect(command, tmp_path) is None) is enabled
+
+
+@pytest.mark.parametrize("wrapper", ["sudo", "doas"])
+def test_privilege_wrapper_repo_environment_is_unverifiable(wrapper: str) -> None:
+    found = git.detect(
+        f"export GIT_DIR={OTHER}/.git; export GIT_WORK_TREE={OTHER}; {wrapper} git restore .",
+        SHARED,
+        shared_checkout=lambda p: p == SHARED,
+        stash_stack_shared=lambda p: False,
+        broad_staging=lambda p: False,
+    )
+    assert found is not None
 
 
 def test_separate_git_dir_marker_recognized(tmp_path: Path) -> None:
