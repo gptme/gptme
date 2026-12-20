@@ -92,7 +92,10 @@ def display_name_from_id(conv_id: str) -> str:
     ``2026-12-19-dancing-blue-walrus`` becomes ``Dancing Blue Walrus``. IDs that
     weren't generated (chosen names, old ``chat-<timestamp>`` IDs) are unchanged.
     """
-    match = re.fullmatch(r"\d{4}-\d{2}-\d{2}-([a-z]+-[a-z]+-[a-z]+)(-\d+)?", conv_id)
+    match = re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}-([a-z]+-[a-z]+-[a-z]+)(?:-[a-f0-9]{32})?(-\d+)?",
+        conv_id,
+    )
     if not match or not is_generated_name(match[1]):
         return conv_id
     return (match[1] + (match[2] or "")).replace("-", " ").title()

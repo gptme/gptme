@@ -14,8 +14,8 @@ const NOUNS =
   );
 
 /**
- * IDs the server has listed, plus those generated here. The names repeat within
- * a day (about 5,000 combinations), and the server refuses an ID that exists.
+ * IDs the server has listed, plus those generated here. Reserve locally too,
+ * while the UUID suffix makes independent clients' word choices safe to repeat.
  */
 const seenIds = new Set<string>();
 
@@ -25,10 +25,12 @@ export function rememberConversationIds(ids: Iterable<string>): void {
 
 const pick = (words: string[]): string => words[Math.floor(Math.random() * words.length)];
 
-/** New conversation ID in the CLI's format: `YYYY-MM-DD-verb-adjective-noun` (UTC date). */
+/** CLI-style words and UTC date, with a UUID to avoid cross-client collisions. */
 export function generateConversationId(): string {
   const date = new Date().toISOString().slice(0, 10);
-  const base = `${date}-${pick(ACTIONS)}-${pick(ADJECTIVES)}-${pick(NOUNS)}`;
+  // A tab's listing cannot know about IDs just created by other clients. Keep
+  // navigation immediate without depending on the small word namespace alone.
+  const base = `${date}-${pick(ACTIONS)}-${pick(ADJECTIVES)}-${pick(NOUNS)}-${crypto.randomUUID().replace(/-/g, '')}`;
   let id = base;
   for (let n = 2; seenIds.has(id); n++) id = `${base}-${n}`;
   seenIds.add(id);
@@ -41,7 +43,9 @@ export function generateConversationId(): string {
  * Other IDs are unchanged. Same rule as `display_name_from_id` on the server.
  */
 export function displayNameFromId(id: string): string {
-  const match = id.match(/^\d{4}-\d{2}-\d{2}-([a-z]+)-([a-z]+)-([a-z]+)(?:-(\d+))?$/);
+  const match = id.match(
+    /^\d{4}-\d{2}-\d{2}-([a-z]+)-([a-z]+)-([a-z]+)(?:-[a-f0-9]{32})?(?:-(\d+))?$/
+  );
   if (!match) return id;
   const [, action, adjective, noun, suffix] = match;
   if (!ACTIONS.includes(action) || !ADJECTIVES.includes(adjective) || !NOUNS.includes(noun)) {

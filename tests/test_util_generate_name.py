@@ -91,6 +91,10 @@ def test_word_lists_nonempty():
     [
         ("2026-12-19-dancing-blue-walrus", "Dancing Blue Walrus"),
         ("2026-12-19-dancing-blue-walrus-2", "Dancing Blue Walrus 2"),
+        (
+            "2026-12-19-dancing-blue-walrus-0123456789ab4cde8f0123456789abcd",
+            "Dancing Blue Walrus",
+        ),
         # Chosen names and the webui's old IDs are shown as they are.
         ("2026-12-19-fix-login-bug", "2026-12-19-fix-login-bug"),
         ("chat-2026-12-19T19-54-14-013Z", "chat-2026-12-19T19-54-14-013Z"),
