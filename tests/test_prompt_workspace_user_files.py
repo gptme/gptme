@@ -118,3 +118,33 @@ def test_prompt_workspace_warns_on_large_instruction_file(
         assert f"{expected_kb} KB" in large[0]
         assert str(big) in large[0]
     assert not any("CLAUDE.md" in w for w in warnings)
+
+
+def test_injection_budget_skip_does_not_warn_about_large_file(tmp_path, caplog):
+    """The tool-target hook's 12 KB per-event budget skips a 300 KB file; the
+    skipped file is re-read on every later event, so it must not warn each time."""
+    from gptme.hooks.agents_md_inject import inject_agent_instruction_files
+    from gptme.hooks.tool_target_instructions import _MAX_BYTES_PER_EVENT
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    big = workspace / "AGENTS.md"
+    big.write_bytes(b"budget-skip\n" * 25_000)
+
+    with caplog.at_level("WARNING", logger="gptme.prompts.workspace"):
+        for _ in range(2):
+            msgs = list(
+                inject_agent_instruction_files(
+                    None, [big], workspace=workspace, max_bytes=_MAX_BYTES_PER_EVENT
+                )
+            )
+            assert any("per-event budget" in m.content for m in msgs)
+    assert not [r for r in caplog.records if "Agent instruction file" in r.getMessage()]
+
+    # Uncapped callers do include the file, so they warn (once: it is then loaded).
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="gptme.prompts.workspace"):
+        for _ in range(2):
+            list(inject_agent_instruction_files(None, [big], workspace=workspace))
+    warned = [r for r in caplog.records if "Agent instruction file" in r.getMessage()]
+    assert len(warned) == 1

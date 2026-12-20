@@ -491,6 +491,7 @@ def read_agent_file(
     workspace: Path | None = None,
     *,
     checkout: CheckoutTrust | None = None,
+    warn_large: bool = True,
 ) -> str:
     """Validate and read discovered instructions without reopening a mutable path.
 
@@ -498,6 +499,10 @@ def read_agent_file(
     component with no-follow descriptors. Compare the selected entries before
     and after validation/opening; changed links or files fail closed. Callers
     embed the returned text, never a pathname for a later attachment read.
+
+    ``warn_large`` logs the oversize warning at read time. Callers that may skip
+    the file afterwards (per-event budget) pass False and call
+    ``warn_if_large_instruction_file`` once they commit to including it.
     """
     entries = _agent_file_entries(agent_file)
     selected = [entry.lstat() for entry in entries]
@@ -551,11 +556,12 @@ def read_agent_file(
         ):
             raise OSError(f"Instruction file changed during validation: {agent_file}")
         data = stream.read()
-        _warn_if_large_instruction_file(agent_file, len(data))
+        if warn_large:
+            warn_if_large_instruction_file(agent_file, len(data))
         return _decode_instruction_bytes(data)
 
 
-def _warn_if_large_instruction_file(path: Path, size: int) -> None:
+def warn_if_large_instruction_file(path: Path, size: int) -> None:
     if size > _LARGE_INSTRUCTION_FILE_BYTES:
         logger.warning(
             "Agent instruction file %s is %d KB; it is loaded verbatim into the "
@@ -837,7 +843,7 @@ def prompt_workspace(
                 data = user_file.read_bytes()
             except OSError:
                 continue
-            _warn_if_large_instruction_file(user_file, len(data))
+            warn_if_large_instruction_file(user_file, len(data))
             try:
                 # Same order as the attachment reader: UTF-8, then locale.
                 user_hash = _content_hash(_decode_instruction_bytes(data, strict=True))
