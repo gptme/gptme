@@ -346,7 +346,12 @@ export default function ExtensionChat() {
       function handleDisconnect() {
         cleanup();
         if (!finished) {
-          dispatch({ type: 'STREAM_LOST', error: 'Extension stream disconnected — retry message' });
+          // The server carries on without us, so a blind retry can repeat work.
+          dispatch({
+            type: 'STREAM_LOST',
+            error:
+              'Lost the extension connection. The server may still be working: reopen the panel before retrying.',
+          });
         }
       }
 
