@@ -467,6 +467,14 @@ def test_redact_url_masks_ambiguous_components(url: str, shown: str) -> None:
         # many "?name=" blocks with a long run before "=": each lookahead stops
         # at the next "?" or "=", so the scan stays linear in the input length
         "https://example.com/mcp?foo=" + ("?" + "a" * 100 + "=") * 4_000,
+        # a name may hold one "?": "?a?a=" blocks must not chain across blocks
+        "https://example.com/mcp" + "?a?a=" * 40_000,
+        # many credential values, none followed by a "#": the next-"#" lookup
+        # must not rescan the rest of the URL for each one
+        "https://example.com/mcp?" + "&token=a" * 40_000,
+        # many fragment credentials and no "&": the "&" lookup must stop at the
+        # value's end. The non-Latin tail slows str.find enough to show a rescan
+        "https://example.com/cb" + "#token=a" * 250_000 + "\u0416",
     ],
 )
 @pytest.mark.perf
@@ -545,6 +553,120 @@ def test_mask_url_keeps_the_fragment_after_an_empty_credential_value(
 ) -> None:
     """An empty credential value ends at the fragment, not at the end of the URL."""
     assert imports._mask_url(url) == shown
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        # in the query, "#" starts the fragment and still ends the value
+        ("https://h/cb?token=X#tail", "https://h/cb?token=***#tail"),
+        # past the fragment start, a later "#" is fragment content: an app
+        # reading the fragment sees all of "X#tail" as the token, so it hides too
+        ("https://h/cb#/a?token=X#tail", "https://h/cb#/a?token=***"),
+        ("https://h/cb?x=1#/a?token=X#tail", "https://h/cb?x=1#/a?token=***"),
+        # "&" still ends the value inside the fragment
+        ("https://h/cb#/a?token=X&y=1#tail", "https://h/cb#/a?token=***&y=1#tail"),
+    ],
+)
+def test_mask_url_ends_a_credential_value_at_the_next_hash_in_the_query(
+    url: str, shown: str
+) -> None:
+    """A later "#" ends the value in the query, but not inside the fragment."""
+    assert imports._mask_url(url) == shown
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        ("https://h/mcp?token?x=SECRET", "https://h/mcp?token?x=***"),
+        ("https://h/mcp?api_key?=SECRET", "https://h/mcp?api_key?=***"),
+        # a name may hold several "?" (RFC 3986), not just one
+        ("https://h/mcp?token?a?b=SECRET", "https://h/mcp?token?a?b=***"),
+        ("https://h/mcp?token??=SECRET", "https://h/mcp?token??=***"),
+        (
+            "https://h/mcp?a=1&token?a?b=SECRET&b=2",
+            "https://h/mcp?a=1&token?a?b=***&b=2",
+        ),
+        ("https://h/mcp?region?token=SECRET", "https://h/mcp?region?token=***"),
+    ],
+)
+def test_mask_url_masks_a_credential_name_with_a_later_question_mark(
+    url: str, shown: str
+) -> None:
+    """The query key ``token?x`` is one key (RFC 3986); its value stays masked."""
+    assert imports._mask_url(url) == shown
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        # "sig"/"code" are matched as whole names, but a name may carry a
+        # later "?" — the piece holding the secret parameter must still mask
+        ("https://h/cb?code?x=SECRET", "https://h/cb?code?x=***"),
+        ("https://h/cb?sig?=SECRET", "https://h/cb?sig?=***"),
+        ("https://h/cb#/a?code?x=SECRET", "https://h/cb#/a?code?x=***"),
+        # a longer word that merely ends in a secret name stays visible
+        ("https://h/cb?zipcode?x=SECRET", "https://h/cb?zipcode?x=SECRET"),
+    ],
+)
+def test_mask_url_masks_a_secret_parameter_name_with_a_later_question_mark(
+    url: str, shown: str
+) -> None:
+    """``?code?x=``/``?sig?=`` hold an OAuth code or signature, not a route."""
+    assert imports._mask_url(url) == shown
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # a hash route path before its own "?" is not the key: a word in the
+        # path ("auth", "api-keys", "token-docs") must not hide the value of
+        # the real key ("state", "tab", "page") from the approval preview
+        "https://app/x#/auth/callback?state=abc&r=1",
+        "https://app/x#/settings/api-keys?tab=general",
+        "https://app/x#/token-docs?page=2",
+        "https://h/cb#auth/callback?state=abc",
+        # a credential word in the route path, real key is "page"
+        "https://app/x#/token?page=2",
+    ],
+)
+def test_mask_url_keeps_a_hash_route_parameter_visible(url: str) -> None:
+    assert imports._mask_url(url) == url
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        # a credential key in the route's query part still masks; a later "#"
+        # inside the fragment is part of the value, so it hides too
+        ("https://h/cb#/a?token=X#tail", "https://h/cb#/a?token=***"),
+        ("https://h/cb#/cb?code=X", "https://h/cb#/cb?code=***"),
+        # a fragment key with a later "?" and no route path stays one key
+        ("https://h/mcp#token?x=SECRET", "https://h/mcp#token?x=***"),
+        # a credential-looking route segment with no "?" keeps masking
+        ("https://h/cb#/api/token=SECRET", "https://h/cb#/api/token=***"),
+    ],
+)
+def test_mask_url_still_masks_a_hash_route_credential(url: str, shown: str) -> None:
+    assert imports._mask_url(url) == shown
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://h/cb#/a?token?x=SECRET",
+        "https://h/cb#/a?token?a?b=SECRET",
+        "https://h/cb#token%2F?x=SECRET",
+        "https://h/cb#token%2F%3Fx=SECRET",
+        "https://h/cb#/a?token%3Fx=SECRET",
+    ],
+)
+def test_load_prompt_masks_hash_route_credential_args(url: str) -> None:
+    """The stdio approval preview, not just the URL helper, hides the value."""
+    server = MCPServerConfig(name="s", command="/bin/false", args=[url])
+    prompt = _load_prompt(_config_with([server]), "load s")
+    assert "SECRET" not in prompt
+    assert url.replace("SECRET", "***") in prompt
 
 
 def test_registry_preview_lists_headers_the_registry_adds():
