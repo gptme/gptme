@@ -759,7 +759,7 @@ def _commands(repo: Path) -> dict[str, str | None]:
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
-def test_non_regular_repository_json_is_not_opened(project, tmp_path):
+def test_non_regular_repository_json_is_ignored(project, tmp_path):
     """A committed symlink can point at a FIFO (blocks) or /dev/zero (no end)."""
     _, repo, _ = project
     fifo = tmp_path / "fifo"
