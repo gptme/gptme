@@ -1902,6 +1902,8 @@ describe('createConversationWithPlaceholder workspace defaults', () => {
     await Promise.resolve();
     expect(idResolved).toBe(true);
     expect(conversationId).toMatch(/^\d{4}-\d{2}-\d{2}-[a-z]+-[a-z]+-[a-z]+/);
+    const [, placeholder] = (conversationsStore.initConversation as jest.Mock).mock.lastCall!;
+    expect(placeholder.name).toMatch(/^[A-Z][a-z]+ [A-Z][a-z]+ [A-Z][a-z]+( \d+)?$/);
     expect(fetchWasCalled).toBe(true); // fetch started in background
 
     // Now let the server respond and verify the pending creation settles.
