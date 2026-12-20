@@ -444,3 +444,32 @@ it('does not let a slow log reload overwrite a turn sent after the reconnect', a
   expect(screen.queryByText('old log')).not.toBeInTheDocument();
   expect(screen.getByText('second reply')).toBeInTheDocument();
 });
+
+it('does not re-attach to a conversation the user left while a decision was pending', async () => {
+  let releaseConfirm: (value: Record<string, unknown>) => void = () => {};
+  confirmResp = new Promise((resolve) => {
+    releaseConfirm = resolve;
+  });
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('write it');
+  await worker({ type: 'TOOL_PENDING', tool: { toolId: 'a', title: 'save a', body: 'A' } });
+  await worker({ type: 'TOOL_PENDING', tool: { toolId: 'b', title: 'save b', body: 'B' } });
+  await worker({ type: 'STEP_COMPLETE' });
+  await act(async () => fromDisconnect());
+  await worker({ type: 'ERROR', error: 'SSE request failed: 500' });
+
+  await act(async () => fireEvent.click(screen.getAllByRole('button', { name: 'Skip' })[0]));
+  // The server reports its state before the HTTP response arrives, releasing New.
+  await worker({
+    type: 'TOOL_STATE',
+    pendingTools: [{ toolId: 'b', title: 'save b', body: 'B' }],
+    runningTools: [],
+    generating: false,
+  });
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'New conversation' })));
+  portPosted.length = 0;
+  await act(async () => releaseConfirm({ ok: true }));
+
+  expect(portPosted.some((m) => m.type === 'ATTACH')).toBe(false);
+});

@@ -358,6 +358,7 @@ export default function ExtensionChat() {
   const recoveringRef = useRef(false);
   // Mirrors `busy`, for callbacks that outlive a render.
   const busyRef = useRef(false);
+  const convIdRef = useRef('');
   // Bumped by every live event and send, so a slow log reload can tell the panel moved on.
   const epochRef = useRef(0);
 
@@ -677,10 +678,12 @@ export default function ExtensionChat() {
   const busy = state.stream.generating || awaitingApproval || state.runningTools.length > 0;
   useEffect(() => {
     busyRef.current = busy;
-  }, [busy]);
+    convIdRef.current = state.convId;
+  }, [busy, state.convId]);
 
   const decideTool = useCallback(
     async (tool: PendingTool, action: 'confirm' | 'skip') => {
+      const convId = state.convId;
       // Before the request: the server's events can beat its response.
       dispatch({
         type: 'TOOL_SUBMITTED',
@@ -690,7 +693,7 @@ export default function ExtensionChat() {
       try {
         const resp = await sendToBg({
           type: 'CONFIRM_TOOL',
-          convId: state.convId,
+          convId,
           toolId: tool.toolId,
           action,
         });
@@ -700,12 +703,14 @@ export default function ExtensionChat() {
         } else {
           dispatch({ type: 'TOOL_RESOLVED', toolId: tool.toolId });
         }
-        if (!streamPortRef.current) {
+        // The decision may outlive the conversation: the user can switch once the
+        // server's tool_state has released the panel.
+        if (!streamPortRef.current && convIdRef.current === convId) {
           // The stream was lost for good, so nothing would deliver the outcome or clear
           // the busy flag the decision set. Attach once more; if that fails it is final.
           reattachRef.current = 1;
           recoveringRef.current = true;
-          openStream(state.convId, { type: 'ATTACH' });
+          openStream(convId, { type: 'ATTACH' });
         }
       } catch (e) {
         dispatch({
