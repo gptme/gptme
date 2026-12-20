@@ -72,7 +72,7 @@ def clamp_responses_instructions(
 
 
 class ResponsesStreamError(httpx.RemoteProtocolError):
-    """Explicit failure reported inside an HTTP-200 Responses stream."""
+    """Explicit generation failure in a Responses API result or stream."""
 
     def __init__(self, event_type: str, code: str, message: str):
         self.event_type = event_type
@@ -80,6 +80,13 @@ class ResponsesStreamError(httpx.RemoteProtocolError):
         self.message = message
         self.body = {"code": code, "message": message}
         super().__init__(f"Responses stream {event_type}: {code}: {message}")
+
+    @classmethod
+    def from_error(cls, event_type: str, error: Any) -> ResponsesStreamError:
+        """Keep the provider code for retries without exposing the full response."""
+        code = _obj_get(error, "code") or "unknown_error"
+        message = _obj_get(error, "message") or "Generation failed"
+        return cls(event_type, code, message)
 
 
 class ContentPart(TypedDict):
@@ -795,15 +802,11 @@ def _stream_responses_event_chunks(
 
         if event_type in ("error", "response.failed"):
             # HTTP 200 only establishes the stream, not successful generation.
-            # Preserve the provider code without dumping the response (instructions,
-            # input and output may contain private context).
             if event_type == "response.failed":
                 error = _obj_get(_obj_get(event, "response", None), "error", None)
             else:
                 error = _obj_get(event, "error", None) or event
-            code = _obj_get(error, "code", None) or "unknown_error"
-            message = _obj_get(error, "message", None) or "Generation failed"
-            raise ResponsesStreamError(event_type, code, message)
+            raise ResponsesStreamError.from_error(event_type, error)
 
         elif event_type in (
             "response.reasoning_text.delta",
