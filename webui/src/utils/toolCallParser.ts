@@ -140,7 +140,7 @@ function repairNativeJson(text: string): string | null {
         // A quote adjacent to another token may be an unescaped inner quote.
         // Do not turn that ambiguity into invented array elements/properties.
         const next = text[i + 1];
-        if (next && !isJsonWs(next) && !':,}]'.includes(next)) return null;
+        if (next && !isJsonWs(next) && !'":,}]'.includes(next)) return null;
         out += ch;
         inString = false;
         pendingValue = true;
@@ -192,7 +192,6 @@ function repairNativeJson(text: string): string | null {
       // unambiguously. Never invent boundaries between array elements.
       if (
         containers[containers.length - 1] !== '{' ||
-        !isJsonWs(text[i - 1]) ||
         !/^"(?:[^"\\]|\\.)*"\s*:/.test(text.slice(i))
       ) {
         return null;
@@ -214,7 +213,7 @@ function repairNativeJson(text: string): string | null {
     // Copy only complete JSON scalar tokens. Invalid signs, decimal points,
     // exponents and unquoted text must remain raw, not become new values.
     let end = i;
-    while (end < text.length && !isJsonWs(text[end]) && !',}]'.includes(text[end])) end++;
+    while (end < text.length && !isJsonWs(text[end]) && !'",}]'.includes(text[end])) end++;
     const token = text.slice(i, end);
     if (!/^(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)$/.test(token)) {
       return null;

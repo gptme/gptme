@@ -127,6 +127,14 @@ describe('native tool transcripts', () => {
     expect(renderNativeToolCalls(text)).toContain(json);
   });
 
+  it.each([
+    ['{"command":"echo hi""background":true}', { command: 'echo hi', background: true }],
+    ['{"a":true"b":1}', { a: true, b: 1 }],
+    ['{"a":1"b":null}', { a: 1, b: null }],
+  ])('repairs adjacent object keys without whitespace: %s', (json, expected) => {
+    expect(parseToolCalls(`@feedback(call_1): ${json}`)[0]?.kwargs).toEqual(expected);
+  });
+
   it('repairs nested object members without changing array elements or escapes', () => {
     const text =
       '@feedback(call_1): {"items": [{"message": "line1\nline2" "count": -1.5e+2}, {"text": "echo ,}\\\\end\\"" "ok": true,}], "done": null}';
