@@ -26,17 +26,30 @@ for (const width of [1280, 390]) {
         },
         {
           role: 'assistant',
-          content: 'FINAL REPLY: everything is complete.',
+          content:
+            'FINAL REPLY: everything is complete.\n\n```python\n# A code example\nfor i in range(3):\n    print("A code example in the final reply", i)\n```',
           timestamp: '2026-01-01T00:00:03Z',
         },
       ]);
     });
+    const previousViewport = await page.getByTestId('message-scroll-viewport').elementHandle();
     await page.setViewportSize({ width, height: 900 });
     // Crossing the responsive breakpoint remounts the demo's chat loader.
     // Reinstall the fixture after that reload rather than testing the sample log.
     if (width < 768) {
-      await expect(page.getByTestId('message-scroll-viewport')).toBeVisible();
-      await page.waitForTimeout(500);
+      await expect.poll(() => previousViewport!.evaluate((el) => el.isConnected)).toBe(false);
+      await expect
+        .poll(() =>
+          page.evaluate(async () => {
+            const { conversations$ } = await import('/src/stores/conversations.ts');
+            const { getDemoMessages } = await import('/src/democonversations.ts');
+            return (
+              JSON.stringify(conversations$.get('introduction').data.log.peek()) ===
+              JSON.stringify(getDemoMessages('introduction'))
+            );
+          })
+        )
+        .toBe(true);
       await page.evaluate(async () => {
         const { replaceLog } = await import('/src/stores/conversations.ts');
         replaceLog('introduction', [
@@ -46,7 +59,11 @@ for (const width of [1280, 390]) {
             role: 'system',
             content: `Ran command: printf hello\n\n\`\`\`stdout\n${'wide-output-'.repeat(100)}\n\`\`\``,
           },
-          { role: 'assistant', content: 'FINAL REPLY: everything is complete.' },
+          {
+            role: 'assistant',
+            content:
+              'FINAL REPLY: everything is complete.\n\n```python\n# A code example\nfor i in range(3):\n    print("A code example in the final reply", i)\n```',
+          },
         ]);
       });
     }
@@ -69,7 +86,15 @@ for (const width of [1280, 390]) {
     expect(geometry.overflow).toBeLessThanOrEqual(1);
     expect(geometry.gutter).toBeLessThan(20);
     expect(geometry.width).toBeGreaterThan(geometry.panelWidth - 40);
+    // Measure rendered code, not just its message wrapper: the transcript's
+    // viewport-minus-sidebar class must not squeeze code in the phone sheet.
+    const tool = panel.locator('details.tool-block').first();
+    await tool.locator('> summary').click();
+    const code = panel.locator('.chat-message pre').filter({ hasText: 'A code example' });
+    await expect(code).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath('turn-details.png') });
+    const codeWidth = await code.evaluate((el) => el.getBoundingClientRect().width);
+    expect(codeWidth).toBeGreaterThan(geometry.panelWidth * 0.7);
     await panel.getByRole('button', { name: 'Back to conversation' }).click();
     await expect(panel).not.toBeVisible();
     await expect(page.locator('[data-message-index="3"]')).toBeInViewport();

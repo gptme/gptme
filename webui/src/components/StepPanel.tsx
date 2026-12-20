@@ -68,6 +68,7 @@ export const StepPanel: FC<Props> = () => {
   );
   const indices = members ? [...members] : [];
   if (responseIndex !== undefined && !indices.includes(responseIndex)) indices.push(responseIndex);
+  indices.sort((a, b) => a - b);
 
   const close = () => {
     closeRightSidebarTab('step');

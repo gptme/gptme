@@ -2,6 +2,8 @@ import '@testing-library/jest-dom';
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StepPanel, countLines, previewLanguageForToolBlock } from '../StepPanel';
+import { buildStepRoles, groupMemberIndices } from '@/utils/stepGrouping';
+import type { Message } from '@/types/conversation';
 import { conversations$ } from '@/stores/conversations';
 import {
   openStepInPanel,
@@ -193,6 +195,39 @@ describe('StepPanel', () => {
       messageIndex: 13,
     });
     window.removeEventListener('gptme:jump-to-message', jump);
+  });
+
+  it.each([
+    [
+      { role: 'user', content: 'how do I init a git repo?' },
+      { role: 'assistant', content: 'Run:\n\n```shell\ngit init\n```\n\nThen add a README.' },
+      { role: 'system', content: '# Relevant Lessons\n## Git Workflow' },
+    ],
+    [
+      { role: 'user', content: 'write a fibonacci function' },
+      { role: 'assistant', content: 'Here is a fibonacci function:\n```python\ndef fib(n)...```' },
+      { role: 'system', content: 'Executed code block.\nfib(10) = 55' },
+      { role: 'system', content: '# Relevant Lessons\n## Git Workflow' },
+    ],
+  ])('keeps replies before their trailing hooks in transcript order (%j)', (...log) => {
+    // Feed the real grouping output to the panel, including absolute indices.
+    const offset = 10;
+    const roles = buildStepRoles(log as Message[], () => false, offset);
+    const groups = groupMemberIndices(roles);
+    const responses: Record<number, number> = {};
+    for (const role of roles.values()) {
+      if (role.type === 'group-start' && role.responseIndex !== undefined) {
+        responses[role.groupId] = role.responseIndex;
+      }
+    }
+    conversations$.set('c1', { data: { id: 'c1', log }, logOffset: offset } as never);
+    stepGroupMembers$['c1'].set(groups);
+    stepGroupResponses$['c1'].set(responses);
+    openStepInPanel('c1', Number(Object.keys(groups)[0]));
+    render(<StepPanel conversationId="c1" />);
+    const messages = screen.getAllByTestId(/^msg-/);
+    expect(messages.map((node) => node.textContent)).toEqual(log.slice(1).map((m) => m.content));
+    expect(stepGroupMembers$['c1'].peek()).toEqual(groups);
   });
 
   it('follows the clicked split-pane conversation and its server, not the layout conversation', () => {

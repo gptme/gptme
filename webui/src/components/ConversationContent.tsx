@@ -844,11 +844,25 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   useEffect(() => {
     const jump = (event: Event) => {
       const { detail } = event as CustomEvent<{ conversationId: string; messageIndex: number }>;
-      if (detail?.conversationId === conversationId) highlightSearchMatch(detail.messageIndex);
+      if (detail?.conversationId !== conversationId) return;
+      if (scrollRAFRef.current !== null) {
+        cancelAnimationFrame(scrollRAFRef.current);
+        scrollRAFRef.current = null;
+      }
+      jumpGenRef.current++;
+      autoScrollAborted$.set(true);
+      highlightSearchMatch(detail.messageIndex);
+      requestAnimationFrame(() => {
+        const el = scrollContainerRef.current;
+        if (!el) return;
+        const atBottom = Math.abs(el.scrollHeight - (el.scrollTop + el.clientHeight)) <= 1;
+        autoScrollAborted$.set(!atBottom);
+        isScrolledUp$.set(!atBottom);
+      });
     };
     window.addEventListener('gptme:jump-to-message', jump);
     return () => window.removeEventListener('gptme:jump-to-message', jump);
-  }, [conversationId, highlightSearchMatch]);
+  }, [conversationId, highlightSearchMatch, autoScrollAborted$, isScrolledUp$]);
 
   const computeSearchMatches = useCallback(
     (query: string): number[] => {

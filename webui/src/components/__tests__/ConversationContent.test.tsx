@@ -1858,6 +1858,59 @@ describe('turn minimap jump vs streaming auto-scroll', () => {
     jest.useRealTimers();
   });
 
+  it.each([false, true])('reply jump wins over streaming (frame in flight: %s)', (inFlight) => {
+    jest.useFakeTimers();
+    const { getByTestId } = renderComponent();
+    const viewport = getByTestId('message-scroll-viewport');
+    let scrollHeight = 3000;
+    let scrollTop = 2200;
+    Object.defineProperties(viewport, {
+      scrollHeight: { configurable: true, get: () => scrollHeight },
+      clientHeight: { configurable: true, get: () => 800 },
+      scrollTop: {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value: number) => {
+          scrollTop = value;
+        },
+      },
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    act(() => {
+      mockConversation$.data.log[3].content.set('second answer, still streaming');
+    });
+    if (inFlight)
+      act(() => {
+        jest.advanceTimersByTime(16);
+      });
+    scrollHeight = 3400;
+    // Same event and absolute reply index emitted by StepPanel's button.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('gptme:jump-to-message', {
+          detail: { conversationId: 'demo/test', messageIndex: 1 },
+        })
+      );
+    });
+    expect(mockScrollToIndex).toHaveBeenLastCalledWith(1, { align: 'center' });
+    scrollTop = 2400;
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    expect(scrollTop).toBe(2400);
+    // Later tokens must also respect the reader's jump.
+    act(() => {
+      mockConversation$.data.log[3].content.set('another streamed token');
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    expect(scrollTop).toBe(2400);
+    jest.useRealTimers();
+  });
+
   it('only the ticks capture pointer events, so the rest of the strip scrolls and selects', () => {
     // The nav spans the pane's left edge and is not a descendant of the scroll
     // viewport; if it took pointer events, wheel and clicks over the empty rail
