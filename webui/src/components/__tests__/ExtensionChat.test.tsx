@@ -179,3 +179,27 @@ it('drops a stale card when re-attach finds the server idle', async () => {
   expect(screen.queryByRole('group')).not.toBeInTheDocument();
   expect(screen.getByRole('textbox')).toBeEnabled();
 });
+
+it('holds the composer if the worker dies while a reply is streaming', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hello' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+  await worker({ type: 'TOKEN', token: 'Hel' });
+  await worker({ type: 'TOKEN', token: 'lo' });
+  expect(screen.getByText(/Hello/)).toBeInTheDocument();
+  expect(screen.getByRole('textbox')).toBeDisabled();
+
+  await act(async () => fromDisconnect());
+  expect(screen.getByText(/Hello/)).toBeInTheDocument();
+  expect(screen.getByRole('textbox')).toBeDisabled();
+  expect(portPosted.some((m) => m.type === 'ATTACH')).toBe(true);
+
+  await worker({ type: 'SNAPSHOT', pendingTools: [], generating: true });
+  expect(screen.getByRole('textbox')).toBeDisabled();
+
+  await worker({ type: 'SNAPSHOT', pendingTools: [], generating: false });
+  expect(screen.getByText('Hello')).toBeInTheDocument();
+  expect(screen.getByRole('textbox')).toBeEnabled();
+});

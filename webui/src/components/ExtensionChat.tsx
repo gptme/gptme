@@ -168,15 +168,15 @@ function reducer(state: State, action: Action): State {
     case 'STREAM_LOST':
       // An idle stream closing is not worth reporting.
       if (!state.stream.generating && state.pendingTools.length === 0) return state;
-      if (state.pendingTools.length === 0) {
-        return reducer(state, { type: 'STREAM_ERROR', error: action.error });
-      }
-      // Keep the card so a new message cannot race an outstanding decision.
-      // Buttons stay disabled until ATTACH restores a live stream.
       return {
         ...state,
         msgs: [...state.msgs, { role: 'system', content: `Error: ${action.error}` }],
-        stream: { generating: false, buffer: '' },
+        // Hold the composer until SNAPSHOT says the server is idle. Keep any
+        // partial reply so a mid-stream drop does not blank the bubble.
+        stream:
+          state.pendingTools.length > 0
+            ? { generating: false, buffer: '' }
+            : { generating: true, buffer: state.stream.buffer },
         pendingTools: state.pendingTools.map((t) => ({ ...t, submitted: true })),
       };
     case 'STREAM_ERROR':
@@ -194,14 +194,20 @@ function reducer(state: State, action: Action): State {
           action.tool,
         ],
       };
-    case 'SNAPSHOT':
+    case 'SNAPSHOT': {
+      const committed =
+        !action.generating && state.stream.buffer
+          ? [...state.msgs, { role: 'assistant' as const, content: state.stream.buffer }]
+          : state.msgs;
       return {
         ...state,
+        msgs: committed,
         stream: action.generating
           ? { generating: true, buffer: state.stream.buffer }
           : { generating: false, buffer: '' },
         pendingTools: action.pendingTools,
       };
+    }
     case 'TOOL_SUBMITTED':
       return {
         ...state,
