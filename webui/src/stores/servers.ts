@@ -56,8 +56,12 @@ export function getBundledLoopbackOrigin(
  * still be found and updated when the server restarts on a new port. */
 export function retargetPresetLocalToBundledOrigin(
   registry: ServerRegistry,
-  pageOrigin?: string
+  pageOrigin?: string,
+  base?: string
 ): void {
+  // Under a sub-path the saved entry may already be the mounted server; same-origin
+  // discovery owns that case and clears credentials that belonged to another server.
+  if (mountPath(base)) return;
   const origin = getBundledLoopbackOrigin(pageOrigin);
   if (!origin) return;
   const preset = registry.servers.find((s) => {

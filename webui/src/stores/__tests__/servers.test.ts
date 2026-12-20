@@ -275,6 +275,32 @@ describe('deriveServerName', () => {
   });
 });
 
+describe('retargetPresetLocalToBundledOrigin under a sub-path', () => {
+  it('leaves a saved mounted preset and its token alone', () => {
+    const registry = {
+      servers: [
+        {
+          id: 'local',
+          name: 'Local',
+          baseUrl: 'http://localhost/chat',
+          authToken: 'secret',
+          useAuthToken: true,
+          isPreset: true,
+          createdAt: 1,
+          lastUsedAt: 1,
+        },
+      ],
+      activeServerId: 'local',
+      connectedServerIds: ['local'],
+    } as unknown as Parameters<typeof retargetPresetLocalToBundledOrigin>[0];
+    retargetPresetLocalToBundledOrigin(registry, 'http://localhost', '/chat/');
+    expect(registry.servers[0]).toMatchObject({
+      baseUrl: 'http://localhost/chat',
+      authToken: 'secret',
+    });
+  });
+});
+
 describe('getBundledLoopbackOrigin', () => {
   it('returns the page origin for a bundled gptme-server loopback port', () => {
     expect(getBundledLoopbackOrigin('http://127.0.0.1:5799')).toBe('http://127.0.0.1:5799');
