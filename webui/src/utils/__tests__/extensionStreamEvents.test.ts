@@ -25,9 +25,16 @@ describe('parseExtensionStreamLine', () => {
 
   it('reports the session and tool requests', () => {
     const line = (event: object) => parseExtensionStreamLine(`data: ${JSON.stringify(event)}`);
-    expect(line({ type: 'connected', session_id: 's1' })).toEqual({
+    expect(
+      line({
+        type: 'connected',
+        session_id: 's1',
+        pending_tools: [{ tool_id: 't0', tooluse: { tool: 'save', content: 'x' } }],
+      })
+    ).toEqual({
       type: 'connected',
       sessionId: 's1',
+      pendingTools: [{ toolId: 't0', title: 'save', body: 'x' }],
     });
     // Native calls carry their arguments in kwargs, which take precedence over content.
     expect(

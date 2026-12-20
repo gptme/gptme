@@ -65,6 +65,7 @@ type Action =
   | { type: 'TOOL_SUBMITTED'; toolId: string }
   | { type: 'TOOL_FAILED'; toolId: string; error: string }
   | { type: 'TOOL_RESOLVED'; toolId: string }
+  | { type: 'TOOL_STALE'; toolId: string }
   | { type: 'SET_SELECTION'; text: string | null };
 
 interface State {
@@ -99,6 +100,11 @@ const INIT: State = {
   historyError: null,
   selection: null,
 };
+
+// Stop the spinner unless a reply is arriving; STEP_COMPLETE will end that one.
+function idleUnlessStreaming(stream: StreamState): StreamState {
+  return stream.buffer ? stream : { generating: false, buffer: '' };
+}
 
 function reducer(state: State, action: Action): State {
   switch (action.type) {
@@ -187,10 +193,17 @@ function reducer(state: State, action: Action): State {
       return {
         ...state,
         msgs: [...state.msgs, { role: 'system', content: `Error: ${action.error}` }],
-        stream: { ...state.stream, generating: false },
+        stream: idleUnlessStreaming(state.stream),
         pendingTools: state.pendingTools.map((t) =>
           t.toolId === action.toolId ? { ...t, submitted: false } : t
         ),
+      };
+    case 'TOOL_STALE':
+      // Decided elsewhere: no further events are owed to this click.
+      return {
+        ...state,
+        stream: idleUnlessStreaming(state.stream),
+        pendingTools: state.pendingTools.filter((t) => t.toolId !== action.toolId),
       };
     case 'TOOL_RESOLVED':
       return {
@@ -264,6 +277,92 @@ export default function ExtensionChat() {
     }
   }, []);
 
+  const openStream = useCallback(
+    (convId: string, request: { type: 'SEND_AND_STEP' | 'ATTACH'; content?: string }) => {
+      streamPortRef.current?.disconnect();
+      const port = chrome.runtime.connect({ name: 'gptme-stream' });
+      streamPortRef.current = port;
+      let finished = false;
+      // Only a send expects a reply of its own.
+      let replied = request.type !== 'SEND_AND_STEP';
+
+      const cleanup = () => {
+        if (streamPortRef.current === port) streamPortRef.current = null;
+        pendingRef.current = false;
+        port.onMessage.removeListener(handleMessage);
+        port.onDisconnect.removeListener(handleDisconnect);
+      };
+
+      const finish = () => {
+        finished = true;
+        cleanup();
+        try {
+          port.disconnect();
+        } catch {
+          // ignore disconnect races during panel teardown
+        }
+      };
+
+      // The port outlives a step so that approving a tool can stream the follow-up.
+      // It is dropped by the next send, a conversation switch, or an error.
+      function handleMessage(msg: Record<string, unknown>) {
+        if (msg.convId && msg.convId !== convId) return;
+        if (msg.type === 'STARTED') {
+          pendingRef.current = false;
+        } else if (msg.type === 'GENERATING') {
+          dispatch({ type: 'STREAM_START' });
+        } else if (msg.type === 'TOKEN') {
+          pendingRef.current = false;
+          dispatch({ type: 'STREAM_TOKEN', token: String(msg.token ?? '') });
+        } else if (msg.type === 'REPLY') {
+          replied = true;
+          dispatch({ type: 'STREAM_REPLY', content: String(msg.content ?? '') });
+        } else if (msg.type === 'TOOL_PENDING') {
+          dispatch({ type: 'TOOL_PENDING', tool: msg.tool as PendingToolCall });
+        } else if (msg.type === 'TOOL_RESOLVED') {
+          dispatch({ type: 'TOOL_RESOLVED', toolId: String(msg.toolId ?? '') });
+        } else if (msg.type === 'TOOL_OUTPUT') {
+          dispatch({
+            type: 'ADD_MESSAGE',
+            msg: { role: 'system', content: String(msg.output ?? '') },
+          });
+        } else if (msg.type === 'STEP_COMPLETE') {
+          pendingRef.current = false;
+          if (!replied) {
+            replied = true;
+            dispatch({
+              type: 'ADD_MESSAGE',
+              msg: { role: 'system', content: 'No response received.' },
+            });
+          }
+          dispatch({ type: 'STEP_COMPLETE' });
+          void refreshHistory();
+        } else if (msg.type === 'ERROR') {
+          dispatch({ type: 'STREAM_LOST', error: String(msg.error ?? 'send failed') });
+          finish();
+        }
+      }
+
+      function handleDisconnect() {
+        cleanup();
+        if (!finished) {
+          dispatch({ type: 'STREAM_LOST', error: 'Extension stream disconnected — retry message' });
+        }
+      }
+
+      port.onMessage.addListener(handleMessage);
+      port.onDisconnect.addListener(handleDisconnect);
+
+      try {
+        port.postMessage({ ...request, convId });
+      } catch (e) {
+        dispatch({ type: 'STREAM_ERROR', error: e instanceof Error ? e.message : 'send failed' });
+        finish();
+      }
+    },
+    [refreshHistory]
+  );
+
   // Auto-scroll on new content
   useEffect(() => {
     msgsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -310,6 +409,7 @@ export default function ExtensionChat() {
               convId: conversation.id || savedConvId,
               msgs: normalizeMessages(conversation.log),
             });
+            openStream(conversation.id || savedConvId, { type: 'ATTACH' });
             return;
           }
         }
@@ -334,7 +434,7 @@ export default function ExtensionChat() {
         });
       }
     })();
-  }, [refreshHistory]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [refreshHistory, openStream]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadConversation = useCallback(
     async (convId: string) => {
@@ -358,9 +458,10 @@ export default function ExtensionChat() {
         convId: conversation.id || convId,
         msgs: normalizeMessages(conversation.log),
       });
+      openStream(conversation.id || convId, { type: 'ATTACH' });
       inputRef.current?.focus();
     },
-    [state.online, state.stream.generating, state.convId]
+    [openStream, state.online, state.stream.generating, state.convId]
   );
 
   const newConversation = useCallback(async () => {
@@ -403,12 +504,11 @@ export default function ExtensionChat() {
           action,
         });
         if (!resp.ok) throw new Error(String(resp.error ?? 'tool decision failed'));
-        dispatch({ type: 'TOOL_RESOLVED', toolId: tool.toolId });
         if (resp.alreadyHandled) {
-          // Decided elsewhere: no further events are owed to this click.
-          dispatch({ type: 'STEP_COMPLETE' });
+          dispatch({ type: 'TOOL_STALE', toolId: tool.toolId });
           return;
         }
+        dispatch({ type: 'TOOL_RESOLVED', toolId: tool.toolId });
         dispatch({
           type: 'ADD_MESSAGE',
           msg: {
@@ -442,86 +542,8 @@ export default function ExtensionChat() {
     dispatch({ type: 'ADD_MESSAGE', msg: { role: 'user', content: text } });
     dispatch({ type: 'STREAM_START' });
 
-    streamPortRef.current?.disconnect();
-    const port = chrome.runtime.connect({ name: 'gptme-stream' });
-    streamPortRef.current = port;
-    let finished = false;
-    let replied = false;
-
-    const cleanup = () => {
-      if (streamPortRef.current === port) streamPortRef.current = null;
-      pendingRef.current = false;
-      port.onMessage.removeListener(handleMessage);
-      port.onDisconnect.removeListener(handleDisconnect);
-    };
-
-    const finish = () => {
-      finished = true;
-      cleanup();
-      try {
-        port.disconnect();
-      } catch {
-        // ignore disconnect races during panel teardown
-      }
-    };
-
-    // The port outlives a step so that approving a tool can stream the follow-up.
-    // It is dropped by the next send, a conversation switch, or an error.
-    function handleMessage(msg: Record<string, unknown>) {
-      if (msg.convId && msg.convId !== state.convId) return;
-      if (msg.type === 'STARTED') {
-        pendingRef.current = false;
-      } else if (msg.type === 'GENERATING') {
-        dispatch({ type: 'STREAM_START' });
-      } else if (msg.type === 'TOKEN') {
-        pendingRef.current = false;
-        dispatch({ type: 'STREAM_TOKEN', token: String(msg.token ?? '') });
-      } else if (msg.type === 'REPLY') {
-        replied = true;
-        dispatch({ type: 'STREAM_REPLY', content: String(msg.content ?? '') });
-      } else if (msg.type === 'TOOL_PENDING') {
-        dispatch({ type: 'TOOL_PENDING', tool: msg.tool as PendingToolCall });
-      } else if (msg.type === 'TOOL_RESOLVED') {
-        dispatch({ type: 'TOOL_RESOLVED', toolId: String(msg.toolId ?? '') });
-      } else if (msg.type === 'TOOL_OUTPUT') {
-        dispatch({
-          type: 'ADD_MESSAGE',
-          msg: { role: 'system', content: String(msg.output ?? '') },
-        });
-      } else if (msg.type === 'STEP_COMPLETE') {
-        pendingRef.current = false;
-        if (!replied) {
-          replied = true;
-          dispatch({
-            type: 'ADD_MESSAGE',
-            msg: { role: 'system', content: 'No response received.' },
-          });
-        }
-        dispatch({ type: 'STEP_COMPLETE' });
-        void refreshHistory();
-      } else if (msg.type === 'ERROR') {
-        dispatch({ type: 'STREAM_LOST', error: String(msg.error ?? 'send failed') });
-        finish();
-      }
-    }
-
-    function handleDisconnect() {
-      cleanup();
-      if (!finished) {
-        dispatch({ type: 'STREAM_LOST', error: 'Extension stream disconnected — retry message' });
-      }
-    }
-
-    port.onMessage.addListener(handleMessage);
-    port.onDisconnect.addListener(handleDisconnect);
-
-    try {
-      port.postMessage({ type: 'SEND_AND_STEP', convId: state.convId, content });
-    } catch (e) {
-      dispatch({ type: 'STREAM_ERROR', error: e instanceof Error ? e.message : 'send failed' });
-      finish();
-    }
-  }, [refreshHistory, state.online, busy, state.selection, state.convId]);
+    openStream(state.convId, { type: 'SEND_AND_STEP', content });
+  }, [openStream, state.online, busy, state.selection, state.convId]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {

@@ -44,6 +44,8 @@ interface ConversationResponse {
   logfile: string;
 }
 
+type Connected = Extract<ParsedExtensionStreamEvent, { type: 'connected' }>;
+
 class GptmeClient {
   constructor(
     private readonly baseUrl: string,
@@ -130,17 +132,17 @@ class GptmeClient {
   // into the URL query string where it appears in server logs).
   // The stream stays open across steps: a turn that uses tools ends one step,
   // waits for approval, then generates again. `connected` resolves with the
-  // session id that /step requires.
+  // session id that /step requires and any calls already waiting.
   subscribeEvents(
     convId: string,
     onEvent: (event: ParsedExtensionStreamEvent) => void,
     onLost: (msg: string) => void
-  ): { connected: Promise<string>; cancel: () => void } {
+  ): { connected: Promise<Connected>; cancel: () => void } {
     const controller = new AbortController();
     const cancel = () => controller.abort();
     let isConnected = false;
 
-    const connected = new Promise<string>((resolve, reject) => {
+    const connected = new Promise<Connected>((resolve, reject) => {
       const read = async () => {
         const resp = await fetch(`${this.baseUrl}/api/v2/conversations/${convId}/events`, {
           headers: { ...this.headers(), Accept: 'text/event-stream' },
@@ -163,7 +165,7 @@ class GptmeClient {
             if (!event || controller.signal.aborted) continue;
             if (event.type === 'connected') {
               isConnected = true;
-              resolve(event.sessionId);
+              resolve(event);
             } else {
               onEvent(event);
             }
@@ -272,7 +274,9 @@ chrome.runtime.onConnect.addListener((port) => {
       return;
     }
 
-    if (msg.type !== 'SEND_AND_STEP') {
+    // ATTACH restores approvals left waiting when a conversation is reopened.
+    const attach = msg.type === 'ATTACH';
+    if (msg.type !== 'SEND_AND_STEP' && !attach) {
       postToPort(port, { type: 'ERROR', error: `Unknown type: ${String(msg.type)}` });
       return;
     }
@@ -281,7 +285,7 @@ chrome.runtime.onConnect.addListener((port) => {
       const currentConvId = String(msg.convId ?? '');
       convId = currentConvId;
       const content = typeof msg.content === 'string' ? msg.content : '';
-      if (!currentConvId || !content) {
+      if (!currentConvId || (!content && !attach)) {
         postToPort(port, {
           type: 'ERROR',
           convId: currentConvId,
@@ -292,10 +296,12 @@ chrome.runtime.onConnect.addListener((port) => {
 
       try {
         const cl = await getClient();
-        await cl.postMessage(currentConvId, content);
-        await chrome.storage.session.set({
-          lastConversationId: currentConvId,
-        } satisfies StorageSession);
+        if (!attach) {
+          await cl.postMessage(currentConvId, content);
+          await chrome.storage.session.set({
+            lastConversationId: currentConvId,
+          } satisfies StorageSession);
+        }
 
         // Cancel any existing stream, then subscribe BEFORE step so early tokens aren't missed.
         stopActiveStream(currentConvId);
@@ -317,7 +323,18 @@ chrome.runtime.onConnect.addListener((port) => {
         );
         activeStreams.set(currentConvId, { cancel: stream.cancel, port });
 
-        await cl.step(currentConvId, await stream.connected);
+        const { sessionId, pendingTools } = await stream.connected;
+        if (attach) {
+          for (const tool of pendingTools) {
+            postToPort(port, { type: 'TOOL_PENDING', convId: currentConvId, tool });
+          }
+          // Nothing to decide: do not leave an idle stream open.
+          if (pendingTools.length === 0 && activeStreams.get(currentConvId)?.port === port) {
+            stopActiveStream(currentConvId);
+          }
+          return;
+        }
+        await cl.step(currentConvId, sessionId);
         postToPort(port, { type: 'STARTED', convId: currentConvId });
       } catch (e) {
         // A newer send may already own this conversation's stream.

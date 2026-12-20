@@ -14,7 +14,11 @@ type ErrorEvent = {
   error?: string;
 };
 
-type ConnectedEvent = { type: 'connected'; session_id?: string };
+type ConnectedEvent = {
+  type: 'connected';
+  session_id?: string;
+  pending_tools?: Omit<ToolPendingEvent, 'type'>[];
+};
 
 type ToolPendingEvent = {
   type: 'tool_pending';
@@ -54,7 +58,7 @@ export interface PendingToolCall {
 }
 
 export type ParsedExtensionStreamEvent =
-  | { type: 'connected'; sessionId: string }
+  | { type: 'connected'; sessionId: string; pendingTools: PendingToolCall[] }
   | { type: 'started' }
   | { type: 'token'; token: string }
   | { type: 'complete'; content?: string }
@@ -65,7 +69,10 @@ export type ParsedExtensionStreamEvent =
   | { type: 'ping' }
   | { type: 'error'; error: string };
 
-function describeToolCall(toolId: string, event: ToolPendingEvent): PendingToolCall {
+function describeToolCall(
+  toolId: string,
+  event: Pick<ToolPendingEvent, 'tooluse'>
+): PendingToolCall {
   const { tool = 'tool', args, content, kwargs } = event.tooluse ?? {};
   const header = args?.join(' ') ?? '';
   return {
@@ -107,7 +114,15 @@ export function parseExtensionStreamLine(line: string): ParsedExtensionStreamEve
     }
 
     if (event.type === 'connected') {
-      return event.session_id ? { type: 'connected', sessionId: event.session_id } : null;
+      if (!event.session_id) return null;
+      return {
+        type: 'connected',
+        sessionId: event.session_id,
+        // Calls still waiting from before this stream opened.
+        pendingTools: (event.pending_tools ?? []).flatMap((t) =>
+          t.tool_id && !t.auto_confirm ? [describeToolCall(t.tool_id, t)] : []
+        ),
+      };
     }
 
     if (event.type === 'tool_pending') {

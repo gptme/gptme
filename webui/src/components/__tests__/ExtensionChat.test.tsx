@@ -70,3 +70,25 @@ it('holds the turn for a tool decision, then streams the follow-up', async () =>
   await worker({ type: 'ERROR', error: 'SSE connection lost' });
   expect(screen.queryByText(/SSE connection lost/)).not.toBeInTheDocument();
 });
+
+it('asks again about a call left waiting when the panel reopens', async () => {
+  Object.assign(chrome.runtime, {
+    sendMessage: async (msg: Record<string, unknown>) => {
+      if (msg.type === 'GET_SELECTION') return { lastConversationId: 'c1' };
+      if (msg.type === 'LOAD_CONV') return { ok: true, conversation: { id: 'c1', log: [] } };
+      return { ok: true, conversations: [] };
+    },
+  });
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+
+  await worker({
+    type: 'TOOL_PENDING',
+    convId: 'c1',
+    tool: { toolId: 't1', title: 'save a.txt', body: 'the body' },
+  });
+
+  expect(screen.getByRole('group', { name: 'Approve save a.txt' })).toBeInTheDocument();
+  expect(screen.getByRole('textbox')).toBeDisabled();
+  expect(screen.queryByText('No response received.')).not.toBeInTheDocument();
+});
