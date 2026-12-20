@@ -163,6 +163,12 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(command):
         "env FOO=1 kill 2",
         "sudo -u root kill 2",  # wrapper options that take a separate value
         "sudo -g wheel kill 2",
+        "sudo -a passwd kill 2",
+        "sudo -c staff kill 2",
+        "sudo -r sysadm_r kill 2",
+        "sudo -t sysadm_t kill 2",
+        "sudo --login-class staff kill 2",
+        "sudo --auth-type passwd kill 2",
         "env -u FOO kill 2",
         "exec -a name kill 2",
         "timeout 5 kill 2",
