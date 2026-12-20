@@ -151,17 +151,29 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   const rightVisible = use$(rightSidebarVisible$);
   const rightActiveTab = use$(rightSidebarActiveTab$);
   const rightOpenTabs = use$(rightSidebarOpenTabs$);
-  // The step bottom sheet is only for a workspace that holds nothing but Step Details.
-  // Choosing it per active tab would swap sheet trees on every tab switch and unmount
-  // the other open panels.
-  const stepOnlyWorkspace =
-    rightActiveTab === 'step' && rightOpenTabs.every((tabId) => tabId === 'step');
   // Reactive read: the chat section is rendered by renderMainContent(), a plain
   // function rather than a <Memo> block, so a bare conversation$.get() there
   // never subscribes.  Without this, a freshly created conversation renders as
   // `null` until some *unrelated* state change re-renders MainLayout (in
   // practice the next conversation-list refetch, seconds later).
   const currentConversation = use$(conversation$);
+
+  // The step bottom sheet is for a workspace showing only Step Details. Choosing it per
+  // active tab would swap sheet trees on every tab switch and unmount the other panels, so
+  // once the open sheet has shown another panel it stays a side sheet. Closing the sheet
+  // unmounts them all, so tabs left over from an earlier opening don't count (gptme#6639).
+  const [sidePanelShown, setSidePanelShown] = useState(false);
+  const stepOnlyWorkspace =
+    rightActiveTab === 'step' &&
+    (!sidePanelShown || rightOpenTabs.every((tabId) => tabId === 'step'));
+  const showingSidePanel =
+    isMobile &&
+    currentSection === 'chat' &&
+    !!currentConversation &&
+    rightVisible &&
+    !!rightActiveTab &&
+    !stepOnlyWorkspace;
+  if (showingSidePanel !== sidePanelShown) setSidePanelShown(showingSidePanel);
 
   // Fetch conversations from primary server
   const { data, isError, error, isLoading, isFetching, fetchNextPage, hasNextPage, refetch } =
