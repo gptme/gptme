@@ -64,6 +64,8 @@ const Thumbnail: FC<ThumbnailProps> = ({ image, url, authHeader }) => {
   // A failure belongs to one request: a refreshed token or a new URL gets a fresh try.
   const request = `${url}\n${authHeader ?? ''}`;
   const [failedRequest, setFailedRequest] = useState<string>();
+  // Forget it once the request moves on, so the same token returning can try again.
+  if (failedRequest !== undefined && failedRequest !== request) setFailedRequest(undefined);
   const failed = failedRequest === request;
   const [open, setOpen] = useState(false);
   const fail = useCallback(() => setFailedRequest(request), [request]);

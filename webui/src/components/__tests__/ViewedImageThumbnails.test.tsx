@@ -103,6 +103,36 @@ describe('ViewedImageThumbnails', () => {
   it.each([
     ['a tokenless render', null],
     ['a token still loading', 'Bearer b'],
+  ])('retries a failed token that returns after %s', async (_, other) => {
+    authHeader = 'Bearer a';
+    let aCalls = 0;
+    global.fetch = jest.fn((_url, init) => {
+      if ((init?.headers as Record<string, string>).Authorization === 'Bearer b')
+        return new Promise<Response>(() => {});
+      return Promise.resolve(
+        ++aCalls === 1
+          ? ({ ok: false, status: 503 } as Response)
+          : ({ ok: true, blob: async () => new Blob() } as Response)
+      );
+    });
+    URL.createObjectURL = jest.fn(() => 'blob:retry');
+    URL.revokeObjectURL = jest.fn();
+    const view = () => <ViewedImageThumbnails images={images} conversationId="c" />;
+    const { rerender } = render(view());
+    expect(await screen.findByText('Preview unavailable: shot.png')).toBeInTheDocument();
+
+    authHeader = other;
+    rerender(view());
+    authHeader = 'Bearer a';
+    rerender(view());
+    await waitFor(() => expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:retry'));
+    expect(screen.queryByText('Preview unavailable: shot.png')).not.toBeInTheDocument();
+    authHeader = null;
+  });
+
+  it.each([
+    ['a tokenless render', null],
+    ['a token still loading', 'Bearer b'],
   ])('does not reuse a revoked blob when a token returns after %s', async (_, other) => {
     authHeader = 'Bearer a';
     global.fetch = jest.fn((_url, init) =>
