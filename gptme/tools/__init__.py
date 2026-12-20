@@ -411,6 +411,10 @@ def _init_single_tool(
                     f"Tool {tool.name!r} init() returned {type(initialized).__name__}; "
                     "it must return a ToolSpec"
                 )
+            if tool.source_path is not None:
+                initialized = dataclasses.replace(
+                    initialized, source_path=tool.source_path
+                )
             tool = initialized
             active = tool
         # Snapshot after init() so a failure there cannot delete pre-existing
@@ -633,10 +637,8 @@ def resolve_tool_allowlist_spec(
         default_tools = [
             tool.name for tool in get_toolchain(None, include_mcp=include_mcp)
         ]
-        interactive_tools = (
-            interactive_default_tools(default_tools, include_mcp=include_mcp)
-            if interactive
-            else []
+        interactive_tools = interactive_default_tools(
+            default_tools, include_mcp=include_mcp
         )
         non_default = [
             t

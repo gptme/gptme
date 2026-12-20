@@ -553,13 +553,25 @@ def test_relative_resume_discovers_registry_plugins(tmp_path, monkeypatch, selec
     assert "myplugin_tool" in [t.name for t in init_tools(resumed.chat.tools)]
 
 
-def test_tools_load_preserves_custom_file_on_resume(tmp_path, monkeypatch):
+@pytest.mark.parametrize("init_kind", ["none", "original", "replacement"])
+def test_tools_load_preserves_custom_file_on_resume(tmp_path, monkeypatch, init_kind):
     tool_file = tmp_path / "custom_rel.py"
+    init_source = {
+        "none": "",
+        "original": "def init():\n    return tool\n",
+        "replacement": (
+            'def init():\n    return ToolSpec(name="custom_rel", desc="initialized")\n'
+        ),
+    }[init_kind]
     tool_file.write_text(
         "from gptme.tools.base import ToolSpec\n"
-        'tool = ToolSpec(name="custom_rel", desc="custom")\n'
+        + init_source
+        + 'tool = ToolSpec(name="custom_rel", desc="custom"'
+        + (", init=init" if init_kind != "none" else "")
+        + ")\n"
     )
-    first = _setup(tmp_path, f"+{tool_file}", True)
+    monkeypatch.chdir(tmp_path)
+    first = _setup(tmp_path, "+./custom_rel.py", True)
     assert first.chat
     init_tools(first.chat.tools)
     monkeypatch.setattr(
@@ -583,6 +595,40 @@ def test_tools_load_preserves_custom_file_on_resume(tmp_path, monkeypatch):
     resumed = _setup(tmp_path, None, True)
     assert resumed.chat
     assert "custom_rel" in [t.name for t in init_tools(resumed.chat.tools)]
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+def test_excluded_watch_resume_and_load_do_not_warn(
+    tmp_path, monkeypatch, caplog, interactive
+):
+    first = _setup(tmp_path, "-watch", True)
+    assert first.chat
+    clear_tools()
+    caplog.clear()
+    resumed = _setup(tmp_path, None, interactive)
+    assert resumed.chat
+    init_tools(resumed.chat.tools)
+    assert "read" not in [tool.name for tool in get_tools()]
+    monkeypatch.setattr(
+        "gptme.commands.llm._replacement_prompt", lambda *a, **k: iter(())
+    )
+    monkeypatch.setattr(
+        "gptme.llm.models.get_default_model", lambda: MagicMock(full="test")
+    )
+    manager = MagicMock(logdir=tmp_path / "logs")
+    list(
+        cmd_tools(
+            CommandContext(
+                manager=manager, args=["load", "read"], full_args="load read"
+            )
+        )
+    )
+    assert "read" in [tool.name for tool in get_tools()]
+    saved = ChatConfig.from_logdir(tmp_path / "logs")
+    assert "read" in (saved.tools or [])
+    assert "watch" not in [tool.name for tool in get_tools()]
+    assert "watch" not in (saved.tools or [])
+    assert "cannot be excluded" not in caplog.text
 
 
 @pytest.mark.parametrize("value", [",", ",,", " , "])
