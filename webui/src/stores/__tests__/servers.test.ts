@@ -147,6 +147,25 @@ describe('same-origin discovery', () => {
     expect(registry.connectedServerIds).toEqual(['lan']);
   });
 
+  it('moves the default server along when a root deployment is remounted at a sub-path', async () => {
+    const fetcher = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ api_version: 2, message: 'gptme v2 API' }),
+    });
+    const registry = makeRegistry();
+    for (const base of ['/', '/chat/']) {
+      const origin = await probeSameOriginServer('https://host.example', fetcher, base);
+      adoptSameOriginServer(registry, origin!, '');
+    }
+    expect(registry.servers).toHaveLength(1);
+    expect(registry.servers[0]).toMatchObject({
+      id: 'local',
+      baseUrl: 'https://host.example/chat',
+      authToken: null,
+    });
+    expect(registry.activeServerId).toBe('local');
+  });
+
   it('keeps a stored same-origin token and supports repeated discovery', () => {
     const registry = makeRegistry();
     registry.servers[0].baseUrl = 'http://myhost:5700';

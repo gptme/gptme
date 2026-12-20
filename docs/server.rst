@@ -330,6 +330,10 @@ the prefix:
     cd webui && VITE_BASE_PATH=/chat/ npm run build
     GPTME_WEBUI_DIR=$PWD/dist gptme-server
 
+A ``/chat/`` build only works through the proxy: it requests its assets under
+``/chat/``, which the server itself does not serve, so opening
+``http://localhost:5700`` directly shows a blank page.
+
 The build prefixes its assets, icons and worklet with ``/chat/``, and the UI
 discovers its server at ``/chat/api/v2`` on the page's own origin, so no manual
 server setup is needed. The default build (no ``VITE_BASE_PATH``) is mounted at
@@ -347,6 +351,7 @@ Caddy:
 .. code-block:: text
 
     host.example {
+        redir /chat /chat/
         handle_path /chat/* {
             reverse_proxy 127.0.0.1:5700 {
                 header_down Set-Cookie "(.*)Path=/(api|preview)/" "${1}Path=/chat/${2}/"
