@@ -341,6 +341,27 @@ describe('ChatMessage', () => {
     expect(view.container).toHaveTextContent('feedback-extra');
   });
 
+  it('renders existing content exactly once after cancelling an edit', () => {
+    const message$ = observable<Message>({ role: 'user', content: 'original' });
+    const view = renderWithProviders(
+      <ChatMessage
+        message$={message$}
+        conversationId={testConversationId}
+        messageIndex={0}
+        onEdit={jest.fn()}
+      />
+    );
+    expect(view.container.querySelector('.prose')?.textContent).toBe('original');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Edit draft' }), {
+        target: { value: 'discarded draft' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel edit' }));
+      expect(view.container.querySelector('.prose')?.textContent).toBe('original');
+    }
+  });
+
   it('keeps the edit draft open when saving is blocked, then closes after success', async () => {
     const onEdit = jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     const message$ = observable<Message>({ role: 'user', content: 'original' });

@@ -410,7 +410,7 @@ const ChatMessageComponent: FC<Props> = ({
     const message = message$.peek();
     if (!message) return;
     const knownCallIds = knownCallIds$.get();
-    const previousContent = previousContent$.get();
+    const previousContent = previousContent$.peek();
     const content = renderNativeToolCalls(
       value || '',
       'isComplete' in message && !message.isComplete,
@@ -421,7 +421,7 @@ const ChatMessageComponent: FC<Props> = ({
     // rewrite an earlier opener line once a nested fence streams in, so the
     // processed text is not always an append of what smd already has.
     const { processedContent } = processNestedCodeBlocks(content);
-    const previousProcessed = previousProcessed$.get();
+    const previousProcessed = previousProcessed$.peek();
 
     // If content was replaced (not appended), or widening rewrote earlier
     // fence lines, reinitialize the parser
@@ -493,7 +493,7 @@ const ChatMessageComponent: FC<Props> = ({
     previousContent$.set(content);
     previousProcessed$.set(processedContent);
     if (!contentRef.current) return;
-    const parser = parser$.get();
+    const parser = parser$.peek();
     if (!parser) return;
     smd.parser_write(parser, newChars);
   });
