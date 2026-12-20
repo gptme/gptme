@@ -13,15 +13,26 @@ from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+from ._credential_budget import budgeted_reading
+from ._credential_captured_stdin import (
+    _herestring_offsets,
+    _names_new_descriptor,
+    captured_redirect_reason,
+    captured_stdin_reason,
+    last_command_piped,
+)
 from ._credential_shells import (
     CSH_SHELLS,
     csh_options,
     csh_set_prints,
     csh_statement_args_at,
+    fish_binds_trace,
+    fish_builtin_traces,
     fish_command_words,
-    fish_read_traces,
     fish_set_prints,
 )
+from ._credential_sudo import without_sudo_assignments
+from ._credential_words import _glued_descriptors, _hoisted_words, _split_words
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -30,6 +41,7 @@ _SHELLS = {
     *("bash", "sh", "dash", "zsh", "ksh", "ash", "rbash", "mksh", "yash", "posh"),
     *("csh", "tcsh", "fish"),
 }
+_TRACE_ENV = ("BASH_XTRACEFD=", "fish_trace=")
 # su/runuser -s is only unwrapped for shells whose language this policy can
 # inspect. csh/tcsh/fish have their own option and variable-dump spellings, so
 # keep the historical refusal instead of checking them as another shell.
@@ -48,9 +60,17 @@ _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
 # It never begins with another letter.
 _TIMEOUT_DURATION = re.compile(r"(?:\+?[.0-9][0-9A-Za-z.]*|inf(?:inity)?)")
 _REASON = "Credential output blocked: shell tracing or variable-value dump."
+_BUDGET_REASON = (
+    "Credential output blocked: this command has too many nested shells to "
+    "check. Split it into smaller commands."
+)
 _UNKNOWN_OPTION_REASON = (
     "Credential output blocked: cannot tell what a command runner would run "
     "(unknown option or ambiguous long option). Spell the option out."
+)
+_UNSPLITTABLE_REASON = (
+    "Credential output blocked: cannot split this command into words, so what "
+    "it runs cannot be checked. Use plain quoting."
 )
 _UNPARSED_REASON = (
     "Credential output blocked: cannot tell what su/runuser/watch/parallel would "
@@ -73,11 +93,6 @@ _RUNNER_INPUT_REASON = (
 _STDIN_PATHS = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
 
 
-_REDIRECT_WORDS = frozenset(
-    {"<<<", "<<", "<<-", "<", ">", ">>", "<>", ">|", "&>", "&>>", ">&", "<&"}
-)
-
-
 # An explicit stdin descriptor on a redirect (`0<<EOF`, `00<<<x`, `00< f`).
 _STDIN_DESCRIPTOR = re.compile(rb"(?<![^\s;|&()])0+(?=<)")
 # Assignments before a heredoc that precedes its command (`X=1 <<EOF bash`):
@@ -88,41 +103,6 @@ _ASSIGNMENTS_BEFORE_HEREDOC = re.compile(
     rb"(?:'[^']*'|\"[^\"]*\"|\$\([^()]*\)|[^\s;|&()<>'\"])*[ \t]+)+"
     rb"(?=<<)"
 )
-
-
-def _command_words_only(words: list[str]) -> list[str]:
-    """Drop redirection operators and their operands from a command's words.
-
-    `_words` shlex-splits the whole node, so `bash <<< :` yields `["bash",
-    "<<<", ":"]` and the here-string operand looks like a script operand. A
-    shell only reads stdin when nothing after its options is a script, so the
-    redirect tokens must not count as one.
-    """
-    for index, word in enumerate(words):
-        if word in _REDIRECT_WORDS:
-            return words[:index]
-    return words
-
-
-def _glued_descriptors(node: "Node") -> list[tuple[int, int]]:
-    """Spans of descriptors that tree-sitter parsed as arguments.
-
-    `bash 0< f` gives `bash` an argument `0`, which would look like a script
-    (and `env 0< f` like a command). The shell runs `bash` with no argument.
-    """
-    numbers = [c for c in node.children if c.type == "number"]
-    if not numbers:
-        return []
-    root = node
-    while root.parent is not None:
-        root = root.parent
-    source = root.text or b""
-    return [
-        (c.start_byte, c.end_byte)
-        for c in numbers
-        if source[c.end_byte - root.start_byte : c.end_byte - root.start_byte + 1]
-        in {b"<", b">"}
-    ]
 
 
 def _is_stdin_path(path: str) -> bool:
@@ -136,21 +116,6 @@ def _is_stdin_path(path: str) -> bool:
 _DYNAMIC_PATH = re.compile(r"[$`*?\[{]")
 
 
-def _words(node: "Node") -> list[str]:
-    """Read literal argv after leading assignment nodes, preserving quoted args."""
-    text = node.text or b""
-    # Last first, so earlier offsets stay valid.
-    for start, end in reversed(_glued_descriptors(node)):
-        text = text[: start - node.start_byte] + text[end - node.start_byte :]
-    name = node.child_by_field_name("name")
-    if name is not None:
-        text = text[name.start_byte - node.start_byte :]
-    try:
-        return shlex.split(text.decode())
-    except ValueError:
-        return []
-
-
 # Wrappers that run their operand as a command. Each maps option words that
 # take a separate value; any other option word is a flag. Options that make the
 # wrapper not run its operand (``command -v``, ``sudo -l``) stop the unwrap.
@@ -159,7 +124,11 @@ _WRAPPER_VALUE_OPTIONS: dict[str, set[str]] = {
     "command": set(),
     "builtin": set(),
     "exec": {"-a"},
-    "sudo": {"-C", "-D", "-g", "-h", "-p", "-R", "-r", "-T", "-t", "-U", "-u"},
+    # -a (BSD auth type) and -c (login class) exist only on BSD-auth builds.
+    "sudo": {
+        *("-a", "-C", "-c", "-D", "-g", "-h", "-p", "-R", "-r", "-T", "-t"),
+        *("-U", "-u"),
+    },
     # GNU time: -f/--format and -o/--output take a value.
     "time": {"-f", "-o"},
     "nohup": set(),
@@ -174,7 +143,7 @@ _WRAPPER_VALUE_OPTIONS: dict[str, set[str]] = {
     "ionice": {"-c", "-n", "-P", "-u"},
     "taskset": {"-c"},
     "flock": {"-w", "-E"},
-    "doas": {"-u", "-C"},
+    "doas": {"-a", "-u", "-C"},
     # `busybox APPLET ...` runs the applet (`busybox sh`, `busybox env`).
     "busybox": set(),
     # util-linux `unshare [options] [program]`: only -R/-w/-S/-G/-l take a value
@@ -646,7 +615,9 @@ def _parallel_runs_inputs(text: str, placeholders: re.Pattern[str]) -> bool:
     while pending:
         node = pending.pop()
         if node.type in {"command", "declaration_command"}:
-            words = _words(node)  # skips leading shell assignments
+            words = _split_words(node)  # skips leading shell assignments
+            if words is None:
+                return True  # cannot tell what it runs: assume the worst
             if words and (marker in words[0] or _names(words[0]) & _runs_arguments()):
                 return True
         pending.extend(node.named_children)
@@ -981,6 +952,41 @@ def _unwrap(
         else:
             return words
     return words
+
+
+def _trace_env_operand(words: list[str]) -> bool:
+    """True when a trace assignment is an operand ahead of the launched command.
+
+    Only words before the unwrapped command count: `grep 'fish_trace=' f` and
+    `git commit -m 'BASH_XTRACEFD=2 is refused'` pass the same text as data.
+    """
+
+    def traced(operands: list[str]) -> bool:
+        # shlex leaves a `$` ahead of ANSI-C / locale-quoted words (`$'fish_trace=1'`).
+        return any(w.lstrip("$").startswith(_TRACE_ENV) for w in operands)
+
+    if not words:
+        return False
+    if PurePosixPath(words[0]).name == "find":
+        return any(_trace_env_operand(a) for a in _find_exec_commands(words[1:]))
+    inner = _unwrap(words)
+    if inner != words:
+        cut = len(words) - len(inner)
+        if not inner or words[cut:] != inner:
+            return traced(words)  # no command left, or a rewritten one
+        return traced(words[:cut]) or _trace_env_operand(inner)
+    # sudo/doas leave `VAR=value` operands in front of the command they run.
+    n = 0
+    while n < len(words) and "=" in words[n]:  # env takes `a-b=1` too
+        n += 1
+    if n:
+        return traced(words[:n]) or _trace_env_operand(words[n:])
+    # A wrapper option `_unwrap` does not model (`env -v`) leaves the words as
+    # they were: the operands cannot be told from the command, so read them all.
+    name = PurePosixPath(words[0]).name
+    return (
+        name == "env" or name in _STRICT_WRAPPERS or name in _WRAPPER_VALUE_OPTIONS
+    ) and traced(words)
 
 
 def _is_xtrace_name(option: str) -> bool:
@@ -1320,8 +1326,9 @@ def _parallel_stdin_is_code(
     pending = [root]
     while pending:
         node = pending.pop()
-        if node.type in {"command", "declaration_command"} and _runner_input_is_code(
-            _command_words_only(_words(node)), _RUNNER_INPUT_PATTERN
+        if node.type in {"command", "declaration_command"} and (
+            (words := _split_words(node)) is None
+            or _runner_input_is_code(words, _RUNNER_INPUT_PATTERN)
         ):
             return True
         pending.extend(node.named_children)
@@ -1401,6 +1408,8 @@ def _stdin_after(redirects: list["Node"], piped: bool) -> bool:
         )
         if descriptor is not None and descriptor.strip(b"0"):
             continue
+        if descriptor is None and _names_new_descriptor(redirect):
+            continue  # `{fd}<file` opens a new descriptor; stdin is untouched
         if redirect.type in {"heredoc_redirect", "herestring_redirect"}:
             piped = False
         elif redirect.type == "file_redirect" and any(
@@ -1491,7 +1500,7 @@ def _command_reason(
         )
     if name == "set" and shell == "fish":
         return _REASON if fish_set_prints(args, _plain_name) else None
-    if name == "read" and shell == "fish" and fish_read_traces(args):
+    if shell == "fish" and fish_builtin_traces(name, args):
         return _REASON
     if shell in CSH_SHELLS and name in {"set", "setenv", "@"}:
         return _REASON if csh_set_prints(name, args) else None
@@ -1789,47 +1798,6 @@ def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None
     return None
 
 
-_QUOTED_WORD_NODES = frozenset(
-    {"heredoc_body", "comment", "string", "raw_string", "ansi_c_string"}
-)
-
-
-def _herestring_offsets(node: "Node") -> list[tuple[bytes, int]]:
-    """Return (text, offset) for every `<<<` that is real redirect syntax.
-
-    A `<<<` inside a comment, a heredoc body or a quoted word is not redirect
-    syntax: `bash <<'EOF'\\n# <<< bash -x\\nEOF` runs only a comment, and in
-    `bash --rcfile 'a<<<b' 2>&1 <<< env` the first `<<<` is part of a quoted
-    argument, not the operator that feeds `env`.
-    """
-    text = node.text or b""
-    excluded: list[tuple[int, int]] = []
-    pending = list(node.named_children)
-    while pending:
-        child = pending.pop()
-        # Any quoted-word node can contain a literal `<<<` that is not the
-        # redirect operator: `string`/`raw_string` (`"…"`, `'…'`) and
-        # `ansi_c_string` (`$'…'`). Missing the ANSI-C spelling let
-        # `bash --rcfile $'a<<<b' 2>&1 <<< printenv` hide the real operator.
-        # Match the node types explicitly: a substring test also matches
-        # `herestring_redirect`, which hid the first real operator in
-        # `bash <<< printenv 2>&1 <<< 'echo MARKER'`.
-        if child.type in _QUOTED_WORD_NODES:
-            excluded.append(
-                (child.start_byte - node.start_byte, child.end_byte - node.start_byte)
-            )
-        pending.extend(child.named_children)
-    offsets: list[tuple[bytes, int]] = []
-    search_from = 0
-    while True:
-        index = text.find(b"<<<", search_from)
-        if index < 0:
-            return offsets
-        if not any(start <= index < end for start, end in excluded):
-            offsets.append((text, index))
-        search_from = index + 3
-
-
 def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
     """Detect here-string shell code when the parser dropped the `<<<` operator.
 
@@ -1857,6 +1825,7 @@ def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
     return credential_output_reason(" ".join(parts), depth + 1, shell=shell)
 
 
+@budgeted_reading(_BUDGET_REASON)
 def credential_output_reason(
     command: str, depth: int = 0, shell: str = "bash", piped: bool = False
 ) -> str | None:
@@ -1868,9 +1837,9 @@ def credential_output_reason(
     refused. Does not resolve sourced files or scripts. `piped` says the whole
     command already reads a pipe.
     """
-    if depth > 8:
-        # Nesting this deep is not a real command: refuse rather than let
-        # `bash -c` x10 around `env` pass unchecked.
+    if depth > 8 or (shell == "fish" and fish_binds_trace(command)):
+        # Too deep to be a real command (refuse rather than let `bash -c` x10
+        # around `env` pass), or fish tracing the bash parser cannot see.
         return _REASON
     # Already a shell runtime dependency; load lazily to preserve CLI startup.
     from ..tools.shell import _parse_bash
@@ -1879,12 +1848,20 @@ def credential_output_reason(
     # `X=1 00<<EOF bash`), so also check the script without the descriptor and
     # the assignments. Both are checked, so this can only add refusals.
     source = command.encode()
-    plain = _STDIN_DESCRIPTOR.sub(b"", source)
-    plain = _ASSIGNMENTS_BEFORE_HEREDOC.sub(rb"\1", plain)
+    plain = _ASSIGNMENTS_BEFORE_HEREDOC.sub(rb"\1", _STDIN_DESCRIPTOR.sub(b"", source))
+    plain = re.sub(rb"\bcase\b", b"_case", plain) if shell == "fish" else plain
     if plain != source:
         if reason := credential_output_reason(plain.decode(), depth + 1, shell, piped):
             return reason
     root = _parse_bash(source)
+    plain = without_sudo_assignments(root, source, _wrapper_command_index)
+    if plain != source:
+        # The stripped reading is an alternative parse of this same command,
+        # not a deeper one: dropping a `VAR=value` operand adds no nesting, so
+        # charging it to the depth budget would refuse benign `sudo A=1 sh -c`
+        # chains at half the nesting the guard allows.
+        if reason := credential_output_reason(plain.decode(), depth, shell, piped):
+            return reason
     pending = [(root, piped)]
     # Statements whose redirect tree-sitter hoisted above the command it feeds.
     redirected: dict[tuple[int, int, str], list[Node]] = {}
@@ -1901,18 +1878,30 @@ def credential_output_reason(
             piped = _stdin_after(redirects, piped)
         if node.type == "variable_assignment":
             name = node.child_by_field_name("name")
-            if name and name.text == b"BASH_XTRACEFD":
+            if name and name.text in {b"BASH_XTRACEFD", b"fish_trace"}:
                 return _REASON
         if node.type in {"command", "declaration_command"}:
-            raw_words = _command_words_only(_words(node))
+            node_words = _split_words(node)
+            if node_words is None:
+                # Not `[]`: an empty command would pass unchecked.
+                return _UNSPLITTABLE_REASON
+            raw_words = [*node_words, *_hoisted_words(redirects)]
             if shell == "fish":
                 glued = source[node.end_byte : node.end_byte + 1] == b"("
                 raw_words = fish_command_words(raw_words, _ASSIGNMENT, glued)
-            # env assignments are words rather than variable_assignment nodes.
-            if raw_words and PurePosixPath(raw_words[0]).name == "env":
-                if any(arg.startswith("BASH_XTRACEFD=") for arg in raw_words[1:]):
-                    return _REASON
             words = _unwrap(raw_words)
+            if _trace_env_operand(raw_words):
+                return _REASON
+            # A later statement-level here-string overrides this command's
+            # captured operand; the raw recovery below judges that one.
+            span = (node.start_byte, node.end_byte, node.type)
+            overridden = span in herestring_overridden
+            if (
+                piped
+                and not overridden
+                and (reason := captured_stdin_reason(node, redirects))
+            ):
+                return reason
             ordered_redirects = sorted(
                 [*node.named_children, *redirects], key=lambda child: child.start_byte
             )
@@ -1952,16 +1941,32 @@ def credential_output_reason(
                     return reason
         if node.type == "redirected_statement":
             body = node.child_by_field_name("body")
+            body_piped = piped or (body is not None and last_command_piped(body))
             if body is not None:
                 body = _last_command(body)
                 redirected[(body.start_byte, body.end_byte, body.type)] = [
                     c for c in node.named_children if c.type.endswith("_redirect")
                 ]
-            words = _unwrap(_command_words_only(_words(body))) if body else []
+            redirect_nodes = [
+                c for c in node.named_children if c.type.endswith("_redirect")
+            ]
+            body_words = _split_words(body) if body else []
+            if body_words is None:
+                # Fail closed: a body that will not split cannot be told from
+                # a shell, so check the feed it reads as if it were one.
+                body_words = ["bash"]
+            raw_words = [*body_words, *_hoisted_words(redirect_nodes)]
+            words = _unwrap(raw_words)
+            if body_piped and (
+                reason := captured_redirect_reason(node, raw_words, body_piped)
+            ):
+                return reason
             if words and PurePosixPath(words[0]).name in _SHELLS:
                 child_shell = PurePosixPath(words[0]).name
                 _, _, stdin_code = _shell_options(child_shell, words[1:])
                 if stdin_code:
+                    if reason := captured_redirect_reason(node, words, body_piped):
+                        return reason
                     # A child shell only governs its own code. Reassigning the
                     # enclosing `shell` would re-check earlier siblings under
                     # the wrong shell: `zsh -c 'typeset TOKEN; bash <<EOF...'`

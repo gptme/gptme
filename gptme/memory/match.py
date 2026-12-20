@@ -10,7 +10,7 @@ import tempfile
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, TypeVar
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -253,15 +253,25 @@ def _seen_file(session_id: str, state_dir: Path | None) -> Path:
     return state_dir / "memory-match" / f"{digest}.json"
 
 
+class _HasEntry(Protocol):
+    @property
+    def entry(self) -> MemoryEntry: ...
+
+
+_Hit = TypeVar("_Hit", bound=_HasEntry)
+
+
 def filter_unseen(
-    matches: list[MemoryMatch],
+    matches: list[_Hit],
     session_id: str,
     *,
     limit: int | None = None,
     state_dir: Path | None = None,
-) -> list[MemoryMatch]:
+) -> list[_Hit]:
     """Drop matches already delivered in this session, and record the rest.
 
+    Accepts keyword matches and recall hits alike; both commands share one
+    per-session store, so an entry delivered by either is not repeated.
     Hooks such as Claude Code's ``PreToolUse`` fire on every tool call, so a
     keyword that keeps matching would re-inject the same entry each time. This
     keeps a per-session set of delivered entry paths in the gptme state dir

@@ -462,6 +462,19 @@ export function getApiErrorPresentation(
   return { title, description };
 }
 
+// Parse an error response body as JSON, returning null for non-JSON bodies
+// while propagating cancellation (AbortError) and other non-parse rejections.
+async function parseErrorJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch (error) {
+    if (error instanceof SyntaxError || (error instanceof Error && error.name === 'SyntaxError')) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 // Type guard for API error responses
 function isApiErrorResponse(response: unknown): response is ApiError {
   return typeof response === 'object' && response !== null && 'error' in response;
@@ -1169,17 +1182,18 @@ export class ApiClient {
       })
     );
 
-    const data = await response.json();
-
     if (!response.ok) {
-      // Try to extract error message from response body
-      if (isApiErrorResponse(data)) {
-        const apiError = normalizeApiError(data, response.status);
+      // Try to extract error message from response body (may be non-JSON, e.g. proxy HTML)
+      const errorData = await parseErrorJson(response);
+      if (isApiErrorResponse(errorData)) {
+        const apiError = normalizeApiError(errorData, response.status);
         throw new ApiClientError(apiError.message, apiError.status, apiError);
       } else {
         throw new ApiClientError(`HTTP error! status: ${response.status}`, response.status);
       }
     }
+
+    const data = await response.json();
 
     // Check if the response is an error (for successful HTTP status but API error)
     if (isApiErrorResponse(data)) {
@@ -2764,14 +2778,15 @@ export class ApiClient {
       withLocalAddressSpace(uploadUrl, { method: 'POST', headers, body: formData })
     );
 
-    const data = await response.json();
     if (!response.ok) {
-      if (isApiErrorResponse(data)) {
-        const apiError = normalizeApiError(data, response.status);
+      const errorData = await parseErrorJson(response);
+      if (isApiErrorResponse(errorData)) {
+        const apiError = normalizeApiError(errorData, response.status);
         throw new ApiClientError(apiError.message, apiError.status, apiError);
       }
       throw new ApiClientError(`Upload failed: ${response.status}`, response.status);
     }
+    const data = await response.json();
     return data;
   }
 
@@ -2809,15 +2824,16 @@ export class ApiClient {
         signal: options?.signal,
       })
     );
-    const data = await response.json();
     if (!response.ok) {
-      if (isApiErrorResponse(data)) {
-        const apiError = normalizeApiError(data, response.status);
+      const errorData = await parseErrorJson(response);
+      if (isApiErrorResponse(errorData)) {
+        const apiError = normalizeApiError(errorData, response.status);
         throw new ApiClientError(apiError.message, apiError.status, apiError);
       }
       throw new ApiClientError(`Transcription failed: ${response.status}`, response.status);
     }
 
+    const data = await response.json();
     return data as AudioTranscriptionResponse;
   }
 

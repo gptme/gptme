@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -238,6 +239,8 @@ export function isSystemSuccessContent(content: string | undefined): boolean {
   );
 }
 
+const EMPTY_KNOWN_CALL_IDS: ReadonlySet<string> = new Set();
+
 interface Props {
   message$: Observable<Message | StreamingMessage>;
   previousMessage$?: Observable<Message | undefined>;
@@ -250,6 +253,13 @@ interface Props {
    *  `Error:` system message, so this is the full tail and the helper skips
    *  consecutive system errors before deciding. */
   messagesAfterNextLog$?: Observable<Array<Message | StreamingMessage> | undefined>;
+  /** Serialized `call_id`s of the tool results immediately following this
+   *  message in the saved log (see `followingToolCallIdsKey`). A bare plugin
+   *  tool name (no `.`/`/`) is only recognized as a native tool call when a
+   *  following result carries the same id, so this must be supplied for every
+   *  message, not only the hidden-error rows above. A string rather than a Set
+   *  keeps the prop value-stable across parent renders so `memo` still works. */
+  knownCallIdsKey?: string;
   conversationId: string;
   serverId?: string;
   agentAvatarUrl?: string;
@@ -285,6 +295,7 @@ const ChatMessageComponent: FC<Props> = ({
   nextMessage$,
   nextLogMessage$,
   messagesAfterNextLog$,
+  knownCallIdsKey,
   conversationId,
   serverId,
   agentAvatarUrl,
@@ -333,6 +344,20 @@ const ChatMessageComponent: FC<Props> = ({
   const renderer$ = useObservable<CustomRenderer | null>(null);
   const parser$ = useObservable<smd.Parser | null>(null);
 
+  // Mirror the `knownCallIdsKey` prop into an observable: the effect body below
+  // reads `knownCallIds$.get()`, so it is re-run when a following tool result
+  // arrives after mount. The prop is a serialized key (not a Set) so that the
+  // fresh identity a parent creates per render does not defeat `memo`.
+  const knownCallIds = useMemo<ReadonlySet<string>>(
+    () =>
+      knownCallIdsKey ? new Set(JSON.parse(knownCallIdsKey) as string[]) : EMPTY_KNOWN_CALL_IDS,
+    [knownCallIdsKey]
+  );
+  const knownCallIds$ = useObservable<ReadonlySet<string>>(knownCallIds);
+  useEffect(() => {
+    knownCallIds$.set(knownCallIds);
+  }, [knownCallIds, knownCallIds$]);
+
   // Callback ref: initializes the parser whenever the content div mounts.
   // This fires inside <Memo> when the div appears (e.g. after exiting edit mode),
   // unlike useEffect which only fires on outer component re-render.
@@ -354,10 +379,12 @@ const ChatMessageComponent: FC<Props> = ({
       if (!message) return;
       const existingContent = renderNativeToolCalls(
         message$.content.peek() || '',
-        'isComplete' in message && !message.isComplete
+        'isComplete' in message && !message.isComplete,
+        knownCallIds$.peek()
       );
       if (existingContent) {
         previousContent$.set('');
+        previousProcessed$.set('');
         // Preprocess to widen outer fences for nested code blocks (gptme convention)
         // before feeding to smd, which doesn't understand ```lang = opener nesting.
         const { processedContent } = processNestedCodeBlocks(existingContent);
@@ -368,6 +395,7 @@ const ChatMessageComponent: FC<Props> = ({
           parser$.set(null);
         }
         previousContent$.set(existingContent);
+        previousProcessed$.set(processedContent);
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -376,19 +404,53 @@ const ChatMessageComponent: FC<Props> = ({
 
   // Send any new content to the parser
   const previousContent$ = useObservable('');
-  useObserveEffect(message$.content, ({ value }) => {
+  const previousProcessed$ = useObservable('');
+  useObserveEffect(() => {
+    const value = message$.content.get();
     const message = message$.peek();
     if (!message) return;
-    const previousContent = previousContent$.get();
+    const knownCallIds = knownCallIds$.get();
+    const previousContent = previousContent$.peek();
     const content = renderNativeToolCalls(
       value || '',
-      'isComplete' in message && !message.isComplete
+      'isComplete' in message && !message.isComplete,
+      knownCallIds
     );
 
-    // If content was replaced (not appended), reinitialize the parser
-    if (content && !content.startsWith(previousContent) && previousContent.length > 0) {
+    // smd sees the nested-fence-widened text (gptme convention). Widening can
+    // rewrite an earlier opener line once a nested fence streams in, so the
+    // processed text is not always an append of what smd already has.
+    const { processedContent } = processNestedCodeBlocks(content);
+    const previousProcessed = previousProcessed$.peek();
+
+    // If content was replaced (not appended), or widening rewrote earlier
+    // fence lines, reinitialize the parser
+    if (
+      content &&
+      previousContent.length > 0 &&
+      (!content.startsWith(previousContent) || !processedContent.startsWith(previousProcessed))
+    ) {
       previousContent$.set('');
+      previousProcessed$.set('');
       if (contentRef.current) {
+        // A widening rebuild changes fence lines only, and a plugin call rewritten
+        // once its tool result arrives changes only the tail. Either way everything
+        // before the first changed line renders the same blocks again, so keep the
+        // user's open/collapsed choices for those instead of resetting to defaults.
+        let stablePrefix = 0;
+        let openStates: boolean[] = [];
+        {
+          const limit = Math.min(previousProcessed.length, processedContent.length);
+          let diff = 0;
+          while (diff < limit && processedContent[diff] === previousProcessed[diff]) diff++;
+          stablePrefix = processedContent.lastIndexOf('\n', diff - 1) + 1;
+          if (stablePrefix > 0) {
+            openStates = Array.from(
+              contentRef.current.querySelectorAll('details'),
+              (el) => el.open
+            );
+          }
+        }
         contentRef.current.innerHTML = '';
         const renderer = customRenderer(
           contentRef.current,
@@ -399,24 +461,50 @@ const ChatMessageComponent: FC<Props> = ({
         renderer$.set(ObservableHint.opaque(renderer));
         const newParser = smd.parser(renderer);
         parser$.set(ObservableHint.opaque(newParser));
-        // Preprocess nested code blocks before feeding to smd
-        const { processedContent } = processNestedCodeBlocks(content);
-        smd.parser_write(newParser, processedContent);
+        if (openStates.length > 0) {
+          smd.parser_write(newParser, processedContent.slice(0, stablePrefix));
+          const stable = contentRef.current.querySelectorAll('details');
+          stable.forEach((el, i) => {
+            if (i < openStates.length) el.open = openStates[i];
+          });
+          smd.parser_write(newParser, processedContent.slice(stablePrefix));
+          // Restore the blocks after the prefix by offset, not by index: a fence
+          // widening replaces an opener line in place (no new block), while a
+          // plugin call rewritten when its tool result arrives inserts a block at
+          // the change point. Count how many blocks were inserted there and shift
+          // the old states past them, so an inserted plugin block keeps its
+          // default instead of stealing a later block's open state.
+          const all = contentRef.current.querySelectorAll('details');
+          const inserted = Math.max(
+            0,
+            all.length - stable.length - (openStates.length - stable.length)
+          );
+          for (let i = stable.length; i < openStates.length; i++) {
+            const el = all[i + inserted];
+            if (el) el.open = openStates[i];
+          }
+        } else {
+          smd.parser_write(newParser, processedContent);
+        }
         if (!('isComplete' in message) || message.isComplete) {
           smd.parser_end(newParser);
           renderer$.set(null);
           parser$.set(null);
         }
         previousContent$.set(content);
+        previousProcessed$.set(processedContent);
       }
       return;
     }
 
-    const newChars = content.slice(previousContent.length);
+    const newChars = processedContent.slice(previousProcessed.length);
+    // Keep the trackers when nothing was appended (e.g. content cleared to ''),
+    // so the next non-empty value is detected as a replacement and rebuilt.
     if (!newChars) return;
     previousContent$.set(content);
+    previousProcessed$.set(processedContent);
     if (!contentRef.current) return;
-    const parser = parser$.get();
+    const parser = parser$.peek();
     if (!parser) return;
     smd.parser_write(parser, newChars);
   });

@@ -3,6 +3,14 @@ name: Security Advisories
 on:
   push:
     branches: [master]
+    # Same inputs as PRs: a commit that changes no dependency can't change the
+    # advisories (the weekly schedule catches newly published ones).
+    paths:
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'webui/package.json'
+      - 'webui/package-lock.json'
+      - '.github/workflows/security-advisories.yml'
   pull_request:
     branches: [master]
     # advisories depend on dependencies (the weekly schedule catches new ones)
