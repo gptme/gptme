@@ -108,8 +108,12 @@ describe('native tool transcripts', () => {
     });
     const trailingComma = '@todo(call_1): {"item": "x",}';
     expect(parseToolCalls(trailingComma)[0].kwargs).toEqual({ item: 'x' });
-    const commaInString = '@shell(call_1): {"command": "echo ,}"}';
-    expect(parseToolCalls(commaInString)[0].kwargs).toEqual({ command: 'echo ,}' });
+    const commaInString = '@shell(call_1): {"command": "echo ,}" "background": true}';
+    expect(() => JSON.parse(nativeToolCalls(commaInString)[0].json)).toThrow();
+    expect(parseToolCalls(commaInString)[0].kwargs).toEqual({
+      command: 'echo ,}',
+      background: true,
+    });
     // Literal newline inside a JSON string, matching gptme/tools/base.py.
     const rawNewline = '@feedback(call_1): {"message": "line1\nline2"}';
     expect(parseToolCalls(rawNewline)[0].kwargs).toEqual({ message: 'line1\nline2' });
