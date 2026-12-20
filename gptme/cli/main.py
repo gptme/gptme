@@ -959,7 +959,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     "--no-workspace",
     "no_workspace",
     is_flag=True,
-    help="Skip all workspace context (prompt files and context_cmd). Tools and agent config are still included.",
+    help="Skip all workspace context (prompt files, context_cmd, and the dirty-tree diff). Tools and agent config are still included.",
 )
 @click.option(
     "--output-schema",
@@ -1241,6 +1241,7 @@ def main(
         get_prompt,
         get_prompt_stats,
     )
+    from ..prompts.workspace import mark_no_workspace
     from ..telemetry import init_telemetry, shutdown_telemetry
     from ..tools import init_tools
     from ..tools.mcp_adapter import close_mcp_clients
@@ -1699,6 +1700,8 @@ def main(
             initial_prompt=prompt_msgs[0].content if prompt_msgs else None,
             profile=selected_profile,
         )
+        if no_workspace:
+            initial_msgs = mark_no_workspace(initial_msgs)
 
     # register a handler for Ctrl-C
     set_interruptible()  # prepare, user should be able to Ctrl+C until user prompt ready

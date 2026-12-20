@@ -33,6 +33,7 @@ from typing import Any
 
 from ..hooks import HookType, StopPropagation, register_hook
 from ..message import Message
+from ..prompts.workspace import has_no_workspace
 from ..util.git_cmd import git_inspect_cmd
 from ..util.redact import redact_secret_values_in_path, redact_secrets_from_text
 
@@ -466,9 +467,10 @@ def inject_dirty_diff(
 ) -> Generator[Message | StopPropagation, None, None]:
     """Yield a hidden system message with the dirty working-tree state.
 
-    No-ops when there's no workspace, the tree is clean (tracked *and*
-    untracked) or not a git repo, or this conversation already received the
-    diff. Failures never block session start.
+    No-ops when there's no workspace, the conversation was started without
+    workspace context, the tree is clean (tracked *and* untracked) or not a git
+    repo, or this conversation already received the diff. Failures never block
+    session start.
     """
     try:
         if manager is not None and workspace is None:
@@ -476,6 +478,9 @@ def inject_dirty_diff(
         if workspace is None:
             return
         msgs = _messages_from_context(initial_msgs, manager)
+        # The diff is workspace context too; skip before spending time in git.
+        if has_no_workspace(msgs) or has_no_workspace(initial_msgs or []):
+            return
         # On resume the manager log can be non-empty but not yet contain the
         # historical inject (it may still live in initial_msgs) — check both
         # so a resumed session doesn't get a second copy.
