@@ -9,6 +9,7 @@
  */
 
 import { isTauriEnvironment, invokeTauri } from './tauri';
+import { mountUrl } from './basePath';
 
 type NotificationPermission = 'default' | 'granted' | 'denied';
 
@@ -181,9 +182,9 @@ export async function showNotification(
   try {
     const notification = new Notification(title, {
       body: options?.body,
-      icon: options?.icon || '/favicon.png',
+      icon: options?.icon || mountUrl('/favicon.png'),
       tag: options?.tag,
-      badge: '/favicon.png',
+      badge: mountUrl('/favicon.png'),
       silent: false,
     });
 

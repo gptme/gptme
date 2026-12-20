@@ -6,6 +6,7 @@ import {
   type ServerRegistry,
 } from '@/types/servers';
 import { isImplicitLocalServer } from '@/utils/localServer';
+import { mountPath } from '@/utils/basePath';
 
 const STORAGE_KEY = 'gptme_servers';
 
@@ -40,7 +41,7 @@ export function getBundledLoopbackOrigin(
     const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
     if (!isLoopback) return null;
     if (DEV_SERVER_PORTS.has(parsed.port)) return null;
-    return parsed.origin;
+    return `${parsed.origin}${mountPath()}`;
   } catch {
     return null;
   }
@@ -75,13 +76,15 @@ export function retargetPresetLocalToBundledOrigin(
  * or attach a token belonging to one of the configured servers. */
 export async function probeSameOriginServer(
   pageOrigin: string = window.location.origin,
-  fetcher: typeof fetch = fetch
+  fetcher: typeof fetch = fetch,
+  base?: string
 ): Promise<string | null> {
   let origin: string;
   try {
     const parsed = new URL(pageOrigin);
     if (!['http:', 'https:'].includes(parsed.protocol)) return null;
-    origin = parsed.origin;
+    // Served under a sub-path (`/chat/`): the API lives under the same prefix.
+    origin = `${parsed.origin}${mountPath(base)}`;
   } catch {
     return null;
   }

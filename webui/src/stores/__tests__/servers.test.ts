@@ -29,6 +29,27 @@ describe('same-origin discovery', () => {
   const mockFetch = jest.fn();
   beforeEach(() => mockFetch.mockReset());
 
+  it('probes and returns the mount point when served under a sub-path', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ api_version: 2, message: 'gptme v2 API' }),
+    });
+    expect(await probeSameOriginServer('https://agent.example', mockFetch, '/chat/')).toBe(
+      'https://agent.example/chat'
+    );
+    expect(mockFetch).toHaveBeenCalledWith('https://agent.example/chat/api/v2', expect.anything());
+  });
+
+  it('treats a relative base (extension build) as the root', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ api_version: 2, message: 'gptme v2 API' }),
+    });
+    expect(await probeSameOriginServer('http://myhost:5700', mockFetch, './')).toBe(
+      'http://myhost:5700'
+    );
+  });
+
   it('recognizes a non-loopback gptme API without sending stored credentials', async () => {
     mockFetch.mockResolvedValue({
       ok: true,
