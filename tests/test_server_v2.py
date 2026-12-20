@@ -3815,6 +3815,26 @@ def test_v2_conversation_put_injects_system_prompt(client: FlaskClient):
     assert "Answer in bullet points." in system_messages
 
 
+@pytest.mark.parametrize("value", ["false", None])
+@pytest.mark.parametrize("key", ["enabled", "auto_start"])
+def test_v2_chat_config_rejects_non_boolean_mcp_flag(
+    client: FlaskClient, key: str, value: str | None
+):
+    """A quoted "false" is truthy and null cannot be saved to TOML."""
+    conversation_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conversation_id}/config"
+
+    patched = client.patch(url, json={"mcp": {key: value}})
+    created = client.put(
+        f"/api/v2/conversations/test-bad-mcp-{key}-{uuid.uuid4().hex}",
+        json={"config": {"mcp": {key: value}}},
+    )
+
+    for response in (patched, created):
+        assert response.status_code == 400
+        assert f"mcp.{key} must be true or false" in response.get_json()["error"]
+
+
 def test_v2_chat_config_saved_on_conversation_create(client: FlaskClient):
     """Test that the chat config is saved on conversation create."""
     input_config = ChatConfig(model="openai/gpt-4o")
@@ -8248,6 +8268,33 @@ def test_v2_conversation_config_reports_inherited_mcp(
     assert response.status_code == 200, response.get_json()
     assert response.get_json()["config"]["inherited_mcp"] == config["inherited_mcp"]
     assert ChatConfig.from_logdir(get_logs_dir() / conversation_id).mcp is None
+
+
+def test_v2_conversation_config_reports_absolute_workspace_path(
+    client: FlaskClient, tmp_path, monkeypatch
+):
+    """`chat.workspace` is home-abbreviated; `workspace_path` is not, and is read-only."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    workspace = (tmp_path / "ws").resolve()
+    workspace.mkdir()
+    conversation_id = f"test-workspace-path-{random.randint(0, 1000000)}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}",
+        json={"messages": [], "config": {"chat": {"workspace": str(workspace)}}},
+    )
+    assert response.status_code == 200, response.get_json()
+
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    config = client.get(url).get_json()
+    assert config["chat"]["workspace"] == str(Path("~/ws"))
+    assert config["workspace_path"] == str(workspace)
+
+    del config["chat"]["workspace"]
+    config["workspace_path"] = "/elsewhere"
+    response = client.patch(url, json=config)
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["config"]["workspace_path"] == str(workspace)
 
 
 def test_conversation_config_response_tolerates_unreadable_config(tmp_path):

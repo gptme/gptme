@@ -45,6 +45,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { ChatInput } from '@/components/ChatInput';
+import { useWorkspacePathLinks } from '@/hooks/useWorkspacePathLinks';
 import { workspaceNavigateTo$ } from '@/stores/workspaceExplorer';
 import {
   speakTextNow,
@@ -287,6 +288,8 @@ interface Props {
    * panel, so opening a block there doesn't replace the panel's own content.
    */
   inlineToolBlocks?: boolean;
+  /** Sidebar layout: no transcript gutters or viewport-based indentation. */
+  compact?: boolean;
 }
 
 const ChatMessageComponent: FC<Props> = ({
@@ -311,6 +314,7 @@ const ChatMessageComponent: FC<Props> = ({
   hideAvatar,
   isToolResult,
   inlineToolBlocks,
+  compact = false,
 }) => {
   const { getClient, connectionConfig } = useApi();
   const { getCreditPurchaseUrl } = useEmbeddedContext();
@@ -358,6 +362,14 @@ const ChatMessageComponent: FC<Props> = ({
     knownCallIds$.set(knownCallIds);
   }, [knownCallIds, knownCallIds$]);
 
+  const linkWorkspacePaths = useWorkspacePathLinks({
+    message$,
+    knownCallIds$,
+    contentRef,
+    conversationId,
+    serverId,
+  });
+
   // Callback ref: initializes the parser whenever the content div mounts.
   // This fires inside <Memo> when the div appears (e.g. after exiting edit mode),
   // unlike useEffect which only fires on outer component re-render.
@@ -394,15 +406,18 @@ const ChatMessageComponent: FC<Props> = ({
           renderer$.set(null);
           parser$.set(null);
         }
+        previousSource$.set(message$.content.peek() || '');
         previousContent$.set(existingContent);
         previousProcessed$.set(processedContent);
       }
+      linkWorkspacePaths();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [settings.blocksDefaultOpen]
   );
 
   // Send any new content to the parser
+  const previousSource$ = useObservable(''); // message text behind previousContent$
   const previousContent$ = useObservable('');
   const previousProcessed$ = useObservable('');
   useObserveEffect(() => {
@@ -430,6 +445,9 @@ const ChatMessageComponent: FC<Props> = ({
       previousContent.length > 0 &&
       (!content.startsWith(previousContent) || !processedContent.startsWith(previousProcessed))
     ) {
+      // Appended tokens and parser-only rewrites keep the message text as a
+      // prefix; anything else (e.g. a regenerated answer) is a different reply.
+      const sameReply = (value || '').startsWith(previousSource$.peek());
       previousContent$.set('');
       previousProcessed$.set('');
       if (contentRef.current) {
@@ -437,6 +455,7 @@ const ChatMessageComponent: FC<Props> = ({
         // once its tool result arrives changes only the tail. Either way everything
         // before the first changed line renders the same blocks again, so keep the
         // user's open/collapsed choices for those instead of resetting to defaults.
+        // A replaced reply starts from defaults even if some lines match.
         let stablePrefix = 0;
         let openStates: boolean[] = [];
         {
@@ -444,7 +463,7 @@ const ChatMessageComponent: FC<Props> = ({
           let diff = 0;
           while (diff < limit && processedContent[diff] === previousProcessed[diff]) diff++;
           stablePrefix = processedContent.lastIndexOf('\n', diff - 1) + 1;
-          if (stablePrefix > 0) {
+          if (sameReply && stablePrefix > 0) {
             openStates = Array.from(
               contentRef.current.querySelectorAll('details'),
               (el) => el.open
@@ -491,6 +510,7 @@ const ChatMessageComponent: FC<Props> = ({
           renderer$.set(null);
           parser$.set(null);
         }
+        previousSource$.set(value || '');
         previousContent$.set(content);
         previousProcessed$.set(processedContent);
       }
@@ -501,6 +521,7 @@ const ChatMessageComponent: FC<Props> = ({
     // Keep the trackers when nothing was appended (e.g. content cleared to ''),
     // so the next non-empty value is detected as a replacement and rebuilt.
     if (!newChars) return;
+    previousSource$.set(value || '');
     previousContent$.set(content);
     previousProcessed$.set(processedContent);
     if (!contentRef.current) return;
@@ -664,6 +685,7 @@ const ChatMessageComponent: FC<Props> = ({
                               selectName: sanitizedPath.substring(
                                 sanitizedPath.lastIndexOf('/') + 1
                               ),
+                              source: { conversationId, serverId },
                             });
                             rightSidebarVisible$.set(true);
                             rightSidebarActiveTab$.set('workspace');
@@ -825,7 +847,7 @@ const ChatMessageComponent: FC<Props> = ({
         if (message$.role.get() === undefined) return null;
         return (
           <div className={`role-${message$.role.get()} ${wrapperClasses$.get()}`}>
-            <div className="mx-auto max-w-3xl px-4">
+            <div className={compact ? 'min-w-0' : 'mx-auto max-w-3xl px-4'}>
               <div className="relative">
                 {!hideAvatar && (
                   // Render the avatar only on medium+ screens. On small screens, the avatar is hidden to save space.
@@ -849,7 +871,11 @@ const ChatMessageComponent: FC<Props> = ({
                 )}
 
                 <div
-                  className={`md:px-12 ${isToolResult ? 'md:ml-4 md:border-l-2 md:border-border/40' : ''}`}
+                  className={
+                    compact
+                      ? 'min-w-0'
+                      : `md:px-12 ${isToolResult ? 'md:ml-4 md:border-l-2 md:border-border/40' : ''}`
+                  }
                 >
                   <div
                     className={`group/message relative flex flex-col ${messageClasses$.get()}`}

@@ -5,7 +5,15 @@ import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { ChatNavigationProvider, useChatReturnPath } from '@/contexts/ChatNavigationContext';
 import MainLayout from '../MainLayout';
 import { serverRegistry$ } from '@/stores/servers';
-import { rightSidebarActiveTab$, rightSidebarVisible$ } from '@/stores/sidebar';
+import {
+  closeAllRightSidebarTabs,
+  openRightSidebarTab,
+  openToolBlockInPanel,
+  rightSidebarActiveTab$,
+  rightSidebarOpenTabs$,
+  rightSidebarVisible$,
+  setRightSidebarSheetOpen,
+} from '@/stores/sidebar';
 import { SettingsProvider } from '@/contexts/SettingsContext';
 import { conversations$, initConversation } from '@/stores/conversations';
 
@@ -98,8 +106,12 @@ jest.mock('@/components/ui/resizable', () => {
 });
 
 jest.mock('@/components/ui/sheet', () => ({
-  Sheet: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  SheetContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  Sheet: ({ children, open }: { children: React.ReactNode; open?: boolean }) => (
+    <div data-open={String(!!open)}>{children}</div>
+  ),
+  SheetContent: ({ children, side }: { children: React.ReactNode; side?: string }) => (
+    <div data-side={side}>{children}</div>
+  ),
   SheetHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   SheetTitle: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
@@ -496,5 +508,73 @@ describe('MainLayout right sidebar owner threading', () => {
       renderLayout('/agents', '');
       await waitFor(() => expect(document.title).toBe('gptme'));
     });
+  });
+});
+
+describe('MainLayout mobile right sheet choice', () => {
+  const desktopWidth = window.innerWidth;
+  const bottomSheet = () => document.querySelector('[data-open="true"] > [data-side="bottom"]');
+  const sideSheet = () => document.querySelector('[data-open="true"] > [data-side="right"]');
+  const openToolBlock = () =>
+    act(() =>
+      openToolBlockInPanel({
+        conversationId: 'conv-1',
+        messageIndex: 1,
+        blockIndex: 0,
+        lang: 'stdout',
+        text: 'output',
+      })
+    );
+
+  beforeEach(() => {
+    window.innerWidth = 390;
+    act(() => closeAllRightSidebarTabs());
+  });
+  afterEach(() => {
+    window.innerWidth = desktopWidth;
+  });
+
+  async function renderChat() {
+    renderLayout('/chat/conv-1');
+    await waitFor(() => expect(screen.getByTestId('conversation-content')).toBeInTheDocument());
+  }
+
+  it('opens tool output in the bottom sheet after another tab was dismissed', async () => {
+    await renderChat();
+    act(() => openRightSidebarTab('settings'));
+    expect(sideSheet()).not.toBeNull();
+    act(() => setRightSidebarSheetOpen(false));
+    expect(sideSheet()).toBeNull();
+
+    openToolBlock();
+
+    expect(rightSidebarOpenTabs$.peek()).toEqual(['settings', 'step']);
+    expect(bottomSheet()).not.toBeNull();
+    expect(sideSheet()).toBeNull();
+
+    // Dismissing drops the Step tab and activates the leftover one; the closing sheet must keep
+    // its bottom tree instead of swapping to a side sheet mid exit animation.
+    act(() => setRightSidebarSheetOpen(false));
+    expect(rightSidebarOpenTabs$.peek()).toEqual(['settings']);
+    expect(document.querySelector('[data-side="bottom"]')).not.toBeNull();
+    expect(document.querySelector('[data-side="right"]')).toBeNull();
+  });
+
+  it('stays a side sheet while switching tabs, so panels are not remounted', async () => {
+    await renderChat();
+    openToolBlock();
+    expect(bottomSheet()).not.toBeNull();
+
+    act(() => openRightSidebarTab('settings'));
+    const settingsPanel = screen.getByTestId('settings-panel');
+    act(() => openRightSidebarTab('step'));
+
+    expect(sideSheet()).not.toBeNull();
+    expect(screen.getByTestId('settings-panel')).toBe(settingsPanel);
+
+    // Dismissal must not swap trees either, or the side sheet would lose its exit animation.
+    act(() => setRightSidebarSheetOpen(false));
+    expect(document.querySelector('[data-side="right"]')).not.toBeNull();
+    expect(document.querySelector('[data-side="bottom"]')).toBeNull();
   });
 });

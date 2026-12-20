@@ -127,6 +127,25 @@ def _require_bool(key: str, value):
     return value
 
 
+def _disable_malformed_mcp_flags(mcp: Any, source: str | Path) -> None:
+    """Set non-boolean ``[mcp]`` activation flags from a config file to ``false``.
+
+    Dropping the key instead would inherit it from a lower layer, so a quoted
+    ``"false"`` could leave MCP enabled.
+    """
+    if not isinstance(mcp, dict):
+        return
+    for key in ("enabled", "auto_start"):
+        if key in mcp and not isinstance(mcp[key], bool):
+            logger.warning(
+                "mcp.%s in %s must be true or false, got %s (using false)",
+                key,
+                source,
+                type(mcp[key]).__name__,
+            )
+            mcp[key] = False
+
+
 def _build_section(section_name: str, section_cls, section_data: dict):
     """Construct a config dataclass and normalize constructor errors."""
     try:
@@ -286,6 +305,13 @@ class MCPConfig:
         servers_declared = "servers" in doc
         enabled = doc.pop("enabled", False)
         auto_start = doc.pop("auto_start", False)
+        # Not _require_bool: it passes None, and a JSON null here would override
+        # a lower layer and then fail to serialize to TOML.
+        for key, flag in (("enabled", enabled), ("auto_start", auto_start)):
+            if not isinstance(flag, bool):
+                raise ValueError(
+                    f"mcp.{key} must be true or false, got {type(flag).__name__}"
+                )
         raw_servers = doc.pop("servers", [])
         if not isinstance(raw_servers, list):
             raise ValueError("mcp.servers must be a list")
@@ -1020,6 +1046,7 @@ class ProjectConfig:
         if mcp_data is not None and not isinstance(mcp_data, dict):
             raise ValueError("mcp must be an object")
         if mcp_data:
+            _disable_malformed_mcp_flags(mcp_data, "the project config")
             mcp = MCPConfig.from_dict(mcp_data)
 
         # Extract plugin-prefixed keys (e.g., [plugin.retrieval] -> plugin["retrieval"])

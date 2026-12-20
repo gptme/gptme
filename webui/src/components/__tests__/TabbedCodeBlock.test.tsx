@@ -161,27 +161,124 @@ describe('TabbedCodeBlock preview height cap', () => {
     }
   });
 
-  it('offers Expand when a viewport resize shrinks the cap below a short preview', () => {
+  // jsdom has no ResizeObserver or layout: stand in for both, and report sizes
+  // the way a browser would when they change.
+  const fakeLayout = () => {
+    const observers = new Set<{ callback: () => void; targets: Element[] }>();
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      private entry: { callback: () => void; targets: Element[] };
+      constructor(callback: () => void) {
+        this.entry = { callback, targets: [] };
+      }
+      observe(target: Element) {
+        this.entry.targets.push(target);
+        observers.add(this.entry);
+      }
+      unobserve() {}
+      disconnect() {
+        observers.delete(this.entry);
+      }
+    } as unknown as typeof ResizeObserver;
+    const size = { scroll: 100, client: 200 };
     const scrollHeight = jest
       .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
-      .mockReturnValue(100);
+      .mockImplementation(() => size.scroll);
     const clientHeight = jest
       .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
-      .mockReturnValue(200);
+      .mockImplementation(() => size.client);
+    return {
+      observed: () => [...observers].flatMap((o) => o.targets),
+      resize: (scroll: number, client: number) => {
+        Object.assign(size, { scroll, client });
+        act(() => observers.forEach((o) => o.callback()));
+      },
+      restore: () => {
+        scrollHeight.mockRestore();
+        clientHeight.mockRestore();
+        globalThis.ResizeObserver = original;
+      },
+    };
+  };
+  const expandButton = () => screen.queryByRole('button', { name: 'Expand' });
+
+  it('re-measures when the document or the capped box changes size', () => {
+    const layout = fakeLayout();
+    try {
+      const { container } = render(mdBlock(markdown(3)));
+      openPreview();
+      const preview = container.querySelector('.preview-content')!;
+      // The box stops growing at the cap, so the document inside is watched too.
+      expect(layout.observed()).toEqual([preview, preview.firstElementChild]);
+      expect(expandButton()).not.toBeInTheDocument();
+
+      layout.resize(900, 200);
+      expect(expandButton()).toBeInTheDocument();
+
+      layout.resize(150, 150);
+      expect(expandButton()).not.toBeInTheDocument();
+    } finally {
+      layout.restore();
+    }
+  });
+
+  it('keeps the last measurement while the preview is not laid out', () => {
+    const layout = fakeLayout();
     try {
       render(mdBlock(markdown(3)));
       openPreview();
-      expect(screen.queryByRole('button', { name: 'Expand' })).not.toBeInTheDocument();
+      layout.resize(900, 200);
 
-      // The viewport shrinks: the cap drops under the rendered height.
-      clientHeight.mockReturnValue(50);
-      act(() => {
-        window.dispatchEvent(new Event('resize'));
-      });
-      expect(screen.getByRole('button', { name: 'Expand' })).toBeInTheDocument();
+      layout.resize(0, 0);
+
+      expect(expandButton()).toBeInTheDocument();
     } finally {
-      scrollHeight.mockRestore();
-      clientHeight.mockRestore();
+      layout.restore();
+    }
+  });
+
+  it('does not count the room under the fade as content', () => {
+    const layout = fakeLayout();
+    const { getComputedStyle } = window;
+    const style = jest.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
+      const computed = getComputedStyle(el, pseudo);
+      if (el.classList.contains('pb-12')) computed.paddingBottom = '48px';
+      return computed;
+    });
+    try {
+      render(mdBlock(markdown(3)));
+      openPreview();
+      layout.resize(900, 200);
+
+      // The document shrank to 180px; the 48px below it is only padding.
+      layout.resize(228, 200);
+
+      expect(expandButton()).not.toBeInTheDocument();
+    } finally {
+      style.mockRestore();
+      layout.restore();
+    }
+  });
+
+  it('stops observing while expanded, on the Code tab and after unmount', () => {
+    const layout = fakeLayout();
+    try {
+      const { unmount } = render(mdBlock(markdown(40)));
+      openPreview();
+      fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
+      expect(layout.observed()).toEqual([]);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Collapse' }));
+      expect(layout.observed()).toHaveLength(2);
+
+      fireEvent.click(screen.getByRole('tab', { name: /code/i }));
+      expect(layout.observed()).toEqual([]);
+
+      openPreview();
+      unmount();
+      expect(layout.observed()).toEqual([]);
+    } finally {
+      layout.restore();
     }
   });
 

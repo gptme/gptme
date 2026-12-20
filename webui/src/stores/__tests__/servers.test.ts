@@ -5,6 +5,7 @@ import {
   probeSameOriginServer,
   adoptSameOriginServer,
   getBundledLoopbackOrigin,
+  getBundledServerUrl,
   migrateCloudPreset,
   migrateTauriOriginPreset,
   retargetPresetLocalToBundledOrigin,
@@ -15,6 +16,7 @@ import {
   removeServer,
   updateServer,
   serverRegistry$,
+  sameOriginServer$,
 } from '../servers';
 
 let mockIsEmbeddedMode = false;
@@ -174,14 +176,123 @@ describe('same-origin discovery', () => {
       json: async () => ({ api_version: 2, message: 'gptme v2 API' }),
     });
     const registry = makeRegistry();
-    for (const base of ['/', '/chat/', '/chat/', '/']) {
+    // Each visit must connect to the deployment serving the page, in both directions.
+    for (const base of ['/', '/chat/', '/chat/', '/', '/chat/']) {
       const origin = await probeSameOriginServer('https://host.example', fetcher, base);
       adoptSameOriginServer(registry, origin!, '');
+      const active = registry.servers.find((s) => s.id === registry.activeServerId);
+      expect(active?.baseUrl).toBe(origin);
+      expect(registry.connectedServerIds).toContain(registry.activeServerId);
     }
     expect(registry.servers.map((s) => s.baseUrl).sort()).toEqual([
       'https://host.example',
       'https://host.example/chat',
     ]);
+  });
+
+  it('hands the default back from a user-added entry that the page adopted', () => {
+    const registry = makeRegistry();
+    registry.servers[0].baseUrl = 'https://host.example';
+    registry.servers.push({
+      ...registry.servers[0],
+      id: 'added',
+      baseUrl: 'https://host.example/chat',
+      isPreset: false,
+    });
+    adoptSameOriginServer(registry, 'https://host.example/chat', '');
+    expect(registry.activeServerId).toBe('added');
+    adoptSameOriginServer(registry, 'https://host.example', '');
+    expect(registry.activeServerId).toBe('local');
+    expect(registry.servers.map((s) => s.id)).toEqual(['local', 'added']);
+  });
+
+  it.each([
+    ['another deployment adopting the default', 'root', 'chat', 'chat', ['chat']],
+    ['a choice of a server outside this origin', 'remote', 'chat', 'remote', ['chat', 'remote']],
+    [
+      'any change after this tab chose another server',
+      'root',
+      'remote',
+      'root',
+      ['remote', 'root'],
+    ],
+  ])('syncing from another tab handles %s', (_, incoming, current, expected, connected) => {
+    const entry = (id: string, baseUrl: string, isPreset: boolean) => ({
+      ...makeRegistry().servers[0],
+      id,
+      baseUrl,
+      isPreset,
+    });
+    const registry = (activeServerId: string): ServerRegistry => ({
+      activeServerId,
+      connectedServerIds: [activeServerId],
+      servers: [
+        entry('root', 'https://host.example', true),
+        entry('chat', 'https://host.example/chat', true),
+        entry('remote', 'https://other.example.com', false),
+      ],
+    });
+    const previous = serverRegistry$.peek();
+    sameOriginServer$.set('https://host.example/chat');
+    serverRegistry$.set(registry(current));
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: 'gptme_servers',
+        newValue: JSON.stringify({
+          ...registry(incoming),
+          connectedServerIds: [current, incoming],
+        }),
+      })
+    );
+    expect(serverRegistry$.peek().activeServerId).toBe(expected);
+    expect(serverRegistry$.peek().connectedServerIds).toEqual(connected);
+    sameOriginServer$.set(null);
+    serverRegistry$.set(previous);
+  });
+
+  it.each([[['/', '/chat/', '/']], [['/chat/', '/', '/chat/']]])(
+    'keeps both loopback deployments and their tokens across visits %j',
+    (bases) => {
+      const registry = makeRegistry();
+      const tokens = new Map<string, string>();
+      for (const base of [...bases, ...bases]) {
+        const origin = `http://localhost${base.replace(/\/$/, '')}`;
+        retargetPresetLocalToBundledOrigin(registry, 'http://localhost', base);
+        adoptSameOriginServer(registry, origin, '');
+        const active = registry.servers.find((s) => s.id === registry.activeServerId)!;
+        expect(active.baseUrl).toBe(origin);
+        if (tokens.has(origin)) expect(active.authToken).toBe(tokens.get(origin));
+        active.authToken = `token for ${base}`;
+        tokens.set(origin, active.authToken);
+      }
+      expect(registry.servers).toHaveLength(2);
+    }
+  );
+
+  it('forgets that an entry served the page once its URL is edited', () => {
+    const previous = serverRegistry$.peek();
+    const registry = makeRegistry();
+    registry.servers[0].isPageServer = true;
+    serverRegistry$.set(registry);
+    updateServer('local', { name: 'Renamed' });
+    expect(serverRegistry$.peek().servers[0].isPageServer).toBe(true);
+    updateServer('local', { baseUrl: 'http://127.0.0.1:5700/other' });
+    expect(serverRegistry$.peek().servers[0].isPageServer).toBeFalsy();
+    serverRegistry$.set(previous);
+  });
+
+  it.each([
+    ['a user-added server on the same origin', 'https://host.example/other', false],
+    ['a preset on a different origin', 'https://other.example.com/chat', true],
+  ])('keeps %s selected', (_, baseUrl, isPreset) => {
+    const registry = makeRegistry();
+    registry.servers[0].baseUrl = 'https://host.example';
+    registry.servers.push({ ...registry.servers[0], id: 'selected', baseUrl, isPreset });
+    registry.activeServerId = 'selected';
+    registry.connectedServerIds = ['selected'];
+    adoptSameOriginServer(registry, 'https://host.example', '');
+    expect(registry.activeServerId).toBe('selected');
+    expect(registry.connectedServerIds).toEqual(['selected']);
   });
 
   it('keeps a stored same-origin token and supports repeated discovery', () => {
@@ -298,6 +409,16 @@ describe('retargetPresetLocalToBundledOrigin under a sub-path', () => {
       baseUrl: 'http://localhost/chat',
       authToken: 'secret',
     });
+  });
+});
+
+describe('getBundledServerUrl', () => {
+  it('appends the mount point, and stays null where there is no bundled server', () => {
+    expect(getBundledServerUrl('http://127.0.0.1:5799', '/chat/')).toBe(
+      'http://127.0.0.1:5799/chat'
+    );
+    expect(getBundledServerUrl('http://localhost:5700', '/')).toBe('http://localhost:5700');
+    expect(getBundledServerUrl('https://chat.gptme.org', '/chat/')).toBeNull();
   });
 });
 

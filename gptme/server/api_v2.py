@@ -1243,8 +1243,6 @@ def _parse_mcp_request(body: dict, current: MCPConfig) -> MCPConfig:
             for srv in data["servers"]
         ]
     mcp = MCPConfig.from_dict(data)
-    if not isinstance(mcp.enabled, bool) or not isinstance(mcp.auto_start, bool):
-        raise ValueError("enabled and auto_start must be booleans")
     on_disk = {srv.name: srv for srv in current.servers}
     seen: set[str] = set()
     for srv in mcp.servers:
@@ -4429,8 +4427,9 @@ def api_conversation_config_patch(conversation_id: str):
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
 
-        # Read-only in responses; a client may echo it back with the config.
+        # Read-only in responses; a client may echo them back with the config.
         req_json.pop("inherited_mcp", None)
+        req_json.pop("workspace_path", None)
 
         # Create and set config
         req_json["_logdir"] = logdir  # Pass logdir for "@log" workspace resolution

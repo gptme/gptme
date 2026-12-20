@@ -39,6 +39,7 @@ import {
   conversationsQueryKey,
   conversationsCredentialsScope,
 } from '@/hooks/useConversationsInfiniteQuery';
+import { displayNameFromId, generateConversationId } from '@/utils/conversationId';
 
 // Simplified task display component for sidebar
 const TaskListItem: FC<{ task: Task; isSelected: boolean; onClick: () => void }> = ({
@@ -308,8 +309,7 @@ export const UnifiedSidebar: FC<Props> = ({
 
       try {
         const imported = parseConversationImportJSON(await file.text());
-        const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-        const conversationId = `chat-${timestamp}`;
+        const conversationId = generateConversationId();
         let restoredName = !imported.name;
 
         await api.createConversation(conversationId, imported.messages);
@@ -337,7 +337,7 @@ export const UnifiedSidebar: FC<Props> = ({
 
         initConversation(conversationId, {
           id: conversationId,
-          name: imported.name || conversationId,
+          name: imported.name || displayNameFromId(conversationId),
           log: imported.messages,
           logfile: conversationId,
           branches: {},

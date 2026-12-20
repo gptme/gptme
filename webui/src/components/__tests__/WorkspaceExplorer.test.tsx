@@ -4,14 +4,25 @@ import type { FileType } from '@/types/workspace';
 import { workspaceNavigateTo$ } from '@/stores/workspaceExplorer';
 
 const mockListWorkspace = jest.fn();
+const mockWorkspaceServer = jest.fn();
+const mockGetClient = jest.fn();
+const mockClient = {
+  getChatConfig: async () => ({ chat: { workspace: '/ws' } }),
+};
 
 jest.mock('@/utils/workspaceApi', () => ({
-  useWorkspaceApi: () => ({ listWorkspace: mockListWorkspace }),
+  useWorkspaceApi: (serverId?: string) => {
+    mockWorkspaceServer(serverId);
+    return { listWorkspace: mockListWorkspace };
+  },
 }));
 
 jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
-    api: { getChatConfig: jest.fn().mockResolvedValue({ chat: { workspace: '/ws' } }) },
+    getClient: (serverId?: string) => {
+      mockGetClient(serverId);
+      return mockClient;
+    },
   }),
 }));
 
@@ -47,6 +58,14 @@ describe('WorkspaceExplorer request ownership', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  it('browses the server that owns the conversation', async () => {
+    mockListWorkspace.mockResolvedValue([file('a.txt')]);
+    render(<WorkspaceExplorer conversationId="conv-1" serverId="server-2" />);
+    expect(await screen.findByText('a.txt')).toBeInTheDocument();
+    expect(mockWorkspaceServer).toHaveBeenLastCalledWith('server-2');
+    expect(mockGetClient).toHaveBeenLastCalledWith('server-2');
   });
 
   function startWorkspaceThenAttachments() {
@@ -208,6 +227,92 @@ describe('WorkspaceExplorer external navigation', () => {
       workspaceNavigateTo$.set({ path: 'docs', root: 'workspace', selectName: 'report.md' });
     });
     rerender(<WorkspaceExplorer conversationId="conv-2" />);
+
+    expect(await screen.findByText('report.md')).toBeInTheDocument();
+    expect(screen.queryByTestId('file-preview')).not.toBeInTheDocument();
+  });
+
+  it('browses the conversation a file was opened from until the panel moves on', async () => {
+    mockListWorkspace.mockImplementation(async (id: string) => [file(`${id}.md`)]);
+    act(() => {
+      workspaceNavigateTo$.set({
+        path: 'docs',
+        root: 'workspace',
+        selectName: 'conv-2.md',
+        source: { conversationId: 'conv-2', serverId: 'server-2' },
+      });
+    });
+    // Split view: the panel belongs to conv-1, the clicked message to conv-2.
+    const { rerender } = render(<WorkspaceExplorer conversationId="conv-1" />);
+
+    expect(await screen.findByTestId('file-preview')).toHaveTextContent('conv-2.md');
+    expect(mockListWorkspace).toHaveBeenLastCalledWith('conv-2', 'docs', false, 'workspace');
+    expect(mockWorkspaceServer).toHaveBeenLastCalledWith('server-2');
+
+    rerender(<WorkspaceExplorer conversationId="conv-3" />);
+    expect(await screen.findByText('conv-3.md')).toBeInTheDocument();
+    expect(mockWorkspaceServer).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it('does not browse the opened-from conversation again when the panel returns to its own', async () => {
+    mockListWorkspace.mockImplementation(async (id: string) => [file(`${id}.md`)]);
+    act(() => {
+      workspaceNavigateTo$.set({
+        path: 'docs',
+        root: 'workspace',
+        selectName: 'conv-2.md',
+        source: { conversationId: 'conv-2', serverId: 'server-2' },
+      });
+    });
+    const { rerender } = render(<WorkspaceExplorer conversationId="conv-1" />);
+    expect(await screen.findByTestId('file-preview')).toHaveTextContent('conv-2.md');
+
+    rerender(<WorkspaceExplorer conversationId="conv-3" />);
+    expect(await screen.findByText('conv-3.md')).toBeInTheDocument();
+    rerender(<WorkspaceExplorer conversationId="conv-1" />);
+
+    expect(await screen.findByText('conv-1.md')).toBeInTheDocument();
+    expect(screen.queryByText('conv-2.md')).not.toBeInTheDocument();
+    expect(mockWorkspaceServer).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it('does not keep a source override when only the server changes', async () => {
+    mockListWorkspace.mockImplementation(async (id: string) => [file(`${id}.md`)]);
+    act(() => {
+      workspaceNavigateTo$.set({
+        path: 'docs',
+        root: 'workspace',
+        selectName: 'conv-2.md',
+        source: { conversationId: 'conv-2', serverId: 'server-2' },
+      });
+    });
+    const { rerender } = render(<WorkspaceExplorer conversationId="chat" serverId="server-a" />);
+    expect(await screen.findByTestId('file-preview')).toHaveTextContent('conv-2.md');
+
+    rerender(<WorkspaceExplorer conversationId="chat" serverId="server-b" />);
+
+    expect(await screen.findByText('chat.md')).toBeInTheDocument();
+    expect(mockWorkspaceServer).toHaveBeenLastCalledWith('server-b');
+  });
+
+  it('drops a pending selection for good when the panel switches conversation', async () => {
+    const docs = deferred<FileType[]>();
+    mockListWorkspace.mockImplementation((id: string, path: string) =>
+      id === 'conv-1' && path === 'docs' ? docs.promise : Promise.resolve([file('report.md')])
+    );
+    const { rerender } = render(<WorkspaceExplorer conversationId="conv-1" />);
+    expect(await screen.findByText('report.md')).toBeInTheDocument();
+
+    act(() => {
+      workspaceNavigateTo$.set({ path: 'docs', root: 'workspace', selectName: 'report.md' });
+    });
+    rerender(<WorkspaceExplorer conversationId="conv-2" />);
+    expect(await screen.findByText('report.md')).toBeInTheDocument();
+    // Back on conv-1 while still in `docs`: the old request must not fire unprompted.
+    rerender(<WorkspaceExplorer conversationId="conv-1" />);
+    await act(async () => {
+      docs.resolve([file('report.md')]);
+    });
 
     expect(await screen.findByText('report.md')).toBeInTheDocument();
     expect(screen.queryByTestId('file-preview')).not.toBeInTheDocument();
