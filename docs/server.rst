@@ -337,13 +337,20 @@ server setup is needed. The default build (no ``VITE_BASE_PATH``) is mounted at
 unchanged. A relative base cannot work here: a deep link such as
 ``/chat/conversation/x`` would resolve ``./assets`` against the wrong directory.
 
+The server sets its auth cookie at ``Path=/api/`` and ``Path=/preview/``. A
+browser would not send those to ``/chat/api/`` or ``/chat/preview/``, so both
+examples rewrite each cookie path onto the mount point (the two scopes stay
+separate).
+
 Caddy:
 
 .. code-block:: text
 
     host.example {
         handle_path /chat/* {
-            reverse_proxy 127.0.0.1:5700
+            reverse_proxy 127.0.0.1:5700 {
+                header_down Set-Cookie "(.*)Path=/(api|preview)/" "${1}Path=/chat/${2}/"
+            }
         }
     }
 
@@ -358,6 +365,8 @@ keep the streaming settings from the example above):
         proxy_read_timeout 3600s;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_cookie_path /api/ /chat/api/;
+        proxy_cookie_path /preview/ /chat/preview/;
     }
 
 **Local-only access.** If you only want the server reachable from the host
