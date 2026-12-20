@@ -7,7 +7,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
-<meta content="Compare gptme with Claude Code, Codex, OpenCode, Pi, Goose, Cursor, OpenClaw, Hermes Agent, Grok Bot, and other AI coding and personal agents. Open source, self-hosted, model-agnostic, terminal-native." name="description" />
+<meta content="Compare gptme with Claude Code, Codex, Antigravity CLI, OpenCode, Pi, Goose, Cursor, OpenClaw, Hermes Agent, Grok Bot, and other AI coding and personal agents. Open source, self-hosted, model-agnostic, terminal-native." name="description" />
 <meta content="Claude Code alternative, OpenCode alternative, Goose alternative, Pi coding agent, OpenClaw alternative, Hermes Agent alternative, Grok Bot alternative, open source coding agent, self-hosted AI agent, persistent AI agent, autonomous agent comparison, gptme vs Claude Code, gptme vs OpenClaw" name="keywords" />
 <meta property="og:title" content="Alternatives" />
 <meta property="og:type" content="website" />
@@ -637,6 +637,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#cursor">Cursor</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openhands">OpenHands</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#codex">Codex</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#antigravity-cli">Antigravity CLI</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#cline">Cline</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#devin">Devin</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openclaw">OpenClaw</a></li>
@@ -701,8 +702,8 @@ and which the rest of the field has been moving toward since early 2026.</p>
 <section id="coding-agents">
 <h3>Coding agents<a class="headerlink" href="#coding-agents" title="Link to this heading">#</a></h3>
 <p>Interactive tools you drive from a terminal or an editor.</p>
-<div class="pst-scrollable-table-container"><table class="wide-comparison table" id="id18">
-<caption><span class="caption-text">Coding agents</span><a class="headerlink" href="#id18" title="Link to this table">#</a></caption>
+<div class="pst-scrollable-table-container"><table class="wide-comparison table" id="id19">
+<caption><span class="caption-text">Coding agents</span><a class="headerlink" href="#id19" title="Link to this table">#</a></caption>
 <colgroup>
 <col style="width: 20.0%" />
 <col style="width: 10.0%" />
@@ -819,8 +820,8 @@ open source terminal agents people compare against today.</p>
 <h3>Persistent personal agents<a class="headerlink" href="#persistent-personal-agents" title="Link to this heading">#</a></h3>
 <p>Agents that keep running when you are not watching, keep memory between runs,
 and take on work rather than answer questions.</p>
-<div class="pst-scrollable-table-container"><table class="table" id="id19">
-<caption><span class="caption-text">Persistent personal agents</span><a class="headerlink" href="#id19" title="Link to this table">#</a></caption>
+<div class="pst-scrollable-table-container"><table class="table" id="id20">
+<caption><span class="caption-text">Persistent personal agents</span><a class="headerlink" href="#id20" title="Link to this table">#</a></caption>
 <colgroup>
 <col style="width: 28.9%" />
 <col style="width: 11.8%" />
@@ -984,8 +985,8 @@ whichever harness runs the next session.</p>
 </section>
 <section id="overview">
 <h2>Overview<a class="headerlink" href="#overview" title="Link to this heading">#</a></h2>
-<div class="pst-scrollable-table-container"><table class="table" id="id20">
-<caption><span class="caption-text">Overview</span><a class="headerlink" href="#id20" title="Link to this table">#</a></caption>
+<div class="pst-scrollable-table-container"><table class="table" id="id21">
+<caption><span class="caption-text">Overview</span><a class="headerlink" href="#id21" title="Link to this table">#</a></caption>
 <colgroup>
 <col style="width: 20.5%" />
 <col style="width: 10.2%" />
@@ -1312,6 +1313,27 @@ which is what a gptme agent accumulates</p></li>
 </ul>
 <p>Released April 16th, 2025. (Not to be confused with OpenAI’s earlier Codex model.)</p>
 </section>
+<section id="antigravity-cli">
+<h3>Antigravity CLI<a class="headerlink" href="#antigravity-cli" title="Link to this heading">#</a></h3>
+<p><a class="reference external" href="https://antigravity.google/product/antigravity-cli">Antigravity CLI</a> (<code class="docutils literal notranslate"><span class="pre">agy</span></code>)
+is Google’s interactive multi-agent coding terminal. It replaced Gemini CLI for
+individual users: since June 18, 2026, free and Google AI Pro/Ultra access goes
+through Antigravity CLI, and <a class="reference external" href="https://github.com/google-gemini/gemini-cli">Gemini CLI</a>
+is maintained for Gemini Code Assist Standard/Enterprise customers.</p>
+<p>Key features:</p>
+<ul class="simple">
+<li><p>Multi-agent coding sessions in the terminal</p></li>
+<li><p>Built for Gemini 4 Argon and later models</p></li>
+<li><p>Included with free and Google AI Pro/Ultra accounts</p></li>
+</ul>
+<p>Differences to gptme:</p>
+<ul class="simple">
+<li><p>Antigravity CLI is built around Google’s models; gptme is model-agnostic</p></li>
+<li><p>gptme runs unattended as a persistent agent with a git-based workspace</p></li>
+<li><p>They work together: Bob, gptme’s reference agent, runs Antigravity sessions
+against the same workspace as his gptme sessions</p></li>
+</ul>
+</section>
 <section id="cline">
 <h3>Cline<a class="headerlink" href="#cline" title="Link to this heading">#</a></h3>
 <p><a class="reference external" href="https://cline.bot/">Cline</a> is an open-source coding agent that runs as an IDE extension, a CLI, or an SDK. Similar to Cursor’s agent mode, but not a full VS Code fork.</p>
@@ -1370,9 +1392,10 @@ which is what a gptme agent accumulates</p></li>
 <section id="hermes-agent">
 <h3>Hermes Agent<a class="headerlink" href="#hermes-agent" title="Link to this heading">#</a></h3>
 <p><a class="reference external" href="https://github.com/nousresearch/hermes-agent">Hermes Agent</a> is Nous Research’s
-open-source personal agent, released February 2026. It lives on your own server,
-keeps long-term memory, and writes reusable skills from completed work — the
-closest analogue to the gptme agent pattern that exists.</p>
+open-source personal agent, first released in February 2026. Version 1.0
+(December 2026) presents it as an agent you can leave running. It keeps long-term
+memory and writes reusable skills from completed work — the closest analogue to
+the gptme agent pattern that exists.</p>
 <p>Key features:</p>
 <ul class="simple">
 <li><p>Self-hosted, with persistent memory and a full terminal UI as a primary
@@ -1381,7 +1404,13 @@ entry point</p></li>
 <li><p>Works with any LLM provider, including local models via Ollama</p></li>
 <li><p>Seven terminal backends (local, Docker, SSH, Modal, and more), plus 20+
 messaging platforms through its gateway</p></li>
-<li><p>MIT licensed, single-command install</p></li>
+<li><p>Since 1.0: starts in the background at login, ships a desktop app and web app,
+and lets an agent on a remote or hosted machine run commands on your own
+computer when you allow it</p></li>
+<li><p>Imports settings, memories and skills from OpenClaw, Claude Code, Codex and
+Cursor</p></li>
+<li><p>MIT licensed, single-command install; optional Nous Portal subscription and
+hosted Hermes Cloud machines</p></li>
 </ul>
 <p>Differences to gptme:</p>
 <ul class="simple">
@@ -1393,8 +1422,9 @@ further into messaging platforms and hosted sandboxes</p></li>
 <li><p>gptme’s <a class="reference internal" href="memory.html"><span class="doc">Memory</span></a> is shared with other harnesses (Claude Code, Codex)
 rather than being specific to gptme</p></li>
 <li><p>gptme works in both MCP directions and supports <a class="reference internal" href="acp.html"><span class="doc">ACP</span></a> as both agent and client</p></li>
-<li><p>Hermes has vastly more adoption; gptme has a longer autonomous track record
-through <a class="reference internal" href="agents.html"><span class="doc">Bob</span></a></p></li>
+<li><p>Hermes has vastly more adoption and a larger product surface; gptme is a small
+core you extend with your own tools, and the agent’s identity, lessons, tasks
+and journal stay plain files in your own repository</p></li>
 </ul>
 </section>
 <section id="grok-bot">
@@ -1570,6 +1600,7 @@ agents are worth building, the open-source, model-agnostic alternative matters m
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#cursor">Cursor</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openhands">OpenHands</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#codex">Codex</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#antigravity-cli">Antigravity CLI</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#cline">Cline</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#devin">Devin</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openclaw">OpenClaw</a></li>
