@@ -887,3 +887,90 @@ def mcp_search(query: str, registry: str, limit: int):
     except Exception as e:
         click.echo(f"❌ Search failed: {e}")
         sys.exit(1)
+
+
+@mcp.command("strip-secrets")
+@click.argument(
+    "roots",
+    nargs=-1,
+    required=True,
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+)
+@click.option(
+    "--apply",
+    is_flag=True,
+    help="Write the changes. Without it, only report what would change.",
+)
+def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
+    """Remove inherited MCP secrets from saved conversation configs.
+
+    ROOTS are conversation-log directories (such as ~/.local/share/gptme/logs)
+    or single conversation directories; none is assumed. Nothing is written
+    unless --apply is given, and secret values are never printed.
+
+    A server is cleaned only when it matches a server in your *current* user or
+    project config by name and destination. Servers that hold credentials but
+    do not match (conversation-only servers, or ones whose global definition
+    has since changed or been removed) are listed and left alone. User and
+    project config are only read; no MCP server is started.
+
+    This covers the files under ROOTS only, not backups, synced copies or other
+    machines: revoke any credential that was exposed. Stop gptme and pause
+    directory sync first; a file edited during the run is skipped, and an older
+    synced copy can bring removed secrets back.
+    """
+    from ..config.project import get_project_config
+    from ..mcp.snapshot_cleanup import (
+        APPLIED,
+        CHANGED,
+        CLEAN,
+        KEPT,
+        PLANNED,
+        SKIPPED,
+        apply_file,
+        find_conversation_configs,
+        plan_file,
+    )
+
+    user_path = Path(user_config.config_path)
+    if not user_path.is_file():
+        raise click.ClickException(
+            f"User config {path_with_tilde(user_path)} not found; "
+            "there are no global MCP servers to match against."
+        )
+    user_mcp = user_config.load_user_config().mcp
+
+    def load_project_mcp(workspace: Path):
+        project = get_project_config(workspace, quiet=True)
+        return project.mcp if project else None
+
+    labels = {
+        "remove": "remove row (repeats the global server)",
+        "strip": "drop secret keys",
+        "kept-no-global": "kept: no current global server of this name",
+        "kept-destination-changed": "kept: global server differs (changed since?)",
+    }
+    totals = {CLEAN: 0, KEPT: 0, PLANNED: 0, APPLIED: 0, SKIPPED: 0, CHANGED: 0}
+    for path in find_conversation_configs(roots):
+        report = plan_file(path, user_mcp, load_project_mcp)
+        if apply:
+            report = apply_file(report)
+        totals[report.status] = totals.get(report.status, 0) + 1
+        if report.status == CLEAN:
+            continue
+        suffix = f": {report.reason}" if report.reason else ""
+        click.echo(f"{path_with_tilde(path)} [{report.status}]{suffix}")
+        for finding in report.findings:
+            keys = ", ".join(finding.keys) or "no secret keys"
+            click.echo(f"  {finding.server}: {labels[finding.action]} ({keys})")
+
+    click.echo(
+        f"\n{totals[APPLIED]} written, {totals[PLANNED]} to change, "
+        f"{totals[KEPT]} with secrets left in place, "
+        f"{totals[CHANGED]} changed during run, {totals[SKIPPED]} skipped, "
+        f"{totals[CLEAN]} without secrets."
+    )
+    if not apply and totals[PLANNED]:
+        click.echo("Dry run. Re-run with --apply to write these changes.")
+    if totals[CHANGED]:
+        sys.exit(1)

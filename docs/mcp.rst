@@ -658,6 +658,47 @@ Checking servers
 
 These commands help you verify that your MCP servers are properly configured and accessible.
 
+Cleaning old conversation snapshots
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Older versions copied the global MCP servers, credentials included, into each
+conversation's ``config.toml``. Current versions no longer do this and clean a
+conversation when it is saved, but a conversation you never reopen keeps its old
+copy. ``strip-secrets`` cleans those on request:
+
+.. code-block:: bash
+
+    # Preview: names the files, servers and key names; prints no values, writes nothing
+    gptme-util mcp strip-secrets ~/.local/share/gptme/logs
+
+    # Write the changes
+    gptme-util mcp strip-secrets --apply ~/.local/share/gptme/logs
+
+You must name the directories to clean; it never runs on its own. Each
+directory is a folder of conversations or one conversation. It reads, but never
+changes, your user and project config and starts no MCP server.
+
+A server is cleaned only if it matches a server in your *current* user or
+project config by name, command, arguments, URL, transport and non-secret
+settings. A row that only repeats the global server is removed, so the global
+definition applies from then on. A row whose ``enabled`` differs from the global
+server stays, with its secret env/header values dropped. Other settings and the
+rest of the file are left as they are.
+
+Servers that hold credentials but do not match are listed and left alone: a
+server only that conversation has, or one whose global definition has since
+changed or been removed. A stored credential cannot be told apart from an
+intentional one, so decide those yourself.
+
+Running it again changes nothing. A file that is edited while the command runs is
+skipped, not overwritten. Stop gptme first, and pause any tool that syncs the
+directory: an older synced copy can bring the removed values back, and removing
+a row changes which server the conversation starts.
+
+It covers the files under the directories you name. It does not touch backups,
+sync history or other machines. Revoke any credential that may have been
+exposed, whether or not you clean up.
+
 gptme as an MCP Server
 -----------------------
 

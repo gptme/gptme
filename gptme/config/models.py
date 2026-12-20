@@ -6,6 +6,7 @@ including their serialization helpers (from_dict, to_dict, merge).
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import MISSING, asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -526,8 +527,26 @@ def mcp_dict_has_secret_values(mcp_dict: dict) -> bool:
     return False
 
 
+def mcp_row_secret_keys(srv: dict) -> list[str]:
+    """Names of the secret env/header keys a raw server row stores.
+
+    Reported as ``env.NAME`` / ``headers.NAME``. Never includes the values, so
+    callers can show them.
+    """
+    names: list[str] = []
+    for field_name in ("env", "headers"):
+        values = srv.get(field_name)
+        if isinstance(values, dict):
+            names.extend(
+                f"{field_name}.{key}" for key in values if is_mcp_secret_key(str(key))
+            )
+    return sorted(names)
+
+
 def strip_inherited_mcp_secrets_dict(
-    mcp_dict: dict, global_by_name: dict[str, MCPServerConfig]
+    mcp_dict: dict,
+    global_by_name: dict[str, MCPServerConfig],
+    on_change: Callable[[int, str, list[str]], None] | None = None,
 ) -> dict:
     """Drop secret env/headers that a matching global MCP server owns.
 
@@ -549,6 +568,10 @@ def strip_inherited_mcp_secrets_dict(
     credential for a global server uses a different server name; a PATCH that
     tries to set one on the matching server is refused (see
     ``_mcp_secret_override_error`` in ``gptme/server/api_v2.py``).
+
+    ``on_change(index, action, keys)`` is called for each original row that is
+    removed (``"remove"``) or has secret keys dropped (``"strip"``), with the
+    names of the secret keys it held (see :func:`mcp_row_secret_keys`).
     """
     servers = mcp_dict.get("servers")
     if not isinstance(servers, list):
@@ -556,7 +579,7 @@ def strip_inherited_mcp_secrets_dict(
     new_servers: list = []
     changed = False
     names = [srv.get("name") for srv in servers if isinstance(srv, dict)]
-    for srv in servers:
+    for index, srv in enumerate(servers):
         if not isinstance(srv, dict):
             new_servers.append(srv)
             continue
@@ -580,9 +603,13 @@ def strip_inherited_mcp_secrets_dict(
         # would otherwise keep shadowing later edits to the global definition.
         if names.count(name) == 1 and srv.get("enabled", True) == source.enabled:
             changed = True
+            if on_change:
+                on_change(index, "remove", mcp_row_secret_keys(srv))
             continue
         if stripped_srv != srv:
             changed = True
+            if on_change:
+                on_change(index, "strip", mcp_row_secret_keys(srv))
             new_servers.append(stripped_srv)
         else:
             new_servers.append(srv)
