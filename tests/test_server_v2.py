@@ -3815,6 +3815,23 @@ def test_v2_conversation_put_injects_system_prompt(client: FlaskClient):
     assert "Answer in bullet points." in system_messages
 
 
+@pytest.mark.parametrize("key", ["enabled", "auto_start"])
+def test_v2_chat_config_rejects_quoted_mcp_flag(client: FlaskClient, key: str):
+    """A quoted "false" is truthy, so the API must not accept it as an MCP flag."""
+    conversation_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conversation_id}/config"
+
+    patched = client.patch(url, json={"mcp": {key: "false"}})
+    created = client.put(
+        f"/api/v2/conversations/test-quoted-mcp-{key}-{uuid.uuid4().hex}",
+        json={"config": {"mcp": {key: "false"}}},
+    )
+
+    for response in (patched, created):
+        assert response.status_code == 400
+        assert f"mcp.{key} must be true or false" in response.get_json()["error"]
+
+
 def test_v2_chat_config_saved_on_conversation_create(client: FlaskClient):
     """Test that the chat config is saved on conversation create."""
     input_config = ChatConfig(model="openai/gpt-4o")

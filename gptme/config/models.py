@@ -127,6 +127,28 @@ def _require_bool(key: str, value):
     return value
 
 
+def _disable_malformed_mcp_flags(mcp: Any, source: str | Path) -> list[str]:
+    """Set non-boolean ``[mcp]`` activation flags from a config file to ``false``.
+
+    Dropping the key instead would inherit it from a lower layer, so a quoted
+    ``"false"`` could leave MCP enabled. Returns the keys it changed.
+    """
+    if not isinstance(mcp, dict):
+        return []
+    changed: list[str] = []
+    for key in ("enabled", "auto_start"):
+        if key in mcp and not isinstance(mcp[key], bool):
+            logger.warning(
+                "mcp.%s in %s must be true or false, got %s (using false)",
+                key,
+                source,
+                type(mcp[key]).__name__,
+            )
+            mcp[key] = False
+            changed.append(key)
+    return changed
+
+
 def _build_section(section_name: str, section_cls, section_data: dict):
     """Construct a config dataclass and normalize constructor errors."""
     try:
@@ -284,8 +306,8 @@ class MCPConfig:
         enabled_declared = "enabled" in doc
         auto_start_declared = "auto_start" in doc
         servers_declared = "servers" in doc
-        enabled = doc.pop("enabled", False)
-        auto_start = doc.pop("auto_start", False)
+        enabled = _require_bool("mcp.enabled", doc.pop("enabled", False))
+        auto_start = _require_bool("mcp.auto_start", doc.pop("auto_start", False))
         raw_servers = doc.pop("servers", [])
         if not isinstance(raw_servers, list):
             raise ValueError("mcp.servers must be a list")
@@ -1020,6 +1042,7 @@ class ProjectConfig:
         if mcp_data is not None and not isinstance(mcp_data, dict):
             raise ValueError("mcp must be an object")
         if mcp_data:
+            _disable_malformed_mcp_flags(mcp_data, "the project config")
             mcp = MCPConfig.from_dict(mcp_data)
 
         # Extract plugin-prefixed keys (e.g., [plugin.retrieval] -> plugin["retrieval"])

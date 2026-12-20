@@ -48,6 +48,7 @@ from ..util import path_with_tilde
 from .models import (
     AgentConfig,
     MCPConfig,
+    _disable_malformed_mcp_flags,
     _drop_malformed_env_entries,
     _stringify_env,
     mcp_dict_has_secret_values,
@@ -534,6 +535,10 @@ class ChatConfig:
                     )
                     chat.pop("tool_format", None)
                     preserved[("chat", "tool_format")] = _DROPPED
+            for key in _disable_malformed_mcp_flags(
+                config_data.get("mcp"), path_with_tilde(chat_config_path)
+            ):
+                preserved[("mcp", key)] = False
             try:
                 config = cls.from_dict(
                     copy.deepcopy(config_data),
