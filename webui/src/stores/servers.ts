@@ -49,6 +49,14 @@ export function getBundledLoopbackOrigin(
   }
 }
 
+/** URL of the bundled server on loopback, including the mount point when served
+ * under a sub-path. Use this where the server itself is meant (a fresh install's
+ * Local preset, token-only links): it must hold even if discovery failed. */
+export function getBundledServerUrl(pageOrigin?: string, base?: string): string | null {
+  const origin = getBundledLoopbackOrigin(pageOrigin);
+  return origin && `${origin}${mountPath(base)}`;
+}
+
 /** Point the stock Local 5700 preset at the bundled UI origin when they differ.
  *
  * We match by isPreset + loopback host rather than exact default URL so that
@@ -280,7 +288,7 @@ export function migrateTauriOriginPreset(registry: ServerRegistry): void {
 }
 
 function migrateFromLegacy(): ServerRegistry {
-  let baseUrl = getBundledLoopbackOrigin() || DEFAULT_SERVER_CONFIG.baseUrl;
+  let baseUrl = getBundledServerUrl() || DEFAULT_SERVER_CONFIG.baseUrl;
   let authToken: string | null = null;
   let useAuthToken = false;
 

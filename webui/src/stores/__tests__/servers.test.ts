@@ -5,6 +5,7 @@ import {
   probeSameOriginServer,
   adoptSameOriginServer,
   getBundledLoopbackOrigin,
+  getBundledServerUrl,
   migrateCloudPreset,
   migrateTauriOriginPreset,
   retargetPresetLocalToBundledOrigin,
@@ -298,6 +299,16 @@ describe('retargetPresetLocalToBundledOrigin under a sub-path', () => {
       baseUrl: 'http://localhost/chat',
       authToken: 'secret',
     });
+  });
+});
+
+describe('getBundledServerUrl', () => {
+  it('appends the mount point, and stays null where there is no bundled server', () => {
+    expect(getBundledServerUrl('http://127.0.0.1:5799', '/chat/')).toBe(
+      'http://127.0.0.1:5799/chat'
+    );
+    expect(getBundledServerUrl('http://localhost:5700', '/')).toBe('http://localhost:5700');
+    expect(getBundledServerUrl('https://chat.gptme.org', '/chat/')).toBeNull();
   });
 });
 
