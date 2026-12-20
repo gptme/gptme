@@ -154,6 +154,12 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
         return true;
       };
 
+      // Nothing to put back: the held character left the document, or none was
+      // found. Holding anyway would switch off the browser's and the
+      // virtualizer's own corrections for nothing.
+      const anchorLost = () =>
+        !atBottom && (!anchor || anchorTop(anchor.node, anchor.offset) === null);
+
       const release = () => {
         if (holdFrame === null) return;
         cancelAnimationFrame(holdFrame);
@@ -164,6 +170,11 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
       };
 
       const settle = () => {
+        if (anchorLost()) {
+          release();
+          remember();
+          return;
+        }
         const moved = restore();
         stableFrames = moved ? 0 : stableFrames + 1;
         frames++;
@@ -174,6 +185,11 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
       // While holding, this is the only thing allowed to move the viewport.
       const hold = () => {
         width = container.clientWidth;
+        if (anchorLost()) {
+          release();
+          remember();
+          return;
+        }
         stableFrames = 0;
         frames = 0;
         container.style.overflowAnchor = 'none';

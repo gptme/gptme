@@ -200,6 +200,35 @@ describe('useReadingAnchor', () => {
     expect(searched).not.toContain(details.querySelector('pre')!.firstChild);
   });
 
+  it('leaves the native corrections on when the held character left the document', () => {
+    const { container, virtualizer, scrollTo, resize } = setup();
+    scrollTo(300);
+    // A remount (e.g. a log revision) replaces the text node the hook held.
+    container.querySelector('p')!.textContent = 'x'.repeat(100);
+
+    resize(600, 70);
+
+    expect(container.style.overflowAnchor).toBe('');
+    expect(virtualizer.shouldAdjustScrollPositionOnItemSizeChange).toBeUndefined();
+    expect(frames.size).toBe(0);
+  });
+
+  it('hands corrections back when the held character leaves during a hold', () => {
+    const { container, virtualizer, scrollTo, resize } = setup();
+    scrollTo(300);
+    resize(600, 70);
+    expect(container.style.overflowAnchor).toBe('none');
+
+    container.querySelector('p')!.textContent = 'x'.repeat(100);
+    // The very next frame, not the eighth: nothing was being corrected.
+    const [id, callback] = frames.entries().next().value!;
+    frames.delete(id);
+    callback(0);
+
+    expect(container.style.overflowAnchor).toBe('');
+    expect(virtualizer.shouldAdjustScrollPositionOnItemSizeChange).toBeUndefined();
+  });
+
   it('stops listening once the list is detached', () => {
     const { layout, scrollTo, ref } = setup();
     scrollTo(300);
