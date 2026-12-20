@@ -948,6 +948,11 @@ unchanged. A relative base cannot work here: a deep link such as
 browser would not send those to <code class="docutils literal notranslate"><span class="pre">/chat/api/</span></code> or <code class="docutils literal notranslate"><span class="pre">/chat/preview/</span></code>, so both
 examples rewrite each cookie path onto the mount point (the two scopes stay
 separate).</p>
+<p>Server text-to-speech and transcription authenticate with that cookie, and the
+server only accepts it from its own origin. So the proxy must pass <code class="docutils literal notranslate"><span class="pre">Host</span></code>
+through with its port. Caddy does this by default; in nginx use <code class="docutils literal notranslate"><span class="pre">$http_host</span></code>,
+because <code class="docutils literal notranslate"><span class="pre">$host</span></code> drops the port and these requests then fail with <code class="docutils literal notranslate"><span class="pre">403</span></code> on a
+non-default port such as <code class="docutils literal notranslate"><span class="pre">:8443</span></code>.</p>
 <p>Caddy:</p>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>host.example {
     redir /chat /chat/
@@ -965,7 +970,7 @@ keep the streaming settings from the example above):</p>
 <span class="w">    </span><span class="kn">proxy_pass</span><span class="w"> </span><span class="s">http://127.0.0.1:5700/</span><span class="p">;</span>
 <span class="w">    </span><span class="kn">proxy_buffering</span><span class="w"> </span><span class="no">off</span><span class="p">;</span>
 <span class="w">    </span><span class="kn">proxy_read_timeout</span><span class="w"> </span><span class="s">3600s</span><span class="p">;</span>
-<span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Host</span><span class="w"> </span><span class="nv">$host</span><span class="p">;</span>
+<span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Host</span><span class="w"> </span><span class="nv">$http_host</span><span class="p">;</span>
 <span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">X-Forwarded-Proto</span><span class="w"> </span><span class="nv">$scheme</span><span class="p">;</span>
 <span class="w">    </span><span class="kn">proxy_cookie_path</span><span class="w"> </span><span class="s">/api/</span><span class="w"> </span><span class="s">/chat/api/</span><span class="p">;</span>
 <span class="w">    </span><span class="kn">proxy_cookie_path</span><span class="w"> </span><span class="s">/preview/</span><span class="w"> </span><span class="s">/chat/preview/</span><span class="p">;</span>

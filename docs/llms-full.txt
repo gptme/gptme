@@ -11063,6 +11063,12 @@ browser would not send those to ``/chat/api/`` or ``/chat/preview/``, so both
 examples rewrite each cookie path onto the mount point (the two scopes stay
 separate).
 
+Server text-to-speech and transcription authenticate with that cookie, and the
+server only accepts it from its own origin. So the proxy must pass ``Host``
+through with its port. Caddy does this by default; in nginx use ``$http_host``,
+because ``$host`` drops the port and these requests then fail with ``403`` on a
+non-default port such as ``:8443``.
+
 Caddy:
 
 .. code-block:: text
@@ -11085,7 +11091,7 @@ keep the streaming settings from the example above):
         proxy_pass http://127.0.0.1:5700/;
         proxy_buffering off;
         proxy_read_timeout 3600s;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_cookie_path /api/ /chat/api/;
         proxy_cookie_path /preview/ /chat/preview/;
@@ -22836,7 +22842,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 358,017 source lines · 533,332 test lines · generated 2026-12-20T20:15:00+00:00
+Profile: **monorepo** · 358,034 source lines · 533,514 test lines · generated 2026-12-20T20:34:21+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22891,7 +22897,7 @@ Counts exclude prose and configuration files.
 |---|---:|---:|---:|---|
 | Core | 132,825 | 11,660 | 8% | 2026-12-20 |
 | Tools | 65,949 | 0 | 0% | 2026-12-20 |
-| Web UI | 60,124 | 61,592 | 51% | 2026-12-20 |
+| Web UI | 60,141 | 61,774 | 51% | 2026-12-20 |
 | Eval | 33,256 | 153 | 0% | 2026-12-19 |
 | Server | 29,032 | 0 | 0% | 2026-12-20 |
 | LLM | 17,817 | 0 | 0% | 2026-12-20 |
@@ -22913,7 +22919,7 @@ Counts exclude prose and configuration files.
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
-| 2026-W51 | 9b4ee75503 | 358,017 | 533,332 | `gptme/server/api_v2.py` (6,141) |
+| 2026-W51 | 885265385e | 358,034 | 533,514 | `gptme/server/api_v2.py` (6,141) |
 
 
    :parser: myst_parser.parsers.docutils_
