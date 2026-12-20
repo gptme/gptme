@@ -22,6 +22,9 @@ from .context_cmd import get_project_context_cmd_output
 
 _HASH_PREFIX = "ch:"
 _MEMORY_BUDGET_BYTES = 64 * 1024  # 64 KB cap to avoid consuming excessive prompt budget
+# Instruction files are loaded verbatim. Above this size, warn so a later
+# context-limit error can be traced to the file that caused it.
+_LARGE_INSTRUCTION_FILE_BYTES = 256 * 1024
 _MEMORY_PROMPT_BUDGET_ENV = "GPTME_MEMORY_PROMPT_BUDGET"
 
 if TYPE_CHECKING:
@@ -550,6 +553,16 @@ def read_agent_file(
         return _decode_instruction_bytes(stream.read())
 
 
+def _warn_if_large_instruction_file(path: Path, size: int) -> None:
+    if size > _LARGE_INSTRUCTION_FILE_BYTES:
+        logger.warning(
+            "Agent instruction file %s is %d KB; it is loaded verbatim into the "
+            "system prompt and may exceed the model's context window",
+            path,
+            size // 1024,
+        )
+
+
 def _decode_instruction_bytes(data: bytes, *, strict: bool = False) -> str:
     """Decode instruction-file bytes UTF-8 first, as the attachment reader does.
 
@@ -822,6 +835,7 @@ def prompt_workspace(
                 data = user_file.read_bytes()
             except OSError:
                 continue
+            _warn_if_large_instruction_file(user_file, len(data))
             try:
                 # Same order as the attachment reader: UTF-8, then locale.
                 user_hash = _content_hash(_decode_instruction_bytes(data, strict=True))
@@ -868,6 +882,9 @@ def prompt_workspace(
             resolved = str(agent_file.resolve())
             if resolved in seen_paths:
                 continue
+            _warn_if_large_instruction_file(
+                agent_file, len(content.encode("utf-8", "surrogateescape"))
+            )
             content_hash = _content_hash(content)
             agent_files.append(agent_file)
             captured_instructions[agent_file] = content

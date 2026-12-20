@@ -68,3 +68,35 @@ def test_prompt_workspace_ignores_user_level_directory(tmp_path, monkeypatch):
     files = [str(f) for msg in msgs for f in msg.files]
     assert str(directory.resolve()) not in files
     assert str(valid.resolve()) in files
+
+
+@pytest.mark.parametrize("location", ["user", "workspace"])
+def test_prompt_workspace_warns_on_large_instruction_file(
+    tmp_path, monkeypatch, caplog, location
+):
+    """An instruction file over 256 KB is still loaded, with a warning naming it."""
+    prompt_workspace, workspace, config_dir = _user_config_workspace(
+        tmp_path, monkeypatch
+    )
+    big = (config_dir if location == "user" else workspace) / "AGENTS.md"
+    big.write_text("x" * 300_000)
+    small = config_dir / "CLAUDE.md"
+    small.write_text("# Small user rules")
+
+    with caplog.at_level("WARNING", logger="gptme.prompts.workspace"):
+        msgs = list(
+            prompt_workspace(
+                workspace, include_user_context=True, include_runtime_context=False
+            )
+        )
+
+    files = [str(f) for msg in msgs for f in msg.files]
+    if location == "user":
+        assert str(big.resolve()) in files
+    else:
+        assert any("x" * 1000 in msg.content for msg in msgs)
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    large = [w for w in warnings if "292 KB" in w]
+    assert len(large) == 1
+    assert str(big) in large[0]
+    assert not any("CLAUDE.md" in w for w in warnings)
