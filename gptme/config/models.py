@@ -127,15 +127,14 @@ def _require_bool(key: str, value):
     return value
 
 
-def _disable_malformed_mcp_flags(mcp: Any, source: str | Path) -> list[str]:
+def _disable_malformed_mcp_flags(mcp: Any, source: str | Path) -> None:
     """Set non-boolean ``[mcp]`` activation flags from a config file to ``false``.
 
     Dropping the key instead would inherit it from a lower layer, so a quoted
-    ``"false"`` could leave MCP enabled. Returns the keys it changed.
+    ``"false"`` could leave MCP enabled.
     """
     if not isinstance(mcp, dict):
-        return []
-    changed: list[str] = []
+        return
     for key in ("enabled", "auto_start"):
         if key in mcp and not isinstance(mcp[key], bool):
             logger.warning(
@@ -145,8 +144,6 @@ def _disable_malformed_mcp_flags(mcp: Any, source: str | Path) -> list[str]:
                 type(mcp[key]).__name__,
             )
             mcp[key] = False
-            changed.append(key)
-    return changed
 
 
 def _build_section(section_name: str, section_cls, section_data: dict):

@@ -535,10 +535,11 @@ class ChatConfig:
                     )
                     chat.pop("tool_format", None)
                     preserved[("chat", "tool_format")] = _DROPPED
-            for key in _disable_malformed_mcp_flags(
+            # Not preserved: a later save writes the boolean in effect. Keeping
+            # the bad string would also keep it after an explicit ``false``.
+            _disable_malformed_mcp_flags(
                 config_data.get("mcp"), path_with_tilde(chat_config_path)
-            ):
-                preserved[("mcp", key)] = False
+            )
             try:
                 config = cls.from_dict(
                     copy.deepcopy(config_data),

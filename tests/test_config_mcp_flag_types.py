@@ -58,7 +58,9 @@ def test_project_warning_names_the_file(
     )
 
 
-def test_saved_chat_non_boolean_flag_disables_and_is_kept_on_disk(tmp_path: Path):
+def test_saved_chat_non_boolean_flag_disables_and_is_saved_as_false(
+    tmp_path: Path,
+):
     config_file = tmp_path / "config.toml"
     config_file.write_text(
         '[mcp]\nenabled = "false"\nauto_start = true\n\n'
@@ -76,17 +78,5 @@ def test_saved_chat_non_boolean_flag_disables_and_is_kept_on_disk(tmp_path: Path
 
     config.save()
     saved = tomlkit.loads(config_file.read_text(encoding="utf-8")).unwrap()
-    assert saved["mcp"]["enabled"] == "false"
-
-
-def test_saved_chat_flag_changed_by_caller_is_written(tmp_path: Path):
-    config_file = tmp_path / "config.toml"
-    config_file.write_text('[mcp]\nenabled = "false"\n', encoding="utf-8")
-
-    config = ChatConfig.from_logdir(tmp_path)
-    assert config.mcp is not None
-    config.mcp.enabled = True
-    config.save()
-
-    saved = tomlkit.loads(config_file.read_text(encoding="utf-8")).unwrap()
-    assert saved["mcp"]["enabled"] is True
+    assert saved["mcp"]["enabled"] is False
+    assert saved["mcp"]["auto_start"] is True
