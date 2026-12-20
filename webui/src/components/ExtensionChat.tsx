@@ -79,7 +79,7 @@ type Action =
       generating: boolean;
     }
   /** The saved log, after a reconnect that may have missed the end of a reply. */
-  | { type: 'RELOAD_LOG'; msgs: Message[] }
+  | { type: 'RELOAD_LOG'; convId: string; msgs: Message[] }
   | { type: 'TOOL_SUBMITTED'; toolId: string; note: string }
   | { type: 'TOOL_FAILED'; toolId: string; error: string }
   | { type: 'TOOL_RESOLVED'; toolId: string }
@@ -209,7 +209,8 @@ function reducer(state: State, action: Action): State {
             ? { generating: false, buffer: '' }
             : { generating: true, buffer: state.stream.buffer },
         runningTools: action.final ? [] : state.runningTools,
-        pendingTools: state.pendingTools.map((t) => ({ ...t, submitted: true })),
+        // With no re-attach left the cards stay usable: deciding does not need the stream.
+        pendingTools: state.pendingTools.map((t) => ({ ...t, submitted: !action.final })),
       };
     case 'STREAM_ERROR':
       return {
@@ -228,9 +229,11 @@ function reducer(state: State, action: Action): State {
         ],
       };
     case 'RELOAD_LOG':
-      // Live events may have moved on while the log was loading; only an idle
-      // panel takes the saved copy.
-      return state.stream.generating ? state : { ...state, msgs: action.msgs };
+      // Live events or a conversation switch may have moved on while the log was
+      // loading; only an idle panel still showing that conversation takes it.
+      return state.stream.generating || state.convId !== action.convId
+        ? state
+        : { ...state, msgs: action.msgs };
     case 'TOOL_RUNNING':
       return {
         ...state,
@@ -460,7 +463,7 @@ export default function ExtensionChat() {
               .then((resp) => {
                 if (resp.ok && resp.conversation) {
                   const log = (resp.conversation as ConversationResponse).log;
-                  dispatch({ type: 'RELOAD_LOG', msgs: normalizeMessages(log) });
+                  dispatch({ type: 'RELOAD_LOG', convId, msgs: normalizeMessages(log) });
                 }
               })
               .catch(() => {});

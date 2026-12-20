@@ -340,3 +340,45 @@ it('does not let a slow log reload overwrite a stream that resumed', async () =>
   expect(screen.queryByText('old log')).not.toBeInTheDocument();
   expect(screen.getByText(/More/)).toBeInTheDocument();
 });
+
+it('does not apply a reloaded log to a conversation the user switched to', async () => {
+  let releaseLog: (value: Record<string, unknown>) => void = () => {};
+  const base = chrome.runtime.sendMessage as (m: Record<string, unknown>) => Promise<unknown>;
+  let loads = 0;
+  Object.assign(chrome.runtime, {
+    sendMessage: (msg: Record<string, unknown>) =>
+      msg.type === 'LOAD_CONV' && loads++ === 0
+        ? new Promise((resolve) => void (releaseLog = resolve))
+        : base(msg),
+  });
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('hello');
+  await worker({ type: 'TOKEN', token: 'Hel' });
+  await act(async () => fromDisconnect());
+  await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: false });
+
+  fireEvent.click(screen.getByRole('button', { name: 'New conversation' }));
+  await act(async () => {});
+  await act(async () =>
+    releaseLog({ ok: true, conversation: { id: 'c', log: [{ role: 'user', content: 'old log' }] } })
+  );
+
+  expect(screen.queryByText('old log')).not.toBeInTheDocument();
+});
+
+it('leaves a card usable when the one re-attach also fails', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('write it');
+  await worker({
+    type: 'TOOL_PENDING',
+    tool: { toolId: 't1', title: 'save a.txt', body: 'the body' },
+  });
+  await worker({ type: 'STEP_COMPLETE' });
+  await act(async () => fromDisconnect());
+  expect(screen.getByRole('button', { name: 'Run' })).toBeDisabled();
+
+  await worker({ type: 'ERROR', error: 'SSE request failed: 500' });
+  expect(screen.getByRole('button', { name: 'Run' })).toBeEnabled();
+});
