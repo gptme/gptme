@@ -86,7 +86,17 @@ async function measureScrollCloseSource(
   page: Page,
   phrase: string,
   pauseMs: number,
-  injectCloseShiftPx = 0
+  {
+    injectCloseShiftPx = 0,
+    openWith = 'summary',
+    closeWith = 'button',
+  }: {
+    injectCloseShiftPx?: number;
+    // 'summary' opens a source from the conversation summary popover (right sidebar,
+    // desktop only). 'step-group' opens the collapsed step group that holds the source.
+    openWith?: 'summary' | 'step-group';
+    closeWith?: 'button' | 'escape';
+  } = {}
 ) {
   const viewport = page.getByTestId('message-scroll-viewport');
   const wheelAt = await wheelToPhrase(page, phrase);
@@ -98,23 +108,42 @@ async function measureScrollCloseSource(
   const scrollTopBefore = await viewport.evaluate((el) => el.scrollTop);
 
   const preClickAt = Date.now();
-  await page.getByTestId('conversation-summary-trigger').click();
+  if (openWith === 'step-group') {
+    // The step group is far above the reader. A programmatic click opens it without
+    // scrolling it into view, so the measurement is the open/close reflow alone.
+    await page
+      .getByTitle(/Open in side panel/)
+      .first()
+      .evaluate((el) => (el as HTMLElement).click());
+  } else {
+    await page.getByTestId('conversation-summary-trigger').click();
+  }
   const clickedAt = Date.now();
   const waitMs = preClickAt - wheelAt;
   const clickMs = clickedAt - preClickAt;
   const wheelToClickMs = clickedAt - wheelAt;
-  const summary = page.getByTestId('conversation-summary');
-  await expect(summary).toBeVisible();
-  await summary.getByTestId('conversation-summary-source').first().click();
+  if (openWith === 'summary') {
+    const summary = page.getByTestId('conversation-summary');
+    await expect(summary).toBeVisible();
+    await summary.getByTestId('conversation-summary-source').first().click();
+  }
   await expect(page.getByTestId('step-panel')).toBeVisible();
+  if (openWith === 'step-group') {
+    // At phone width the source is a bottom sheet over the chat, not a side panel.
+    await expect(page.getByTestId('step-bottom-sheet')).toBeVisible();
+  }
   await settleViewport(page);
 
   const openY = await findTextRangeY(page, phrase);
 
-  await page
-    .getByRole('button', { name: 'Close', exact: true })
-    .and(page.locator(':visible'))
-    .click();
+  if (closeWith === 'escape') {
+    await page.keyboard.press('Escape');
+  } else {
+    await page
+      .getByRole('button', { name: 'Close', exact: true })
+      .and(page.locator(':visible'))
+      .click();
+  }
   await expect(page.getByTestId('step-panel')).toBeHidden();
   await settleViewport(page);
 
@@ -175,6 +204,106 @@ for (const width of [1280, 1440] as const) {
   }
 }
 
+// Mocked server for the editable conversation: a long assistant stream with a
+// web-search source, so the surface is editable without a live gptme-server.
+async function mockEditableConversation(page: Page) {
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const headers = {
+      'Access-Control-Allow-Origin': request.headers()['origin'] ?? '*',
+      'Access-Control-Allow-Credentials': 'true',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    };
+    const reply = (json: unknown) => route.fulfill({ headers, json });
+    if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+    if (url.pathname === '/api/v2' || url.pathname === '/api/v2/') {
+      return reply({ api_version: 2, contract_revision: 5 });
+    }
+    if (url.pathname.endsWith('/models')) {
+      return reply({
+        default: 'mock/echo',
+        recommended: ['mock/echo'],
+        favorites: [],
+        models: [],
+      });
+    }
+    if (url.pathname.endsWith('/user/settings')) return reply({ providers_configured: ['openai'] });
+    if (url.pathname.endsWith('/user')) return reply({ username: 'scroll-test' });
+    if (url.pathname.endsWith('/config')) return reply({ chat: { model: 'mock/echo' } });
+    if (url.pathname.endsWith('/conversations')) {
+      return reply({
+        conversations: [
+          {
+            id: 'editable-scroll-test',
+            name: 'Editable scroll test',
+            modified: 1735689600,
+            messages: 6,
+          },
+        ],
+      });
+    }
+    if (url.pathname.endsWith('/conversations/editable-scroll-test')) {
+      const filler = (n: number) =>
+        `Paragraph ${n}: ` +
+        'The web UI streams markdown, code blocks, and collapsible tool results without losing the reader position. '.repeat(
+          4
+        );
+      return reply({
+        id: 'editable-scroll-test',
+        name: 'Editable scroll test',
+        workspace: '.',
+        log: [
+          {
+            role: 'user',
+            content: 'Research gptme and explain the layout.',
+            timestamp: '2026-01-01T00:00:00Z',
+          },
+          {
+            role: 'assistant',
+            content:
+              'Let me search for the repository.\n\n```ipython\nsearch("gptme github repository")\n```',
+            timestamp: '2026-01-01T00:00:01Z',
+          },
+          {
+            role: 'system',
+            content: 'Search results:\n1. https://github.com/gptme/gptme - gptme repository',
+            timestamp: '2026-01-01T00:00:02Z',
+          },
+          {
+            role: 'assistant',
+            content: [filler(1), filler(2), EDITABLE_TARGET, filler(3), filler(4), filler(5)].join(
+              '\n\n'
+            ),
+            timestamp: '2026-01-01T00:00:03Z',
+          },
+          {
+            role: 'user',
+            content: 'Summarize the rest of the stream.',
+            timestamp: '2026-01-01T00:00:04Z',
+          },
+          {
+            role: 'assistant',
+            content: [filler(6), filler(7), filler(8), filler(9), filler(10)].join('\n\n'),
+            timestamp: '2026-01-01T00:00:05Z',
+          },
+        ],
+        logfile: 'editable-scroll-test/conversation.jsonl',
+        branches: { main: [] },
+      });
+    }
+    if (url.pathname.endsWith('/events')) {
+      return route.fulfill({
+        status: 200,
+        headers: { ...headers, 'Content-Type': 'text/event-stream' },
+        body: 'data: {"type":"connected","session_id":"scroll-test","pending_tools":[],"executing_tools":[],"generating":false}\n\n',
+      });
+    }
+    return reply({ tasks: [], sessions: [], files: [], workspaces: [], agents: [] });
+  });
+}
+
 // Editable conversation confirmation (gptme/gptme#6555 Row 1):
 // Long multi-message conversation with a web-search source and an unsent draft.
 // Includes a failing-control run that injects a 44px close shift to prove the
@@ -192,107 +321,7 @@ for (const { width, pauseMs, faultShiftPx } of [
 
   test(label, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 800 });
-    await page.route('**/api/**', async (route) => {
-      const request = route.request();
-      const url = new URL(request.url());
-      const headers = {
-        'Access-Control-Allow-Origin': request.headers()['origin'] ?? '*',
-        'Access-Control-Allow-Credentials': 'true',
-        'Access-Control-Allow-Headers': 'Authorization, Content-Type',
-        'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-      };
-      const reply = (json: unknown) => route.fulfill({ headers, json });
-      if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
-      if (url.pathname === '/api/v2' || url.pathname === '/api/v2/') {
-        return reply({ api_version: 2, contract_revision: 5 });
-      }
-      if (url.pathname.endsWith('/models')) {
-        return reply({
-          default: 'mock/echo',
-          recommended: ['mock/echo'],
-          favorites: [],
-          models: [],
-        });
-      }
-      if (url.pathname.endsWith('/user/settings'))
-        return reply({ providers_configured: ['openai'] });
-      if (url.pathname.endsWith('/user')) return reply({ username: 'scroll-test' });
-      if (url.pathname.endsWith('/config')) return reply({ chat: { model: 'mock/echo' } });
-      if (url.pathname.endsWith('/conversations')) {
-        return reply({
-          conversations: [
-            {
-              id: 'editable-scroll-test',
-              name: 'Editable scroll test',
-              modified: 1735689600,
-              messages: 6,
-            },
-          ],
-        });
-      }
-      if (url.pathname.endsWith('/conversations/editable-scroll-test')) {
-        const filler = (n: number) =>
-          `Paragraph ${n}: ` +
-          'The web UI streams markdown, code blocks, and collapsible tool results without losing the reader position. '.repeat(
-            4
-          );
-        return reply({
-          id: 'editable-scroll-test',
-          name: 'Editable scroll test',
-          workspace: '.',
-          log: [
-            {
-              role: 'user',
-              content: 'Research gptme and explain the layout.',
-              timestamp: '2026-01-01T00:00:00Z',
-            },
-            {
-              role: 'assistant',
-              content:
-                'Let me search for the repository.\n\n```ipython\nsearch("gptme github repository")\n```',
-              timestamp: '2026-01-01T00:00:01Z',
-            },
-            {
-              role: 'system',
-              content: 'Search results:\n1. https://github.com/gptme/gptme - gptme repository',
-              timestamp: '2026-01-01T00:00:02Z',
-            },
-            {
-              role: 'assistant',
-              content: [
-                filler(1),
-                filler(2),
-                EDITABLE_TARGET,
-                filler(3),
-                filler(4),
-                filler(5),
-              ].join('\n\n'),
-              timestamp: '2026-01-01T00:00:03Z',
-            },
-            {
-              role: 'user',
-              content: 'Summarize the rest of the stream.',
-              timestamp: '2026-01-01T00:00:04Z',
-            },
-            {
-              role: 'assistant',
-              content: [filler(6), filler(7), filler(8), filler(9), filler(10)].join('\n\n'),
-              timestamp: '2026-01-01T00:00:05Z',
-            },
-          ],
-          logfile: 'editable-scroll-test/conversation.jsonl',
-          branches: { main: [] },
-        });
-      }
-      if (url.pathname.endsWith('/events')) {
-        return route.fulfill({
-          status: 200,
-          headers: { ...headers, 'Content-Type': 'text/event-stream' },
-          body: 'data: {"type":"connected","session_id":"scroll-test","pending_tools":[],"executing_tools":[],"generating":false}\n\n',
-        });
-      }
-      return reply({ tasks: [], sessions: [], files: [], workspaces: [], agents: [] });
-    });
+    await mockEditableConversation(page);
 
     await page.goto('/chat/editable-scroll-test');
     await expect(page.getByText(EDITABLE_TARGET)).toBeAttached({ timeout: 10000 });
@@ -303,7 +332,9 @@ for (const { width, pauseMs, faultShiftPx } of [
     await expect(input).toBeEnabled({ timeout: 10000 });
     await input.fill(draft);
 
-    const metrics = await measureScrollCloseSource(page, EDITABLE_TARGET, pauseMs, faultShiftPx);
+    const metrics = await measureScrollCloseSource(page, EDITABLE_TARGET, pauseMs, {
+      injectCloseShiftPx: faultShiftPx,
+    });
     await testInfo.attach('editable-scroll-close-source-metrics.json', {
       body: JSON.stringify(
         { surface: 'editable', width, pauseMs, faultShiftPx, ...metrics },
@@ -317,6 +348,73 @@ for (const { width, pauseMs, faultShiftPx } of [
     expect(metrics.afterY).not.toBeNull();
     await expect(input).toHaveValue(draft);
     expectClickTiming(metrics.waitMs, pauseMs);
+    if (faultShiftPx) {
+      expect(Math.abs(metrics.closeDeltaPx!)).toBeGreaterThanOrEqual(40);
+    } else {
+      expect(Math.abs(metrics.closeDeltaPx!)).toBeLessThanOrEqual(2);
+    }
+  });
+}
+
+// Theme and phone width (gptme/gptme#6555 Row 1, second slice). Same editable
+// conversation and DOM Range oracle as above. Light and dark at desktop width, and a
+// phone width where the source opens as a bottom sheet and closes with its own button
+// or with Escape. Escape on the desktop side panel is deliberately not covered: it does
+// not close that panel (reported on the issue), which is not a scroll-anchor question.
+for (const { theme, width, height, openWith, closeWith, faultShiftPx = 0 } of [
+  { theme: 'light', width: 1280, height: 800, openWith: 'summary', closeWith: 'button' },
+  { theme: 'dark', width: 1280, height: 800, openWith: 'summary', closeWith: 'button' },
+  { theme: 'dark', width: 390, height: 844, openWith: 'step-group', closeWith: 'button' },
+  { theme: 'dark', width: 390, height: 844, openWith: 'step-group', closeWith: 'escape' },
+  { theme: 'light', width: 390, height: 844, openWith: 'step-group', closeWith: 'button' },
+  // Failing control: the same phone run with a 44px shift injected after close.
+  {
+    theme: 'dark',
+    width: 390,
+    height: 844,
+    openWith: 'step-group',
+    closeWith: 'button',
+    faultShiftPx: 44,
+  },
+] as const) {
+  const label = faultShiftPx
+    ? `editable conversation detects injected ${faultShiftPx}px close shift: ${theme}, ${width}px`
+    : `editable conversation keeps its reading anchor: ${theme}, ${width}px, close via ${closeWith}`;
+  test(label, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme: theme });
+    await page.addInitScript((value) => localStorage.setItem('theme', value), theme);
+    await mockEditableConversation(page);
+
+    await page.goto('/chat/editable-scroll-test');
+    await expect(page.getByText(EDITABLE_TARGET)).toBeAttached({ timeout: 10000 });
+    await settleViewport(page);
+    await expect(page.locator('html')).toHaveClass(
+      theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/
+    );
+
+    const draft = 'Keep this unsent draft intact while inspecting sources';
+    const input = page.getByTestId('chat-input');
+    await expect(input).toBeEnabled({ timeout: 10000 });
+    await input.fill(draft);
+
+    const metrics = await measureScrollCloseSource(page, EDITABLE_TARGET, 500, {
+      injectCloseShiftPx: faultShiftPx,
+      openWith,
+      closeWith,
+    });
+    await testInfo.attach('editable-scroll-close-source-metrics.json', {
+      body: JSON.stringify(
+        { surface: 'editable', theme, width, openWith, closeWith, faultShiftPx, ...metrics },
+        null,
+        2
+      ),
+      contentType: 'application/json',
+    });
+
+    expect(metrics.beforeY).not.toBeNull();
+    expect(metrics.afterY).not.toBeNull();
+    await expect(input).toHaveValue(draft);
     if (faultShiftPx) {
       expect(Math.abs(metrics.closeDeltaPx!)).toBeGreaterThanOrEqual(40);
     } else {
