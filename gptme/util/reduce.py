@@ -10,7 +10,6 @@ from collections.abc import Generator
 from typing import Literal
 
 from ..codeblock import Codeblock
-from ..llm.models import get_default_model, get_model
 from ..message import Message, len_tokens
 from . import console
 
@@ -57,6 +56,8 @@ def reduce_log(
     _truncations: int = 0,
 ) -> Generator[Message, None, None]:
     """Reduces log until it is below `limit` tokens by continually summarizing the longest messages until below the limit."""
+    from ..llm.models import get_default_model, get_model
+
     # get the token limit
     model = get_default_model() or get_model("gpt-4")
     if limit is None:
@@ -103,22 +104,25 @@ def reduce_log(
         yield from log
         return
 
-    i, longest_msg = max(
+    # Try shorter candidates when the longest message cannot be reduced. Keep
+    # reasoning intact, matching compaction's protected inline reasoning tags.
+    for i, candidate in sorted(
         non_pinned,
         key=lambda t: len_tokens(t[1].content, model.model),
-    )
-
-    # attempt to truncate the longest message
-    truncated = truncate_msg(longest_msg)
-
-    # if unchanged after truncate, attempt summarize
-    if truncated:
-        summary_msg = truncated
-        _truncations += 1
-    else:
-        summary_msg = longest_msg
-
-    log = log[:i] + [summary_msg] + log[i + 1 :]
+        reverse=True,
+    ):
+        if candidate.role == "assistant" and any(
+            marker in candidate.content
+            for marker in ("<!-- think-sig:", "<think>", "<thinking>")
+        ):
+            continue
+        truncated = truncate_msg(candidate)
+        if truncated is not None:
+            candidate_log = log[:i] + [truncated] + log[i + 1 :]
+            if len_tokens(candidate_log, model.model) < tokens:
+                log = candidate_log
+                _truncations += 1
+                break
 
     tokens = len_tokens(log, model.model)
     if tokens <= limit:
@@ -387,6 +391,8 @@ def limit_log(log: list[Message]) -> list[Message]:
     then removes the last message to get below the limit.
     Will always pick the first few system messages and any pinned messages.
     """
+    from ..llm.models import get_default_model
+
     model = get_default_model()
     assert model, "No model loaded"
 

@@ -668,6 +668,8 @@ class ToolSpec:
             this one (a tool whose docs or workflow depend on another tool).
         hooks: Hooks to register when this tool is loaded.
         commands: User slash-commands (/example) to register when this tool is loaded.
+        text_only: Leave the tool out of the native tool schema sent to the
+            provider. It stays callable as a text block (see ``get_native_tools``).
     """
 
     name: str
@@ -696,6 +698,7 @@ class ToolSpec:
     read_only: bool = False
     hooks: dict[str, tuple[str, HookFunc, int]] = field(default_factory=dict)
     commands: dict[str, Callable] = field(default_factory=dict)
+    text_only: bool = False
 
     def __init__(
         self,
@@ -719,6 +722,7 @@ class ToolSpec:
         read_only: bool = False,
         hooks: dict[str, tuple[str, HookFunc, int]] | None = None,
         commands: dict[str, Callable] | None = None,
+        text_only: bool = False,
     ):
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "desc", desc)
@@ -744,6 +748,7 @@ class ToolSpec:
         object.__setattr__(self, "read_only", read_only)
         object.__setattr__(self, "hooks", hooks or {})
         object.__setattr__(self, "commands", commands or {})
+        object.__setattr__(self, "text_only", text_only)
 
     @staticmethod
     def _normalize_functions(
@@ -767,11 +772,12 @@ class ToolSpec:
     def register_hooks(self) -> None:
         """Register all hooks defined in this tool with the global hook registry."""
         # Avoid circular import
-        from ..hooks import HookType, register_hook
+        from ..hooks import register_hook
+        from ..hooks.registry import registration_hook_type
 
         for hook_name, (hook_type_str, func, priority) in self.hooks.items():
             try:
-                hook_type = HookType(hook_type_str)
+                hook_type = registration_hook_type(hook_type_str)
                 full_hook_name = f"{self.name}.{hook_name}"
                 register_hook(full_hook_name, hook_type, func, priority)
             except (ValueError, KeyError) as e:
@@ -842,6 +848,11 @@ class ToolSpec:
         return bool(self.execute)
 
     @property
+    def is_native(self) -> bool:
+        """Whether ``tool`` format offers this tool in the provider's schema."""
+        return self.is_runnable and not self.text_only
+
+    @property
     def is_function_only(self) -> bool:
         """Whether the tool is only usable through Python functions.
 
@@ -881,7 +892,7 @@ class ToolSpec:
         # omit text actually present there: compact overrides and truncation can
         # leave base instructions (or a distinct short purpose) prompt-only.
         schema_description = ""
-        if tool_format == "tool" and self.is_runnable:
+        if tool_format == "tool" and self.is_native:
             schema_description = truncate_tool_description(
                 self.instructions_format.get("tool") or instructions or self.desc or "",
                 self.name,
@@ -899,7 +910,7 @@ class ToolSpec:
             ).strip()
         ):
             prompt += f"\n\n### Examples\n\n{examples_content}"
-        if prompt or tool_format != "tool" or not self.is_runnable:
+        if prompt or tool_format != "tool" or not self.is_native:
             return f"\n\n## {self.name}{prompt}"
         return ""
 
@@ -1149,11 +1160,12 @@ class ToolUse:
                         yield denial
                         return
 
-                    # Play tool sound if enabled
-                    from ..util.sound import get_tool_sound_for_tool, play_tool_sound
+                    # IPython resolves the owning tool of registered helpers
+                    # when it parses the cell for confirmation.
+                    if tool.name != "ipython":
+                        from ..util.sound import play_tool_start
 
-                    if sound_type := get_tool_sound_for_tool(self.tool):
-                        play_tool_sound(sound_type)
+                        play_tool_start(tool.name)
 
                     # Measure tool execution time
                     start_time = time.time()

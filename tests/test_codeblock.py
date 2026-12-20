@@ -2321,6 +2321,106 @@ def test_wide_markdown_after_blank_line_preserves_literal_thinking(
     ]
 
 
+def test_save_blocks_round_trip_across_fence_widths() -> None:
+    """Changing the fence widths or intervening prose must not change file contents."""
+    from itertools import product
+
+    gaps = ["\n", "\n\n", "\nA note.\n", "\nSee `</think>`.\n", "\n" + "Text.\n" * 30]
+    tails = ["", "\nA note.", "\n<think>\nPlanning.\n</think>", "\nSee `</think>`."]
+    for first, second, gap, tail in product(range(3, 7), range(3, 7), gaps, tails):
+        a = Codeblock("save a.md", "a", fence="`" * first)
+        b = Codeblock("append b.md", "b", fence="`" * second)
+        markdown = a.to_markdown() + gap + b.to_markdown() + tail
+        actual = Codeblock.iter_from_markdown(markdown)
+        assert [x.to_markdown() for x in actual] == [
+            a.to_markdown(),
+            b.to_markdown(),
+        ], markdown
+
+
+@pytest.mark.parametrize("gap", ["\n", "\nA note.\n"])
+@pytest.mark.parametrize(
+    "content",
+    [
+        "```text\nexample\n```\n<think>\nliteral\n</think>",
+        "x\n```\ny",
+        "x\n```\ny\n```\nz",
+        "x\n````\ny\n`````\nz",
+        "x\n```\n```text\nexample\n```\n```\nz",
+    ],
+)
+def test_wide_save_after_triple_preserves_inner_fences(gap: str, content: str) -> None:
+    a = Codeblock("save a.md", "a")
+    b = Codeblock("save b.md", content, fence="``````")
+    markdown = a.to_markdown() + gap + b.to_markdown()
+    assert Codeblock.iter_from_markdown(markdown) == [a, b]
+
+
+@pytest.mark.parametrize("gap", ["\n", "\n\nOutput:\n"])
+@pytest.mark.parametrize("wide", [False, True])
+def test_triple_followed_by_unrelated_wide_output(gap: str, wide: bool) -> None:
+    a = Codeblock("save a.md", "x")
+    output = Codeblock("", "z", fence="``````")
+    if wide:
+        b = Codeblock("save b.md", "y\n```\n\ntail", fence="``````")
+        middle = b.to_markdown()
+    else:
+        b = Codeblock("save b.md", "y")
+        middle = "```" + b.to_markdown()  # duplicated closer
+    markdown = a.to_markdown() + "\n" + middle + gap + output.to_markdown()
+    assert Codeblock.iter_from_markdown(markdown) == [a, b, output]
+
+
+@pytest.mark.parametrize("width", range(3, 7))
+@pytest.mark.parametrize("output", ["", "\n\nOutput:\n``````\nz\n``````"])
+@pytest.mark.parametrize("wide", [False, True])
+def test_later_exec_closer_cannot_change_earlier_saves(
+    width: int, output: str, wide: bool
+) -> None:
+    a = Codeblock("save a.md", "x")
+    b = Codeblock("save b.md", "y\n```\n\ntail", fence="``````")
+    if not wide:
+        b = Codeblock("save b.md", "y")
+    middle = b.to_markdown() if wide else "```" + b.to_markdown()
+    prefix = a.to_markdown() + "\n" + middle + output
+    expected = [a, b]
+    if output:
+        expected.append(Codeblock("", "z", fence="``````"))
+    markdown = prefix + "\n\n```py\n1\n" + "`" * width + "\n"
+    assert Codeblock.iter_from_markdown(markdown) == [*expected, Codeblock("py", "1")]
+
+
+@pytest.mark.parametrize("body", ["y", "<think>\nliteral\n</think>"])
+def test_missing_closer_before_wide_save(body: str) -> None:
+    a = Codeblock("save a.md", "x")
+    b = Codeblock("save b.md", body, fence="``````")
+    markdown = a.to_markdown().removesuffix("```") + b.to_markdown()
+    assert [x.to_markdown() for x in Codeblock.iter_from_markdown(markdown)] == [
+        a.to_markdown(),
+        b.to_markdown(),
+    ]
+
+
+@pytest.mark.parametrize("separator", ["\n", ""])
+@pytest.mark.parametrize(
+    "tag", ["save b.md", "append b.md", "patch b.md", "patch_many"]
+)
+def test_streaming_wide_file_never_yields_truncated_body(
+    separator: str, tag: str
+) -> None:
+    # An exec block can close without a blank line in streaming mode.
+    first = Codeblock("py", "1")
+    second = Codeblock(tag, "y\n```\n\ntail", fence="``````")
+    prefix = first.to_markdown() + separator
+    if not separator:
+        prefix = prefix.removesuffix("```")
+    markdown = prefix + second.to_markdown() + "\n\n"
+    for end in range(len(prefix), len(markdown)):
+        blocks = Codeblock.iter_from_markdown(markdown[:end], streaming=True)
+        assert not any(block.lang == tag for block in blocks), end
+    assert Codeblock.iter_from_markdown(markdown, streaming=True) == [first, second]
+
+
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("duplicate_closer", [False, True])
 def test_adjacent_fences_preserve_triple_width(
@@ -4402,3 +4502,169 @@ def test_inline_span_after_nested_unclosed_think_save_still_extracts() -> None:
         assert list(_extract_codeblocks(markdown, streaming=streaming)) == [
             Codeblock("save a.md", content)
         ]
+
+
+@pytest.mark.parametrize(
+    "pattern", ["x", "(esac|x", "(esac", "(x|esac", "@(x|y)", "x|y", "$(echo x)"]
+)
+@pytest.mark.parametrize("subject", ["x", '"$value"', "$(echo x)", "日本語"])
+def test_case_pattern_heredoc_inside_substitution(pattern: str, subject: str) -> None:
+    command = f"""echo "$(case {subject} in {pattern}) cat <<'EOF'
+27" monitor
+EOF
+;; esac)" """
+    command = command.rstrip()
+    markdown = f'```shell\n{command}\n```\n```python\nprint("after")\n```'
+    assert [b.content for b in Codeblock.iter_from_markdown(markdown)] == [
+        command,
+        'print("after")',
+    ]
+    assert not find_unterminated_heredocs(markdown)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if true; then :; fi",
+        "for i in x; do :; done",
+        "while false; do :; done",
+        "{ :; }",
+        "[[ x == x ]]",
+        "case y in y) echo ok;; esac",
+        "f() { :; }; f",
+    ],
+)
+def test_case_final_compound_arm(body: str) -> None:
+    command = f'echo "$(case x in x) {body} esac)"'
+    markdown = f"```bash\n{command}\n```\n```python\npass\n```"
+    assert [b.content for b in Codeblock.iter_from_markdown(markdown)] == [
+        command,
+        "pass",
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "[[ x == x || case == in ]]",
+        "<case echo in y",
+        "a=(case x in y); echo ok",
+        "words=(case x in y); echo ${#words[@]}",
+        "echo 'case x in x)'",
+    ],
+)
+def test_case_as_data_inside_substitution(body: str) -> None:
+    command = f'echo "$({body})"'
+    markdown = f"```shell\n{command}\n```\n```python\npass\n```"
+    assert [b.content for b in Codeblock.iter_from_markdown(markdown)] == [
+        command,
+        "pass",
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "cat <<'EOF'\n```\n27\" monitor\nEOF\n",
+        "cat <<'EOF'\n```python\n27\" monitor\n```\nEOF\n",
+        "echo 'one\n```\ntwo' ",
+        'echo "one\n```\ntwo" ',
+    ],
+)
+def test_case_pattern_with_literal_fences(body: str) -> None:
+    from gptme.codeblock import _line_fence_states
+
+    command = f'echo "$(case x in x) {body};; esac)"'
+    markdown = f"```shell\n{command}\n```\n```python\npass\n```"
+    assert [b.content for b in Codeblock.iter_from_markdown(markdown)] == [
+        command,
+        "pass",
+    ]
+    assert not find_unterminated_heredocs(markdown)
+    assert _line_fence_states(markdown)[2] == (1, False, "shell")
+
+
+def test_literal_fence_before_case_in_substitution() -> None:
+    from gptme.codeblock import _line_fence_states
+
+    command = """echo "$(cat <<'A'
+```
+A
+case x in x) cat <<'EOF'
+27" monitor
+EOF
+;; esac)" """
+    command = command.rstrip()
+    markdown = f"```shell\n{command}\n```\n```python\npass\n```"
+    assert [b.content for b in Codeblock.iter_from_markdown(markdown)] == [
+        command,
+        "pass",
+    ]
+    assert not find_unterminated_heredocs(markdown)
+    assert _line_fence_states(markdown)[2] == (1, False, "shell")
+
+
+def test_streaming_save_then_shell_without_blank_line_extracts_save() -> None:
+    """gptme/gptme#6520: a following tool fence confirms a streamed save close.
+
+    Models often write a save block and a shell block back-to-back with no
+    blank line. Streaming used to keep the save open, so generation continued
+    into invented "Ran command" output and the save was never executed in time.
+    """
+    markdown = "```save clips.py\nprint(1)\n```\n```shell\npython -m unittest\n```\n"
+    assert list(_extract_codeblocks(markdown, streaming=True)) == [
+        Codeblock("save clips.py", "print(1)"),
+        Codeblock("shell", "python -m unittest"),
+    ]
+    # Same once the message is complete.
+    assert list(_extract_codeblocks(markdown, streaming=False)) == [
+        Codeblock("save clips.py", "print(1)"),
+        Codeblock("shell", "python -m unittest"),
+    ]
+
+
+def test_streaming_save_then_python_example_stays_open() -> None:
+    """A documentation fence after a save is not a new tool call (#6520)."""
+    markdown = "```save docs.md\nExample:\n```\n```python\nprint(1)\n```\n"
+    assert list(_extract_codeblocks(markdown, streaming=True)) == []
+
+
+def test_glued_ran_command_closes_shell_block() -> None:
+    """A closer with 'Ran command' glued on still ends the shell call (#6520)."""
+    markdown = (
+        "```shell\npython -m unittest test_clips -v\n"
+        "```Ran command: `python -m unittest test_clips -v`\n"
+        "\nRan 10 tests in 0.002s\n\nOK\n"
+    )
+    assert list(_extract_codeblocks(markdown, streaming=True)) == [
+        Codeblock("shell", "python -m unittest test_clips -v")
+    ]
+    assert list(_extract_codeblocks(markdown, streaming=False)) == [
+        Codeblock("shell", "python -m unittest test_clips -v")
+    ]
+
+
+def test_streaming_save_then_shell_is_runnable() -> None:
+    """break_on_tooluse can fire after save when the next fence is shell (#6520)."""
+    from gptme.tools import init_tools
+    from gptme.tools.base import ToolUse
+
+    init_tools(["save", "shell"])
+    # Prefix as it arrives: save closed, shell opener just started.
+    prefix = "```save clips.py\nprint(1)\n```\n```shell\n"
+    tool_uses = [
+        tu
+        for tu in ToolUse.iter_from_content(prefix, "markdown", streaming=True)
+        if tu.is_runnable
+    ]
+    assert [(tu.tool, tu.content) for tu in tool_uses] == [("save", "print(1)")]
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+def test_glued_ran_command_in_save_body_is_file_content(streaming: bool) -> None:
+    """A saved file that quotes gptme's framing must not be cut short (#6522 review)."""
+    body = "# Log\n```Ran command: pytest\n\n1 passed\n```\n\nDone"
+    markdown = f"```save log.md\n{body}\n```\n\n"
+    assert list(_extract_codeblocks(markdown, streaming=streaming)) == [
+        Codeblock("save log.md", body)
+    ]

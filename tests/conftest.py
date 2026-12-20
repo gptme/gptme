@@ -328,6 +328,12 @@ def download_model():
 
 
 @pytest.fixture
+def manual_approval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the server ask about every tool, including read-only ones."""
+    monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "off")
+
+
+@pytest.fixture
 def auth_headers():
     """Provide authentication headers for HTTP requests to test server."""
     return {"Authorization": "Bearer test-token-for-server-thread"}
@@ -496,6 +502,7 @@ def isolate_user_config(
 ) -> Iterator[Path]:
     """Keep default config reads/writes (including OAuth threads) off real HOME."""
     import gptme.config as config_module
+    import gptme.config.trust as trust_module
     import gptme.config.user as user_module
     from gptme.config.core import _config_var
 
@@ -504,6 +511,10 @@ def isolate_user_config(
     config_file = tmp_path_factory.mktemp("user-config") / "config.toml"
     monkeypatch.setattr(user_module, "config_path", str(config_file))
     monkeypatch.setattr(config_module, "config_path", str(config_file))
+    # The trust db is located separately from config_path, so a recorded decision
+    # would otherwise land in the developer's real ~/.config/gptme.
+    trust_db = config_file.with_name("project-trust.toml")
+    monkeypatch.setattr(trust_module, "_trust_db_path", lambda: trust_db)
     # Config is context-local and can have been loaded during collection or by
     # the preceding test. Do not reuse it after changing the on-disk location.
     token = _config_var.set(None)
@@ -653,7 +664,11 @@ def cleanup_shell_after():
     This is critical for CI where orphaned bash processes can cause
     the test runner to hang during cleanup (Issue #910).
     """
-    from gptme.util.workspace import _sandbox_root
+    from gptme.util.workspace import (
+        _promoted_next_cwd,
+        _promoted_next_state,
+        _sandbox_root,
+    )
 
     sandbox_token = _sandbox_root.set(None)
     yield
@@ -673,6 +688,11 @@ def cleanup_shell_after():
     # synchronously in one thread/context, so a bare `ContextVar.set()` with
     # no matching `.reset()` persists past the test that made it.
     shell_module._workspace_cwd.set(None)
+    # Foreground promotion seeds the next shell's cwd/state here; a leaked
+    # seed makes `get_workspace_cwd()` resolve later tests' relative paths
+    # into the promoting test's tmp_path.
+    _promoted_next_cwd.set(None)
+    _promoted_next_state.set(None)
     _sandbox_root.reset(sandbox_token)
 
 
@@ -867,7 +887,31 @@ def cleanup_logged_warnings():
 
 
 @pytest.fixture(autouse=True)
-def init_(monkeypatch, isolate_user_config):
+def exclude_gh_tool(monkeypatch, clear_tools_before):
+    """Keep the gh tool out of the default test toolchain.
+
+    Autouse init_ loads every available tool before the CLI can pass --tools,
+    and init() ignores a second call, so `--tools` cannot unload a tool loaded
+    there. A requires_api CLI test then starts a live in-process agent; with gh
+    in that toolchain it can talk to GitHub from the pytest worker.
+
+    Mark the spec disabled_by_default instead of trimming the loaded registry:
+    get_toolchain() skips disabled-by-default specs unless they are named in an
+    allowlist, so the exclusion lives in tool discovery, nothing is mutated
+    after init(), no test depends on load order, and an explicit
+    init_tools(["gh"]) still loads gh.
+    """
+    from gptme.tools import gh as gh_tool_module
+
+    # ToolSpec is a frozen dataclass, so swap the module-level spec for a copy
+    # rather than mutating it in place.
+    spec = copy.copy(gh_tool_module.tool)
+    object.__setattr__(spec, "disabled_by_default", True)
+    monkeypatch.setattr(gh_tool_module, "tool", spec)
+
+
+@pytest.fixture(autouse=True)
+def init_(monkeypatch, isolate_user_config, exclude_gh_tool):
     # Pass MODEL from env explicitly to avoid picking up stale config.chat.model
     # values left by server tests. When _init_done is reset per-test, init_model()
     # re-runs and would otherwise read the contaminated config instead of the test

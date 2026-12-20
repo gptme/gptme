@@ -4,6 +4,8 @@ WORKDIR /app/webui
 COPY webui/package.json webui/package-lock.json ./
 RUN npm ci
 COPY webui/ ./
+# audio.ts bundles the canonical chime from the repo's media/ dir (../media from webui/).
+COPY media/chime.wav /app/media/chime.wav
 RUN npm run build
 
 # Build stage

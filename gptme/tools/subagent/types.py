@@ -7,6 +7,7 @@ Contains the core type definitions used across the subagent package:
 - Module-level registries and locks
 """
 
+import json
 import logging
 import queue
 import re
@@ -17,14 +18,14 @@ import time
 from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, TypedDict, get_args
+from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, get_args
 
 if sys.version_info >= (3, 11):
     from typing import NotRequired
 else:
     from typing_extensions import NotRequired
 
-from ..base import ToolUse
+from ..base import ToolFormat, ToolUse
 
 if TYPE_CHECKING:
     from ...logmanager import LogManager  # fmt: skip
@@ -483,6 +484,17 @@ def clarification_result_from_content(content: str) -> ReturnType | None:
     )
 
 
+class ForkToolSchema(NamedTuple):
+    """What a fork must send to share its parent's prompt-cache prefix.
+
+    Providers cache tools ahead of the messages, so one extra or reordered tool
+    makes the fork's first request pay full price for the copied history.
+    """
+
+    tool_format: ToolFormat
+    native_tools: list[str]
+
+
 @dataclass(frozen=True)
 class Subagent:
     """Represents a running or completed subagent.
@@ -554,6 +566,9 @@ class Subagent:
     # _read_log() skips these when counting tool_uses so the count reflects only
     # the subagent's own tool invocations, not the inherited parent history.
     fork_message_count: int = 0
+    # Schema this fork was launched with, kept so a continuation sends the same
+    # tools its log's completion instruction describes. None: not matched.
+    fork_tool_schema: ForkToolSchema | None = None
     # Timestamp (seconds since epoch) when this subagent was created
     started_at: float = field(default_factory=time.time)
     # Wall-clock limit in seconds; when set, a watchdog auto-cancels after this time
@@ -589,9 +604,23 @@ class Subagent:
     shadowed_outcome: ReturnType | None = field(
         default=None, init=False, compare=False, repr=False
     )
-    # In-memory cancellation signal used when writing the control file fails.
+    # In-memory request used by exact pipeline cancellation and by the fallback
+    # when the public cancel API cannot write the thread's control file.
     cancel_event: threading.Event = field(
         default_factory=threading.Event, init=False, repr=False
+    )
+    # Serialize process publication and the right to reap a cancelled attempt.
+    _cancel_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, compare=False, repr=False
+    )
+    _reap_started: bool = field(default=False, init=False, compare=False, repr=False)
+    # Only launched subprocesses install a publication event. Queued attempts
+    # have no child to keep the interpreter alive for.
+    _launch_ready: threading.Event | None = field(
+        default=None, init=False, compare=False, repr=False
+    )
+    _pipeline_reap_done: threading.Event = field(
+        default_factory=threading.Event, init=False, compare=False, repr=False
     )
     # Set when chat() has returned and the prompt queue will no longer be drained.
     # Provides an earlier, more reliable signal than _subagent_results caching
@@ -841,7 +870,7 @@ class Subagent:
             return self.thread.is_alive()
         return False
 
-    def _cached_result(self) -> ReturnType | None:
+    def _cached_result(self, *, exact: bool = False) -> ReturnType | None:
         """Return this run's cached terminal result, never another run's.
 
         Takes ``_subagents_lock`` (a plain Lock): never call it, or anything
@@ -858,16 +887,16 @@ class Subagent:
                 if not (
                     holder is not None
                     and holder is not self
-                    and holder.parent_logdir != self.parent_logdir
+                    and (exact or holder.parent_logdir != self.parent_logdir)
                 ):
                     with _subagent_results_lock:
                         return _subagent_results.get(self.agent_id)
         if not shadowed:
-            # Another conversation's concurrent run holds the agent_id slot
-            # (gptme/gptme#4990), and its launch cleared whatever this run had
-            # published there. Only this run's own persisted outcome (keyed by
-            # its generation) is its result: an earlier timeout or cancel must
-            # stay visible even while a stuck thread delays the demotion.
+            # A different attempt holds the agent_id slot, and its launch
+            # cleared whatever this run had published there. Only this run's
+            # own persisted outcome (keyed by generation) is its result.
+            # An earlier timeout or cancel must stay visible even while a
+            # stuck thread delays the demotion.
             from .persistence import load_subagent_outcome
 
             return load_subagent_outcome(self)
@@ -884,13 +913,43 @@ class Subagent:
                     object.__setattr__(self, "shadowed_outcome", loaded)
         return self.shadowed_outcome
 
-    def status(self) -> ReturnType:
-        cached_result = self._cached_result()
+    def _logdir_reused(self) -> bool:
+        """Whether another generation can write this attempt's transcript."""
+        with _subagents_lock:
+            if any(
+                other.logdir == self.logdir and other.started_at != self.started_at
+                for registry in (_subagents, _shadowed_subagents)
+                for other in registry
+            ):
+                return True
+        # Another ID handoff may have removed the continuation from memory.
+        from .persistence import load_subagent_meta
+
+        current = load_subagent_meta(self.logdir)
+        return current is not None and current.started_at != self.started_at
+
+    def status(self, *, _exact: bool = False) -> ReturnType:
+        cached_result = (
+            self._cached_result(exact=True) if _exact else self._cached_result()
+        )
         if cached_result is not None:
             return cached_result
         if self.is_running():
             return ReturnType("running")
-        return self._read_log()
+        if not _exact:
+            return self._read_log()
+        if self._logdir_reused():
+            return ReturnType(
+                "failure", "The subagent log is shared with a continuation"
+            )
+        result = self._read_log(exact=True)
+        if self._logdir_reused():
+            # Continuation publishes its new generation before writing. Don't
+            # use a result read from the transcript during that handoff.
+            return ReturnType(
+                "failure", "The subagent log is shared with a continuation"
+            )
+        return result
 
     def _yield_result(
         self, terminal_msg: "Message", trailing: "list[Message]"
@@ -944,14 +1003,16 @@ class Subagent:
             + f"Checkpoint: {self.logdir / CHECKPOINT_FILENAME}",
         )
 
-    def _read_log(self) -> ReturnType:
+    def _read_log(self, *, exact: bool = False) -> ReturnType:
         """Read result from cache or conversation log, bypassing thread-liveness check.
 
         Safe to call from within a completion handler (e.g. the run_subagent thread),
         where status() would incorrectly return "running" because the thread is alive.
         """
         # Return cached result if available (set by cancel or subprocess completion)
-        cached_result = self._cached_result()
+        cached_result = (
+            self._cached_result(exact=True) if exact else self._cached_result()
+        )
         if cached_result is not None:
             return cached_result
 
@@ -1070,13 +1131,20 @@ class Subagent:
         if complete_tool:
             # Extract content from complete tool
             # Don't silently fall back - make it clear when no summary was provided
-            if complete_tool.content and complete_tool.content.strip():
-                result = complete_tool.content.strip()
+            answer = complete_tool.content
+            if not answer and complete_tool.kwargs:
+                answer = complete_tool.kwargs.get("result")
+                if answer is not None and not isinstance(answer, str):
+                    # A child with an output schema may pass the object itself.
+                    answer = json.dumps(answer)
+            if answer and answer.strip():
+                result = answer.strip()
                 result = self._normalize_json_result(result)
             else:
                 result = "Task completed (no summary provided)"
-                # Native complete has no summary parameter. Providers persist prose
-                # either before the call in this message or as a separate message.
+                # A native call may leave `result` out and answer in prose instead.
+                # Providers persist prose either before the call in this message
+                # or as a separate message.
                 # Only recover adjacent, tool-free prose from this child's history:
                 # never cross a user turn (harness nudges excepted), tool
                 # invocation, or fork boundary.

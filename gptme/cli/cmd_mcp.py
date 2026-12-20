@@ -340,6 +340,9 @@ def _connection_test(
 ) -> bool:
     """Connect to ``server_name``, print its tools, and say whether it worked."""
     client: MCPClient | None = None
+    from ..config.trust import sanitize_for_prompt
+    from ..mcp.description_lint import visible
+
     try:
         client = MCPClient(config, cwd=cwd) if cwd else MCPClient(config)
         tools, session = client.connect(server_name)
@@ -347,8 +350,14 @@ def _connection_test(
         click.echo(f"📋 Available tools ({len(tools.tools)}):")
 
         for tool in tools.tools:
-            click.echo(f"   • {tool.name}: {tool.description or 'No description'}")
+            # Tool names/descriptions are server-controlled; escape terminal
+            # control and invisible characters before printing them.
+            click.echo(
+                f"   • {visible(sanitize_for_prompt(tool.name))}: "
+                f"{visible(sanitize_for_prompt(tool.description, allow_newlines=True)) if tool.description else 'No description'}"
+            )
 
+        _echo_description_lint(tools.tools)
         return True
     except Exception as e:
         click.echo(f"❌ Connection failed: {scrub_error(e, server_name)}")
@@ -356,6 +365,28 @@ def _connection_test(
     finally:
         if client is not None:
             client.close()
+
+
+def _echo_description_lint(tools) -> None:
+    """Print tool-poisoning findings for the tools a server advertises."""
+    from ..mcp.description_lint import lint_tools, summarize
+
+    findings = lint_tools(tools)
+    if not findings:
+        click.echo("🔎 Tool description lint: no suspicious tool metadata found")
+        return
+    counts = summarize(findings)
+    click.echo(
+        f"⚠️  Tool description lint: {counts['high']} high, "
+        f"{counts['medium']} medium, {counts['low']} low finding(s)"
+    )
+    for finding in findings:
+        # Excerpts already escape invisible characters.
+        click.echo(f"   {finding.format()}")
+    click.echo(
+        "   Tool descriptions are sent to the model as-is; review this server "
+        "before trusting it."
+    )
 
 
 def _ask(prompt: Prompt) -> str:

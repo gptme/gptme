@@ -13,7 +13,7 @@ itself; the others cover setup, utilities, agents, and evaluation. Every tool ac
 - :doc:`gptme-server <cli/gptme-server>` — the web UI and REST API server; see :doc:`server`.
 - :doc:`gptme-tui <cli/gptme-tui>` — the interactive terminal UI; see :doc:`tui`.
 - :doc:`gptme-mcp-server <cli/gptme-mcp-server>` — expose gptme's tools as an MCP server over stdio; see :doc:`mcp`.
-- ``gptme-acp`` — run gptme as an Agent Client Protocol agent for editors; see :doc:`acp`.
+- ``gptme-acp`` — run gptme as an Agent Client Protocol agent. See :doc:`acp`.
 
 **Utilities**
 
@@ -140,7 +140,14 @@ Common invocations
     gptme "summarize this" @README.md        # start with a prompt, and a file as context
     gptme -r                                # resume the most recent conversation
     gptme -n "run the tests and fix failures"   # non-interactive: no confirmations
+    gptme -n --stop-on-answer -t read "Compare a.py and b.py"
     gptme --help                            # all options
+
+For bounded questions, ``-n --stop-on-answer`` lets the model use tools across
+multiple turns, then finish with plain text. The first visible answer without
+tool calls can end the run, even if it is only a progress update. Keep the
+default for autonomous work. Incomplete todos, malformed tool calls and
+configured completion verification retain the usual completion prompts.
 
 See :doc:`usage` for a guided tour, :doc:`commands` for the slash commands available
 inside a session, and :doc:`config` for configuration files and environment variables.

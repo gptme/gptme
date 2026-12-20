@@ -31,15 +31,9 @@ from ..dirs import get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
 from .completion import complete_model, complete_prompt, complete_tools
-from .fatal_error import (
-    EXIT_AUTH_ERROR as EXIT_AUTH_ERROR,
-)
-from .fatal_error import (
-    EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL,
-)
-from .fatal_error import (
-    EXIT_RATE_LIMIT as EXIT_RATE_LIMIT,
-)
+from .fatal_error import EXIT_AUTH_ERROR as EXIT_AUTH_ERROR
+from .fatal_error import EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL
+from .fatal_error import EXIT_RATE_LIMIT as EXIT_RATE_LIMIT
 from .fatal_error import (
     _classify_fatal_error,
     _format_fatal_error,
@@ -48,6 +42,8 @@ from .fatal_error import (
 from .fatal_error import (
     _is_conversation_lock_error as _is_conversation_lock_error,
 )
+from .named_resume import ensure_new_conversation, warn_named_resume
+from .persist_option import persist_option
 
 # NOTE: keep module-level imports of the wider gptme package out of this file.
 # Importing gptme.cli.main should stay cheap: `gptme --help`, `--version`, and
@@ -815,6 +811,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     is_flag=True,
     help="Load the most recent conversation in this workspace. Use --name ID to select one.",
 )
+@click.option("--new", is_flag=True, help="Fail if the --name conversation exists.")
 @click.option(
     "-y",
     "--no-confirm",
@@ -827,6 +824,12 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     "non_interactive",
     is_flag=True,
     help="Non-interactive mode. Implies --no-confirm.",
+)
+@click.option(
+    "--stop-on-answer",
+    is_flag=True,
+    allow_from_autoenv=False,
+    help="With -n, accept a final text answer without asking for a separate complete call.",
 )
 @click.option(
     "--output-format",
@@ -972,6 +975,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     envvar="GPTME_ALLOW_HOSTS",
     help="Comma-separated hostnames the agent may access via web tools (e.g. 'github.com,*.googleapis.com'). Default: unrestricted. Wildcard subdomains supported.",
 )
+@persist_option
 def main(
     ctx: click.Context,
     prompts: list[str],
@@ -986,12 +990,14 @@ def main(
     verbose: bool,
     no_confirm: bool,
     non_interactive: bool,
+    stop_on_answer: bool,
     output_format: str,
     show_hidden: bool,
     show_prompt_stats: bool,
     version: bool,
     version_json: bool,
     resume: bool,
+    new: bool,
     workspace: str | None,
     agent_path: str | None,
     profile: bool,
@@ -1290,6 +1296,9 @@ def main(
                 # contaminate JSON stdout.
                 init_logging(verbose, stderr=True)
 
+    if stop_on_answer and interactive:
+        raise click.UsageError("--stop-on-answer requires --non-interactive (-n)")
+
     # add prompts to prompt-toolkit history (only useful, and only safe: it
     # creates a PromptSession that warns on non-TTY input, when interactive)
     for prompt in prompts if interactive else []:
@@ -1441,6 +1450,9 @@ def main(
 
     logdir_preexisting = True
 
+    if resume and new:
+        raise click.UsageError("--new cannot be combined with --resume.")
+
     if resume:
         if workspace == "@log":
             resume_workspace_filter: Path | None = None
@@ -1463,7 +1475,7 @@ def main(
     ):
         logdir = pick_log()
     else:
-        logdir_preexisting = name != "random" and (get_logs_dir() / name).exists()
+        logdir_preexisting = ensure_new_conversation(get_logs_dir() / name, new=new)
         logdir = get_logdir(name)
         prompt_msgs = inject_stdin(prompt_msgs, piped_input)
 
@@ -1558,6 +1570,8 @@ def main(
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e
+    if is_existing_conversation and name != "random" and not resume:
+        warn_named_resume(logdir, config.chat.workspace, prompt_given=bool(prompt_msgs))
 
     # init telemetry with agent name and interactive mode
     agent_config = config.chat.agent_config
@@ -1719,6 +1733,7 @@ def main(
             output_schema_type,
             output_format,
             resume_msgs=resume_msgs,
+            stop_on_answer=stop_on_answer,
         )
         show_resume_hint_on_exit = True
     except click.ClickException:
@@ -1872,14 +1887,34 @@ def get_logdir_resume(name: str = "random", workspace: Path | None = None) -> Pa
             if Path(conv.workspace).resolve() == workspace
         )
 
-    if conv := next(conversations, None):
-        return Path(conv.path).parent
+    for conv in conversations:
+        if _has_conversation_turn(Path(conv.path)):
+            return Path(conv.path).parent
 
     if workspace is not None:
         raise ValueError(
             f"No previous conversations to resume for workspace '{workspace}'"
         )
     raise ValueError("No previous conversations to resume")
+
+
+def _has_conversation_turn(log_file: Path) -> bool:
+    """Keep startup-only logs out of automatic resume without deleting them."""
+    import json
+
+    try:
+        with log_file.open("rb") as f:
+            for line in f:
+                try:
+                    row = json.loads(line)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if isinstance(row, dict) and row.get("role") in ("user", "assistant"):
+                    return True
+    except OSError:
+        # A conversation may disappear or become unreadable during the scan.
+        pass
+    return False
 
 
 def _should_print_resume_hint(logdir: Path, output_format: str) -> bool:

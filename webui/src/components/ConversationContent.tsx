@@ -1,13 +1,17 @@
 import type { FC } from 'react';
 import { useRef, useEffect, useCallback, useMemo, useState } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { measureElement, useVirtualizer } from '@tanstack/react-virtual';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChatMessage, isSystemErrorContent } from './ChatMessage';
+import { followingToolCallIdsKey } from '@/utils/nativeToolCalls';
 import { MergedUserMessage } from './MergedUserMessage';
 import { mergeUserRuns } from '@/utils/messageUtils';
+import { deriveTurnTicks, turnPreview, type TurnTick } from '@/utils/turnMinimap';
+import { ConversationMinimap } from './ConversationMinimap';
 import { ChatInput, type ChatOptions } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
+import { ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { useConversation } from '@/hooks/useConversation';
 import { BranchIndicator } from './BranchIndicator';
 import { computeForkPoints } from '@/utils/branchUtils';
@@ -448,6 +452,13 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     getScrollElement: () => scrollContainerRef.current,
     estimateSize: () => 150,
     overscan: 5,
+    // A cached summary height puts the following result on top of the
+    // expanded reply until ResizeObserver runs. Read the actual height on
+    // group ref attachment. Keep the normal cache for all other messages.
+    measureElement: (element, entry, instance) =>
+      !entry && element instanceof HTMLElement && element.hasAttribute('data-step-group')
+        ? element.offsetHeight
+        : measureElement(element, entry, instance),
     getItemKey: (virtualIndex) => {
       const index = visibleMessageIndices[virtualIndex];
       const off = conversation$?.logOffset?.peek() ?? 0;
@@ -459,6 +470,13 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       return `${revision}:${off + index}`;
     },
   });
+
+  // Switch ref identity on disclosure to remeasure without remounting
+  // the summary button (which would drop keyboard focus).
+  const measureCollapsedStep = useCallback(
+    (element: HTMLDivElement | null) => virtualizer.measureElement(element),
+    [virtualizer]
+  );
 
   // Mutable refs so effects/callbacks always hold the latest virtualizer and
   // visible index mapping without stale-closure issues.
@@ -477,6 +495,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // The inner rAF checks that its captured gen still matches before clearing
   // isAutoScrolling$, so an older cycle cannot kill a newer one mid-flight.
   const scrollGenRef = useRef(0);
+  // Bumped by each minimap jump so in-flight bottom-scroll frames can stand down.
+  const jumpGenRef = useRef(0);
 
   // Observable for if the conversation is auto-scrolling
   const isAutoScrolling$ = useObservable(false);
@@ -545,6 +565,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // the newest cycle reaches the true bottom, causing onScroll to classify
     // the ongoing programmatic scroll as manual and abort auto-scroll.
     const gen = ++scrollGenRef.current;
+    const jumpGen = jumpGenRef.current;
     // Snapshot position before programmatic scroll.  scrollToIndex only moves the
     // viewport downward (toward the last item); if scrollTop drops below this value
     // in the first rAF, the user dragged the viewport up while isAutoScrolling$
@@ -561,6 +582,12 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // onScroll handler does not mistake the intermediate position for a manual
     // scroll and abort auto-scroll.
     requestAnimationFrame(() => {
+      // A minimap jump after this frame was queued wins: do not snap to the
+      // bottom over it, even when the tail grew past the snapshot.
+      if (jumpGenRef.current !== jumpGen) {
+        if (scrollGenRef.current === gen) isAutoScrolling$.set(false);
+        return;
+      }
       const container = scrollContainerRef.current;
       if (container) {
         // If scrollTop regressed below where we started, the user scrolled up
@@ -589,6 +616,53 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     });
   }, [autoScrollAborted$, isAutoScrolling$, scrollContainerRef]);
 
+  // Turn minimap: one tick per user row. Roles of rendered rows do not change
+  // while streaming, so ticks only recompute when the row list does.
+  const minimapTicks = useMemo(
+    () =>
+      deriveTurnTicks(
+        visibleMessageIndices,
+        (index) => conversation$?.data.log[index]?.peek()?.role === 'user'
+      ),
+    [conversation$, visibleMessageIndices]
+  );
+  const getMinimapPreview = useCallback(
+    (tick: TurnTick) =>
+      turnPreview(
+        (conversation$?.data.log.peek() ?? []) as Message[],
+        userRunsRef.current.get(tick.logIndex) ?? [tick.logIndex],
+        settings.showHiddenMessages
+      ),
+    [conversation$, settings.showHiddenMessages]
+  );
+  const jumpToTurn = useCallback(
+    (tick: TurnTick) => {
+      // A streamed update may have queued a bottom-scroll frame a moment ago.
+      // Cancel it before jumping: its callback would run after this call,
+      // snapshot the jumped position and scroll straight back to the tail.
+      if (scrollRAFRef.current !== null) {
+        cancelAnimationFrame(scrollRAFRef.current);
+        scrollRAFRef.current = null;
+      }
+      jumpGenRef.current++;
+      // Abort synchronously so no log update between the jump and its settle
+      // frame can schedule another scroll to the tail.
+      autoScrollAborted$.set(true);
+      virtualizerRef.current.scrollToIndex(tick.virtualIndex, { align: 'start' });
+      // Settle the scroll flags from where the jump landed, as onScroll does. A
+      // jump that lands at the tail (or does not move) must not leave streaming
+      // auto-scroll aborted or the scroll-to-bottom button showing.
+      requestAnimationFrame(() => {
+        const el = scrollContainerRef.current;
+        if (!el) return;
+        const atBottom = Math.abs(el.scrollHeight - (el.scrollTop + el.clientHeight)) <= 1;
+        autoScrollAborted$.set(!atBottom);
+        isScrolledUp$.set(!atBottom);
+      });
+    },
+    [autoScrollAborted$, isScrolledUp$, scrollContainerRef]
+  );
+
   // Auto-scroll when the conversation is updated (e.g., streaming response).
   // Cancel any pending rAF before scheduling a new one so rapid log updates
   // (one per streaming token) collapse to at most one scroll per animation frame
@@ -600,6 +674,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       }
       scrollRAFRef.current = requestAnimationFrame(() => {
         scrollRAFRef.current = null;
+        // Re-check inside the frame: a manual scroll or a minimap jump can land
+        // between scheduling and this callback, and without the recheck the
+        // queued scrollToBottom would override it.
+        if (autoScrollAborted$.get()) return;
         scrollToBottom();
       });
     }
@@ -1059,6 +1137,12 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         </div>
       )}
 
+      <ConversationMinimap
+        ticks={minimapTicks}
+        getPreview={getMinimapPreview}
+        onJump={jumpToTurn}
+      />
+
       <div
         className="flex-1 overflow-y-auto"
         data-testid="message-scroll-viewport"
@@ -1230,7 +1314,15 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                     selectedStepValue?.conversationId === conversationId &&
                     selectedStepValue.groupId === stepRole.groupId
                   }
-                />
+                >
+                  {stepRole.viewed && (
+                    <ViewedImageThumbnails
+                      images={stepRole.viewed}
+                      conversationId={conversationId}
+                      serverId={serverId}
+                    />
+                  )}
+                </CollapsedStepGroup>
               ) : null;
 
             if (stepRole?.type === 'group-start' && !expandedGroups.has(stepRole.groupId)) {
@@ -1238,25 +1330,36 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                 <div
                   key={virtualItem.key}
                   data-index={virtualItem.index}
-                  ref={virtualizer.measureElement}
+                  data-step-group=""
+                  ref={measureCollapsedStep}
                   style={wrapperStyle}
                 >
-                  {groupSummary}
+                  <div>{groupSummary}</div>
                 </div>
               );
             }
 
             const baseUrl = connectionConfig.baseUrl.replace(/\/+$/, '');
             const agentAvatarUrl = conversation$.data.agent?.avatar?.peek()
-              ? `${baseUrl}/api/v2/conversations/${conversationId}/agent/avatar`
+              ? `${baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/agent/avatar`
               : undefined;
             const agentName = conversation$.data.agent?.name?.peek();
             const agentColor = conversation$.data.agent?.color?.peek();
+            // Bare plugin tool names are recognized by matching a following
+            // tool-result `call_id`. Peek (not get) so this stays a structural
+            // read; the parent re-renders when the log grows. Pass the
+            // serialized key, not a Set, so `memo(ChatMessage)` keeps skipping
+            // unchanged rows.
+            const knownCallIdsKey = followingToolCallIdsKey(
+              (conversation$.data.log.peek() ?? []) as Message[],
+              index + 1
+            );
             const messageProps = {
               previousMessage$,
               nextMessage$,
               nextLogMessage$,
               messagesAfterNextLog$,
+              knownCallIdsKey,
               conversationId,
               serverId,
               agentAvatarUrl,
@@ -1283,6 +1386,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               <div
                 key={virtualItem.key}
                 data-index={virtualItem.index}
+                data-step-group={groupSummary ? '' : undefined}
                 ref={virtualizer.measureElement}
                 style={wrapperStyle}
               >

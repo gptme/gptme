@@ -6,9 +6,13 @@ import logging
 import math
 import os
 import re
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from gptme.util.keyword_matching import PromptKeywordMatcher
 
 from .matcher import (
     LessonMatcher,
@@ -16,7 +20,7 @@ from .matcher import (
     MatchResult,
     _match_keyword,
     _RealpathResolver,
-    _skill_name_pattern,
+    _skill_name_mentioned,
 )
 from .parser import Lesson
 
@@ -31,64 +35,198 @@ logger = logging.getLogger(__name__)
 # from the background z-score distribution of this query's own scores instead.
 # Ported from gptme-contrib CC hook (PR #1371, merged 2026-08-05).
 
-_BM25_K1 = 1.2
-_BM25_B = 0.75
+_BM25_K1 = 1.5
+_BM25_B = 0.5
 _BM25_WEIGHT = 0.4  # additive weight for the z-score contribution
-_BM25_MIN_Z = 4.0  # minimum z-score to admit a lesson via BM25
-_BM25_MIN_RAW = 40.0  # absolute floor — guards degenerate tiny-corpus cases
+_BM25_MIN_Z = 2.6  # minimum z-score to admit a lesson via BM25
+_BM25_MIN_RAW = 8.0  # absolute floor on sublinear-qtf, stopword-filtered BM25
+_BM25_MIN_OVERLAP = 2  # minimum distinct content-term overlap on larger corpora
+_BM25_TITLE_BOOST = 2  # weight lesson titles above body/description terms
 # A z-score over n samples (population SD) cannot exceed sqrt(n-1), so a fixed
-# z=4 is unreachable below ~17 scoring lessons.  Scale down proportionally.
+# z is unreachable on small corpora.  Scale down proportionally.
 _BM25_STANDOUT_FRACTION = 0.8
+
+_BM25_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "been",
+        "but",
+        "by",
+        "can",
+        "could",
+        "did",
+        "do",
+        "does",
+        "for",
+        "from",
+        "get",
+        "got",
+        "had",
+        "has",
+        "have",
+        "he",
+        "her",
+        "here",
+        "him",
+        "his",
+        "how",
+        "i",
+        "if",
+        "in",
+        "into",
+        "is",
+        "it",
+        "its",
+        "just",
+        "let",
+        "like",
+        "make",
+        "may",
+        "me",
+        "more",
+        "most",
+        "my",
+        "no",
+        "not",
+        "now",
+        "of",
+        "on",
+        "one",
+        "only",
+        "or",
+        "other",
+        "our",
+        "out",
+        "over",
+        "s",
+        "same",
+        "see",
+        "she",
+        "should",
+        "so",
+        "some",
+        "such",
+        "t",
+        "than",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "to",
+        "too",
+        "up",
+        "us",
+        "use",
+        "very",
+        "was",
+        "way",
+        "we",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "who",
+        "why",
+        "will",
+        "with",
+        "would",
+        "you",
+        "your",
+    }
+)
+
+
+def _tokenize_bm25(text: str) -> list[str]:
+    """Tokenize text for BM25, dropping English stopwords and 1-char noise."""
+    return [
+        tok
+        for tok in re.findall(r"[a-z0-9]+", text.lower())
+        if len(tok) >= 2 and tok not in _BM25_STOPWORDS
+    ]
 
 
 def _build_bm25_index(lessons: list["Lesson"]) -> dict:
-    """Build BM25 index over lesson descriptions, titles, and keywords."""
+    """Build BM25 index over lesson descriptions, boosted titles, and keywords."""
     corpus: list[list[str]] = []
+    doc_sets: list[frozenset[str]] = []
     for lesson in lessons:
         desc = lesson.metadata.description or lesson.description or ""
-        doc = " ".join(
-            [
-                desc,
-                lesson.title or "",
-                " ".join(lesson.metadata.keywords or []),
-            ]
-        )
-        corpus.append(re.findall(r"[a-z0-9]+", doc.lower()))
+        title = lesson.title or ""
+        parts = [desc, " ".join(lesson.metadata.keywords or [])] + [
+            title
+        ] * _BM25_TITLE_BOOST
+        tokens = _tokenize_bm25(" ".join(parts))
+        corpus.append(tokens)
+        doc_sets.append(frozenset(tokens))
 
     N = len(corpus)
     avg_dl = sum(len(d) for d in corpus) / max(N, 1)
     df: dict[str, int] = {}
-    for doc_tokens in corpus:
-        for term in set(doc_tokens):
+    for doc_tokens in doc_sets:
+        for term in doc_tokens:
             df[term] = df.get(term, 0) + 1
 
-    return {"corpus": corpus, "df": df, "N": N, "avg_dl": avg_dl}
+    return {
+        "lessons": list(lessons),
+        "corpus": corpus,
+        "doc_sets": doc_sets,
+        "df": df,
+        "N": N,
+        "avg_dl": avg_dl,
+    }
 
 
-def _bm25_score(query_terms: list[str], doc_terms: list[str], index: dict) -> float:
-    """Compute BM25 score for query_terms against a document's term list."""
+def _bm25_score(
+    query_terms: Sequence[str] | Mapping[str, int],
+    doc_terms: list[str],
+    index: dict,
+) -> float:
+    """Compute BM25 score for query_terms against a document's term list.
+
+    Uses sublinear query-term frequency weighting (``1 + log(qtf)``) so long
+    prompts that repeat common terms do not inflate raw scores linearly.
+
+    ``query_terms`` may be a token list or a precomputed ``Counter`` of it. Only the
+    document's vocabulary is iterated, so cost does not scale with prompt length.
+    """
     k1, b = _BM25_K1, _BM25_B
     N, avg_dl = index["N"], index["avg_dl"]
     dl = len(doc_terms)
     if not dl or not query_terms:
         return 0.0
 
-    tf: dict[str, int] = {}
-    for term in doc_terms:
-        tf[term] = tf.get(term, 0) + 1
+    qtf = query_terms if isinstance(query_terms, Mapping) else Counter(query_terms)
 
     df = index["df"]
-    score = 0.0
-    for term in query_terms:
-        if term not in tf:
+    parts: list[float] = []
+    denom_base = k1 * (1 - b + b * dl / max(avg_dl, 1))
+    for term, tf_td in Counter(doc_terms).items():
+        q_count = qtf.get(term)
+        if not q_count:
             continue
-        tf_td = tf[term]
         df_t = df.get(term, 0)
         idf = math.log((N - df_t + 0.5) / (df_t + 0.5) + 1)
-        tf_norm = (tf_td * (k1 + 1)) / (tf_td + k1 * (1 - b + b * dl / max(avg_dl, 1)))
-        score += idf * tf_norm
+        tf_norm = (tf_td * (k1 + 1)) / (tf_td + denom_base)
+        q_weight = 1.0 + math.log(q_count)
+        parts.append(q_weight * idf * tf_norm)
 
-    return score
+    # fsum is order-independent, so lessons with the same terms in
+    # another order tie exactly.
+    return math.fsum(parts)
 
 
 def _bm25_min_z(n_nonzero: int) -> float:
@@ -334,10 +472,9 @@ class HybridLessonMatcher(LessonMatcher):
         self._lesson_embed_cache: dict[str, Any] = {}
 
         # BM25 index cache — used as semantic fallback when embeddings are
-        # unavailable.  Keyed on the tuple of lesson paths so it rebuilds
-        # automatically when the lesson set changes.
+        # unavailable.  Holds the lessons it was built from, so it rebuilds
+        # automatically when the lesson set or a lesson's content changes.
         self._bm25_index: dict | None = None
-        self._bm25_index_key: tuple[str, ...] = ()
 
     def match(
         self, lessons: list[Lesson], context: MatchContext, threshold: float = 0.0
@@ -391,12 +528,15 @@ class HybridLessonMatcher(LessonMatcher):
         return filtered[: self.config.max_lessons]
 
     def _get_bm25_index(self, lessons: list[Lesson]) -> dict:
-        """Return a cached BM25 index, rebuilding when the lesson set changes."""
-        key = tuple(str(lesson.path) for lesson in lessons)
-        if self._bm25_index is None or key != self._bm25_index_key:
-            self._bm25_index = _build_bm25_index(lessons)
-            self._bm25_index_key = key
-        return self._bm25_index
+        """Return a cached BM25 index, rebuilding when the lessons change.
+
+        Works on a local reference: sessions on other threads may share this
+        matcher and replace the cached index at any time.
+        """
+        index = self._bm25_index
+        if index is None or index["lessons"] != lessons:
+            index = self._bm25_index = _build_bm25_index(lessons)
+        return index
 
     def _match_with_bm25(
         self,
@@ -411,21 +551,35 @@ class HybridLessonMatcher(LessonMatcher):
         _BM25_WEIGHT * z-score, gated on _bm25_min_z.
         """
         index = self._get_bm25_index(lessons)
-        query_terms = re.findall(r"[a-z0-9]+", context.message.lower())
+        query_terms = _tokenize_bm25(context.message)
+        query_counts = Counter(query_terms)  # count once per query, not per lesson
+        query_term_set = frozenset(query_counts)
 
         # Compute all BM25 scores up-front (z-gate is per-query, not per-lesson)
         bm_scores: list[float] = [
-            _bm25_score(query_terms, doc_terms, index) for doc_terms in index["corpus"]
+            _bm25_score(query_counts, doc_terms, index) for doc_terms in index["corpus"]
         ]
         bm_zs = _bm25_zscores(bm_scores)
         bm_n_nonzero = sum(1 for s in bm_scores if s > 0)
         bm_min_z = _bm25_min_z(bm_n_nonzero)
+        # Scale the raw BM25 floor to the corpus IDF ceiling so small 3-15
+        # lesson directories (where max IDF ~= 1.0-2.0) still admit multi-term
+        # on-topic prompts, while large ~100-lesson corpora keep the full 8.0
+        # raw floor.
+        idf_max = (
+            math.log((len(lessons) - 0.5) / 1.5 + 1.0) if len(lessons) > 1 else 1.0
+        )
+        bm_min_raw = _BM25_MIN_RAW * min(1.0, idf_max / 4.19)
+        doc_sets = index.get("doc_sets")
 
         # Score each lesson with keyword + BM25 (deduplicated by path)
         seen_paths: set[str] = set()
         realpath = _RealpathResolver()
         results: list[MatchResult] = []
         message_lower = context.message.lower()
+        keyword_matches = PromptKeywordMatcher(
+            message_lower, sum(len(le.metadata.keywords) for le in lessons)
+        )
 
         for i, lesson in enumerate(lessons):
             resolved = realpath(lesson.path)
@@ -437,7 +591,7 @@ class HybridLessonMatcher(LessonMatcher):
             matched_by: list[str] = []
 
             for keyword in lesson.metadata.keywords:
-                if _match_keyword(keyword, message_lower):
+                if keyword_matches(keyword):
                     score += 1.0
                     matched_by.append(f"keyword:{keyword}")
 
@@ -450,9 +604,9 @@ class HybridLessonMatcher(LessonMatcher):
 
             # Skill name matching (Anthropic format) — parity with LessonMatcher.match:
             # word boundaries, never a raw substring ("end" must not fire on "send").
-            if lesson.metadata.name and _skill_name_pattern(
-                lesson.metadata.name
-            ).search(message_lower):
+            if lesson.metadata.name and _skill_name_mentioned(
+                lesson.metadata.name, message_lower
+            ):
                 score += 1.5
                 matched_by.append(f"skill:{lesson.metadata.name}")
 
@@ -463,12 +617,20 @@ class HybridLessonMatcher(LessonMatcher):
                         score += 2.0
                         matched_by.append(f"tool:{tool}")
 
-            # BM25 contribution (z-score gated, scale-free)
+            # BM25 contribution (z-score + overlap gated, scale-free)
             bm_score = bm_scores[i]
             bm_z = bm_zs[i]
-            small_corpus = bm_n_nonzero < 3
-            if bm_z >= bm_min_z and (
-                bm_score >= _BM25_MIN_RAW or (small_corpus and bm_score > 0)
+            tiny_corpus = len(lessons) < 3
+            overlap = (
+                len(query_term_set & doc_sets[i])
+                if doc_sets is not None
+                else len(query_term_set & set(index["corpus"][i]))
+            )
+            passes_overlap = tiny_corpus or overlap >= _BM25_MIN_OVERLAP
+            if (
+                passes_overlap
+                and bm_z >= bm_min_z
+                and (bm_score >= bm_min_raw or (tiny_corpus and bm_score > 0))
             ):
                 if bm_n_nonzero >= 3:
                     bm_contribution = bm_z

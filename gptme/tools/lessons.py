@@ -12,13 +12,14 @@ Commands provided:
 - ``/lesson refresh`` - Reload lessons from disk
 """
 
+import functools
 import hashlib
-import importlib
 import json
 import logging
 import os
 import re
 import stat
+import sys
 import uuid
 from collections.abc import Generator
 from contextvars import ContextVar
@@ -44,6 +45,7 @@ from ..message import Message
 from ..util.workspace import current_workspace
 from .base import (
     ToolSpec,
+    ToolUse,
 )
 
 if TYPE_CHECKING:
@@ -91,21 +93,20 @@ def _is_holdout_lesson(lesson: "Lesson", holdout_lessons: set[str]) -> bool:
     return False
 
 
-def _get_ace_components() -> tuple[type | None, type | None]:
-    """Lazily import ACE components when needed.
+@functools.cache
+def _get_hybrid_matcher() -> LessonMatcher:
+    """Process-wide keyword + BM25 matcher, so its index is reused across steps.
 
-    Returns:
-        Tuple of (LessonEmbedder class, GptmeHybridMatcher class), or (None, None) if unavailable.
+    Embeddings stay off: that path only re-scores keyword matches and then drops
+    most of them, so it finds fewer lessons than keyword matching alone.
+    ``max_lessons`` is lifted because the hook applies its own session and
+    per-turn limits after dropping lessons that are already in the log.
     """
-    try:
-        _embedder_mod = importlib.import_module("ace.embedder")
-        _integration_mod = importlib.import_module("ace.gptme_integration")
-        LessonEmbedder = _embedder_mod.LessonEmbedder
-        GptmeHybridMatcher = _integration_mod.GptmeHybridMatcher
-        return LessonEmbedder, GptmeHybridMatcher
-    except (ImportError, AttributeError):
-        logger.debug("ACE not available - sentence-transformers not installed")
-        return None, None
+    from ..lessons.hybrid_matcher import HybridConfig, HybridLessonMatcher
+
+    return HybridLessonMatcher(
+        HybridConfig(enable_semantic=False, max_lessons=sys.maxsize)
+    )
 
 
 # Context-local storage for lesson index
@@ -278,6 +279,18 @@ def _extract_recent_tools(log: list[Message], limit: int = 10) -> list[str]:
                     # e.g., "patch file.py" -> "patch"
                     tool_name = block.lang.split()[0]
                     tools.append(tool_name)
+            # Tool-format (function-calling) calls are stored as
+            # ``@tool(call_id): {...}`` lines, not code blocks; without this a
+            # --tool-format tool session never matched a lesson's ``tools:``.
+            content = getattr(msg, "content", None)
+            if isinstance(content, str) and "@" in content:
+                tools.extend(
+                    call.tool
+                    for call in ToolUse.iter_from_content(
+                        content, tool_format_override="tool"
+                    )
+                    if call._format == "tool"
+                )
 
     # Return unique tools, preserving order
     seen = set()
@@ -302,7 +315,8 @@ def _invoked_skill_names(log: list[Message]) -> set[str]:
     for msg in log:
         parsed = parse_skill_prompt(msg)
         if parsed:
-            names.add(parsed[0].lower())
+            # Skill commands register case-sensitively, so compare exact names.
+            names.add(parsed[0])
     return names
 
 
@@ -606,46 +620,7 @@ def _auto_include_lessons(
     # Get lesson index and find matching lessons
     index = _get_lesson_index()
 
-    # Choose matcher based on configuration
-    if use_hybrid:
-        # Only import ACE when explicitly requested
-        LessonEmbedder, GptmeHybridMatcher = _get_ace_components()
-
-        if LessonEmbedder is not None and GptmeHybridMatcher is not None:
-            logger.info("Using ACE hybrid lesson matching")
-            # Initialize embedder with lesson directories from LessonIndex
-            lesson_dirs = index.lesson_dirs
-
-            # Use first lesson directory for embedder (typically workspace lessons)
-            # Embeddings stored in .gptme/embeddings/lessons/
-            embeddings_dir = current_workspace() / ".gptme" / "embeddings" / "lessons"
-
-            try:
-                embedder = LessonEmbedder(
-                    lessons_dir=lesson_dirs[0]
-                    if lesson_dirs
-                    else current_workspace() / "lessons",
-                    embeddings_dir=embeddings_dir,
-                )
-                logger.info(
-                    f"Initialized ACE embedder with lessons_dir={lesson_dirs[0] if lesson_dirs else 'lessons'}"
-                )
-                matcher = GptmeHybridMatcher(embedder=embedder)
-            except Exception as e:
-                logger.warning(
-                    f"Failed to initialize embedder: {e}. Falling back to keyword matching."
-                )
-                # Fall back to keyword-only (not hybrid with None embedder)
-                matcher = LessonMatcher()
-        else:
-            logger.warning(
-                "Hybrid matching requested but ACE not available "
-                "(install sentence-transformers), falling back to keyword-only"
-            )
-            matcher = LessonMatcher()
-    else:
-        logger.debug("Using keyword-only lesson matcher")
-        matcher = LessonMatcher()
+    matcher = _get_hybrid_matcher() if use_hybrid else LessonMatcher()
 
     # Match lessons, plus keyworded memories, against context
     workspace = getattr(manager, "workspace", None)
@@ -670,7 +645,7 @@ def _auto_include_lessons(
         for match in eligible_matches
         if str(match.lesson.path) not in included_lessons
         and str(match.lesson.path) not in stats.unique_lessons
-        and (match.lesson.metadata.name or "").strip().lower() not in invoked_skills
+        and (match.lesson.metadata.name or "").strip() not in invoked_skills
     ]
     # Drop inactive manifest stubs before the budgets, so they take no slot.
     new_matches = active_matches(index, new_matches)
@@ -700,11 +675,15 @@ def _auto_include_lessons(
     rendered_items: list[dict[str, Any]] = []
     for match in new_matches:
         lesson = match.lesson
+        n_keywords = sum(not m.startswith("bm25:") for m in match.matched_by)
+        reasons = [f"{n_keywords} keyword(s)"] if n_keywords else []
+        if n_keywords < len(match.matched_by):
+            reasons.append("title/description text")
         text = (
             f"\n## {lesson.title}\n"
             f"\n*Path: {lesson.path}*\n"
             f"\n*Category: {lesson.category}*\n"
-            f"\n*Matched by: {len(match.matched_by)} keyword(s)*\n"
+            f"\n*Matched by: {' + '.join(reasons) or '0 keyword(s)'}*\n"
             f"\n{lesson.body}\n"
         )
         content_parts.append(text)

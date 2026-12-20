@@ -3,17 +3,28 @@ import { use$ } from '@legendapp/state/react';
 import { ListTree, X } from 'lucide-react';
 import { conversations$ } from '@/stores/conversations';
 import {
+  closeRightSidebarTab,
   selectedStep$,
   selectedToolBlock$,
   stepGroupMembers$,
-  rightSidebarActiveTab$,
-  rightSidebarVisible$,
 } from '@/stores/sidebar';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { ChatMessage } from './ChatMessage';
 import { CodeDisplay } from './CodeDisplay';
 import { ToolPreview } from './ToolPreview';
+import { followingToolCallIdsKey } from '@/utils/nativeToolCalls';
+import type { Message } from '@/types/conversation';
+
+/**
+ * Logical line count for the panel footer. A single terminal newline ends the
+ * last line rather than starting an empty one (shell previews keep it so Copy
+ * returns the exact bytes); further trailing blank lines still count.
+ */
+export function countLines(text: string | undefined): number {
+  if (!text) return 0;
+  return text.replace(/\n$/, '').split('\n').length;
+}
 
 interface Props {
   conversationId: string;
@@ -36,12 +47,11 @@ export const StepPanel: FC<Props> = () => {
   const logOffset = use$(conversation?.logOffset) ?? 0;
   const logRevision = use$(conversation?.logRevision) ?? 0;
   const serverId = use$(conversation?.serverId);
+  // Bare plugin tool names need the following tool-result call ids here too.
+  const logMessages = (conversation?.data.log.peek() ?? []) as Message[];
 
   const close = () => {
-    selectedStep$.set(null);
-    selectedToolBlock$.set(null);
-    rightSidebarVisible$.set(false);
-    rightSidebarActiveTab$.set(null);
+    closeRightSidebarTab('step');
   };
 
   const header = (title: string) => (
@@ -61,7 +71,7 @@ export const StepPanel: FC<Props> = () => {
   );
 
   if (toolBlock) {
-    const lineCount = toolBlock.text ? toolBlock.text.split('\n').length : 0;
+    const lineCount = countLines(toolBlock.text);
     return (
       <div className="flex h-full min-h-0 flex-col" data-testid="step-panel">
         {header(toolBlock.lang ? `Tool output — ${toolBlock.lang}` : 'Tool output')}
@@ -118,6 +128,7 @@ export const StepPanel: FC<Props> = () => {
               <ChatMessage
                 key={`${conversationId}:${logRevision}:${absIdx}`}
                 message$={message$}
+                knownCallIdsKey={followingToolCallIdsKey(logMessages, absIdx - logOffset + 1)}
                 conversationId={conversationId}
                 serverId={serverId}
                 messageIndex={absIdx}

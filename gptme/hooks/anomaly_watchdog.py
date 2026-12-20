@@ -123,8 +123,14 @@ def _session_key() -> str:
 # Tools that perform file writes (for write_storm + scope_escape detection).
 # ``patch_many`` is included: it edits an arbitrary number of files and
 # accepts absolute targets, so leaving it out left a direct file-editing path
-# with neither scope_escape nor write-storm coverage.
-_WRITE_TOOLS = frozenset({"save", "append", "patch", "patch_many"})
+# with neither scope_escape nor write-storm coverage. ``morph`` and
+# ``hashline_edit`` write their single ``path`` target the same way
+# (``resolve_in_workspace``, absolute paths accepted) and guardrails already
+# treats them as file tools; without them here, block mode denied a
+# ``save`` outside the workspace but let the same write through either tool.
+_WRITE_TOOLS = frozenset(
+    {"save", "append", "patch", "patch_many", "morph", "hashline_edit"}
+)
 
 # Browser-like tools that make network calls (for novel_host detection).
 # Subtools (e.g. "browser.read_url", "browser.open_page") are matched by
@@ -192,7 +198,7 @@ def _quote(value: object) -> str:
 
 
 def _extract_paths(tool_use: Any) -> list[Path]:
-    """Extract the target path(s) of a save/append/patch tool call.
+    """Extract the target path(s) of a file-writing tool call (see ``_WRITE_TOOLS``).
 
     Only explicit arguments are read. The ``patch`` tool's content is *literal
     file text* in gptme's conflict-marker format, not a unified diff, and the
@@ -210,11 +216,13 @@ def _extract_paths(tool_use: Any) -> list[Path]:
             paths.append(Path(raw))
 
     if tool_use.args:
-        if tool_use.tool in ("save", "append", "patch"):
+        if tool_use.tool in ("save", "append", "patch", "morph", "hashline_edit"):
             # Resolve the path exactly as the tool does: a markdown block's
             # args are its info string (``["save /abs/path"]``), so reading
             # ``args[0]`` raw yields the relative path ``save /abs/path``,
-            # which always resolves inside the workspace.
+            # which always resolves inside the workspace. ``morph`` calls
+            # ``get_path`` itself and ``hashline_edit`` joins every arg the
+            # same way, so a path containing spaces is read whole for both.
             from ..tools.base import get_path  # fmt: skip
 
             paths.append(get_path(tool_use.content or "", tool_use.args, None))
@@ -418,7 +426,8 @@ def _extract_url(tool_use: Any) -> str | None:
         return tool_use.args[0]
     if tool_use.content:
         # First non-empty line may be the URL
-        first = tool_use.content.strip().splitlines()[0].strip()
+        lines = tool_use.content.strip().splitlines()
+        first = lines[0].strip() if lines else ""
         if first.startswith(("http://", "https://")):
             return first
     return None
@@ -436,10 +445,8 @@ def _check_novel_host(tool_use: Any) -> tuple[bool, str] | None:
     if not url:
         return None
 
-    try:
-        parsed = urlparse(url)
-    except Exception:
-        return None
+    # Let parse errors reach check_tool_pre's mode-aware error handler.
+    parsed = urlparse(url)
 
     scheme = (parsed.scheme or "").lower()
     if scheme and scheme not in ("http", "https"):
@@ -531,7 +538,26 @@ def check_tool_pre(
     if tool_use is None or not _enabled():
         return
 
-    findings = _detect_findings(tool_use, data.workspace)
+    try:
+        findings = _detect_findings(tool_use, data.workspace)
+    except Exception as e:
+        # The hook registry logs and skips a raising hook, which would let the
+        # call through. As in guardrails, a check that cannot evaluate a call
+        # must not allow it in block mode. The exception type and message are
+        # named so the model can correct a malformed call (a bad path, a
+        # non-str argument) instead of seeing a reasonless policy block.
+        logger.exception("anomaly_watchdog check failed")
+        blocking = _mode() == "block"
+        # Only block mode stops the call; in warn mode it still runs, so the
+        # message must not claim the call was refused.
+        outcome = "fail closed" if blocking else "reported only, call allowed"
+        findings = [
+            (
+                blocking,
+                f"[anomaly_watchdog] check failed ({outcome}): "
+                f"{type(e).__name__}: {_quote(e)}",
+            )
+        ]
     if _mode() == "block":
         blockable = [msg for can_block, msg in findings if can_block]
         if blockable:

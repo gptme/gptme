@@ -352,11 +352,11 @@ def test_cyclic_lesson_scan_reuses_compiled_patterns(kind: str) -> None:
     match: Callable[[str, str], bool]
     if kind == "keyword":
         match = _match_keyword
-        entries = [f"corpus keyword {i}" for i in range(5000)]
+        entries = [f"corpus*keyword {i}" for i in range(5000)]
     else:
         match = _match_pattern
         entries = [rf"error in module{i}\b" for i in range(600)]
-    text = "“error in module5” — corpus keyword 4999"
+    text = "“error in module5” — corpusXkeyword 4999"
     cache.cache_clear()
     try:
         first = [match(entry, text) for entry in entries]
@@ -370,3 +370,272 @@ def test_cyclic_lesson_scan_reuses_compiled_patterns(kind: str) -> None:
         assert warm.hits - cold.hits == len(entries)
     finally:
         cache.cache_clear()
+
+
+def test_ascii_literal_fast_path_skips_regex_cache_on_non_ascii_text() -> None:
+    """Literal ASCII keywords must not compile regexes even on non-ASCII text."""
+    entries = [f"corpus keyword {i:04d}" for i in range(500)]
+    text = "“error” — åäö corpus keyword 0499 日本語"
+    _keyword_to_pattern_cached.cache_clear()
+    try:
+        matches = [_match_keyword(entry, text) for entry in entries]
+        info = _keyword_to_pattern_cached.cache_info()
+        assert matches[-1] is True
+        assert sum(matches) == 1
+        assert info.misses == 0
+        assert info.currsize == 0
+    finally:
+        _keyword_to_pattern_cached.cache_clear()
+
+
+def test_ascii_fast_path_matches_re_ignorecase_across_all_unicode() -> None:
+    """_ascii_folded matches re.IGNORECASE identically across all Unicode code points."""
+    non_ascii = "".join(chr(u) for u in range(128, 0x110000))
+    # Verify no new Unicode version added a non-ASCII char matching [a-z] under re.IGNORECASE
+    # outside our fold table.
+    re_hits = re.compile(r"[a-z]", re.IGNORECASE).findall(non_ascii)
+    assert re_hits == ["\u0130", "\u0131", "\u017f", "\u212a"]
+
+    # Verify tricky multi-char and single-char pairs against raw re.IGNORECASE.
+    tricky_texts = [
+        "İstanbul",
+        "Diyarbakır",
+        "ſimple",
+        "100K",
+        "straße",
+        "ﬁle",
+        "ﬂow",
+        "Fix the CI timeout — check why åäö fails",
+        "Σίγμα ς",
+        "日本語テスト ERROR",
+    ]
+    tricky_keywords = [
+        "istanbul",
+        "bakir",
+        "simple",
+        "100k",
+        "strasse",
+        "file",
+        "flow",
+        "timeout",
+        "error",
+        "ss",
+        "k",
+        "i",
+        "s",
+        "K",
+        "İ",
+        "ı",
+        "ſ",
+        "σ",
+        "ς",
+        "ß",
+        "åäö",
+    ]
+    for text in tricky_texts:
+        for kw in tricky_keywords:
+            pat = _keyword_to_pattern(kw)
+            expected = pat.search(text) is not None if pat is not None else False
+            assert _match_keyword(kw, text) is expected, (
+                f"mismatch for kw={kw!r}, text={text!r}"
+            )
+
+
+# --- PromptKeywordMatcher: batch matching, exactly equal to _match_keyword ---
+
+_PKM_KEYWORDS = [
+    "",
+    " ",
+    "*",
+    "**",
+    "* *",
+    "error",
+    "ERROR",
+    "err",
+    "git commit",
+    " git commit ",
+    "pull request",
+    "foo-bar",
+    "foo_bar",
+    "foo.bar",
+    "foo/bar",
+    "c++",
+    "/api/v1",
+    "error (code)",
+    "deploy*",
+    "*ment",
+    "* deploy *",
+    "error*message",
+    "a*b*c",
+    "test*case",
+    "aaa",
+    "aab",
+    "aaaa",
+    "ab",
+    "a",
+    "k",
+    "s",
+    "i",
+    "ss",
+    "is",
+    "İ",
+    "İs",
+    "ß",
+    "straße",
+    "ſ",
+    "ſtatus",
+    "\u212a",
+    "\u212aelvin",
+    "ı",
+    "café",
+    "naïve*",
+    "σ",
+    "ς",
+    "日本",
+    "ошибка*",
+]
+_PKM_TEXTS = [
+    "",
+    "a",
+    "I need to git commit my changes",
+    "Error: foo-bar failed at /api/v1 (c++ build); deploying error_xmessage",
+    "STRASSE Straße İstanbul ſtatus \u212aelvin ıdea café naïveté ΣΊΣΥΦΟΣ 日本語",
+    "aaaaaaaaab abab testXcase test case errormessage error message",
+]
+
+
+def _pkm_long(text: str) -> str:
+    # Pad past the trigram-index threshold, keeping the interesting text
+    # at the start, the middle and the very end.
+    filler = "lorem ipsum dolor sit amet, " * 120
+    return text + filler + text + filler + text
+
+
+@pytest.mark.parametrize("long", [False, True])
+@pytest.mark.parametrize("text", _PKM_TEXTS)
+def test_prompt_keyword_matcher_equals_match_keyword(text, long):
+    from gptme.util.keyword_matching import (
+        _TRIGRAM_INDEX_MIN_CHARS,
+        PromptKeywordMatcher,
+    )
+
+    text = (_pkm_long(text) if long else text).lower()
+    assert (len(text) >= _TRIGRAM_INDEX_MIN_CHARS) == long
+    matcher = PromptKeywordMatcher(text)
+    for kw in _PKM_KEYWORDS + [kw.upper() for kw in _PKM_KEYWORDS]:
+        assert matcher(kw) == _match_keyword(kw, text), (kw, long)
+        assert matcher(kw) == _match_keyword(kw, text), (kw, "cached")
+
+
+def test_prompt_keyword_matcher_needles_from_text():
+    """Every substring of a long text matches; mutated ones agree with _match_keyword."""
+    import random
+
+    from gptme.util.keyword_matching import PromptKeywordMatcher
+
+    rng = random.Random(0)
+    text = _pkm_long(_PKM_TEXTS[3] + " " + _PKM_TEXTS[4]).lower()
+    matcher = PromptKeywordMatcher(text)
+    for _ in range(2000):
+        a = rng.randrange(len(text))
+        needle = text[a : a + rng.randint(1, 15)]
+        if needle.strip():
+            assert matcher(needle)
+        mutated = needle[:-1] + rng.choice("xq*-İß ")
+        assert matcher(mutated) == _match_keyword(mutated, text), mutated
+
+
+def test_prompt_keyword_matcher_repetitive_text_fallback():
+    """Very common trigrams fall back to one substring scan, still exact."""
+    from gptme.util.keyword_matching import PromptKeywordMatcher
+
+    text = "a" * 10000 + "b"
+    matcher = PromptKeywordMatcher(text)
+    for kw in ["aaa", "aaab", "aaaa" * 10, "aab", "abb", "ba", "a*b", "b*a", "a*c"]:
+        assert matcher(kw) == _match_keyword(kw, text), kw
+
+
+def test_lesson_matcher_long_prompt_matches_per_keyword_reference():
+    """LessonMatcher.match on a long prompt equals per-keyword _match_keyword scoring."""
+    from pathlib import Path
+
+    from gptme.lessons.matcher import LessonMatcher, MatchContext
+    from gptme.lessons.parser import Lesson, LessonMetadata
+
+    lessons = [
+        Lesson(
+            title=f"L{i}",
+            description="",
+            category="t",
+            body="",
+            path=Path(f"/tmp/pkm-test/l{i}.md"),
+            metadata=LessonMetadata(keywords=kws),
+        )
+        for i, kws in enumerate(
+            [_PKM_KEYWORDS[j : j + 4] for j in range(0, len(_PKM_KEYWORDS), 3)]
+        )
+    ]
+    message = _pkm_long(" ".join(_PKM_TEXTS))
+    results = LessonMatcher().match(lessons, MatchContext(message=message))
+    got = {r.lesson.title: r.matched_by for r in results}
+    lower = message.lower()
+    expected = {}
+    for lesson in lessons:
+        hits = [k for k in lesson.metadata.keywords if _match_keyword(k, lower)]
+        if hits:
+            expected[lesson.title] = [f"keyword:{k}" for k in hits]
+    assert got == expected
+
+
+@pytest.mark.parametrize(
+    "keyword",
+    [
+        "git",
+        "Git commit",
+        "  ",
+        "",
+        "*",
+        "deploy*",
+        "error*message",
+        "straße",
+        "İ",
+        "c++",
+        "k",
+    ],
+)
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "git commit now",
+        "GIT COMMIT",
+        "deploying errors: message",
+        "strasse straße",
+        "K kelvin",
+    ],
+)
+def test_short_prompt_fast_path_matches_match_keyword(keyword, text):
+    """Prompts below the trigram threshold skip the per-keyword cache; same result."""
+    from gptme.util.keyword_matching import PromptKeywordMatcher
+
+    assert len(text) < 2048
+    assert PromptKeywordMatcher(text.lower())(keyword) == _match_keyword(
+        keyword, text.lower()
+    )
+    assert PromptKeywordMatcher(text)(keyword) == _match_keyword(keyword, text)
+
+
+def test_few_expected_lookups_skip_trigram_index_on_long_prompt():
+    """A long prompt checked against few keywords never builds the trigram index."""
+    from gptme.util.keyword_matching import PromptKeywordMatcher
+
+    text = ("lorem ipsum dolor sit amet " * 200) + "needle phrase here"
+    few = PromptKeywordMatcher(text, expected_lookups=10)
+    many = PromptKeywordMatcher(text, expected_lookups=10_000)
+    default = PromptKeywordMatcher(text)
+    for kw in ["needle phrase", "dolor sit", "absent words", "ip*um", "lorem"]:
+        expected = _match_keyword(kw, text)
+        assert few(kw) == many(kw) == default(kw) == expected
+    assert few._trigrams is None
+    assert many._trigrams is not None
+    assert default._trigrams is not None

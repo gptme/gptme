@@ -26,6 +26,20 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 
+// Unicode properties include astral tags/selectors, not just BMP bidi/zero-width characters.
+const INVISIBLE_CHARS = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
+
+/** Render control and bidi characters visibly (\n, \u{202e}) instead of acting on them. */
+function escapeInvisibleChars(text: string, keepNewlines = false): string {
+  return text.replace(/\\/g, '\\\\').replace(INVISIBLE_CHARS, (ch) => {
+    if (keepNewlines && ch === '\n') return ch;
+    if (ch === '\n') return '\\n';
+    if (ch === '\r') return '\\r';
+    if (ch === '\t') return '\\t';
+    return `\\u{${ch.codePointAt(0)!.toString(16)}}`;
+  });
+}
+
 interface InlineToolConfirmationProps {
   pendingTool$: Observable<PendingTool | null>;
   onConfirm: () => Promise<void>;
@@ -255,6 +269,16 @@ export function InlineToolConfirmation({
 
   if (!pendingTool) return null;
 
+  // Native calls have no args; their destination is the path kwarg.
+  const { args, kwargs } = pendingTool.tooluse;
+  // A model-written path may hold newlines or bidi overrides that would push its real
+  // tail out of view, so show those characters escaped. Args keep their own newlines.
+  const displayArgs = args?.length
+    ? args.map((arg) => escapeInvisibleChars(arg, true))
+    : typeof kwargs?.path === 'string'
+      ? [escapeInvisibleChars(kwargs.path)]
+      : null;
+
   return (
     <div className="role-system mb-2 mt-2">
       <div className="mx-auto max-w-3xl px-4">
@@ -290,13 +314,14 @@ export function InlineToolConfirmation({
                 )}
 
                 {/* Arguments */}
-                {(pendingTool.tooluse.args?.length ?? 0) > 0 && (
+                {(displayArgs?.length ?? 0) > 0 && (
                   <div className="space-y-1">
                     <span className="text-xs font-medium text-muted-foreground">Arguments:</span>
                     <CodeDisplay
-                      code={formatArgs(pendingTool.tooluse.args)}
-                      maxHeight="80px"
+                      code={formatArgs(displayArgs)}
+                      maxHeight="120px"
                       showLineNumbers={false}
+                      wrap
                     />
                   </div>
                 )}
@@ -328,7 +353,8 @@ export function InlineToolConfirmation({
                   ) : (
                     <>
                       <div className="flex items-center gap-1.5">
-                        {(pendingTool.tooluse.content || !pendingTool.tooluse.kwargs) && (
+                        {/* The server refuses edits of native (kwargs) calls. */}
+                        {!kwargs && (
                           <Button
                             variant="outline"
                             size="sm"

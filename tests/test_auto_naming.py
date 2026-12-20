@@ -378,28 +378,76 @@ def test_try_auto_name_keeps_name_saved_concurrently(tmp_path, monkeypatch):
     assert ChatConfig.from_logdir(tmp_path).name == "First Name"
 
 
-def test_try_auto_name_persists_in_memory_config_overrides(tmp_path, monkeypatch):
-    """Auto-naming preserves unsaved settings on the caller's config."""
+def test_try_auto_name_keeps_settings_saved_concurrently(tmp_path, monkeypatch):
+    """Settings saved while the LLM call was in flight are not reverted."""
     from gptme.config import ChatConfig
     from gptme.message import Message
     from gptme.util import auto_naming
 
-    config = ChatConfig(_logdir=tmp_path, model="test/original")
-    config.save()
-    config.model = "test/override"
-    config.tools = ["shell"]
+    ChatConfig(_logdir=tmp_path, model="test/original", tools=["shell"]).save()
+    config = ChatConfig.from_logdir(tmp_path)
     messages = [
         Message("user", "Help me debug a Python script"),
         Message("assistant", "Sure, what's the error?"),
     ]
+
+    def _name_during_settings_change(_messages, _model):
+        other = ChatConfig.from_logdir(tmp_path)
+        other.model = "test/changed"
+        other.tools = ["shell", "read"]
+        other.save()
+        return "Debug Python"
+
     monkeypatch.setattr(
-        auto_naming, "auto_generate_display_name", lambda *_: "Debug Python"
+        auto_naming, "auto_generate_display_name", _name_during_settings_change
     )
 
     result = auto_naming.try_auto_name(config, messages, "test/model")
 
     assert result == "Debug Python"
+    assert config.name == "Debug Python"
     saved = ChatConfig.from_logdir(tmp_path)
     assert saved.name == "Debug Python"
-    assert saved.model == "test/override"
-    assert saved.tools == ["shell"]
+    assert saved.model == "test/changed"
+    assert saved.tools == ["shell", "read"]
+
+
+def test_auto_name_event_carries_saved_settings(tmp_path, monkeypatch):
+    """The config_changed event must not show clients the step's older config."""
+    pytest.importorskip("flask", reason="flask not installed, install server extras")
+
+    from gptme.config import ChatConfig
+    from gptme.message import Message
+    from gptme.server import session_step
+    from gptme.util import auto_naming
+
+    ChatConfig(_logdir=tmp_path, model="test/original").save()
+    config = ChatConfig.from_logdir(tmp_path)
+
+    def _name_during_settings_change(_messages, _model):
+        other = ChatConfig.from_logdir(tmp_path)
+        other.model = "test/changed"
+        other.save()
+        return "Debug Python"
+
+    monkeypatch.setattr(
+        auto_naming, "auto_generate_display_name", _name_during_settings_change
+    )
+    events: list[dict] = []
+    monkeypatch.setattr(
+        session_step.SessionManager,
+        "add_event",
+        lambda _conversation_id, event: events.append(event),
+    )
+
+    session_step._try_auto_name_and_notify(
+        config,
+        [Message("user", "Help me debug"), Message("assistant", "Sure")],
+        "test/model",
+        "test-auto-name-event",
+    )
+
+    assert len(events) == 1
+    chat = events[0]["config"]["chat"]
+    assert chat["name"] == "Debug Python"
+    assert chat["model"] == "test/changed"

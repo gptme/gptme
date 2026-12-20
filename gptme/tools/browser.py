@@ -318,17 +318,24 @@ def pdf_to_images(
 
     # Try tools in order of preference
     if _has_pdftoppm():
-        return _convert_with_pdftoppm(pdf_path, output_prefix, pages, dpi)
-    if _has_imagemagick():
-        return _convert_with_imagemagick(pdf_path, output_prefix, pages, dpi)
-    if _has_vips():
+        converter = _convert_with_pdftoppm
+    elif _has_imagemagick():
+        converter = _convert_with_imagemagick
+    elif _has_vips():
         return _convert_with_vips(pdf_path, output_prefix, pages, dpi)
-    raise RuntimeError(
-        "No PDF-to-image tools available. Install one of:\n"
-        "- pdftoppm: sudo apt install poppler-utils (or brew install poppler)\n"
-        "- convert: sudo apt install imagemagick (or brew install imagemagick)\n"
-        "- vips: sudo apt install libvips-tools (or brew install vips)"
-    )
+    else:
+        raise RuntimeError(
+            "No PDF-to-image tools available. Install one of:\n"
+            "- pdftoppm: sudo apt install poppler-utils (or brew install poppler)\n"
+            "- convert: sudo apt install imagemagick (or brew install imagemagick)\n"
+            "- vips: sudo apt install libvips-tools (or brew install vips)"
+        )
+
+    # Isolate the CLI glob from files left by earlier runs. Staging under
+    # output_dir keeps the final replacements on the same filesystem.
+    with tempfile.TemporaryDirectory(prefix=".pdf-pages-", dir=output_dir) as staging:
+        images = converter(pdf_path, Path(staging) / output_prefix.name, pages, dpi)
+        return [image.replace(output_dir / image.name) for image in images]
 
 
 def _convert_with_pdftoppm(
@@ -431,30 +438,67 @@ except (ImportError, AttributeError):
     has_perplexity = False
     search_perplexity = None
 
+
+def _lazy_playwright(name: str) -> Callable[..., Any]:
+    """Return a stub that imports the playwright backend on first call.
+
+    Importing ``_browser_playwright`` pulls in ``playwright.sync_api`` (~75 ms).
+    Every chat loads this tool module, even when the browser is never used, so
+    defer that import until a browser function actually runs. Availability is
+    already decided by ``find_spec`` above, without importing playwright.
+    """
+
+    def call(*args: Any, **kwargs: Any) -> Any:
+        from . import _browser_playwright
+
+        return getattr(_browser_playwright, name)(*args, **kwargs)
+
+    call.__name__ = call.__qualname__ = name
+    return call
+
+
 # noreorder
-if browser == "playwright":
-    from ._browser_playwright import aria_snapshot as aria_snapshot_pw  # fmt: skip
-    from ._browser_playwright import click_element as click_element_pw  # fmt: skip
-    from ._browser_playwright import close_page as close_page_pw  # fmt: skip
-    from ._browser_playwright import fill_element as fill_element_pw  # fmt: skip
-    from ._browser_playwright import get_current_url as get_current_url_pw  # fmt: skip
-    from ._browser_playwright import hover_element as hover_element_pw  # fmt: skip
-    from ._browser_playwright import open_page as open_page_pw  # fmt: skip
-    from ._browser_playwright import press_key as press_key_pw  # fmt: skip
-    from ._browser_playwright import read_logs as read_logs_playwright  # fmt: skip
-    from ._browser_playwright import read_page_text as read_page_text_pw  # fmt: skip
-    from ._browser_playwright import read_url as read_url_playwright  # fmt: skip
-    from ._browser_playwright import (
-        save_browser_state as save_browser_state_pw,  # fmt: skip
-    )
-    from ._browser_playwright import screenshot_url as screenshot_url_pw  # fmt: skip
-    from ._browser_playwright import scroll_page as scroll_page_pw  # fmt: skip
-    from ._browser_playwright import search_duckduckgo, search_google  # fmt: skip
-    from ._browser_playwright import select_option as select_option_pw  # fmt: skip
-    from ._browser_playwright import snapshot_page as snapshot_page_pw  # fmt: skip
-    from ._browser_playwright import (
-        wait_for_element as wait_for_element_pw,  # fmt: skip
-    )
+if TYPE_CHECKING:
+    from ._browser_playwright import aria_snapshot as aria_snapshot_pw
+    from ._browser_playwright import click_element as click_element_pw
+    from ._browser_playwright import close_page as close_page_pw
+    from ._browser_playwright import fill_element as fill_element_pw
+    from ._browser_playwright import get_current_url as get_current_url_pw
+    from ._browser_playwright import hover_element as hover_element_pw
+    from ._browser_playwright import open_page as open_page_pw
+    from ._browser_playwright import press_key as press_key_pw
+    from ._browser_playwright import read_logs as read_logs_playwright
+    from ._browser_playwright import read_page_text as read_page_text_pw
+    from ._browser_playwright import read_url as read_url_playwright
+    from ._browser_playwright import save_browser_state as save_browser_state_pw
+    from ._browser_playwright import screenshot_url as screenshot_url_pw
+    from ._browser_playwright import scroll_page as scroll_page_pw
+    from ._browser_playwright import search_duckduckgo, search_google
+    from ._browser_playwright import select_option as select_option_pw
+    from ._browser_playwright import snapshot_page as snapshot_page_pw
+    from ._browser_playwright import wait_for_element as wait_for_element_pw
+
+# noreorder
+if browser == "playwright" and not TYPE_CHECKING:
+    aria_snapshot_pw = _lazy_playwright("aria_snapshot")
+    click_element_pw = _lazy_playwright("click_element")
+    close_page_pw = _lazy_playwright("close_page")
+    fill_element_pw = _lazy_playwright("fill_element")
+    get_current_url_pw = _lazy_playwright("get_current_url")
+    hover_element_pw = _lazy_playwright("hover_element")
+    open_page_pw = _lazy_playwright("open_page")
+    press_key_pw = _lazy_playwright("press_key")
+    read_logs_playwright = _lazy_playwright("read_logs")
+    read_page_text_pw = _lazy_playwright("read_page_text")
+    read_url_playwright = _lazy_playwright("read_url")
+    save_browser_state_pw = _lazy_playwright("save_browser_state")
+    screenshot_url_pw = _lazy_playwright("screenshot_url")
+    scroll_page_pw = _lazy_playwright("scroll_page")
+    search_duckduckgo = _lazy_playwright("search_duckduckgo")
+    search_google = _lazy_playwright("search_google")
+    select_option_pw = _lazy_playwright("select_option")
+    snapshot_page_pw = _lazy_playwright("snapshot_page")
+    wait_for_element_pw = _lazy_playwright("wait_for_element")
 elif browser == "lynx":
     from ._browser_lynx import read_url as read_url_lynx  # fmt: skip
     from ._browser_lynx import search as search_lynx  # fmt: skip

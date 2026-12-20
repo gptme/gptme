@@ -6,9 +6,8 @@ import time
 from collections.abc import Callable, Generator, Iterator
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
-import httpx
 from rich import print as rprint
 from rich.text import Text
 
@@ -43,6 +42,9 @@ from .provider_plugins import (
     is_plugin_provider,
 )
 
+if TYPE_CHECKING:
+    from .recovery import EmptyStreamError as EmptyStreamError
+
 logger = logging.getLogger(__name__)
 _max_tokens_env_warned = False
 
@@ -57,6 +59,21 @@ def _tooluse_break_check_char(char: str) -> bool:
     if current_format == "xml":
         return char in {">", "\n"}
     return char == "\n"
+
+
+def _may_complete_tooluse(output: str, char: str) -> bool:
+    """Cheap pre-check before re-parsing the whole reply for a runnable tool use.
+
+    In markdown format a streamed tool call can only become complete when a
+    fence line or a blank line has just been finished, so re-parsing the whole
+    reply on every other newline (quadratic in line count) is wasted work.
+    Other formats are always checked.
+    """
+    if char != "\n" or get_tool_format() != "markdown":
+        return True
+    end = len(output) - 1  # index of the newline just appended
+    last = output[output.rfind("\n", 0, end) + 1 : end].lstrip()
+    return not last or last.startswith(("```", "~~~"))
 
 
 def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
@@ -127,10 +144,11 @@ PROVIDER_API_KEYS: dict[str, str] = {
 _subscription_initialized = False
 
 
-# PEP 562 lazy attribute resolution for provider-specific functions.
-# Preserves `from gptme.llm import init_anthropic` (and similar) for external
-# callers without eagerly importing openai/anthropic at module load time.
+# PEP 562 lazy attribute resolution for provider-specific functions and error types.
+# Preserves `from gptme.llm import init_anthropic` / `EmptyStreamError` for external
+# callers without eagerly importing openai/anthropic/httpx at module load time.
 _LAZY_PROVIDER_ATTRS = {
+    "EmptyStreamError": (".recovery", "EmptyStreamError"),
     "chat_anthropic": (".llm_anthropic", "chat"),
     "stream_anthropic": (".llm_anthropic", "stream"),
     "init_anthropic": (".llm_anthropic", "init"),
@@ -221,26 +239,93 @@ def _get_agent_name(config: Config) -> str | None:
     return agent_config.name if agent_config and agent_config.name else None
 
 
-# OpenRouter default: 16k is enough headroom for most coding/eval responses
-# while still reducing the credit reservation from model.max_output (up to
-# 64k) to a value that works with partially-spent daily-budget keys.
-# Override with GPTME_MAX_TOKENS for larger responses.
+# OpenRouter fallback when the model's output limit is unknown, and the floor
+# for the metadata-derived default. A partially-spent key that cannot afford
+# the reservation is retried once at the affordable size (see
+# ``llm_openai.affordable_max_tokens``). Override with GPTME_MAX_TOKENS.
 _OPENROUTER_DEFAULT_MAX_TOKENS = 16000
+
+# Ceiling for the metadata-derived default. Fixed, not a function of the
+# window: OpenRouter sizes the reasoning budget as a fraction of max_tokens
+# when GPTME_THINKING_EFFORT is set, and thinking tokens are billed, so a
+# default that grows with the context window would raise the cost of ordinary
+# calls. Raise it per user with GPTME_MAX_TOKENS.
+_OPENROUTER_MAX_TOKENS_CEILING = 32000
+
+
+def _openrouter_default_max_tokens(model: str) -> int:
+    """Output limit to request on OpenRouter: the model's own, bounded.
+
+    Some models advertise an output limit close to the whole context window
+    (DeepSeek V4.1: 384k of 1M; xai/moonshot: all of it). Requesting that
+    would leave little room for input, so cap at 1/8 of the window, the same
+    bound ``get_context_budget`` uses, without going below the 16k floor, and
+    never above ``_OPENROUTER_MAX_TOKENS_CEILING``.
+    """
+    from .models import get_model  # fmt: skip
+
+    try:
+        meta = get_model(model)
+    except Exception:
+        logger.debug("No metadata for %s; using the default output limit", model)
+        return _OPENROUTER_DEFAULT_MAX_TOKENS
+    if not meta.max_output:
+        return _OPENROUTER_DEFAULT_MAX_TOKENS
+    window_cap = max(_OPENROUTER_DEFAULT_MAX_TOKENS, (meta.context or 0) // 8)
+    return min(meta.max_output, window_cap, _OPENROUTER_MAX_TOKENS_CEILING)
+
+
+def _parse_env_max_tokens() -> int | None:
+    """Return GPTME_MAX_TOKENS when it is a positive integer."""
+    global _max_tokens_env_warned
+    raw = get_config().get_env("GPTME_MAX_TOKENS")
+    if raw is None or raw == "":
+        return None
+    try:
+        parsed = int(raw)
+    except ValueError:
+        if not _max_tokens_env_warned:
+            logger.warning("Invalid GPTME_MAX_TOKENS value: %r, ignoring", raw)
+            _max_tokens_env_warned = True
+        return None
+    if parsed > 0:
+        return parsed
+    if not _max_tokens_env_warned:
+        logger.warning(
+            "GPTME_MAX_TOKENS must be a positive integer, got %r; ignoring",
+            raw,
+        )
+        _max_tokens_env_warned = True
+    return None
+
+
+def _max_tokens_is_explicit(model: str, max_tokens: int | None) -> bool:
+    """True when the caller or GPTME_MAX_TOKENS chose the size, not a default.
+
+    Call this on the unresolved ``max_tokens`` argument. After
+    ``_resolve_max_tokens`` a default and an explicit size are both ints.
+    """
+    if max_tokens is not None:
+        return True
+    provider = get_provider_from_model(model)
+    if provider not in ("openrouter", "gptme"):
+        return False
+    return _parse_env_max_tokens() is not None
 
 
 def _resolve_max_tokens(model: str, max_tokens: int | None) -> int | None:
     """Apply the GPTME_MAX_TOKENS env override or a sane default for providers that require it.
 
-    When max_tokens is omitted, OpenRouter reserves model.max_output +
-    reasoning_budget credits per request. For large models like Sonnet 4.6
-    that is ~65k tokens. A partially-spent daily-budget key rejects this
-    with HTTP 402 even when the actual response would fit comfortably.
+    OpenRouter gets the model's own output limit, bounded to leave room for
+    input (see ``_openrouter_default_max_tokens``). A fixed 16k cap used to
+    cut off long replies mid tool call (gptme/gptme#6382). A partially-spent
+    key that cannot afford the reservation answers HTTP 402 with the
+    affordable size, and the request is retried once at that size when the
+    size was a provider default. An explicit ``--max-tokens`` or
+    ``GPTME_MAX_TOKENS`` is not lowered (gptme/gptme#6423).
 
     The gptme cloud provider (Supabase messages function) requires max_tokens
     explicitly — omitting it returns HTTP 400 Field required.
-
-    Setting a default max_tokens reduces the reservation so partial-budget
-    keys still work.
     """
 
     if max_tokens is not None:
@@ -252,27 +337,12 @@ def _resolve_max_tokens(model: str, max_tokens: int | None) -> int | None:
     if provider not in ("openrouter", "gptme"):
         return None
 
-    raw = get_config().get_env("GPTME_MAX_TOKENS")
-    if raw is not None and raw != "":
-        global _max_tokens_env_warned
-        try:
-            parsed = int(raw)
-        except ValueError:
-            if not _max_tokens_env_warned:
-                logger.warning("Invalid GPTME_MAX_TOKENS value: %r, ignoring", raw)
-                _max_tokens_env_warned = True
-        else:
-            if parsed > 0:
-                return parsed
-            if not _max_tokens_env_warned:
-                logger.warning(
-                    "GPTME_MAX_TOKENS must be a positive integer, got %r; ignoring",
-                    raw,
-                )
-                _max_tokens_env_warned = True
+    env = _parse_env_max_tokens()
+    if env is not None:
+        return env
 
     if provider == "openrouter":
-        return _OPENROUTER_DEFAULT_MAX_TOKENS
+        return _openrouter_default_max_tokens(model)
 
     # provider == "gptme": use max_output from model metadata, with 4096 fallback
     from .models import get_model  # fmt: skip
@@ -292,62 +362,6 @@ _LLM_REPLY_ORIGIN_ATTR = "_gptme_from_llm_reply"
 _LLM_REPLY_OUTPUT_EMITTED_ATTR = "_gptme_llm_reply_output_emitted"
 _LLM_REPLY_VISIBLE_OUTPUT_EMITTED_ATTR = "_gptme_llm_reply_visible_output_emitted"
 _LLM_CHUNK_HOOK_EMITTED_ATTR = "_gptme_generation_chunk_hook_emitted"
-
-
-class EmptyStreamError(httpx.RemoteProtocolError):
-    """A provider stream ended normally without producing any assistant output.
-
-    Subclasses ``RemoteProtocolError`` so it takes the same provider-error
-    recovery path as an explicit stream failure (see ``ResponsesStreamError``)
-    instead of being persisted as an empty assistant turn that the no-tool
-    nudge then treats as a completed reply.
-    """
-
-    def __init__(
-        self,
-        model: str,
-        metadata: MessageMetadata | None,
-        *,
-        received_output: bool = False,
-    ):
-        self.model = model
-        self.metadata = metadata
-        # e.g. Gemini's MALFORMED_RESPONSE: deterministic for the same request,
-        # so not worth replaying (see recovery.is_transient_provider_error)
-        self.native_finish_reason = (metadata or {}).get("native_finish_reason")
-        # Responses API `response.incomplete`: the provider cut the reply off.
-        self.incomplete = bool((metadata or {}).get("incomplete"))
-        usage = (metadata or {}).get("usage")
-        # The provider billed visible (non-reasoning) output that never reached
-        # the stream: the zero-chunk glitch, not the model choosing silence.
-        # `received_output` guards the converse: a reply that streamed text which
-        # strips to nothing (e.g. a billed trailing newline) did arrive, so
-        # replaying it only repeats the same blank answer.
-        output_tokens = (usage or {}).get("output_tokens")
-        reasoning_tokens = (usage or {}).get("reasoning_tokens") or 0
-        self.lost_output = (
-            not received_output
-            and isinstance(output_tokens, int)
-            and output_tokens - reasoning_tokens > 0
-        )
-        detail = f" (usage: {usage})" if usage else ""
-        if self.native_finish_reason:
-            detail += (
-                f"; provider finish reason {self.native_finish_reason}: the model's"
-                " response could not be parsed, likely a malformed tool call"
-            )
-        super().__init__(
-            f"Provider stream for {model} ended without any output{detail}"
-        )
-
-    @property
-    def normal_finish(self) -> bool:
-        """Whether the provider finished normally (the model chose to say nothing)."""
-        return (
-            not self.native_finish_reason
-            and not self.incomplete
-            and not self.lost_output
-        )
 
 
 _CONTEXT_LENGTH_ERROR_CODES = frozenset(
@@ -654,6 +668,7 @@ def _chat_complete(
 ) -> tuple[str, MessageMetadata | None]:
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError(f"max_tokens must be a positive integer, got {max_tokens}")
+    max_tokens_explicit = _max_tokens_is_explicit(model, max_tokens)
     max_tokens = _resolve_max_tokens(model, max_tokens)
     provider = get_provider_from_model(model)
 
@@ -718,6 +733,7 @@ def _chat_complete(
             max_tokens=max_tokens,
             temperature=temperature,
             top_p=top_p,
+            max_tokens_explicit=max_tokens_explicit,
         )
     if provider == "anthropic":
         from .llm_anthropic import chat as chat_anthropic
@@ -827,6 +843,7 @@ def _stream(
 ) -> _StreamWithMetadata:
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError(f"max_tokens must be a positive integer, got {max_tokens}")
+    max_tokens_explicit = _max_tokens_is_explicit(model, max_tokens)
     max_tokens = _resolve_max_tokens(model, max_tokens)
     provider = get_provider_from_model(model)
 
@@ -891,6 +908,7 @@ def _stream(
             max_tokens=max_tokens,
             temperature=temperature,
             top_p=top_p,
+            max_tokens_explicit=max_tokens_explicit,
         )
         return _StreamWithMetadata(gen, model)
     if provider == "anthropic":
@@ -1055,7 +1073,7 @@ def _reply_stream(
 
             # Check for thinking tags before printing a newline
             if char == "\n" or not output:
-                last_line = output.rsplit("\n", 1)[-1]
+                last_line = output[output.rfind("\n") + 1 :]
                 if last_line.strip():
                     # print(f"(check line: {last_line})", end="")
                     pass
@@ -1191,7 +1209,11 @@ def _reply_stream(
             # Markdown tools need line completion; XML/tool formats can finish
             # before a trailing newline, so waiting only for "\n" can leak
             # extra assistant text past the breakpoint.
-            if break_on_tooluse and _tooluse_break_check_char(char):
+            if (
+                break_on_tooluse
+                and _tooluse_break_check_char(char)
+                and _may_complete_tooluse(output, char)
+            ):
                 # TODO: make this more robust/general, maybe with a callback that runs on each char/chunk
                 # pause inference on finished code-block, letting user run the command before continuing
                 # Use streaming=True to require blank line after code blocks during streaming
@@ -1307,6 +1329,8 @@ def _reply_stream(
         # with positive output usage in metadata) must not become an empty
         # assistant turn. Partial/interrupted output and reasoning-only text
         # are non-empty here and are left alone.
+        from .recovery import EmptyStreamError
+
         err = EmptyStreamError(model, stream.metadata, received_output=bool(output))
         setattr(err, _LLM_CHUNK_HOOK_EMITTED_ATTR, chunk_hook_emitted)
         # Tag here rather than relying on `reply()`'s outer handler: direct

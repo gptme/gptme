@@ -149,6 +149,7 @@ class TestOutputFormatValidation:
             output_schema=None,
             output_format="text",
             resume_msgs=None,
+            stop_on_answer=False,
         ):
             received.append((interactive, output_format))
 
@@ -665,6 +666,7 @@ class TestJSONOutputIntegration:
             output_schema=None,
             output_format="text",
             resume_msgs=None,
+            stop_on_answer=False,
         ):
             prev_fmt = get_output_format()
             # Redirect sys.stdout so print_msg writes to our isolated buffer,
@@ -760,7 +762,8 @@ class TestJSONOutputIntegration:
         self._assert_pure_jsonl(stdout, min_lines=1)
         assert "\x1b[" not in stdout, "ANSI escape codes leaked into JSONL stdout"
 
-    def test_cli_passes_json_format_to_chat(self):
+    @pytest.mark.parametrize("stop", [False, True])
+    def test_cli_passes_json_format_to_chat(self, stop: bool) -> None:
         """The CLI must forward output_format='json' to chat() when --output-format json is given."""
         received_format: list[str] = []
 
@@ -779,14 +782,22 @@ class TestJSONOutputIntegration:
             output_schema=None,
             output_format="text",
             resume_msgs=None,
+            stop_on_answer=False,
         ):
+            assert stop_on_answer is stop
             received_format.append(output_format)
 
         runner = CliRunner()
         with patch.object(importlib.import_module("gptme.chat"), "chat", new=fake_chat):
             runner.invoke(
                 cli.main,
-                ["--output-format", "json", "--non-interactive", "hello"],
+                [
+                    "--output-format",
+                    "json",
+                    "--non-interactive",
+                    *(["--stop-on-answer"] if stop else []),
+                    "hello",
+                ],
                 catch_exceptions=False,
             )
         assert received_format == ["json"], (

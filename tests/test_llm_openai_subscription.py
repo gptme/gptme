@@ -1090,6 +1090,53 @@ def test_stalled_callback_connection_cannot_bypass_deadline():
             llm_openai_subscription._OAuthCallbackHandler.timeout = None
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(15)
+def test_stray_or_stale_callbacks_do_not_abort_sign_in(monkeypatch):
+    """A favicon request or a callback from an earlier attempt must not end the flow."""
+    import urllib.error
+    import urllib.request
+
+    with (
+        socket.socket() as probe
+    ):  # a free port, so a real sign-in on 1455 is untouched
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setattr(llm_openai_subscription, "OAUTH_CALLBACK_PORT", port)
+
+    errors: list[BaseException] = []
+
+    def _run() -> None:
+        try:
+            llm_openai_subscription.oauth_authenticate(
+                timeout=3.0, on_url_ready=lambda _url: False
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    base = f"http://127.0.0.1:{port}"
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            break
+        except OSError:
+            time.sleep(0.05)
+    for path in (
+        "/favicon.ico",
+        "/auth/callback?code=old&state=from-an-earlier-attempt",
+    ):
+        try:
+            urllib.request.urlopen(base + path, timeout=2)
+        except urllib.error.HTTPError:
+            pass
+    assert worker.is_alive(), "a stray or stale request ended the sign-in"
+    worker.join(timeout=6.0)
+    assert errors and isinstance(errors[0], TimeoutError), errors
+
+
 def test_stream_retries_503_on_initial_request(_backoff_delays):
     """A 503 on the very first request backs off and retries."""
     ok = _FakeSSEStreamResponse(

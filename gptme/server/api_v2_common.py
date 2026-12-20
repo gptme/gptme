@@ -77,6 +77,19 @@ def _inherited_mcp(workspace: Path | None) -> dict | None:
     }
 
 
+def _execution_config_error(
+    chat_config: ChatConfig,
+) -> tuple[flask.Response, int] | None:
+    """Recovery defaults may serve metadata, never generation or tool execution."""
+    if chat_config._degraded or chat_config._logdir is None:
+        return flask.jsonify(
+            {
+                "error": "Chat config is degraded or unreadable; repair config.toml before continuing"
+            }
+        ), 400
+    return None
+
+
 def _conversation_config_response(
     chat_config: ChatConfig, conversation_id: str | None = None
 ) -> dict:
@@ -86,6 +99,12 @@ def _conversation_config_response(
     user/project config, so ``inherited_mcp`` reports what that resolves to.
     """
     config = _redact_conversation_config(chat_config.to_dict())
+    if chat_config._degraded or chat_config._logdir is None:
+        config["degraded"] = True
+        config["degraded_reason"] = (
+            "Saved chat config is read-only; repair config.toml before resuming "
+            "or changing settings"
+        )
     if conversation_id is None and chat_config._logdir is not None:
         conversation_id = Path(chat_config._logdir).name
     if conversation_id is not None and isinstance(config.get("chat"), dict):
@@ -287,6 +306,9 @@ class MessageDict(TypedDict):
     content: str
     timestamp: str
     files: NotRequired[list[str] | None]
+    #: Content hash of each file as attached, keyed by its ``files`` entry. The
+    #: bytes are served at ``files/<hash><suffix>`` under the conversation.
+    file_hashes: NotRequired[dict[str, str]]
     hide: NotRequired[bool]
     call_id: NotRequired[str]
     metadata: NotRequired[dict]
@@ -512,6 +534,16 @@ EventType = (
 )
 
 
+def client_file_hashes(
+    file_hashes: dict[str, str], workspace: Path, logdir: Path | None = None
+) -> dict[str, str]:
+    """Re-key persisted (absolute path) attachment hashes like client ``files``."""
+    return {
+        _abs_to_rel_workspace(path, workspace, logdir): digest
+        for path, digest in file_hashes.items()
+    }
+
+
 def msg2dict(msg: Message, workspace: Path, logdir: Path | None = None) -> MessageDict:
     """Convert a Message object to a dictionary."""
     result: MessageDict = {
@@ -523,6 +555,8 @@ def msg2dict(msg: Message, workspace: Path, logdir: Path | None = None) -> Messa
         result["files"] = [
             _abs_to_rel_workspace(f, workspace, logdir) for f in msg.files
         ]
+    if msg.file_hashes:
+        result["file_hashes"] = client_file_hashes(msg.file_hashes, workspace, logdir)
     if msg.hide:
         result["hide"] = True
     if msg.call_id:

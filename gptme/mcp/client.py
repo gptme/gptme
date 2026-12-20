@@ -46,6 +46,7 @@ from .oauth import (
     build_oauth_provider,
     close_oauth_provider,
     has_authorization_header,
+    static_oauth_client,
 )
 
 # Type alias for elicitation callback
@@ -107,6 +108,12 @@ async def _list_all_tools(session: ClientSession) -> types.ListToolsResult:
         tools.extend(tool for tool in page.tools if tool.name not in names)
         cursor = page.nextCursor
     return result.model_copy(update={"tools": tools, "nextCursor": None})
+
+
+class MCPErrorText(str):
+    """Text of a result the server marked ``isError``, readable as plain ``str``."""
+
+    __slots__ = ()
 
 
 class MCPInterruptedError(Exception):
@@ -1183,7 +1190,11 @@ class MCPClient:
             auth = None
             if not has_authorization_header(server.headers):
                 try:
-                    handler = build_oauth_provider(server_name, server.url)
+                    handler = build_oauth_provider(
+                        server_name,
+                        server.url,
+                        static_client=static_oauth_client(server),
+                    )
                 except OSError as e:
                     raise RuntimeError(
                         f"{server_name}: cannot start the MCP OAuth flow: {e}"
@@ -1409,7 +1420,7 @@ class MCPClient:
                 output = str(result)
             # a server-reported failure is an error message like any other
             if result.isError:
-                return scrub_error(output, self._server_name)
+                return MCPErrorText(scrub_error(output, self._server_name))
             return output
 
         # Wrap the synchronous _run_async call with the circuit breaker so that

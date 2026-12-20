@@ -1,0 +1,34 @@
+"""Whether a browser opened on this host would reach the user.
+
+Shared by the server's subscription sign-in and the ``gptme-auth`` CLI, so both
+decide the same way.
+"""
+
+import os
+import sys
+
+
+def is_headless() -> bool:
+    """Return True if no interactive browser is available on this host.
+
+    ``BROWSER`` is an explicit override (the user named a browser command, e.g.
+    VS Code Remote-SSH's helper that opens URLs on the local machine). CI,
+    ``GPTME_HEADLESS``, SSH without a display, Windows services, and Unix hosts
+    without ``DISPLAY``/``WAYLAND_DISPLAY`` are treated as headless. macOS/Windows
+    desktops are not assumed to always have a browser: remote/service sessions
+    still count as headless.
+    """
+    if os.environ.get("BROWSER"):
+        return False
+    if os.environ.get("CI") or os.environ.get("GPTME_HEADLESS"):
+        return True
+    has_display = any(os.environ.get(v) for v in ("DISPLAY", "WAYLAND_DISPLAY"))
+    if (
+        os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT")
+    ) and not has_display:
+        return True
+    if sys.platform == "win32":
+        return os.environ.get("SESSIONNAME", "").lower() == "services"
+    if sys.platform == "darwin":
+        return False
+    return not has_display

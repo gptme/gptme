@@ -12,8 +12,10 @@ import {
 import {
   getEmbeddedParentOrigin,
   isEmbeddedContextEventAllowed,
+  parseEmbeddedAccount,
   parseEmbeddedContextMessage,
   parseSeedPromptMessage,
+  type EmbeddedAccount,
   type EmbeddedMenuItem,
   type SeedPrompt,
 } from '@/lib/embeddedContext';
@@ -35,6 +37,8 @@ interface HostChatOptions {
 interface EmbeddedContextValue extends HostChatOptions {
   isEmbedded: boolean;
   menuItems: EmbeddedMenuItem[];
+  /** The signed-in user, when the host has one. */
+  account?: EmbeddedAccount | null;
   parentOrigin: string | null;
   sendAction: (action: string, itemId?: string) => void;
   /** Returns the pending seed prompt and clears it (one-shot). */
@@ -57,6 +61,7 @@ export const EmbeddedContextProvider: FC<PropsWithChildren<HostChatOptions>> = (
 }) => {
   const isEmbedded = isEmbeddedMode;
   const [menuItems, setMenuItems] = useState<EmbeddedMenuItem[]>([]);
+  const [account, setAccount] = useState<EmbeddedAccount | null>(null);
   const [parentOrigin, setParentOrigin] = useState<string | null>(null);
   // Ref so the message handler closure always reads the latest confirmed origin
   const parentOriginRef = useRef<string | null>(null);
@@ -124,6 +129,8 @@ export const EmbeddedContextProvider: FC<PropsWithChildren<HostChatOptions>> = (
       }
 
       setMenuItems(parsedItems);
+      // Each context message replaces the last, so signing out clears the row.
+      setAccount(parseEmbeddedAccount(event.data, event.origin));
     };
 
     window.addEventListener('message', handleMessage);
@@ -179,6 +186,7 @@ export const EmbeddedContextProvider: FC<PropsWithChildren<HostChatOptions>> = (
       hideAdminNav,
       getCreditPurchaseUrl,
       menuItems,
+      account,
       parentOrigin,
       sendAction,
       consumeSeedPrompt,
@@ -189,6 +197,7 @@ export const EmbeddedContextProvider: FC<PropsWithChildren<HostChatOptions>> = (
       hideAdminNav,
       getCreditPurchaseUrl,
       menuItems,
+      account,
       parentOrigin,
       sendAction,
       consumeSeedPrompt,

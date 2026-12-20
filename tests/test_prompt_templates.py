@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from gptme.message import Message
+from gptme.tools import ToolFormat
 
 # ---------------------------------------------------------------------------
 # _truncate_context_output
@@ -299,6 +300,40 @@ class TestPromptGptme:
         msgs = list(prompt_gptme(interactive=True, compact=True))
         content = msgs[0].content
         assert "End with a concrete next step" in content
+
+    @pytest.mark.parametrize("interactive", [False, True])
+    def test_verification_guidance_present_default(self, interactive):
+        """Agents must not claim end-to-end verification they did not run (#6491)."""
+        from gptme.prompts import prompt_gptme
+
+        content = list(prompt_gptme(interactive=interactive))[0].content
+        assert "Only claim what you actually ran" in content
+        assert "run the real program or interface" in content
+        assert "not exercised" in content
+        assert "Do not write" in content
+        assert "Ran command" in content
+
+    @pytest.mark.parametrize("compact", [False, True])
+    @pytest.mark.parametrize("interactive", [False, True])
+    def test_task_boundaries(self, compact: bool, interactive: bool) -> None:
+        from gptme.prompts import prompt_gptme
+
+        content = list(prompt_gptme(interactive=interactive, compact=compact))[
+            0
+        ].content
+        assert "leave files unchanged" in content
+        assert "existing defaults" in content
+        assert "real implementation" in content
+        assert "skipped" in content and "&&" in content
+
+    def test_verification_guidance_present_when_compact(self):
+        from gptme.prompts import prompt_gptme
+
+        content = list(prompt_gptme(interactive=True, compact=True))[0].content
+        assert "Only claim what you actually ran" in content
+        assert "what was not exercised" in content
+        assert "Do not write" in content
+        assert "Ran command" in content
 
     @pytest.mark.parametrize("compact", [False, True])
     def test_clarifying_question_guidance_only_in_interactive_mode(self, compact):
@@ -789,6 +824,25 @@ class TestPromptProject:
         base = base_msgs[0].content
         # The default base prompt ("You are ...") is replaced, not prepended.
         assert base.startswith("BASEPROMPT_MARKER custom base.")
+
+    def test_verification_guidance_survives_base_prompt_override(self, tmp_path):
+        """A project base_prompt override must not drop the verification guidance."""
+        from gptme.prompts import prompt_gptme
+        from gptme.util.workspace import workspace_scope
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        (ws / "gptme.toml").write_text('base_prompt = "BASEPROMPT_MARKER custom."\n')
+        with (
+            patch("gptme.prompts.templates.get_project_git_dir", return_value=None),
+            workspace_scope(ws),
+        ):
+            content = list(prompt_gptme(interactive=True))[0].content
+        assert content.startswith("BASEPROMPT_MARKER custom.")
+        assert "leave files unchanged" in content
+        assert "existing defaults" in content
+        assert "successful rerun" in content
+        assert "Only claim what you actually ran" in content
 
     def test_project_with_info(self):
         """Project with info shows project name and description."""
@@ -1296,6 +1350,7 @@ class TestPromptGptmeEditingGuidance:
         content = self._prompt_content(tools, compact=True)
         assert "patch tool" in content
         assert "save tool" in content
+        assert "When suggesting code changes" not in content
 
     def test_compact_mode_without_editing_tools(self):
         """Compact prompt shows generic editing hint when no editing tools are loaded."""
@@ -1334,3 +1389,37 @@ class TestPromptGptmeEditingGuidance:
         assert "patch tool" not in content
         assert "save tool" not in content
         assert "Code Editing Strategy" not in content
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize(
+    ("fmt", "parallel", "read_only", "expected"),
+    [
+        ("tool", True, True, True),
+        ("tool", False, True, False),
+        ("tool", True, False, False),
+        ("markdown", True, True, False),
+        ("xml", True, True, False),
+    ],
+)
+def test_independent_read_guidance(
+    compact: bool, fmt: ToolFormat, parallel: bool, read_only: bool, expected: bool
+) -> None:
+    from gptme.llm.models import ModelMeta
+    from gptme.prompts import prompt_gptme
+    from gptme.tools import ToolSpec
+
+    model = ModelMeta(
+        provider="openrouter",
+        model="example",
+        context=8192,
+        supports_parallel_tool_calls=parallel,
+    )
+    tools = [ToolSpec(name="example", desc="Example tool", read_only=read_only)]
+    with patch("gptme.prompts.templates.get_model", return_value=model):
+        message = next(
+            prompt_gptme(
+                False, model.full, tool_format=fmt, compact=compact, tools=tools
+            )
+        )
+    assert ("independent read-only tool calls" in message.content) is expected

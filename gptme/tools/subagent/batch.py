@@ -23,8 +23,11 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal, cast
 
-from .api import _without_inprocess_cwd_pin, subagent, subagent_cancel, subagent_wait
-from .types import ReturnType, SubagentBudget
+from .api import _cancel_subagent as subagent_cancel
+from .api import _pipeline_subprocess_registration, _without_inprocess_cwd_pin
+from .api import _spawn_subagent as subagent
+from .api import _wait_subagent as subagent_wait
+from .types import ReturnType, Subagent, SubagentBudget
 
 logger = logging.getLogger(__name__)
 
@@ -1134,6 +1137,95 @@ def _subagent_parallel_capped(
     return raw_results
 
 
+# Bound normal shutdown separately from the caller's pipeline timeout. Process
+# creation can stall in the OS; after publication, the reaper gets its usual
+# five-second SIGTERM grace and one-second post-SIGKILL wait.
+_PIPELINE_PUBLISH_EXIT_GRACE = 2.0
+_PIPELINE_REAP_EXIT_GRACE = 7.0
+
+
+@dataclass
+class _PipelineStage:
+    """An exact spawned attempt and its terminal result, once observed."""
+
+    agent_id: str
+    attempt: Subagent
+    result: dict | None = None
+    # Position in the pipeline, so the timeout sweep can publish a terminal
+    # result the worker observed but could not publish before the deadline.
+    stage_idx: int | None = None
+
+    def output_tokens(self, result: dict | None) -> int | None:
+        count = result.get("output_tokens") if result is not None else None
+        if type(count) is int and count >= 0:
+            return count
+        # A terminal outcome can be published before wait() hands it to the
+        # worker. Cancelled or running stages may only have usage in the log.
+        try:
+            cached = self.attempt._cached_result(exact=True)
+            if cached is not None:
+                count = cached.output_tokens
+                if type(count) is int and count >= 0:
+                    return count
+            # A continuation shares this file but not this stage's budget.
+            if self.attempt._logdir_reused():
+                return None
+            _, count = self.attempt._read_token_stats()
+            if self.attempt._logdir_reused():
+                return None
+            return count if type(count) is int and count >= 0 else None
+        except Exception:
+            # Missing or malformed statistics never fail the pipeline.
+            return None
+
+    def cancel(self) -> None:
+        try:
+            subagent_cancel(self.agent_id, _attempt=self.attempt)
+        except Exception:
+            logger.debug(
+                "Could not cancel pipeline attempt '%s'", self.agent_id, exc_info=True
+            )
+
+    def _keep_alive_until_reaped(self, launch_ready: threading.Event | None) -> None:
+        if launch_ready is not None and not launch_ready.wait(
+            _PIPELINE_PUBLISH_EXIT_GRACE
+        ):
+            logger.warning(
+                "Pipeline subprocess '%s' did not publish before exit grace",
+                self.agent_id,
+            )
+        elif not self.attempt._pipeline_reap_done.wait(_PIPELINE_REAP_EXIT_GRACE):
+            logger.warning(
+                "Pipeline subprocess '%s' did not finish cleanup before exit grace",
+                self.agent_id,
+            )
+
+    def cancel_in_background(self) -> threading.Thread:
+        # Serialize with the final launch decision: either a queued attempt
+        # cannot create a child, or normal interpreter shutdown must give the
+        # exact reaper time to finish, whether it is the launcher or this worker.
+        with self.attempt._cancel_lock:
+            self.attempt.cancel_event.set()
+            launch_ready = self.attempt._launch_ready
+            may_have_child = self.attempt.execution_mode == "subprocess" and (
+                launch_ready is not None or self.attempt.process is not None
+            )
+        worker = threading.Thread(
+            target=self.cancel, daemon=True, name=f"pipeline-cancel-{self.agent_id}"
+        )
+        worker.start()
+        if may_have_child and not self.attempt._pipeline_reap_done.is_set():
+            # The reaper may be blocked in spawn, I/O, or OS cleanup. Keep
+            # shutdown bounded without involving the caller or claiming the child twice.
+            threading.Thread(
+                target=self._keep_alive_until_reaped,
+                args=(launch_ready,),
+                daemon=False,
+                name=f"pipeline-reap-{self.agent_id}",
+            ).start()
+        return worker
+
+
 @_without_inprocess_cwd_pin
 def subagent_pipeline(
     items: list[tuple[str, str]],
@@ -1170,6 +1262,8 @@ def subagent_pipeline(
             first stage). Each callable returns the prompt to use for the next
             subagent in the chain.
         timeout: Maximum seconds to wait for the entire pipeline to finish.
+            On timeout, unfinished attempts are asked to stop; subprocess
+            escalation/reaping can continue after the snapshot is returned.
         use_subprocess: If True, run each subagent in a subprocess.
         use_acp: If True, run each subagent via the ACP protocol.
         acp_command: ACP agent command (default: "gptme-acp"). Only used when
@@ -1187,6 +1281,9 @@ def subagent_pipeline(
             and tools, no workspace files). Pass ``None`` (default) for the full
             inherited workspace context. Only applies to thread-mode subagents.
         redact_secrets: If True (default), redact secrets from workspace context.
+        budget: Shared output-token budget. On timeout, counts usage already
+            available from registered stages before returning; later/unreported
+            usage is not included.
 
     Returns:
         List of lists of result dicts. ``results[i][j]`` is the result dict for
@@ -1230,11 +1327,30 @@ def subagent_pipeline(
     # Per-item results: results[item_idx][stage_idx] = result dict
     all_results: list[list[dict | None]] = [[None] * len(stages) for _ in items]
     results_lock = threading.Lock()
-    wait_timeout = max(1, int(timeout))
+    deadline = time.monotonic() + timeout
+    # Set once the caller's deadline passes. Worker threads check it before
+    # spawning a stage so no new subagent starts after the pipeline returned.
+    stop_event = threading.Event()
+    # Keep an attempt pending until its terminal result has been accounted
+    # for. The stop sweep takes ownership of any attempts still pending.
+    pending: dict[int, _PipelineStage] = {}
+    pending_lock = threading.Lock()
+
+    def publish_result(item_idx: int, stage_idx: int, result: dict) -> None:
+        """Record a stage's terminal result; the caller holds results_lock."""
+        all_results[item_idx][stage_idx] = result
+        if result.get("status") != "success":
+            for remaining in range(stage_idx + 1, len(stages)):
+                all_results[item_idx][remaining] = {
+                    "status": "skipped",
+                    "result": f"Skipped: stage {stage_idx} failed",
+                }
 
     def process_item(item_idx: int, item_id_prefix: str, item_prompt: str) -> None:
         prev_result_text = ""
         for stage_idx, stage_fn in enumerate(stages):
+            if stop_event.is_set() or time.monotonic() >= deadline:
+                return
             agent_id = f"{item_id_prefix}-s{stage_idx}"
             # Only pass output_schema to the final stage
             is_final = stage_idx == len(stages) - 1
@@ -1259,71 +1375,116 @@ def subagent_pipeline(
 
             try:
                 stage_prompt = stage_fn(item_prompt, prev_result_text)
-                subagent(
-                    agent_id=agent_id,
-                    prompt=stage_prompt,
-                    use_subprocess=use_subprocess,
-                    use_acp=use_acp,
-                    acp_command=acp_command,
-                    model=model,
-                    profile=profile,
-                    isolated=isolated,
-                    output_schema=output_schema if is_final else None,
-                    workdir=workdir,
-                    context_turns=context_turns,
-                    context_window=context_window,
-                    redact_secrets=redact_secrets,
-                )
-                result = subagent_wait(
-                    agent_id,
-                    timeout=wait_timeout,
-                    max_result_chars=0,  # full result for schema parsing
-                )
-            except Exception as exc:
-                result = {"status": "failure", "result": str(exc)}
+                # Prompt construction can run past the deadline. Never start
+                # a stage when its prompt alone used up the time left.
+                if stop_event.is_set() or time.monotonic() >= deadline:
+                    return
+                registered_stage: _PipelineStage | None = None
 
-            # Record output tokens in the shared budget.
-            # When output_tokens is absent (exception path or "running" result),
-            # fall back to reading the agent's log directly so that tokens spent
-            # by an already-started agent are not silently lost.
-            if budget is not None:
-                out_tok = result.get("output_tokens")
-                if out_tok is not None:
-                    budget.record(out_tok)
-                else:
-                    try:
-                        from .types import _subagents, _subagents_lock
-
-                        with _subagents_lock:
-                            # Use the last match — _subagents is append-only so the
-                            # most recently spawned entry for this agent_id is last.
-                            # next() with a forward iterator would return the oldest
-                            # (stale) entry when the same id is reused across runs.
-                            sa = next(
-                                (
-                                    s
-                                    for s in reversed(_subagents)
-                                    if s.agent_id == agent_id
-                                ),
-                                None,
+                def register_subprocess(
+                    attempt: Subagent, stage_idx: int = stage_idx
+                ) -> None:
+                    nonlocal registered_stage
+                    with pending_lock:
+                        if stop_event.is_set():
+                            # The launcher has not started: fence this queued
+                            # child before it can escape the timeout snapshot.
+                            attempt.cancel_event.set()
+                        else:
+                            registered_stage = _PipelineStage(
+                                attempt.agent_id, attempt, stage_idx=stage_idx
                             )
-                        if sa:
-                            _, fb_out = sa._read_token_stats()
-                            if fb_out is not None:
-                                budget.record(fb_out)
-                    except Exception:
-                        pass
+                            pending[item_idx] = registered_stage
 
-            with results_lock:
-                all_results[item_idx][stage_idx] = result
-            if result.get("status") != "success":
-                # On failure/budget_exceeded, mark remaining stages as skipped
+                # Only subprocess spawns call the hook (ACP takes precedence).
+                # Threads inherit context on free-threaded Python, so setting
+                # it in thread mode would let a nested subprocess subagent
+                # replace this stage in ``pending``.
+                registration = (
+                    _pipeline_subprocess_registration.set(register_subprocess)
+                    if use_subprocess and not use_acp
+                    else None
+                )
+                try:
+                    attempt = subagent(
+                        agent_id=agent_id,
+                        prompt=stage_prompt,
+                        use_subprocess=use_subprocess,
+                        use_acp=use_acp,
+                        acp_command=acp_command,
+                        model=model,
+                        profile=profile,
+                        isolated=isolated,
+                        output_schema=output_schema if is_final else None,
+                        workdir=workdir,
+                        context_turns=context_turns,
+                        context_window=context_window,
+                        redact_secrets=redact_secrets,
+                    )
+                finally:
+                    if registration is not None:
+                        _pipeline_subprocess_registration.reset(registration)
+                stage = registered_stage or _PipelineStage(
+                    agent_id, attempt, stage_idx=stage_idx
+                )
+                if registered_stage is None:
+                    with pending_lock:
+                        stopped = stop_event.is_set()
+                        if not stopped:
+                            pending[item_idx] = stage
+                    if stopped:
+                        # Thread/ACP attempts may finish spawning after the
+                        # snapshot. Cancel the exact attempt on this worker.
+                        stage.cancel()
+                        return
+
+                while True:
+                    remaining_wait = deadline - time.monotonic()
+                    if stop_event.is_set() or remaining_wait <= 0:
+                        # No terminal result: leave the stage registered for
+                        # the caller's timeout sweep.
+                        return
+                    # subagent_wait accepts whole seconds. Round up rather
+                    # than taking time away, and keep a running stage tracked
+                    # until we have an actual result.
+                    result = subagent_wait(
+                        agent_id,
+                        timeout=math.ceil(remaining_wait),
+                        max_result_chars=0,  # full result for schema parsing
+                        _attempt=attempt,
+                    )
+                    if result.get("status") != "running":
+                        with pending_lock:
+                            if stop_event.is_set():
+                                return
+                            # Publish the terminal snapshot before resolving usage.
+                            stage.result = result
+                        break
+            except Exception as exc:
+                # A wait error is not terminal. Leave the attempt pending
+                # for the caller to cancel and account for if it spawned.
+                result = {"status": "failure", "result": str(exc)}
+                # The pipeline already handed a timeout snapshot to the
+                # caller; don't publish late results.
                 with results_lock:
-                    for remaining in range(stage_idx + 1, len(stages)):
-                        all_results[item_idx][remaining] = {
-                            "status": "skipped",
-                            "result": f"Skipped: stage {stage_idx} failed",
-                        }
+                    if not stop_event.is_set():
+                        publish_result(item_idx, stage_idx, result)
+                return
+            else:
+                if stop_event.is_set():
+                    return
+                out_tok = stage.output_tokens(result) if budget is not None else None
+                with pending_lock:
+                    if stop_event.is_set():
+                        return
+                    if budget is not None and out_tok is not None:
+                        budget.record(out_tok)
+                    del pending[item_idx]
+                    # Publish before releasing pending_lock: once the stage
+                    # leaves pending, the timeout sweep cannot report it.
+                    with results_lock:
+                        publish_result(item_idx, stage_idx, result)
+            if result.get("status") != "success":
                 return
             prev_result_text = result.get("result") or ""
             if "\n\nFull log: " in prev_result_text:
@@ -1338,14 +1499,37 @@ def subagent_pipeline(
         )
         for idx, (item_id, item_prompt) in enumerate(items)
     ]
-    deadline = time.monotonic() + timeout
     for t in threads:
         t.start()
     for t in threads:
         remaining = max(0.0, deadline - time.monotonic())
         t.join(timeout=remaining)
 
+    # Stop workers and take over accounting for every registered attempt they
+    # haven't charged. Collect best-effort usage available at the boundary,
+    # before asynchronous cancellation and without waiting for cleanup.
+    with pending_lock:
+        stop_event.set()
+        unfinished = [
+            (item_idx, stage, stage.result) for item_idx, stage in pending.items()
+        ]
+    if budget is not None:
+        for _, stage, result in unfinished:
+            out_tok = stage.output_tokens(result)
+            if out_tok is not None:
+                budget.record(out_tok)
+    for _, stage, result in unfinished:
+        if result is None:
+            stage.cancel_in_background()
+
     with results_lock:
+        # A stage that finished at the deadline has a terminal result its
+        # worker could not publish. Report it rather than "timeout".
+        for item_idx, stage, result in unfinished:
+            idx = stage.stage_idx
+            if result is None or idx is None or all_results[item_idx][idx] is not None:
+                continue
+            publish_result(item_idx, idx, result)
         # Fill any missing results (thread timed out before join). Threads may
         # continue running after this point, so return a deep-copied snapshot
         # rather than the mutable worker-owned result matrix.

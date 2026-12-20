@@ -51,7 +51,7 @@ def create_test_conversation():
         ),
         Message(
             "assistant",
-            "I'll run the ls command for you.",
+            "I'll run the ls command for you.\n```shell\nfind /usr -type f\n```",
             datetime.now(tz=timezone.utc),
         ),
         Message("system", tool_output, datetime.now(tz=timezone.utc)),
@@ -394,20 +394,25 @@ def test_strip_reasoning_escaped_backtick_opener(slashes: int) -> None:
 
 
 @pytest.mark.parametrize(
-    "content",
+    ("content", "replay_override"),
     [
-        "Use `<think>example</think>` in XML.",
-        "Use `<think>\nexample</think>` in XML.",
-        "Use `the\n<think>` tag.\nAnswer",
-        "Use `~~~<think>` in XML.\nAnswer",
-        "The `<think>` tag is closed by </think> in output.",
-        "Use `<think>` tags.<think>private</think>",
-        "Use `the\n<think> tag` here.\n<think>private</think>",
-        "Use `the\n<think> tag` here.\nVisible.\n```xml\n</think>\n```",
+        ("Use `<think>example</think>` in XML.", None),
+        ("Use `<think>\nexample</think>` in XML.", None),
+        ("Use `the\n<think>` tag.\nAnswer", None),
+        ("Use `~~~<think>` in XML.\nAnswer", None),
+        (
+            "The `<think>` tag is closed by </think> in output.",
+            "The `<think>` tag is closed by </think> in output.",
+        ),
+        ("Use `<think>` tags.<think>private</think>", "Use `<think>` tags."),
+        ("Use `the\n<think> tag` here.\n<think>private</think>", None),
+        ("Use `the\n<think> tag` here.\nVisible.\n```xml\n</think>\n```", None),
     ],
 )
-def test_inline_tags_keep_existing_regex_behaviour(content: str) -> None:
-    """Inline protection is out of scope; never infer reasoning from backticks."""
+def test_inline_tags_keep_existing_compaction_behaviour(
+    content: str, replay_override: str | None
+) -> None:
+    """Responses replay only protects a standalone opener in inline code."""
     import re
 
     from gptme.context.compress import remove_reasoning
@@ -419,7 +424,7 @@ def test_inline_tags_keep_existing_regex_behaviour(content: str) -> None:
     expected = re.sub(r"\n\n\n+", "\n\n", expected).strip()
     assert remove_reasoning(content) == expected
     replay = re.sub(r"<think(?:ing)?>.*", "", expected, flags=re.DOTALL).rstrip()
-    assert _prose(content) == replay
+    assert _prose(content) == (replay if replay_override is None else replay_override)
 
 
 @pytest.mark.parametrize("fence", ["```xml", "~~~xml"])
@@ -824,7 +829,9 @@ def test_estimate_compaction_savings_tool_results_only_when_over_limit():
     massive_content = "x " * 3000  # ~3000 tokens
     messages = [
         Message("user", "Request"),
-        Message("system", massive_content),  # Massive tool result
+        Message(
+            "system", massive_content, call_id="call_massive"
+        ),  # Massive tool result
         Message("assistant", "Response"),
     ]
 
@@ -861,7 +868,7 @@ def test_estimate_compaction_savings_respects_keep_head():
     massive = "x " * 3000  # ~3000 tokens, above max_tool_result_tokens
     messages = [
         Message("system", "System prompt"),
-        Message("system", massive),  # idx 1, inside keep_head
+        Message("system", massive, call_id="call_head"),  # idx 1, inside keep_head
         Message("user", "Request"),
         Message("assistant", "Response"),
     ]
@@ -971,7 +978,9 @@ def test_should_auto_compact_triggers_with_high_savings():
             "assistant",
             "<think>" + "reasoning " * 500 + "</think>\nResponse",
         ),
-        Message("system", "tool result " * 3000),  # Massive tool result
+        Message(
+            "system", "tool result " * 3000, call_id="call_high"
+        ),  # Massive tool result
         Message("user", "Follow up"),
         Message("assistant", "Final response"),
     ]
@@ -1692,7 +1701,7 @@ def test_auto_compact_trims_at_exact_budget(monkeypatch):
     Token counts must be mocked for every equivalent list, not just the
     original ``messages`` object — the engine copies into ``compacted_log``.
     """
-    messages = [Message("system", "tool output " * 100)]
+    messages = [Message("system", "tool output " * 100, call_id="call_exact")]
     from gptme.tools.autocompact import engine
 
     def fake_len_tokens(value, model=None):
@@ -2021,7 +2030,11 @@ def test_keep_head_protects_head_messages_from_tool_truncation():
 
     messages = [
         Message("system", head_content, datetime.now(tz=timezone.utc)),
-        Message("assistant", "running", datetime.now(tz=timezone.utc)),
+        Message(
+            "assistant",
+            "```shell\nfind /usr -type f\n```",
+            datetime.now(tz=timezone.utc),
+        ),
         Message("system", tail_content, datetime.now(tz=timezone.utc)),
     ]
 
@@ -2558,7 +2571,11 @@ def test_keep_head_success_path_pins_head_messages():
     messages = [
         Message("system", head1, datetime.now(tz=timezone.utc)),
         Message("user", head2, datetime.now(tz=timezone.utc)),
-        Message("assistant", "running", datetime.now(tz=timezone.utc)),
+        Message(
+            "assistant",
+            "```shell\nfind /usr -type f\n```",
+            datetime.now(tz=timezone.utc),
+        ),
         Message("system", massive, datetime.now(tz=timezone.utc)),
     ]
 
@@ -4049,17 +4066,16 @@ def test_failed_summarize_latch_baseline_never_moves_up(monkeypatch):
 
 
 def _big_plain_system_result(n_words: int) -> Message:
-    """A large plain ``system`` message that Phase 2 (not Phase 0) will trim.
+    """A recent tool result that Phase 2's largest-first loop will trim.
 
-    Phase 0 only stubs *tool* outputs (``call_id`` or directly after a
-    tool-call assistant message), so a plain system message is ignored by the
-    pre-pass and handled by the Phase 2 largest-first loop.
+    Phase 0 preserves recent tool outputs in short logs, so Phase 2 handles it.
     """
     words = " ".join(f"tok{i}" for i in range(n_words))
     return Message(
         "system",
         f"Ran command: `find /usr -type f`\n{words}",
         datetime.now(tz=timezone.utc),
+        call_id="call_big",
     )
 
 
@@ -6356,7 +6372,6 @@ def test_resume_via_llm_chunks_history_larger_than_window(
     )
     for target in (
         "gptme.tools.autocompact.resume.get_default_model",
-        "gptme.util.reduce.get_default_model",
         "gptme.llm.models.get_default_model",
     ):
         monkeypatch.setattr(target, lambda: small)

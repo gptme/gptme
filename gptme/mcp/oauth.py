@@ -48,6 +48,8 @@ if TYPE_CHECKING:
 
     import httpx
 
+    from ..config import MCPServerConfig
+
 logger = logging.getLogger(__name__)
 
 TOKEN_DIRNAME = "mcp-oauth"
@@ -294,6 +296,86 @@ class FileTokenStorage(TokenStorage):
         return None
 
 
+@dataclass(frozen=True)
+class StaticOAuthClient:
+    """An OAuth client registered by the user with the server's provider.
+
+    Used for servers that do not support dynamic client registration. The
+    registration names a fixed loopback redirect URI, so the port is fixed too.
+    """
+
+    client_id: str
+    redirect_port: int
+    client_secret: str | None = None
+
+    def redirect_uri(self) -> str:
+        return f"http://127.0.0.1:{self.redirect_port}{_CALLBACK_PATH}"
+
+    def client_info(self) -> OAuthClientInformationFull:
+        return OAuthClientInformationFull(
+            client_id=self.client_id,
+            client_secret=self.client_secret,
+            redirect_uris=[AnyUrl(self.redirect_uri())],
+            grant_types=["authorization_code", "refresh_token"],
+            response_types=["code"],
+            token_endpoint_auth_method=(
+                "client_secret_post" if self.client_secret else "none"
+            ),
+        )
+
+
+class StaticClientTokenStorage(FileTokenStorage):
+    """Token storage whose client is the configured one, never a registration.
+
+    The SDK registers a client whenever storage has none, so returning the
+    configured client here is what keeps it from registering. The client is
+    recorded in the file (without its secret) so tokens issued to another
+    client, such as one from an earlier config, are discarded rather than sent.
+    """
+
+    def __init__(self, path: Path, client: StaticOAuthClient) -> None:
+        super().__init__(path)
+        self._static = client
+
+    async def get_tokens(self) -> OAuthToken | None:
+        # The SDK reads tokens before client info. Check both from one snapshot
+        # so a changed configured client cannot receive the old client's tokens.
+        data = self._read()
+        info = data.get("client_info")
+        if (
+            not isinstance(info, dict)
+            or info.get("client_id") != self._static.client_id
+        ):
+            return None
+        raw = data.get("tokens")
+        if not isinstance(raw, dict):
+            return None
+        try:
+            return OAuthToken.model_validate(raw)
+        except ValidationError:
+            logger.warning(f"MCP OAuth: ignoring malformed tokens in {self.path}")
+            return None
+
+    async def get_client_info(self) -> OAuthClientInformationFull | None:
+        info = self._static.client_info()
+        dumped = info.model_dump(
+            mode="json", exclude_none=True, exclude={"client_secret"}
+        )
+        stored = self._read().get("client_info")
+        self._client_id = info.client_id
+        self._client_info = dumped
+        if not isinstance(stored, dict) or stored != dumped:
+            self._write("client_info", dumped)
+        return info
+
+    async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
+        # Never replace the configured client with a registration.
+        return None
+
+    def registered_port(self) -> int | None:
+        return self._static.redirect_port
+
+
 class _CallbackServer(ThreadingHTTPServer):
     daemon_threads = True
     # Two processes must never listen on one port, or a redirect could reach the
@@ -522,6 +604,7 @@ def build_oauth_provider(
     timeout: float = DEFAULT_FLOW_TIMEOUT_S,
     config_dir: Path | None = None,
     can_prompt: bool | None = None,
+    static_client: StaticOAuthClient | None = None,
 ) -> OAuthHandler | None:
     """Build the ``httpx`` auth handler for one MCP HTTP server.
 
@@ -531,13 +614,25 @@ def build_oauth_provider(
     if not oauth_enabled():
         return None
 
-    storage = FileTokenStorage(
-        token_storage_path(server_name, url, config_dir=config_dir)
+    path = token_storage_path(server_name, url, config_dir=config_dir)
+    if static_client:
+        # Never mistake a configured client (whose secret is intentionally not
+        # persisted) for a reusable DCR registration after removing the config.
+        path = path.with_name(f"{path.stem}-static{path.suffix}")
+    storage = (
+        StaticClientTokenStorage(path, static_client)
+        if static_client
+        else FileTokenStorage(path)
     )
     # Servers may match the redirect URI exactly, port included.
     receiver = LoopbackReceiver(port=storage.registered_port())
+    # Cached access/refresh tokens need no listener at the registered port.
+    # Keep the configured URI in metadata, even if another session holds it.
+    redirect_uri = (
+        static_client.redirect_uri() if static_client else receiver.redirect_uri
+    )
     metadata = OAuthClientMetadata(
-        redirect_uris=[AnyUrl(receiver.redirect_uri)],
+        redirect_uris=[AnyUrl(redirect_uri)],
         client_name="gptme",
         grant_types=["authorization_code", "refresh_token"],
         response_types=["code"],
@@ -547,6 +642,21 @@ def build_oauth_provider(
     errors: list[Exception] = []
 
     async def redirect_handler(authorization_url: str) -> None:
+        nonlocal receiver
+        if static_client and receiver.redirect_uri != static_client.redirect_uri():
+            # The other session may have exited since we loaded cached tokens.
+            receiver.close()
+            receiver = LoopbackReceiver(port=static_client.redirect_port)
+            handler.receiver = receiver
+        if static_client and receiver.redirect_uri != static_client.redirect_uri():
+            receiver.close()
+            error = OAuthLoginUnavailable(
+                f"MCP server '{server_name}': port {static_client.redirect_port} "
+                "(oauth_redirect_port) is in use; close the other authorizing "
+                "session before signing in again"
+            )
+            errors.append(error)
+            raise error
         if not interactive:
             receiver.close()
             error = OAuthLoginUnavailable(
@@ -586,7 +696,53 @@ def build_oauth_provider(
         errors=errors,
         can_reauthorize=interactive,
     )
-    return OAuthHandler(provider=provider, receiver=receiver, errors=errors)
+    handler = OAuthHandler(provider=provider, receiver=receiver, errors=errors)
+    return handler
+
+
+def static_oauth_client(server: MCPServerConfig) -> StaticOAuthClient | None:
+    """The pre-registered client; secret references require a matching user entry."""
+    if not oauth_enabled() or not server.oauth_client_id:
+        return None
+    port = server.oauth_redirect_port
+    if not isinstance(port, int) or not 1024 <= port <= 65535:
+        raise MCPOAuthError(
+            f"MCP server '{server.name}': oauth_client_id needs oauth_redirect_port "
+            "(1024-65535), the port of the redirect URI registered for the client"
+        )
+    secret = None
+    if server.oauth_client_secret_env:
+        from ..config.models import mcp_server_destination
+        from ..config.user import load_user_config
+
+        # Read the durable user layer, not the merged/in-memory user config:
+        # project and imported definitions must not select arbitrary process secrets.
+        user_mcp = load_user_config().mcp
+        approved = (
+            next((s for s in user_mcp.servers if s.name == server.name), None)
+            if user_mcp
+            else None
+        )
+        if (
+            approved is None
+            or mcp_server_destination(approved) != mcp_server_destination(server)
+            or approved.oauth_client_id != server.oauth_client_id
+            or approved.oauth_redirect_port != server.oauth_redirect_port
+            or approved.oauth_client_secret_env != server.oauth_client_secret_env
+        ):
+            raise MCPOAuthError(
+                f"MCP server '{server.name}': oauth_client_secret_env requires a "
+                "matching server and OAuth client in your user config"
+            )
+        secret = os.environ.get(server.oauth_client_secret_env)
+        if not secret:
+            raise MCPOAuthError(
+                f"MCP server '{server.name}': environment variable "
+                f"{server.oauth_client_secret_env} (oauth_client_secret_env) is not set"
+            )
+    return StaticOAuthClient(
+        client_id=server.oauth_client_id, redirect_port=port, client_secret=secret
+    )
 
 
 def close_oauth_provider(handler: OAuthHandler | None) -> None:

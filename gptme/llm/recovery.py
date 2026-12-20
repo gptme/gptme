@@ -17,10 +17,9 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 import httpx
-import requests
 
 from .retry_abort import backoff_wait, current_generation
 from .retry_policy import (
@@ -29,6 +28,9 @@ from .retry_policy import (
     is_quota_exhausted,
     retry_delay_for_error,
 )
+
+if TYPE_CHECKING:
+    from ..message import MessageMetadata
 
 logger = logging.getLogger(__name__)
 DEFAULT_RECOVERY_SECONDS = 600.0
@@ -48,6 +50,62 @@ _TRANSIENT_STREAM_CODES = {
     "temporarily_unavailable",
     "timeout",
 }
+
+
+class EmptyStreamError(httpx.RemoteProtocolError):
+    """A provider stream ended normally without producing any assistant output.
+
+    Subclasses ``RemoteProtocolError`` so it takes the same provider-error
+    recovery path as an explicit stream failure (see ``ResponsesStreamError``)
+    instead of being persisted as an empty assistant turn that the no-tool
+    nudge then treats as a completed reply.
+    """
+
+    def __init__(
+        self,
+        model: str,
+        metadata: "MessageMetadata | None",
+        *,
+        received_output: bool = False,
+    ):
+        self.model = model
+        self.metadata = metadata
+        # e.g. Gemini's MALFORMED_RESPONSE: deterministic for the same request,
+        # so not worth replaying (see recovery.is_transient_provider_error)
+        self.native_finish_reason = (metadata or {}).get("native_finish_reason")
+        # Responses API `response.incomplete`: the provider cut the reply off.
+        self.incomplete = bool((metadata or {}).get("incomplete"))
+        usage = (metadata or {}).get("usage")
+        # The provider billed visible (non-reasoning) output that never reached
+        # the stream: the zero-chunk glitch, not the model choosing silence.
+        # `received_output` guards the converse: a reply that streamed text which
+        # strips to nothing (e.g. a billed trailing newline) did arrive, so
+        # replaying it only repeats the same blank answer.
+        output_tokens = (usage or {}).get("output_tokens")
+        reasoning_tokens = (usage or {}).get("reasoning_tokens") or 0
+        self.lost_output = (
+            not received_output
+            and isinstance(output_tokens, int)
+            and output_tokens - reasoning_tokens > 0
+        )
+        detail = f" (usage: {usage})" if usage else ""
+        if self.native_finish_reason:
+            detail += (
+                f"; provider finish reason {self.native_finish_reason}: the model's"
+                " response could not be parsed, likely a malformed tool call"
+            )
+        super().__init__(
+            f"Provider stream for {model} ended without any output{detail}"
+        )
+
+    @property
+    def normal_finish(self) -> bool:
+        """Whether the provider finished normally (the model chose to say nothing)."""
+        return (
+            not self.native_finish_reason
+            and not self.incomplete
+            and not self.lost_output
+        )
 
 
 @dataclass
@@ -253,6 +311,14 @@ def recovery_remaining_seconds() -> float | None:
     return max(0.0, budget.deadline - time.monotonic()) if budget else None
 
 
+def recovery_request_available() -> bool:
+    """Whether ``reserve_recovery_request`` would admit one more send."""
+    budget = get_recovery_budget()
+    if budget is None:
+        return True
+    return time.monotonic() < budget.deadline and budget.requests < budget.max_attempts
+
+
 def reserve_recovery_request() -> None:
     """Debit immediately before an actual provider send (including fallbacks).
 
@@ -332,14 +398,15 @@ def is_transient_provider_error(error: BaseException) -> bool:
         return False
     if getattr(error, "_gptme_generation_chunk_hook_emitted", False):
         return False
+    # Not at module level: gptme.chat loads this module for EmptyStreamError.
+    import requests
+
     # These are HTTP-200 application errors disguised as RemoteProtocolError.
     # Only explicitly transient codes are replayable, never unknown/permanent ones.
     from .openai_responses import ResponsesStreamError
 
     if isinstance(error, ResponsesStreamError):
         return error.code in _TRANSIENT_STREAM_CODES
-    from . import EmptyStreamError  # fmt: skip
-
     if isinstance(error, EmptyStreamError) and not error.normal_finish:
         # Malformed native finish, Responses `incomplete`, or billed-but-unreceived
         # output: replaying the same request re-bills and repeats the cut-off.

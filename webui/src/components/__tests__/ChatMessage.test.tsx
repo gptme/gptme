@@ -12,6 +12,7 @@ import type { Message, MessageRole, StreamingMessage } from '@/types/conversatio
 import { observable } from '@legendapp/state';
 import { SettingsProvider } from '@/contexts/SettingsContext';
 import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
+import { TooltipProvider } from '@/components/ui/tooltip';
 
 jest.mock('../ChatInput', () => ({
   ChatInput: ({ value, onChange, onEditSave, onEditCancel }: any) => (
@@ -69,6 +70,77 @@ describe('ChatMessage', () => {
     return render(<SettingsProvider>{component}</SettingsProvider>);
   };
 
+  it.each([
+    ['attachments/notes#2.png', 'attachments/notes%232.png'],
+    ['attachments/report?.pdf', 'attachments/report%3F.pdf'],
+    ['attachments/a #?/résumé%20.txt', 'attachments/a%20%23%3F/r%C3%A9sum%C3%A9%2520.txt'],
+  ])('encodes attachment URL segments for %s', (filename, encodedPath) => {
+    const message$ = observable<Message>({ role: 'user', content: '', files: [filename] });
+    renderWithProviders(
+      <TooltipProvider>
+        <ChatMessage message$={message$} conversationId="notes #2?" />
+      </TooltipProvider>
+    );
+    const expectedUrl = `http://localhost:5700/api/v2/conversations/notes%20%232%3F/files/${encodedPath}`;
+    const displayName = filename.split('/').pop()!;
+
+    if (filename.endsWith('.png')) {
+      expect(screen.getByRole('img', { name: displayName })).toHaveAttribute('src', expectedUrl);
+    } else {
+      expect(screen.getByRole('link', { name: 'Download' })).toHaveAttribute('href', expectedUrl);
+      expect(screen.getByRole('link', { name: 'Download' })).toHaveAttribute(
+        'download',
+        displayName
+      );
+      expect(screen.getByRole('link', { name: 'Open in new tab' })).toHaveAttribute(
+        'href',
+        expectedUrl
+      );
+    }
+  });
+
+  // gptme#6260: the browser URL parser treats %2e%2e as '..' and '\' as '/',
+  // so a literal-'..' filter alone let these forms escape the files route.
+  it.each([
+    ['plain ..', '../../../health'],
+    ['percent-encoded dot segments', '%2e%2e/%2e%2e/%2e%2e/health'],
+    ['mixed-case percent-encoded dot segments', '.%2E/%2e./.%2e/health'],
+    ['backslash separators', '..\\..\\..\\health'],
+    ['mixed separators', '..\\../%2e%2e\\health'],
+  ])('keeps %s under the conversation files route', (_name, stem) => {
+    const prefix = '/api/v2/conversations/conv1/files/';
+    const pathnameOf = (url: string | null) => new URL(url!).pathname;
+
+    const imageMessage$ = observable<Message>({
+      role: 'assistant',
+      content: '',
+      files: [`${stem}.png`],
+    });
+    const fileMessage$ = observable<Message>({
+      role: 'assistant',
+      content: '',
+      files: [`${stem}.txt`],
+    });
+    const { container } = renderWithProviders(
+      <TooltipProvider>
+        <ChatMessage message$={imageMessage$} conversationId="conv1" />
+        <ChatMessage message$={fileMessage$} conversationId="conv1" />
+      </TooltipProvider>
+    );
+
+    const img = container.querySelector('img[src*="/files/"]');
+    expect(pathnameOf(img!.getAttribute('src')).startsWith(prefix)).toBe(true);
+    for (const name of ['Download', 'Open in new tab']) {
+      const href = screen.getByRole('link', { name }).getAttribute('href');
+      expect(pathnameOf(href).startsWith(prefix)).toBe(true);
+    }
+
+    // The lightbox reuses the same URL.
+    fireEvent.click(img!.closest('button')!);
+    const original = screen.getByRole('link', { name: /Open original/ }).getAttribute('href');
+    expect(pathnameOf(original).startsWith(prefix)).toBe(true);
+  });
+
   it('renders nothing once its row leaves the log (gptme#5743)', () => {
     const log$ = observable<Message[]>([{ role: 'user', content: 'queued', timestamp: 'a' }]);
     const view = renderWithProviders(
@@ -115,6 +187,116 @@ describe('ChatMessage', () => {
     );
   });
 
+  it('keeps a streamed ```markdown block whole when nested fences arrive', async () => {
+    const full = [
+      'Report below.',
+      '```markdown',
+      '# Bug report',
+      '',
+      '```python',
+      'print("inner")',
+      '```',
+      '',
+      'Text after the inner block.',
+      '```',
+      '',
+      'After the report.',
+    ].join('\n');
+    // Cut right after an inner fence's backticks, before its tag: the worst case,
+    // where the bare ``` looks like the outer closer until "python" arrives.
+    const cut = full.indexOf('```python') + 3;
+    const message$ = observable<StreamingMessage>({
+      role: 'assistant',
+      content: full.slice(0, cut),
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    for (const end of [cut + 6, full.indexOf('Text after'), full.length]) {
+      act(() => message$.content.set(full.slice(0, end)));
+    }
+    act(() => message$.isComplete.set(true));
+    await waitFor(() => expect(view.container).toHaveTextContent('After the report.'));
+    const codeBlocks = [...view.container.querySelectorAll('pre')].filter(
+      (pre) => !pre.parentElement?.closest('pre')
+    );
+    const outer = codeBlocks.find((pre) => pre.textContent?.includes('# Bug report'));
+    expect(outer).toBeDefined();
+    expect(outer!.textContent).toContain('print("inner")');
+    expect(outer!.textContent).toContain('Text after the inner block.');
+    expect(outer!.textContent).not.toContain('After the report.');
+  });
+
+  it('keeps an earlier block the user opened when a later nested fence widens', async () => {
+    const head = 'Ran it:\n```shell\nls -la\n```\n\nReport:\n```markdown\n# Title\n';
+    const message$ = observable<StreamingMessage>({
+      role: 'assistant',
+      content: head,
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    const shell = () =>
+      [...view.container.querySelectorAll('details')].find((el) =>
+        el.textContent?.includes('ls -la')
+      );
+    expect(shell()).toBeDefined();
+    const opened = !shell()!.open;
+    act(() => {
+      shell()!.open = opened;
+    });
+    act(() => message$.content.set(head + '```python\nprint(1)\n```\nend\n```\n'));
+    act(() => message$.isComplete.set(true));
+    await waitFor(() => expect(view.container).toHaveTextContent('print(1)'));
+    expect(shell()!.open).toBe(opened);
+  });
+
+  it('keeps the streaming block itself toggled when its fence widens', async () => {
+    const head = 'Report:\n```markdown\n# Title\nsome text\n';
+    const message$ = observable<StreamingMessage>({
+      role: 'assistant',
+      content: head,
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    const report = () =>
+      [...view.container.querySelectorAll('details')].find((el) =>
+        el.textContent?.includes('# Title')
+      );
+    expect(report()).toBeDefined();
+    const toggled = !report()!.open;
+    act(() => {
+      report()!.open = toggled;
+    });
+    act(() => message$.content.set(head + '```python\nprint(1)\n```\nmore\n'));
+    expect(report()!.open).toBe(toggled);
+    act(() => message$.content.set(head + '```python\nprint(1)\n```\nmore\n```\n'));
+    act(() => message$.isComplete.set(true));
+    await waitFor(() => expect(view.container).toHaveTextContent('print(1)'));
+    expect(report()!.open).toBe(toggled);
+  });
+
+  it('rebuilds after content is cleared and replaced', async () => {
+    // System role: an empty assistant message swaps in a React placeholder.
+    const message$ = observable<StreamingMessage>({
+      role: 'system',
+      content: 'first answer',
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    act(() => message$.content.set(''));
+    act(() => message$.content.set('second answer'));
+    act(() => message$.isComplete.set(true));
+    await waitFor(() => expect(view.container).toHaveTextContent('second answer'));
+    expect(view.container).not.toHaveTextContent('first answer');
+  });
+
   it('renders native calls collapsed from the first argument and streams their payload', async () => {
     const message$ = observable<StreamingMessage>({
       role: 'assistant',
@@ -131,6 +313,123 @@ describe('ChatMessage', () => {
     act(() => message$.isComplete.set(true));
     await waitFor(() => expect(view.container).toHaveTextContent('echo hello'));
     expect(view.container.querySelector('details')).not.toHaveAttribute('open');
+  });
+
+  it('renders a bare plugin call when a following tool result supplies its call_id', async () => {
+    const message$ = observable<Message>({
+      role: 'assistant',
+      content: 'Recorded.\n@feedback-extra(call_plugin_1): {"rating":5}',
+    });
+    const tree = (knownCallIdsKey: string) => (
+      <SettingsProvider>
+        <ChatMessage
+          message$={message$}
+          conversationId={testConversationId}
+          knownCallIdsKey={knownCallIdsKey}
+        />
+      </SettingsProvider>
+    );
+    const view = render(tree(''));
+    // No matching call_id yet: the bare plugin name stays raw prose.
+    expect(view.container).toHaveTextContent('@feedback-extra(call_plugin_1)');
+
+    // The tool result arrives after mount; the prop change must re-render it.
+    view.rerender(tree(JSON.stringify(['call_plugin_1'])));
+    await waitFor(() =>
+      expect(view.container).not.toHaveTextContent('@feedback-extra(call_plugin_1)')
+    );
+    expect(view.container).toHaveTextContent('feedback-extra');
+  });
+
+  it('keeps expanded blocks toggled when a following tool result rewrites a plugin call', async () => {
+    const message$ = observable<Message>({
+      role: 'assistant',
+      content: '@shell(call_1): {"command":"ls -la"}\n@feedback-extra(call_plugin_1): {"rating":5}',
+    });
+    const tree = (knownCallIdsKey: string) => (
+      <SettingsProvider>
+        <ChatMessage
+          message$={message$}
+          conversationId={testConversationId}
+          knownCallIdsKey={knownCallIdsKey}
+        />
+      </SettingsProvider>
+    );
+    const view = render(tree(''));
+    const block = () =>
+      [...view.container.querySelectorAll('details')].find((el) =>
+        el.textContent?.includes('ls -la')
+      );
+    expect(block()).toBeDefined();
+    const toggled = !block()!.open;
+    act(() => {
+      block()!.open = toggled;
+    });
+
+    // The tool result arrives after mount, so the plugin call is rewritten as a
+    // fence. Blocks before it render identically and must keep their state.
+    view.rerender(tree(JSON.stringify(['call_plugin_1'])));
+    await waitFor(() =>
+      expect(view.container).not.toHaveTextContent('@feedback-extra(call_plugin_1)')
+    );
+    expect(block()!.open).toBe(toggled);
+  });
+
+  it('keeps a later block toggled when a plugin call before it is rewritten', async () => {
+    const message$ = observable<Message>({
+      role: 'assistant',
+      content:
+        '@shell(call_1): {"command":"ls -la"}\n' +
+        '@feedback-extra(call_plugin_1): {"rating":5}\n' +
+        '@shell(call_2): {"command":"pwd"}',
+    });
+    const tree = (knownCallIdsKey: string) => (
+      <SettingsProvider>
+        <ChatMessage
+          message$={message$}
+          conversationId={testConversationId}
+          knownCallIdsKey={knownCallIdsKey}
+        />
+      </SettingsProvider>
+    );
+    const view = render(tree(''));
+    const block = (text: string) =>
+      [...view.container.querySelectorAll('details')].find((el) => el.textContent?.includes(text));
+    expect(view.container.querySelectorAll('details')).toHaveLength(2);
+    act(() => {
+      block('pwd')!.open = true;
+    });
+
+    // The tool result for the middle plugin call arrives, so that line is
+    // rewritten as a fence and a new block is inserted before the `pwd` block.
+    view.rerender(tree(JSON.stringify(['call_plugin_1'])));
+    await waitFor(() =>
+      expect(view.container).not.toHaveTextContent('@feedback-extra(call_plugin_1)')
+    );
+    expect(view.container.querySelectorAll('details')).toHaveLength(3);
+    expect(block('pwd')!.open).toBe(true);
+    expect(block('rating')!.open).toBe(false);
+  });
+
+  it('renders existing content exactly once after cancelling an edit', () => {
+    const message$ = observable<Message>({ role: 'user', content: 'original' });
+    const view = renderWithProviders(
+      <ChatMessage
+        message$={message$}
+        conversationId={testConversationId}
+        messageIndex={0}
+        onEdit={jest.fn()}
+      />
+    );
+    expect(view.container.querySelector('.prose')?.textContent).toBe('original');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Edit draft' }), {
+        target: { value: 'discarded draft' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel edit' }));
+      expect(view.container.querySelector('.prose')?.textContent).toBe('original');
+    }
   });
 
   it('keeps the edit draft open when saving is blocked, then closes after success', async () => {

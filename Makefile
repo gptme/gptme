@@ -150,6 +150,8 @@ docs: docs/conf.py docs/*.rst docs/.clean check-rst
 	fi
 	uv run make -C docs html SPHINXOPTS="-W --keep-going"
 	uv run python scripts/docs_structure.py docs/_build/html --check
+	uv run python scripts/check_docs_assets.py docs/_build/html
+	uv run --with fonttools==4.66.1 --with brotli==1.2.1 python scripts/subset_docs_fonts.py --check docs/_build/html
 
 docs-structure: ## Show the built docs' sidebar navigation with each page's headings
 	uv run python scripts/docs_structure.py docs/_build/html --headings
@@ -177,6 +179,7 @@ site-assemble: site-next docs
 	cp -a site/next/dist/. site/dist/
 	cp -a docs/_build/html site/dist/docs
 	cp site/downloads.html site/dist/downloads/index.html
+	python3 scripts/build_releases_json.py site/dist/downloads/releases.json
 	cp site/badge.svg site/dist/badge.svg
 	mkdir -p site/dist/media
 	cp -a media/. site/dist/media/
@@ -390,6 +393,10 @@ bench-startup:  ## Benchmark startup time (import + full start/exit cycle)
 		-n "gptme --help" "$$VENV/bin/gptme --help" \
 		-n "full start/exit cycle" "$$VENV/bin/gptme '/exit' < /dev/null" \
 	|| "$$VENV/bin/gptme" '/exit' < /dev/null || exit 1
+
+bench-headless:  ## Benchmark a headless tool turn against a local streaming stub
+	@VENV=$$(uv run python -c "import sys, os; print(os.path.dirname(os.path.dirname(sys.executable)))") && \
+	"$$VENV/bin/python" scripts/bench_headless_tool_turn.py --samples 5 --output headless.json
 
 help:  ## Show this help message
 	@echo $(MAKEFILE_LIST)

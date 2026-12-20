@@ -1,5 +1,6 @@
 """An append between the tail read and the file replace must stay on disk."""
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -368,7 +369,7 @@ def test_compacted_replacement_keeps_foreign_messages(tmp_path: Path) -> None:
     jsonl_file = tmp_path / "conversation.jsonl"
     stale = _stale_with_tail(jsonl_file)
     original = jsonl_file.read_bytes()
-    jsonl_file.write_bytes(original.rstrip(b"\n") + b" " * 10000 + b"\n")
+    jsonl_file.write_bytes(original.rstrip(b"\r\n") + b" " * 10000 + b"\n")
     real_append = manager_module._append_payload_if_size
     replaced = False
 
@@ -617,3 +618,178 @@ def test_read_cursor_counts_append_observed_during_iteration(tmp_path: Path):
     )
     assert _contents(saved) == _contents(Log.read_jsonl(jsonl_file))
     assert _contents(saved) == ["prompt", "resume", "reply"]
+
+
+def test_size_only_retry_exhaustion_never_rewrites(tmp_path: Path) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = _stale_with_tail(path)
+    append = manager_module._append_payload_if_size
+    additions = iter(["one", "two"])
+
+    def race(
+        output: Path, payload: str, size: int, file_id: tuple[int, int] | None = None
+    ) -> tuple[str, int, tuple[int, int] | None]:
+        if content := next(additions, None):
+            _foreign_line(path, content)
+        return append(output, payload, size, file_id)
+
+    with (
+        patch.object(manager_module, "_append_payload_if_size", side_effect=race),
+        patch.object(os, "replace", side_effect=AssertionError("unsafe rewrite")),
+    ):
+        saved = stale.write_jsonl(path, append=True)
+    assert _contents(saved) == ["prompt", "resume", "one", "two", "reply"]
+    assert _contents(Log.read_jsonl(path)) == _contents(saved)
+
+
+@pytest.mark.parametrize("tail", [False, True])
+def test_replaced_prefix_and_interleaved_reply(tmp_path: Path, tail: bool) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "prompt")]).write_jsonl(path)
+    if tail:
+        _foreign_line(path, "resume")
+    pending = stale.append(Message("assistant", "reply"))
+    real_stat = Path.stat
+    switched = False
+
+    def swap(target: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        nonlocal switched
+        if not switched and target == path and b'"reply"' in path.read_bytes():
+            switched = True
+            rows = path.read_bytes().splitlines(keepends=True)
+            tmp = path.with_suffix(".swap")
+            tmp.write_bytes(b"".join(rows[:-1]).replace(b'"prompt"', b'"edited"'))
+            _foreign_line(tmp, "foreign")
+            with tmp.open("ab") as f:
+                f.write(rows[-1])
+            os.replace(tmp, path)
+        return real_stat(target, follow_symlinks=follow_symlinks)
+
+    with patch.object(Path, "stat", swap):
+        saved = pending.write_jsonl(path, append=True)
+    assert switched
+    assert _contents(saved) == [
+        "edited",
+        *(["resume"] if tail else []),
+        "foreign",
+        "reply",
+    ]
+    assert _contents(saved) == _contents(Log.read_jsonl(path))
+
+
+def test_resume_append_rereads_half_written_tail(tmp_path: Path) -> None:
+    """A foreign writer's unfinished last line is retried, not an instant EAGAIN."""
+    path = tmp_path / "conversation.jsonl"
+    stale = _stale_with_tail(path)
+    line = json.dumps(Message("user", "foreign").to_dict()) + "\n"
+    with open(path, "ab") as file:
+        file.write(line[:10].encode())
+    real = manager_module._jsonl_ends_with_newline
+    calls = 0
+
+    def finish_line(output: Path) -> bool:
+        nonlocal calls
+        calls += 1
+        result = real(output)
+        if calls == 1:
+            with open(output, "ab") as file:
+                file.write(line[10:].encode())
+        return result
+
+    with patch.object(
+        manager_module, "_jsonl_ends_with_newline", side_effect=finish_line
+    ):
+        saved = stale._resume_append(path, [Message("assistant", "reply")])
+    assert calls >= 2
+    assert _contents(saved) == ["prompt", "resume", "foreign", "reply"]
+    assert _contents(Log.read_jsonl(path)) == _contents(saved)
+
+
+def test_resume_append_raises_eagain_after_retries(tmp_path: Path) -> None:
+    """Every attempt racing a foreign append ends in EAGAIN, without a rewrite."""
+    path = tmp_path / "conversation.jsonl"
+    stale = _stale_with_tail(path)
+    append = manager_module._append_payload_if_size
+    attempts = 0
+
+    def race(
+        output: Path, payload: str, size: int, file_id: tuple[int, int] | None = None
+    ) -> tuple[str, int, tuple[int, int] | None]:
+        nonlocal attempts
+        attempts += 1
+        _foreign_line(path, f"foreign-{attempts}")
+        return append(output, payload, size, file_id)
+
+    with (
+        patch.object(manager_module, "_append_payload_if_size", side_effect=race),
+        patch.object(os, "replace", side_effect=AssertionError("unsafe rewrite")),
+        pytest.raises(BlockingIOError) as excinfo,
+    ):
+        stale._resume_append(path, [Message("assistant", "reply")])
+    assert excinfo.value.errno == errno.EAGAIN
+    assert attempts == 3
+    assert "reply" not in _contents(Log.read_jsonl(path))
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_resume_append_without_newline(tmp_path: Path, partial: bool) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = _stale_with_tail(path)
+    data = path.read_bytes().rstrip(b"\r\n")
+    path.write_bytes(data[:-2] if partial else data)
+    read = Log.read_jsonl
+    attempts = 0
+
+    def snapshot(output: Path) -> Log:
+        nonlocal attempts
+        attempts += 1
+        # Keep the first snapshot incomplete through the newline/JSON check.
+        # The independent writer finishes only before the second snapshot.
+        if partial and attempts == 2:
+            path.write_bytes(data + b"\n")
+        return read(output)
+
+    with patch.object(Log, "read_jsonl", side_effect=snapshot):
+        saved = stale._resume_append(path, [stale[-1]])
+    assert _contents(saved) == ["prompt", "resume", "reply"]
+    assert _contents(Log.read_jsonl(path)) == _contents(saved)
+
+
+def test_resume_append_does_not_seal_partial_row(tmp_path: Path) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = _stale_with_tail(path)
+    data = path.read_bytes() + b'{"role":'
+    path.write_bytes(data)
+    with pytest.raises(BlockingIOError, match="transcript changed"):
+        stale._resume_append(path, [stale[-1]])
+    assert path.read_bytes() == data
+
+
+def test_append_right_after_replace_survives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", c) for c in "axb"]).write_jsonl(path)
+    Log.read_jsonl(path).append(Message("user", "c")).write_jsonl(path, append=True)
+    edited = stale.replace(messages=[stale[0], stale[2]])
+
+    real_replace = manager_module.os.replace
+    armed = True
+
+    def replace_then_append(
+        src: str | os.PathLike[str], dst: str | os.PathLike[str]
+    ) -> None:
+        nonlocal armed
+        real_replace(src, dst)
+        if armed and Path(dst) == path.resolve():
+            armed = False
+            _foreign_line(Path(dst), "late")
+
+    monkeypatch.setattr(manager_module.os, "replace", replace_then_append)
+    saved = edited.write_jsonl(path, append=True)
+    monkeypatch.undo()
+    assert not armed
+
+    saved = saved.append(Message("user", "d")).write_jsonl(path, append=True)
+    saved.replace(messages=saved.messages[1:]).write_jsonl(path, append=True)
+    assert "late" in _contents(Log.read_jsonl(path))

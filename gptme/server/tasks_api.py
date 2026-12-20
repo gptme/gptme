@@ -8,8 +8,10 @@ with workspace and git information derived from the active conversation.
 
 import json
 import logging
+import os
 import re
 import subprocess
+import tempfile
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -25,6 +27,7 @@ from ..logmanager import LogManager
 from ..message import Message
 from ..prompts import get_prompt
 from ..tools import get_toolchain
+from ..util.file_write import fsync_directory
 from ..util.git_cmd import GIT_CMD
 from .auth import require_auth
 from .openapi_docs import ErrorResponse, StatusResponse, api_doc_simple
@@ -147,8 +150,10 @@ class TaskListResponse(BaseModel):
     tasks: list[TaskResponse] = Field(..., description="List of tasks")
 
 
-# Task IDs must be alphanumeric with hyphens/underscores, no path separators
-_TASK_ID_PATTERN = re.compile(r"[a-zA-Z0-9_-]+")
+# Task IDs must be alphanumeric with hyphens/underscores, no path separators.
+# Length is capped: the id becomes "<id>.json" under the tasks dir, and an
+# over-long id made Path.exists() raise OSError(ENAMETOOLONG) -> HTTP 500.
+_TASK_ID_PATTERN = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 
 
 def _validate_task_id(task_id: str) -> bool:
@@ -207,10 +212,20 @@ def save_task(task: Task) -> None:
 
     task_file = tasks_dir / f"{task.id}.json"
 
+    tmp: str | None = None
     try:
-        with open(task_file, "w") as f:
+        fd, tmp = tempfile.mkstemp(dir=tasks_dir, prefix=".tmp-")
+        with os.fdopen(fd, "w") as f:
             json.dump(asdict(task), f, indent=2)
+            # Flush data to disk before the rename: on XFS/btrfs a crash after
+            # os.replace could otherwise leave an empty <id>.json.
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, task_file)
+        fsync_directory(tasks_dir)
     except Exception as e:
+        if tmp is not None:
+            Path(tmp).unlink(missing_ok=True)
         logger.error(f"Error saving task {task.id}: {e}")
         raise
 

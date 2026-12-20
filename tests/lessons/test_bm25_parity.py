@@ -8,11 +8,15 @@ Verifies parity with the CC hook's BM25 gate (gptme-contrib#1371):
 """
 
 import math
+import random
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
 from gptme.lessons.hybrid_matcher import (
+    _BM25_B,
+    _BM25_K1,
     _BM25_MIN_Z,
     _BM25_STANDOUT_FRACTION,
     HybridConfig,
@@ -206,6 +210,56 @@ class TestBm25Score:
         s2 = _bm25_score(["git", "commit"], ["database", "schema"], idx)
         assert s1 > s2
 
+    def test_counter_matches_per_token_reference(self):
+        """A precomputed Counter and a token list score like the per-token loop."""
+        rng = random.Random(0)
+        vocab = [f"w{i}" for i in range(80)]
+        docs = [" ".join(rng.choices(vocab, k=rng.randint(1, 25))) for _ in range(30)]
+        idx = self._index_from_docs(docs)
+        for size in (1, 50, 3000):
+            query = rng.choices([*vocab[:40], "oov1", "oov2"], k=size)
+            for doc in idx["corpus"]:
+                expected = 0.0
+                for term in set(query) & set(doc):
+                    tf, df = doc.count(term), idx["df"][term]
+                    idf = math.log((idx["N"] - df + 0.5) / (df + 0.5) + 1)
+                    norm = _BM25_K1 * (
+                        1 - _BM25_B + _BM25_B * len(doc) / max(idx["avg_dl"], 1)
+                    )
+                    weight = 1 + math.log(query.count(term))
+                    expected += weight * idf * tf * (_BM25_K1 + 1) / (tf + norm)
+                assert _bm25_score(query, doc, idx) == pytest.approx(expected)
+                assert _bm25_score(Counter(query), doc, idx) == pytest.approx(expected)
+
+    def test_term_order_in_lesson_does_not_break_ties(self):
+        """Equal lessons must tie exactly: the z-score gate separates them otherwise."""
+        idx = self._index_from_docs(
+            ["alpha beta gamma delta", "delta gamma beta alpha"]
+        )
+        for counts in ((1, 2, 4, 8), (1, 2, 3, 5), (7, 3, 2, 1), (1, 3, 9, 6)):
+            query = Counter(dict(zip(("alpha", "beta", "gamma", "delta"), counts)))
+            first, second = (_bm25_score(query, doc, idx) for doc in idx["corpus"])
+            assert first == second
+
+    def test_query_is_counted_once_per_match(self, monkeypatch):
+        """Prompt tokens must not be re-scanned for every lesson."""
+        from gptme.lessons import hybrid_matcher
+
+        seen: list[object] = []
+
+        def record(query, doc, index):
+            seen.append(query)
+            return 0.0
+
+        monkeypatch.setattr(hybrid_matcher, "_bm25_score", record)
+        lessons = [make_lesson(f"l{i}", description="git commit") for i in range(3)]
+        make_matcher_no_embedder()._match_with_bm25(
+            lessons, MatchContext(message="git commit git")
+        )
+        assert len(seen) == 3
+        assert all(q is seen[0] for q in seen)
+        assert seen[0] == {"git": 2, "commit": 1}
+
 
 # ---------------------------------------------------------------------------
 # _build_bm25_index
@@ -333,6 +387,16 @@ class TestHybridMatcherBm25Fallback:
         matcher.match(corpus, ctx)
         assert id(matcher._bm25_index) == index_id_first  # same object reused
 
+    def test_bm25_index_rebuilt_when_content_changes_at_same_path(self):
+        """An edited lesson must not keep the scores of its old text."""
+        matcher = make_matcher_no_embedder()
+        ctx = MatchContext(message="git commit amend guard workflow")
+        old = make_lesson("same", description="docker container volume network")
+        new = make_lesson("same", description="git commit amend guard workflow")
+        assert old.path == new.path
+        assert matcher.match([old], ctx) == []
+        assert [r.lesson for r in matcher.match([new], ctx)] == [new]
+
     def test_bm25_index_rebuilt_on_lesson_change(self):
         """Index should rebuild when a different lesson set is passed."""
         corpus = self._make_corpus()
@@ -401,3 +465,111 @@ class TestHybridMatcherBm25Fallback:
         ctx = MatchContext(message="lesson about topic with details")
         results = matcher.match(corpus, ctx)
         assert len(results) <= 5
+
+    def test_short_natural_language_prompt_surfaces_topical_lesson(self):
+        """Short paraphrased prompts (no literal keywords) should match via BM25
+        when >= 3 background lessons share single query words (so the z-gate +
+        raw-floor path actually executes rather than small_corpus bypass)."""
+        corpus = [
+            make_lesson(
+                "browser-verification",
+                title="Browser Verification",
+                description="Verify web frontend CSS changes visually in Chrome before pushing a PR",
+                keywords=["push without browser check"],
+            ),
+            # Background lessons sharing one common word each so bm_n_nonzero >= 4
+            make_lesson(
+                "bg-changes",
+                title="Changelog Formatting",
+                description="Track breaking changes in release notes before tagging",
+                keywords=[],
+            ),
+            make_lesson(
+                "bg-pushing",
+                title="Remote Branch Hygiene",
+                description="Avoid force pushing shared release branches to origin",
+                keywords=[],
+            ),
+            make_lesson(
+                "bg-check",
+                title="Preflight Verification",
+                description="Always check disk quota and clean logs before running backups",
+                keywords=[],
+            ),
+            *[
+                make_lesson(
+                    f"bg-{i}",
+                    title=f"Background Topic {i}",
+                    description=f"unrelated workflow note number {i} covering storage network index",
+                    keywords=[],
+                )
+                for i in range(15)
+            ],
+        ]
+        matcher = make_matcher_no_embedder()
+        ctx = MatchContext(
+            message="How do I visually check my frontend CSS changes in Chrome before pushing?"
+        )
+        results = matcher.match(corpus, ctx)
+        slugs = [r.lesson.path.stem for r in results]
+        assert "browser-verification" in slugs
+        assert "bg-changes" not in slugs
+        assert "bg-pushing" not in slugs
+        assert "bg-check" not in slugs
+
+    def test_small_corpus_bm25_scales_raw_floor_with_idf(self):
+        """A small 3-lesson corpus must still match multi-term on-topic prompts
+        despite lower max IDF than a 100-lesson corpus."""
+        corpus = [
+            make_lesson(
+                "git-commit-format",
+                title="Git Commit Message Format",
+                description="Write conventional git commit message format with clear scopes",
+                keywords=[],
+            ),
+            make_lesson(
+                "docker-builds",
+                title="Docker Cache Layers",
+                description="Order Dockerfile instructions to maximize layer cache hits",
+                keywords=[],
+            ),
+            make_lesson(
+                "sqlite-wal",
+                title="SQLite WAL Mode",
+                description="Enable write-ahead logging for concurrent sqlite readers",
+                keywords=[],
+            ),
+        ]
+        matcher = make_matcher_no_embedder()
+        results = matcher.match(
+            corpus, MatchContext(message="git commit message format")
+        )
+        assert [r.lesson.path.stem for r in results] == ["git-commit-format"]
+
+    def test_long_repeated_offtopic_prompt_does_not_false_inject(self):
+        """Sublinear query-TF + stopword + overlap gating prevent repeated common
+        words in long off-topic prompts from triggering false BM25 injections."""
+        corpus = [
+            make_lesson(
+                "git-safety",
+                title="Shared Checkout Git Safety",
+                description="Never stash or reset in a shared git checkout edited by another session",
+                keywords=["git stash"],
+            ),
+            *[
+                make_lesson(
+                    f"bg-{i}",
+                    title=f"Agent Pattern {i}",
+                    description=f"autonomous agent task selection workflow pattern {i} with checks",
+                    keywords=[],
+                )
+                for i in range(20)
+            ],
+        ]
+        matcher = make_matcher_no_embedder()
+        long_offtopic = (
+            "Write a SQL query joining orders, customers, and shipments with window "
+            "functions for rolling 30-day revenue totals by region and product category. "
+        ) * 15
+        results = matcher.match(corpus, MatchContext(message=long_offtopic))
+        assert results == []

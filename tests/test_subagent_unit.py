@@ -1912,7 +1912,7 @@ class TestSubagentContinue:
 
         class FailingAcpClient:
             def __init__(self, *args, **kwargs):
-                self.last_session_id = None
+                pass
 
             async def __aenter__(self):
                 return self
@@ -1920,8 +1920,10 @@ class TestSubagentContinue:
             async def __aexit__(self, *args):
                 return None
 
-            async def run(self, prompt, cwd=None):
-                self.last_session_id = "session-after-new"
+            async def new_session(self, cwd):
+                return "session-after-new"
+
+            async def prompt(self, session_id, message):
                 raise RuntimeError("prompt failed")
 
         import gptme.acp.client as acp_client
@@ -1951,7 +1953,7 @@ class TestSubagentContinue:
 
         class FailingAcpClient:
             def __init__(self, *args, **kwargs):
-                self.last_session_id = None
+                pass
 
             async def __aenter__(self):
                 return self
@@ -1959,8 +1961,10 @@ class TestSubagentContinue:
             async def __aexit__(self, *args):
                 return None
 
-            async def run(self, prompt, cwd=None):
-                self.last_session_id = "session-own"
+            async def new_session(self, cwd):
+                return "session-own"
+
+            async def prompt(self, session_id, message):
                 raise RuntimeError("own run failed")
 
         import gptme.acp.client as acp_client
@@ -2353,8 +2357,8 @@ class TestSubagentContinue:
         calls: list[tuple] = []
 
         class FakeAcpClient:
-            def __init__(self, *args, on_update=None, **kwargs):
-                self.on_update = on_update
+            def __init__(self, *args, client_factory, **kwargs):
+                self.handler = client_factory()
 
             async def __aenter__(self):
                 return self
@@ -2367,11 +2371,29 @@ class TestSubagentContinue:
 
             async def prompt(self, session_id, message):
                 calls.append(("prompt", session_id, message))
-                chunk = MagicMock(text="Continued result")
-                self.on_update(
+
+                async def send(sid, kind, text, **metadata):
+                    await self.handler.session_update(
+                        sid,
+                        MagicMock(
+                            session_update=kind,
+                            content=MagicMock(type="text", text=text),
+                        ),
+                        **metadata,
+                    )
+
+                # The session banner can arrive after load_session returns.
+                await send(
                     session_id,
-                    MagicMock(type="agent_message_chunk", chunk=chunk),
+                    "agent_message_chunk",
+                    "Resumed session",
+                    gptme_session_open="resumed",
                 )
+                await send("different-session", "agent_message_chunk", "unrelated")
+                await send(session_id, "agent_thought_chunk", "thinking")
+                await send(session_id, "user_message_chunk", message)
+                await send(session_id, "agent_message_chunk", "Continued ")
+                await send(session_id, "agent_message_chunk", "result")
                 return MagicMock(stop_reason="end_turn")
 
         import gptme.acp.client as acp_client
@@ -3783,6 +3805,140 @@ class TestContextWindowValidation:
         assert not sa.thread.is_alive(), "subagent must finish before mocks revert"
         create_thread.assert_called_once()
         assert create_thread.call_args.kwargs["context_window"] == 0
+
+
+class TestLeanContextProfileDefault:
+    """Lean-context profiles default to context_window=0 (gptme/gptme#6483)."""
+
+    def _spawn_and_get_context_window(self, monkeypatch, tmp_path, **kwargs):
+        import importlib
+
+        cli_main = importlib.import_module("gptme.cli.main")
+        exec_mod = importlib.import_module("gptme.tools.subagent.execution")
+        llm_models = importlib.import_module("gptme.llm.models")
+
+        monkeypatch.setattr(cli_main, "get_logdir", lambda name: tmp_path / name)
+        monkeypatch.setattr(llm_models, "get_default_model", lambda: None)
+        monkeypatch.setattr(
+            exec_mod, "get_slot_sem", lambda: __import__("threading").Semaphore(10)
+        )
+        create_thread = MagicMock()
+        monkeypatch.setattr(exec_mod, "_create_subagent_thread", create_thread)
+
+        from gptme.tools.subagent.api import subagent
+        from gptme.tools.subagent.types import _subagents, _subagents_lock
+
+        agent_id = kwargs.pop("agent_id", "lean-test")
+        subagent(agent_id, "do something", **kwargs)
+        with _subagents_lock:
+            sa = next(s for s in _subagents if s.agent_id == agent_id)
+        assert sa.thread is not None
+        sa.thread.join(timeout=5)
+        assert not sa.thread.is_alive(), "subagent must finish before mocks revert"
+        create_thread.assert_called_once()
+        return create_thread.call_args.kwargs["context_window"]
+
+    @pytest.mark.parametrize("profile", ["explorer", "researcher", "verifier"])
+    def test_lean_profiles_default_to_zero(self, monkeypatch, tmp_path, profile):
+        got = self._spawn_and_get_context_window(monkeypatch, tmp_path, profile=profile)
+        assert got == 0
+
+    def test_role_explore_defaults_to_zero(self, monkeypatch, tmp_path):
+        got = self._spawn_and_get_context_window(monkeypatch, tmp_path, role="explore")
+        assert got == 0
+
+    @pytest.mark.parametrize("profile", ["developer", "default", None])
+    def test_other_profiles_keep_full_context(self, monkeypatch, tmp_path, profile):
+        got = self._spawn_and_get_context_window(monkeypatch, tmp_path, profile=profile)
+        assert got is None
+
+    def test_explicit_window_overrides_lean_default(self, monkeypatch, tmp_path):
+        got = self._spawn_and_get_context_window(
+            monkeypatch, tmp_path, profile="explorer", context_window=5
+        )
+        assert got == 5
+
+    def _run_planner_and_get_windows(self, monkeypatch, tmp_path, subtasks, **kwargs):
+        """Run subagent(mode="planner") and return {subtask id: context_window}."""
+        import importlib
+
+        cli_main = importlib.import_module("gptme.cli.main")
+        exec_mod = importlib.import_module("gptme.tools.subagent.execution")
+        llm_models = importlib.import_module("gptme.llm.models")
+        types_mod = importlib.import_module("gptme.tools.subagent.types")
+
+        monkeypatch.setattr(cli_main, "get_logdir", lambda name: tmp_path / name)
+        monkeypatch.setattr(llm_models, "get_default_model", lambda: None)
+        monkeypatch.setattr(
+            exec_mod, "get_slot_sem", lambda: __import__("threading").Semaphore(10)
+        )
+        windows: dict[str, int | None] = {}
+
+        def fake_create_subagent_thread(**kw):
+            windows[kw["agent_id"]] = kw["context_window"]
+
+        monkeypatch.setattr(
+            exec_mod, "_create_subagent_thread", fake_create_subagent_thread
+        )
+
+        from gptme.tools.subagent.api import subagent
+
+        # Sequential: parallel mode launches workers on threads, so `windows`
+        # could be read before they run.
+        kwargs.setdefault("execution_mode", "sequential")
+        subagent("lean-planner", "plan it", mode="planner", subtasks=subtasks, **kwargs)
+        with types_mod._subagents_lock:
+            types_mod._subagents[:] = [
+                s
+                for s in types_mod._subagents
+                if not s.agent_id.startswith("lean-planner")
+            ]
+        return {k.removeprefix("lean-planner-"): v for k, v in windows.items()}
+
+    def test_planner_subtasks_follow_their_own_role(self, monkeypatch, tmp_path):
+        """An unprofiled planner still gives explore subtasks the lean default."""
+        got = self._run_planner_and_get_windows(
+            monkeypatch,
+            tmp_path,
+            [
+                {"id": "e", "description": "look", "role": "explore"},
+                {"id": "i", "description": "build", "role": "implement"},
+            ],
+        )
+        assert got == {"e": 0, "i": None}
+
+    def test_lean_planner_profile_does_not_leak_to_implement_subtask(
+        self, monkeypatch, tmp_path
+    ):
+        """A lean planner profile must not strip workspace from implement children."""
+        got = self._run_planner_and_get_windows(
+            monkeypatch,
+            tmp_path,
+            [{"id": "i", "description": "build", "role": "implement"}],
+            profile="explorer",
+        )
+        assert got == {"i": None}
+
+    def test_planner_explicit_window_applies_to_every_subtask(
+        self, monkeypatch, tmp_path
+    ):
+        got = self._run_planner_and_get_windows(
+            monkeypatch,
+            tmp_path,
+            [{"id": "e", "description": "look", "role": "explore"}],
+            context_window=5,
+        )
+        assert got == {"e": 5}
+
+    def test_non_full_context_mode_is_not_overridden(self, monkeypatch, tmp_path):
+        got = self._spawn_and_get_context_window(
+            monkeypatch,
+            tmp_path,
+            profile="explorer",
+            context_mode="selective",
+            context_include=["agent"],
+        )
+        assert got is None
 
 
 class TestWorkdir:
@@ -6154,15 +6310,15 @@ class TestTokenBudgetTracking:
                 break
 
         class FakeUpdate:
-            type = "agent_message_chunk"
-            chunk = {"text": "ACP completed."}
+            session_update = "agent_message_chunk"
+            content = MagicMock(type="text", text="ACP completed.")
 
         class FakeRunResult:
             stop_reason = "end_turn"
 
         class FakeAcpClient:
-            def __init__(self, *args, on_update=None, **kwargs):
-                self.on_update = on_update
+            def __init__(self, *args, client_factory, **kwargs):
+                self.handler = client_factory()
 
             async def __aenter__(self):
                 return self
@@ -6170,7 +6326,10 @@ class TestTokenBudgetTracking:
             async def __aexit__(self, exc_type, exc, tb):
                 return None
 
-            async def run(self, prompt, cwd=None):
+            async def new_session(self, cwd):
+                return "session-1"
+
+            async def prompt(self, session_id, message):
                 logdir.mkdir(parents=True, exist_ok=True)
                 (logdir / "conversation.jsonl").write_text(
                     json.dumps(
@@ -6187,8 +6346,7 @@ class TestTokenBudgetTracking:
                     )
                     + "\n"
                 )
-                if self.on_update:
-                    self.on_update("session-1", FakeUpdate())
+                await self.handler.session_update("session-1", FakeUpdate())
                 return FakeRunResult()
 
         monkeypatch.setattr(acp_client, "GptmeAcpClient", FakeAcpClient)
@@ -8415,6 +8573,55 @@ class TestProfileToolResolution:
         assert "shell" in names
         assert {"complete", "clarify"} <= names
 
+    def test_session_excluded_profile_tool_not_called_unknown(self, caplog):
+        """A real tool the session allowlist excluded is not reported unknown (#6481)."""
+        import logging
+
+        from gptme.tools import init_tools
+        from gptme.tools.subagent.execution import (
+            _ensure_subagent_signal_tools_loaded,
+            _resolve_profile_tools,
+        )
+
+        init_tools(allowlist=["shell"])
+        _ensure_subagent_signal_tools_loaded()
+        with caplog.at_level(logging.WARNING):
+            names = {t.name for t in _resolve_profile_tools(["read", "shell"], "x")}
+        assert "read" not in names
+        assert "excluded by the session tool allowlist: read" in caplog.text
+        assert "unknown tools: read" not in caplog.text
+
+    def test_unloadable_profile_tool_without_allowlist_stays_unknown(
+        self, caplog, monkeypatch
+    ):
+        """A tool that fails to load with no session allowlist is not "excluded".
+
+        Regression (Greptile P2 on #6484): availability alone put the pattern in
+        the allowlist-excluded warning, sending operators to ``-t`` for a tool
+        that is missing for another reason.
+        """
+        import logging
+
+        from gptme.tools import init_tools
+        from gptme.tools.subagent import execution
+        from gptme.tools.subagent.execution import (
+            _ensure_subagent_signal_tools_loaded,
+            _resolve_profile_tools,
+        )
+
+        init_tools(allowlist=None)
+        _ensure_subagent_signal_tools_loaded()
+        monkeypatch.setattr(execution, "get_session_allowlist", lambda: None)
+
+        def _fail(name, *a, **kw):
+            raise ValueError(name)
+
+        monkeypatch.setattr(execution, "load_tool", _fail)
+        with caplog.at_level(logging.WARNING):
+            _resolve_profile_tools(["read", "shell"], "x")
+        assert "excluded by the session tool allowlist" not in caplog.text
+        assert "unknown tools: read" in caplog.text
+
     def test_file_backed_tool_survives_profile_resolution(self, tmp_path):
         """A tool loaded from an operator-allowed .py file survives resolution.
 
@@ -9443,3 +9650,15 @@ class TestForwardedHistoryExcludesInFlightStep:
         msgs = self._parent()[:3]
         kw = self._run(monkeypatch, msgs, context_mode="fork")
         assert len(kw["fork_messages"]) == len(msgs)
+
+
+@pytest.mark.parametrize(
+    "status", ["success", "failure", "clarification_needed", "blocked_external"]
+)
+def test_completion_message_carries_structured_identity(status):
+    """Clients list subagents from metadata, not by parsing the notice text."""
+    msg = _completion_message("worker-1", status, "done")
+    assert msg.metadata == {
+        "subagent_completion": {"agent_id": "worker-1", "status": status}
+    }
+    assert msg.to_dict()["metadata"]["subagent_completion"]["status"] == status

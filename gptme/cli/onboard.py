@@ -16,6 +16,7 @@ from typing import cast
 import click
 import tomlkit
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
@@ -23,6 +24,7 @@ from rich.table import Table
 from ..config import config_path, get_config, set_config_value
 from ..config.user import (
     USER_CONFIG_SOURCE_LOCAL,
+    InvalidConfigError,
     _config_write_lock,
     _initial_config_data,
     _load_config_doc,
@@ -346,6 +348,18 @@ def _config_sets_non_table_models(path: Path) -> bool:
     return models is not None and not isinstance(models, dict)
 
 
+def _report_still_invalid(error: ValueError) -> None:
+    """Say what is left to fix after the corrupt files moved to their backups."""
+    console.print(
+        f"\n[red]The user config is still invalid: {escape(str(error))}[/red]"
+    )
+    console.print(
+        "Fix that setting and re-run onboarding. "
+        "The moved files are kept in the backups listed above.",
+        markup=False,
+    )
+
+
 def _refuse_non_table_models(path: Path, shadows_main: bool) -> None:
     console.print(f"\n[red]{path} sets `models` to a value that is not a table.[/red]")
     if shadows_main:
@@ -418,19 +432,16 @@ def _create_config(provider: str, model: str | None = None) -> Path | None:
         # corrupt.
         try:
             current, in_local = _current_default_model()
+        except InvalidConfigError as e:
+            # Also a TOMLKitError, but here the surviving config parses and is
+            # not a valid user config. Don't write into it.
+            _report_still_invalid(e)
+            return None
         except tomlkit.exceptions.TOMLKitError:
             current = None
             in_local = False
         except ValueError as e:
-            # A surviving config parses but is not a valid user config (e.g.
-            # ``hooks`` set to a scalar). The corrupt files are already in
-            # their backups; say what is left instead of a traceback.
-            console.print(f"\n[red]The user config is still invalid: {e}[/red]")
-            console.print(
-                "Fix that setting and re-run onboarding. "
-                "The moved files are kept in the backups listed above.",
-                markup=False,
-            )
+            _report_still_invalid(e)
             return None
 
     # config.local.toml overrides config.toml, so update it if it sets one.

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
-import httpx
+import httpx2
 import pytest
 from openai import OpenAI
 from PIL import Image
@@ -32,7 +32,7 @@ M4 = "minimax/minimax-m4"
 M3 = "minimax/minimax-m3"
 LEGACY = "minimax/minimax-m2.7"
 Catalog = list[dict[str, Any]]
-Wire = list[tuple[httpx.Request, dict[str, Any]]]
+Wire = list[tuple[httpx2.Request, dict[str, Any]]]
 
 
 @pytest.fixture
@@ -131,7 +131,7 @@ def wire(
 ) -> Iterator[Wire]:
     captured: Wire = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         body = json.loads(request.content)
         captured.append((request, body))
         if body.get("stream"):
@@ -150,7 +150,7 @@ def wire(
 
             # A real stream ends with a terminal finish_reason chunk; the
             # OpenAI streaming path rejects streams that stop without one.
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 headers={"content-type": "text/event-stream"},
                 text=chunk({"content": "ok"}, None)
@@ -171,7 +171,7 @@ def wire(
                     }
                 ],
             }
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "id": "test",
@@ -197,7 +197,7 @@ def wire(
             return OpenAI(
                 **kwargs,
                 max_retries=0,
-                http_client=httpx.Client(transport=httpx.MockTransport(respond)),
+                http_client=httpx2.Client(transport=httpx2.MockTransport(respond)),
             )
 
         return create

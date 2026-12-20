@@ -75,8 +75,10 @@ def test_write_jsonl_replace_after_inode_check_keeps_written_cursor(
 
     def capture_fstat(fd):
         nonlocal written
-        written = real_fstat(fd)
-        return written
+        info = real_fstat(fd)
+        if not raced:
+            written = info
+        return info
 
     def racing_stat(path, *args, **kwargs):
         nonlocal raced

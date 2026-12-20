@@ -42,7 +42,7 @@ from ._stuck_detect import (  # noqa: F401  (re-exported for import compatibilit
     _turn_fingerprint,
     stuck_detect_hook,
 )
-from .base import ToolSpec, ToolUse
+from .base import Parameter, ToolSpec, ToolUse
 from .shell_validation import is_denylisted
 from .todo import get_incomplete_todos_summary, has_incomplete_todos
 
@@ -445,6 +445,25 @@ def execute_complete(
     )
 
 
+def _record_accepted_stop(manager: "LogManager", outcome: str) -> None:
+    """Record a terminal receipt. Any subsequent user or assistant turn supersedes it."""
+    try:
+        manager.append(
+            Message(
+                "system",
+                "Session stop accepted.",
+                ui_only=True,
+                hide=True,
+                metadata={"session_stop_outcome": outcome},
+            )
+        )
+        manager.write(sync=True)
+    except OSError:
+        # Receipt persistence is best-effort; it must not replace the
+        # accepted stop and let the hook registry resume generation.
+        logger.warning("Could not persist accepted session stop", exc_info=True)
+
+
 def complete_hook(
     messages: list[Message],
     workspace: Path | None = None,
@@ -470,22 +489,38 @@ def complete_hook(
                 for m in current_episode(manager.log.messages)
             )
         ):
-            try:
-                manager.append(
-                    Message(
-                        "system",
-                        "Session stop accepted.",
-                        ui_only=True,
-                        hide=True,
-                        metadata={"session_stop_outcome": exc.outcome or "completed"},
-                    )
-                )
-                manager.write(sync=True)
-            except OSError:
-                # Receipt persistence is best-effort; it must not replace the
-                # accepted stop and let the hook registry resume generation.
-                logger.warning("Could not persist accepted session stop", exc_info=True)
+            _record_accepted_stop(manager, exc.outcome or "completed")
         raise
+
+
+def _owning_manager(
+    messages: "list[Message]", hint: "LogManager | None" = None
+) -> "LogManager | None":
+    """The LogManager that owns *messages*, or None for a bare message list.
+
+    Prepared provider messages can be copies, and the current-log contextvar can
+    be stale, so confirm the last assistant message is in the manager's history.
+    """
+    from ..logmanager import LogManager
+
+    manager = hint or LogManager.get_current_log()
+    last_assistant = next(
+        (m for m in reversed(messages) if m.role == "assistant"), None
+    )
+    if manager is None or last_assistant is None:
+        return None
+    if any(
+        m.role == "assistant" and m.timestamp == last_assistant.timestamp
+        for m in manager.history_log.messages
+    ):
+        return manager
+    return None
+
+
+def _history_messages(
+    messages: "list[Message]", owner: "LogManager | None"
+) -> "list[Message]":
+    return owner.history_log.messages if owner is not None else messages
 
 
 def _complete_hook(
@@ -557,6 +592,33 @@ def _complete_hook(
     tool_uses = list(ToolUse.iter_from_content(last_assistant_msg.content))
     for tool_use in tool_uses:
         if tool_use.tool == "complete":
+            # Persistence budget (--persist): push back while budget remains.
+            # State is read from the full history: the prepared messages can be a
+            # compacted view that lost the anchor and earlier pushbacks.
+            owner = _owning_manager(messages, kwargs.get("manager"))
+            history = _history_messages(messages, owner)
+            episode = current_episode(history)
+            from ..util.persist import (
+                already_pushed_back,
+                count_pushbacks,
+                early_complete_pushback,
+                pushback_marker,
+            )
+
+            # Without an owning log the marker cannot be recorded, so neither the
+            # insist rule nor the cap could ever fire: don't push back at all.
+            # Interactive sessions (including -y, and server/web conversations)
+            # have a human present who expects the session to end.
+            chat = _effective_chat(owner) if owner is not None else None
+            if episode and owner is not None and not (chat and chat.interactive):
+                anchor = history[max(len(history) - len(episode) - 1, 0)].timestamp
+                pushback = early_complete_pushback(episode, anchor)
+                if pushback is not None:
+                    logger.info("Persistence budget remains; pushing back on complete")
+                    if not already_pushed_back(episode):
+                        owner.append(pushback_marker())
+                    yield pushback
+                    return
             # Run completion verification if configured or safely inferred.
             verify_cfg = _select_verify_command(messages, workspace)
             if verify_cfg:
@@ -696,14 +758,18 @@ def _complete_hook(
                 # NOTE: _VERIFY_FAILED_MARKER is NOT suitable here — GENERATION_PRE
                 # hook messages are only added to a generation-time copy of the
                 # message list, never persisted to the log.
+                _verify_episode = current_episode(history)
                 _episode_count = sum(
                     1
-                    for _m in current_episode(messages)
+                    for _m in _verify_episode
                     if _m.role == "system" and _TASK_COMPLETE_MSG in (_m.content or "")
                 )
                 # Subtract 1 to exclude the current attempt's own marker
-                # (already present before GENERATION_PRE fires).
-                prior_attempts = max(0, _episode_count - 1)
+                # (already present before GENERATION_PRE fires), and every
+                # complete that --persist pushed back: it never ran verification.
+                prior_attempts = max(
+                    0, _episode_count - 1 - count_pushbacks(_verify_episode)
+                )
                 if prior_attempts < max_retries:
                     try:
                         result = _run_verify_cmd(
@@ -824,6 +890,17 @@ def _auto_reply_nudge_interactive(
     if tool_uses:
         return  # Has tools, no need to nudge
 
+    from ..hooks import HookType, get_hooks
+    from ..hooks.cut_off_reply import cut_off_reply_hint
+
+    # Defer only when the core hook is actually registered and enabled: a
+    # HOOK_ALLOWLIST config that excludes it must not silence the nudge too.
+    if cut_off_reply_hint(last_assistant_msg) and any(
+        hook.name == "cut_off_reply" and hook.enabled
+        for hook in get_hooks(HookType.LOOP_CONTINUE)
+    ):
+        return  # The core cut_off_reply hook owns cut-off replies (#6382)
+
     # Count existing nudges — only nudge once per think-only sequence
     nudge_count = 0
     for msg in reversed(manager.log.messages):
@@ -875,6 +952,7 @@ def auto_reply_hook(
     interactive: bool,
     prompt_queue: Any,
     no_confirm: bool = False,
+    stop_on_answer: bool = False,
 ) -> Generator[Message | StopPropagation, None, None]:
     """
     Hook that implements auto-reply mechanism for autonomous operation.
@@ -892,6 +970,7 @@ def auto_reply_hook(
         manager: Conversation manager with log and workspace
         interactive: Whether in interactive mode
         prompt_queue: Queue of pending prompts
+        stop_on_answer: Let a plain text answer finish a headless prompt.
         no_confirm: Whether tool confirmations are skipped (--no-confirm / -y mode)
     """
     # In interactive mode without -y, skip (real human conversation)
@@ -920,9 +999,13 @@ def auto_reply_hook(
     if tool_uses:
         return  # Has tools, no need to prompt
 
-    fence_hint = _unparsed_fence_hint(last_assistant_msg.content) or _cut_off_call_hint(
-        last_assistant_msg.content
-    )
+    answer = last_assistant_msg.content
+    if stop_on_answer:
+        from ..context.compress import remove_reasoning
+
+        # Fences in private reasoning are not attempted tool calls.
+        answer = remove_reasoning(answer, drop_unclosed=True)
+    fence_hint = _unparsed_fence_hint(answer) or _cut_off_call_hint(answer)
     # Let ordinary final text reach the drain wait, rather than nudging or
     # exiting first (#5192 item 11). A dropped/cut-off call still needs its
     # corrective nudge: it is not an ordinary final response.
@@ -973,16 +1056,27 @@ def auto_reply_hook(
             quiet=False,
             metadata=_nudge_metadata(),
         )
-    else:
-        logger.warning(
-            "Auto-reply: Assistant message had no tools. Asking for confirmation..."
-        )
-        yield Message(
-            "user",
-            f"<system>No tool call detected in last message. Did you mean to finish? If so, make sure you are completely done and then use the `complete` tool to end the session.{fence_hint}</system>",
-            quiet=False,
-            metadata=_nudge_metadata(),
-        )
+        return
+
+    if stop_on_answer and not fence_hint:
+        # Only skip the nudge. The loop must still drain queued work and run
+        # session-end hooks. Keep explicit completion when verification would run.
+        if (
+            answer.strip()
+            and _select_verify_command(manager.log.messages, manager.workspace) is None
+        ):
+            _record_accepted_stop(manager, "completed")
+            return
+
+    logger.warning(
+        "Auto-reply: Assistant message had no tools. Asking for confirmation..."
+    )
+    yield Message(
+        "user",
+        f"<system>No tool call detected in last message. Did you mean to finish? If so, make sure you are completely done and then use the `complete` tool to end the session.{fence_hint}</system>",
+        quiet=False,
+        metadata=_nudge_metadata(),
+    )
 
 
 def _unparsed_fence_hint(content: str) -> str:
@@ -1140,7 +1234,7 @@ def _session_outcome(manager: "LogManager", messages: "list[Message]") -> str | 
     an interactive caller sees.
     """
     # The acknowledgement precedes verification and cannot prove success.
-    # Only complete_hook's accepted-stop receipt is authoritative.
+    # Only an accepted-stop receipt is authoritative.
     for m in reversed(current_episode(messages)):
         if m.role in ("assistant", "user"):
             break  # A resumed/continued turn invalidates the previous stop.
@@ -1244,7 +1338,7 @@ Make sure you have actually completely finished before calling this tool.
 
 Use only after all requested work is done and committed. Do not call it mid-task or while blocked on something fixable — only call when work is genuinely finished or you have hit a hard blocker requiring human intervention.
 
-Call it in the same message as your final summary. A final message without a tool call is answered with a confirmation prompt, so ending that way costs an extra round trip.
+Call it in the same message as your final summary. By default, a final message without a tool call is answered with a confirmation prompt, so ending that way costs an extra round trip.
 """,
     examples="""
 > User: Everything done, just complete
@@ -1255,6 +1349,19 @@ Call it in the same message as your final summary. A final message without a too
 """,
     execute=execute_complete,
     block_types=["complete"],
+    parameters=[
+        # Read from the child's log by Subagent._read_log(), not by the executor.
+        # Without it a native call has nowhere to put the answer.
+        Parameter(
+            name="result",
+            type="string",
+            description=(
+                "Only when you are a subagent: your full answer for the parent. "
+                "Otherwise omit it and write your summary as normal text."
+            ),
+            required=False,
+        ),
+    ],
     available=True,
     hooks={
         "complete": (

@@ -4,7 +4,9 @@ Tests the pure data logic (Task, status progression, save/load)
 and the Flask API endpoints for task management.
 """
 
+import errno
 import json
+import os
 from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import patch
@@ -338,6 +340,44 @@ class TestTaskPersistence:
             assert loaded is not None
             assert loaded.content == "Updated"
             assert loaded.status == "active"
+
+    def test_save_fsyncs_file_before_rename_and_directory_after(self, tmp_path: Path):
+        """Data must be durable before os.replace, and the rename itself synced."""
+        events: list[str] = []
+        real_fsync = os.fsync
+        real_replace = os.replace
+
+        def fake_fsync(fd: int) -> None:
+            events.append("fsync")
+            # The buffered JSON must already be visible to a second handle:
+            # without f.flush() this reads an empty file.
+            (tmp_file,) = tmp_path.glob(".tmp-*")
+            assert json.loads(tmp_file.read_text())["id"] == "fsync-test"
+            real_fsync(fd)
+
+        def fake_replace(src, dst) -> None:
+            events.append("replace")
+            real_replace(src, dst)
+
+        def fake_fsync_dir(directory: Path) -> None:
+            events.append(f"fsync_dir:{directory}")
+
+        task = Task(
+            id="fsync-test",
+            content="Durable",
+            created_at="2026-01-01T00:00:00Z",
+            status="pending",
+            target_type="stdout",
+        )
+        with (
+            patch("gptme.server.tasks_api.get_tasks_dir", return_value=tmp_path),
+            patch("gptme.server.tasks_api.os.fsync", fake_fsync),
+            patch("gptme.server.tasks_api.os.replace", fake_replace),
+            patch("gptme.server.tasks_api.fsync_directory", fake_fsync_dir),
+        ):
+            save_task(task)
+
+        assert events == ["fsync", "replace", f"fsync_dir:{tmp_path}"]
 
     def test_list_tasks_empty(self, tmp_path: Path):
         with patch("gptme.server.tasks_api.get_tasks_dir", return_value=tmp_path):
@@ -1083,3 +1123,63 @@ class TestTaskIdPathTraversal:
         resp = client.post("/api/v2/tasks/test%00malicious/unarchive")
         assert resp.status_code == 400
         assert resp.json == {"error": "Invalid task_id"}
+
+    @pytest.mark.parametrize("length", [129, 4090, 5000])
+    def test_api_overlong_task_id_is_400_not_500(self, client, length):
+        task_id = "a" * length
+        assert client.get(f"/api/v2/tasks/{task_id}").status_code == 400
+        resp = client.put(f"/api/v2/tasks/{task_id}", json={"content": "x"})
+        assert resp.status_code == 400
+        assert client.post(f"/api/v2/tasks/{task_id}/archive").status_code == 400
+        assert client.post(f"/api/v2/tasks/{task_id}/unarchive").status_code == 400
+
+
+class TestTaskSaveAtomicity:
+    """A failed save must not truncate or delete the previous task file."""
+
+    def _assert_existing_task_survives(self, client, task_id, task_file, previous):
+        # The update failed, but the previously saved task must still be there.
+        assert client.get(f"/api/v2/tasks/{task_id}").status_code == 200
+        ids = [t["id"] for t in client.get("/api/v2/tasks").get_json()["tasks"]]
+        assert task_id in ids
+        assert task_file.read_text() == previous
+
+    def test_failed_update_keeps_previous_task_enospc(
+        self, client, sample_task, tmp_path, monkeypatch
+    ):
+        task_file = tmp_path / f"{sample_task.id}.json"
+        previous = task_file.read_text()
+
+        def dump(obj, fp, *args, **kwargs):
+            fp.write('{\n  "id": ')  # partial output, then the disk fills
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        with monkeypatch.context() as m:
+            m.setattr("gptme.server.tasks_api.json.dump", dump)
+            resp = client.put(
+                f"/api/v2/tasks/{sample_task.id}", json={"content": "edited"}
+            )
+
+        assert resp.status_code == 500
+        self._assert_existing_task_survives(client, sample_task.id, task_file, previous)
+        assert not list(tmp_path.glob(".tmp-*"))
+
+    def test_failed_update_keeps_previous_task_after_serialization_error(
+        self, client, sample_task, tmp_path, monkeypatch
+    ):
+        task_file = tmp_path / f"{sample_task.id}.json"
+        previous = task_file.read_text()
+
+        def dump(obj, fp, *args, **kwargs):
+            fp.write('{\n  "id": ')
+            raise RecursionError("simulated recursion error during serialization")
+
+        with monkeypatch.context() as m:
+            m.setattr("gptme.server.tasks_api.json.dump", dump)
+            resp = client.put(
+                f"/api/v2/tasks/{sample_task.id}", json={"metadata": {"nested": {}}}
+            )
+
+        assert resp.status_code == 500
+        self._assert_existing_task_survives(client, sample_task.id, task_file, previous)
+        assert not list(tmp_path.glob(".tmp-*"))

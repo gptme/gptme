@@ -466,3 +466,39 @@ assert export is run_swebench_evaluation
 assert vars(pkg)["run_swebench_evaluation"] is export
 """)
     assert result.returncode == 0, result.stderr
+
+
+def test_bare_package_import_stays_light():
+    """``import gptme`` runs in every process, including per-command guard hooks."""
+    # -S: site-packages .pth files may import some of these modules themselves.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-S",
+            "-c",
+            "import sys, gptme;"
+            "heavy = {'gptme.lessons', 'subprocess', 'json', 'logging', 'tempfile',"
+            " 'hashlib', 'selectors'};"
+            "print(*sorted(heavy & set(sys.modules)))",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "PYTHONPATH": _REPO_ROOT},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == []
+
+
+def test_selector_env_is_snapshotted_by_bare_import():
+    """A workspace .env loaded after ``import gptme`` must not change the selector."""
+    result = _run_in_checkout(
+        "import os;"
+        "os.environ['GPTME_LESSONS_SELECTOR_COMMAND'] = 'trusted';"
+        "import gptme;"
+        "os.environ['GPTME_LESSONS_SELECTOR_COMMAND'] = 'from-dotenv';"
+        "from gptme.lessons import selector;"
+        "print(selector._selector_env('GPTME_LESSONS_SELECTOR_COMMAND'))"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["trusted"]

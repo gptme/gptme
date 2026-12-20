@@ -57,14 +57,19 @@ def test_editor_windows_path_not_mangled(monkeypatch: pytest.MonkeyPatch):
     # POSIX-mode shlex treats backslashes as escapes and would mangle
     # C:\tools\edit.exe into C:tooledit.exe; on Windows the path must survive.
     monkeypatch.setattr("gptme.util.useredit.os.name", "nt")
-    from gptme.util.useredit import _split_editor
+    from gptme.util.useredit import split_command
 
-    assert _split_editor(r"C:\tools\edit.exe") == [r"C:\tools\edit.exe"]
-    assert _split_editor(r'"C:\tools\edit or something.exe" --wait') == [
+    assert split_command(r"C:\tools\edit.exe") == [r"C:\tools\edit.exe"]
+    assert split_command(r'"C:\tools\edit or something.exe" --wait') == [
         r"C:\tools\edit or something.exe",
         "--wait",
     ]
-    assert _split_editor("code --wait") == ["code", "--wait"]
+    assert split_command(r'C:\tools\agent.exe acp "C:\my project"') == [
+        r"C:\tools\agent.exe",
+        "acp",
+        r"C:\my project",
+    ]
+    assert split_command("code --wait") == ["code", "--wait"]
 
 
 def test_invalid_editor_quoting_cleans_up(
@@ -117,3 +122,73 @@ def test_editor_preserves_trailing_content_cr(monkeypatch: pytest.MonkeyPatch) -
     initial_text = "# Still a comment\r\n# another line\n"
 
     assert edit_text_with_editor(initial_text) == initial_text
+
+
+def test_editor_saved_bom_is_stripped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """An editor that saves UTF-8 with a BOM must not leak U+FEFF into the text."""
+    script = tmp_path / "bom editor.py"
+    script.write_text(
+        "import pathlib, sys\n"
+        "pathlib.Path(sys.argv[1]).write_bytes("
+        "b'\\xef\\xbb\\xbf' + 'edited \u00e9'.encode())\n"
+    )
+    monkeypatch.setenv("EDITOR", shlex.join([sys.executable, str(script)]))
+
+    assert edit_text_with_editor("before") == "edited \u00e9"
+
+
+def test_editor_saved_locale_code_page_is_read_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An editor configured for the legacy locale code page keeps the edit.
+
+    The temp file is deleted in the finally block, so a decode error here
+    would destroy the user's whole edit.
+    """
+    import locale
+
+    script = tmp_path / "cp1252 editor.py"
+    script.write_text(
+        "import pathlib, sys\n"
+        "pathlib.Path(sys.argv[1]).write_bytes('caf\u00e9'.encode('cp1252'))\n"
+    )
+    monkeypatch.setenv("EDITOR", shlex.join([sys.executable, str(script)]))
+    monkeypatch.setattr(
+        locale, "getpreferredencoding", lambda do_setlocale=True: "cp1252"
+    )
+
+    assert edit_text_with_editor("before") == "caf\u00e9"
+
+
+def test_non_utf8_editor_output_keeps_edit_on_utf8_locale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A UTF-8 locale must not delete the user's edit when the editor saves latin-1.
+
+    The utf-8-sig read fails on b"caf\\xe9"; the locale fallback then decodes with
+    UTF-8 too, so it failed again, and the finally block removed the temp file.
+    Refuse to return corrupted text and retain the original bytes for recovery.
+    """
+    from gptme.util import useredit
+
+    script = tmp_path / "latin1 editor.py"
+    monkeypatch.setenv("EDITOR", shlex.join([sys.executable, str(script)]))
+    monkeypatch.setattr(
+        useredit.locale, "getpreferredencoding", lambda *a, **k: "utf-8"
+    )
+
+    recorded = tmp_path / "edited-path.txt"
+    script.write_text(
+        "import pathlib, sys\n"
+        "pathlib.Path(sys.argv[1]).write_bytes(b'caf\\xe9')\n"
+        f"pathlib.Path({str(recorded)!r}).write_text(sys.argv[1])\n"
+    )
+    try:
+        with pytest.raises(RuntimeError, match="preserved") as exc:
+            edit_text_with_editor("before")
+        preserved = Path(recorded.read_text())
+        assert str(preserved) in str(exc.value)
+        assert preserved.read_bytes() == b"caf\xe9"
+    finally:
+        if recorded.exists():
+            Path(recorded.read_text()).unlink(missing_ok=True)

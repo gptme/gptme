@@ -40,10 +40,11 @@ function ssrDev(): Plugin {
   };
 }
 
-export default defineConfig({
-  appType: "custom",
+export default defineConfig(({ isPreview }) => ({
+  // Resolve directory indexes in the prerendered build. Dev has its own SSR middleware.
+  appType: isPreview ? "mpa" : "custom",
   plugins: [tailwindcss(), ssrDev()],
   oxc: {
     jsx: { runtime: "automatic" },
   },
-});
+}));
