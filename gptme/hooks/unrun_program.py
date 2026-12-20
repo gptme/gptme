@@ -119,7 +119,13 @@ def _started(results: list[Message]) -> bool:
     return not any(
         (m.metadata or {}).get("tool_status") == "denied"
         or m.content.startswith((TOOL_DENIAL_PREFIX, POLICY_BLOCK_MARKER))
-        or re.search(r"^Return code: [1-9]", m.content, re.MULTILINE)
+        # shell exit status, an ipython cell that raised, a kernel that died
+        or re.search(
+            r"^(?:Return code: [1-9]|Exception during execution on line \d+:"
+            r"|Process exited with code [1-9])",
+            m.content,
+            re.MULTILINE,
+        )
         for m in results
     )
 

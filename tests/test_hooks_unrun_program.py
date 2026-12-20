@@ -201,6 +201,28 @@ def test_terminal_run_through_ipython_counts():
     assert not _run(*spawn, *_step("pytest -q"))
 
 
+@pytest.mark.parametrize(
+    "result",
+    [
+        (
+            "Executed code block.\n\nException during execution on line 2:\n"
+            "  FileNotFoundError: [Errno 2] No such file or directory: 'viewer.py'"
+        ),
+        "Executed code block (kernel).\n\nProcess exited with code 1\n",
+    ],
+)
+def test_failed_ipython_terminal_cell_does_not_silence(result):
+    set_tool_format("markdown")
+    spawn = [
+        Message(
+            "assistant",
+            "Driving it.\n\n```ipython\nimport pexpect\nchild = pexpect.spawn('python viewer.py')\n```",
+        ),
+        Message("system", result),
+    ]
+    assert _run(*spawn, *_step("pytest -q"))
+
+
 def test_registered_by_default(monkeypatch):
     from types import SimpleNamespace
 
