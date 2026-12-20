@@ -3,9 +3,14 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def load_spa_redirect_sources(redirects_path: Path) -> list[str]:
@@ -30,7 +35,35 @@ def probe_path_for_redirect_source(source: str) -> str:
     return source
 
 
-def verify_deep_links(base_url: str, redirects_path: Path, timeout: float) -> list[str]:
+def probe_deep_link(url: str, timeout: float) -> tuple[str | None, bool]:
+    """Probe one URL; return (failure message or None, whether it may be transient)."""
+    request = Request(
+        url,
+        headers={"User-Agent": "gptme-webui-deep-link-smoke/1.0"},
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            status = response.getcode()
+            content_type = response.headers.get("Content-Type", "")
+    except HTTPError as exc:
+        # 5xx right after `pages deploy` is edge propagation, not a missing rule.
+        return f"HTTP {exc.code}", exc.code >= 500
+    except URLError as exc:
+        return str(exc.reason), True
+
+    if status != 200 or "text/html" not in content_type.lower():
+        return f"expected 200 text/html, got {status} {content_type!r}", False
+    return None, False
+
+
+def verify_deep_links(
+    base_url: str,
+    redirects_path: Path,
+    timeout: float,
+    attempts: int = 4,
+    retry_delay: float = 5.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[str]:
     failures: list[str] = []
     sources = load_spa_redirect_sources(redirects_path)
     probe_paths = sorted({probe_path_for_redirect_source(source) for source in sources})
@@ -38,25 +71,22 @@ def verify_deep_links(base_url: str, redirects_path: Path, timeout: float) -> li
 
     for probe_path in probe_paths:
         url = f"{normalized_base}{probe_path}"
-        request = Request(
-            url,
-            headers={"User-Agent": "gptme-webui-deep-link-smoke/1.0"},
-        )
-        try:
-            with urlopen(request, timeout=timeout) as response:
-                status = response.getcode()
-                content_type = response.headers.get("Content-Type", "")
-        except HTTPError as exc:
-            failures.append(f"{probe_path}: HTTP {exc.code}")
-            continue
-        except URLError as exc:
-            failures.append(f"{probe_path}: {exc.reason}")
-            continue
-
-        if status != 200 or "text/html" not in content_type.lower():
-            failures.append(
-                f"{probe_path}: expected 200 text/html, got {status} {content_type!r}"
+        delay = retry_delay
+        for attempt in range(1, attempts + 1):
+            failure, transient = probe_deep_link(url, timeout)
+            if failure is None:
+                break
+            if not transient or attempt == attempts:
+                suffix = f" (after {attempt} attempts)" if attempt > 1 else ""
+                failures.append(f"{probe_path}: {failure}{suffix}")
+                break
+            print(
+                f"RETRY {probe_path}: {failure}; attempt {attempt}/{attempts}, "
+                f"waiting {delay:g}s",
+                file=sys.stderr,
             )
+            sleep(delay)
+            delay *= 2
 
     return failures
 
@@ -82,12 +112,30 @@ def parse_args() -> argparse.Namespace:
         default=20.0,
         help="Per-request timeout in seconds.",
     )
+    parser.add_argument(
+        "--attempts",
+        type=int,
+        default=4,
+        help="Attempts per route when it returns 5xx or a network error.",
+    )
+    parser.add_argument(
+        "--retry-delay",
+        type=float,
+        default=5.0,
+        help="Seconds before the first retry; doubles after each retry.",
+    )
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
-    failures = verify_deep_links(args.base_url, args.redirects_path, args.timeout)
+    failures = verify_deep_links(
+        args.base_url,
+        args.redirects_path,
+        args.timeout,
+        attempts=args.attempts,
+        retry_delay=args.retry_delay,
+    )
     if failures:
         for failure in failures:
             print(f"FAIL {failure}", file=sys.stderr)
