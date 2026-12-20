@@ -382,6 +382,11 @@ def test_deepseek_v41_aliases_share_current_capabilities():
     openrouter = get_model("openrouter/deepseek/deepseek-v4-flash")
     assert openrouter.context == 1_048_576
     assert openrouter.max_output == 384_000
+    assert openrouter.supports_vision
+
+    flash = get_model("openrouter/deepseek/deepseek-v4.1-flash")
+    assert flash.supports_vision
+    assert flash.max_output == 384_000
 
 
 def test_recommended_models_resolve_via_get_model():
