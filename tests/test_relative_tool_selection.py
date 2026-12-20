@@ -12,7 +12,14 @@ from gptme.commands.base import CommandContext
 from gptme.commands.llm import cmd_tools
 from gptme.config import ChatConfig, get_config, setup_config_from_cli
 from gptme.message import Message
-from gptme.tools import clear_tools, get_toolchain, init_tools, relative_tool_selector
+from gptme.tools import (
+    clear_tools,
+    get_toolchain,
+    get_tools,
+    init_tools,
+    relative_tool_selector,
+)
+from gptme.tools._allowlist import canonicalize_relative_spec
 from gptme.tools.base import ToolSpec
 
 NEW_DEFAULT = "new_default_tool"
@@ -84,6 +91,18 @@ def test_relative_selector_shape():
     assert relative_tool_selector([]) is None
     assert relative_tool_selector(None) is None
     assert relative_tool_selector(["+read", "shell"]) is None
+
+
+def test_canonicalize_relative_spec_paths(tmp_path, monkeypatch):
+    tool_file = tmp_path / "custom_rel.py"
+    tool_file.write_text("# placeholder\n")
+    monkeypatch.chdir(tmp_path)
+    assert canonicalize_relative_spec("+read") == "+read"
+    assert canonicalize_relative_spec("+./custom_rel.py") == f"+{tool_file.resolve()}"
+    assert (
+        canonicalize_relative_spec(f"+read,{tool_file}")
+        == f"+read,{tool_file.resolve()}"
+    )
 
 
 def test_plus_read_persists_and_picks_up_new_default(tmp_path):
@@ -210,6 +229,46 @@ def test_custom_tool_path_relative_spec(tmp_path):
     assert ChatConfig.from_logdir(tmp_path / "logs").tools == [spec]
 
 
+def test_custom_tool_path_relative_spec_is_cwd_independent(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    tool_file = work / "custom_rel.py"
+    tool_file.write_text(
+        "from gptme.tools.base import ToolSpec\n"
+        'tool = ToolSpec(name="custom_rel", desc="custom")\n'
+    )
+    monkeypatch.chdir(work)
+    first = _setup(tmp_path, "+./custom_rel.py", True)
+    assert first.chat
+    saved = ChatConfig.from_logdir(tmp_path / "logs")
+    assert saved.tools == [f"+{tool_file.resolve()}"]
+
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.chdir(other)
+    clear_tools()
+    resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    loaded = [t.name for t in init_tools(resumed.chat.tools, interactive=True)]
+    assert "custom_rel" in loaded
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == [
+        f"+{tool_file.resolve()}"
+    ]
+
+
+def test_later_save_keeps_relative_spec(tmp_path):
+    first = _setup(tmp_path, "+read", True)
+    assert first.chat
+    assert first.chat._relative_tool_spec == "+read"
+    assert "read" in (first.chat.tools or [])
+    first.chat.name = "named"
+    first.chat.save()
+    saved = ChatConfig.from_logdir(tmp_path / "logs")
+    assert saved.tools == ["+read"]
+    assert saved.name == "named"
+    assert not saved.implicit_watch
+
+
 def test_init_tools_expands_relative_selector():
     loaded = [t.name for t in init_tools(["+read"], interactive=False)]
     defaults = [t.name for t in get_toolchain(None)]
@@ -225,6 +284,31 @@ def test_init_tools_relative_respects_interactive_watch():
     clear_tools()
     noninteractive = [t.name for t in init_tools(["+read"], interactive=False)]
     assert "watch" not in noninteractive
+
+
+def test_init_tools_relative_include_mcp_false_skips_mcp(monkeypatch):
+    calls: list[object] = []
+
+    def fake_create(config: object) -> list:
+        calls.append(config)
+        return []
+
+    monkeypatch.setattr("gptme.tools.mcp_adapter.create_mcp_tools", fake_create)
+    clear_tools()
+    loaded = init_tools(["+read"], include_mcp=False, interactive=False)
+    assert calls == []
+    assert "read" in [t.name for t in loaded]
+    assert "read" in [t.name for t in get_tools()]
+
+
+def test_init_tools_parses_tool_allowlist_env_mixed(monkeypatch):
+    monkeypatch.setenv("TOOL_ALLOWLIST", "+read,save")
+    get_config().chat = None
+    clear_tools()
+    loaded = [t.name for t in init_tools(interactive=False)]
+    assert "read" in loaded
+    assert "save" in loaded
+    assert "shell" in loaded
 
 
 def test_cmd_tools_load_replaces_relative_selector(tmp_path):
@@ -266,3 +350,40 @@ def test_cmd_tools_load_replaces_relative_selector(tmp_path):
     assert resumed.chat
     assert resumed.chat.tools == ["shell", "read", "python"]
     assert NEW_DEFAULT not in (resumed.chat.tools or [])
+
+
+def test_cmd_tools_load_keeps_implicit_watch_on_defaults(tmp_path):
+    logdir = tmp_path / "logs"
+    ChatConfig(
+        _logdir=logdir,
+        tools=["shell", "save", "watch"],
+        implicit_watch=True,
+    ).save()
+    assert ChatConfig.from_logdir(logdir).implicit_watch
+
+    manager = MagicMock()
+    manager.log = MagicMock()
+    manager.log.messages = [Message("user", "hello")]
+    manager.logdir = logdir
+    ctx = CommandContext(
+        args=["load", "python"], full_args="load python", manager=manager
+    )
+    replacement = Message("system", "replacement")
+    model_meta = MagicMock(full="provider/model")
+
+    with (
+        patch("gptme.llm.models.get_default_model", return_value=model_meta),
+        patch("gptme.commands.llm._replacement_prompt", return_value=[replacement]),
+        patch("gptme.tools.load_tool") as load_tool,
+        patch("gptme.tools.get_tools") as get_tools_mock,
+    ):
+        load_tool.return_value = ToolSpec(name="python", desc="python")
+        get_tools_mock.return_value = [
+            ToolSpec(name="shell", desc="shell"),
+            ToolSpec(name="python", desc="python"),
+        ]
+        list(cmd_tools(ctx) or [])
+
+    saved = ChatConfig.from_logdir(logdir)
+    assert saved.tools == ["shell", "python"]
+    assert saved.implicit_watch

@@ -5,7 +5,6 @@ resolving precedence between CLI args, saved configs, env vars, and defaults.
 """
 
 import logging
-from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -14,9 +13,11 @@ from ..context.config import parse_context_budget
 from ..tools import get_available_tools, get_toolchain, resolve_tool_allowlist_spec
 from ..tools._allowlist import (
     TOOL_PRESETS,
+    canonicalize_relative_spec,
     expand_tool_allowlist_presets,
     is_hint_pattern,
     matching_allowlist_tools,
+    parse_tool_specs,
     relative_tool_selector,
     tool_allowlist_deferral,
 )
@@ -131,60 +132,6 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
             )
 
     return list(dict.fromkeys(normalized))
-
-
-def parse_tool_specs(specs: Iterable[str]) -> str | None:
-    """Parse ``--tools`` / ``TOOL_ALLOWLIST`` values into the internal spec string.
-
-    Each spec may itself be comma-separated. Returns ``None`` (use defaults),
-    ``""`` (``none``: disable all tools), ``"+a,b"`` (add to defaults),
-    ``"-a,b"`` (remove from defaults) or ``"a,b"`` (exact list). Every name in
-    ``+``/``-`` mode carries its own prefix, which is stripped here.
-
-    Raises:
-        ValueError: on ``none`` combined with other tools, mixed ``+``/``-``
-            syntax, or bare names mixed with ``-`` exclusions.
-    """
-    tools_list = [t.strip() for spec in specs for t in spec.split(",") if t.strip()]
-
-    if any(
-        t.startswith(("+", "-")) and t[1:].strip().lower() == "none" for t in tools_list
-    ):
-        raise ValueError("'none' must be used alone without a '+' or '-' prefix")
-
-    if any(t.lower() == "none" for t in tools_list):
-        non_none = [t for t in tools_list if t.lower() != "none"]
-        if non_none:
-            raise ValueError(
-                f"Cannot combine 'none' with other tools: {', '.join(non_none)}"
-            )
-        return ""
-
-    additive_mode = any(t.startswith("+") for t in tools_list)
-    exclusion_mode = any(t.startswith("-") for t in tools_list)
-    if additive_mode and exclusion_mode:
-        raise ValueError(
-            "Cannot mix '+tool' (additive) and '-tool' (exclusion) syntax. "
-            "Use one or the other."
-        )
-
-    if additive_mode:
-        additional_tools = [t for t in (t.removeprefix("+") for t in tools_list) if t]
-        # Just '+' means use defaults
-        return "+" + ",".join(additional_tools) if additional_tools else None
-
-    if exclusion_mode:
-        # Bare tool names mixed with '-' exclusion tools is ambiguous
-        bare_tools = [t for t in tools_list if not t.startswith("-")]
-        if bare_tools:
-            raise ValueError(
-                f"Cannot mix bare tool names ({', '.join(bare_tools)}) with '-tool' exclusion syntax. "
-                "Prefix all tools with '-' to exclude them."
-            )
-        excluded_tools = [t for t in (t.removeprefix("-") for t in tools_list) if t]
-        return "-" + ",".join(excluded_tools) if excluded_tools else None
-
-    return ",".join(tools_list) if tools_list else None
 
 
 def setup_config_from_cli(
@@ -316,7 +263,7 @@ def setup_config_from_cli(
             allowlist_spec, interactive=interactive
         )
         if allowlist_spec.startswith(("+", "-")):
-            persist_relative_spec = allowlist_spec
+            persist_relative_spec = canonicalize_relative_spec(allowlist_spec)
     elif saved_tools is not None:
         # When resuming, use saved conversation tools unless CLI override provided.
         # Copy: the non-interactive 'complete' append below must not mutate
@@ -434,6 +381,9 @@ def setup_config_from_cli(
     ):
         config.chat.tools = _normalize_tool_allowlist(resolved_tool_allowlist)
     config.chat.implicit_watch = implicit_watch
+    # Persist hint for later save() of this live object (auto-naming, etc.).
+    # Underscore field is excluded from toml; disk ``tools`` remains the store.
+    config.chat._relative_tool_spec = persist_relative_spec
 
     if tool_format is None and ("chat", "tool_format") in config.chat._preserved:
         # The saved format is unknown to this version. The resolved runtime
@@ -461,6 +411,7 @@ def setup_config_from_cli(
             persist_chat,
             tools=[persist_relative_spec],
             implicit_watch=False,
+            _relative_tool_spec=persist_relative_spec,
         )
     persist_chat.save()
     # save() retires preservation for concrete replacements. Resume writes a

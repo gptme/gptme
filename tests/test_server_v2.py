@@ -3955,6 +3955,43 @@ def test_v2_chat_config_patch_freezes_relative_tool_selector(client: FlaskClient
     assert not any(name.startswith(("+", "-")) for name in saved.tools)
 
 
+def test_v2_create_freezes_relative_tool_selector(client: FlaskClient):
+    """PUT create with ``["+read"]`` must save resolved names, not the selector."""
+    from gptme.dirs import get_logs_dir
+
+    convname = f"test-server-v2-{random.randint(0, 1000000)}"
+    response = client.put(
+        f"/api/v2/conversations/{convname}",
+        json={
+            "prompt": "You are an AI assistant for testing.",
+            "config": {"chat": {"tools": ["+read"]}},
+        },
+    )
+    assert response.status_code == 200, response.get_json()
+    saved = ChatConfig.from_logdir(get_logs_dir() / convname)
+    assert saved.tools is not None
+    assert saved.tools != ["+read"]
+    assert "read" in saved.tools
+    assert not any(name.startswith(("+", "-")) for name in saved.tools)
+
+
+def test_v2_chat_config_patch_freezes_relative_hint_pattern(client: FlaskClient):
+    """PATCH ``+hint:read-only`` must save names, not the hint text."""
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    response = client.patch(
+        f"/api/v2/conversations/{conversation_id}/config",
+        json={"chat": {"tools": ["+hint:read-only"]}},
+    )
+    assert response.status_code == 200, response.get_json()
+    saved = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
+    assert saved.tools is not None
+    assert not any(name.startswith(("+", "-")) for name in saved.tools)
+    assert not any(name.startswith("hint:") for name in saved.tools)
+    assert "read" in saved.tools
+
+
 def test_v2_chat_config_system_prompt_roundtrip_and_clear(client: FlaskClient):
     """Config PATCH should persist, apply, and clear a conversation-local system prompt."""
     conversation_id = create_conversation(client)["conversation_id"]

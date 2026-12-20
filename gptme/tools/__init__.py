@@ -19,11 +19,13 @@ from ..util.terminal import terminal_state_title
 from ._allowlist import (
     TOOL_PRESETS,
     allowlist_contains_glob,
+    canonicalize_relative_spec,
     expand_tool_allowlist_presets,
     is_hint_pattern,
     is_mcp_allowlist_entry,
     is_tool_file_path,
     matching_allowlist_tools,
+    parse_tool_specs,
     relative_tool_selector,
     tool_matches_allowlist,
 )
@@ -586,6 +588,7 @@ def resolve_tool_allowlist_spec(
     spec: str,
     *,
     interactive: bool,
+    include_mcp: bool = True,
 ) -> tuple[list[str], bool]:
     """Expand a ``--tools`` / saved relative spec into concrete names.
 
@@ -599,13 +602,15 @@ def resolve_tool_allowlist_spec(
         additional_tools = [
             tool.strip() for tool in spec[1:].split(",") if tool.strip()
         ]
-        default_tools = [tool.name for tool in get_toolchain(None)]
+        default_tools = [
+            tool.name for tool in get_toolchain(None, include_mcp=include_mcp)
+        ]
         resolved = default_tools.copy()
         for tool in additional_tools:
             if tool not in resolved:
                 resolved.append(tool)
         if interactive:
-            extra = interactive_default_tools(resolved)
+            extra = interactive_default_tools(resolved, include_mcp=include_mcp)
             implicit_watch = "watch" in extra
             resolved += extra
         return resolved, implicit_watch
@@ -618,9 +623,13 @@ def resolve_tool_allowlist_spec(
                 f"Presets select an exclusive tool boundary — use "
                 f"'--tools {preset_exclusions[0]}' to select one."
             )
-        default_tools = [tool.name for tool in get_toolchain(None)]
+        default_tools = [
+            tool.name for tool in get_toolchain(None, include_mcp=include_mcp)
+        ]
         interactive_tools = (
-            interactive_default_tools(default_tools) if interactive else []
+            interactive_default_tools(default_tools, include_mcp=include_mcp)
+            if interactive
+            else []
         )
         non_default = [
             t
@@ -636,7 +645,7 @@ def resolve_tool_allowlist_spec(
         if interactive:
             extra = [
                 tool
-                for tool in interactive_default_tools(resolved)
+                for tool in interactive_default_tools(resolved, include_mcp=include_mcp)
                 if tool not in excluded_tools
             ]
             implicit_watch = "watch" in extra
@@ -645,6 +654,42 @@ def resolve_tool_allowlist_spec(
     if spec == "":
         return [], False
     return [tool.strip() for tool in spec.split(",") if tool.strip()], False
+
+
+def freeze_tool_allowlist_to_names(
+    allowlist: list[str] | None,
+    *,
+    interactive: bool,
+    include_mcp: bool = True,
+) -> list[str] | None:
+    """Resolve relative specs, presets, globs, and hints to concrete names.
+
+    Server persist uses this so a stored selection cannot widen later.
+    File-path entries become absolute paths. ``None`` stays ``None``.
+    """
+    if allowlist is None:
+        return None
+    if spec := relative_tool_selector(allowlist):
+        spec = canonicalize_relative_spec(spec)
+        allowlist, _ = resolve_tool_allowlist_spec(
+            spec, interactive=interactive, include_mcp=include_mcp
+        )
+    expanded: list[str] = []
+    named = [item for item in allowlist if not is_tool_file_path(item)]
+    tools = get_toolchain(named, strict=False, include_mcp=include_mcp) if named else []
+    named_set = set(named)
+    for item in allowlist:
+        if is_tool_file_path(item):
+            expanded.append(str(Path(item).expanduser().resolve()))
+            continue
+        if item not in named_set:
+            continue
+        matched = matching_allowlist_tools(item, tools)
+        if matched:
+            expanded.extend(tool.name for tool in matched)
+        elif not is_hint_pattern(item) and not any(char in item for char in "*?["):
+            expanded.append(item)
+    return list(dict.fromkeys(expanded))
 
 
 def init_tools(
@@ -687,8 +732,29 @@ def init_tools(
         if allowlist is None:
             env_allowlist = config.get_env("TOOL_ALLOWLIST")
             if env_allowlist:
-                allowlist = env_allowlist.split(",")
-            elif config.chat and config.chat.tools is not None:
+                if not any(token.strip() for token in env_allowlist.split(",")):
+                    allowlist = []
+                else:
+                    try:
+                        spec = parse_tool_specs([env_allowlist])
+                    except ValueError as e:
+                        logger.warning(
+                            "Ignoring invalid TOOL_ALLOWLIST %r: %s",
+                            env_allowlist,
+                            e,
+                        )
+                        spec = None
+                    if spec is None:
+                        allowlist = None
+                    elif spec == "":
+                        allowlist = []
+                    elif spec.startswith(("+", "-")):
+                        allowlist = [spec]
+                    else:
+                        allowlist = [
+                            tool.strip() for tool in spec.split(",") if tool.strip()
+                        ]
+            if allowlist is None and config.chat and config.chat.tools is not None:
                 allowlist = config.chat.tools
 
         # `complete` ends a turn, so it belongs to autonomous sessions only. The
@@ -705,7 +771,9 @@ def init_tools(
         # it before partitioning so ``+./tool.py`` is defaults plus the path.
         if spec := relative_tool_selector(allowlist):
             allowlist, _ = resolve_tool_allowlist_spec(
-                spec, interactive=frontend_interactive
+                spec,
+                interactive=frontend_interactive,
+                include_mcp=include_mcp,
             )
 
         allowlist = expand_tool_allowlist_presets(allowlist)
