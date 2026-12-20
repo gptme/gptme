@@ -22744,7 +22744,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 357,210 source lines · 530,605 test lines · generated 2026-12-20T10:14:00+00:00
+Profile: **monorepo** · 357,210 source lines · 530,605 test lines · generated 2026-12-20T10:45:51+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22754,7 +22754,7 @@ Counts exclude prose and configuration files.
 |---:|---|---|---:|
 | 6,143 | `gptme/server/api_v2.py` | Server | 59 |
 | 5,925 | `gptme/tui/app.py` | Core | 68 |
-| 4,415 | `gptme/tools/shell.py` | Tools | 41 |
+| 4,415 | `gptme/tools/shell.py` | Tools | 40 |
 | 4,075 | `gptme/server/session_step.py` | Server | 74 |
 | 3,729 | `gptme/logmanager/manager.py` | Core | 60 |
 | 3,696 | `gptme/llm/llm_openai.py` | LLM | 51 |
@@ -22762,11 +22762,11 @@ Counts exclude prose and configuration files.
 | 3,108 | `gptme/tools/subagent/api.py` | Tools | 40 |
 | 2,967 | `gptme/tools/computer.py` | Tools | 4 |
 | 2,793 | `gptme/cli/doctor.py` | Core | 18 |
-| 2,651 | `gptme/tools/shell_background.py` | Tools | 25 |
+| 2,651 | `gptme/tools/shell_background.py` | Tools | 24 |
 | 2,638 | `gptme/acp/agent.py` | Core | 20 |
 | 2,385 | `gptme/tools/subagent/execution.py` | Tools | 35 |
 | 2,311 | `gptme/llm/llm_anthropic.py` | LLM | 36 |
-| 2,307 | `gptme/cli/util.py` | Core | 23 |
+| 2,307 | `gptme/cli/util.py` | Core | 22 |
 
 # Over threshold
 
@@ -22781,14 +22781,14 @@ Counts exclude prose and configuration files.
 | 47583 | 6,143 | 59 | `gptme/server/api_v2.py` |
 | 35291 | 4,075 | 74 | `gptme/server/session_step.py` |
 | 29124 | 3,729 | 60 | `gptme/logmanager/manager.py` |
-| 28612 | 4,415 | 41 | `gptme/tools/shell.py` |
+| 28270 | 4,415 | 40 | `gptme/tools/shell.py` |
 | 26652 | 3,696 | 51 | `gptme/llm/llm_openai.py` |
 | 19901 | 3,108 | 40 | `gptme/tools/subagent/api.py` |
 | 19135 | 3,331 | 32 | `webui/src/utils/api.ts` |
 | 14310 | 2,385 | 35 | `gptme/tools/subagent/execution.py` |
 | 14135 | 1,999 | 49 | `gptme/server/api_v2_sessions.py` |
 | 14057 | 2,311 | 36 | `gptme/llm/llm_anthropic.py` |
-| 13518 | 2,651 | 25 | `gptme/tools/shell_background.py` |
+| 13255 | 2,651 | 24 | `gptme/tools/shell_background.py` |
 | 12636 | 1,998 | 39 | `gptme/chat.py` |
 | 12174 | 2,793 | 18 | `gptme/cli/doctor.py` |
 | 12089 | 2,638 | 20 | `gptme/acp/agent.py` |
