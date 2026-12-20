@@ -230,3 +230,22 @@ it('forwards tool state, running calls and their completion', async () => {
     { type: 'TOOL_COMPLETE', toolId: 'auto', convId: 'c1' },
   ]);
 });
+
+it('does not open a stream for an attach whose panel port already closed', async () => {
+  const fromPanel = hook();
+  const closePanel = hook();
+  onConnect.listeners[0]({
+    name: 'gptme-stream',
+    onDisconnect: closePanel,
+    onMessage: fromPanel,
+    postMessage: () => {},
+  });
+  const before = requests.filter((r) => r.url.endsWith('/events')).length;
+
+  // The panel replaced this port (a send) before the worker finished starting the attach.
+  fromPanel.listeners[0]({ type: 'ATTACH', convId: 'c-closed' });
+  closePanel.listeners[0]();
+  await tick();
+
+  expect(requests.filter((r) => r.url.endsWith('/events')).length).toBe(before);
+});

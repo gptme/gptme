@@ -274,8 +274,10 @@ chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'gptme-stream') return;
 
   let convId: string | null = null;
+  let closed = false;
 
   port.onDisconnect.addListener(() => {
+    closed = true;
     if (convId && activeStreams.get(convId)?.port === port) {
       stopActiveStream(convId);
     }
@@ -309,6 +311,9 @@ chrome.runtime.onConnect.addListener((port) => {
 
       try {
         const cl = await getClient();
+        // A send may already have taken over this conversation while we waited, and
+        // its stream is not ours to cancel.
+        if (attach && closed) return;
         if (!attach) {
           await cl.postMessage(currentConvId, content);
           await chrome.storage.session.set({
