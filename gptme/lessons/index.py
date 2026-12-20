@@ -771,7 +771,7 @@ class LessonIndex:
 
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as e:
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
             logger.warning(f"Failed to read skill manifest {manifest_path}: {e}")
             return [], set()
 
