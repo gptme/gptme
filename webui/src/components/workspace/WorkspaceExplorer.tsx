@@ -53,6 +53,18 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
   // Bumped by external navigation so it lists again even when root and path are unchanged.
   const [navigationCount, setNavigationCount] = useState(0);
 
+  // When the panel moves to another conversation, forget what was opened from elsewhere.
+  // Otherwise returning to the first conversation would browse the old source again or
+  // select a file nobody asked for. Declared before the navigation effect, so a navigation
+  // arriving in the same commit sets its selection afterwards.
+  useEffect(() => {
+    setSource((current) =>
+      current?.panelConversationId === props.conversationId ? current : null
+    );
+    pendingSelectRef.current = null;
+    setSelectedFile(null);
+  }, [props.conversationId]);
+
   // Listen for external navigation requests (e.g. from "open in workspace" in ChatMessage)
   const navigateTo = use$(workspaceNavigateTo$);
   useEffect(() => {

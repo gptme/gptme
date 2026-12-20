@@ -52,8 +52,15 @@ export function useWorkspacePathLinks({
     void linkWorkspacePaths(root, {
       isCurrent,
       listDirectory: (dir) => {
-        const known = cache.dirs.get(dir) ?? listWorkspace(conversationId, dir, true);
-        cache.dirs.set(dir, known);
+        let known = cache.dirs.get(dir);
+        if (!known) {
+          known = listWorkspace(conversationId, dir, true);
+          cache.dirs.set(dir, known);
+          // Remember only listings that worked: a transient failure must be retried.
+          known.catch(() => {
+            if (cache.dirs.get(dir) === known) cache.dirs.delete(dir);
+          });
+        }
         return known;
       },
       getWorkspaceRoots: () =>

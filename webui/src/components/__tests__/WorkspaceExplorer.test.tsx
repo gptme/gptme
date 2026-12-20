@@ -254,6 +254,51 @@ describe('WorkspaceExplorer external navigation', () => {
     expect(mockWorkspaceServer).toHaveBeenLastCalledWith(undefined);
   });
 
+  it('does not browse the opened-from conversation again when the panel returns to its own', async () => {
+    mockListWorkspace.mockImplementation(async (id: string) => [file(`${id}.md`)]);
+    act(() => {
+      workspaceNavigateTo$.set({
+        path: 'docs',
+        root: 'workspace',
+        selectName: 'conv-2.md',
+        source: { conversationId: 'conv-2', serverId: 'server-2' },
+      });
+    });
+    const { rerender } = render(<WorkspaceExplorer conversationId="conv-1" />);
+    expect(await screen.findByTestId('file-preview')).toHaveTextContent('conv-2.md');
+
+    rerender(<WorkspaceExplorer conversationId="conv-3" />);
+    expect(await screen.findByText('conv-3.md')).toBeInTheDocument();
+    rerender(<WorkspaceExplorer conversationId="conv-1" />);
+
+    expect(await screen.findByText('conv-1.md')).toBeInTheDocument();
+    expect(screen.queryByText('conv-2.md')).not.toBeInTheDocument();
+    expect(mockWorkspaceServer).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it('drops a pending selection for good when the panel switches conversation', async () => {
+    const docs = deferred<FileType[]>();
+    mockListWorkspace.mockImplementation((id: string, path: string) =>
+      id === 'conv-1' && path === 'docs' ? docs.promise : Promise.resolve([file('report.md')])
+    );
+    const { rerender } = render(<WorkspaceExplorer conversationId="conv-1" />);
+    expect(await screen.findByText('report.md')).toBeInTheDocument();
+
+    act(() => {
+      workspaceNavigateTo$.set({ path: 'docs', root: 'workspace', selectName: 'report.md' });
+    });
+    rerender(<WorkspaceExplorer conversationId="conv-2" />);
+    expect(await screen.findByText('report.md')).toBeInTheDocument();
+    // Back on conv-1 while still in `docs`: the old request must not fire unprompted.
+    rerender(<WorkspaceExplorer conversationId="conv-1" />);
+    await act(async () => {
+      docs.resolve([file('report.md')]);
+    });
+
+    expect(await screen.findByText('report.md')).toBeInTheDocument();
+    expect(screen.queryByTestId('file-preview')).not.toBeInTheDocument();
+  });
+
   it('shows hidden files to select a requested dotfile', async () => {
     mockListWorkspace.mockImplementation(async (_id: string, _path: string, showHidden: boolean) =>
       showHidden ? [file('.env'), file('a.md')] : [file('a.md')]
