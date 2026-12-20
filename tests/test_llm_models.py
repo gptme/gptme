@@ -382,7 +382,8 @@ def test_deepseek_v41_aliases_share_current_capabilities():
     openrouter = get_model("openrouter/deepseek/deepseek-v4-flash")
     assert openrouter.context == 1_048_576
     assert openrouter.max_output == 384_000
-    assert openrouter.supports_vision
+    # OpenRouter's legacy v4-flash id stays text-only (hosts differ from v4.1-flash)
+    assert not openrouter.supports_vision
 
     flash = get_model("openrouter/deepseek/deepseek-v4.1-flash")
     assert flash.supports_vision

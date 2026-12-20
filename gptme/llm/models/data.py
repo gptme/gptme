@@ -780,7 +780,6 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "max_output": 384_000,
             "price_input": 0.0983,
             "price_output": 0.1966,
-            "supports_vision": True,  # same model as v4.1-flash; see that entry
             "supports_reasoning": True,
             "supports_parallel_tool_calls": True,  # DeepSeek API supports parallel tool calls
             "preferred_edit_format": "diff",
