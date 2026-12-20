@@ -10,6 +10,8 @@ from ._credential_captured_stdin import hoisted_operands
 from ._credential_words import _glued_descriptors
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from tree_sitter import Node
 
 
@@ -22,22 +24,19 @@ def _word(node: Node) -> str:
     return split[0] if len(split) == 1 else text
 
 
-def without_sudo_assignments(root: Node, source: bytes) -> bytes:
-    """``source`` without the words sudo may take as ``VAR=value`` operands.
+def without_sudo_assignments(
+    root: Node,
+    source: bytes,
+    command_index: Callable[[str, list[str]], int | None],
+) -> bytes:
+    """``source`` without the ``VAR=value`` operands sudo takes before a command.
 
     The unwrap code reads such a word as the command (``sudo FOO=1 env``). The
     caller checks both sources, so this can only add refusals.
 
-    Every word that can read as an assignment is dropped, so the guard never
-    models sudo's option parser: options may resume after an assignment
-    (``sudo FOO=1 -u root env``), and ``--`` may itself be an option's value
-    (``sudo -p -- FOO=1 env``), which a position-based rule gets wrong. A word
-    sudo really runs as the command is still judged by the caller's reading of
-    the original source.
-
     The shell may expand a word like ``$X/a=b/env`` to a path, which sudo runs.
-    One such word is dropped per reading: the caller's recursion then judges
-    the source in which the next one comes first, as the command.
+    Such a word is dropped on its own: the caller's recursion then also judges
+    the source in which it comes first, as the command.
     """
     spans: set[tuple[int, int]] = set()
     pending = [root]
@@ -65,19 +64,34 @@ def without_sudo_assignments(root: Node, source: bytes) -> bytes:
         for at, name in enumerate(words, start=1):
             if PurePosixPath(name).name != "sudo":
                 continue
-            dropped_expansion = False
-            # Stop before the last word: an assignment with no word after it
-            # is the command sudo runs (and fails to exec), not an operand.
-            for index in range(at, len(words) - 1):
-                word = words[index]
+            dropped = False
+            while True:
+                # sudo resumes its options after each assignment.
+                skip = command_index("sudo", words[at:])
+                if skip is None or skip < 0:
+                    break
+                # The words this scan consumed, without a trailing `--`.
+                consumed = words[at : at + skip - 1]
+                at += skip
+                if at >= len(words):
+                    break
+                if skip and words[at - 1] == "--":
+                    # `--` ends sudo's options only when it is not itself an
+                    # option's value: `sudo -p -- FOO=1 printenv` reads `--` as
+                    # the prompt and then runs printenv.
+                    if command_index("sudo", consumed) == len(consumed):
+                        break
+                word = words[at]
                 if "=" not in word or word.startswith(("/", "~/")):
-                    continue
+                    break
                 expands = word[0] in "~$`{" and "/" in word
-                if expands and dropped_expansion:
-                    continue
-                operand = operands[index]
-                spans.add((operand.start_byte, operand.end_byte))
-                dropped_expansion = dropped_expansion or expands
+                if expands and dropped:
+                    break
+                spans.add((operands[at].start_byte, operands[at].end_byte))
+                dropped = True
+                at += 1
+                if expands:
+                    break
     kept, end = [], 0
     for start, stop in sorted(spans):
         kept.append(source[end:start])
