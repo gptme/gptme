@@ -288,19 +288,33 @@ class Patch:
                 # Hunks are split on the LF ORIGINAL marker above, so a following
                 # hunk whose markers use CRLF never becomes its own segment: it
                 # used to be dropped here while the earlier hunks still applied.
-                # Collapse only its CRLF endings and parse it instead of losing
-                # the edit without an error. The divider and closing markers are
-                # checked too: a near-miss opener (different case or spacing)
-                # still leaves those in the remainder and must not be dropped
-                # in silence either.
+                # Parse trailing hunks one by one instead of losing the edit, and
+                # keep the body intact when only the opener is CRLF so a trailing
+                # content CR before an LF divider stays part of ORIGINAL. The
+                # divider and closing markers are checked too: a near-miss opener
+                # (different case or spacing) still leaves those in the remainder
+                # and must not be dropped in silence either.
                 if ORIGINAL not in remainder:
                     raise ValueError(
                         "invalid patch format: a hunk after `>>>>>>> UPDATED` "
                         "could not be parsed. Use the same LF markers for every hunk."
                     )
-                trailing = list(cls._from_codeblock(remainder))
                 yield Patch(original, modified)
-                yield from trailing
+                for block in re.split(r"(?=<<<<<<< ORIGINAL(?:\r\n|\n))", rest):
+                    if not block.strip():
+                        continue
+                    candidate = block.replace(
+                        "<<<<<<< ORIGINAL\r\n", "<<<<<<< ORIGINAL\n", 1
+                    )
+                    try:
+                        trailing = list(cls._from_codeblock(candidate))
+                    except ValueError:
+                        if "\r\n" not in candidate:
+                            raise
+                        trailing = list(
+                            cls._from_codeblock(candidate.replace("\r\n", "\n"))
+                        )
+                    yield from trailing
                 continue
 
             yield Patch(original, modified)

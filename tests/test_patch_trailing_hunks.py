@@ -104,3 +104,15 @@ def test_lf_hunks_still_apply_with_trailing_whitespace():
     assert apply(LF_HUNK + LATER_LF_HUNK + "\n\n", FILE) == (
         'def hello():\n    print("hi")\n\nx = 2\n'
     )
+
+
+def test_a_crlf_opener_before_an_lf_divider_keeps_a_content_cr():
+    # The trailing hunk opens with CRLF but its divider is LF, so the last CR
+    # of "x\r\n=======\n" is content in ORIGINAL. Normalizing the whole
+    # remainder to LF first used to turn ORIGINAL "x\r" into "x" and leave the
+    # CR behind instead of deleting it.
+    content = "a\nx\ry\n"
+    first = "<<<<<<< ORIGINAL\na\n=======\nb\n>>>>>>> UPDATED\n"
+    second = "<<<<<<< ORIGINAL\r\nx\r\n=======\nz\n>>>>>>> UPDATED\n"
+
+    assert apply(first + second, content) == "b\nzy\n"
