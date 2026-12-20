@@ -4113,12 +4113,23 @@ class GptmeApp(App):
     ) -> None:
         if child.status in ("running", "unknown"):
             return
-        # Merge with what is on disk: another TUI on the same conversation may
-        # have saved a marker since this one last loaded the file.
-        self._work_viewed |= load_viewed(logdir)
         self._work_viewed.add(self._work_key(logdir, branch, child))
-        save_viewed(logdir, self._work_viewed)
+        self.run_worker(self._persist_work_viewed(logdir, self._work_viewed.copy()))
         self.run_worker(self._update_work_indicator())
+
+    async def _persist_work_viewed(
+        self, logdir: Path | None, viewed: set[tuple[str, str, str, float, str]]
+    ) -> None:
+        def persist() -> set[tuple[str, str, str, float, str]]:
+            # Both reads and the blocking cross-process save gate stay off the
+            # UI loop. Capture this conversation's markers before scheduling.
+            merged = viewed | load_viewed(logdir)
+            save_viewed(logdir, merged)
+            return merged
+
+        merged = await asyncio.to_thread(persist)
+        if self.manager.logdir == logdir:
+            self._work_viewed |= merged
 
     def _work_unread(
         self, logdir: Path | None, branch: str | None, child: "SubagentSnapshot"

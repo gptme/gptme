@@ -114,9 +114,10 @@ async def test_indicator_and_completion_acknowledgement(
         app.action_show_work()
         await pilot.pause()
         assert isinstance(app.screen, WorkOverviewScreen)
-        assert "unviewed" not in str(
-            app.screen.query_one("#work-overview-content", Static).render()
-        )
+        app.screen._refresh_summary()
+        content = str(app.screen.query_one("#work-overview-content", Static).render())
+        assert "researcher" in content
+        assert "unviewed" not in content
         assert "unread" not in str(indicator.render())
         assert not indicator.display
         # The same transcript path can contain another planner run.
@@ -152,9 +153,11 @@ async def test_acknowledgement_does_not_cross_parent_branch(
         assert app._child_view is None
         app.push_screen(WorkOverviewScreen(manager.logdir, "main"))
         await pilot.pause()
-        assert "unviewed" not in str(
-            app.screen.query_one("#work-overview-content", Static).render()
-        )
+        assert isinstance(app.screen, WorkOverviewScreen)
+        app.screen._refresh_summary()
+        content = str(app.screen.query_one("#work-overview-content", Static).render())
+        assert "researcher" in content
+        assert "unviewed" not in content
         await pilot.pause()
         assert "1 attention" in str(
             app.screen_stack[0].query_one("#work-indicator", Static).render()
@@ -507,6 +510,64 @@ async def test_invalid_utf8_viewed_markers_do_not_break_tui(
         assert work_key(manager.logdir, manager.current_branch, child) in load_viewed(
             manager.logdir
         )
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_open_child_remains_responsive_while_viewed_save_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real Enter handler must not wait on another process's lifecycle gate."""
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from gptme.logmanager.locking import conversation_lifecycle_lock
+
+    manager = _manager(tmp_path)
+    child = replace(_child(tmp_path), status="success", elapsed_s=14)
+    monkeypatch.setattr(
+        "gptme.tools.subagent.subagent_snapshots", lambda *a, **kw: [child]
+    )
+    monkeypatch.setattr("gptme.tools.watch.watch_snapshots", lambda *a, **kw: [])
+    held = threading.Event()
+    release = threading.Event()
+    unlocked = threading.Event()
+
+    def hold_gate() -> None:
+        with conversation_lifecycle_lock(manager.logdir):
+            held.set()
+            release.wait(2)  # Bound the pre-fix UI freeze so the test can fail.
+        unlocked.set()
+
+    app = GptmeApp(manager, workspace=tmp_path)
+    async with app.run_test() as pilot:
+        app.action_show_work()
+        await pilot.pause()
+        assert isinstance(app.screen, WorkOverviewScreen)
+        app.screen._refresh_summary()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            holder = pool.submit(hold_gate)
+            assert await asyncio.to_thread(held.wait, 2)
+            responsive = []
+            timer = asyncio.get_running_loop().call_later(
+                0.1, lambda: responsive.append(not unlocked.is_set())
+            )
+            try:
+                await pilot.press("enter")
+                await pilot.pause()
+                assert isinstance(app._child_view, ChildView)
+                assert responsive == [True], (
+                    "Enter blocked the UI until the gate released"
+                )
+                assert not unlocked.is_set()
+                assert work_key(manager.logdir, None, child) in app._work_viewed
+            finally:
+                release.set()
+                timer.cancel()
+            holder.result(timeout=2)
+        await app.workers.wait_for_complete()
+        assert work_key(manager.logdir, None, child) in load_viewed(manager.logdir)
 
 
 @pytest.mark.slow
