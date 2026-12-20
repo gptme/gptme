@@ -14,9 +14,11 @@ import { use$ } from '@legendapp/state/react';
 
 interface WorkspaceExplorerProps {
   conversationId: string;
+  /** Server that owns the conversation; defaults to the primary server. */
+  serverId?: string;
 }
 
-export function WorkspaceExplorer({ conversationId }: WorkspaceExplorerProps) {
+export function WorkspaceExplorer({ conversationId, serverId }: WorkspaceExplorerProps) {
   const [files, setFiles] = useState<FileType[]>([]);
   const [currentPath, setCurrentPath] = useState('');
   const [selectedFile, setSelectedFile] = useState<FileType | null>(null);
@@ -26,8 +28,9 @@ export function WorkspaceExplorer({ conversationId }: WorkspaceExplorerProps) {
   const [activeRoot, setActiveRoot] = useState<WorkspaceRoot>('workspace');
 
   const [workspaceRoot, setWorkspaceRoot] = useState<string>('');
-  const { api } = useApi();
-  const { listWorkspace } = useWorkspaceApi();
+  const { getClient } = useApi();
+  const api = getClient(serverId);
+  const { listWorkspace } = useWorkspaceApi(serverId);
 
   // Only the latest listing request may update state: switching root, path or
   // show-hidden while a request is pending must not let the older response win.
@@ -187,7 +190,12 @@ export function WorkspaceExplorer({ conversationId }: WorkspaceExplorerProps) {
         </div>
         <div className="min-h-0 w-full flex-1 overflow-hidden">
           {selectedFile ? (
-            <FilePreview file={selectedFile} conversationId={conversationId} root={activeRoot} />
+            <FilePreview
+              file={selectedFile}
+              conversationId={conversationId}
+              root={activeRoot}
+              serverId={serverId}
+            />
           ) : (
             <div className="flex h-full items-center justify-center text-muted-foreground">
               Select a file to preview

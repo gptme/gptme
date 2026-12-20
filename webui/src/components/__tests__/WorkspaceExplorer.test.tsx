@@ -4,14 +4,25 @@ import type { FileType } from '@/types/workspace';
 import { workspaceNavigateTo$ } from '@/stores/workspaceExplorer';
 
 const mockListWorkspace = jest.fn();
+const mockWorkspaceServer = jest.fn();
+const mockGetClient = jest.fn();
+const mockClient = {
+  getChatConfig: jest.fn().mockResolvedValue({ chat: { workspace: '/ws' } }),
+};
 
 jest.mock('@/utils/workspaceApi', () => ({
-  useWorkspaceApi: () => ({ listWorkspace: mockListWorkspace }),
+  useWorkspaceApi: (serverId?: string) => {
+    mockWorkspaceServer(serverId);
+    return { listWorkspace: mockListWorkspace };
+  },
 }));
 
 jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
-    api: { getChatConfig: jest.fn().mockResolvedValue({ chat: { workspace: '/ws' } }) },
+    getClient: (serverId?: string) => {
+      mockGetClient(serverId);
+      return mockClient;
+    },
   }),
 }));
 
@@ -47,6 +58,14 @@ describe('WorkspaceExplorer request ownership', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  it('browses the server that owns the conversation', async () => {
+    mockListWorkspace.mockResolvedValue([file('a.txt')]);
+    render(<WorkspaceExplorer conversationId="conv-1" serverId="server-2" />);
+    expect(await screen.findByText('a.txt')).toBeInTheDocument();
+    expect(mockWorkspaceServer).toHaveBeenLastCalledWith('server-2');
+    expect(mockGetClient).toHaveBeenLastCalledWith('server-2');
   });
 
   function startWorkspaceThenAttachments() {

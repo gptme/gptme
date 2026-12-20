@@ -97,8 +97,11 @@ def _conversation_config_response(
 
     Secrets are redacted. A conversation without a stored ``[mcp]`` follows the
     user/project config, so ``inherited_mcp`` reports what that resolves to.
+    ``chat.workspace`` abbreviates the home directory as ``~``, so
+    ``workspace_path`` carries the absolute path.
     """
     config = _redact_conversation_config(chat_config.to_dict())
+    config["workspace_path"] = str(chat_config.workspace)
     if chat_config._degraded or chat_config._logdir is None:
         config["degraded"] = True
         config["degraded_reason"] = (
