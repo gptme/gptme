@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import http.client
+import math
 import sys
 import time
 from pathlib import Path
@@ -72,6 +73,8 @@ def verify_deep_links(
 ) -> list[str]:
     if attempts < 1:
         raise ValueError(f"attempts must be >= 1, got {attempts}")
+    if not math.isfinite(retry_delay) or retry_delay < 0:
+        raise ValueError(f"retry_delay must be finite and >= 0, got {retry_delay}")
     failures: list[str] = []
     sources = load_spa_redirect_sources(redirects_path)
     probe_paths = sorted({probe_path_for_redirect_source(source) for source in sources})
@@ -106,6 +109,13 @@ def _positive_int(value: str) -> int:
     return number
 
 
+def _nonnegative_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        raise argparse.ArgumentTypeError(f"must be finite and >= 0, got {value}")
+    return number
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Verify that deployed Cloudflare Pages SPA deep links work."
@@ -135,7 +145,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--retry-delay",
-        type=float,
+        type=_nonnegative_float,
         default=5.0,
         help="Seconds before the first retry; doubles after each retry.",
     )

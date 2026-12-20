@@ -193,3 +193,28 @@ def test_cli_rejects_zero_attempts(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as exc:
         verify_cloudflare_pages_deep_links.parse_args()
     assert exc.value.code == 2
+
+
+def test_verify_deep_links_rejects_negative_retry_delay(tmp_path):
+    import pytest
+
+    redirects = tmp_path / "_redirects"
+    redirects.write_text("/admin / 200\n")
+    with pytest.raises(ValueError, match="retry_delay"):
+        verify_cloudflare_pages_deep_links.verify_deep_links(
+            "https://chat.example", redirects, timeout=1.0, retry_delay=-1.0
+        )
+
+
+def test_cli_rejects_negative_retry_delay(tmp_path, monkeypatch):
+    import pytest
+
+    redirects = tmp_path / "_redirects"
+    redirects.write_text("/admin / 200\n")
+    monkeypatch.setattr(
+        "sys.argv",
+        ["verify", "--redirects-path", str(redirects), "--retry-delay", "-1"],
+    )
+    with pytest.raises(SystemExit) as exc:
+        verify_cloudflare_pages_deep_links.parse_args()
+    assert exc.value.code == 2
