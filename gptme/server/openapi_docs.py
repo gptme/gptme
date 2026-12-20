@@ -41,7 +41,11 @@ API_VERSION = 2
 # CONTRACT_REVISION bump: clients can detect the capability instead of guessing
 # whether starring returns 405 (gptme/gptme#5187).
 # Revision 4 — optional macOS computer permission status.
-CONTRACT_REVISION = 4
+# Revision 5 — transcript turns accept `role: system` with a structured
+# `tool_call`. An older server silently skips the unknown role (HTTP 200,
+# possibly `already_acked`), so a separately released voice sidecar needs the
+# revision to tell whether tool-call turns are stored.
+CONTRACT_REVISION = 5
 
 logger = logging.getLogger(__name__)
 
