@@ -587,6 +587,7 @@ def test_tools_load_preserves_custom_file_on_resume(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("value", [",", ",,", " , "])
 def test_tui_separator_only_selection_disables_tools(tmp_path, monkeypatch, value):
+    pytest.importorskip("textual")
     from click.testing import CliRunner
 
     from gptme.tui import main as tui_main
@@ -600,6 +601,7 @@ def test_tui_separator_only_selection_disables_tools(tmp_path, monkeypatch, valu
 
     def setup(**kwargs):
         config = real_setup(**kwargs)
+        assert config.chat is not None
         captured.append(config.chat.tools)
         raise SetupReached
 
@@ -610,3 +612,65 @@ def test_tui_separator_only_selection_disables_tools(tmp_path, monkeypatch, valu
     )
     assert isinstance(result.exception, SetupReached), result.output
     assert captured == [[]]
+
+
+@pytest.mark.parametrize("value", ["+", "-"])
+def test_tui_bare_prefix_keeps_defaults(tmp_path, monkeypatch, value):
+    """A bare prefix means "defaults", not "no tools".
+
+    ``parse_tool_specs(["+"] )`` returns None (no explicit boundary). The TUI
+    must not turn that into an empty selection, which would disable every tool.
+    """
+    pytest.importorskip("textual")
+    from click.testing import CliRunner
+
+    from gptme.tui import main as tui_main
+
+    captured = []
+
+    class SetupReached(Exception):
+        pass
+
+    real_setup = setup_config_from_cli
+
+    def setup(**kwargs):
+        config = real_setup(**kwargs)
+        assert config.chat is not None
+        captured.append(config.chat.tools)
+        raise SetupReached
+
+    monkeypatch.setattr(tui_main, "setup_config_from_cli", setup)
+    result = CliRunner().invoke(
+        tui_main.main,
+        ["--name", "bare-prefix", "--workspace", str(tmp_path), "--tools", value],
+    )
+    assert isinstance(result.exception, SetupReached), result.output
+    assert captured == [None]
+
+
+def test_early_plugin_discovery_loads_dotenv_and_saved_chat(tmp_path, monkeypatch):
+    """Relative specs trigger plugin discovery early; prep credentials/settings first.
+
+    Plugin factories may read the user's ``.env`` and the saved conversation
+    settings, and their results are cached, so discovery must run after both are
+    in place (Greptile P1 on gptme/gptme#6603).
+    """
+    _setup(tmp_path, "+read", True)  # creates the saved conversation
+
+    calls: list[str] = []
+    seen_chat: list[ChatConfig] = []
+
+    def fake_plugins():
+        calls.append("plugins")
+        chat = get_config().chat
+        assert chat is not None
+        seen_chat.append(chat)
+
+    monkeypatch.setattr(
+        "gptme.util.env_file.load_user_dotenv", lambda: calls.append("dotenv")
+    )
+    monkeypatch.setattr("gptme.init._init_plugins", fake_plugins)
+    _setup(tmp_path, None, True)
+
+    assert calls == ["dotenv", "plugins"]
+    assert seen_chat and list(seen_chat[0].tools or []) == ["+read"]

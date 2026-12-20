@@ -544,7 +544,12 @@ def main(
 
         try:
             parsed_tool_allowlist = parse_tool_specs([tool_allowlist])
-            if parsed_tool_allowlist is None:
+            # A separator-only value (",", " , ") means "no tools". Bare "+"/
+            # "-" also parses to None but means "keep the defaults", so leave
+            # those as None instead of disabling every tool.
+            if parsed_tool_allowlist is None and not any(
+                ch in tool_allowlist for ch in "+-"
+            ):
                 parsed_tool_allowlist = ""
         except ValueError as e:
             raise click.UsageError(str(e)) from e

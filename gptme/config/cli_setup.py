@@ -262,7 +262,14 @@ def setup_config_from_cli(
         # validating plugin names; TUI init() otherwise discovers them too late.
         if not discover_plugins and allowlist_spec.startswith(("+", "-")):
             from ..init import _init_plugins
+            from ..util.env_file import load_user_dotenv
 
+            # Match the discover_plugins=True path: plugin factories may read
+            # credentials from the user's .env or settings from the saved chat,
+            # and their results are cached, so both must be in place first.
+            if existing_chat_config is not None:
+                config.chat = existing_chat_config
+            load_user_dotenv()
             _init_plugins()
         implicit_watch = False
         resolved_tool_allowlist, implicit_watch = resolve_tool_allowlist_spec(
