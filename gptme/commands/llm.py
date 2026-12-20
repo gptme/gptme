@@ -210,7 +210,14 @@ def cmd_tools(ctx: CommandContext):
     """
     from ..config import ChatConfig  # fmt: skip
     from ..llm.models import get_default_model  # fmt: skip
-    from ..tools import get_available_tools, get_tool, get_tools, load_tool  # fmt: skip
+    from ..tools import (  # fmt: skip
+        get_available_tools,
+        get_tool,
+        get_tools,
+        load_tool,
+        relative_tool_selector,
+        resolve_tool_allowlist_spec,
+    )
     from ..tools.base import get_tool_format  # fmt: skip
     from ..util.tool_format import format_tool_info, format_tools_list  # fmt: skip
 
@@ -241,10 +248,18 @@ def cmd_tools(ctx: CommandContext):
         # full generation so the provider sees one authoritative tool set.
         tool_format = get_tool_format()
         chat_config = ChatConfig.from_logdir(ctx.manager.logdir)
-        chat_config.tools = [tool.name for tool in get_tools()]
+        resolved_names = [tool.name for tool in get_tools()]
+        if spec := relative_tool_selector(chat_config.tools):
+            # Relative saves omit run-specific provenance. Recover it from the
+            # loaded set, not the saved run mode (resume can override that).
+            _, implicit_watch = resolve_tool_allowlist_spec(
+                spec, interactive="watch" in resolved_names
+            )
+            chat_config.implicit_watch = implicit_watch and "watch" in resolved_names
+        chat_config.tools = resolved_names
         # A load is an explicit replacement: freeze the resolved names so a
         # stored ``+x``/``-x`` selector cannot reappear on CLI resume.
-        # Leave implicit_watch as loaded from disk unless this load is watch
+        # Keep the existing or recovered provenance unless this load is watch
         # itself: that makes the saved watch explicit.
         if new_tool.name == "watch":
             chat_config.implicit_watch = False

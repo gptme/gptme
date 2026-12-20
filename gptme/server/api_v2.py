@@ -3008,14 +3008,21 @@ def _parse_conversation_create(
         if mcp_override_error:
             return flask.jsonify({"error": mcp_override_error}), 400
 
-    from ..tools import freeze_tool_allowlist_to_names, relative_tool_selector
+    from ..tools import (
+        freeze_tool_allowlist_to_names,
+        relative_tool_selector,
+        resolve_tool_allowlist_spec,
+    )
 
     # Freeze ``+x``/``-x`` to concrete names before mkdir/get_toolchain/save so
     # a create with ``["+read"]`` cannot persist a selector that CLI resume
     # would re-expand, and an invalid selector (e.g. ``-read-only``) 400s
     # without leaving a directory that blocks retry.
     try:
-        if relative_tool_selector(request_config.tools):
+        if spec := relative_tool_selector(request_config.tools):
+            _, request_config.implicit_watch = resolve_tool_allowlist_spec(
+                spec, interactive=request_config.interactive
+            )
             request_config.tools = freeze_tool_allowlist_to_names(
                 request_config.tools, interactive=request_config.interactive
             )
@@ -4663,18 +4670,28 @@ def api_conversation_config_patch(conversation_id: str):
                 from ..tools import (
                     freeze_tool_allowlist_to_names,
                     relative_tool_selector,
+                    resolve_tool_allowlist_spec,
                 )
 
                 # Server settings freeze a resolved concrete list so a stored
                 # ``+x``/``-x`` selector cannot reappear on CLI resume.
-                if relative_tool_selector(tool_allowlist):
+                if spec := relative_tool_selector(tool_allowlist):
+                    interactive = (
+                        chat_patch.get("interactive", existing_config.interactive)
+                        if isinstance(chat_patch, dict)
+                        else existing_config.interactive
+                    )
+                    _, implicit_watch = resolve_tool_allowlist_spec(
+                        spec, interactive=interactive
+                    )
                     frozen = freeze_tool_allowlist_to_names(
-                        tool_allowlist, interactive=True
+                        tool_allowlist, interactive=interactive
                     )
                     if frozen is not None:
                         tool_allowlist = frozen
                         if isinstance(chat_patch, dict):
                             chat_patch["tools"] = tool_allowlist
+                            chat_patch["implicit_watch"] = implicit_watch
                 init_tools(tool_allowlist)
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400

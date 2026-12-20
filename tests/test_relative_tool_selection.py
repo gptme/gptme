@@ -424,3 +424,57 @@ def test_cmd_tools_load_watch_clears_implicit_watch(tmp_path):
     saved = ChatConfig.from_logdir(logdir)
     assert saved.tools == ["shell", "save", "watch"]
     assert not saved.implicit_watch
+
+
+@pytest.mark.parametrize("saved_interactive", [False, True])
+@pytest.mark.parametrize(
+    ("selector", "tool_name", "implicit"),
+    [
+        ("+read", "python", True),
+        ("-save", "python", True),
+        ("+watch", "python", False),
+        ("-watch", "watch", False),
+    ],
+)
+def test_relative_tools_load_preserves_watch_provenance(
+    tmp_path, selector, tool_name, implicit, saved_interactive
+):
+    """Resolve interactively, run /tools load, then resume non-interactively."""
+    _setup(tmp_path, selector, saved_interactive)
+    clear_tools()
+    first = _setup(tmp_path, None, True)
+    assert first.chat
+    init_tools(first.chat.tools, interactive=True)
+    logdir = tmp_path / "logs"
+    assert ChatConfig.from_logdir(logdir).tools == [selector]
+    manager = MagicMock()
+    manager.log.messages = [Message("user", "hello")]
+    manager.logdir = logdir
+    ctx = CommandContext(
+        args=["load", tool_name], full_args=f"load {tool_name}", manager=manager
+    )
+    from gptme.tools import get_available_tools
+
+    # Supply the optional Python tool without starting a real kernel; keep the
+    # real loaded tool set and load_tool persistence path, including watch.
+    available = get_available_tools() + [ToolSpec(name="python", desc="python")]
+    with (
+        patch("gptme.tools.get_available_tools", return_value=available),
+        patch(
+            "gptme.llm.models.get_default_model",
+            return_value=MagicMock(full="provider/model"),
+        ),
+        patch("gptme.commands.llm._replacement_prompt", return_value=[]),
+    ):
+        list(cmd_tools(ctx) or [])
+    saved = ChatConfig.from_logdir(logdir)
+    assert "watch" in (saved.tools or [])
+    assert saved.implicit_watch is implicit
+    clear_tools()
+    resumed = _setup(tmp_path, None, False)
+    assert resumed.chat
+    with patch("gptme.tools.get_available_tools", return_value=available):
+        loaded = [
+            tool.name for tool in init_tools(resumed.chat.tools, interactive=False)
+        ]
+    assert ("watch" in loaded) is (not implicit)

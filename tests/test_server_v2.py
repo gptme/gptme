@@ -3955,6 +3955,54 @@ def test_v2_chat_config_patch_freezes_relative_tool_selector(client: FlaskClient
     assert not any(name.startswith(("+", "-")) for name in saved.tools)
 
 
+@pytest.mark.parametrize("interactive", [False, True])
+@pytest.mark.parametrize("selector", ["+read", "-save", "+watch"])
+def test_v2_relative_patch_matches_create_watch_boundary(
+    client: FlaskClient, interactive: bool, selector: str
+):
+    """PUT and PATCH resolve the same selector in the conversation's mode."""
+    from gptme.dirs import get_logs_dir
+    from gptme.tools import clear_tools, init_tools
+
+    convname = f"test-server-v2-{random.randint(0, 1000000)}"
+    response = client.put(
+        f"/api/v2/conversations/{convname}",
+        json={
+            "prompt": "You are an AI assistant for testing.",
+            "config": {"chat": {"tools": [selector], "interactive": interactive}},
+        },
+    )
+    assert response.status_code == 200, response.get_json()
+    created = ChatConfig.from_logdir(get_logs_dir() / convname)
+    response = client.patch(
+        f"/api/v2/conversations/{convname}/config",
+        json={"chat": {"tools": [selector]}},
+    )
+    assert response.status_code == 200, response.get_json()
+    saved = ChatConfig.from_logdir(get_logs_dir() / convname)
+    assert saved.tools == created.tools
+    assert ("watch" in (saved.tools or [])) is (interactive or selector == "+watch")
+    assert saved.implicit_watch is (interactive and selector != "+watch")
+    assert saved.tools is not None
+    # The frozen names must still drop automatic watch on autonomous resume.
+    from gptme.config import setup_config_from_cli
+
+    resumed = setup_config_from_cli(
+        workspace=saved.workspace,
+        logdir=get_logs_dir() / convname,
+        model=None,
+        tool_allowlist=None,
+        tool_format=None,
+        stream=False,
+        interactive=False,
+        agent_path=None,
+    )
+    assert resumed.chat
+    clear_tools()
+    loaded = init_tools(resumed.chat.tools, interactive=False)
+    assert ("watch" in [tool.name for tool in loaded]) is (selector == "+watch")
+
+
 def test_v2_create_invalid_relative_selector_does_not_block_retry(
     client: FlaskClient,
 ):
