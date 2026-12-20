@@ -1108,3 +1108,83 @@ def test_stale_legacy_archive_does_not_overwrite_migrated_history(
     reloaded = LogManager.load(manager.logdir, branch="alternative", lock=False)
     assert reloaded.full_log[-1].content == "new migrated output"
     assert "new migrated output" in recall_result(len(reloaded.full_log))
+
+
+_CATALOG_LINES = "[result #3, 1,204 tokens] — recall_result(3)\n[result #9, 88 tokens]"
+
+
+def _is_catalog(content: str, **kwargs) -> bool:
+    from gptme.tools.autocompact.resume import _is_result_stubs_message
+
+    return _is_result_stubs_message(Message("system", content, **kwargs))
+
+
+def test_result_catalog_recognition():
+    """Tagged catalogs, and untagged ones from older views, but not lookalikes."""
+    from gptme.tools.autocompact.resume import (
+        _RESULT_STUBS_NO_RECALL,
+        _RESULT_STUBS_PREFIX,
+        _RESULT_STUBS_RECALL,
+    )
+
+    for instructions in (_RESULT_STUBS_RECALL, _RESULT_STUBS_NO_RECALL):
+        legacy = f"{_RESULT_STUBS_PREFIX} {instructions}\n{_CATALOG_LINES}"
+        assert _is_catalog(legacy)
+        # A call_id always marks a tool result; dropping it orphans the call.
+        assert not _is_catalog(legacy, call_id="call-1")
+        # Output that quotes a whole catalog and then says something else.
+        assert not _is_catalog(f"{legacy}\nimportant data")
+    assert not _is_catalog(f"{_RESULT_STUBS_PREFIX} <- README.md\nimportant data")
+    assert _is_catalog("anything", metadata={"result_stubs": True})
+
+
+@pytest.mark.parametrize("call_id", ["call-1", None])
+def test_tool_output_quoting_catalog_survives_compaction(
+    tmp_path: Path, call_id: str | None
+) -> None:
+    """Real output stays, the stale untagged catalog goes, the new one is tagged."""
+    from gptme.llm.models import set_default_model
+    from gptme.tools.autocompact.resume import (
+        _RESULT_STUBS_PREFIX,
+        _RESULT_STUBS_RECALL,
+        _is_result_stubs_message,
+        _resume_via_llm,
+    )
+
+    set_default_model("openai/gpt-4o")
+    tool_output = f"{_RESULT_STUBS_PREFIX} <- first line of README.md\nimportant data"
+    legacy = f"{_RESULT_STUBS_PREFIX} {_RESULT_STUBS_RECALL}\n{_CATALOG_LINES}"
+    dropped = Message("system", "old output " * 50, call_id="call-0")
+    messages = [
+        Message("system", "system prompt"),
+        Message("user", "start"),
+        Message("assistant", "@shell(call-0): {}"),
+        dropped,
+        Message("assistant", "## Objective\nEarlier checkpoint."),
+        Message("system", legacy),
+        Message("user", "read README.md and summarize"),
+        Message("assistant", "@read(call-1): {}"),
+        Message("system", tool_output, call_id=call_id),
+        Message("assistant", "Here is the summary."),
+        Message("user", "thanks, continue"),
+    ]
+    manager = LogManager(messages, logdir=tmp_path / "conv", lock=False)
+    manager.write()
+    view = [m for m in messages if m is not dropped and "call-0" not in m.content]
+
+    list(
+        _resume_via_llm(
+            manager,
+            view,
+            use_view_branch=True,
+            keep_recent_tokens=100_000,  # whole conversation fits in the tail
+            checkpoint_response=Message("assistant", "## Objective\nSummarize README."),
+        )
+    )
+
+    contents = [m.content for m in manager.log.messages]
+    assert tool_output in contents
+    assert legacy not in contents
+    catalogs = [m for m in manager.log.messages if _is_result_stubs_message(m)]
+    assert len(catalogs) == 1
+    assert catalogs[0].metadata and catalogs[0].metadata.get("result_stubs")
