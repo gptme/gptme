@@ -62,9 +62,24 @@ type Action =
   | { type: 'STREAM_REPLY'; content: string }
   | { type: 'STEP_COMPLETE' }
   | { type: 'STREAM_ERROR'; error: string }
-  | { type: 'STREAM_LOST'; error: string }
+  | { type: 'STREAM_LOST'; error: string; final: boolean }
   | { type: 'TOOL_PENDING'; tool: PendingToolCall }
-  | { type: 'SNAPSHOT'; pendingTools: PendingToolCall[]; generating: boolean }
+  | { type: 'TOOL_RUNNING'; toolId: string }
+  | { type: 'TOOL_COMPLETE'; toolId: string }
+  | {
+      type: 'TOOL_STATE';
+      pendingTools: PendingToolCall[];
+      runningTools: string[];
+      generating: boolean;
+    }
+  | {
+      type: 'SNAPSHOT';
+      pendingTools: PendingToolCall[];
+      runningTools: string[];
+      generating: boolean;
+      /** The saved log, when a reconnect may have missed the end of a reply. */
+      msgs?: Message[];
+    }
   | { type: 'TOOL_SUBMITTED'; toolId: string; note: string }
   | { type: 'TOOL_FAILED'; toolId: string; error: string }
   | { type: 'TOOL_RESOLVED'; toolId: string }
@@ -75,6 +90,8 @@ interface State {
   msgs: Message[];
   stream: StreamState;
   pendingTools: PendingTool[];
+  /** Approved or auto-approved calls that have not finished. */
+  runningTools: string[];
   online: boolean;
   status: string;
   convId: string;
@@ -95,6 +112,7 @@ const INIT: State = {
   msgs: [],
   stream: { generating: false, buffer: '' },
   pendingTools: [],
+  runningTools: [],
   online: false,
   status: '● Connecting…',
   convId: makeConvId(),
@@ -107,6 +125,11 @@ const INIT: State = {
 // Stop the spinner unless a reply is arriving; STEP_COMPLETE will end that one.
 function idleUnlessStreaming(stream: StreamState): StreamState {
   return stream.buffer ? stream : { generating: false, buffer: '' };
+}
+
+// The server's list replaces ours; a card we already submitted stays submitted.
+function mergePending(prev: PendingTool[], next: PendingToolCall[]): PendingTool[] {
+  return next.map((t) => ({ ...t, submitted: prev.find((p) => p.toolId === t.toolId)?.submitted }));
 }
 
 function reducer(state: State, action: Action): State {
@@ -124,6 +147,7 @@ function reducer(state: State, action: Action): State {
         msgs: action.msgs,
         stream: { generating: false, buffer: '' },
         pendingTools: [],
+        runningTools: [],
         online: true,
         status: '● Connected',
       };
@@ -134,6 +158,7 @@ function reducer(state: State, action: Action): State {
         msgs: [],
         stream: { generating: false, buffer: '' },
         pendingTools: [],
+        runningTools: [],
         online: true,
         status: '● Connected',
       };
@@ -167,16 +192,23 @@ function reducer(state: State, action: Action): State {
       return { ...state, stream: { generating: false, buffer: '' } };
     case 'STREAM_LOST':
       // An idle stream closing is not worth reporting.
-      if (!state.stream.generating && state.pendingTools.length === 0) return state;
+      if (
+        !state.stream.generating &&
+        state.pendingTools.length === 0 &&
+        state.runningTools.length === 0
+      ) {
+        return state;
+      }
       return {
         ...state,
         msgs: [...state.msgs, { role: 'system', content: `Error: ${action.error}` }],
-        // Hold the composer until SNAPSHOT says the server is idle. Keep any
-        // partial reply so a mid-stream drop does not blank the bubble.
+        // Hold the composer until SNAPSHOT says the server is idle, unless there is
+        // no snapshot to wait for. Keep any partial reply so a drop does not blank it.
         stream:
-          state.pendingTools.length > 0
+          state.pendingTools.length > 0 || action.final
             ? { generating: false, buffer: '' }
             : { generating: true, buffer: state.stream.buffer },
+        runningTools: action.final ? [] : state.runningTools,
         pendingTools: state.pendingTools.map((t) => ({ ...t, submitted: true })),
       };
     case 'STREAM_ERROR':
@@ -185,6 +217,7 @@ function reducer(state: State, action: Action): State {
         msgs: [...state.msgs, { role: 'system', content: `Error: ${action.error}` }],
         stream: { generating: false, buffer: '' },
         pendingTools: [],
+        runningTools: [],
       };
     case 'TOOL_PENDING':
       return {
@@ -194,17 +227,40 @@ function reducer(state: State, action: Action): State {
           action.tool,
         ],
       };
+    case 'TOOL_RUNNING':
+      return {
+        ...state,
+        pendingTools: state.pendingTools.filter((t) => t.toolId !== action.toolId),
+        runningTools: state.runningTools.includes(action.toolId)
+          ? state.runningTools
+          : [...state.runningTools, action.toolId],
+      };
+    case 'TOOL_COMPLETE':
+      return { ...state, runningTools: state.runningTools.filter((id) => id !== action.toolId) };
+    case 'TOOL_STATE':
+      return {
+        ...state,
+        pendingTools: mergePending(state.pendingTools, action.pendingTools),
+        runningTools: action.runningTools,
+        stream:
+          action.generating && !state.stream.generating
+            ? { ...state.stream, generating: true }
+            : state.stream,
+      };
     case 'SNAPSHOT': {
       const committed =
-        !action.generating && state.stream.buffer
+        action.msgs ??
+        (!action.generating && state.stream.buffer
           ? [...state.msgs, { role: 'assistant' as const, content: state.stream.buffer }]
-          : state.msgs;
+          : state.msgs);
       return {
         ...state,
         msgs: committed,
+        runningTools: action.runningTools,
         stream: action.generating
           ? { generating: true, buffer: state.stream.buffer }
           : { generating: false, buffer: '' },
+        // A fresh attach is authoritative: cards held by a dropped connection re-enable.
         pendingTools: action.pendingTools,
       };
     }
@@ -291,6 +347,8 @@ export default function ExtensionChat() {
   const pendingRef = useRef(false);
   // One reconnect after a dropped port; reset once a live event arrives.
   const reattachRef = useRef(0);
+  // Set when a dropped connection may have missed the end of a reply.
+  const recoveringRef = useRef(false);
 
   const refreshHistory = useCallback(async () => {
     dispatch({ type: 'HISTORY_LOADING' });
@@ -311,9 +369,23 @@ export default function ExtensionChat() {
     }
   }, []);
 
+  // Drop the current port, optionally telling the worker to stop its stream first.
+  // The ref is cleared so a later switch never posts to a disconnected port.
+  const dropStream = useCallback((cancelConvId?: string) => {
+    const port = streamPortRef.current;
+    streamPortRef.current = null;
+    if (!port) return;
+    try {
+      if (cancelConvId) port.postMessage({ type: 'CANCEL', convId: cancelConvId });
+      port.disconnect();
+    } catch {
+      // the port was already closed
+    }
+  }, []);
+
   const openStream = useCallback(
     (convId: string, request: { type: 'SEND_AND_STEP' | 'ATTACH'; content?: string }) => {
-      streamPortRef.current?.disconnect();
+      dropStream();
       const port = chrome.runtime.connect({ name: 'gptme-stream' });
       streamPortRef.current = port;
       let finished = false;
@@ -339,10 +411,13 @@ export default function ExtensionChat() {
 
       const loseStream = (error: string) => {
         if (finished) return;
-        dispatch({ type: 'STREAM_LOST', error });
+        const retry = reattachRef.current < 1;
+        // With no re-attach left, no snapshot will ever release the composer.
+        dispatch({ type: 'STREAM_LOST', error, final: !retry });
         finish();
-        if (reattachRef.current < 1) {
+        if (retry) {
           reattachRef.current += 1;
+          recoveringRef.current = true;
           openStream(convId, { type: 'ATTACH' });
         }
       };
@@ -365,11 +440,44 @@ export default function ExtensionChat() {
         } else if (msg.type === 'GENERATING') {
           dispatch({ type: 'STREAM_START' });
         } else if (msg.type === 'SNAPSHOT') {
-          dispatch({
-            type: 'SNAPSHOT',
+          const snapshot = {
+            type: 'SNAPSHOT' as const,
             pendingTools: Array.isArray(msg.pendingTools)
               ? (msg.pendingTools as PendingToolCall[])
               : [],
+            runningTools: Array.isArray(msg.runningTools) ? (msg.runningTools as string[]) : [],
+            generating: Boolean(msg.generating),
+          };
+          if (recoveringRef.current && !snapshot.generating) {
+            recoveringRef.current = false;
+            // The reply may have finished while we were disconnected, and the
+            // server does not replay missed events: the saved log is the truth.
+            sendToBg({ type: 'LOAD_CONV', convId })
+              .then((resp) =>
+                dispatch({
+                  ...snapshot,
+                  msgs:
+                    resp.ok && resp.conversation
+                      ? normalizeMessages((resp.conversation as ConversationResponse).log)
+                      : undefined,
+                })
+              )
+              .catch(() => dispatch(snapshot));
+          } else {
+            recoveringRef.current = false;
+            dispatch(snapshot);
+          }
+        } else if (msg.type === 'TOOL_RUNNING') {
+          dispatch({ type: 'TOOL_RUNNING', toolId: String(msg.toolId ?? '') });
+        } else if (msg.type === 'TOOL_COMPLETE') {
+          dispatch({ type: 'TOOL_COMPLETE', toolId: String(msg.toolId ?? '') });
+        } else if (msg.type === 'TOOL_STATE') {
+          dispatch({
+            type: 'TOOL_STATE',
+            pendingTools: Array.isArray(msg.pendingTools)
+              ? (msg.pendingTools as PendingToolCall[])
+              : [],
+            runningTools: Array.isArray(msg.runningTools) ? (msg.runningTools as string[]) : [],
             generating: Boolean(msg.generating),
           });
         } else if (msg.type === 'TOKEN') {
@@ -424,7 +532,7 @@ export default function ExtensionChat() {
         finish();
       }
     },
-    [refreshHistory]
+    [refreshHistory, dropStream]
   );
 
   // Auto-scroll on new content
@@ -506,11 +614,8 @@ export default function ExtensionChat() {
       const sameConv = convId === state.convId;
       // Same id with a live port is a no-op; a dropped port must re-attach.
       if (sameConv && streamPortRef.current) return;
-      if (!sameConv) {
-        streamPortRef.current?.postMessage({ type: 'CANCEL', convId: state.convId });
-        sendToBg({ type: 'CANCEL', convId: state.convId }).catch(() => {});
-      }
-      streamPortRef.current?.disconnect();
+      if (!sameConv) sendToBg({ type: 'CANCEL', convId: state.convId }).catch(() => {});
+      dropStream(sameConv ? undefined : state.convId);
 
       const loadResp = await sendToBg({ type: 'LOAD_CONV', convId });
       if (!loadResp.ok || !loadResp.conversation) {
@@ -530,13 +635,12 @@ export default function ExtensionChat() {
       openStream(conversation.id || convId, { type: 'ATTACH' });
       inputRef.current?.focus();
     },
-    [openStream, state.online, state.stream.generating, state.convId]
+    [openStream, dropStream, state.online, state.stream.generating, state.convId]
   );
 
   const newConversation = useCallback(async () => {
     if (!state.online || state.stream.generating) return;
-    streamPortRef.current?.postMessage({ type: 'CANCEL', convId: state.convId });
-    streamPortRef.current?.disconnect();
+    dropStream(state.convId);
     sendToBg({ type: 'CANCEL', convId: state.convId }).catch(() => {});
 
     const convId = makeConvId();
@@ -556,10 +660,10 @@ export default function ExtensionChat() {
     dispatch({ type: 'RESET_CONVERSATION', convId });
     await refreshHistory();
     inputRef.current?.focus();
-  }, [refreshHistory, state.online, state.stream.generating, state.convId]);
+  }, [refreshHistory, dropStream, state.online, state.stream.generating, state.convId]);
 
   const awaitingApproval = state.pendingTools.length > 0;
-  const busy = state.stream.generating || awaitingApproval;
+  const busy = state.stream.generating || awaitingApproval || state.runningTools.length > 0;
 
   const decideTool = useCallback(
     async (tool: PendingTool, action: 'confirm' | 'skip') => {

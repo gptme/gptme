@@ -166,3 +166,61 @@ it('closes an idle attach stream so later tokens are dropped', async () => {
   await tick();
   expect(posted.map((m) => m.type)).toEqual(['SNAPSHOT']);
 });
+
+it('posts the attach snapshot before events that arrive in the same read', async () => {
+  const fromPanel = hook();
+  const posted: Record<string, unknown>[] = [];
+  onConnect.listeners[0]({
+    name: 'gptme-stream',
+    onDisconnect: hook(),
+    onMessage: fromPanel,
+    postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+  });
+
+  posted.length = 0;
+  fromPanel.listeners[0]({ type: 'ATTACH', convId: 'c1' });
+  await tick();
+  // One network read: `connected` followed by the completion that ends the turn.
+  const frame = (e: Record<string, unknown>) => `data: ${JSON.stringify(e)}\n\n`;
+  events.enqueue(
+    new TextEncoder().encode(
+      frame({ type: 'connected', session_id: 's1', generating: true }) +
+        frame({ type: 'generation_complete', message: { content: 'done' } }) +
+        frame({ type: 'step_complete' })
+    )
+  );
+  await tick();
+  expect(posted.map((m) => m.type)).toEqual(['SNAPSHOT', 'REPLY', 'STEP_COMPLETE']);
+});
+
+it('forwards tool state, running calls and their completion', async () => {
+  const fromPanel = hook();
+  const posted: Record<string, unknown>[] = [];
+  onConnect.listeners[0]({
+    name: 'gptme-stream',
+    onDisconnect: hook(),
+    onMessage: fromPanel,
+    postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+  });
+
+  await attachAndEmit(fromPanel, posted, {
+    type: 'connected',
+    session_id: 's1',
+    generating: true,
+  });
+  emit({ type: 'tool_pending', tool_id: 'auto', auto_confirm: true });
+  emit({ type: 'tool_state', generating: true, pending_tools: [], executing_tools: ['auto'] });
+  emit({ type: 'tool_complete', tool_id: 'auto' });
+  await tick();
+  expect(posted.slice(1)).toEqual([
+    { type: 'TOOL_RUNNING', toolId: 'auto', convId: 'c1' },
+    {
+      type: 'TOOL_STATE',
+      pendingTools: [],
+      runningTools: ['auto'],
+      generating: true,
+      convId: 'c1',
+    },
+    { type: 'TOOL_COMPLETE', toolId: 'auto', convId: 'c1' },
+  ]);
+});

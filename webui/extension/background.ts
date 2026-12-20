@@ -136,7 +136,10 @@ class GptmeClient {
   subscribeEvents(
     convId: string,
     onEvent: (event: ParsedExtensionStreamEvent) => void,
-    onLost: (msg: string) => void
+    onLost: (msg: string) => void,
+    // Runs before any later event is handled, so a snapshot built from
+    // `connected` cannot land after the events that followed it.
+    onConnected?: (event: Connected) => void
   ): { connected: Promise<Connected>; cancel: () => void } {
     const controller = new AbortController();
     const cancel = () => controller.abort();
@@ -165,6 +168,7 @@ class GptmeClient {
             if (!event || controller.signal.aborted) continue;
             if (event.type === 'connected') {
               isConnected = true;
+              onConnected?.(event);
               resolve(event);
             } else {
               onEvent(event);
@@ -233,8 +237,17 @@ function toPortMessage(event: ParsedExtensionStreamEvent): Record<string, unknow
       return { type: 'REPLY', content: event.content };
     case 'tool_pending':
       return { type: 'TOOL_PENDING', tool: event.tool };
-    case 'tool_resolved':
-      return { type: 'TOOL_RESOLVED', toolId: event.toolId };
+    case 'tool_running':
+      return { type: 'TOOL_RUNNING', toolId: event.toolId };
+    case 'tool_complete':
+      return { type: 'TOOL_COMPLETE', toolId: event.toolId };
+    case 'tool_state':
+      return {
+        type: 'TOOL_STATE',
+        pendingTools: event.pendingTools,
+        runningTools: event.executingTools,
+        generating: event.generating,
+      };
     case 'tool_output':
       return { type: 'TOOL_OUTPUT', output: event.output };
     case 'step_complete':
@@ -319,29 +332,29 @@ chrome.runtime.onConnect.addListener((port) => {
             if (activeStreams.get(currentConvId)?.port === port)
               activeStreams.delete(currentConvId);
             postToPort(port, { type: 'ERROR', convId: currentConvId, error });
+          },
+          (connectedEvent) => {
+            if (!attach) return;
+            const { pendingTools, generating, executingTools } = connectedEvent;
+            const working = generating || executingTools.length > 0;
+            // One snapshot so a re-attach can drop stale cards if the server is idle,
+            // and keep the stream when a generation or tool is still running.
+            postToPort(port, {
+              type: 'SNAPSHOT',
+              convId: currentConvId,
+              pendingTools,
+              runningTools: executingTools,
+              generating: working,
+            });
+            if (!(working || pendingTools.length > 0)) {
+              if (activeStreams.get(currentConvId)?.port === port) stopActiveStream(currentConvId);
+            }
           }
         );
         activeStreams.set(currentConvId, { cancel: stream.cancel, port });
 
-        const { sessionId, pendingTools, generating, executingTools } = await stream.connected;
-        if (attach) {
-          const working = generating || executingTools.length > 0;
-          // One snapshot so a re-attach can drop stale cards if the server is idle,
-          // and keep the stream when a generation or tool is still running.
-          postToPort(port, {
-            type: 'SNAPSHOT',
-            convId: currentConvId,
-            pendingTools,
-            generating: working,
-          });
-          if (
-            !(working || pendingTools.length > 0) &&
-            activeStreams.get(currentConvId)?.port === port
-          ) {
-            stopActiveStream(currentConvId);
-          }
-          return;
-        }
+        const { sessionId } = await stream.connected;
+        if (attach) return;
         await cl.step(currentConvId, sessionId);
         postToPort(port, { type: 'STARTED', convId: currentConvId });
       } catch (e) {

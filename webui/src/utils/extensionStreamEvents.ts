@@ -36,6 +36,16 @@ type ToolPendingEvent = {
 
 type ToolExecutingEvent = { type: 'tool_executing'; tool_id?: string };
 
+type ToolCompleteEvent = { type: 'tool_complete'; tool_id?: string };
+
+/** The server's authoritative snapshot, published when another client changes the batch. */
+type ToolStateEvent = {
+  type: 'tool_state';
+  generating?: boolean;
+  pending_tools?: Omit<ToolPendingEvent, 'type'>[];
+  executing_tools?: string[];
+};
+
 type ToolOutputEvent = { type: 'tool_output'; output?: string };
 
 type BareEvent = { type: 'generation_started' | 'step_complete' | 'ping' };
@@ -47,6 +57,8 @@ type StreamEvent =
   | ConnectedEvent
   | ToolPendingEvent
   | ToolExecutingEvent
+  | ToolCompleteEvent
+  | ToolStateEvent
   | ToolOutputEvent
   | BareEvent;
 
@@ -71,7 +83,15 @@ export type ParsedExtensionStreamEvent =
   | { type: 'token'; token: string }
   | { type: 'complete'; content?: string }
   | { type: 'tool_pending'; tool: PendingToolCall }
-  | { type: 'tool_resolved'; toolId: string }
+  /** The call needs no decision and is queued or running. */
+  | { type: 'tool_running'; toolId: string }
+  | { type: 'tool_complete'; toolId: string }
+  | {
+      type: 'tool_state';
+      pendingTools: PendingToolCall[];
+      executingTools: string[];
+      generating: boolean;
+    }
   | { type: 'tool_output'; output: string }
   | { type: 'step_complete' }
   | { type: 'ping' }
@@ -89,6 +109,17 @@ function describeToolCall(
     // Tools read kwargs before content, so show whichever will actually be used.
     body: kwargs ? JSON.stringify(kwargs, null, 2) : (content ?? ''),
   };
+}
+
+function parsePendingTools(list: Omit<ToolPendingEvent, 'type'>[] | undefined): PendingToolCall[] {
+  // Calls still waiting for a decision; auto-approved ones never need one.
+  return (list ?? []).flatMap((t) =>
+    t.tool_id && !t.auto_confirm ? [describeToolCall(t.tool_id, t)] : []
+  );
+}
+
+function parseToolIds(ids: string[] | undefined): string[] {
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
 }
 
 export function parseExtensionStreamLine(line: string): ParsedExtensionStreamEvent | null {
@@ -127,13 +158,18 @@ export function parseExtensionStreamLine(line: string): ParsedExtensionStreamEve
         type: 'connected',
         sessionId: event.session_id,
         generating: Boolean(event.generating),
-        executingTools: Array.isArray(event.executing_tools)
-          ? event.executing_tools.filter((id): id is string => typeof id === 'string')
-          : [],
+        executingTools: parseToolIds(event.executing_tools),
         // Calls still waiting from before this stream opened.
-        pendingTools: (event.pending_tools ?? []).flatMap((t) =>
-          t.tool_id && !t.auto_confirm ? [describeToolCall(t.tool_id, t)] : []
-        ),
+        pendingTools: parsePendingTools(event.pending_tools),
+      };
+    }
+
+    if (event.type === 'tool_state') {
+      return {
+        type: 'tool_state',
+        generating: Boolean(event.generating),
+        executingTools: parseToolIds(event.executing_tools),
+        pendingTools: parsePendingTools(event.pending_tools),
       };
     }
 
@@ -141,12 +177,16 @@ export function parseExtensionStreamLine(line: string): ParsedExtensionStreamEve
       if (!event.tool_id) return null;
       // An auto-approved call needs no decision; it may also withdraw an earlier prompt.
       return event.auto_confirm
-        ? { type: 'tool_resolved', toolId: event.tool_id }
+        ? { type: 'tool_running', toolId: event.tool_id }
         : { type: 'tool_pending', tool: describeToolCall(event.tool_id, event) };
     }
 
     if (event.type === 'tool_executing') {
-      return event.tool_id ? { type: 'tool_resolved', toolId: event.tool_id } : null;
+      return event.tool_id ? { type: 'tool_running', toolId: event.tool_id } : null;
+    }
+
+    if (event.type === 'tool_complete') {
+      return event.tool_id ? { type: 'tool_complete', toolId: event.tool_id } : null;
     }
 
     if (event.type === 'tool_output') {

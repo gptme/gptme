@@ -26,18 +26,25 @@ beforeEach(() => {
           if (msg.type === 'CONFIRM_TOOL') return confirmResp;
           return { ok: true };
         },
-        connect: () => ({
-          onMessage: {
-            addListener: (fn: Listener) => void (fromWorker = fn),
-            removeListener: jest.fn(),
-          },
-          onDisconnect: {
-            addListener: (fn: () => void) => void (fromDisconnect = fn),
-            removeListener: jest.fn(),
-          },
-          postMessage: (msg: Record<string, unknown>) => portPosted.push(msg),
-          disconnect: jest.fn(),
-        }),
+        connect: () => {
+          let closed = false;
+          return {
+            onMessage: {
+              addListener: (fn: Listener) => void (fromWorker = fn),
+              removeListener: jest.fn(),
+            },
+            onDisconnect: {
+              addListener: (fn: () => void) => void (fromDisconnect = fn),
+              removeListener: jest.fn(),
+            },
+            // Chrome throws when a closed port is used.
+            postMessage: (msg: Record<string, unknown>) => {
+              if (closed) throw new Error('Attempting to use a disconnected port object');
+              portPosted.push(msg);
+            },
+            disconnect: () => void (closed = true),
+          };
+        },
       },
     },
   });
@@ -202,4 +209,95 @@ it('holds the composer if the worker dies while a reply is streaming', async () 
   await worker({ type: 'SNAPSHOT', pendingTools: [], generating: false });
   expect(screen.getByText('Hello')).toBeInTheDocument();
   expect(screen.getByRole('textbox')).toBeEnabled();
+});
+
+const send = async (text: string) => {
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: text } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+};
+
+it('keeps the composer held while an auto-approved tool is still running', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('run it');
+
+  await worker({ type: 'REPLY', content: 'running it' });
+  await worker({ type: 'TOOL_RUNNING', toolId: 'auto1' });
+  await worker({ type: 'STEP_COMPLETE' });
+  expect(screen.getByRole('textbox')).toBeDisabled();
+
+  await worker({ type: 'TOOL_COMPLETE', toolId: 'auto1' });
+  expect(screen.getByRole('textbox')).toBeEnabled();
+});
+
+it('drops a card the server says was skipped elsewhere', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('two calls');
+
+  const call = (id: string) => ({ toolId: id, title: `save ${id}`, body: '' });
+  await worker({ type: 'TOOL_PENDING', tool: call('a') });
+  await worker({ type: 'TOOL_PENDING', tool: call('b') });
+  await worker({ type: 'STEP_COMPLETE' });
+  expect(screen.getAllByRole('group')).toHaveLength(2);
+
+  await worker({
+    type: 'TOOL_STATE',
+    pendingTools: [call('b')],
+    runningTools: [],
+    generating: false,
+  });
+  expect(screen.getAllByRole('group')).toHaveLength(1);
+  expect(screen.getByRole('group', { name: 'Approve save b' })).toBeInTheDocument();
+});
+
+it('reloads the saved log when a reconnect may have missed the end of a reply', async () => {
+  const log = [
+    { role: 'user', content: 'hello' },
+    { role: 'assistant', content: 'Hello there, the full reply' },
+  ];
+  const base = chrome.runtime.sendMessage as (m: Record<string, unknown>) => Promise<unknown>;
+  Object.assign(chrome.runtime, {
+    sendMessage: async (msg: Record<string, unknown>) =>
+      msg.type === 'LOAD_CONV' ? { ok: true, conversation: { id: 'c', log } } : base(msg),
+  });
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('hello');
+
+  await worker({ type: 'TOKEN', token: 'Hello' });
+  await act(async () => fromDisconnect());
+  await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: false });
+
+  expect(screen.getByText('Hello there, the full reply')).toBeInTheDocument();
+  expect(screen.getByRole('textbox')).toBeEnabled();
+});
+
+it('releases the composer when the server is unreachable after a send', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('hello');
+
+  await worker({ type: 'ERROR', error: 'postMessage failed: 500' });
+  expect(portPosted.some((m) => m.type === 'ATTACH')).toBe(true);
+  // The one re-attach fails too, so no snapshot will ever arrive.
+  await worker({ type: 'ERROR', error: 'SSE request failed: 500' });
+
+  expect(screen.getByRole('textbox')).toBeEnabled();
+});
+
+it('switches conversations after New without using the closed stream port', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('hello');
+  await worker({ type: 'REPLY', content: 'hi' });
+  await worker({ type: 'STEP_COMPLETE' });
+
+  fireEvent.click(screen.getByRole('button', { name: /new/i }));
+  await act(async () => {});
+  fireEvent.click(screen.getByRole('button', { name: /new/i }));
+  await act(async () => {});
+
+  expect(screen.getByRole('textbox')).toBeEnabled();
+  expect(sent.filter((m) => m.type === 'CREATE_CONV').length).toBeGreaterThanOrEqual(2);
 });

@@ -64,8 +64,29 @@ describe('parseExtensionStreamLine', () => {
       tool: { toolId: 't1', title: 'shell', body: JSON.stringify({ command: 'ls' }, null, 2) },
     });
     expect(line({ type: 'tool_pending', tool_id: 't1', auto_confirm: true })).toEqual({
-      type: 'tool_resolved',
+      type: 'tool_running',
       toolId: 't1',
+    });
+    expect(line({ type: 'tool_complete', tool_id: 't1' })).toEqual({
+      type: 'tool_complete',
+      toolId: 't1',
+    });
+    // The server's snapshot replaces the panel's cards, including calls skipped elsewhere.
+    expect(
+      line({
+        type: 'tool_state',
+        generating: false,
+        pending_tools: [
+          { tool_id: 'p1', tooluse: { tool: 'save', args: ['save a'], content: 'x' } },
+          { tool_id: 'auto', auto_confirm: true },
+        ],
+        executing_tools: ['e1'],
+      })
+    ).toEqual({
+      type: 'tool_state',
+      generating: false,
+      executingTools: ['e1'],
+      pendingTools: [{ toolId: 'p1', title: 'save a', body: 'x' }],
     });
   });
 
