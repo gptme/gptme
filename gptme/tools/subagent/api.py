@@ -628,6 +628,8 @@ def _spawn_subagent(
         use_acp: If True, run subagent via ACP (Agent Client Protocol).
             This enables multi-harness support — the subagent can be any
             ACP-compatible agent (gptme, Claude Code, Cursor, etc.).
+            Background subagents decline ACP permission requests. The agent
+            can still perform operations its own policy allows without asking.
             Requires the ``acp`` package: pip install 'gptme[acp]'.
         acp_command: ACP agent command to invoke (default: "gptme-acp").
             Only used when use_acp=True. Can be any ACP-compatible CLI.
@@ -2162,30 +2164,43 @@ def subagent_steer(
     )
 
 
+class _AcpSubagentHandler:
+    """Background ACP client with no human approver or host file callbacks."""
+
+    def __init__(self) -> None:
+        self.active_session: str | None = None
+        self.chunks: list[str] = []
+        self.denied = False
+
+    async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
+        # gptme schedules the banner independently of the session response.
+        if (
+            session_id == self.active_session
+            and not kwargs.get("gptme_session_open")
+            and update.session_update == "agent_message_chunk"
+            and update.content.type == "text"
+        ):
+            self.chunks.append(update.content.text)
+
+    async def request_permission(
+        self, session_id: str, options: list[Any], tool_call: Any, **kwargs: Any
+    ) -> Any:
+        from acp.schema import DeniedOutcome, RequestPermissionResponse
+
+        if session_id == self.active_session:
+            self.denied = True
+        return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+
+
 async def _run_acp_turn(sa: Subagent, workspace: Path, message: str) -> ReturnType:
     """Collect just this prompt's reply, excluding session banners and replay."""
-    from ...acp.client import GptmeAcpClient, _MinimalClient
+    from ...acp.client import GptmeAcpClient
 
-    class ReplyCollector(_MinimalClient):
-        active_session: str | None = None
-
-        async def session_update(
-            self, session_id: str, update: Any, **kwargs: Any
-        ) -> None:
-            # gptme schedules the banner independently of the session response.
-            if (
-                session_id == self.active_session
-                and not kwargs.get("gptme_session_open")
-                and update.session_update == "agent_message_chunk"
-                and update.content.type == "text"
-            ):
-                chunks.append(update.content.text)
-
-    chunks: list[str] = []
-    handler = ReplyCollector(auto_confirm=True)
+    handler = _AcpSubagentHandler()
     async with GptmeAcpClient(
         workspace=workspace,
         command=sa.acp_command or "gptme-acp",
+        auto_confirm=False,
         env=_ACP_SUBAGENT_ENV,
         client_factory=lambda: handler,
     ) as client:
@@ -2201,9 +2216,11 @@ async def _run_acp_turn(sa: Subagent, workspace: Path, message: str) -> ReturnTy
         handler.active_session = session_id
         response = await client.prompt(session_id, message)
 
-    text = "".join(chunks)
+    text = "".join(handler.chunks)
     if clarification := clarification_result_from_content(text):
         return clarification
+    if handler.denied:
+        text = f"ACP permission denied. Background subagents cannot approve tool requests.\n{text}".rstrip()
     return ReturnType(
         "success" if response.stop_reason == "end_turn" else "failure",
         text or f"ACP stop_reason={response.stop_reason}",

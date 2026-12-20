@@ -43,3 +43,20 @@ def test_acp_returns_only_current_reply(tmp_path: Path) -> None:
     second = subagent_wait("echo", timeout=20)
     assert second["status"] == "success", second
     assert second["result"] == "Echo: next turn"
+
+
+def test_acp_declines_tool_requests_on_launch_and_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Limit the echo model to one save attempt per turn.
+    monkeypatch.setitem(_ACP_SUBAGENT_ENV, "GPTME_MAX_STEPS", "1")
+    for index, name in enumerate(("first.txt", "next.txt"), start=1):
+        message = f"Write this:\n```save {name}\nhello\n```"
+        if index == 1:
+            subagent("writer", message, use_acp=True, isolated=False, workdir=tmp_path)
+        else:
+            subagent_continue("writer", message)
+        result = subagent_wait("writer", timeout=20)
+        assert not (tmp_path / name).exists()
+        assert result["status"] == "failure", result
+        assert "ACP permission denied" in result["result"], result
