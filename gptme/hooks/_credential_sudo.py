@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import shlex
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 from ._credential_captured_stdin import hoisted_operands
-from ._credential_words import _glued_descriptors
+from ._credential_words import _glued_descriptors, _split_node
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -16,12 +15,10 @@ if TYPE_CHECKING:
 
 
 def _word(node: Node) -> str:
-    text = (node.text or b"").decode()
-    try:
-        split = shlex.split(text)
-    except ValueError:
-        return text
-    return split[0] if len(split) == 1 else text
+    split = _split_node(node)
+    if split is not None and len(split) == 1:
+        return split[0]
+    return (node.text or b"").decode()
 
 
 def _expands_to_path(word: str, operand: Node) -> bool:
