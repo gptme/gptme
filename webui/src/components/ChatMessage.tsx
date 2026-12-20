@@ -290,6 +290,14 @@ interface Props {
   inlineToolBlocks?: boolean;
   /** Sidebar layout: no transcript gutters or viewport-based indentation. */
   compact?: boolean;
+  /**
+   * Set when this is a tool result paired with its call (see `describeToolResult`):
+   * the output sits behind one summary row. Flat primitives keep `memo` effective.
+   */
+  resultTool?: string;
+  resultSummary?: string;
+  resultLines?: number;
+  resultFailed?: boolean;
 }
 
 const ChatMessageComponent: FC<Props> = ({
@@ -315,6 +323,10 @@ const ChatMessageComponent: FC<Props> = ({
   isToolResult,
   inlineToolBlocks,
   compact = false,
+  resultTool,
+  resultSummary,
+  resultLines,
+  resultFailed,
 }) => {
   const { getClient, connectionConfig } = useApi();
   const { getCreditPurchaseUrl } = useEmbeddedContext();
@@ -1071,7 +1083,7 @@ const ChatMessageComponent: FC<Props> = ({
 
                               const isEmptyAssistantMessage = role === 'assistant' && !content;
 
-                              return (
+                              const body = (
                                 <div
                                   ref={contentCallbackRef}
                                   className="chat-message prose prose-sm dark:prose-invert prose-pre:overflow-x-auto prose-pre:max-w-[calc(100vw-16rem)]"
@@ -1080,6 +1092,30 @@ const ChatMessageComponent: FC<Props> = ({
                                     <span className="text-muted-foreground">Thinking...</span>
                                   )}
                                 </div>
+                              );
+                              if (resultTool === undefined) return body;
+                              // The body stays mounted inside the closed <details>, so
+                              // the full result (and its own blocks) renders as before.
+                              return (
+                                <details
+                                  className="group/result min-w-0"
+                                  data-tool-result-row={resultTool}
+                                  open={resultFailed || undefined}
+                                >
+                                  <summary className="flex min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground">
+                                    <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-medium">
+                                      {resultTool}
+                                    </code>
+                                    <span className="truncate">{resultSummary}</span>
+                                    <span
+                                      className={`shrink-0 ${resultFailed ? 'text-destructive' : ''}`}
+                                    >
+                                      {resultFailed ? 'failed · ' : '→ '}
+                                      {resultLines} line{resultLines === 1 ? '' : 's'}
+                                    </span>
+                                  </summary>
+                                  <div className="pt-2">{body}</div>
+                                </details>
                               );
                             }}
                           </Memo>

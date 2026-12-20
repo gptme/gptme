@@ -15,6 +15,7 @@ import { CodeDisplay } from './CodeDisplay';
 import { PreviewTabs, previewKindFor } from './PreviewTabs';
 import { ToolPreview } from './ToolPreview';
 import { followingToolCallIdsKey } from '@/utils/nativeToolCalls';
+import { describeToolResult } from '@/utils/toolResultRows';
 import type { Message } from '@/types/conversation';
 
 /**
@@ -166,6 +167,7 @@ export const StepPanel: FC<Props> = () => {
           {indices.map((absIdx) => {
             const message$ = conversation.data.log[absIdx - logOffset];
             if (!message$) return null;
+            const result = describeToolResult(logMessages, absIdx - logOffset);
             return (
               <ChatMessage
                 key={`${conversationId}:${logRevision}:${absIdx}`}
@@ -178,6 +180,10 @@ export const StepPanel: FC<Props> = () => {
                 compact
                 inlineToolBlocks
                 isToolResult={message$.role.peek() === 'system'}
+                resultTool={result?.tool}
+                resultSummary={result?.summary}
+                resultLines={result?.lines}
+                resultFailed={result?.failed}
               />
             );
           })}
