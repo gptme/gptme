@@ -49,15 +49,22 @@ _SCRIPT_RUN = re.compile(
     re.IGNORECASE,
 )
 
-# A shell command that gives a program a real terminal: tmux as the command (not
-# `which tmux` or `grep tmux`), `script -qc`, or a pty/pexpect call. Installing a
-# driver or saving a file that mentions one does not start anything.
+# tmux subcommands that start a program or type into one. `tmux -V`,
+# `list-sessions` and `kill-server` run nothing, so they do not count.
+_TMUX_START = r"(?:new(?:-session)?|neww|new-window|split(?:-window)?|send(?:-keys)?|respawn-pane)\b"
+
+# A shell command that gives a program a real terminal: tmux starting or driving a
+# program (not `which tmux` or `tmux -V`), `script -qc`, or a pty/pexpect call.
+# Installing a driver or saving a file that mentions one does not start anything.
 _TERMINAL_DRIVER = re.compile(
-    r"(?:^|[;&|(]|&&|\|\|)\s*(?:\w+=\S*\s+)*tmux\b"
-    r"|(?:^|[;&|(])\s*script\s+-\w*[qc]"
+    r"(?:^|[;&|(]|&&|\|\|)\s*(?:\w+=\S*\s+)*tmux\s+(?:-[LSf]\s+\S+\s+|-\S+\s+)*"
+    + _TMUX_START
+    + r"|(?:^|[;&|(])\s*script\s+-\w*[qc]"
     r"|\bpty\.(?:spawn|fork)\b|\bopenpty\b|\bpexpect\.(?:spawn|run)\b",
     re.MULTILINE,
 )
+
+_TMUX_TOOL_START = re.compile(r"(?:new|send)[_-](?:session|keys)\b")
 
 _MAX_NOTICES = 5
 
@@ -101,9 +108,10 @@ def _drives_terminal(call: _Call) -> bool:
     ``save`` and ``read`` text never counts: it starts nothing.
     """
     tool, text, _ = call
-    return tool == "tmux" or (
-        tool in ("shell", "ipython") and bool(_TERMINAL_DRIVER.search(text))
-    )
+    if tool == "tmux":
+        # gptme's tmux tool: only new_session and send_keys run anything.
+        return bool(_TMUX_TOOL_START.match(text.lstrip()))
+    return tool in ("shell", "ipython") and bool(_TERMINAL_DRIVER.search(text))
 
 
 def _results_of(call: _Call, results: list[Message]) -> list[Message]:

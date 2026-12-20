@@ -92,7 +92,12 @@ def test_retried_generation_gets_the_same_notice():
 
 @pytest.mark.parametrize(
     "command",
-    ["tmux new-session -d 'python viewer.py'", "python3 -c 'import pty; pty.spawn(x)'"],
+    [
+        "tmux new-session -d 'python viewer.py'",
+        "tmux -L rehearsal new-session -d 'python viewer.py'",
+        "tmux send-keys -t s q Enter",
+        "python3 -c 'import pty; pty.spawn(x)'",
+    ],
 )
 def test_no_notice_once_a_terminal_was_used(command):
     assert not _run(*_step(command), *_step("pytest -q"))
@@ -109,6 +114,9 @@ def test_mentioning_tmux_does_not_count_as_using_it():
     "command",
     [
         "which tmux",
+        "tmux -V",
+        "tmux list-sessions",
+        "tmux kill-server",
         "command -v tmux || echo missing",
         "grep -rn pty .",
         "pip install pexpect",
