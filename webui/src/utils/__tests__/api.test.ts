@@ -1747,7 +1747,7 @@ describe('createConversationWithPlaceholder workspace defaults', () => {
 
   beforeEach(() => {
     Object.defineProperty(global, 'crypto', {
-      value: { ...originalCrypto, randomUUID: jest.fn(() => 'test-client-id') },
+      value: { ...originalCrypto, randomUUID: jest.fn(() => '00000000400080000000000000000000') },
       configurable: true,
     });
     (conversationsStore.initConversation as jest.Mock).mockClear();
