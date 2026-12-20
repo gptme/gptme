@@ -77,9 +77,9 @@ type Action =
       pendingTools: PendingToolCall[];
       runningTools: string[];
       generating: boolean;
-      /** The saved log, when a reconnect may have missed the end of a reply. */
-      msgs?: Message[];
     }
+  /** The saved log, after a reconnect that may have missed the end of a reply. */
+  | { type: 'RELOAD_LOG'; msgs: Message[] }
   | { type: 'TOOL_SUBMITTED'; toolId: string; note: string }
   | { type: 'TOOL_FAILED'; toolId: string; error: string }
   | { type: 'TOOL_RESOLVED'; toolId: string }
@@ -227,6 +227,10 @@ function reducer(state: State, action: Action): State {
           action.tool,
         ],
       };
+    case 'RELOAD_LOG':
+      // Live events may have moved on while the log was loading; only an idle
+      // panel takes the saved copy.
+      return state.stream.generating ? state : { ...state, msgs: action.msgs };
     case 'TOOL_RUNNING':
       return {
         ...state,
@@ -242,17 +246,17 @@ function reducer(state: State, action: Action): State {
         ...state,
         pendingTools: mergePending(state.pendingTools, action.pendingTools),
         runningTools: action.runningTools,
-        stream:
-          action.generating && !state.stream.generating
-            ? { ...state.stream, generating: true }
-            : state.stream,
+        // The server's flag is authoritative, except while a reply is arriving:
+        // STEP_COMPLETE ends that one.
+        stream: state.stream.buffer
+          ? state.stream
+          : { ...state.stream, generating: action.generating },
       };
     case 'SNAPSHOT': {
       const committed =
-        action.msgs ??
-        (!action.generating && state.stream.buffer
+        !action.generating && state.stream.buffer
           ? [...state.msgs, { role: 'assistant' as const, content: state.stream.buffer }]
-          : state.msgs);
+          : state.msgs;
       return {
         ...state,
         msgs: committed,
@@ -448,25 +452,20 @@ export default function ExtensionChat() {
             runningTools: Array.isArray(msg.runningTools) ? (msg.runningTools as string[]) : [],
             generating: Boolean(msg.generating),
           };
+          dispatch(snapshot);
           if (recoveringRef.current && !snapshot.generating) {
-            recoveringRef.current = false;
             // The reply may have finished while we were disconnected, and the
             // server does not replay missed events: the saved log is the truth.
             sendToBg({ type: 'LOAD_CONV', convId })
-              .then((resp) =>
-                dispatch({
-                  ...snapshot,
-                  msgs:
-                    resp.ok && resp.conversation
-                      ? normalizeMessages((resp.conversation as ConversationResponse).log)
-                      : undefined,
-                })
-              )
-              .catch(() => dispatch(snapshot));
-          } else {
-            recoveringRef.current = false;
-            dispatch(snapshot);
+              .then((resp) => {
+                if (resp.ok && resp.conversation) {
+                  const log = (resp.conversation as ConversationResponse).log;
+                  dispatch({ type: 'RELOAD_LOG', msgs: normalizeMessages(log) });
+                }
+              })
+              .catch(() => {});
           }
+          recoveringRef.current = false;
         } else if (msg.type === 'TOOL_RUNNING') {
           dispatch({ type: 'TOOL_RUNNING', toolId: String(msg.toolId ?? '') });
         } else if (msg.type === 'TOOL_COMPLETE') {

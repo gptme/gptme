@@ -344,7 +344,7 @@ chrome.runtime.onConnect.addListener((port) => {
               convId: currentConvId,
               pendingTools,
               runningTools: executingTools,
-              generating: working,
+              generating,
             });
             if (!(working || pendingTools.length > 0)) {
               if (activeStreams.get(currentConvId)?.port === port) stopActiveStream(currentConvId);

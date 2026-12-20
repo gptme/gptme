@@ -301,3 +301,42 @@ it('switches conversations after New without using the closed stream port', asyn
   expect(screen.getByRole('textbox')).toBeEnabled();
   expect(sent.filter((m) => m.type === 'CREATE_CONV').length).toBeGreaterThanOrEqual(2);
 });
+
+it('lets the server clear a stale busy flag, but not while a reply is arriving', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('hello');
+
+  await worker({ type: 'TOOL_STATE', pendingTools: [], runningTools: [], generating: true });
+  await worker({ type: 'TOOL_STATE', pendingTools: [], runningTools: [], generating: false });
+  expect(screen.getByRole('textbox')).toBeEnabled();
+
+  await worker({ type: 'TOKEN', token: 'Hel' });
+  await worker({ type: 'TOOL_STATE', pendingTools: [], runningTools: [], generating: false });
+  expect(screen.getByRole('textbox')).toBeDisabled();
+});
+
+it('does not let a slow log reload overwrite a stream that resumed', async () => {
+  let releaseLog: (value: Record<string, unknown>) => void = () => {};
+  const base = chrome.runtime.sendMessage as (m: Record<string, unknown>) => Promise<unknown>;
+  Object.assign(chrome.runtime, {
+    sendMessage: (msg: Record<string, unknown>) =>
+      msg.type === 'LOAD_CONV' ? new Promise((resolve) => void (releaseLog = resolve)) : base(msg),
+  });
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('hello');
+  await worker({ type: 'TOKEN', token: 'Hel' });
+  await act(async () => fromDisconnect());
+  await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: false });
+
+  // The server picks up again before the saved log arrives.
+  await worker({ type: 'GENERATING' });
+  await worker({ type: 'TOKEN', token: 'More' });
+  await act(async () =>
+    releaseLog({ ok: true, conversation: { id: 'c', log: [{ role: 'user', content: 'old log' }] } })
+  );
+
+  expect(screen.queryByText('old log')).not.toBeInTheDocument();
+  expect(screen.getByText(/More/)).toBeInTheDocument();
+});

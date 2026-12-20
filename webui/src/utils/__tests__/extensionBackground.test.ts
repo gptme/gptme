@@ -134,8 +134,14 @@ it('keeps the attach stream while the server is generating or executing a tool',
     pending_tools: [],
     executing_tools: ['t-run'],
   });
+  // The server is not generating; the running tool is reported on its own.
   expect(posted).toEqual([
-    expect.objectContaining({ type: 'SNAPSHOT', generating: true, pendingTools: [] }),
+    expect.objectContaining({
+      type: 'SNAPSHOT',
+      generating: false,
+      runningTools: ['t-run'],
+      pendingTools: [],
+    }),
   ]);
   emit({ type: 'tool_output', output: 'done' });
   await tick();
