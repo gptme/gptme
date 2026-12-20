@@ -52,4 +52,23 @@ describe('ViewedImageThumbnails', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:shot');
     authHeader = null;
   });
+
+  it('retries the preview after a refreshed token', async () => {
+    authHeader = 'Bearer expired';
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 401 })
+      .mockResolvedValue({ ok: true, blob: async () => new Blob() });
+    global.fetch = fetchMock;
+    URL.createObjectURL = jest.fn(() => 'blob:fresh');
+    URL.revokeObjectURL = jest.fn();
+    const { rerender } = render(<ViewedImageThumbnails images={images} conversationId="c" />);
+    expect(await screen.findByText('Preview unavailable: shot.png')).toBeInTheDocument();
+
+    authHeader = 'Bearer fresh';
+    rerender(<ViewedImageThumbnails images={images} conversationId="c" />);
+    await waitFor(() => expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:fresh'));
+    expect(fetchMock.mock.calls[1][1].headers).toEqual({ Authorization: 'Bearer fresh' });
+    authHeader = null;
+  });
 });

@@ -55,9 +55,12 @@ interface ThumbnailProps {
 }
 
 const Thumbnail: FC<ThumbnailProps> = ({ image, url, authHeader }) => {
-  const [failed, setFailed] = useState(false);
+  // A failure belongs to one request: a refreshed token or a new URL gets a fresh try.
+  const request = `${url}\n${authHeader ?? ''}`;
+  const [failedRequest, setFailedRequest] = useState<string>();
+  const failed = failedRequest === request;
   const [open, setOpen] = useState(false);
-  const fail = useCallback(() => setFailed(true), []);
+  const fail = useCallback(() => setFailedRequest(request), [request]);
   const src = useImageSrc(url, authHeader, fail);
 
   if (failed) {
