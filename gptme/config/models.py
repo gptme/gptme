@@ -8,6 +8,7 @@ import logging
 import re
 from dataclasses import (
     MISSING,
+    Field,
     asdict,
     dataclass,
     field,
@@ -952,6 +953,22 @@ def _layer_dict(base: dict, override: dict) -> dict:
     return merged
 
 
+def _code_built_sets(owner: Any, f: "Field[Any]") -> bool:
+    """Whether ``owner``, which has no presence record, sets the field ``f``.
+
+    A field is set when it differs from its default. ``context.enabled`` also
+    records that it was declared, which equality ignores, so a declared
+    ``False`` counts too.
+    """
+    value = getattr(owner, f.name)
+    default = f.default_factory() if f.default_factory is not MISSING else f.default
+    if value != default:
+        return True
+    if isinstance(owner, ContextConfig):
+        return f.name == "enabled" and owner._enabled_declared
+    return isinstance(value, ContextConfig) and value._enabled_declared
+
+
 def _layer(
     base: Any,
     override: Any,
@@ -992,12 +1009,8 @@ def _layer(
         if keys is not None:
             if f.name not in keys:
                 continue
-        else:
-            default = (
-                f.default_factory() if f.default_factory is not MISSING else f.default
-            )
-            if value == default:
-                continue
+        elif not _code_built_sets(override, f):
+            continue
         overrides[f.name] = _layer(
             getattr(base, f.name), value, f"{path}.{f.name}", declared, touched
         )
@@ -1268,14 +1281,8 @@ class ProjectConfig:
             if explicit is not None:
                 if f.name not in explicit:
                     continue
-            else:
-                default = (
-                    f.default_factory()
-                    if f.default_factory is not MISSING
-                    else f.default
-                )
-                if value == default:
-                    continue
+            elif not _code_built_sets(other, f):
+                continue
             base_value = getattr(self, f.name)
             overrides[f.name] = (
                 _merge_mcp(base_value, value)
@@ -1296,15 +1303,11 @@ class ProjectConfig:
             for f in fields(self):
                 if not f.init or f.name.startswith("_"):
                     continue
-                default = (
-                    f.default_factory()
-                    if f.default_factory is not MISSING
-                    else f.default
-                )
-                value = getattr(self, f.name)
-                if value != default:
+                if _code_built_sets(self, f):
                     present.add(f.name)
-                    _layer(default, value, f.name, None, inferred)
+                    value = getattr(self, f.name)
+                    # Layering a value over itself records the keys it sets.
+                    _layer(value, value, f.name, None, inferred)
             base_fields = frozenset(present)
             base_keys = {path: frozenset(keys) for path, keys in inferred.items()}
         merged._explicit_fields = (

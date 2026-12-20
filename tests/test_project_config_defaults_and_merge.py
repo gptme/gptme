@@ -253,3 +253,44 @@ def test_serialize_user_config_omits_private_context_enabled_declared():
     )
     assert "_enabled_declared" not in dumped.get("context", {})
     assert dumped["context"]["enabled"] is True
+
+
+def _disabled_context_override() -> ProjectConfig:
+    """A code-built config (no presence record) declaring [context] enabled=false."""
+    return ProjectConfig(context=ContextConfig.from_dict({"enabled": False}))
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        ProjectConfig.from_dict({"context": {"enabled": True, "budget": 0.5}}),
+        ProjectConfig(context=ContextConfig(enabled=True, budget=0.5)),
+    ],
+    ids=["parsed-base", "code-built-base"],
+)
+def test_merge_code_built_override_applies_declared_context_disable(
+    base: ProjectConfig,
+):
+    merged = base.merge(_disabled_context_override())
+    assert merged.context.enabled is False
+    assert merged.context._enabled_declared is True
+    assert merged.context.budget == 0.5
+
+
+def test_merge_keeps_code_built_base_context_disable_for_later_merges():
+    """Merging a parsed config onto a code-built base must not lose the declaration."""
+    composed = _disabled_context_override().merge(
+        ProjectConfig.from_dict({"prompt": "hi"})
+    )
+    enabled = ProjectConfig.from_dict({"context": {"enabled": True}})
+
+    assert enabled.merge(composed).context.enabled is False
+
+
+def test_merge_code_built_undeclared_context_inherits():
+    base = ProjectConfig.from_dict({"context": {"enabled": True}})
+
+    merged = base.merge(ProjectConfig(context=ContextConfig(budget=0.5)))
+
+    assert merged.context.enabled is True
+    assert merged.context.budget == 0.5
