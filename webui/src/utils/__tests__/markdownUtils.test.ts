@@ -21,6 +21,15 @@ describe('processNestedCodeBlocks', () => {
     expect(result.langtags).toEqual(['gh', 'python']);
   });
 
+  it.each(['```', '````'])('is idempotent for nested %s fences', (marker) => {
+    const content = `${marker}markdown\n# Report\n\`\`\`python\nprint("inner")\n\`\`\`\n${marker}`;
+    const once = processNestedCodeBlocks(content);
+    // Tags describe each scan; preview reparsing uses only processedContent.
+    expect(processNestedCodeBlocks(once.processedContent).processedContent).toBe(
+      once.processedContent
+    );
+  });
+
   it('should not modify single code blocks', () => {
     const input = '```python\nprint("hello")\n```';
 

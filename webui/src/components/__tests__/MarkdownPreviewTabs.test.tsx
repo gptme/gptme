@@ -29,13 +29,18 @@ describe('MarkdownPreviewTabs nested fences', () => {
     await waitFor(() => expect(container).toHaveTextContent('After the report.'));
     const preview = container.querySelector('.prose');
     expect(preview).toBeTruthy();
-    const codeBlocks = [...preview!.querySelectorAll('pre')].filter(
-      (pre) => !pre.parentElement?.closest('pre')
+    expect(preview!.querySelectorAll('pre')).toHaveLength(1);
+    const outer = preview!.querySelector('pre')!;
+    expect(outer.children).toHaveLength(1);
+    expect(outer.firstElementChild?.tagName).toBe('CODE');
+    expect(outer.querySelector('code')?.textContent).toBe(
+      '# Bug report\n\n```python\nprint("inner")\n```\n\nText after the inner block.'
     );
-    const outer = codeBlocks.find((pre) => pre.textContent?.includes('# Bug report'));
-    expect(outer).toBeDefined();
-    expect(outer!.textContent).toContain('print("inner")');
-    expect(outer!.textContent).toContain('Text after the inner block.');
-    expect(outer!.textContent).not.toContain('After the report.');
+    expect(preview!.querySelector('h1')).toBeNull();
+    const after = [...preview!.querySelectorAll('p')].find(
+      (p) => p.textContent === 'After the report.'
+    );
+    expect(after).toBeDefined();
+    expect(after!.closest('pre')).toBeNull();
   });
 });
