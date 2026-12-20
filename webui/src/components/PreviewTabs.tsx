@@ -60,6 +60,10 @@ export function PreviewTabs({
     isPanel && kind ? 'preview' : 'code'
   );
   const previewRef = useRef<HTMLDivElement>(null);
+  // Inline only: the rendered document inside the capped box, which keeps growing
+  // with the content after the box has stopped at its cap. The panel renders
+  // straight into `.chat-message`, whose styles match direct children.
+  const documentRef = useRef<HTMLDivElement>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
   // The exact content the user chose to run: new content needs a new click.
   const [allowedHtml, setAllowedHtml] = useState<string | null>(null);
@@ -89,12 +93,13 @@ export function PreviewTabs({
   const isCapped = !isPanel && isMarkdown && !expanded;
 
   useEffect(() => {
-    if (previewRef.current && isMarkdown) {
+    const target = isPanel ? previewRef.current : documentRef.current;
+    if (target && isMarkdown) {
       try {
-        previewRef.current.innerHTML = '';
+        target.innerHTML = '';
         setRenderError(null);
         // Standard mode: no chat chrome around the rendered document.
-        const renderer = customRenderer(previewRef.current, false, false, true, true);
+        const renderer = customRenderer(target, false, false, true, true);
         const parser = smd.parser(renderer);
         smd.parser_write(parser, processNestedCodeBlocks(content).processedContent);
         smd.parser_end(parser);
@@ -103,18 +108,30 @@ export function PreviewTabs({
         setRenderError('Failed to render preview');
       }
     }
-  }, [content, isMarkdown]);
+  }, [content, isPanel, isMarkdown]);
 
-  // Measure while capped on the Preview tab; the pane is hidden on Code.
-  // The cap is viewport-relative, so re-measure on resize too.
+  // Measure while capped on the Preview tab; the pane is hidden on Code. The
+  // height changes after that too: images load, nested blocks open, the column
+  // narrows, and the viewport-relative cap follows the window.
   useEffect(() => {
     const el = previewRef.current;
-    if (!el || isPanel || !isMarkdown || activeTab !== 'preview' || expanded) return;
-    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 1);
+    const doc = documentRef.current;
+    if (!el || !doc || isPanel || !isMarkdown || activeTab !== 'preview' || expanded) return;
+    const measure = () => {
+      // Not laid out (a hidden ancestor): keep what was last measured.
+      if (el.clientHeight === 0 && el.scrollHeight === 0) return;
+      // The room left under the fade must not count as content, or a preview
+      // that shrinks back under the cap would keep its toggle.
+      const padding = parseFloat(getComputedStyle(el).paddingBottom) || 0;
+      setOverflows(el.scrollHeight - padding > el.clientHeight + 1);
+    };
     measure();
-    window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
-  }, [content, isPanel, isMarkdown, activeTab, expanded, renderError]);
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    observer.observe(doc);
+    return () => observer.disconnect();
+  }, [content, isPanel, isMarkdown, activeTab, expanded]);
 
   const tabClass = (tab: 'code' | 'preview') =>
     `px-4 py-2 ${isPanel ? 'text-sm font-medium' : 'text-xs font-normal'} transition-colors ${
@@ -234,7 +251,9 @@ export function PreviewTabs({
                     } ${isCapped ? 'inline-preview-capped' : ''} ${
                       !isPanel && isMarkdown && expanded ? 'inline-preview-expanded' : ''
                     } ${isCapped && hasToggle ? 'pb-12' : ''}`}
-                  ></div>
+                  >
+                    {!isPanel && <div ref={documentRef}></div>}
+                  </div>
                   {isCapped && hasToggle && (
                     <div
                       aria-hidden="true"
