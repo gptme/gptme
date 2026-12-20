@@ -994,6 +994,74 @@ class TestUploadFilesEndpoint:
         assert result["files"][0]["name"] == "evil.txt"
         assert "etc" not in result["files"][0]["path"]
 
+    @pytest.mark.parametrize("name", ["x" * 256, "é" * 128 + ".txt"])
+    def test_upload_overlong_filename_returns_400(self, client: FlaskClient, name: str):
+        conv_id = self._create_conv(client)
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data={"file": (io.BytesIO(b"content"), name)},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 400
+        assert "too long" in resp.get_json()["error"]
+
+    @pytest.mark.parametrize("name", ["a" * 251 + ".txt", "é" * 125 + "a.txt"])
+    def test_upload_collision_name_fits_byte_limit(
+        self, client: FlaskClient, name: str
+    ):
+        conv_id = self._create_conv(client)
+        names = []
+        for _ in range(2):
+            resp = client.post(
+                f"/api/v2/conversations/{conv_id}/workspace/upload",
+                data={"file": (io.BytesIO(b"content"), name)},
+                content_type="multipart/form-data",
+            )
+            assert resp.status_code == 200
+            names.append(resp.get_json()["files"][0]["name"])
+        assert names[0] == name
+        assert names[1] != name
+        assert len(names[1].encode()) <= 255
+        assert names[1].endswith("-1.txt")
+
+    def test_upload_creates_file_exclusively(self, client: FlaskClient, monkeypatch):
+        conv_id = self._create_conv(client)
+        original_open = Path.open
+        modes = []
+
+        def record_open(path, mode="r", *args, **kwargs):
+            if path.name == "exclusive.txt":
+                modes.append(mode)
+            return original_open(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", record_open)
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data={"file": (io.BytesIO(b"content"), "exclusive.txt")},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 200
+        assert modes == ["xb"]
+
+    def test_upload_creation_conflict_returns_409(
+        self, client: FlaskClient, monkeypatch
+    ):
+        conv_id = self._create_conv(client)
+        original_open = Path.open
+
+        def conflict_open(path, mode="r", *args, **kwargs):
+            if path.name == "conflict.txt":
+                raise FileExistsError("Concurrent creation")
+            return original_open(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", conflict_open)
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data={"file": (io.BytesIO(b"content"), "conflict.txt")},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 409
+
     def test_upload_duplicate_filename_renamed(self, client: FlaskClient):
         """Second upload with same name gets a unique suffix."""
         conv_id = self._create_conv(client)

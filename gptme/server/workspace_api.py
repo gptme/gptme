@@ -5,6 +5,7 @@ Workspace API endpoints for browsing files in conversation workspaces.
 import errno
 import logging
 import mimetypes
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -216,6 +217,9 @@ def safe_workspace_path(workspace: Path, path: str | None = None) -> Path:
     return full_path
 
 
+_NAME_MAX = 255  # Maximum encoded attachment basename length.
+
+
 def allocate_attachment_path(
     attachments_dir: Path, filename: str, reserved_names: set[str] | None = None
 ) -> Path:
@@ -223,16 +227,21 @@ def allocate_attachment_path(
     reserved_names = reserved_names or set()
     candidate = filename
     candidate_path = attachments_dir / candidate
-    if candidate not in reserved_names and not candidate_path.exists():
+    if candidate not in reserved_names and not os.path.lexists(candidate_path):
         return candidate_path
 
     path = Path(filename)
     suffix = "".join(path.suffixes)
     stem = path.name[: -len(suffix)] if suffix else path.name
     for counter in range(1, 10001):
-        candidate = f"{stem}-{counter}{suffix}"
+        tail = f"-{counter}{suffix}"
+        room = _NAME_MAX - len(tail.encode())
+        if room < 1:
+            break
+        trimmed = stem.encode()[:room].decode(errors="ignore")
+        candidate = f"{trimmed}{tail}"
         candidate_path = attachments_dir / candidate
-        if candidate not in reserved_names and not candidate_path.exists():
+        if candidate not in reserved_names and not os.path.lexists(candidate_path):
             return candidate_path
     raise ValueError(f"Could not allocate unique name for {filename}")
 
@@ -441,6 +450,11 @@ def upload_files(conversation_id: str):
             if not filename or filename.startswith("."):
                 continue
 
+            if len(filename.encode()) > _NAME_MAX:
+                return flask.jsonify(
+                    {"error": f"Filename too long (max {_NAME_MAX} bytes)"}
+                ), 400
+
             # Check file size by reading into memory
             content = file.read()
             if len(content) > max_size:
@@ -469,7 +483,9 @@ def upload_files(conversation_id: str):
         attachments_dir.mkdir(parents=True, exist_ok=True)
         uploaded: list[FileType] = []
         for file_path, content in validated:
-            file_path.write_bytes(content)
+            # Exclusive creation prevents overwriting an entry created after allocation.
+            with file_path.open("xb") as fh:
+                fh.write(content)
             stat = file_path.stat()
             uploaded.append(
                 {
@@ -494,6 +510,8 @@ def upload_files(conversation_id: str):
         return flask.jsonify({"error": str(e)}), 400
     except HTTPException:
         raise  # e.g. 413 from MAX_CONTENT_LENGTH, raised when request.files is read
+    except FileExistsError:
+        return flask.jsonify({"error": "File already exists"}), 409
     except Exception as e:
         logger.exception("Error uploading files")
         return server_error(e)
