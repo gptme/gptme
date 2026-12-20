@@ -54,6 +54,32 @@ _CODE_ENV_NAMES = frozenset(
 # commands) and exported bash functions
 _CODE_ENV_PREFIXES = ("LD_", "DYLD_", "GIT_CONFIG", "BASH_FUNC_")
 
+# Code settings whose value is a file or directory, or a list of them, never a
+# URL: "https://x@h/a.sh" there names the local file "./https:/x@h/a.sh".
+_PATH_ENV_NAMES = frozenset(
+    {
+        "PATH",
+        "ENV",
+        "BASH_ENV",
+        "ZDOTDIR",
+        "NODE_PATH",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "PYTHONHOME",
+        "PERL5LIB",
+        "PERLLIB",
+        "RUBYLIB",
+        "CLASSPATH",
+        "PHPRC",
+        "PHP_INI_SCAN_DIR",
+        "DOTNET_STARTUP_HOOKS",
+        "GIT_EXEC_PATH",
+        "LD_PRELOAD",
+        "LD_AUDIT",
+        "LD_LIBRARY_PATH",
+    }
+)
+
 
 # Environment settings that decide where a package runner downloads the code it
 # runs from. Compared upper-cased.
@@ -83,3 +109,9 @@ def is_code_env(name: str) -> bool:
     """True if this environment variable can select code to execute."""
     name = name.upper()
     return name in _CODE_ENV_NAMES or name.startswith(_CODE_ENV_PREFIXES)
+
+
+def is_path_env(name: str) -> bool:
+    """True if this code setting holds only file paths, which have no userinfo."""
+    name = name.upper()
+    return name in _PATH_ENV_NAMES or name.startswith("DYLD_")

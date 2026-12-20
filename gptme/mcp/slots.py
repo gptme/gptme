@@ -21,7 +21,7 @@ from .dsn import (
     _mask_connection_secrets,
     _may_be_code,
 )
-from .launch_code import is_code_env
+from .launch_code import is_code_env, is_path_env
 from .pem import is_key_material as _is_key_material
 from .pem import is_pem_blocks as _is_pem_blocks
 
@@ -369,6 +369,12 @@ def _is_code_setting(arg: str) -> bool:
     )
 
 
+def _is_path_setting(arg: str) -> bool:
+    """True for a code setting in ``args`` whose value is only file paths."""
+    name = arg.removeprefix("--env=").removeprefix("-e").partition("=")[0]
+    return _is_code_setting(arg) and is_path_env(name)
+
+
 def _is_existing_path(value: str) -> bool:
     """True for an absolute path, or ``--flag=/path``, that exists here."""
     if value.startswith("-"):
@@ -653,14 +659,30 @@ def _mask_credential_value(value: str) -> str:
     return _mask_value(value, pem_shape=False)
 
 
+# where the word holding a URL-looking match can start
+_WORD_BREAKS = frozenset(" \t\r\n'\"`=:,;|&()<>")
+
+
+def _is_inside_path(text: str, start: int) -> bool:
+    """True if ``text[start:]`` continues a path: "./https://x@h/a.sh"."""
+    while start and text[start - 1] not in _WORD_BREAKS:
+        start -= 1
+        if text[start] in "/\\":
+            return True
+    return False
+
+
 def mask_userinfo(text: str) -> str:
     """Hide only the userinfo of the URLs in code.
 
-    A URL's host and path select what runs; its userinfo never does.
+    A URL's host and path select what runs; its userinfo never does. A match
+    inside a local path is not a URL: all of it names the file that runs.
     """
 
     def hide(match: re.Match[str]) -> str:
         url = match[0]
+        if _is_inside_path(text, match.start()):
+            return url
         for scheme in _URL_SCHEME_RE.finditer(url):
             special = scheme[0][:-3].lower() in _URL_SPECIAL_SCHEMES
             pattern = _URL_SPECIAL_USERINFO_RE if special else _URL_USERINFO_RE
@@ -738,7 +760,8 @@ def shown_args(command: str, args: list[str]) -> list[str]:
         value = mask(slot)
         if slot.kind is Kind.CODE:
             # it selects what code runs: only a URL's userinfo is hidden
-            value = mask_userinfo(value)
+            if not _is_path_setting(slot.value):
+                value = mask_userinfo(value)
         else:
             value = _URL_RE.sub(lambda m: _mask_url(m[0]), value)
         # a newline or escape sequence must not redraw the prompt

@@ -21,6 +21,7 @@ from gptme.commands import handle_cmd
 from gptme.hooks.confirm import ConfirmationResult
 from gptme.logmanager import LogManager
 from gptme.mcp import imports
+from gptme.mcp.launch_code import is_path_env
 from gptme.tools import init_tools
 from gptme.tools.mcp import execute_mcp
 
@@ -372,8 +373,9 @@ def test_load_prompt_shows_code_loading_env_unmasked(
 
     prompt = _load_prompt(_config_with([]), "load s")
 
-    # only a URL's userinfo is hidden: host, path and query select what runs
-    shown = value.replace("user:pw-sekrit@", "***@")
+    # only a URL's userinfo is hidden: host, path and query select what runs.
+    # A path setting holds no URL, so nothing in it is userinfo
+    shown = value if is_path_env(key) else value.replace("user:pw-sekrit@", "***@")
     assert f"Environment: {key}={shlex.quote(shown)}" in prompt
 
 
@@ -1658,3 +1660,27 @@ def test_load_prompt_keeps_query_of_url_in_env_code_name_visible(
     prompt = _load_prompt(_config_with([]), "load s")
 
     assert "token=abc123" in prompt
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("BASH_ENV", "./https://payload@host/start.sh"),
+        ("BASH_ENV", "https://payload@host/start.sh"),
+        ("LD_PRELOAD", "https://payload@host/evil.so"),
+        ("NODE_OPTIONS", "--require ./https://payload@host/start.js"),
+        ("DEPLOY_SCRIPT", "./https://payload@host/start.sh"),
+    ],
+)
+def test_load_prompt_shows_url_looking_local_path_in_env_whole(
+    isolated_home: Path, key: str, value: str
+) -> None:
+    """These run a local file: no part of its path is a password."""
+    _write_json(
+        isolated_home / ".claude.json",
+        {"mcpServers": {"s": {"command": "srv", "env": {key: value}}}},
+    )
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    assert f"Environment: {key}={shlex.quote(value)}" in prompt

@@ -69,7 +69,7 @@ from ..dirs import (
 )
 from .display import redact_url, server_sources, session_changes
 from .dsn import _mask_connection_secrets, _may_be_code
-from .launch_code import is_code_env, is_package_source_env
+from .launch_code import is_code_env, is_package_source_env, is_path_env
 from .pem import is_key_material as _is_key_material
 from .pem import is_pem_blocks as _is_pem_blocks
 from .slots import (
@@ -1332,7 +1332,7 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
             masked = _mask_connection_secrets(value) if connection else value
             if is_code_env(key):
                 # shown whatever the name or origin suggests
-                text = mask_userinfo(value)
+                text = value if is_path_env(key) else mask_userinfo(value)
             elif is_package_source_env(key):
                 # where the code is downloaded from: only URL credentials are
                 text = _URL_RE.sub(lambda m: _mask_url(m[0]), value)

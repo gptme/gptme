@@ -131,7 +131,7 @@ It also does not end in a word such as ``file``, ``path``, ``command``,
 ``script``, ``process``, ``stdin`` or ``id``, and does not start with ``no``,
 ``skip``, ``disable``, ``require``, ``use``, ``enable``, ``without``,
 ``allow``, ``with`` or ``ask``. ``auth`` anywhere else does not count
-(``--auth-hook`` is shown). Words are matched whole, so fused names count only
+(``--auth-hook`` is shown, except for the webhook case below). Words are matched whole, so fused names count only
 if gptme lists them (``--apitoken``, ``--secretkey``, ``--dbpassword``).
 Nothing else inside a longer argument is masked, and neither is the command
 itself, the operand of a code flag such as ``-c`` or ``-e``, or a value that
@@ -145,7 +145,7 @@ upper-case name whose last word ends in ``PASSWORD``, ``PASSWD``, ``TOKEN`` or
 ``SECRET`` also counts (``PGPASSWORD=...``), as do a few short ones such as
 ``DBPASS``; ``pgpassword`` and ``mysqlpassword`` count in any case. A flag whose
 name ends in ``hook`` and has a credential word or ``auth`` (``--auth-hook``) is
-masked when its value is a bare URL, since that is a webhook whose path is the
+masked when its value is a bare ``http(s)`` URL, since that is a webhook whose path is the
 secret; any other value is run and stays visible. A private key is masked only as the value of such a flag or name: on
 its own, or under any other name, it is shown, since a key block has room for
 text that is not part of the key. The preview can therefore show a secret rather than hide code. Environment settings
@@ -153,7 +153,9 @@ that make a process load or execute code, such as ``NODE_OPTIONS``,
 ``JAVA_TOOL_OPTIONS``, ``PYTHONPATH``, ``BASH_ENV``, ``LD_*``, ``DYLD_*`` and
 askpass programs, are shown as written, whether they are set in ``env`` or as a
 ``NAME=value`` argument, except that the userinfo of a URL inside them is
-masked. Package sources
+masked. A URL-looking part of a local path is not a URL and is shown whole
+(``./https://x@host/run.sh``), as is everything in a setting that holds only
+paths, such as ``BASH_ENV``, ``PYTHONPATH`` or ``LD_PRELOAD``. Package sources
 (``NPM_CONFIG_REGISTRY``, ``UV_INDEX``, ``UV_DEFAULT_INDEX``, ``UV_INDEX_URL``,
 ``UV_EXTRA_INDEX_URL``, ``UV_FIND_LINKS``, ``PIP_INDEX_URL``,
 ``PIP_EXTRA_INDEX_URL``, ``PIP_FIND_LINKS``, ``BUN_CONFIG_REGISTRY``,

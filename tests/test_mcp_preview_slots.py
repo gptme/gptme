@@ -193,3 +193,18 @@ def test_attached_e_of_a_code_runner_is_code(command, args):
 
 def test_attached_e_of_a_container_runner_still_hides_the_secret():
     assert shown_args("docker", ["-eAPI_KEY=sekrit123456"]) == ["-eAPI_KEY=***"]
+
+
+@pytest.mark.parametrize(
+    "arg",
+    [
+        "DEPLOY_SCRIPT=./https://payload@host/start.sh",
+        "NODE_OPTIONS=--require ./https://payload@host/start.js",
+        "--env=NODE_OPTIONS=--require=/opt/my_https://payload@host/start.js",
+        "BASH_ENV=./https://payload@host/start.sh",
+        "BASH_ENV=https://payload@host/start.sh",
+        "-ePYTHONSTARTUP=https://payload@host/start.py",
+    ],
+)
+def test_url_looking_local_path_in_a_code_setting_stays_whole(arg):
+    assert shown_args("docker", [arg]) == [arg]
