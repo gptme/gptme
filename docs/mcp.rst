@@ -179,14 +179,18 @@ code-loading or package-source key:
   ``CONNECTION`` or ``DB``, unless the last word says the value is something
   else. The whole value has to be ``name=value`` fields, separated either by
   ``;`` (``Server=db;Password=...``) or by spaces (``host=db password=...``),
-  with no newline, backtick or one of ``| & $ ( ) < >``. The string is shown if
-  its password may be code: quoted or in braces and looking like a path
-  (``password="./run.sh"``), or holding a character other than letters, digits
-  and ``. _ - + / = @ : ! % ^ * ~``. With ``;``, that last limit applies only to
-  a quoted or braced password; an unquoted one is shown if it contains
-  whitespace. Quotes in any other field can also leave the whole string visible,
+  with no newline, backtick or one of ``| & $ ( ) < >``. A quoted or braced
+  password is shown if it may be code: if it holds a character other than
+  letters, digits and ``. _ - + / = @ : ! % ^ * ~ # , ? [ ]`` (spaces are allowed
+  inside quotes, ``,`` is not allowed inside braces), or if any of its words
+  starts with ``-``, contains a ``/`` or ends in a short file extension
+  (``password="./run.sh"``, ``password="sh evil.sh"``). Other quoted passwords
+  are masked, including a quoted passphrase with spaces
+  (``password="sek rit"``). With ``;``, an unquoted password is masked whatever
+  characters it holds (``Password=p#ss,word``) and shown if it contains
+  whitespace. Quotes in any other field leave the whole string visible,
   password included, if they hold anything outside that set
-  (``Server="my db";Password=...``).
+  (``Server="it's";Password=...``); ``Server="my db";Password=...`` is masked.
 
 An argument that is a connection string as a whole is masked too, whatever its
 name, unless the name says the value is run or it is the operand of a code flag.
