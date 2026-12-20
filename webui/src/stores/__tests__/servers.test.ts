@@ -206,10 +206,16 @@ describe('same-origin discovery', () => {
   });
 
   it.each([
-    ['another deployment adopting the default', 'root', 'chat', 'chat'],
-    ['a choice of a server outside this origin', 'remote', 'chat', 'remote'],
-    ['any change after this tab chose another server', 'root', 'remote', 'root'],
-  ])('syncing from another tab handles %s', (_, incoming, current, expected) => {
+    ['another deployment adopting the default', 'root', 'chat', 'chat', ['chat']],
+    ['a choice of a server outside this origin', 'remote', 'chat', 'remote', ['chat', 'remote']],
+    [
+      'any change after this tab chose another server',
+      'root',
+      'remote',
+      'root',
+      ['remote', 'root'],
+    ],
+  ])('syncing from another tab handles %s', (_, incoming, current, expected, connected) => {
     const entry = (id: string, baseUrl: string, isPreset: boolean) => ({
       ...makeRegistry().servers[0],
       id,
@@ -231,12 +237,46 @@ describe('same-origin discovery', () => {
     window.dispatchEvent(
       new StorageEvent('storage', {
         key: 'gptme_servers',
-        newValue: JSON.stringify(registry(incoming)),
+        newValue: JSON.stringify({
+          ...registry(incoming),
+          connectedServerIds: [current, incoming],
+        }),
       })
     );
     expect(serverRegistry$.peek().activeServerId).toBe(expected);
-    expect(serverRegistry$.peek().connectedServerIds).toContain(expected);
+    expect(serverRegistry$.peek().connectedServerIds).toEqual(connected);
     sameOriginServer$.set(null);
+    serverRegistry$.set(previous);
+  });
+
+  it.each([[['/', '/chat/', '/']], [['/chat/', '/', '/chat/']]])(
+    'keeps both loopback deployments and their tokens across visits %j',
+    (bases) => {
+      const registry = makeRegistry();
+      const tokens = new Map<string, string>();
+      for (const base of [...bases, ...bases]) {
+        const origin = `http://localhost${base.replace(/\/$/, '')}`;
+        retargetPresetLocalToBundledOrigin(registry, 'http://localhost', base);
+        adoptSameOriginServer(registry, origin, '');
+        const active = registry.servers.find((s) => s.id === registry.activeServerId)!;
+        expect(active.baseUrl).toBe(origin);
+        if (tokens.has(origin)) expect(active.authToken).toBe(tokens.get(origin));
+        active.authToken = `token for ${base}`;
+        tokens.set(origin, active.authToken);
+      }
+      expect(registry.servers).toHaveLength(2);
+    }
+  );
+
+  it('forgets that an entry served the page once its URL is edited', () => {
+    const previous = serverRegistry$.peek();
+    const registry = makeRegistry();
+    registry.servers[0].isPageServer = true;
+    serverRegistry$.set(registry);
+    updateServer('local', { name: 'Renamed' });
+    expect(serverRegistry$.peek().servers[0].isPageServer).toBe(true);
+    updateServer('local', { baseUrl: 'http://127.0.0.1:5700/other' });
+    expect(serverRegistry$.peek().servers[0].isPageServer).toBeFalsy();
     serverRegistry$.set(previous);
   });
 

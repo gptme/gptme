@@ -65,7 +65,7 @@ export function retargetPresetLocalToBundledOrigin(
   const origin = getBundledLoopbackOrigin(pageOrigin);
   if (!origin) return;
   const preset = registry.servers.find((s) => {
-    if (!s.isPreset) return false;
+    if (!s.isPreset || isOtherDeployment(s, origin)) return false;
     try {
       const hostname = new URL(s.baseUrl).hostname;
       return ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
@@ -130,7 +130,7 @@ export function adoptSameOriginServer(
 ): void {
   const explicitDestination = new URLSearchParams(hash).get('baseUrl');
   const preset = registry.servers.find((s) => {
-    if (!s.isPreset) return false;
+    if (!s.isPreset || isOtherDeployment(s, origin)) return false;
     // An explicit link still owns its saved entry and origin-bound credentials.
     // Create a separate serving entry rather than retargeting/removing that one.
     if (explicitDestination && normalizeUrl(s.baseUrl) === normalizeUrl(explicitDestination)) {
@@ -348,17 +348,30 @@ function isDeploymentEntry(server: ServerConfig, pageUrl: string): boolean {
   );
 }
 
+/** An entry that served the page from another path on this origin. That server
+ *  may still be running, so it is never retargeted or dropped. */
+function isOtherDeployment(server: ServerConfig, pageUrl: string): boolean {
+  return (
+    Boolean(server.isPageServer) &&
+    urlOrigin(server.baseUrl) === urlOrigin(pageUrl) &&
+    normalizeUrl(server.baseUrl) !== normalizeUrl(pageUrl)
+  );
+}
+
 /** Another tab's startup makes its own deployment the shared default. A tab
  *  served by a different deployment on this origin keeps its own selected. */
 function keepPageServerSelected(incoming: ServerRegistry): void {
   const pageServer = sameOriginServer$.peek();
   if (!pageServer) return;
-  const isPageServer = (s: ServerConfig) => normalizeUrl(s.baseUrl) === normalizeUrl(pageServer);
-  const current = serverRegistry$.peek().activeServerId;
+  const servesThisPage = (s: ServerConfig) => normalizeUrl(s.baseUrl) === normalizeUrl(pageServer);
+  const { activeServerId, connectedServerIds } = serverRegistry$.peek();
   const next = incoming.servers.find((s) => s.id === incoming.activeServerId);
-  if (!next || isPageServer(next) || !isDeploymentEntry(next, pageServer)) return;
-  if (incoming.servers.some((s) => s.id === current && isPageServer(s))) {
-    incoming.activeServerId = current;
+  if (!next || servesThisPage(next) || !isDeploymentEntry(next, pageServer)) return;
+  if (!incoming.servers.some((s) => s.id === activeServerId && servesThisPage(s))) return;
+  incoming.activeServerId = activeServerId;
+  // Nor should this tab start connecting to that deployment as a secondary server.
+  if (!connectedServerIds.includes(next.id)) {
+    incoming.connectedServerIds = incoming.connectedServerIds?.filter((id) => id !== next.id);
   }
 }
 
@@ -521,6 +534,10 @@ export function updateServer(
   // chosen by the user, so keep it listed instead of hiding it again.
   if (!isImplicitLocalServer(current) && isImplicitLocalServer(next)) {
     next.isPreset = false;
+  }
+  // The marker belongs to the URL that was discovered, not to the entry.
+  if (next.isPageServer && normalizeUrl(next.baseUrl) !== normalizeUrl(current.baseUrl)) {
+    next.isPageServer = false;
   }
   serverRegistry$.servers[idx].set(next);
 }
