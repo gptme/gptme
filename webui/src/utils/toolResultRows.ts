@@ -73,3 +73,97 @@ export function describeToolResult(
   )[rank];
   return call ? row(call) : null;
 }
+
+export type TurnSegment =
+  | { type: 'message'; index: number }
+  | {
+      type: 'run';
+      tool: string;
+      /** Messages of the run in log order: each call message, then its results. */
+      indices: number[];
+      /** Number of calls in the run. */
+      calls: number;
+      failed: boolean;
+    };
+
+interface ToolUnit {
+  tool: string;
+  indices: number[];
+  calls: number;
+  failed: boolean;
+}
+
+/**
+ * An assistant message that is nothing but complete native calls to one tool,
+ * followed by one paired result per call. Prose, mixed tools and unpaired
+ * results are not units, so they are never folded into a run.
+ */
+function toolUnit(
+  messages: readonly Message[],
+  visible: readonly number[],
+  at: number
+): ToolUnit | null {
+  const index = visible[at];
+  const message = messages[index];
+  if (message?.role !== 'assistant' || !message.content) return null;
+  const known = followingToolCallIds(messages, index + 1);
+  const spans = nativeToolCalls(message.content, known);
+  if (spans.length === 0 || spans.some((span) => !span.complete)) return null;
+  const tool = spans[0].tool.toLowerCase();
+  if (spans.some((span) => span.tool.toLowerCase() !== tool)) return null;
+  let prose = message.content;
+  for (const span of [...spans].reverse()) {
+    prose = prose.slice(0, span.start) + prose.slice(span.end);
+  }
+  if (prose.trim()) return null;
+
+  const indices = [index];
+  let failed = false;
+  for (let k = 0; k < spans.length; k++) {
+    const next = visible[at + 1 + k];
+    if (next !== index + 1 + k) return null;
+    const row = describeToolResult(messages, next);
+    if (!row || row.tool.toLowerCase() !== tool) return null;
+    failed ||= row.failed;
+    indices.push(next);
+  }
+  return { tool, indices, calls: spans.length, failed };
+}
+
+/**
+ * Fold consecutive same-tool call/result units into runs ("shell ×4") for a
+ * turn's messages. `visible` are local log indices in order. A lone unit stays
+ * a plain message sequence; messages between runs (prose, other tools,
+ * unpaired results) stay in place and break a run.
+ */
+export function segmentToolRuns(
+  messages: readonly Message[],
+  visible: readonly number[]
+): TurnSegment[] {
+  const segments: TurnSegment[] = [];
+  let at = 0;
+  while (at < visible.length) {
+    const run: ToolUnit[] = [];
+    let cursor = at;
+    for (;;) {
+      const unit = toolUnit(messages, visible, cursor);
+      if (!unit || (run.length > 0 && unit.tool !== run[0].tool)) break;
+      run.push(unit);
+      cursor += unit.indices.length;
+    }
+    if (run.length >= 2) {
+      segments.push({
+        type: 'run',
+        tool: run[0].tool,
+        indices: run.flatMap((unit) => unit.indices),
+        calls: run.reduce((sum, unit) => sum + unit.calls, 0),
+        failed: run.some((unit) => unit.failed),
+      });
+      at = cursor;
+    } else {
+      segments.push({ type: 'message', index: visible[at] });
+      at++;
+    }
+  }
+  return segments;
+}

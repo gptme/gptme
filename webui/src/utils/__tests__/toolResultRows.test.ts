@@ -1,5 +1,5 @@
 import type { Message } from '@/types/conversation';
-import { describeToolResult } from '../toolResultRows';
+import { describeToolResult, segmentToolRuns } from '../toolResultRows';
 
 const user: Message = { role: 'user', content: 'go' };
 const assistant = (content: string): Message => ({ role: 'assistant', content });
@@ -88,5 +88,66 @@ describe('describeToolResult', () => {
     expect(describeToolResult([user, call, fenced], 2)?.lines).toBe(0);
     const bare = result('one\ntwo\n', { call_id: 'call_a' });
     expect(describeToolResult([user, call, bare], 2)?.lines).toBe(2);
+  });
+});
+
+describe('segmentToolRuns', () => {
+  const call = (tool: string, id: string, arg = 'x') =>
+    assistant(`@${tool}(${id}): {"command": "${arg}"}`);
+  const done = (id: string, tool: string, extra: Partial<Message> = {}) =>
+    result('out', { call_id: id, metadata: { tool }, ...extra });
+  const all = (log: Message[]) => log.map((_, i) => i).slice(1);
+
+  it('folds consecutive same-tool units into one run', () => {
+    const log = [
+      user,
+      call('shell', 'a'),
+      done('a', 'shell'),
+      call('shell', 'b'),
+      done('b', 'shell'),
+      call('shell', 'c'),
+      done('c', 'shell'),
+    ];
+    expect(segmentToolRuns(log, all(log))).toEqual([
+      { type: 'run', tool: 'shell', indices: [1, 2, 3, 4, 5, 6], calls: 3, failed: false },
+    ]);
+  });
+
+  it('leaves a lone unit, a tool change and prose outside the run', () => {
+    const log = [
+      user,
+      call('shell', 'a'),
+      done('a', 'shell'),
+      call('read', 'b'),
+      done('b', 'read'),
+      assistant('Thinking.\n\n@shell(c): {"command": "x"}'),
+      done('c', 'shell'),
+    ];
+    expect(segmentToolRuns(log, all(log)).every((s) => s.type === 'message')).toBe(true);
+  });
+
+  it('keeps a unit with an unpaired result out of the run', () => {
+    const log = [
+      user,
+      call('shell', 'a'),
+      done('a', 'shell'),
+      call('shell', 'b'),
+      result('legacy, nothing to pair on'),
+    ];
+    expect(segmentToolRuns(log, all(log)).every((s) => s.type === 'message')).toBe(true);
+  });
+
+  it('counts calls per message and flags a failure', () => {
+    const log = [
+      user,
+      assistant('@shell(a): {"command": "1"}\n\n@shell(b): {"command": "2"}'),
+      done('a', 'shell'),
+      done('b', 'shell', { metadata: { tool: 'shell', tool_status: 'failed' } }),
+      call('shell', 'c'),
+      done('c', 'shell'),
+    ];
+    expect(segmentToolRuns(log, all(log))).toEqual([
+      { type: 'run', tool: 'shell', indices: [1, 2, 3, 4, 5], calls: 3, failed: true },
+    ]);
   });
 });

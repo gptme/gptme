@@ -25,14 +25,36 @@ const log = [
   },
   {
     role: 'assistant',
-    content: '@shell(call_c): {"command": "cat missing.txt"}',
+    content: '@shell(call_d): {"command": "echo d"}',
     timestamp: ts(4),
   },
   {
     role: 'system',
-    content: 'Ran command: `cat missing.txt`\n\n```stderr\ncat: missing.txt: No such file\n```',
+    content: 'Ran command: `echo d`\n\n```stdout\nd\n```',
+    call_id: 'call_d',
+    timestamp: ts(5),
+  },
+  {
+    role: 'assistant',
+    content: '@shell(call_e): {"command": "echo e"}',
+    timestamp: ts(6),
+  },
+  {
+    role: 'system',
+    content: 'Ran command: `echo e`\n\n```stdout\ne\n```',
+    call_id: 'call_e',
+    timestamp: ts(7),
+  },
+  {
+    role: 'assistant',
+    content: '@read(call_c): {"path": "missing.txt"}',
+    timestamp: ts(4),
+  },
+  {
+    role: 'system',
+    content: 'Ran command: `read missing.txt`\n\n```stderr\ncat: missing.txt: No such file\n```',
     call_id: 'call_c',
-    metadata: { tool: 'shell', tool_status: 'failed' },
+    metadata: { tool: 'read', tool_status: 'failed' },
     timestamp: ts(5),
   },
   // A legacy result with nothing to pair on keeps its full card.
@@ -75,7 +97,7 @@ for (const width of [1280, 390]) {
     await expect(panel).toBeVisible();
 
     const rows = panel.locator('[data-tool-result-row]');
-    await expect(rows).toHaveCount(3);
+    await expect(rows).toHaveCount(5);
     await expect(rows.nth(0)).toContainText('ls -la');
     await expect(rows.nth(0)).toContainText('6 lines');
     await expect(rows.nth(1)).toContainText('ls | wc -l');
@@ -87,8 +109,20 @@ for (const width of [1280, 390]) {
     await expect(rows.nth(0).getByText('Ran command')).toBeVisible();
 
     // A failed call stays open, and says so.
-    await expect(rows.nth(2)).toHaveAttribute('open', '');
-    await expect(rows.nth(2)).toContainText('failed');
+    await expect(rows.nth(4)).toHaveAttribute('open', '');
+    await expect(rows.nth(4)).toContainText('failed');
+
+    // Two consecutive shell calls with nothing between them fold into one run.
+    // The call that has prose around it, and the failed read, stay outside it.
+    const run = panel.locator('[data-tool-run="shell"]');
+    await expect(run).toHaveCount(1);
+    await expect(run.locator('summary').first()).toContainText('×2');
+    await expect(run).not.toHaveAttribute('open', '');
+    await expect(run.locator('[data-tool-result-row]')).toHaveCount(2);
+    await expect(run.locator('[data-tool-result-row]').first()).toBeHidden();
+    await run.locator('summary').first().click();
+    await expect(run.locator('[data-tool-result-row]').first()).toBeVisible();
+    await expect(run.locator('[data-tool-result-row]').nth(1)).toContainText('echo e');
 
     // The result nothing can pair with is not hidden or relabelled.
     await expect(panel.getByText('LEGACY-UNPAIRED-RESULT')).toBeVisible();
@@ -116,7 +150,7 @@ test('an expanded turn in the transcript uses the same result rows', async ({ pa
     .first()
     .click({ modifiers: ['Shift'] });
   const rows = page.locator('[data-message-index] [data-tool-result-row]');
-  await expect(rows).toHaveCount(3);
+  await expect(rows).toHaveCount(5);
   await expect(rows.nth(0)).toContainText('ls -la');
   await expect(rows.nth(0)).toContainText('6 lines');
   await expect(page.getByText('LEGACY-UNPAIRED-RESULT')).toBeVisible();

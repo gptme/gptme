@@ -15,7 +15,7 @@ import { CodeDisplay } from './CodeDisplay';
 import { PreviewTabs, previewKindFor } from './PreviewTabs';
 import { ToolPreview } from './ToolPreview';
 import { followingToolCallIdsKey } from '@/utils/nativeToolCalls';
-import { describeToolResult } from '@/utils/toolResultRows';
+import { describeToolResult, segmentToolRuns } from '@/utils/toolResultRows';
 import type { Message } from '@/types/conversation';
 
 /**
@@ -159,32 +159,54 @@ export const StepPanel: FC<Props> = () => {
     );
   }
 
+  const renderMessage = (absIdx: number) => {
+    const message$ = conversation.data.log[absIdx - logOffset];
+    if (!message$) return null;
+    const result = describeToolResult(logMessages, absIdx - logOffset);
+    return (
+      <ChatMessage
+        key={`${conversationId}:${logRevision}:${absIdx}`}
+        message$={message$}
+        knownCallIdsKey={followingToolCallIdsKey(logMessages, absIdx - logOffset + 1)}
+        conversationId={conversationId}
+        serverId={serverId}
+        messageIndex={absIdx}
+        hideAvatar
+        compact
+        inlineToolBlocks
+        isToolResult={message$.role.peek() === 'system'}
+        resultTool={result?.tool}
+        resultSummary={result?.summary}
+        resultLines={result?.lines}
+        resultFailed={result?.failed}
+      />
+    );
+  };
+
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col" data-testid="step-panel">
       {header(`Turn details (${indices.length} message${indices.length !== 1 ? 's' : ''})`)}
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto" data-testid="turn-details-scroll">
         <div className="min-w-0 px-3 py-2">
-          {indices.map((absIdx) => {
-            const message$ = conversation.data.log[absIdx - logOffset];
-            if (!message$) return null;
-            const result = describeToolResult(logMessages, absIdx - logOffset);
+          {segmentToolRuns(
+            logMessages,
+            indices.map((absIdx) => absIdx - logOffset)
+          ).map((segment) => {
+            if (segment.type === 'message') return renderMessage(segment.index + logOffset);
             return (
-              <ChatMessage
-                key={`${conversationId}:${logRevision}:${absIdx}`}
-                message$={message$}
-                knownCallIdsKey={followingToolCallIdsKey(logMessages, absIdx - logOffset + 1)}
-                conversationId={conversationId}
-                serverId={serverId}
-                messageIndex={absIdx}
-                hideAvatar
-                compact
-                inlineToolBlocks
-                isToolResult={message$.role.peek() === 'system'}
-                resultTool={result?.tool}
-                resultSummary={result?.summary}
-                resultLines={result?.lines}
-                resultFailed={result?.failed}
-              />
+              <details
+                key={`run:${conversationId}:${logRevision}:${segment.indices[0]}`}
+                className="my-1 min-w-0 rounded border border-border/40 px-2 py-1"
+                data-tool-run={segment.tool}
+                open={segment.failed || undefined}
+              >
+                <summary className="cursor-pointer select-none text-xs text-muted-foreground">
+                  <code className="rounded bg-muted px-1.5 py-0.5 font-medium">{segment.tool}</code>{' '}
+                  ×{segment.calls}
+                  {segment.failed ? ' · includes a failure' : ''}
+                </summary>
+                {segment.indices.map((i) => renderMessage(i + logOffset))}
+              </details>
             );
           })}
           {responseIndex !== undefined && (
