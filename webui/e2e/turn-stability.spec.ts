@@ -592,6 +592,8 @@ for (const viewport of [
       await expect(page.getByRole('dialog')).toBeHidden();
       await commandSummary.click();
       await expect(panel).toBeVisible();
+      // The dismissed Workspace tab is still open, but must not cost the bottom sheet.
+      await expect(page.getByTestId('step-bottom-sheet')).toBeVisible();
       // Exercise dismissing a step group as well as a single tool snapshot.
       await page.evaluate(async (id) => {
         const { openStepInPanel } = await import('/src/stores/sidebar.ts');
