@@ -117,6 +117,41 @@ def test_an_lf_framed_patch_keeps_a_trailing_content_cr(tmp_path, form):
     assert target.read_bytes() == b"newTAIL\n"
 
 
+def test_a_mixed_lf_and_crlf_batch_preserves_each_section(tmp_path):
+    first, second = tmp_path / "first.txt", tmp_path / "second.txt"
+    first.write_bytes(b"old\rTAIL\n")
+    second.write_bytes(b"old\n")
+    lf_patch = "<<<<<<< ORIGINAL\nold\r\n=======\nnew\n>>>>>>> UPDATED"
+    kwargs = {
+        "patches": json.dumps(
+            [
+                {"path": str(first), "patch": lf_patch},
+                {"path": str(second), "patch": as_crlf(_patch("old", "new"))},
+            ]
+        )
+    }
+
+    messages = list(execute_patch_many(None, None, kwargs))
+
+    assert "atomically" in messages[0].content.lower(), messages
+    assert first.read_bytes() == b"newTAIL\n"
+    assert second.read_bytes() == b"new\n"
+
+
+def test_a_mixed_lf_and_crlf_simple_payload_preserves_each_block(tmp_path):
+    first, second = tmp_path / "first.txt", tmp_path / "second.txt"
+    first.write_bytes(b"old\rTAIL\n")
+    second.write_bytes(b"old\n")
+    lf_block = "<<<<<<< ORIGINAL\nold\r\n=======\nnew\n>>>>>>> UPDATED"
+    code = lf_block + "\n\n" + as_crlf(_patch("old", "new")) + "\n"
+
+    messages = list(execute_patch_many(code, [str(first), str(second)], None))
+
+    assert "atomically" in messages[0].content.lower(), messages
+    assert first.read_bytes() == b"newTAIL\n"
+    assert second.read_bytes() == b"new\n"
+
+
 @pytest.mark.parametrize("patch_text", [PATCH, as_crlf(PATCH)])
 def test_a_crlf_filename_survives_confirmation_parsing(patch_text):
     # POSIX filenames may contain CRLF. Serialized confirmation headers keep

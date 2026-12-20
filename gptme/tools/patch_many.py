@@ -93,17 +93,19 @@ def _parse_patches_from_content(
 ) -> list[tuple[Path, str]]:
     """Parse multiple conflict-marker patches from markdown content and pair with paths."""
     # The markdown format pairs one complete ORIGINAL/UPDATED block per path.
-    # Parse strict LF framing first so a trailing content CR is not mistaken
-    # for a CRLF line ending; retry collapsed CRLF only when parsing fails.
-    try:
-        patches = [_stringify_patch(patch) for patch in Patch._from_codeblock(content)]
-    except ValueError:
-        collapsed = content.replace("\r\n", "\n")
-        if collapsed == content:
-            raise
-        patches = [
-            _stringify_patch(patch) for patch in Patch._from_codeblock(collapsed)
-        ]
+    # Parse blocks separately so CRLF framing in one block does not collapse a
+    # trailing content CR in an LF-framed sibling block.
+    patches: list[str] = []
+    for block in re.split(r"(?=<<<<<<< ORIGINAL\r?\n)", content):
+        if not block.strip():
+            continue
+        try:
+            parsed = list(Patch._from_codeblock(block))
+        except ValueError:
+            if "\r\n" not in block:
+                raise
+            parsed = list(Patch._from_codeblock(block.replace("\r\n", "\n")))
+        patches.extend(_stringify_patch(patch) for patch in parsed)
     if len(patches) != len(paths):
         if len(patches) > len(paths):
             raise ValueError(
@@ -179,24 +181,30 @@ def _serialize_confirmation_payload(
     )
 
 
-def _parse_confirmation_sections(
-    content: str, *, collapse_crlf: bool, resolve_symlinks: bool = True
+def _parse_confirmation_payload(
+    content: str, *, resolve_symlinks: bool = True
 ) -> list[tuple[Path, str]]:
     """Parse file sections, treating headers inside patch hunks as literal text."""
     sections: list[tuple[Path, list[str]]] = []
     end_marker: str | None = None
     first_original_line = False
+    hunk_crlf = False
     lines = iter(content.strip().split("\n"))
     for raw_line in lines:
-        # In CRLF fallback mode, a trailing CR is a line ending on patch lines,
-        # but path headers are kept raw so filenames containing CRLF survive.
-        line = raw_line[:-1] if collapse_crlf and raw_line.endswith("\r") else raw_line
         if end_marker is not None:
+            # Match line endings per hunk: CRLF-framed hunks strip the line
+            # ending before checking markers, while LF-framed hunks keep a
+            # trailing CR as content (e.g. ORIGINAL ending in "old\r").
+            line = raw_line[:-1] if hunk_crlf and raw_line.endswith("\r") else raw_line
             sections[-1][1].append(line)
             # DIVIDER includes a leading newline within ORIGINAL's content.
             # Even an empty ORIGINAL needs a content line before its separator.
             if line == end_marker and not first_original_line:
-                end_marker = UPDATED.strip() if end_marker == DIVIDER.strip() else None
+                if end_marker == DIVIDER.strip():
+                    end_marker = UPDATED.strip()
+                else:
+                    end_marker = None
+                    hunk_crlf = False
             first_original_line = False
         elif raw_line.startswith(_CONFIRM_HEADER):
             # POSIX paths can contain newlines; consume their whole header only
@@ -220,16 +228,17 @@ def _parse_confirmation_sections(
                     [],
                 )
             )
-        elif sections and line == ORIGINAL.strip():
-            sections[-1][1].append(line)
+        elif sections and raw_line in (ORIGINAL.strip(), ORIGINAL.strip() + "\r"):
+            hunk_crlf = raw_line.endswith("\r")
+            sections[-1][1].append(raw_line[:-1] if hunk_crlf else raw_line)
             end_marker = DIVIDER.strip()
             first_original_line = True
-        elif line.strip():
+        elif raw_line.strip():
             raise ValueError(
                 "Invalid patch_many payload: expected a path header or ORIGINAL block"
             )
         elif sections:
-            sections[-1][1].append(line)
+            sections[-1][1].append(raw_line.removesuffix("\r"))
 
     if end_marker is not None:
         raise ValueError(
@@ -245,22 +254,6 @@ def _parse_confirmation_sections(
     return [
         (path, "\n".join(section_lines).strip()) for path, section_lines in sections
     ]
-
-
-def _parse_confirmation_payload(
-    content: str, *, resolve_symlinks: bool = True
-) -> list[tuple[Path, str]]:
-    """Parse file sections, treating headers inside patch hunks as literal text."""
-    try:
-        return _parse_confirmation_sections(
-            content, collapse_crlf=False, resolve_symlinks=resolve_symlinks
-        )
-    except ValueError:
-        if "\r\n" not in content:
-            raise
-        return _parse_confirmation_sections(
-            content, collapse_crlf=True, resolve_symlinks=resolve_symlinks
-        )
 
 
 def _get_confirmation_path(
