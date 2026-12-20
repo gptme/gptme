@@ -183,6 +183,33 @@ describe('TabbedCodeBlock preview height cap', () => {
     }
   });
 
+  it('offers Expand when an image loads and pushes a short preview past the cap', () => {
+    const scrollHeight = jest
+      .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
+      .mockReturnValue(100);
+    const clientHeight = jest
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(200);
+    try {
+      const { container } = render(mdBlock(markdown(3)));
+      openPreview();
+      expect(screen.queryByRole('button', { name: 'Expand' })).not.toBeInTheDocument();
+
+      // An image revealed after the click loads and makes the preview taller.
+      const preview = container.querySelector('.preview-content')!;
+      const img = document.createElement('img');
+      preview.appendChild(img);
+      scrollHeight.mockReturnValue(2000);
+      act(() => {
+        img.dispatchEvent(new Event('load'));
+      });
+      expect(screen.getByRole('button', { name: 'Expand' })).toBeInTheDocument();
+    } finally {
+      scrollHeight.mockRestore();
+      clientHeight.mockRestore();
+    }
+  });
+
   it('leaves room under the fade so the last lines can scroll clear of it', () => {
     const { container } = render(mdBlock(markdown(40)));
     openPreview();
