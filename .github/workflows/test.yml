@@ -47,8 +47,11 @@ jobs:
     outputs:
       # Core Python code changed (any gptme source, tests, deps, or docs read by tests)
       code: ${{ steps.filter.outputs.code }}
-      # LLM/API-related code changed (llm, acp, tools, agent, tests)
-      api-related: ${{ steps.filter.outputs.api-related }}
+      # LLM/API-related code changed (llm, acp, tools, agent, conftest), or a changed test file
+      # uses requires_api (the only tests the API job runs)
+      api-related: ${{ steps.filter.outputs.api-related == 'true' || steps.api-tests.outputs.hit == 'true' }}
+      # Files the Windows path/config slice runs or depends on
+      windows: ${{ steps.filter.outputs.windows }}
       # Dependency or interpreter setup changed (gates the Python 3.15 job on PRs)
       deps: ${{ steps.filter.outputs.deps }}
       # Server/shell code changed (runs their slow tests on the PR itself)
@@ -72,13 +75,20 @@ jobs:
             - 'uv.lock'
             - 'pyproject.toml'
             - 'Makefile'
-            - 'scripts/ci_shard_tests.py'
-            - 'scripts/coveragerc-sysmon.ini'
             - '.github/workflows/test.yml'
+            # Tests also read workflows and scripts (test_ci_draft_skip, test_release_*,
+            # test_tauri_*, test_stamp_dev_version, test_validate_release_package, ...), so a PR
+            # touching only those must still run them before the merge queue.
+            - '.github/workflows/*.yml'
+            - 'scripts/**'
+            - 'tauri/scripts/**'
             # Tests read real repo docs (docs/lessons/, tool-formats.rst,
             # hooks.rst, plugins.rst, models/providers pages, README.md), so a
-            # docs-only change can break them (gptme/gptme#4997 did).
-            - 'docs/**'
+            # docs-only change can break them (gptme/gptme#4997 did). Sphinx's
+            # _static/ and _templates/ (theme CSS, fonts, layout) are read by no
+            # test, so they don't count; the docs build checks them.
+            - 'docs/*'
+            - 'docs/!(_*)/**'
             - 'README.md'
           api-related:
             - 'gptme/llm/**'
@@ -92,8 +102,30 @@ jobs:
             - 'gptme/prompts.py'
             - 'gptme/session.py'
             - 'gptme/executor.py'
-            - 'tests/**'
+            # Only conftest (the requires_api fixtures), the shared helpers it loads
+            # (retry_compat, thread_leak, slow_budget, ...) and fixtures here: a changed test
+            # file counts when it uses requires_api (the "Detect changed tests that need API
+            # keys" step below).
+            - 'tests/!(test_)*.py'
+            - 'tests/fixtures/**'
             - 'uv.lock'
+            - 'Makefile'
+            - '.github/workflows/test.yml'
+          windows:
+            - 'gptme/**'
+            # conftest and the shared helpers it loads
+            - 'tests/!(test_)*.py'
+            - 'tests/test_dirs.py'
+            - 'tests/test_cmd_init_junctions.py'
+            - 'tests/test_logmanager_locking.py'
+            - 'tests/test_file_publication.py'
+            - 'tests/test_tools_patch.py'
+            - 'tests/test_config.py'
+            - 'tests/test_config_validate.py'
+            - 'tests/test_llm_openai.py'
+            - 'tests/test_cli.py'
+            - 'uv.lock'
+            - 'pyproject.toml'
             - 'Makefile'
             - '.github/workflows/test.yml'
           deps:
@@ -113,6 +145,17 @@ jobs:
           changed-tests:
             - added|modified: 'tests/**/test_*.py'
             - added|modified: 'gptme/**/tests/test_*.py'
+    - name: Detect changed tests that need API keys
+      id: api-tests
+      if: github.event_name == 'pull_request'
+      env:
+        CHANGED_TESTS: ${{ steps.filter.outputs.changed-tests_files }}
+      run: |
+        hit=false
+        while IFS= read -r f; do
+          if [ -n "$f" ] && [ -f "$f" ] && grep -q 'requires_api' "$f"; then hit=true; fi
+        done < <(jq -r '.[]?' <<<"${CHANGED_TESTS:-[]}")
+        echo "hit=$hit" >> "$GITHUB_OUTPUT"
 
   # Core tests: no API keys needed, sharded across 4 runners to cut PR and
   # merge_group wall time ~3x. A lightweight aggregator job below preserves the
@@ -497,9 +540,9 @@ jobs:
   # not a full matrix — a broad skip-marked suite would only buy fake confidence.
   test-windows:
     needs: changes
-    # Always run nightly; on PRs, only when code changed.
+    # Always run nightly; on PRs, only when a file the slice runs or depends on changed.
     # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.code == 'true')
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows == 'true')
     name: Test Windows path/config slice
     runs-on: windows-latest
     # The path-walk bug this job exists to catch manifests as an infinite loop,
@@ -549,7 +592,9 @@ jobs:
   test-uv:
     needs: changes
     # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true')
+    # On PRs only when deps change: test-minimal already runs the same `uv sync --frozen` (and the
+    # whole suite) on every code change, so this adds signal only for the lockfile.
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.deps == 'true')
     name: Test with uv (lockfile smoke)
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -13,6 +13,8 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { ChatMessage } from './ChatMessage';
 import { CodeDisplay } from './CodeDisplay';
 import { ToolPreview } from './ToolPreview';
+import { followingToolCallIdsKey } from '@/utils/nativeToolCalls';
+import type { Message } from '@/types/conversation';
 
 /**
  * Logical line count for the panel footer. A single terminal newline ends the
@@ -45,6 +47,8 @@ export const StepPanel: FC<Props> = () => {
   const logOffset = use$(conversation?.logOffset) ?? 0;
   const logRevision = use$(conversation?.logRevision) ?? 0;
   const serverId = use$(conversation?.serverId);
+  // Bare plugin tool names need the following tool-result call ids here too.
+  const logMessages = (conversation?.data.log.peek() ?? []) as Message[];
 
   const close = () => {
     closeRightSidebarTab('step');
@@ -124,6 +128,7 @@ export const StepPanel: FC<Props> = () => {
               <ChatMessage
                 key={`${conversationId}:${logRevision}:${absIdx}`}
                 message$={message$}
+                knownCallIdsKey={followingToolCallIdsKey(logMessages, absIdx - logOffset + 1)}
                 conversationId={conversationId}
                 serverId={serverId}
                 messageIndex={absIdx}

@@ -1,3 +1,4 @@
+import { HistoryFilm } from "../components/HistoryFilm";
 import { CheckIcon, CopyIcon } from "../components/icons";
 import { PromptScroller } from "../components/PromptScroller";
 import { cn, eyebrow, wrap } from "../lib/cn";
@@ -654,6 +655,7 @@ function Stats({ stats }: { stats: SiteStats }) {
         Stars and contributors update daily from <a href={links.stats}>gptme/stats</a>.{" "}
         <a href="/stats/">More stats →</a>
       </p>
+      <HistoryFilm />
     </section>
   );
 }

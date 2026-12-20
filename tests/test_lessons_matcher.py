@@ -679,3 +679,51 @@ def test_match_dedupes_symlinked_duplicates(tmp_path):
     # a.md (3 aliases) and b.md -> two distinct physical files
     assert len(results) == 2
     assert [r.lesson.path for r in results] == [paths[0], paths[1]]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["end", "spec", "python-repl", "code-review", "Pre-Commit", "İstanbul", "straße"],
+)
+@pytest.mark.parametrize(
+    "message",
+    [
+        "",
+        "please /end now",
+        "use skill:end please",
+        "the end skill",
+        "send the backend",
+        "run python repl here",
+        "run pythonrepl here",
+        "run python-repl here",
+        "do a code review of this",
+        "xcode-review",
+        "code-reviews",
+        "pre commit hook",
+        "precommit",
+        "/skill:spec and /spec",
+        "spec",
+        "i̇stanbul trip",
+        "STRASSE and straße",
+    ],
+)
+def test_skill_name_mentioned_equals_regex(name, message):
+    """The literal prefilter must never change the regex result."""
+    from gptme.lessons.matcher import _skill_name_mentioned, _skill_name_pattern
+
+    lowered = message.lower()
+    assert _skill_name_mentioned(name, lowered) == bool(
+        _skill_name_pattern(name).search(lowered)
+    )
+
+
+def test_skill_name_mentioned_literals_cover_every_form():
+    from gptme.lessons.matcher import _skill_name_literals, _skill_name_pattern
+
+    for name in ["end", "python-repl", "Code-Review"]:
+        for literal in _skill_name_literals(name):
+            assert literal in name.lower() or literal in {
+                name.lower().replace("-", " "),
+                name.lower().replace("-", ""),
+            }
+    assert _skill_name_pattern("python-repl").search("python repl")

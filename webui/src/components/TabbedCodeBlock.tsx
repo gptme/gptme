@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { iconForLangtag } from '@/utils/codeBlockIcons';
 import * as smd from '@/utils/smd';
 import { customRenderer } from '@/utils/markdownRenderer';
+import { processNestedCodeBlocks } from '@/utils/markdownUtils';
 import { staticHtmlPreviewSrcDoc } from '@/utils/remoteImages';
 
 /**
@@ -51,7 +52,7 @@ export const TabbedCodeBlock: React.FC<TabbedCodeBlockProps> = ({ language, code
         // Use streaming markdown parser in standard mode (no chat chrome)
         const renderer = customRenderer(previewRef.current, false, false, true, true);
         const parser = smd.parser(renderer);
-        smd.parser_write(parser, codeText);
+        smd.parser_write(parser, processNestedCodeBlocks(codeText).processedContent);
         smd.parser_end(parser);
       } catch (error) {
         console.error('Error rendering preview:', error);

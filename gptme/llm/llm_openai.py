@@ -1689,6 +1689,9 @@ def chat(
         result.append(f"<think>\n{reasoning_content}\n</think>\n")
     if choice.message.content:
         result.append(choice.message.content)
+    refusal = getattr(choice.message, "refusal", None)
+    if isinstance(refusal, str) and refusal:
+        result.append(refusal)
     thought_signatures: dict[str, str] = {}
     for tool_call in choice.message.tool_calls or []:
         assert isinstance(tool_call, ChatCompletionMessageToolCall)
@@ -2620,7 +2623,15 @@ def _stream_with_client(
                 # reasoning block before either, so content is not dropped and
                 # a tool call is not opened inside <think> (which would later
                 # splice "</think>" into its arguments).
-                if in_reasoning_block and (delta.content or delta.tool_calls):
+                raw_refusal = getattr(delta, "refusal", None)
+                refusal = (
+                    raw_refusal
+                    if isinstance(raw_refusal, str) and raw_refusal
+                    else None
+                )
+                if in_reasoning_block and (
+                    delta.content or refusal or delta.tool_calls
+                ):
                     yield from _emit("\n</think>\n\n")
                     in_reasoning_block = False
 
@@ -2629,6 +2640,12 @@ def _stream_with_client(
                         _degen_detected = True
                         break
                     yield from _emit(delta.content)
+
+                if refusal:
+                    if detector and detector.feed(refusal):
+                        _degen_detected = True
+                        break
+                    yield from _emit(refusal)
 
                 # Handle tool calls
                 if delta.tool_calls:

@@ -183,8 +183,12 @@ def fish_export_traces(args: list[str]) -> bool:
     """
     if not args:
         return True
+    # An empty name (`export =-x`) is no name: fish passes the whole word on
+    # to `set -gx`, which reads it as an option.
     return any(
-        arg.startswith("-") or _may_name_fish_trace(arg.partition("=")[0])
+        arg.startswith("-")
+        or not (name := arg.partition("=")[0])
+        or _may_name_fish_trace(name)
         for arg in args
     )
 
@@ -199,8 +203,12 @@ def fish_builtin_traces(name: str, args: list[str]) -> bool:
 
 
 def fish_setenv_prints(args: list[str]) -> bool:
-    """fish's bundled `setenv` runs `env` without arguments, else sets NAME."""
-    return not args or _may_name_fish_trace(args[0])
+    """fish's bundled `setenv` runs `env` without arguments, else sets NAME.
+
+    A leading-dash first argument (`setenv -S API_KEY`) is not a name: recent
+    fish rejects it, older fish hands it to `set -gx` as an option.
+    """
+    return not args or args[0].startswith("-") or _may_name_fish_trace(args[0])
 
 
 # Do not require `in` immediately after this token: a computed variable name
@@ -215,15 +223,8 @@ _FISH_FOR = re.compile(r"\bfor\s+(?=(\S+))")
 _FISH_FUNCTION = re.compile(
     r"\bfunction\b((?:[^;\n\"'\\]|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\\.)*)"
 )
-# `export (echo fish_trace)=1`: the bash parser reads `export` as a
-# declaration and drops a substitution that starts a name. `NAME=(...)` is a
-# value, so a name part (no `=`) must precede the `(`.
-# Stay on one command: `[ \t]` (not `\s`) keeps the match from crossing a
-# newline, and `&|` end it at `&&`/`||`/`|`, so a later `(date)` substitution
-# is not read as part of the name.
-_FISH_EXPORT_COMPUTED = re.compile(
-    r"\bexport[ \t]+(?:[^\s;()&|]+[ \t]+)*[^\s=;()&|]*\("
-)
+_FISH_EXPORT = re.compile(r"\bexport[ \t]+")
+_FISH_FUNCTION_WORD = re.compile(r"function(?![^\s;|&()'\"\\])")
 # fish decodes `\xHH`, `\uHHHH`, `\UHHHHHHHH` and octal escapes in an unquoted
 # word (and in any keyword made only of letters, digits, quotes and
 # backslashes), but shlex does not: `fish_\x74race`, `f\x6fr`, `s\x65t`,
@@ -323,7 +324,7 @@ def _fish_binds_trace_scan(source: str) -> bool:
             names = [re.sub(r"[\"']", "", raw_name)]
         if any(map(_may_name_fish_trace, names)):
             return True
-    if _FISH_EXPORT_COMPUTED.search(source):
+    if _fish_export_names_computed(source):
         return True
     headers = [m.group(1) for m in _FISH_FUNCTION.finditer(source)]
     headers += _fish_function_headers(source)
@@ -337,6 +338,64 @@ def _skip_fish_quote(source: str, i: int) -> int:
     while i < len(source) and source[i] != quote:
         i += 2 if source[i] == "\\" else 1
     return i + 1
+
+
+def _fish_export_names_computed(source: str) -> bool:
+    """Whether an `export` word starts its name with a `(` substitution.
+
+    `export (echo fish_trace)=1`: the bash parser reads `export` as a
+    declaration and drops a substitution that starts a name. `NAME=(...)` is a
+    value, so only a `(` outside any earlier value's own parentheses and before
+    that word's `=` counts. An earlier value may hold parentheses, even nested
+    ones (`A=(echo 1)`, `A='('`, `PATH=(dirname (which python))`), so track
+    depth and quotes. The command ends at an unquoted `;`, `&`, `|` or newline
+    at depth zero, so a later `(date)` substitution is not read as a name.
+    """
+    pos = 0
+    inner: list[int] = []  # `export` words found inside a substitution
+    budget = 4 * len(source) + 4096  # nested exports can still rewalk the tail
+    while True:
+        if inner:
+            i = inner.pop()
+        elif m := _FISH_EXPORT.search(source, pos):
+            i = pos = m.end()
+        else:
+            return False
+        start, depth, in_value = i, 0, False
+        while i < len(source):
+            c = source[i]
+            if c in "'\"":
+                j = _skip_fish_quote(source, i)
+                if depth:
+                    inner.extend(mm.end() for mm in _FISH_EXPORT.finditer(source, i, j))
+                i = j
+                continue
+            if c == "\\":
+                i += 2
+                continue
+            if depth == 0:
+                if c in ";&|\n":
+                    break
+                if c in " \t":
+                    in_value = False
+                elif c == "=":
+                    in_value = True
+                elif c == "(" and not in_value:
+                    return True
+            elif c == "e" and (mm := _FISH_EXPORT.match(source, i)):
+                inner.append(mm.end())
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                depth = max(0, depth - 1)
+            i += 1
+        # An `export` word at depth zero was already read by this walk with the
+        # same state a fresh walk starts in, so a run of them is linear. One
+        # inside a substitution is its own command: walk it from `inner`.
+        pos = max(pos, i)
+        budget -= i - start
+        if budget < 0:
+            return True  # fail closed on pathological nesting
 
 
 def _fish_function_headers(source: str) -> list[str]:
@@ -364,7 +423,7 @@ def _fish_function_headers(source: str) -> list[str]:
         elif c.isspace() or c in ";|&()":
             i += 1
             word_start = True
-        elif word_start and re.match(r"function(?![^\s;|&()'\"\\])", source[i:]):
+        elif word_start and _FISH_FUNCTION_WORD.match(source, i):
             j = i = i + len("function")
             while j < len(source) and source[j] not in ";\n":
                 if source[j] in "'\"":

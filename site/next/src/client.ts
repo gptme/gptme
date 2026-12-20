@@ -57,3 +57,38 @@ document.querySelectorAll<HTMLButtonElement>("[data-copy]").forEach((btn) => {
     }, 1800);
   });
 });
+
+// Keep the poster a normal MP4 link until the native dialog is ready.
+// Attaching the source on activation avoids even a metadata request on page load.
+const filmLink = document.querySelector<HTMLAnchorElement>("[data-film]");
+const player = document.querySelector<HTMLDialogElement>("#history-player");
+const video = player?.querySelector("video");
+if (filmLink && player && video && typeof player.showModal === "function") {
+  // Repeat the burned-in text at a readable size in a narrow portrait player.
+  const cues = video.querySelector("track");
+  const milestone = player.querySelector("[data-milestone]");
+  if (cues && milestone) {
+    cues.addEventListener("cuechange", () => {
+      const current = cues.track.activeCues?.[0];
+      milestone.textContent = current instanceof VTTCue ? current.text : "";
+    });
+  }
+  filmLink.setAttribute("aria-haspopup", "dialog");
+  filmLink.addEventListener("click", (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    player.showModal();
+    video.src = filmLink.href;
+    if (cues) cues.track.mode = "hidden";
+    // If playback is blocked, the native controls are still available.
+    void video.play().catch(() => {});
+  });
+  player.addEventListener("close", () => {
+    if (player.open) return;
+    if (milestone) milestone.textContent = "";
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+    filmLink.focus({ preventScroll: true });
+  });
+}

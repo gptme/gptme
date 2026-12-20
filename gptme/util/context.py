@@ -1343,6 +1343,9 @@ def _dir_to_listing(
         result = subprocess.run(
             [
                 *git_inspect_cmd(),
+                # keep non-ASCII names readable instead of octal-escaped
+                "-c",
+                "core.quotePath=false",
                 "ls-files",
                 "--cached",
                 "--others",
@@ -1351,11 +1354,13 @@ def _dir_to_listing(
             cwd=path,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
         )
         if result.returncode == 0:
-            git_entries = sorted(line for line in result.stdout.splitlines() if line)
+            git_entries = sorted(line for line in result.stdout.split("\n") if line)
             known_total = len(git_entries)
             entries = git_entries[:max_entries]
     except (subprocess.TimeoutExpired, FileNotFoundError):

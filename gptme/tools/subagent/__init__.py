@@ -152,7 +152,7 @@ Assistant: I'll use ACP mode to run this via a different agent harness.
         ToolUse(
             "ipython",
             [],
-            'subagent("claude-task", "Analyze and refactor the auth module", use_acp=True, acp_command="claude-code-acp")',
+            'subagent("claude-task", "Review the auth module and suggest improvements", use_acp=True, acp_command="claude-code-acp")',
         ).to_output(tool_format)
     }
 System: Started subagent "claude-task" in ACP mode.
@@ -395,7 +395,7 @@ Key features:
 - Agent profiles: Use profile names as agent_id for automatic profile detection
 - model="provider/model": Override parent's model (route cheap tasks to faster models)
 - use_subprocess=True: Run subagent in subprocess for output isolation
-- use_acp=True: Run subagent via ACP protocol (supports any ACP-compatible agent)
+- use_acp=True: Run an ACP agent. Background subagents decline ACP permission requests.
 - acp_command="claude-code-acp": Use a different ACP agent (default: gptme-acp)
 - isolation="worktree": Run subagent in a git worktree for filesystem isolation (preferred over isolated=True)
 - workdir="/path/to/dir": Set the working directory for the subagent (defaults to cwd)

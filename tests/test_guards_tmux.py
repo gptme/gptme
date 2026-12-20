@@ -92,6 +92,8 @@ from gptme.guards import tmux as guard
         "pkill -f 'tmux -L default'",
         "pgrep -f tmux | xargs kill",
         "kill $(pgrep tmux)",
+        # Alternation can match the user's server despite a named socket (#2960).
+        "pkill -f 'tmux|tmux -L scratch'",
         "tmux -L scratch -S /tmp/tmux-1000/default kill-server",
         "tmux -S /tmp/x/sock -S /tmp/tmux-1000/default kill-server",
         # Unquoted heredoc bodies run their command substitutions.
@@ -243,6 +245,14 @@ def test_own_tmux_socket_in_fallback_path() -> None:
     assert guard.detect(cmd, own) is not None
     assert guard.detect(cmd, None) is None
     assert guard.detect("tmux -S /tmp/other/sock kill-server 2>/dev/null", own) is None
+    # Repeated or trailing slashes still name the own socket, with redirection (#2960).
+    for socket in ("/tmp/tmux-1000//main", "/tmp/tmux-1000/main/"):
+        cmd = f"tmux -S {socket} kill-server 2>/dev/null"
+        assert guard.detect(cmd, own) is not None
+        assert guard.detect(cmd, None) is None
+    assert (
+        guard.detect("tmux -S /tmp/scratch/sock kill-server 2>/dev/null", own) is None
+    )
 
 
 @pytest.mark.parametrize(
@@ -254,6 +264,7 @@ def test_own_tmux_socket_in_fallback_path() -> None:
         "x <<EOF " + "|" * 50000 + "\nEOF",
         "'" + "tmux " * 10000,
         "<<A\n" * 12000,
+        "'" + "pkill a " * 10000,
     ],
 )
 def test_scan_is_linear(command: str) -> None:
