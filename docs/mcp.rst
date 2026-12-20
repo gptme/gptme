@@ -245,7 +245,8 @@ connection prompt.
 
 Only the ``.mcp.json`` in the directory named by the nearest matching Claude
 Code project record is read. A nested repository file cannot inherit a parent
-record's approval. Unapproved, disabled or unsupported project entries do not
+record's approval. The file must be a regular file of at most 1 MiB; anything else
+is ignored. Unapproved, disabled or unsupported project entries do not
 hide your same-named user servers. Names must be 1–64 plain ASCII letters,
 digits, dots, underscores or hyphens, starting with a letter or digit. Environment
 references in repository commands, URLs or headers are rejected rather than
