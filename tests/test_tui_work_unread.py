@@ -80,8 +80,9 @@ async def test_indicator_and_completion_acknowledgement(
         watch.expired = True
         watch.fired = True
         await pilot.pause(1.2)
-        assert "1 unread" in str(indicator.render())
-        assert "0 armed" in str(indicator.render())
+        assert "unread" not in str(indicator.render())
+        assert "attention" not in str(indicator.render())
+        assert not indicator.display
         await pilot.press("escape")
         await pilot.pause()
         assert app.screen is parent
@@ -91,14 +92,14 @@ async def test_indicator_and_completion_acknowledgement(
         overview = app.screen
         assert isinstance(overview, WorkOverviewScreen)
         overview._refresh_summary()
-        assert "unread" in str(
+        assert "unviewed" in str(
             overview.query_one("#work-overview-content", Static).render()
         )
         # Closing/reopening the overview alone does not acknowledge anything.
         await pilot.press("escape")
         app.action_show_work()
         await pilot.pause()
-        assert "unread" in str(
+        assert "unviewed" in str(
             app.screen.query_one("#work-overview-content", Static).render()
         )
         await pilot.press("enter")
@@ -112,14 +113,20 @@ async def test_indicator_and_completion_acknowledgement(
         app.action_show_work()
         await pilot.pause()
         assert isinstance(app.screen, WorkOverviewScreen)
-        assert "unread" not in str(
+        assert "unviewed" not in str(
             app.screen.query_one("#work-overview-content", Static).render()
         )
-        assert "0 unread" in str(indicator.render())
+        assert "unread" not in str(indicator.render())
+        assert not indicator.display
         # The same transcript path can contain another planner run.
         children[:] = [replace(children[0], started_at=200.0)]
         await pilot.pause(1.2)
-        assert "1 unread" in str(indicator.render())
+        assert not indicator.display
+        overview = app.screen
+        overview._refresh_summary()
+        assert "unviewed" in str(
+            overview.query_one("#work-overview-content", Static).render()
+        )
         await pilot.press("escape")
 
 
@@ -144,13 +151,17 @@ async def test_acknowledgement_does_not_cross_parent_branch(
         assert app._child_view is None
         app.push_screen(WorkOverviewScreen(manager.logdir, "main"))
         await pilot.pause()
-        assert "unread" not in str(
+        assert "unviewed" not in str(
             app.screen.query_one("#work-overview-content", Static).render()
+        )
+        await pilot.pause()
+        assert "1 attention" in str(
+            app.screen_stack[0].query_one("#work-indicator", Static).render()
         )
         await pilot.press("escape")
         app.push_screen(WorkOverviewScreen(manager.logdir, "other"))
         await pilot.pause()
-        assert "unread" in str(
+        assert "unviewed" in str(
             app.screen.query_one("#work-overview-content", Static).render()
         )
         await pilot.press("escape")
@@ -251,11 +262,12 @@ async def test_real_snapshots_keep_unread_and_progress_after_model_delivery(
         await app._update_work_indicator()
         indicator = app.screen_stack[0].query_one("#work-indicator", Static)
         assert "1 running" in str(indicator.render())
-        assert "1 unread" in str(indicator.render())
+        assert "unread" not in str(indicator.render())
+        assert "attention" not in str(indicator.render())
         app.screen._refresh_summary()
         summary = str(app.screen.query_one("#work-overview-content", Static).render())
         assert "decoy" not in summary
-        assert "[success] 14s · unread" in summary
+        assert "[success] 14s · unviewed" in summary
         assert child.logdir == agents[0].logdir
         await pilot.press("enter")
         await pilot.pause()
@@ -264,7 +276,8 @@ async def test_real_snapshots_keep_unread_and_progress_after_model_delivery(
         await pilot.press("escape")
         await pilot.pause()
         assert app._child_view is None
-        assert "0 unread" in str(indicator.render())
+        assert "unread" not in str(indicator.render())
+        assert "1 running" in str(indicator.render())
         assert take_queued_completions(owner, branch=branch) == []
 
 
@@ -317,9 +330,12 @@ async def test_parent_can_finish_while_child_transcript_is_open(
             assert not app.generating
             assert app.manager is manager
             assert field.text == "unsent draft"
-            assert "1 unread" in str(
+            footer = str(
                 app.screen_stack[0].query_one("#work-indicator", Static).render()
             )
+            assert "unread" not in footer
+            assert "attention" not in footer
+            assert not app.screen_stack[0].query_one("#work-indicator", Static).display
             assert app._child_view is child_view
             assert "idle" in str(
                 child_view.query_one("#child-parent-status", Static).render()
@@ -394,18 +410,87 @@ async def test_indicator_sits_below_input_above_status(
 
         # count changes while visible do not move the composer
         input_y = input_row.region.y
-        children[:] = [replace(children[0], status="success")]
+        children[:] = [replace(children[0], status="clarification_needed")]
         await app._update_work_indicator()
         await pilot.pause()
-        assert "1 unread" in str(indicator.render())
+        assert "1 attention" in str(indicator.render())
+        assert "unread" not in str(indicator.render())
         assert input_row.region.y == input_y
         assert indicator.region.height == 1
         assert chat_input.text == draft
 
         # work -> no work hides it again without disturbing the draft
         children.clear()
-        app._work_acknowledged.clear()
+        app._work_viewed.clear()
         await app._update_work_indicator()
         await pilot.pause()
         assert not indicator.display
         assert chat_input.text == draft
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_clarification_stays_attention_after_opening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Opening a transcript is not resolving a pending clarification."""
+    manager = _manager(tmp_path)
+    child = replace(_child(tmp_path), status="clarification_needed", elapsed_s=9)
+    children = [child]
+    monkeypatch.setattr(
+        "gptme.tools.subagent.subagent_snapshots", lambda *a, **kw: list(children)
+    )
+    monkeypatch.setattr("gptme.tools.watch.watch_snapshots", lambda *a, **kw: [])
+    app = GptmeApp(manager, workspace=tmp_path)
+    async with app.run_test() as pilot:
+        indicator = app.query_one("#work-indicator", Static)
+        assert "1 attention" in str(indicator.render())
+        assert "unread" not in str(indicator.render())
+        app.action_show_work()
+        await pilot.pause()
+        assert "unviewed" in str(
+            app.screen.query_one("#work-overview-content", Static).render()
+        )
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert "1 attention" in str(indicator.render())
+        app.action_show_work()
+        await pilot.pause()
+        assert "unviewed" not in str(
+            app.screen.query_one("#work-overview-content", Static).render()
+        )
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_viewed_marker_survives_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _manager(tmp_path)
+    child = replace(_child(tmp_path), status="success", elapsed_s=14)
+    children = [child]
+    monkeypatch.setattr(
+        "gptme.tools.subagent.subagent_snapshots", lambda *a, **kw: list(children)
+    )
+    monkeypatch.setattr("gptme.tools.watch.watch_snapshots", lambda *a, **kw: [])
+    app = GptmeApp(manager, workspace=tmp_path)
+    async with app.run_test() as pilot:
+        app.action_show_work()
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert (manager.logdir / "tui-work-viewed.json").exists()
+
+    app2 = GptmeApp(manager, workspace=tmp_path)
+    async with app2.run_test() as pilot:
+        indicator = app2.query_one("#work-indicator", Static)
+        assert not indicator.display
+        app2.action_show_work()
+        await pilot.pause()
+        assert "unviewed" not in str(
+            app2.screen.query_one("#work-overview-content", Static).render()
+        )
