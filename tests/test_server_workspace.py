@@ -1062,6 +1062,54 @@ class TestUploadFilesEndpoint:
         )
         assert resp.status_code == 409
 
+    def test_upload_late_conflict_rolls_back_earlier_files(
+        self, client: FlaskClient, monkeypatch
+    ):
+        """A name taken after allocation fails the batch without keeping a.txt."""
+        from gptme.logmanager import LogManager
+
+        conv_id = self._create_conv(client)
+        attachments = LogManager.load(conv_id, lock=False).logdir / "attachments"
+        original_open = Path.open
+
+        def racing_open(path, mode="r", *args, **kwargs):
+            if mode == "xb" and path.name == "a.txt":
+                (path.parent / "b.txt").write_bytes(b"RACER")
+            return original_open(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", racing_open)
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data={
+                "file": [
+                    (io.BytesIO(b"A"), "a.txt"),
+                    (io.BytesIO(b"B"), "b.txt"),
+                ]
+            },
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 409
+        assert sorted(p.name for p in attachments.iterdir()) == ["b.txt"]
+        assert (attachments / "b.txt").read_bytes() == b"RACER"
+
+    def test_upload_over_dangling_symlink_gets_new_name(self, client: FlaskClient):
+        from gptme.logmanager import LogManager
+
+        conv_id = self._create_conv(client)
+        attachments = LogManager.load(conv_id, lock=False).logdir / "attachments"
+        attachments.mkdir(exist_ok=True)
+        target = attachments.parent / "dangling-target.txt"
+        (attachments / "link.txt").symlink_to(target)
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data={"file": (io.BytesIO(b"content"), "link.txt")},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 200
+        assert resp.get_json()["files"][0]["name"] != "link.txt"
+        assert (attachments / "link.txt").is_symlink()
+        assert not target.exists()
+
     def test_upload_duplicate_filename_renamed(self, client: FlaskClient):
         """Second upload with same name gets a unique suffix."""
         conv_id = self._create_conv(client)

@@ -482,10 +482,20 @@ def upload_files(conversation_id: str):
         # Second pass: write all files (only reached if all files passed validation)
         attachments_dir.mkdir(parents=True, exist_ok=True)
         uploaded: list[FileType] = []
-        for file_path, content in validated:
-            # Exclusive creation prevents overwriting an entry created after allocation.
-            with file_path.open("xb") as fh:
-                fh.write(content)
+        created: list[Path] = []
+        try:
+            for file_path, content in validated:
+                # Exclusive creation prevents overwriting an entry created after allocation.
+                with file_path.open("xb") as fh:
+                    created.append(file_path)
+                    fh.write(content)
+        except BaseException:
+            # Best-effort rollback: remove only files this request created, so a
+            # failed batch does not leave earlier files behind for a retry to duplicate.
+            for created_path in created:
+                created_path.unlink(missing_ok=True)
+            raise
+        for file_path, _ in validated:
             stat = file_path.stat()
             uploaded.append(
                 {
