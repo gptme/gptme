@@ -359,6 +359,29 @@ class TestPerTurnTranscript:
         assert tool["content"] == "Voice tool call: look → ok"
         assert tool["metadata"]["voice_call"]["tool_call"] == done["tool_call"]
 
+    def test_retried_batch_ending_at_stored_state_is_already_acked(
+        self, client: FlaskClient
+    ) -> None:
+        """A retry holding several states of one turn whose last state is the
+        stored one changes nothing and must not report a revision."""
+        conv = f"test-voice-{uuid.uuid4().hex[:8]}"
+        turn = {"role": "system", "turn_id": "webui-abc:tool:0"}
+        running = {**turn, "tool_call": {"name": "look", "status": "running"}}
+        done = {**turn, "tool_call": {"name": "look", "status": "ok"}}
+        self._post(client, conv, [done])
+        resp = self._post(client, conv, [running, done])
+        assert resp.status_code == 200
+        assert resp.get_json() == {
+            "status": "already_acked",
+            "conversation_id": conv,
+            "messages_added": 0,
+            "messages_revised": 0,
+        }
+        log = client.get(f"/api/v2/conversations/{conv}").get_json()["log"]
+        (tool,) = [m for m in log if (m.get("metadata") or {}).get("voice_call")]
+        assert tool["content"] == "Voice tool call: look → ok"
+        assert tool["metadata"]["voice_call"]["tool_call"] == done["tool_call"]
+
     def test_revised_turn_is_updated_in_place(self, client: FlaskClient):
         """A provider revision (longer final text for the same turn) replaces the
         posted text instead of being dropped as already posted."""

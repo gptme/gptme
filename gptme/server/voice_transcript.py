@@ -131,6 +131,9 @@ def collect_voice_turns(
 ) -> tuple[list[Message], dict[str, str], dict[str, dict]]:
     """Messages to append, plus text and tool call for each turn to revise."""
     seen_turns = seen_voice_turns(messages, call_sid)
+    # The log's state before this batch: a retry can hold several states of one
+    # turn (e.g. [running, ok]) whose net effect is the stored state.
+    stored_turns = dict(seen_turns)
     added: list[Message] = []
     # A provider can revise a turn after it was posted (e.g. a longer final
     # transcript for the same utterance): update it in place.
@@ -169,6 +172,12 @@ def collect_voice_turns(
         added.append(
             Message(role=role, content=text, metadata={"voice_call": metadata})
         )
+    # Drop revisions that end where the log already is, so a retried batch is
+    # acked instead of broadcasting an edit that changes nothing.
+    for turn_id in list(revised):
+        if stored_turns.get(turn_id) == seen_turns[turn_id]:
+            del revised[turn_id]
+            revised_tool_calls.pop(turn_id, None)
     return added, revised, revised_tool_calls
 
 
