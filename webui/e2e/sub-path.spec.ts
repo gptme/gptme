@@ -1,10 +1,28 @@
 import { test, expect, type Page } from '@playwright/test';
+import { execFileSync } from 'child_process';
+import { existsSync, statSync } from 'fs';
+import path from 'path';
 
-// The UI mounted at /chat/ (VITE_BASE_PATH build, served by the second
-// webServer in playwright.config.ts) behind an emulated prefix-stripping proxy:
-// everything outside /chat/ on the origin belongs to something else.
-const frontend = `http://127.0.0.1:${process.env.SUBPATH_PORT || 5702}`;
+// The UI mounted at /chat/ (a VITE_BASE_PATH production build) behind an
+// emulated prefix-stripping proxy: everything outside /chat/ on the origin
+// belongs to something else.
 const token = 'sub-path-test-token';
+let dist: string;
+
+// Build here rather than in a webServer, so only runs that select these tests
+// pay for it and they never pick up a stale bundle. One worker, one build.
+test.describe.configure({ mode: 'default' });
+test.beforeAll(() => {
+  test.setTimeout(180_000);
+  const { config, workerIndex } = test.info();
+  const webui = path.dirname(config.configFile!);
+  dist = path.join(webui, 'node_modules/.cache', `dist-subpath-${workerIndex}`);
+  execFileSync('npx', ['vite', 'build', '--outDir', dist, '--emptyOutDir'], {
+    cwd: webui,
+    env: { ...process.env, VITE_BASE_PATH: '/chat/' },
+    stdio: ['ignore', 'ignore', 'inherit'],
+  });
+});
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
@@ -17,7 +35,7 @@ async function serveUnderSubPath(page: Page, origin: string, { failProbes = 0 } 
   let probes = 0;
   await page.route('http://127.0.0.1:5700/**', (route) => route.abort());
   await page.route(`${origin}/**`, async (route) => {
-    const { pathname, search } = new URL(route.request().url());
+    const { pathname } = new URL(route.request().url());
     if (!pathname.startsWith('/chat/')) {
       outsideMount.push(pathname);
       await route.fulfill({ status: 404, body: 'not the chat UI' });
@@ -29,8 +47,9 @@ async function serveUnderSubPath(page: Page, origin: string, { failProbes = 0 } 
         json: pathname === '/chat/api/v2/conversations' ? { conversations: [], total: 0 } : {},
       });
     } else {
-      const response = await route.fetch({ url: `${frontend}${pathname}${search}` });
-      await route.fulfill({ response });
+      const file = path.join(dist, pathname.slice('/chat/'.length));
+      const isAsset = existsSync(file) && statSync(file).isFile();
+      await route.fulfill({ path: isAsset ? file : path.join(dist, 'index.html') });
     }
   });
   return outsideMount;

@@ -3,9 +3,6 @@
 import { defineConfig, devices } from '@playwright/test';
 
 const port = process.env.PORT || 5701;
-// Production build mounted at /chat/, for e2e/sub-path.spec.ts.
-const subPathPort = process.env.SUBPATH_PORT || 5702;
-const subPathDist = 'node_modules/.cache/dist-subpath';
 const parsedWorkers = Number.parseInt(process.env.PLAYWRIGHT_WORKERS ?? '', 10);
 // 2 workers on 4-vCPU CI runners cuts the 113-test suite ~2x while leaving
 // full CPU headroom for Vite, gptme-server, and rAF frame-timing specs
@@ -50,20 +47,9 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'] },
     },
   ],
-  webServer: [
-    {
-      command: `npm run dev -- --host 127.0.0.1 --port ${port}`,
-      url: 'http://127.0.0.1:' + port,
-      reuseExistingServer: !process.env.CI,
-    },
-    {
-      command:
-        `npx vite build --outDir ${subPathDist} --emptyOutDir && ` +
-        `npx vite preview --outDir ${subPathDist} --host 127.0.0.1 --port ${subPathPort} --strictPort`,
-      env: { VITE_BASE_PATH: '/chat/' },
-      url: `http://127.0.0.1:${subPathPort}/chat/`,
-      reuseExistingServer: !process.env.CI,
-      timeout: 180_000,
-    },
-  ],
+  webServer: {
+    command: `npm run dev -- --host 127.0.0.1 --port ${port}`,
+    url: 'http://127.0.0.1:' + port,
+    reuseExistingServer: !process.env.CI,
+  },
 });
