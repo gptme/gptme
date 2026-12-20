@@ -1,9 +1,14 @@
 """Work footer semantics: zeros omitted, success is not attention."""
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from gptme.tui.work import (
+    _build_work_sections,
+    _build_work_summary,
     format_work_indicator,
     is_unviewed,
     load_viewed,
@@ -53,6 +58,65 @@ def test_viewed_roundtrip_is_per_logdir(tmp_path: Path) -> None:
 def test_corrupt_viewed_file_is_empty(tmp_path: Path) -> None:
     (tmp_path / "tui-work-viewed.json").write_text("{not-json", encoding="utf-8")
     assert load_viewed(tmp_path) == set()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        [None, [], ["main", "run", 1]],
+        [[1, "run", 1, "success"], ["main", 1, 1, "success"]],
+        [["main", "run", "bad", "success"], ["main", "run", 1, None]],
+    ],
+)
+def test_invalid_viewed_records_are_ignored(tmp_path: Path, payload: object) -> None:
+    (tmp_path / "tui-work-viewed.json").write_text(
+        json.dumps(payload), encoding="utf-8"
+    )
+    assert load_viewed(tmp_path) == set()
+
+
+def test_viewed_without_logdir_and_foreign_markers(tmp_path: Path) -> None:
+    assert load_viewed(None) == set()
+    assert save_viewed(None, set()) is True
+    child = SimpleNamespace(run_id="run-1", started_at=12.5, status="success")
+    local = work_key(tmp_path, None, child)
+    foreign = work_key(tmp_path / "other", None, child)
+    assert local[1] == "main"
+    assert save_viewed(tmp_path, {local, foreign}) is True
+    assert load_viewed(tmp_path) == {local}
+
+
+def test_work_summary_snapshot_errors_are_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unavailable(*args: object, **kwargs: object) -> list:
+        raise OSError("snapshot unavailable")
+
+    monkeypatch.setattr("gptme.tools.subagent.subagent_snapshots", unavailable)
+    monkeypatch.setattr("gptme.tools.watch.watch_snapshots", unavailable)
+    assert _build_work_summary(tmp_path, "main") == ""
+    assert _build_work_sections(None, None) == ("", "")
+
+
+@pytest.mark.parametrize(("status", "icon"), [("cancelled", "✗"), ("fired", "✓")])
+def test_work_summary_terminal_monitors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str, icon: str
+) -> None:
+    monkeypatch.setattr("gptme.tui.work.time.time", lambda: 100.0)
+    watch = SimpleNamespace(
+        id="check",
+        kind="until",
+        status=status,
+        created=90.0,
+        deadline=120.0,
+        description="Check the build",
+    )
+    monkeypatch.setattr("gptme.tools.subagent.subagent_snapshots", lambda *a, **kw: [])
+    monkeypatch.setattr("gptme.tools.watch.watch_snapshots", lambda *a, **kw: [watch])
+    summary = _build_work_summary(tmp_path, "main")
+    assert f"{icon} check (until)  [{status}] age=10s 20s left" in summary
+    assert "Check the build" in summary
 
 
 def test_save_viewed_write_error_keeps_existing_markers(tmp_path: Path) -> None:
