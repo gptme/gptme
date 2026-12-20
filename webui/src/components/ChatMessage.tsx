@@ -394,6 +394,7 @@ const ChatMessageComponent: FC<Props> = ({
           renderer$.set(null);
           parser$.set(null);
         }
+        previousSource$.set(message$.content.peek() || '');
         previousContent$.set(existingContent);
         previousProcessed$.set(processedContent);
       }
@@ -403,6 +404,7 @@ const ChatMessageComponent: FC<Props> = ({
   );
 
   // Send any new content to the parser
+  const previousSource$ = useObservable(''); // message text behind previousContent$
   const previousContent$ = useObservable('');
   const previousProcessed$ = useObservable('');
   useObserveEffect(() => {
@@ -430,6 +432,9 @@ const ChatMessageComponent: FC<Props> = ({
       previousContent.length > 0 &&
       (!content.startsWith(previousContent) || !processedContent.startsWith(previousProcessed))
     ) {
+      // Appended tokens and parser-only rewrites keep the message text as a
+      // prefix; anything else (e.g. a regenerated answer) is a different reply.
+      const sameReply = (value || '').startsWith(previousSource$.peek());
       previousContent$.set('');
       previousProcessed$.set('');
       if (contentRef.current) {
@@ -437,6 +442,7 @@ const ChatMessageComponent: FC<Props> = ({
         // once its tool result arrives changes only the tail. Either way everything
         // before the first changed line renders the same blocks again, so keep the
         // user's open/collapsed choices for those instead of resetting to defaults.
+        // A replaced reply starts from defaults even if some lines match.
         let stablePrefix = 0;
         let openStates: boolean[] = [];
         {
@@ -444,7 +450,7 @@ const ChatMessageComponent: FC<Props> = ({
           let diff = 0;
           while (diff < limit && processedContent[diff] === previousProcessed[diff]) diff++;
           stablePrefix = processedContent.lastIndexOf('\n', diff - 1) + 1;
-          if (stablePrefix > 0) {
+          if (sameReply && stablePrefix > 0) {
             openStates = Array.from(
               contentRef.current.querySelectorAll('details'),
               (el) => el.open
@@ -491,6 +497,7 @@ const ChatMessageComponent: FC<Props> = ({
           renderer$.set(null);
           parser$.set(null);
         }
+        previousSource$.set(value || '');
         previousContent$.set(content);
         previousProcessed$.set(processedContent);
       }
@@ -501,6 +508,7 @@ const ChatMessageComponent: FC<Props> = ({
     // Keep the trackers when nothing was appended (e.g. content cleared to ''),
     // so the next non-empty value is detected as a replacement and rebuilt.
     if (!newChars) return;
+    previousSource$.set(value || '');
     previousContent$.set(content);
     previousProcessed$.set(processedContent);
     if (!contentRef.current) return;
