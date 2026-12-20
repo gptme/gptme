@@ -16,7 +16,10 @@ interface Props {
  * needs one gets the image fetched like any other API call.
  */
 function useImageSrc(url: string, authHeader: string | null, onError: () => void) {
-  const [blobUrl, setBlobUrl] = useState<string>();
+  // The blob is tied to the request that made it: a refresh revokes the old
+  // one, so serving it meanwhile would show (and fail) a dead URL.
+  const request = `${url}\n${authHeader ?? ''}`;
+  const [blob, setBlob] = useState<{ request: string; url: string }>();
 
   useEffect(() => {
     if (!authHeader) return;
@@ -34,18 +37,21 @@ function useImageSrc(url: string, authHeader: string | null, onError: () => void
         const blob = await response.blob();
         if (controller.signal.aborted) return;
         created = URL.createObjectURL(blob);
-        setBlobUrl(created);
+        setBlob({ request: `${url}\n${authHeader}`, url: created });
       })
       .catch(() => {
         if (!controller.signal.aborted) onError();
       });
     return () => {
       controller.abort();
-      if (created) URL.revokeObjectURL(created);
+      if (!created) return;
+      URL.revokeObjectURL(created);
+      // Forget it too: the same token can come back and match this request again.
+      setBlob(undefined);
     };
   }, [url, authHeader, onError]);
 
-  return authHeader ? blobUrl : url;
+  return authHeader ? (blob?.request === request ? blob.url : undefined) : url;
 }
 
 interface ThumbnailProps {
@@ -55,9 +61,14 @@ interface ThumbnailProps {
 }
 
 const Thumbnail: FC<ThumbnailProps> = ({ image, url, authHeader }) => {
-  const [failed, setFailed] = useState(false);
+  // A failure belongs to one request: a refreshed token or a new URL gets a fresh try.
+  const request = `${url}\n${authHeader ?? ''}`;
+  const [failedRequest, setFailedRequest] = useState<string>();
+  // Forget it once the request moves on, so the same token returning can try again.
+  if (failedRequest !== undefined && failedRequest !== request) setFailedRequest(undefined);
+  const failed = failedRequest === request;
   const [open, setOpen] = useState(false);
-  const fail = useCallback(() => setFailed(true), []);
+  const fail = useCallback(() => setFailedRequest(request), [request]);
   const src = useImageSrc(url, authHeader, fail);
 
   if (failed) {
