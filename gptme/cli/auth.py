@@ -20,6 +20,7 @@ import click
 import requests
 import requests.exceptions
 from rich.console import Console
+from rich.markup import escape
 
 from ..llm.llm_gptme import DEFAULT_SERVICE_URL, is_supabase_service_url
 
@@ -108,17 +109,17 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
     authorize_url = f"{auth_base}/authorize"
     token_url = f"{auth_base}/token"
 
-    console.print(f"\n[bold]Logging in to {base_url}[/bold]\n")
+    console.print(f"\n[bold]Logging in to {escape(base_url)}[/bold]\n")
 
     # Step 1: Request device authorization
     try:
         resp = requests.post(authorize_url, json={"client_id": "gptme-cli"}, timeout=15)
         resp.raise_for_status()
     except requests.exceptions.Timeout:
-        console.print(f"[red]✗ Timed out connecting to {auth_base}[/red]")
+        console.print(f"[red]✗ Timed out connecting to {escape(auth_base)}[/red]")
         sys.exit(1)
     except requests.exceptions.ConnectionError:
-        console.print(f"[red]✗ Could not connect to {auth_base}[/red]")
+        console.print(f"[red]✗ Could not connect to {escape(auth_base)}[/red]")
         console.print("  Check your --auth-url argument.")
         sys.exit(1)
     except requests.exceptions.HTTPError as e:
@@ -132,7 +133,7 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
         user_code = data["user_code"]
         verification_uri = data["verification_uri"]
     except (json.JSONDecodeError, KeyError) as e:
-        console.print(f"[red]✗ Unexpected response from server: {e}[/red]")
+        console.print(f"[red]✗ Unexpected response from server: {escape(str(e))}[/red]")
         sys.exit(1)
 
     verification_uri_complete = data.get(
@@ -143,9 +144,13 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
 
     # Step 2: Show the user what to do
     console.print("  Open this URL in your browser:")
-    console.print(f"\n  [bold cyan]{verification_uri_complete}[/bold cyan]\n")
-    console.print(f"  Or go to [cyan]{verification_uri}[/cyan] and enter code:")
-    console.print(f"\n  [bold yellow]{user_code}[/bold yellow]\n")
+    console.print(
+        f"\n  [bold cyan]{escape(str(verification_uri_complete))}[/bold cyan]\n"
+    )
+    console.print(
+        f"  Or go to [cyan]{escape(str(verification_uri))}[/cyan] and enter code:"
+    )
+    console.print(f"\n  [bold yellow]{escape(str(user_code))}[/bold yellow]\n")
     console.print(f"  Code expires in {expires_in // 60} minutes.\n")
 
     if _should_open_browser(no_browser):
@@ -192,7 +197,9 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
                 token_data = poll_resp.json()
                 access_token = token_data["access_token"]
             except (json.JSONDecodeError, KeyError) as e:
-                console.print(f"\n[red]✗ Unexpected token response: {e}[/red]")
+                console.print(
+                    f"\n[red]✗ Unexpected token response: {escape(str(e))}[/red]"
+                )
                 sys.exit(1)
             sub = token_data.get("sub")
 
@@ -213,8 +220,8 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
             console.print("\n")
             console.print("[green bold]✓ Authorization successful![/green bold]")
             if sub:
-                console.print(f"  Logged in as: {sub}")
-            console.print(f"  Token saved for {base_url}")
+                console.print(f"  Logged in as: {escape(str(sub))}")
+            console.print(f"  Token saved for {escape(base_url)}")
             console.print(
                 "\n  You can now use: [cyan]gptme -m gptme/claude-sonnet-4-6[/cyan]"
             )
@@ -243,14 +250,14 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
             console.print("[red]✗ Device code expired. Please try again.[/red]")
             sys.exit(1)
         else:
-            console.print(f"\n[red]✗ Unexpected error: {error}[/red]")
+            console.print(f"\n[red]✗ Unexpected error: {escape(str(error))}[/red]")
             sys.exit(1)
 
     console.print("\n")
     console.print("[red]✗ Timed out waiting for authorization.[/red]")
     if last_network_error is not None:
         console.print(
-            f"  The token endpoint was unreachable at the end: {last_network_error}"
+            f"  The token endpoint was unreachable at the end: {escape(str(last_network_error))}"
         )
     sys.exit(1)
 
@@ -274,7 +281,7 @@ def auth_logout(url: str):
     token_path = _get_token_path(base_url)
     if token_path.exists():
         token_path.unlink()
-        console.print(f"[green]✓ Logged out from {base_url}[/green]")
+        console.print(f"[green]✓ Logged out from {escape(base_url)}[/green]")
     elif base_url == DEFAULT_SERVICE_URL:
         # Migration fallback: check legacy service URL paths so users authenticated
         # before the Supabase migration can actually log out.
@@ -283,12 +290,12 @@ def auth_logout(url: str):
             if legacy_path.exists():
                 legacy_path.unlink()
                 console.print(
-                    f"[green]✓ Logged out (removed legacy token from {legacy_url})[/green]"
+                    f"[green]✓ Logged out (removed legacy token from {escape(legacy_url)})[/green]"
                 )
                 return
-        console.print(f"[yellow]No credentials stored for {base_url}[/yellow]")
+        console.print(f"[yellow]No credentials stored for {escape(base_url)}[/yellow]")
     else:
-        console.print(f"[yellow]No credentials stored for {base_url}[/yellow]")
+        console.print(f"[yellow]No credentials stored for {escape(base_url)}[/yellow]")
 
 
 @main.command("status")
@@ -311,7 +318,7 @@ def auth_status(url: str):
         token_data = _load_token()
 
     if not token_data:
-        console.print(f"[yellow]Not logged in to {base_url}[/yellow]")
+        console.print(f"[yellow]Not logged in to {escape(base_url)}[/yellow]")
         console.print("  Run: [cyan]gptme-auth login[/cyan]")
         return
 
@@ -325,8 +332,8 @@ def auth_status(url: str):
     else:
         expiry = ""
 
-    console.print(f"[green]✓ Logged in to {base_url}[/green]")
-    console.print(f"  User: {sub}{expiry}")
+    console.print(f"[green]✓ Logged in to {escape(base_url)}[/green]")
+    console.print(f"  User: {escape(str(sub))}{expiry}")
 
 
 @main.command("openai-subscription")
@@ -359,14 +366,14 @@ def auth_openai_subscription(no_browser: bool):
         auth = oauth_authenticate(on_url_ready=lambda _url: open_browser)
 
         console.print("\n[green bold]✓ Authentication successful![/green bold]")
-        console.print(f"  Account ID: {auth.account_id[:20]}...")
+        console.print(f"  Account ID: {escape(str(auth.account_id[:20]))}...")
         console.print(
             "\nYou can now use models like: [cyan]openai-subscription/gpt-5.2[/cyan]"
         )
 
     except Exception as e:
         console.print("\n[red bold]✗ Authentication failed[/red bold]")
-        console.print(f"  Error: {e}")
+        console.print(f"  Error: {escape(str(e))}")
         logger.debug("Full error:", exc_info=True)
         sys.exit(1)
 
@@ -401,7 +408,7 @@ def auth_grok_subscription(no_browser: bool):
         if time.time() < cli_auth.expires_at - 300:
             console.print("\n[bold]Grok Subscription Authentication[/bold]\n")
             console.print(
-                f"[green]✓ Found valid grok CLI tokens at {_get_grok_cli_auth_path()}[/green]"
+                f"[green]✓ Found valid grok CLI tokens at {escape(str(_get_grok_cli_auth_path()))}[/green]"
             )
             console.print(
                 "\nYou can now use models like: [cyan]grok-subscription/grok-4.6[/cyan]"
@@ -479,13 +486,18 @@ def auth_grok_subscription(no_browser: bool):
         server.timeout = 120
     except OSError as e:
         console.print(
-            f"[red]✗ Could not start callback server on port {OAUTH_CALLBACK_PORT}: {e}[/red]"
+            f"[red]✗ Could not start callback server on port {OAUTH_CALLBACK_PORT}: {escape(str(e))}[/red]"
         )
         sys.exit(1)
 
     if _should_open_browser(no_browser):
         console.print("   Opening browser for xAI authentication...")
-        console.print(f"   If browser doesn't open, visit:\n   {auth_url}")
+        console.print(
+            f"   If browser doesn't open, visit:\n   {auth_url}",
+            markup=False,
+            highlight=False,
+            soft_wrap=True,
+        )
 
         def _open():
             time.sleep(0.5)
@@ -512,7 +524,7 @@ def auth_grok_subscription(no_browser: bool):
 
     if "error" in result:
         console.print(
-            f"\n[red bold]✗ Authentication failed: {result['error']}[/red bold]"
+            f"\n[red bold]✗ Authentication failed: {escape(str(result['error']))}[/red bold]"
         )
         sys.exit(1)
 
@@ -550,7 +562,9 @@ def auth_grok_subscription(no_browser: bool):
         )
         _save_tokens(auth)
     except Exception as e:
-        console.print(f"\n[red bold]✗ Token exchange failed: {e}[/red bold]")
+        console.print(
+            f"\n[red bold]✗ Token exchange failed: {escape(str(e))}[/red bold]"
+        )
         sys.exit(1)
 
     console.print("\n[green bold]✓ Authentication successful![/green bold]")
@@ -579,7 +593,9 @@ def auth_openrouter(no_browser: bool):
     try:
         from ..llm.llm_openrouter_subscription import oauth_get_api_key
     except ImportError as exc:
-        console.print(f"[red]✗ Could not import OpenRouter OAuth module: {exc}[/red]")
+        console.print(
+            f"[red]✗ Could not import OpenRouter OAuth module: {escape(str(exc))}[/red]"
+        )
         sys.exit(1)
 
     console.print("\n[bold]OpenRouter Authentication[/bold]\n")
@@ -605,7 +621,9 @@ def auth_openrouter(no_browser: bool):
     try:
         api_key = oauth_get_api_key(on_url_ready=on_url_ready)
     except RuntimeError as exc:
-        console.print(f"\n[red bold]✗ Authentication failed: {exc}[/red bold]")
+        console.print(
+            f"\n[red bold]✗ Authentication failed: {escape(str(exc))}[/red bold]"
+        )
         sys.exit(1)
 
     # Persist to config
@@ -614,7 +632,7 @@ def auth_openrouter(no_browser: bool):
     set_config_value("env.OPENROUTER_API_KEY", api_key, local=True)
 
     console.print("\n[green bold]✓ Authentication successful![/green bold]")
-    console.print(f"  API key saved to config (key: {api_key[:16]}…)")
+    console.print(f"  API key saved to config (key: {escape(str(api_key[:16]))}…)")
     console.print(
         "\nYou can now use any OpenRouter model, for example:\n"
         "  [cyan]gptme --model openrouter/anthropic/claude-sonnet-4-6 'Hello'[/cyan]"
