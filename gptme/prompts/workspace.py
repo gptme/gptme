@@ -22,6 +22,9 @@ from .context_cmd import get_project_context_cmd_output
 
 _HASH_PREFIX = "ch:"
 _MEMORY_BUDGET_BYTES = 64 * 1024  # 64 KB cap to avoid consuming excessive prompt budget
+# Instruction files are loaded verbatim. Above this size, warn so a later
+# context-limit error can be traced to the file that caused it.
+_LARGE_INSTRUCTION_FILE_BYTES = 256 * 1024
 _MEMORY_PROMPT_BUDGET_ENV = "GPTME_MEMORY_PROMPT_BUDGET"
 
 if TYPE_CHECKING:
@@ -488,6 +491,7 @@ def read_agent_file(
     workspace: Path | None = None,
     *,
     checkout: CheckoutTrust | None = None,
+    warn_large: bool = True,
 ) -> str:
     """Validate and read discovered instructions without reopening a mutable path.
 
@@ -495,6 +499,10 @@ def read_agent_file(
     component with no-follow descriptors. Compare the selected entries before
     and after validation/opening; changed links or files fail closed. Callers
     embed the returned text, never a pathname for a later attachment read.
+
+    ``warn_large`` logs the oversize warning at read time. Callers that may skip
+    the file afterwards (per-event budget) pass False and call
+    ``warn_if_large_instruction_file`` once they commit to including it.
     """
     entries = _agent_file_entries(agent_file)
     selected = [entry.lstat() for entry in entries]
@@ -547,7 +555,20 @@ def read_agent_file(
             or not unchanged()
         ):
             raise OSError(f"Instruction file changed during validation: {agent_file}")
-        return _decode_instruction_bytes(stream.read())
+        data = stream.read()
+        if warn_large:
+            warn_if_large_instruction_file(agent_file, len(data))
+        return _decode_instruction_bytes(data)
+
+
+def warn_if_large_instruction_file(path: Path, size: int) -> None:
+    if size > _LARGE_INSTRUCTION_FILE_BYTES:
+        logger.warning(
+            "Agent instruction file %s is %d KB; it is loaded verbatim into the "
+            "system prompt and may exceed the model's context window",
+            path,
+            size // 1024,
+        )
 
 
 def _decode_instruction_bytes(data: bytes, *, strict: bool = False) -> str:
@@ -843,6 +864,7 @@ def prompt_workspace(
                 data = user_file.read_bytes()
             except OSError:
                 continue
+            warn_if_large_instruction_file(user_file, len(data))
             try:
                 # Same order as the attachment reader: UTF-8, then locale.
                 user_hash = _content_hash(_decode_instruction_bytes(data, strict=True))
