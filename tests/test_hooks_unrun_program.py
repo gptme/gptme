@@ -167,7 +167,38 @@ def test_native_tool_calls():
 
     args = json.dumps({"command": "tmux new-session -d 'python viewer.py'"})
     tmux = Message("assistant", f"Starting it.\n\n@shell(call_0): {args}")
-    assert not _run(tmux, result, call, result)
+    tmux_result = Message("system", "Ran command", call_id="call_0")
+    assert not _run(tmux, tmux_result, call, result)
+
+
+def test_failed_test_in_the_same_step_does_not_hide_a_started_terminal():
+    """Both calls in one reply: tmux started, the test failed (own results)."""
+    set_tool_format("tool")
+    tmux_args = json.dumps({"command": "tmux new-session -d 'python viewer.py'"})
+    test_args = json.dumps({"command": "pytest -q"})
+    call = Message(
+        "assistant",
+        f"Both.\n\n@shell(call_a): {tmux_args}\n\n@shell(call_b): {test_args}",
+    )
+    started = Message("system", "Ran command", call_id="call_a")
+    failed = Message("system", "Ran command\n\nReturn code: 1", call_id="call_b")
+    assert not _run(call, started, failed, *_step("pytest -q"))
+    # The terminal call itself failing still leaves the notice on.
+    assert _run(
+        call, failed.__class__("system", "Return code: 1", call_id="call_a"), failed
+    )
+
+
+def test_terminal_run_through_ipython_counts():
+    set_tool_format("markdown")
+    spawn = [
+        Message(
+            "assistant",
+            "Driving it.\n\n```ipython\nimport pexpect\nchild = pexpect.spawn('python viewer.py')\n```",
+        ),
+        Message("system", "Executed code"),
+    ]
+    assert not _run(*spawn, *_step("pytest -q"))
 
 
 def test_registered_by_default(monkeypatch):

@@ -70,8 +70,12 @@ NOTICE = (
 )
 
 
-def _tool_calls(msg: Message) -> list[tuple[str, str]]:
-    """(tool name, call text) for each tool call in an assistant message."""
+# (tool name, call text, native call id or None)
+_Call = tuple[str, str, str | None]
+
+
+def _tool_calls(msg: Message) -> list[_Call]:
+    """One entry per tool call in an assistant message."""
     from ..context.compress import remove_reasoning
     from ..tools.base import ToolUse
 
@@ -81,20 +85,33 @@ def _tool_calls(msg: Message) -> list[tuple[str, str]]:
         (
             use.tool,
             "\n".join([use.content or "", *map(str, (use.kwargs or {}).values())]),
+            use.call_id,
         )
         for use in ToolUse.iter_from_content(content)
     ]
 
 
-def _runs_script(calls: list[tuple[str, str]]) -> bool:
-    return any(tool == "shell" and _SCRIPT_RUN.search(text) for tool, text in calls)
+def _runs_script(calls: list[_Call]) -> bool:
+    return any(tool == "shell" and _SCRIPT_RUN.search(text) for tool, text, _ in calls)
 
 
-def _uses_terminal(calls: list[tuple[str, str]]) -> bool:
-    return any(
-        tool == "tmux" or (tool == "shell" and _TERMINAL_DRIVER.search(text))
-        for tool, text in calls
+def _drives_terminal(call: _Call) -> bool:
+    """A tmux call, or shell/Python code that starts a program on a terminal.
+
+    ``save`` and ``read`` text never counts: it starts nothing.
+    """
+    tool, text, _ = call
+    return tool == "tmux" or (
+        tool in ("shell", "ipython") and bool(_TERMINAL_DRIVER.search(text))
     )
+
+
+def _results_of(call: _Call, results: list[Message]) -> list[Message]:
+    """The results of one call: matched by call id, else all the step's results."""
+    call_id = call[2]
+    if call_id is None:
+        return results
+    return [m for m in results if m.call_id == call_id]
 
 
 def _started(results: list[Message]) -> bool:
@@ -125,7 +142,7 @@ def needs_run_check(messages: list[Message]) -> bool:
     if not turn or turn[-1].role != "system":
         return False
     # Each assistant step with the results that follow it.
-    steps: list[tuple[list[tuple[str, str]], list[Message]]] = []
+    steps: list[tuple[list[_Call], list[Message]]] = []
     for m in turn:
         if m.role == "assistant":
             steps.append((_tool_calls(m), []))
@@ -135,7 +152,9 @@ def needs_run_check(messages: list[Message]) -> bool:
         return False
     # Each script run so far got one notice, unless a terminal was already used.
     return sum(_runs_script(calls) for calls, _ in steps) <= _MAX_NOTICES and not any(
-        _uses_terminal(calls) and _started(results) for calls, results in steps
+        _drives_terminal(call) and _started(_results_of(call, results))
+        for calls, results in steps
+        for call in calls
     )
 
 
