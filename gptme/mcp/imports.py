@@ -72,6 +72,7 @@ from .dsn import _mask_connection_secrets, _may_be_code
 from .launch_code import is_code_env, is_package_source_env, is_path_env
 from .pem import is_key_material as _is_key_material
 from .pem import is_pem_blocks as _is_pem_blocks
+from .repo_json import read_repo_json
 from .slots import (
     _CONNECTION_KEY_WORDS,
     _CREDENTIAL_NAME_RE,
@@ -521,26 +522,22 @@ def _read_project_mcp(
     Disabled, unapproved and unimportable repository entries do not claim a
     name: a cloned repository must not hide a user's same-named server.
     """
+    enabled = _str_list(project.get("enabledMcpjsonServers"))
+    enable_all = project.get("enableAllProjectMcpServers") is True
+    if not enabled and not enable_all:
+        return []  # nothing approved, so do not touch repository content
     path = directory / ".mcp.json"
-    # Repository content is adversarial: preserving mtime/size must not preserve
-    # an old trusted definition. User-owned client files still use the cache.
-    try:
-        payload = json.loads(path.read_bytes())
-    except (OSError, ValueError, RecursionError):
-        return []
+    payload = read_repo_json(path)
     table = payload.get("mcpServers") if isinstance(payload, dict) else None
     if not isinstance(table, dict):
         return []
-    enabled = _str_list(project.get("enabledMcpjsonServers"))
     skipped = set(disabled) | set(_str_list(project.get("disabledMcpjsonServers")))
     found: _Found = []
     for name, entry in table.items():
         if (
             not _PROJECT_NAME_RE.fullmatch(name)
             or name in skipped
-            or not (
-                project.get("enableAllProjectMcpServers") is True or name in enabled
-            )
+            or not (enable_all or name in enabled)
             or not isinstance(entry, dict)
             or entry.get("disabled") is True
             or entry.get("enabled") is False

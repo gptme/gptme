@@ -138,6 +138,26 @@
   max-height: min(60vh, 32rem);
 }
 
+/* Inline Preview tabs (TabbedCodeBlock) share the tool-block cap. A long
+   markdown preview scrolls inside it until the user expands it; the HTML
+   iframe is that tall and scrolls its own document (gptme/gptme#6581). */
+.inline-preview-capped {
+  @apply overflow-y-auto;
+  max-height: min(60vh, 32rem);
+}
+
+/* Expanded: lift the cap, including the tool-block one above, which would
+   otherwise outrank .inline-preview-capped's removal. */
+.chat-message details.tool-block .preview-content.inline-preview-expanded,
+.inline-preview-expanded {
+  max-height: none;
+  overflow-y: visible;
+}
+
+.inline-preview-frame {
+  height: min(60vh, 32rem);
+}
+
 /* The tool block currently shown in the side panel (gptme/gptme#5740). */
 .chat-message details.tool-block-selected {
   @apply rounded-lg ring-1 ring-primary/50;

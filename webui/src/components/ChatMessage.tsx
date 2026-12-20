@@ -661,6 +661,9 @@ const ChatMessageComponent: FC<Props> = ({
                             workspaceNavigateTo$.set({
                               path: explorerPath,
                               root: isAttachment ? 'attachments' : 'workspace',
+                              selectName: sanitizedPath.substring(
+                                sanitizedPath.lastIndexOf('/') + 1
+                              ),
                             });
                             rightSidebarVisible$.set(true);
                             rightSidebarActiveTab$.set('workspace');

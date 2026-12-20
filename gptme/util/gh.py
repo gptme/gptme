@@ -107,14 +107,15 @@ def is_trusted_reviewer(comment: dict) -> bool:
     """Return ``True`` when a PR comment comes from a trusted human contributor.
 
     A comment is trusted when:
+    - The author is known (GitHub sends a null user for deleted accounts).
     - The author is NOT a bot account (``is_bot_user``).
     - The ``author_association`` is one of OWNER / MEMBER / COLLABORATOR.
 
     Used by review-watch to gate autonomous fix sessions against prompt
     injection from untrusted users who can comment on a public PR.
     """
-    user = comment.get("user") or {}
-    if is_bot_user(user):
+    user = comment.get("user")
+    if not user or is_bot_user(user):
         return False
     assoc = comment.get("author_association", "")
     return assoc in TRUSTED_ASSOCIATIONS
