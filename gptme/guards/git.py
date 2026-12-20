@@ -870,7 +870,9 @@ def detect(
     # later `;`, `||`, `|` or `&` (the rest then runs where the cd failed).
     fallback: list[Path] = []
     # Subshell snapshots: directory stack, repo env, unverifiable, block depth.
-    scopes: list[tuple[list[Path], list[Path], dict[str, str], bool, int]] = []
+    scopes: list[
+        tuple[list[Path], list[Path], dict[str, str], bool, int, list[list[Path]]]
+    ] = []
     env_state = {k: v for k, v in (env or {}).items() if k in _REPO_ENV}
     # Conditional / name-only / unresolvable repo-env changes are not modelled.
     unverifiable = False
@@ -891,12 +893,21 @@ def detect(
     for kind, argv, separator in _split_commands(tokens):
         if kind == "(":  # a subshell: its cd's and exports end with it
             scopes.append(
-                (list(dirs), list(fallback), dict(env_state), unverifiable, block_depth)
+                (
+                    list(dirs),
+                    list(fallback),
+                    dict(env_state),
+                    unverifiable,
+                    block_depth,
+                    list(dir_stack),
+                )
             )
             continue
         if kind == ")":
             if scopes:
-                dirs, fallback, env_state, unverifiable, block_depth = scopes.pop()
+                dirs, fallback, env_state, unverifiable, block_depth, dir_stack = (
+                    scopes.pop()
+                )
             previous = separator
             if separator and separator != "&&" and fallback:
                 dirs = list(dict.fromkeys(dirs + fallback))

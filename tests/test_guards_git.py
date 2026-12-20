@@ -653,6 +653,13 @@ def test_unresolvable_directories_fail_closed_where_guarded():
     assert detect('git -C "$REPO" log -1', cwd=SHARED) is None
 
 
+def test_subshell_pushd_does_not_change_parent_directory_stack() -> None:
+    assert (
+        detect("pushd /repo/other && (pushd /tmp) && popd && git reset --hard", SHARED)
+        is not None
+    )
+
+
 def test_pushd_popd_return_to_the_previous_directory():
     assert (
         detect(f"pushd {OTHER} && make && popd && git add -A", cwd=SHARED) is not None
