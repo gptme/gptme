@@ -3,14 +3,13 @@
 Intentionally does NOT emulate bash (no quote-masker, comment scanner, or
 heredoc parser). Only one level of ``{a,b}`` lists and ``{x..y}`` ranges in
 path-shaped words is expanded; unquoted brace words carrying ``$``, quotes,
-backslashes, nested braces, or over-budget expansions fail closed as
+backslashes, wildcards, nested braces, or over-budget expansions fail closed as
 unverifiable.
 """
 
 from __future__ import annotations
 
 import re
-import shlex
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -24,14 +23,16 @@ _CHAR_RANGE_RE = re.compile(r"^([A-Za-z])\.\.([A-Za-z])(?:\.\.(-?\d+))?\Z")
 
 
 def _extract_raw_words(cmd: str) -> list[str]:
-    """Split ``cmd`` into shell words while preserving outer quotes."""
-    try:
-        lexer = shlex.shlex(cmd, posix=False, punctuation_chars=True)
-        lexer.commenters = ""
-        lexer.whitespace_split = True
-        return list(lexer)
-    except ValueError:
-        return re.findall(r"[;&|<>()]+|[^\s;&|<>()]+", cmd)
+    """Keep adjacent quoted/unquoted fragments together, retaining their quotes.
+
+    This only groups raw words; it does not interpret expansions, comments or
+    heredocs. Non-POSIX shlex splits a quoted prefix off its adjacent suffix and
+    splits spaces inside an attached quoted option value.
+    """
+    return re.findall(
+        r"""(?:[^\s;&|<>()'"\\]|\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|['"\\])+""",
+        cmd,
+    )
 
 
 def _is_whole_word_quoted(word: str) -> bool:
@@ -158,7 +159,9 @@ def expand_brace_word(
         return [], False
 
     # Fail closed on shell metacharacters that make static expansion unverifiable.
-    if any(ch in target for ch in ("$", "'", '"', "\\")):
+    # Brace expansion precedes globbing. Literal path checks cannot verify a
+    # glob's matches (including links), so do not pass these variants through.
+    if any(ch in target for ch in ("$", "'", '"', "\\", "*", "?", "[")):
         return [], True
 
     variants = [""]

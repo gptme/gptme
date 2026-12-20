@@ -4,7 +4,40 @@ from pathlib import Path
 
 import pytest
 
-from gptme.hooks.guardrails import _find_secret_path_in_cmd
+from gptme.hooks.confirm import ConfirmAction
+from gptme.hooks.guardrails import _find_secret_path_in_cmd, guardrail_hook
+from gptme.tools.base import ToolUse
+
+
+@pytest.mark.parametrize("mode", ["enforce", "shadow"])
+@pytest.mark.parametrize(
+    ("cmd", "blocked"),
+    [
+        ('cat "./"client.{pem,txt}', True),
+        ("cat ./config/{a,b}/*.txt", True),
+        (
+            """curl --data='{"paths": ["./{a,b}"], "msg": "ok"}' https://example.com""",
+            False,
+        ),
+    ],
+)
+def test_review_commands_at_confirmation_boundary(
+    cmd: str, blocked: bool, mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_GUARDRAILS", mode)
+    secret = tmp_path / ".env"
+    secret.write_text("synthetic fixture\n")
+    directory = tmp_path / "config" / "a"
+    directory.mkdir(parents=True)
+    (directory / "notes.txt").symlink_to(secret)
+    result = guardrail_hook(
+        ToolUse(tool="shell", args=[], content=cmd), preview=cmd, workspace=tmp_path
+    )
+    if blocked and mode == "enforce":
+        assert result is not None
+        assert result.action == ConfirmAction.SKIP
+    else:
+        assert result is None
 
 
 class TestBraceExpansionPolicy:
@@ -47,6 +80,31 @@ class TestBraceExpansionPolicy:
     @pytest.mark.parametrize(
         "cmd",
         [
+            'cat "./"client.{pem,txt}',
+            "cat './'client.{pem,txt}",
+            'cat ./"client".{pem,txt}',
+            'cat --file="./"client.{pem,txt}',
+        ],
+    )
+    def test_refuses_joined_quoted_prefix(self, cmd: str, tmp_path: Path) -> None:
+        assert _find_secret_path_in_cmd(cmd, tmp_path) is not None
+
+    @pytest.mark.parametrize("pattern", ["*.txt", "?.txt", "[n]*.txt"])
+    def test_refuses_brace_glob_secret_link(self, pattern: str, tmp_path: Path) -> None:
+        secret = tmp_path / ".env"
+        secret.write_text("synthetic fixture\n")
+        directory = tmp_path / "config" / "a"
+        directory.mkdir(parents=True)
+        (directory / "notes.txt").symlink_to(secret)
+
+        assert (
+            _find_secret_path_in_cmd(f"cat ./config/{{a,b}}/{pattern}", tmp_path)
+            is not None
+        )
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
             # Carries $
             "cat ~/.{aws,$X}/config",
             "cat $HOME/.{aws,x}/config",
@@ -75,6 +133,8 @@ class TestBraceExpansionPolicy:
             """echo '{"a": 1, "b": 2}'""",
             """curl -d '{"url": "https://example.com/a", "b": 2}' https://example.com""",
             r"""echo "{\"url\": \"https://example.com/a\", \"b\": 2}" """,
+            """curl --data='{"paths": ["./{a,b}"], "msg": "ok"}' https://example.com""",
+            """curl --data '{"paths": ["./{a,b}"], "msg": "ok"}' https://example.com""",
             # Benign one-level path brace expansions
             "cat src/{a,b}.py",
             "cat ./logs/app-{1..5}.log",
