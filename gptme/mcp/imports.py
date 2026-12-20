@@ -1406,9 +1406,9 @@ def _mask_url_params(url: str) -> str:
         if url[i] == "#" and sep and "/" in path:
             name = tail
         name = unquote(name)
-        if (
-            _CREDENTIAL_NAME_RE.search(name)
-            or name.rpartition("?")[2].lower() in _URL_SECRET_PARAMS
+        # "code?x" is a code parameter; "zipcode" is a whole name of its own
+        if _CREDENTIAL_NAME_RE.search(name) or (
+            set(re.split(r"\?", name.lower())) & _URL_SECRET_PARAMS
         ):
             # past the first "#" a later "#" is content, not a new fragment
             stop = "&" if 0 <= fragment <= i else "&#"

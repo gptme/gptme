@@ -598,6 +598,25 @@ def test_mask_url_masks_a_credential_name_with_a_later_question_mark(
 
 
 @pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        # "sig"/"code" are matched as whole names, but a name may carry a
+        # later "?" — the piece holding the secret parameter must still mask
+        ("https://h/cb?code?x=SECRET", "https://h/cb?code?x=***"),
+        ("https://h/cb?sig?=SECRET", "https://h/cb?sig?=***"),
+        ("https://h/cb#/a?code?x=SECRET", "https://h/cb#/a?code?x=***"),
+        # a longer word that merely ends in a secret name stays visible
+        ("https://h/cb?zipcode?x=SECRET", "https://h/cb?zipcode?x=SECRET"),
+    ],
+)
+def test_mask_url_masks_a_secret_parameter_name_with_a_later_question_mark(
+    url: str, shown: str
+) -> None:
+    """``?code?x=``/``?sig?=`` hold an OAuth code or signature, not a route."""
+    assert imports._mask_url(url) == shown
+
+
+@pytest.mark.parametrize(
     "url",
     [
         # a hash route path before its own "?" is not the key: a word in the
