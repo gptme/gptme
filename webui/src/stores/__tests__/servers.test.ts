@@ -147,7 +147,7 @@ describe('same-origin discovery', () => {
     expect(registry.connectedServerIds).toEqual(['lan']);
   });
 
-  it('moves the default server along when a root deployment is remounted at a sub-path', async () => {
+  it('moves the default along but keeps the root entry when remounted at a sub-path', async () => {
     const fetcher = jest.fn().mockResolvedValue({
       ok: true,
       json: async () => ({ api_version: 2, message: 'gptme v2 API' }),
@@ -156,14 +156,32 @@ describe('same-origin discovery', () => {
     for (const base of ['/', '/chat/']) {
       const origin = await probeSameOriginServer('https://host.example', fetcher, base);
       adoptSameOriginServer(registry, origin!, '');
+      registry.servers[0].authToken = 'root-secret';
     }
-    expect(registry.servers).toHaveLength(1);
-    expect(registry.servers[0]).toMatchObject({
-      id: 'local',
-      baseUrl: 'https://host.example/chat',
-      authToken: null,
+    // A separate server may still run at the root, so it must not be retargeted or dropped.
+    expect(registry.servers.map((s) => s.baseUrl)).toEqual([
+      'https://host.example',
+      'https://host.example/chat',
+    ]);
+    expect(registry.servers[0]).toMatchObject({ id: 'local', authToken: 'root-secret' });
+    expect(registry.activeServerId).toBe(registry.servers[1].id);
+    expect(registry.connectedServerIds).toContain(registry.servers[1].id);
+  });
+
+  it('keeps both servers when a root and a sub-path deployment share one registry', async () => {
+    const fetcher = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ api_version: 2, message: 'gptme v2 API' }),
     });
-    expect(registry.activeServerId).toBe('local');
+    const registry = makeRegistry();
+    for (const base of ['/', '/chat/', '/chat/', '/']) {
+      const origin = await probeSameOriginServer('https://host.example', fetcher, base);
+      adoptSameOriginServer(registry, origin!, '');
+    }
+    expect(registry.servers.map((s) => s.baseUrl).sort()).toEqual([
+      'https://host.example',
+      'https://host.example/chat',
+    ]);
   });
 
   it('keeps a stored same-origin token and supports repeated discovery', () => {

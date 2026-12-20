@@ -123,8 +123,6 @@ export function adoptSameOriginServer(
   hash: string = typeof window !== 'undefined' ? window.location.hash.slice(1) : ''
 ): void {
   const explicitDestination = new URLSearchParams(hash).get('baseUrl');
-  // A deployment moved from `/` to a sub-path left its preset at the bare origin.
-  const rootOrigin = new URL(origin).origin;
   const preset = registry.servers.find((s) => {
     if (!s.isPreset) return false;
     // An explicit link still owns its saved entry and origin-bound credentials.
@@ -135,14 +133,23 @@ export function adoptSameOriginServer(
     try {
       return (
         ['localhost', '127.0.0.1', '[::1]'].includes(new URL(s.baseUrl).hostname) ||
-        normalizeUrl(s.baseUrl) === normalizeUrl(origin) ||
-        normalizeUrl(s.baseUrl) === normalizeUrl(rootOrigin)
+        normalizeUrl(s.baseUrl) === normalizeUrl(origin)
       );
     } catch {
       return false;
     }
   });
   const existing = registry.servers.find((s) => normalizeUrl(s.baseUrl) === normalizeUrl(origin));
+  // A root deployment may have been remounted at a sub-path, or a separate server
+  // may still run at the bare origin. Both share this registry, so keep the root
+  // entry and its token; only carry the default selection over to the new mount.
+  const rootOrigin = new URL(origin).origin;
+  const rootPreset =
+    !existing && !preset && normalizeUrl(rootOrigin) !== normalizeUrl(origin)
+      ? registry.servers.find(
+          (s) => s.isPreset && normalizeUrl(s.baseUrl) === normalizeUrl(rootOrigin)
+        )
+      : undefined;
   const target = existing ??
     preset ?? {
       id: generateServerId(),
@@ -154,7 +161,7 @@ export function adoptSameOriginServer(
       lastUsedAt: Date.now(),
     };
   if (!existing && !preset) registry.servers.push(target);
-  const wasDefault = registry.activeServerId === preset?.id;
+  const wasDefault = registry.activeServerId === (preset ?? rootPreset)?.id;
   if (normalizeUrl(target.baseUrl) !== normalizeUrl(origin)) {
     target.authToken = null;
     target.useAuthToken = false;
