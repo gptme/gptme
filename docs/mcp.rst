@@ -182,14 +182,17 @@ code-loading or package-source key:
   with no newline, backtick or one of ``| & $ ( ) < >``. A quoted or braced
   password is shown if it may be code: if it holds a character other than
   letters, digits and ``. _ - + / = @ : ! % ^ * ~ # , ? [ ]`` (spaces are allowed
-  inside quotes, ``,`` is not allowed inside braces), or if any of its words
-  starts with ``-``, contains a ``/`` or ends in a short file extension
-  (``password="./run.sh"``, ``password="sh evil.sh"``). Other quoted passwords
-  are masked, including a quoted passphrase with spaces
-  (``password="sek rit"``). With ``;``, an unquoted password is masked whatever
-  characters it holds (``Password=p#ss,word``) and shown if it contains
-  whitespace. Quotes in any other field leave the whole string visible,
-  password included, if they hold anything outside that set
+  inside quotes, ``,`` is not allowed inside braces). A single word is also
+  shown if it starts with ``-`` or looks like a path a shell would run: it
+  starts with ``./``, ``/`` or ``~/`` (``password="./run.sh"``), except an
+  absolute value holding ``+`` or ``=``, which is taken as base64.
+  ``password="abc/def"`` and ``password="secret.txt"`` are masked. A quoted
+  value with several words is shown if any word starts with ``-``, contains a
+  ``/`` or ends in a short file extension (``password="sh evil.sh"``); other
+  passphrases are masked (``password="sek rit"``). With ``;``, an unquoted
+  password is masked whatever characters it holds (``Password=p#ss,word``) and
+  shown if it contains whitespace. Quotes in any other field leave the whole
+  string visible, password included, if they hold anything outside that set
   (``Server="it's";Password=...``); ``Server="my db";Password=...`` is masked.
 
 An argument that is a connection string as a whole is masked too, whatever its
