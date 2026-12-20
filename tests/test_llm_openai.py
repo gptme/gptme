@@ -24,7 +24,10 @@ from gptme.llm.llm_openai import (
     _should_use_responses_api,
 )
 from gptme.llm.models import get_default_model, get_model, set_default_model
-from gptme.llm.openai_responses import _tool_spec_to_responses_tool
+from gptme.llm.openai_responses import (
+    ResponsesStreamError,
+    _tool_spec_to_responses_tool,
+)
 from gptme.message import Message
 from gptme.tools import ToolSpec, get_tool, init_tools
 from gptme.tools.base import MAX_TOOL_DESCRIPTION_LENGTH
@@ -950,6 +953,42 @@ def test_chat_uses_responses_api_for_gpt5_by_default(monkeypatch):
     assert kwargs["input"] == [{"role": "user", "content": "Say hello."}]
     assert kwargs["store"] is False
     mock_client.chat.completions.create.assert_not_called()
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_chat_rejects_failed_responses_and_counts_usage(
+    monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    from openai.types.responses import Response
+
+    message = {
+        "type": "message",
+        "content": [{"type": "output_text", "text": "private partial answer"}],
+    }
+    response = Response.model_construct(
+        status="failed",
+        instructions="private instructions",
+        error={"code": "invalid_prompt", "message": "Invalid input"},
+        output=[message] if partial else [],
+        usage={"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
+    )
+    create = Mock(return_value=response)
+    client = SimpleNamespace(responses=SimpleNamespace(create=create))
+    monkeypatch.setattr(llm_openai, "get_client", lambda provider: client)
+    monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
+    record = Mock()
+    monkeypatch.setattr(llm_openai, "record_llm_request", record)
+
+    with pytest.raises(
+        ResponsesStreamError, match="invalid_prompt.*Invalid input"
+    ) as exc:
+        llm_openai.chat([Message(role="user", content="Hello")], "openai/gpt-5", None)
+
+    assert "private" not in str(exc.value)
+    create.assert_called_once()
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is False
+    assert record.call_args.kwargs["total_tokens"] == 12
 
 
 def test_chat_responses_api_formats_function_calls(monkeypatch):
