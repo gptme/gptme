@@ -468,12 +468,20 @@ const ChatMessageComponent: FC<Props> = ({
             if (i < openStates.length) el.open = openStates[i];
           });
           smd.parser_write(newParser, processedContent.slice(stablePrefix));
-          // The first block after the prefix is the one whose fence was widened
-          // (usually the block still streaming): it existed before the rebuild
-          // too, at the same index. Blocks after it were mis-parsed, so skip them.
-          const widened = contentRef.current.querySelectorAll('details')[stable.length];
-          if (widened && stable.length < openStates.length) {
-            widened.open = openStates[stable.length];
+          // Restore the blocks after the prefix by offset, not by index: a fence
+          // widening replaces an opener line in place (no new block), while a
+          // plugin call rewritten when its tool result arrives inserts a block at
+          // the change point. Count how many blocks were inserted there and shift
+          // the old states past them, so an inserted plugin block keeps its
+          // default instead of stealing a later block's open state.
+          const all = contentRef.current.querySelectorAll('details');
+          const inserted = Math.max(
+            0,
+            all.length - stable.length - (openStates.length - stable.length)
+          );
+          for (let i = stable.length; i < openStates.length; i++) {
+            const el = all[i + inserted];
+            if (el) el.open = openStates[i];
           }
         } else {
           smd.parser_write(newParser, processedContent);

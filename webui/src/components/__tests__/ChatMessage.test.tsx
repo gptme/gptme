@@ -375,6 +375,42 @@ describe('ChatMessage', () => {
     expect(block()!.open).toBe(toggled);
   });
 
+  it('keeps a later block toggled when a plugin call before it is rewritten', async () => {
+    const message$ = observable<Message>({
+      role: 'assistant',
+      content:
+        '@shell(call_1): {"command":"ls -la"}\n' +
+        '@feedback-extra(call_plugin_1): {"rating":5}\n' +
+        '@shell(call_2): {"command":"pwd"}',
+    });
+    const tree = (knownCallIdsKey: string) => (
+      <SettingsProvider>
+        <ChatMessage
+          message$={message$}
+          conversationId={testConversationId}
+          knownCallIdsKey={knownCallIdsKey}
+        />
+      </SettingsProvider>
+    );
+    const view = render(tree(''));
+    const block = (text: string) =>
+      [...view.container.querySelectorAll('details')].find((el) => el.textContent?.includes(text));
+    expect(view.container.querySelectorAll('details')).toHaveLength(2);
+    act(() => {
+      block('pwd')!.open = true;
+    });
+
+    // The tool result for the middle plugin call arrives, so that line is
+    // rewritten as a fence and a new block is inserted before the `pwd` block.
+    view.rerender(tree(JSON.stringify(['call_plugin_1'])));
+    await waitFor(() =>
+      expect(view.container).not.toHaveTextContent('@feedback-extra(call_plugin_1)')
+    );
+    expect(view.container.querySelectorAll('details')).toHaveLength(3);
+    expect(block('pwd')!.open).toBe(true);
+    expect(block('rating')!.open).toBe(false);
+  });
+
   it('renders existing content exactly once after cancelling an edit', () => {
     const message$ = observable<Message>({ role: 'user', content: 'original' });
     const view = renderWithProviders(
