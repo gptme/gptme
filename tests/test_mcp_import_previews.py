@@ -428,6 +428,52 @@ def test_load_prompt_masks_userinfo_in_script_starting_with_path_assignment(
     assert "preview-secret" not in prompt
 
 
+@pytest.mark.parametrize("source", ["env", "args"])
+@pytest.mark.parametrize(
+    ("key", "value", "expected"),
+    [
+        (
+            "GIT_PROXY_COMMAND",
+            "proxy-helper --proxy https://user:preview-secret@proxy.example",
+            "proxy-helper --proxy https://***@proxy.example",
+        ),
+        *[
+            (
+                key,
+                "$(curl -s https://u:preview-secret@h/x -o /tmp/r; echo /tmp/r)",
+                "$(curl -s https://***@h/x -o /tmp/r; echo /tmp/r)",
+            )
+            for key in ["BASH_ENV", "ENV"]
+        ],
+        *[
+            (
+                "NODE_OPTIONS",
+                f"{flag}{separator}https://plugin@host/start.js",
+                f"{flag}{separator}https://plugin@host/start.js",
+            )
+            for flag, separator in [("--require", " "), ("--require", "="), ("-r", " ")]
+        ],
+    ],
+)
+def test_load_prompt_distinguishes_command_urls_from_module_paths(
+    isolated_home: Path, source: str, key: str, value: str, expected: str
+) -> None:
+    server = (
+        {"command": "node", "env": {key: value}}
+        if source == "env"
+        else {"command": "node", "args": [f"{key}={value}"]}
+    )
+    _write_json(isolated_home / ".claude.json", {"mcpServers": {"s": server}})
+
+    prompt = _load_prompt(_config_with([]), "load s")
+
+    if source == "env":
+        assert f"{key}={shlex.quote(expected)}" in prompt
+    else:
+        assert f"Command: {shlex.join(['node', f'{key}={expected}'])}" in prompt
+    assert "preview-secret" not in prompt
+
+
 @pytest.mark.parametrize(
     "flag",
     [

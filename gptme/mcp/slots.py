@@ -375,8 +375,8 @@ def _is_code_setting(arg: str) -> bool:
 
 def _is_path_setting(arg: str) -> bool:
     """True for a code setting in ``args`` whose value is only file paths."""
-    name = arg.removeprefix("--env=").removeprefix("-e").partition("=")[0]
-    return _is_code_setting(arg) and is_path_env(name)
+    name, _, value = arg.removeprefix("--env=").removeprefix("-e").partition("=")
+    return _is_code_setting(arg) and is_path_env(name, value)
 
 
 def _is_existing_path(value: str) -> bool:
@@ -670,16 +670,21 @@ def _mask_credential_value(value: str) -> str:
 _WORD_BREAKS = frozenset(" \t\r\n'\"`=:,;|&()<>")
 
 
-# java options whose operand is a file, never a URL
+# Options whose operand is a file or module path, never a URL.
 _PATH_OPTION_RE = re.compile(r"-(?:javaagent|agentpath|Xbootclasspath(?:/[ap])?):")
-# the longest of them: "-Xbootclasspath/a:"
-_PATH_OPTION_LEN = 18
+_NODE_PATH_OPTION_RE = re.compile(r"(?:^|[\s=])(?:--require[=\s]+|-r\s+)['\"]?")
 
 
-def _is_inside_path(text: str, start: int) -> bool:
+def _is_inside_path(text: str, start: int, *, node_options: bool = False) -> bool:
     """True if ``text[start:]`` is part of a path: "./https://x@h/a.sh"."""
-    before = text[max(0, start - _PATH_OPTION_LEN) : start]
-    if any(m.end() == len(before) for m in _PATH_OPTION_RE.finditer(before)):
+    # Bound the context scan: many URL matches must not rescan the whole script.
+    before = text[max(0, start - 64) : start]
+    patterns = (
+        (_PATH_OPTION_RE, _NODE_PATH_OPTION_RE) if node_options else (_PATH_OPTION_RE,)
+    )
+    if any(
+        m.end() == len(before) for pattern in patterns for m in pattern.finditer(before)
+    ):
         return True
     while start and text[start - 1] not in _WORD_BREAKS:
         start -= 1
@@ -688,7 +693,7 @@ def _is_inside_path(text: str, start: int) -> bool:
     return False
 
 
-def mask_userinfo(text: str) -> str:
+def mask_userinfo(text: str, *, node_options: bool = False) -> str:
     """Hide only the userinfo of the URLs in code.
 
     A URL's host and path select what runs; its userinfo never does. A match
@@ -697,7 +702,7 @@ def mask_userinfo(text: str) -> str:
 
     def hide(match: re.Match[str]) -> str:
         url = match[0]
-        if _is_inside_path(text, match.start()):
+        if _is_inside_path(text, match.start(), node_options=node_options):
             return url
         for scheme in _URL_SCHEME_RE.finditer(url):
             special = scheme[0][:-3].lower() in _URL_SPECIAL_SCHEMES
@@ -776,7 +781,11 @@ def shown_args(command: str, args: list[str]) -> list[str]:
         if slot.kind is Kind.CODE:
             # it selects what code runs: only a URL's userinfo is hidden
             if not (slot.form is Form.BARE and _is_path_setting(slot.value)):
-                value = mask_userinfo(value)
+                setting = slot.value.removeprefix("--env=").removeprefix("-e")
+                node_options = slot.form is Form.BARE and setting.startswith(
+                    "NODE_OPTIONS="
+                )
+                value = mask_userinfo(value, node_options=node_options)
         else:
             value = _URL_RE.sub(lambda m: _mask_url(m[0]), value)
         # a newline or escape sequence must not redraw the prompt

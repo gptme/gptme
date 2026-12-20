@@ -1332,7 +1332,13 @@ def describe_launch(config: Config, name: str, override: object = None) -> str |
             masked = _mask_connection_secrets(value) if connection else value
             if is_code_env(key):
                 # shown whatever the name or origin suggests
-                text = value if is_path_env(key) else mask_userinfo(value)
+                text = (
+                    value
+                    if is_path_env(key, value)
+                    else mask_userinfo(
+                        value, node_options=key.upper() == "NODE_OPTIONS"
+                    )
+                )
             elif is_package_source_env(key):
                 # where the code is downloaded from: only URL credentials are
                 text = _URL_RE.sub(lambda m: _mask_url(m[0]), value)

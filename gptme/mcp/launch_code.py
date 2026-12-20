@@ -64,7 +64,6 @@ _PATH_ENV_NAMES = frozenset(
         "SSH_ASKPASS",
         "SUDO_ASKPASS",
         "GIT_SSH",
-        "GIT_PROXY_COMMAND",
         "UV_PYTHON",
         "ENV",
         "BASH_ENV",
@@ -118,7 +117,10 @@ def is_code_env(name: str) -> bool:
     return name in _CODE_ENV_NAMES or name.startswith(_CODE_ENV_PREFIXES)
 
 
-def is_path_env(name: str) -> bool:
-    """True if this code setting holds only file paths, which have no userinfo."""
+def is_path_env(name: str, value: str = "") -> bool:
+    """True if this value names file paths, rather than code containing URLs."""
     name = name.upper()
+    # Shells expand these startup-file settings before opening the file.
+    if name in {"BASH_ENV", "ENV"} and ("$" in value or "`" in value):
+        return False
     return name in _PATH_ENV_NAMES or name.startswith("DYLD_")
