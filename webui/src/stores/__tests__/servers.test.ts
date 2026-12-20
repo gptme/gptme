@@ -174,14 +174,32 @@ describe('same-origin discovery', () => {
       json: async () => ({ api_version: 2, message: 'gptme v2 API' }),
     });
     const registry = makeRegistry();
-    for (const base of ['/', '/chat/', '/chat/', '/']) {
+    // Each visit must connect to the deployment serving the page, in both directions.
+    for (const base of ['/', '/chat/', '/chat/', '/', '/chat/']) {
       const origin = await probeSameOriginServer('https://host.example', fetcher, base);
       adoptSameOriginServer(registry, origin!, '');
+      const active = registry.servers.find((s) => s.id === registry.activeServerId);
+      expect(active?.baseUrl).toBe(origin);
+      expect(registry.connectedServerIds).toContain(registry.activeServerId);
     }
     expect(registry.servers.map((s) => s.baseUrl).sort()).toEqual([
       'https://host.example',
       'https://host.example/chat',
     ]);
+  });
+
+  it.each([
+    ['a user-added server on the same origin', 'https://host.example/other', false],
+    ['a preset on a different origin', 'https://other.example.com/chat', true],
+  ])('keeps %s selected', (_, baseUrl, isPreset) => {
+    const registry = makeRegistry();
+    registry.servers[0].baseUrl = 'https://host.example';
+    registry.servers.push({ ...registry.servers[0], id: 'selected', baseUrl, isPreset });
+    registry.activeServerId = 'selected';
+    registry.connectedServerIds = ['selected'];
+    adoptSameOriginServer(registry, 'https://host.example', '');
+    expect(registry.activeServerId).toBe('selected');
+    expect(registry.connectedServerIds).toEqual(['selected']);
   });
 
   it('keeps a stored same-origin token and supports repeated discovery', () => {

@@ -146,16 +146,13 @@ export function adoptSameOriginServer(
     }
   });
   const existing = registry.servers.find((s) => normalizeUrl(s.baseUrl) === normalizeUrl(origin));
-  // A root deployment may have been remounted at a sub-path, or a separate server
-  // may still run at the bare origin. Both share this registry, so keep the root
-  // entry and its token; only carry the default selection over to the new mount.
-  const rootOrigin = new URL(origin).origin;
-  const rootPreset =
-    !existing && !preset && normalizeUrl(rootOrigin) !== normalizeUrl(origin)
-      ? registry.servers.find(
-          (s) => s.isPreset && normalizeUrl(s.baseUrl) === normalizeUrl(rootOrigin)
-        )
-      : undefined;
+  // Deployments at `/` and under sub-paths of one origin share this registry. A
+  // selected preset among them follows whichever one serves the page. Keep the
+  // other entries and their tokens: those servers may still be running.
+  const pageOrigin = new URL(origin).origin;
+  const siblingSelected = registry.servers.some(
+    (s) => s.id === registry.activeServerId && s.isPreset && urlOrigin(s.baseUrl) === pageOrigin
+  );
   const target = existing ??
     preset ?? {
       id: generateServerId(),
@@ -167,7 +164,7 @@ export function adoptSameOriginServer(
       lastUsedAt: Date.now(),
     };
   if (!existing && !preset) registry.servers.push(target);
-  const wasDefault = registry.activeServerId === (preset ?? rootPreset)?.id;
+  const wasDefault = siblingSelected || registry.activeServerId === preset?.id;
   if (normalizeUrl(target.baseUrl) !== normalizeUrl(origin)) {
     target.authToken = null;
     target.useAuthToken = false;
@@ -331,6 +328,14 @@ function persistRegistry(registry: ServerRegistry) {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(registry));
   } catch {
     console.warn('[ServerStore] localStorage unavailable, config will not persist');
+  }
+}
+
+function urlOrigin(url: string): string | null {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
   }
 }
 
