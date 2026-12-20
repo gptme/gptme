@@ -156,7 +156,7 @@ describe('same-origin discovery', () => {
     for (const base of ['/', '/chat/']) {
       const origin = await probeSameOriginServer('https://host.example', fetcher, base);
       adoptSameOriginServer(registry, origin!, '');
-      registry.servers[0].authToken = 'root-secret';
+      if (base === '/') registry.servers[0].authToken = 'root-secret';
     }
     // A separate server may still run at the root, so it must not be retargeted or dropped.
     expect(registry.servers.map((s) => s.baseUrl)).toEqual([

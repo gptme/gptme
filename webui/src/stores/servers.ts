@@ -41,7 +41,9 @@ export function getBundledLoopbackOrigin(
     const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
     if (!isLoopback) return null;
     if (DEV_SERVER_PORTS.has(parsed.port)) return null;
-    return `${parsed.origin}${mountPath()}`;
+    // Mount point is applied by same-origin discovery, which clears credentials
+    // that belonged to a different server; do not retarget saved entries here.
+    return parsed.origin;
   } catch {
     return null;
   }
