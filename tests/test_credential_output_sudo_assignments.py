@@ -1,8 +1,18 @@
 """``sudo VAR=value cmd`` must be judged by ``cmd`` (gptme/gptme#6571)."""
 
+import shlex
+
 import pytest
 
 from gptme.hooks._credential_output import credential_output_reason
+
+
+def _nested_sudo_shell(depth: int, inner: str = "make") -> str:
+    """``depth`` nested ``sudo A=1 sh -c`` wrappers around ``inner``."""
+    command = inner
+    for _ in range(depth):
+        command = "sudo A=1 sh -c " + shlex.quote(command)
+    return command
 
 
 @pytest.mark.parametrize(
@@ -67,3 +77,29 @@ def test_command_behind_sudo_assignments_is_refused(command: str) -> None:
 )
 def test_harmless_command_behind_sudo_assignments_is_allowed(command: str) -> None:
     assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Stripping a `VAR=value` operand is an alternative reading of the same
+        # command, not an extra nesting level: five `sudo A=1 sh -c` levels must
+        # not exhaust the depth budget the way five plain `sh -c` levels do.
+        _nested_sudo_shell(5),
+        _nested_sudo_shell(7),
+        # Each shell-expanded word after sudo is dropped one at a time, and that
+        # recursion must not consume the budget either.
+        "sudo " + " ".join(f"$D/{c}=1" for c in "abcdefghij") + " make",
+    ],
+)
+def test_deep_sudo_assignment_chains_stay_within_the_depth_budget(
+    command: str,
+) -> None:
+    assert credential_output_reason(command) is None
+
+
+def test_depth_budget_still_refuses_deep_plain_nesting() -> None:
+    command = "make"
+    for _ in range(10):
+        command = "sh -c " + shlex.quote(command)
+    assert credential_output_reason(command) is not None

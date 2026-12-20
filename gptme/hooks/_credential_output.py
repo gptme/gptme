@@ -1810,7 +1810,11 @@ def credential_output_reason(
     root = _parse_bash(source)
     plain = without_sudo_assignments(root, source, _wrapper_command_index)
     if plain != source:
-        if reason := credential_output_reason(plain.decode(), depth + 1, shell, piped):
+        # The stripped reading is an alternative parse of this same command,
+        # not a deeper one: dropping a `VAR=value` operand adds no nesting, so
+        # charging it to the depth budget would refuse benign `sudo A=1 sh -c`
+        # chains at half the nesting the guard allows.
+        if reason := credential_output_reason(plain.decode(), depth, shell, piped):
             return reason
     pending = [(root, piped)]
     # Statements whose redirect tree-sitter hoisted above the command it feeds.
