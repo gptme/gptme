@@ -1887,6 +1887,36 @@ class TestSubagentCancel:
         sem.release()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("choices", "expected"),
+    [
+        ([("yes", "allow_once"), ("no", "reject_once")], "no"),
+        ([("never", "reject_always"), ("deny", "reject_once")], "deny"),
+        ([("same", "allow_once"), ("same", "reject_once")], None),
+        ([("yes", "allow_always"), ("never", "reject_always")], None),
+        ([], None),
+    ],
+)
+async def test_acp_permission_declines_only_this_request(
+    choices: list[tuple[str, str]], expected: str | None
+) -> None:
+    schema = pytest.importorskip("acp.schema")
+    handler = subagent_api._AcpSubagentHandler()
+    handler.active_session = "active"
+    options = [
+        schema.PermissionOption(option_id=key, name=key, kind=kind)
+        for key, kind in choices
+    ]
+    response = await handler.request_permission("active", options, MagicMock())
+    assert handler.denied
+    if expected is None:
+        assert response.outcome.outcome == "cancelled"
+    else:
+        assert response.outcome.outcome == "selected"
+        assert response.outcome.option_id == expected
+
+
 # ---------------------------------------------------------------------------
 # Completed subagent continuation tests
 # ---------------------------------------------------------------------------

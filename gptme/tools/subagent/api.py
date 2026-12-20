@@ -2185,10 +2185,20 @@ class _AcpSubagentHandler:
     async def request_permission(
         self, session_id: str, options: list[Any], tool_call: Any, **kwargs: Any
     ) -> Any:
-        from acp.schema import DeniedOutcome, RequestPermissionResponse
+        from acp.schema import AllowedOutcome, DeniedOutcome, RequestPermissionResponse
 
         if session_id == self.active_session:
             self.denied = True
+            # A one-time rejection lets the agent continue without this tool.
+            # Never persist policy or select an ID shared with an allow option.
+            ids = [option.option_id for option in options]
+            for option in options:
+                if option.kind == "reject_once" and ids.count(option.option_id) == 1:
+                    return RequestPermissionResponse(
+                        outcome=AllowedOutcome(
+                            outcome="selected", option_id=option.option_id
+                        )
+                    )
         return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
 
 
