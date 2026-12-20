@@ -650,6 +650,9 @@ describe('shared historical tool previews', () => {
     '{"items": [1-2]}',
     '{"items": [1.2.3]}',
     '{"items": [1e+]}',
+    '{"items":[,]}',
+    '{"items":[,1]}',
+    '{"items":[1,,]}',
   ])(
     'keeps ambiguous boundaries and malformed tokens visible without a preview: %s',
     async (json) => {
@@ -678,6 +681,19 @@ describe('shared historical tool previews', () => {
     expect(preview).not.toBeNull();
     expect(preview?.querySelector('pre')?.textContent).toBe('echo hi');
     expect(within(preview as HTMLElement).getByText('Background')).toBeTruthy();
+
+    const validDiv = document.createElement('div');
+    const validParser = smd.parser(customRenderer(validDiv, false, true));
+    await act(async () => {
+      smd.parser_write(
+        validParser,
+        '```tool-call shell\n{"command": "echo hi", "background": true}\n```'
+      );
+      smd.parser_end(validParser);
+    });
+    expect(preview?.textContent).toBe(
+      validDiv.querySelector('[data-tool-preview="shell"]')?.textContent
+    );
   });
 });
 

@@ -168,7 +168,10 @@ function repairNativeJson(text: string): string | null {
     if (ch === ',') {
       let j = i + 1;
       while (j < text.length && isJsonWs(text[j])) j++;
-      if (j < text.length && (text[j] === '}' || text[j] === ']')) continue;
+      if (j < text.length && (text[j] === '}' || text[j] === ']')) {
+        if (!pendingValue) return null;
+        continue;
+      }
       out += ch;
       pendingValue = false;
       continue;

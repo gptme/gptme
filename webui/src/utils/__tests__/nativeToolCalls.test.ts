@@ -117,6 +117,9 @@ describe('native tool transcripts', () => {
     '{"items": [1-2]}',
     '{"items": [1.2.3]}',
     '{"items": [1e+]}',
+    '{"items":[,]}',
+    '{"items":[,1]}',
+    '{"items":[1,,]}',
   ])('does not invent array boundaries or numeric values: %s', (json) => {
     const text = `@feedback(call_1): ${json}`;
     expect(nativeToolCalls(text)[0]).toMatchObject({ complete: true, json });
