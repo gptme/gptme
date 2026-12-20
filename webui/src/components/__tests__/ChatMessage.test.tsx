@@ -411,6 +411,56 @@ describe('ChatMessage', () => {
     expect(block('rating')!.open).toBe(false);
   });
 
+  it('resets block state on a regenerated replacement sharing only prose', async () => {
+    const message$ = observable<Message>({
+      role: 'assistant',
+      content: 'Let me check:\n```shell\necho old-answer\n```\n',
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    const block = () =>
+      [...view.container.querySelectorAll('details')].find((el) =>
+        el.textContent?.includes('echo ')
+      );
+    await waitFor(() => expect(block()).toBeDefined());
+    const defaultOpen = block()!.open;
+    act(() => {
+      block()!.open = !defaultOpen;
+    });
+    act(() => message$.content.set('Let me check:\n```shell\necho unrelated-new-answer\n```\n'));
+    await waitFor(() => expect(view.container).toHaveTextContent('unrelated-new-answer'));
+    expect(block()!.open).toBe(defaultOpen);
+  });
+
+  it('resets block state when a cleared reply is streamed again', async () => {
+    // System role: an empty assistant message swaps in a React placeholder,
+    // which would discard the old DOM and hide a state leak.
+    const message$ = observable<StreamingMessage>({
+      role: 'system',
+      content: 'Let me check:\n```shell\necho old-answer\n```\n',
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    const block = () =>
+      [...view.container.querySelectorAll('details')].find((el) =>
+        el.textContent?.includes('echo ')
+      );
+    const defaultOpen = block()!.open;
+    act(() => {
+      block()!.open = !defaultOpen;
+    });
+    act(() => message$.content.set(''));
+    const next = 'Let me check:\n```shell\necho new-answer\n```\n';
+    act(() => message$.content.set(next.slice(0, 30)));
+    act(() => message$.content.set(next));
+    act(() => message$.isComplete.set(true));
+    await waitFor(() => expect(view.container).toHaveTextContent('new-answer'));
+    expect(block()!.open).toBe(defaultOpen);
+  });
+
   it('renders existing content exactly once after cancelling an edit', () => {
     const message$ = observable<Message>({ role: 'user', content: 'original' });
     const view = renderWithProviders(
