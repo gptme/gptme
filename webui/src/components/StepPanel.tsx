@@ -13,7 +13,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { ChatMessage } from './ChatMessage';
 import { CodeDisplay } from './CodeDisplay';
 import { ToolPreview } from './ToolPreview';
-import { followingToolCallIds } from '@/utils/nativeToolCalls';
+import { followingToolCallIdsKey } from '@/utils/nativeToolCalls';
 import type { Message } from '@/types/conversation';
 
 /**
@@ -128,7 +128,7 @@ export const StepPanel: FC<Props> = () => {
               <ChatMessage
                 key={`${conversationId}:${logRevision}:${absIdx}`}
                 message$={message$}
-                knownCallIds={followingToolCallIds(logMessages, absIdx - logOffset + 1)}
+                knownCallIdsKey={followingToolCallIdsKey(logMessages, absIdx - logOffset + 1)}
                 conversationId={conversationId}
                 serverId={serverId}
                 messageIndex={absIdx}

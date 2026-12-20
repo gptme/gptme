@@ -40,6 +40,20 @@ export function followingToolCallIds(
   return ids;
 }
 
+/**
+ * Stable, memo-friendly key for `followingToolCallIds`. `ChatMessage` is
+ * `memo`ized, so a fresh Set identity per parent render would defeat its prop
+ * comparison; this serialized key compares by value and stays identical while
+ * the ids do. Empty when there are no following tool results.
+ */
+export function followingToolCallIdsKey(
+  messages: ReadonlyArray<{ role?: string; call_id?: string } | undefined>,
+  start = 0
+): string {
+  const ids = followingToolCallIds(messages, start);
+  return ids.size === 0 ? '' : JSON.stringify(Array.from(ids).sort());
+}
+
 /** Native transcript syntax, excluding literal examples inside fenced blocks. */
 export function nativeToolCalls(
   content: string,

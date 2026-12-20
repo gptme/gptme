@@ -287,7 +287,7 @@ jest.mock('../ChatMessage', () => ({
     onDelete,
     nextLogMessage$,
     messagesAfterNextLog$,
-    knownCallIds,
+    knownCallIdsKey,
   }: {
     message$: { get: () => Message };
     messageIndex?: number;
@@ -295,7 +295,7 @@ jest.mock('../ChatMessage', () => ({
     onDelete?: unknown;
     nextLogMessage$?: { get: () => Message | undefined };
     messagesAfterNextLog$?: { get: () => Array<Message> | undefined };
-    knownCallIds?: ReadonlySet<string>;
+    knownCallIdsKey?: string;
   }) => (
     <div
       data-testid="chat-message"
@@ -306,7 +306,9 @@ jest.mock('../ChatMessage', () => ({
         ?.get()
         ?.map((m) => m.content)
         .join('|')}
-      data-known-call-ids={knownCallIds ? Array.from(knownCallIds).sort().join(',') : ''}
+      data-known-call-ids={
+        knownCallIdsKey ? (JSON.parse(knownCallIdsKey) as string[]).sort().join(',') : ''
+      }
     >
       {message$.get()?.content}
     </div>

@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -252,11 +253,13 @@ interface Props {
    *  `Error:` system message, so this is the full tail and the helper skips
    *  consecutive system errors before deciding. */
   messagesAfterNextLog$?: Observable<Array<Message | StreamingMessage> | undefined>;
-  /** `call_id`s of the tool results immediately following this message in the
-   *  saved log. A bare plugin tool name (no `.`/`/`) is only recognized as a
-   *  native tool call when a following result carries the same id, so this must
-   *  be supplied for every message, not only the hidden-error rows above. */
-  knownCallIds?: ReadonlySet<string>;
+  /** Serialized `call_id`s of the tool results immediately following this
+   *  message in the saved log (see `followingToolCallIdsKey`). A bare plugin
+   *  tool name (no `.`/`/`) is only recognized as a native tool call when a
+   *  following result carries the same id, so this must be supplied for every
+   *  message, not only the hidden-error rows above. A string rather than a Set
+   *  keeps the prop value-stable across parent renders so `memo` still works. */
+  knownCallIdsKey?: string;
   conversationId: string;
   serverId?: string;
   agentAvatarUrl?: string;
@@ -292,7 +295,7 @@ const ChatMessageComponent: FC<Props> = ({
   nextMessage$,
   nextLogMessage$,
   messagesAfterNextLog$,
-  knownCallIds,
+  knownCallIdsKey,
   conversationId,
   serverId,
   agentAvatarUrl,
@@ -341,16 +344,19 @@ const ChatMessageComponent: FC<Props> = ({
   const renderer$ = useObservable<CustomRenderer | null>(null);
   const parser$ = useObservable<smd.Parser | null>(null);
 
-  // Mirror the `knownCallIds` prop into an observable: a plain prop change does
-  // not retrigger `useObserveEffect`, but a following tool result arriving after
-  // mount must re-render a bare plugin call. Keyed by the id list so the new Set
-  // identity a parent creates per render does not force a rebuild.
-  const knownCallIds$ = useObservable<ReadonlySet<string>>(knownCallIds ?? EMPTY_KNOWN_CALL_IDS);
-  const knownCallIdsKey = knownCallIds ? Array.from(knownCallIds).sort().join(',') : '';
+  // Mirror the `knownCallIdsKey` prop into an observable: the effect body below
+  // reads `knownCallIds$.get()`, so it is re-run when a following tool result
+  // arrives after mount. The prop is a serialized key (not a Set) so that the
+  // fresh identity a parent creates per render does not defeat `memo`.
+  const knownCallIds = useMemo<ReadonlySet<string>>(
+    () =>
+      knownCallIdsKey ? new Set(JSON.parse(knownCallIdsKey) as string[]) : EMPTY_KNOWN_CALL_IDS,
+    [knownCallIdsKey]
+  );
+  const knownCallIds$ = useObservable<ReadonlySet<string>>(knownCallIds);
   useEffect(() => {
-    knownCallIds$.set(knownCallIds ?? EMPTY_KNOWN_CALL_IDS);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [knownCallIdsKey]);
+    knownCallIds$.set(knownCallIds);
+  }, [knownCallIds, knownCallIds$]);
 
   // Callback ref: initializes the parser whenever the content div mounts.
   // This fires inside <Memo> when the div appears (e.g. after exiting edit mode),

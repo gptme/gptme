@@ -320,21 +320,21 @@ describe('ChatMessage', () => {
       role: 'assistant',
       content: 'Recorded.\n@feedback-extra(call_plugin_1): {"rating":5}',
     });
-    const tree = (knownCallIds: ReadonlySet<string>) => (
+    const tree = (knownCallIdsKey: string) => (
       <SettingsProvider>
         <ChatMessage
           message$={message$}
           conversationId={testConversationId}
-          knownCallIds={knownCallIds}
+          knownCallIdsKey={knownCallIdsKey}
         />
       </SettingsProvider>
     );
-    const view = render(tree(new Set()));
+    const view = render(tree(''));
     // No matching call_id yet: the bare plugin name stays raw prose.
     expect(view.container).toHaveTextContent('@feedback-extra(call_plugin_1)');
 
     // The tool result arrives after mount; the prop change must re-render it.
-    view.rerender(tree(new Set(['call_plugin_1'])));
+    view.rerender(tree(JSON.stringify(['call_plugin_1'])));
     await waitFor(() =>
       expect(view.container).not.toHaveTextContent('@feedback-extra(call_plugin_1)')
     );
