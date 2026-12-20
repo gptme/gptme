@@ -695,8 +695,8 @@ gptme<span class="w"> </span>--context<span class="w"> </span>cmd<span class="w"
 </section>
 <section id="skip-workspace-context-entirely-with-no-workspace">
 <h3>4. Skip workspace context entirely with <code class="docutils literal notranslate"><span class="pre">--no-workspace</span></code><a class="headerlink" href="#skip-workspace-context-entirely-with-no-workspace" title="Link to this heading">#</a></h3>
-<p>Use <code class="docutils literal notranslate"><span class="pre">--no-workspace</span></code> to skip all project-specific context (prompt files <strong>and</strong>
-<code class="docutils literal notranslate"><span class="pre">context_cmd</span></code> output) in a single flag. Tools and the core assistant prompt are
+<p>Use <code class="docutils literal notranslate"><span class="pre">--no-workspace</span></code> to skip all project-specific context (prompt files,
+<code class="docutils literal notranslate"><span class="pre">context_cmd</span></code> output, and the dirty-tree diff) in a single flag. Tools and the core assistant prompt are
 still included — only the workspace layer is stripped:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span>--no-workspace<span class="w"> </span><span class="s2">"summarize this file: src/parser.py"</span>
 </pre></div>
