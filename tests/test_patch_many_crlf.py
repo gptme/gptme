@@ -8,11 +8,16 @@ Only ``\\r\\n`` is collapsed: a lone ``\\r`` is content and stays untouched.
 """
 
 import json
+from pathlib import Path
 
 import pytest
 
 from gptme.tools.patch import DIVIDER, ORIGINAL, UPDATED
-from gptme.tools.patch_many import execute_patch_many
+from gptme.tools.patch_many import (
+    _parse_confirmation_payload,
+    _serialize_confirmation_payload,
+    execute_patch_many,
+)
 
 
 def as_crlf(text: str) -> str:
@@ -21,6 +26,9 @@ def as_crlf(text: str) -> str:
 
 def _patch(original: str, updated: str) -> str:
     return f"{ORIGINAL}{original}{DIVIDER}{updated}{UPDATED}"
+
+
+PATCH = _patch("old", "new")
 
 
 @pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
@@ -83,3 +91,40 @@ def test_a_crlf_payload_keeps_a_lone_cr_as_content(tmp_path):
 
     assert "atomically" in messages[0].content.lower(), messages
     assert target.read_bytes() == b"done\n"
+
+
+def _execute_form(target, patch, form):
+    if form == "kwargs":
+        kwargs = {"patches": json.dumps([{"path": str(target), "patch": patch}])}
+        return list(execute_patch_many(None, None, kwargs))
+    if form == "sections":
+        return list(execute_patch_many(f"=== PATH: {target} ===\n{patch}", None, None))
+    return list(execute_patch_many(patch, [str(target)], None))
+
+
+@pytest.mark.parametrize("form", ["kwargs", "sections", "simple"])
+def test_an_lf_framed_patch_keeps_a_trailing_content_cr(tmp_path, form):
+    # LF markers with ORIGINAL "old\r" give the bytes "old\r\n=======".
+    # Collapsing CRLF blindly turns that content CR into a line ending and
+    # would patch "old" instead, leaving the CR in place.
+    target = tmp_path / "target.txt"
+    target.write_bytes(b"old\rTAIL\n")
+    patch = "<<<<<<< ORIGINAL\nold\r\n=======\nnew\n>>>>>>> UPDATED\n"
+
+    messages = _execute_form(target, patch, form)
+
+    assert "atomically" in messages[0].content.lower(), messages
+    assert target.read_bytes() == b"newTAIL\n"
+
+
+@pytest.mark.parametrize("patch_text", [PATCH, as_crlf(PATCH)])
+def test_a_crlf_filename_survives_confirmation_parsing(patch_text):
+    # POSIX filenames may contain CRLF. Serialized confirmation headers keep
+    # the path as-is, so normalizing patch text must not rewrite the path.
+    target = Path("first\r\nsecond.txt")
+    payload = _serialize_confirmation_payload([(target, patch_text)])
+
+    parsed = _parse_confirmation_payload(payload, resolve_symlinks=False)
+
+    assert parsed[0][0].name == "first\r\nsecond.txt"
+    assert parsed[0][1] == PATCH

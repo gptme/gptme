@@ -70,11 +70,6 @@ on an earlier one landing.
 """.strip()
 
 
-def _normalize_crlf(text: str) -> str:
-    """Collapse CRLF line endings in patch text, leaving lone CRs as content."""
-    return text.replace("\r\n", "\n")
-
-
 def _resolve_path(raw_path: str, *, resolve_symlinks: bool = True) -> Path:
     """Resolve a path and reject relative traversal outside the current directory."""
     path_display = Path(raw_path).expanduser()
@@ -98,10 +93,17 @@ def _parse_patches_from_content(
 ) -> list[tuple[Path, str]]:
     """Parse multiple conflict-marker patches from markdown content and pair with paths."""
     # The markdown format pairs one complete ORIGINAL/UPDATED block per path.
-    patches = [
-        _stringify_patch(patch)
-        for patch in Patch._from_codeblock(_normalize_crlf(content))
-    ]
+    # Parse strict LF framing first so a trailing content CR is not mistaken
+    # for a CRLF line ending; retry collapsed CRLF only when parsing fails.
+    try:
+        patches = [_stringify_patch(patch) for patch in Patch._from_codeblock(content)]
+    except ValueError:
+        collapsed = content.replace("\r\n", "\n")
+        if collapsed == content:
+            raise
+        patches = [
+            _stringify_patch(patch) for patch in Patch._from_codeblock(collapsed)
+        ]
     if len(patches) != len(paths):
         if len(patches) > len(paths):
             raise ValueError(
@@ -146,10 +148,7 @@ def _parse_patches_from_kwargs(
             )
 
         result.append(
-            (
-                _resolve_path(path_value, resolve_symlinks=resolve_symlinks),
-                _normalize_crlf(patch_value),
-            )
+            (_resolve_path(path_value, resolve_symlinks=resolve_symlinks), patch_value)
         )
 
     return result
@@ -157,7 +156,7 @@ def _parse_patches_from_kwargs(
 
 _CONFIRM_HEADER = "=== PATH: "
 _CONFIRM_HEADER_RE = re.compile(
-    rf"(?s)^{re.escape(_CONFIRM_HEADER)}(?P<path>.+?) ===(?=\n|\Z)"
+    rf"(?s)^{re.escape(_CONFIRM_HEADER)}(?P<path>.+?) ===\r?(?=\n|\Z)"
 )
 
 
@@ -180,15 +179,18 @@ def _serialize_confirmation_payload(
     )
 
 
-def _parse_confirmation_payload(
-    content: str, *, resolve_symlinks: bool = True
+def _parse_confirmation_sections(
+    content: str, *, collapse_crlf: bool, resolve_symlinks: bool = True
 ) -> list[tuple[Path, str]]:
     """Parse file sections, treating headers inside patch hunks as literal text."""
     sections: list[tuple[Path, list[str]]] = []
     end_marker: str | None = None
     first_original_line = False
-    lines = iter(_normalize_crlf(content).strip().split("\n"))
-    for line in lines:
+    lines = iter(content.strip().split("\n"))
+    for raw_line in lines:
+        # In CRLF fallback mode, a trailing CR is a line ending on patch lines,
+        # but path headers are kept raw so filenames containing CRLF survive.
+        line = raw_line[:-1] if collapse_crlf and raw_line.endswith("\r") else raw_line
         if end_marker is not None:
             sections[-1][1].append(line)
             # DIVIDER includes a leading newline within ORIGINAL's content.
@@ -196,11 +198,11 @@ def _parse_confirmation_payload(
             if line == end_marker and not first_original_line:
                 end_marker = UPDATED.strip() if end_marker == DIVIDER.strip() else None
             first_original_line = False
-        elif line.startswith(_CONFIRM_HEADER):
+        elif raw_line.startswith(_CONFIRM_HEADER):
             # POSIX paths can contain newlines; consume their whole header only
             # outside hunks, where header-looking content remains literal.
-            header = [line]
-            while not header[-1].endswith(" ==="):
+            header = [raw_line]
+            while not header[-1].endswith((" ===", " ===\r")):
                 try:
                     header.append(next(lines))
                 except StopIteration as err:
@@ -233,12 +235,32 @@ def _parse_confirmation_payload(
         raise ValueError(
             f"Invalid patch_many payload: incomplete hunk, expected {end_marker}"
         )
-    if not sections or any(not "\n".join(lines).strip() for _, lines in sections):
+    if not sections or any(
+        not "\n".join(section_lines).strip() for _, section_lines in sections
+    ):
         raise ValueError(
             "Invalid patch_many payload: each '=== PATH: ... ===' section needs a patch"
         )
 
-    return [(path, "\n".join(lines).strip()) for path, lines in sections]
+    return [
+        (path, "\n".join(section_lines).strip()) for path, section_lines in sections
+    ]
+
+
+def _parse_confirmation_payload(
+    content: str, *, resolve_symlinks: bool = True
+) -> list[tuple[Path, str]]:
+    """Parse file sections, treating headers inside patch hunks as literal text."""
+    try:
+        return _parse_confirmation_sections(
+            content, collapse_crlf=False, resolve_symlinks=resolve_symlinks
+        )
+    except ValueError:
+        if "\r\n" not in content:
+            raise
+        return _parse_confirmation_sections(
+            content, collapse_crlf=True, resolve_symlinks=resolve_symlinks
+        )
 
 
 def _get_confirmation_path(
@@ -551,8 +573,6 @@ def _entries_from_call(
 
     if not code:
         raise _CallInputError("No patch content provided")
-
-    code = _normalize_crlf(code)
 
     # Multi-hunk format: paths embedded in content with === PATH: ... === headers
     # Only the first line selects this format: a simple-format patch may contain
