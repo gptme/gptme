@@ -142,6 +142,30 @@ def test_minus_watch_persists_and_picks_up_new_default(tmp_path):
     assert ChatConfig.from_logdir(tmp_path / "logs").tools == ["-watch"]
 
 
+@pytest.mark.parametrize("relative", [False, True])
+@pytest.mark.parametrize("available", [False, None])
+def test_saved_explicit_tool_is_not_silently_dropped(tmp_path, relative, available):
+    """Frozen lists and selectors both reject missing/unavailable explicit tools."""
+    from gptme.tools import get_available_tools
+
+    name = "resume_optional_tool"
+    saved_tools = [f"+{name}"] if relative else [name]
+    ChatConfig(_logdir=tmp_path / "logs", tools=saved_tools).save()
+    discovered = get_available_tools()
+    if available is False:
+        discovered = [
+            *discovered,
+            ToolSpec(name=name, desc="unavailable optional tool", available=False),
+        ]
+    with (
+        patch("gptme.tools.get_available_tools", return_value=discovered),
+        pytest.raises(ValueError, match=f"Tool '{name}'"),
+    ):
+        resumed = _setup(tmp_path, None, True)
+        assert resumed.chat
+        init_tools(resumed.chat.tools, interactive=True)
+
+
 def test_historical_concrete_list_stays_frozen(tmp_path):
     ChatConfig(_logdir=tmp_path / "logs", tools=["shell"]).save()
     with _inject_default():
@@ -220,7 +244,7 @@ def test_custom_tool_path_relative_spec(tmp_path):
     assert any(Path(item).name == "custom_rel.py" for item in live)
     assert "shell" in live
     saved = ChatConfig.from_logdir(tmp_path / "logs")
-    assert saved.tools == [spec]
+    assert saved.tools == [f"+{tool_file.resolve()}"]
 
     clear_tools()
     resumed = _setup(tmp_path, None, True)

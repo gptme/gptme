@@ -4580,23 +4580,6 @@ def api_conversation_config_patch(conversation_id: str):
         ) is not None:
             return flask.jsonify({"error": workspace_error}), 400
 
-    normalized_tools, forbidden = _resolve_requested_tools(tool_allowlist)
-    if forbidden:
-        return (
-            flask.jsonify(
-                {
-                    "error": "Tools not permitted by the server --tools allowlist: "
-                    + ", ".join(forbidden)
-                }
-            ),
-            403,
-        )
-    if isinstance(chat_patch, dict) and "tools" in chat_patch:
-        # Save the resolved concrete names, not the client's patterns, so the
-        # stored selection cannot widen when a new matching tool appears later.
-        tool_allowlist = normalized_tools
-        chat_patch["tools"] = normalized_tools
-
     logdir = get_logs_dir() / conversation_id
 
     # Guard: check conversation exists before any side-effecting operations.
@@ -4692,6 +4675,20 @@ def api_conversation_config_patch(conversation_id: str):
                         if isinstance(chat_patch, dict):
                             chat_patch["tools"] = tool_allowlist
                             chat_patch["implicit_watch"] = implicit_watch
+                # Check the concrete selection, as PUT does: raw relative
+                # selectors are not tool names and may expand beyond the
+                # server's capability boundary.
+                normalized_tools, forbidden = _resolve_requested_tools(tool_allowlist)
+                if forbidden:
+                    return flask.jsonify(
+                        {
+                            "error": "Tools not permitted by the server --tools allowlist: "
+                            + ", ".join(forbidden)
+                        }
+                    ), 403
+                tool_allowlist = normalized_tools
+                if isinstance(chat_patch, dict):
+                    chat_patch["tools"] = normalized_tools
                 init_tools(tool_allowlist)
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400

@@ -205,6 +205,25 @@ def test_combined_preset_is_resolved_not_orphaned():
     assert _conversation_tools(client, conv_id) == ["read"]
 
 
+@pytest.mark.parametrize("selector", ["+read", "-save", "+read,+save", "-save,-shell"])
+@pytest.mark.parametrize("interactive", [False, True])
+def test_relative_patch_matches_permitted_create(selector: str, interactive: bool):
+    """A permitted relative request has the same concrete boundary in PUT/PATCH."""
+    from gptme.tools import freeze_tool_allowlist_to_names
+
+    tools = freeze_tool_allowlist_to_names([selector], interactive=interactive)
+    assert tools is not None
+    client = _client(tools)
+    payload = {"chat": {"tools": [selector], "interactive": interactive}}
+    _, created = _put(client, {"config": payload})
+    assert created.status_code == 200, created.get_json()
+    conv_id, response = _put(client)
+    assert response.status_code == 200
+    response = client.patch(f"/api/v2/conversations/{conv_id}/config", json=payload)
+    assert response.status_code == 200, response.get_json()
+    assert _conversation_tools(client, conv_id) == tools
+
+
 def test_patch_may_narrow_with_preset():
     client = _client(["read"])
     conv_id, _ = _put(client)
