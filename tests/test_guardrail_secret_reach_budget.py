@@ -1,0 +1,158 @@
+"""Secret-reach scan-budget regressions: every match gets its own share."""
+
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from gptme.hooks.guardrails import _find_secret_path_in_cmd
+
+
+def test_glob_match_scan_budget_is_shared_per_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # One operand (`*/`) matches two directories. The first, large match must
+    # not spend the whole shared scan budget and hide a secret in the second.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a").mkdir()
+    for index in range(40):
+        (tmp_path / "a" / f"junk{index:02d}.txt").write_text("no match\n")
+    (tmp_path / "b").mkdir()
+    (tmp_path / "b" / "harmless.txt").write_text("no match\n")
+    (tmp_path / "b" / "zz.pem").write_text("TOKEN=synthetic\n")
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 16)
+
+    # Order the entries so the secret in b/ is not the first one seen.
+    real_scandir = os.scandir
+
+    class OrderedScan:
+        def __init__(self, path):
+            with real_scandir(path) as entries:
+                self.entries = iter(sorted(entries, key=lambda entry: entry.name))
+
+        def __enter__(self):
+            return self.entries
+
+        def __exit__(self, *_args):
+            pass
+
+    # Patch only this module's `os` so pytest's own teardown keeps the real one.
+    monkeypatch.setattr(
+        _secret_reach, "os", SimpleNamespace(**{**vars(os), "scandir": OrderedScan})
+    )
+    found = _find_secret_path_in_cmd("grep -r TOKEN */")
+    assert found is not None and found.endswith("zz.pem")
+
+
+def test_many_glob_matches_do_not_starve_a_later_literal_operand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # A glob with many matches still counts as many shares, not one: the
+    # literal directory after it must keep its own share of the budget.
+    monkeypatch.chdir(tmp_path)
+    for index in range(10):
+        (tmp_path / f"dir{index}" / "x").mkdir(parents=True)
+        (tmp_path / f"dir{index}" / "x" / "junk.txt").write_text("no match\n")
+    for index in range(40):
+        (tmp_path / "dir0" / "x" / f"extra{index:02d}.txt").write_text("no match\n")
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "nested" / "aaa.txt").write_text("no match\n")
+    (tmp_path / "nested" / "zz.pem").write_text("TOKEN=synthetic\n")
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 24)
+
+    real_scandir = os.scandir
+
+    class OrderedScan:
+        def __init__(self, path):
+            with real_scandir(path) as entries:
+                self.entries = iter(sorted(entries, key=lambda entry: entry.name))
+
+        def __enter__(self):
+            return self.entries
+
+        def __exit__(self, *_args):
+            pass
+
+    monkeypatch.setattr(
+        _secret_reach, "os", SimpleNamespace(**{**vars(os), "scandir": OrderedScan})
+    )
+    found = _find_secret_path_in_cmd("grep -r TOKEN dir*/x nested")
+    assert found is not None and found.endswith("zz.pem")
+
+
+def test_glob_listing_does_not_spend_the_scan_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # Resolving a glob over a large directory must not spend the entries the
+    # literal directory after it needs for its shallow scan.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "logs").mkdir()
+    for index in range(40):
+        (tmp_path / "logs" / f"junk{index:02d}.log").write_text("no match\n")
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "nested" / "aaa.txt").write_text("no match\n")
+    (tmp_path / "nested" / "zz.pem").write_text("TOKEN=synthetic\n")
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 16)
+
+    real_scandir = os.scandir
+
+    class OrderedScan:
+        def __init__(self, path):
+            with real_scandir(path) as entries:
+                self.entries = iter(sorted(entries, key=lambda entry: entry.name))
+
+        def __enter__(self):
+            return self.entries
+
+        def __exit__(self, *_args):
+            pass
+
+    monkeypatch.setattr(
+        _secret_reach, "os", SimpleNamespace(**{**vars(os), "scandir": OrderedScan})
+    )
+    found = _find_secret_path_in_cmd("grep -r TOKEN logs/*.log nested")
+    assert found is not None and found.endswith("zz.pem")
+
+
+def test_expanded_literal_directory_matches_share_the_scan_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # An unquoted $VAR expansion can produce several literal (non-glob) matches
+    # for one operand. Each match still needs its own share of the budget.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DIRS", "big nested")
+    (tmp_path / "big").mkdir()
+    for index in range(40):
+        (tmp_path / "big" / f"junk{index:02d}.txt").write_text("no match\n")
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "nested" / "aaa.txt").write_text("no match\n")
+    (tmp_path / "nested" / "zz.pem").write_text("TOKEN=synthetic\n")
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 16)
+
+    real_scandir = os.scandir
+
+    class OrderedScan:
+        def __init__(self, path):
+            with real_scandir(path) as entries:
+                self.entries = iter(sorted(entries, key=lambda entry: entry.name))
+
+        def __enter__(self):
+            return self.entries
+
+        def __exit__(self, *_args):
+            pass
+
+    monkeypatch.setattr(
+        _secret_reach, "os", SimpleNamespace(**{**vars(os), "scandir": OrderedScan})
+    )
+    found = _find_secret_path_in_cmd("grep -r TOKEN $DIRS")
+    assert found is not None and found.endswith("zz.pem")
