@@ -16524,14 +16524,21 @@ code-loading or package-source key:
   ``CONNECTION`` or ``DB``, unless the last word says the value is something
   else. The whole value has to be ``name=value`` fields, separated either by
   ``;`` (``Server=db;Password=...``) or by spaces (``host=db password=...``),
-  with no newline, backtick or one of ``| & $ ( ) < >``. The string is shown if
-  its password may be code: quoted or in braces and looking like a path
-  (``password="./run.sh"``), or holding a character other than letters, digits
-  and ``. _ - + / = @ : ! % ^ * ~``. With ``;``, that last limit applies only to
-  a quoted or braced password; an unquoted one is shown if it contains
-  whitespace. Quotes in any other field can also leave the whole string visible,
-  password included, if they hold anything outside that set
-  (``Server="my db";Password=...``).
+  with no newline, backtick or one of ``| & $ ( ) < >``. A quoted or braced
+  password is shown if it may be code: if it holds a character other than
+  letters, digits and ``. _ - + / = @ : ! % ^ * ~ # , ? [ ]`` (spaces are allowed
+  inside quotes, ``,`` is not allowed inside braces). A single word is also
+  shown if it starts with ``-`` or looks like a path a shell would run: it
+  starts with ``./``, ``/`` or ``~/`` (``password="./run.sh"``), except an
+  absolute value holding ``+`` or ``=``, which is taken as base64.
+  ``password="abc/def"`` and ``password="secret.txt"`` are masked. A quoted
+  value with several words is shown if any word starts with ``-``, contains a
+  ``/`` or ends in a short file extension (``password="sh evil.sh"``); other
+  passphrases are masked (``password="sek rit"``). With ``;``, an unquoted
+  password is masked whatever characters it holds (``Password=p#ss,word``) and
+  shown if it contains whitespace. Quotes in any other field leave the whole
+  string visible, password included, if they hold anything outside that set
+  (``Server="it's";Password=...``); ``Server="my db";Password=...`` is masked.
 
 An argument that is a connection string as a whole is masked too, whatever its
 name, unless the name says the value is run or it is the operand of a code flag.
@@ -22744,7 +22751,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 357,410 source lines · 531,500 test lines · generated 2026-12-20T14:16:48+00:00
+Profile: **monorepo** · 357,410 source lines · 531,500 test lines · generated 2026-12-20T15:01:42+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22821,7 +22828,7 @@ Counts exclude prose and configuration files.
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
-| 2026-W51 | 99de24ad0e | 357,410 | 531,500 | `gptme/server/api_v2.py` (6,143) |
+| 2026-W51 | adb3a8c8d1 | 357,410 | 531,500 | `gptme/server/api_v2.py` (6,143) |
 
 
    :parser: myst_parser.parsers.docutils_

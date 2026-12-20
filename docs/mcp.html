@@ -823,14 +823,21 @@ under a credential-like name or a key with a word such as <code class="docutils 
 <code class="docutils literal notranslate"><span class="pre">CONNECTION</span></code> or <code class="docutils literal notranslate"><span class="pre">DB</span></code>, unless the last word says the value is something
 else. The whole value has to be <code class="docutils literal notranslate"><span class="pre">name=value</span></code> fields, separated either by
 <code class="docutils literal notranslate"><span class="pre">;</span></code> (<code class="docutils literal notranslate"><span class="pre">Server=db;Password=...</span></code>) or by spaces (<code class="docutils literal notranslate"><span class="pre">host=db</span> <span class="pre">password=...</span></code>),
-with no newline, backtick or one of <code class="docutils literal notranslate"><span class="pre">|</span> <span class="pre">&amp;</span> <span class="pre">$</span> <span class="pre">(</span> <span class="pre">)</span> <span class="pre">&lt;</span> <span class="pre">&gt;</span></code>. The string is shown if
-its password may be code: quoted or in braces and looking like a path
-(<code class="docutils literal notranslate"><span class="pre">password=&quot;./run.sh&quot;</span></code>), or holding a character other than letters, digits
-and <code class="docutils literal notranslate"><span class="pre">.</span> <span class="pre">_</span> <span class="pre">-</span> <span class="pre">+</span> <span class="pre">/</span> <span class="pre">=</span> <span class="pre">&#64;</span> <span class="pre">:</span> <span class="pre">!</span> <span class="pre">%</span> <span class="pre">^</span> <span class="pre">*</span> <span class="pre">~</span></code>. With <code class="docutils literal notranslate"><span class="pre">;</span></code>, that last limit applies only to
-a quoted or braced password; an unquoted one is shown if it contains
-whitespace. Quotes in any other field can also leave the whole string visible,
-password included, if they hold anything outside that set
-(<code class="docutils literal notranslate"><span class="pre">Server=&quot;my</span> <span class="pre">db&quot;;Password=...</span></code>).</p></li>
+with no newline, backtick or one of <code class="docutils literal notranslate"><span class="pre">|</span> <span class="pre">&amp;</span> <span class="pre">$</span> <span class="pre">(</span> <span class="pre">)</span> <span class="pre">&lt;</span> <span class="pre">&gt;</span></code>. A quoted or braced
+password is shown if it may be code: if it holds a character other than
+letters, digits and <code class="docutils literal notranslate"><span class="pre">.</span> <span class="pre">_</span> <span class="pre">-</span> <span class="pre">+</span> <span class="pre">/</span> <span class="pre">=</span> <span class="pre">&#64;</span> <span class="pre">:</span> <span class="pre">!</span> <span class="pre">%</span> <span class="pre">^</span> <span class="pre">*</span> <span class="pre">~</span> <span class="pre">#</span> <span class="pre">,</span> <span class="pre">?</span> <span class="pre">[</span> <span class="pre">]</span></code> (spaces are allowed
+inside quotes, <code class="docutils literal notranslate"><span class="pre">,</span></code> is not allowed inside braces). A single word is also
+shown if it starts with <code class="docutils literal notranslate"><span class="pre">-</span></code> or looks like a path a shell would run: it
+starts with <code class="docutils literal notranslate"><span class="pre">./</span></code>, <code class="docutils literal notranslate"><span class="pre">/</span></code> or <code class="docutils literal notranslate"><span class="pre">~/</span></code> (<code class="docutils literal notranslate"><span class="pre">password=&quot;./run.sh&quot;</span></code>), except an
+absolute value holding <code class="docutils literal notranslate"><span class="pre">+</span></code> or <code class="docutils literal notranslate"><span class="pre">=</span></code>, which is taken as base64.
+<code class="docutils literal notranslate"><span class="pre">password=&quot;abc/def&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">password=&quot;secret.txt&quot;</span></code> are masked. A quoted
+value with several words is shown if any word starts with <code class="docutils literal notranslate"><span class="pre">-</span></code>, contains a
+<code class="docutils literal notranslate"><span class="pre">/</span></code> or ends in a short file extension (<code class="docutils literal notranslate"><span class="pre">password=&quot;sh</span> <span class="pre">evil.sh&quot;</span></code>); other
+passphrases are masked (<code class="docutils literal notranslate"><span class="pre">password=&quot;sek</span> <span class="pre">rit&quot;</span></code>). With <code class="docutils literal notranslate"><span class="pre">;</span></code>, an unquoted
+password is masked whatever characters it holds (<code class="docutils literal notranslate"><span class="pre">Password=p#ss,word</span></code>) and
+shown if it contains whitespace. Quotes in any other field leave the whole
+string visible, password included, if they hold anything outside that set
+(<code class="docutils literal notranslate"><span class="pre">Server=&quot;it's&quot;;Password=...</span></code>); <code class="docutils literal notranslate"><span class="pre">Server=&quot;my</span> <span class="pre">db&quot;;Password=...</span></code> is masked.</p></li>
 </ul>
 <p>An argument that is a connection string as a whole is masked too, whatever its
 name, unless the name says the value is run or it is the operand of a code flag.
