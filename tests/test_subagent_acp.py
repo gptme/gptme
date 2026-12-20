@@ -17,6 +17,7 @@ pytestmark = [pytest.mark.slow, pytest.mark.timeout(60)]
 def acp_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=os.pathsep)
+    # conftest.isolate_logs_home already isolates the parent registry.
     # The SDK filters the child environment. Keep both launches in the same
     # empty home and give the real agent a deterministic, offline provider.
     for key, value in {

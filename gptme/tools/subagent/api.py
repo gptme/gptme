@@ -2164,26 +2164,30 @@ def subagent_steer(
 
 async def _run_acp_turn(sa: Subagent, workspace: Path, message: str) -> ReturnType:
     """Collect just this prompt's reply, excluding session banners and replay."""
-    from ...acp.client import GptmeAcpClient
+    from ...acp.client import GptmeAcpClient, _MinimalClient
+
+    class ReplyCollector(_MinimalClient):
+        active_session: str | None = None
+
+        async def session_update(
+            self, session_id: str, update: Any, **kwargs: Any
+        ) -> None:
+            # gptme schedules the banner independently of the session response.
+            if (
+                session_id == self.active_session
+                and not kwargs.get("gptme_session_open")
+                and update.session_update == "agent_message_chunk"
+                and update.content.type == "text"
+            ):
+                chunks.append(update.content.text)
 
     chunks: list[str] = []
-    active_session: str | None = None
-
-    def on_update(session_id: str, update: Any) -> None:
-        if (
-            session_id != active_session
-            or update.session_update != "agent_message_chunk"
-        ):
-            return
-        if update.content.type == "text":
-            chunks.append(update.content.text)
-
+    handler = ReplyCollector(auto_confirm=True)
     async with GptmeAcpClient(
         workspace=workspace,
         command=sa.acp_command or "gptme-acp",
-        auto_confirm=True,
         env=_ACP_SUBAGENT_ENV,
-        on_update=on_update,
+        client_factory=lambda: handler,
     ) as client:
         session_id = sa.acp_session_id
         if session_id is None:
@@ -2194,7 +2198,7 @@ async def _run_acp_turn(sa: Subagent, workspace: Path, message: str) -> ReturnTy
         else:
             await client.load_session(session_id, cwd=workspace)
 
-        active_session = session_id
+        handler.active_session = session_id
         response = await client.prompt(session_id, message)
 
     text = "".join(chunks)

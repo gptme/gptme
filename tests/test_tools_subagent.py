@@ -2482,8 +2482,8 @@ def test_acp_mode_preserves_clarification_status():
         _subagent_results.clear()
 
     class FakeAcpClient:
-        def __init__(self, *args, on_update=None, **kwargs):
-            self.on_update = on_update
+        def __init__(self, *args, client_factory, **kwargs):
+            self.handler = client_factory()
 
         async def __aenter__(self):
             return self
@@ -2498,7 +2498,7 @@ def test_acp_mode_preserves_clarification_status():
             content = MagicMock(
                 type="text", text="```clarify\nWhich format should I use?\n```"
             )
-            self.on_update(
+            await self.handler.session_update(
                 session_id,
                 MagicMock(session_update="agent_message_chunk", content=content),
             )
