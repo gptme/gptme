@@ -256,7 +256,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         },
         "claude-sonnet-4-6": {
             "context": 1_000_000,
-            "max_output": 64_000,
+            "max_output": 128_000,  # https://platform.claude.com/docs/en/models/sonnet-4-6/overview
             "context_budget": 0.9,
             # NOTE: at >200k context price is 2x for input and 1.5x for output
             "price_input": 3,
