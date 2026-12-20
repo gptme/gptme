@@ -83,8 +83,14 @@ jobs:
           apt:
             - '.github/actions/setup-tauri-apt/**'
 
+  # cargo fmt/clippy/test run in tauri/src-tauri with placeholder sidecar and icons
+  # and read no webui/ file, so web-UI- or E2E-only PRs skip them (the E2E job
+  # still builds the real binary against the web UI). Pushes, tags and manual
+  # runs always lint and test; if `changes` fails, they run too.
   lint:
     name: Lint (format + clippy)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tauri == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -145,6 +151,8 @@ jobs:
 
   test:
     name: Test (unit + IPC)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tauri == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -198,6 +206,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     needs: [lint, test]
+    # lint/test are skipped on web-UI-only PRs; E2E must still run there.
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.test.result != 'failure' }}
     env:
       TAURI_DRIVER_VERSION: 2.0.6
 

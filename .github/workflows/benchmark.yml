@@ -3,6 +3,9 @@ name: Benchmark
 on:
   push:
     branches: [ master ]
+    # No `paths` on master pushes: release.yml judges only the runs on the release
+    # commit itself, and a path-filtered workflow creates no run at all, so an
+    # earlier commit's failure here would go unseen at a later docs-only HEAD.
   pull_request:
     branches: [ master ]
     # startup/size benchmarks only depend on the Python package and its deps
