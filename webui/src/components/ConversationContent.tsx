@@ -20,6 +20,7 @@ import {
   openStepInPanel,
   selectedStep$,
   stepGroupMembers$,
+  stepGroupResponses$,
   retainStepGroupView,
   rightSidebarActiveTab$,
   rightSidebarVisible$,
@@ -327,6 +328,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     if (!messageCount) {
       stepRoles$.set({});
       stepGroupMembers$[conversationId].set({});
+      stepGroupResponses$[conversationId].set({});
       return;
     }
 
@@ -335,6 +337,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     if (!messages?.length) {
       stepRoles$.set({});
       stepGroupMembers$[conversationId].set({});
+      stepGroupResponses$[conversationId].set({});
       return;
     }
 
@@ -354,11 +357,21 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     if (!doGroupTurns) {
       stepRoles$.set({});
       stepGroupMembers$[conversationId].set({});
+      stepGroupResponses$[conversationId].set({});
       return;
     }
     const roles = buildStepRoles(messages as Message[], isHidden, logOffset);
     stepRoles$.set(Object.fromEntries(roles) as Record<number, StepRole>);
     stepGroupMembers$[conversationId].set(groupMemberIndices(roles));
+    stepGroupResponses$[conversationId].set(
+      Object.fromEntries(
+        [...roles].flatMap(([index, role]) =>
+          role.type === 'group-start' && role.responseIndex !== undefined
+            ? [[index, role.responseIndex]]
+            : []
+        )
+      )
+    );
   });
 
   // Split panes share membership; only the last view may remove it.
@@ -825,6 +838,31 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     },
     [clearSearchHighlights, conversation$]
   );
+
+  // The target may be virtualized out of the DOM. Reuse the search jump's
+  // absolute-index handling and bounded wait for the row to mount.
+  useEffect(() => {
+    const jump = (event: Event) => {
+      const { detail } = event as CustomEvent<{ conversationId: string; messageIndex: number }>;
+      if (detail?.conversationId !== conversationId) return;
+      if (scrollRAFRef.current !== null) {
+        cancelAnimationFrame(scrollRAFRef.current);
+        scrollRAFRef.current = null;
+      }
+      jumpGenRef.current++;
+      autoScrollAborted$.set(true);
+      highlightSearchMatch(detail.messageIndex);
+      requestAnimationFrame(() => {
+        const el = scrollContainerRef.current;
+        if (!el) return;
+        const atBottom = Math.abs(el.scrollHeight - (el.scrollTop + el.clientHeight)) <= 1;
+        autoScrollAborted$.set(!atBottom);
+        isScrolledUp$.set(!atBottom);
+      });
+    };
+    window.addEventListener('gptme:jump-to-message', jump);
+    return () => window.removeEventListener('gptme:jump-to-message', jump);
+  }, [conversationId, highlightSearchMatch, autoScrollAborted$, isScrolledUp$]);
 
   const computeSearchMatches = useCallback(
     (query: string): number[] => {

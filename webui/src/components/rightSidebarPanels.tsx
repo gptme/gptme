@@ -111,7 +111,7 @@ export const rightSidebarPanels: RightSidebarPanelDefinition[] = [
   },
   {
     id: 'step',
-    label: 'Step Details',
+    label: 'Turn details',
     icon: ListTree,
     hidden: true,
     render: ({ conversationId, serverId }) => (

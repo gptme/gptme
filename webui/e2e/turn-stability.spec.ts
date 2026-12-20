@@ -686,7 +686,7 @@ test('native shell panel preserves heredocs and clears selection after an edit',
   }, conversationId);
   await expect(panel).toBeHidden();
   await expect(page.locator('.tool-block-selected')).toHaveCount(0);
-  await expect(page.getByTestId('step-panel')).toContainText('Select a step');
+  await expect(page.getByTestId('step-panel')).toContainText('Select a turn');
 });
 
 test('blocks-open preference keeps plain-click inline collapse and reopening', async ({ page }) => {
@@ -734,7 +734,7 @@ test('step panel follows either split pane and preserves the remaining pane on n
   await expect(right.getByText(/Stress message \d+:/).first()).toBeVisible();
   await left.getByRole('button', { name: /2 steps/ }).click();
   const panel = page.getByTestId('step-panel');
-  await expect(panel).toContainText('Step Details (4 messages)');
+  await expect(panel).toContainText('Turn details (5 messages)');
   await expect(panel).toContainText('Let me look around.');
   await expect(left.locator('[data-message-index]')).toHaveCount(2);
 
@@ -750,7 +750,7 @@ test('step panel follows either split pane and preserves the remaining pane on n
     ]);
   });
   await right.getByRole('button', { name: /1 step/ }).click();
-  await expect(panel).toContainText('Step Details (2 messages)');
+  await expect(panel).toContainText('Turn details (3 messages)');
   await expect(panel).toContainText('Second pane command');
   await expect(panel).toContainText('Second pane result');
   await expect(panel).not.toContainText('Let me look around.');

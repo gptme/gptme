@@ -7,9 +7,9 @@ import {
   selectedStep$,
   selectedToolBlock$,
   stepGroupMembers$,
+  stepGroupResponses$,
 } from '@/stores/sidebar';
 import { Button } from '@/components/ui/button';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import { ChatMessage } from './ChatMessage';
 import { CodeDisplay } from './CodeDisplay';
 import { PreviewTabs, previewKindFor } from './PreviewTabs';
@@ -63,6 +63,12 @@ export const StepPanel: FC<Props> = () => {
   const serverId = use$(conversation?.serverId);
   // Bare plugin tool names need the following tool-result call ids here too.
   const logMessages = (conversation?.data.log.peek() ?? []) as Message[];
+  const responseIndex = use$(() =>
+    selected ? stepGroupResponses$[selected.conversationId]?.[selected.groupId]?.get() : undefined
+  );
+  const indices = members ? [...members] : [];
+  if (responseIndex !== undefined && !indices.includes(responseIndex)) indices.push(responseIndex);
+  indices.sort((a, b) => a - b);
 
   const close = () => {
     closeRightSidebarTab('step');
@@ -111,8 +117,8 @@ export const StepPanel: FC<Props> = () => {
     return (
       <div className="flex h-full min-h-0 flex-col" data-testid="step-panel">
         {header(toolBlock.lang ? `Tool output — ${toolBlock.lang}` : 'Tool output')}
-        <ScrollArea className="flex-1">
-          <div className="p-3" data-testid="step-panel-tool-block">
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+          <div className="min-w-0 p-3" data-testid="step-panel-tool-block">
             {toolBlock.toolUse ? (
               <ToolPreview toolUse={toolBlock.toolUse} />
             ) : toolBlock.text ? (
@@ -135,7 +141,7 @@ export const StepPanel: FC<Props> = () => {
               </p>
             )}
           </div>
-        </ScrollArea>
+        </div>
       </div>
     );
   }
@@ -143,21 +149,21 @@ export const StepPanel: FC<Props> = () => {
   if (!members || members.length === 0 || !conversation || !conversationId) {
     return (
       <div className="flex h-full flex-col" data-testid="step-panel">
-        {header('Step Details')}
+        {header('Turn details')}
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-muted-foreground">
           <ListTree className="h-8 w-8 opacity-40" />
-          <p className="text-sm">Select a step in the conversation to see its details here.</p>
+          <p className="text-sm">Select a turn in the conversation to see its details here.</p>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="flex h-full flex-col" data-testid="step-panel">
-      {header(`Step Details (${members.length} message${members.length !== 1 ? 's' : ''})`)}
-      <ScrollArea className="flex-1">
-        <div className="py-2">
-          {members.map((absIdx) => {
+    <div className="flex h-full min-h-0 min-w-0 flex-col" data-testid="step-panel">
+      {header(`Turn details (${indices.length} message${indices.length !== 1 ? 's' : ''})`)}
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto" data-testid="turn-details-scroll">
+        <div className="min-w-0 px-3 py-2">
+          {indices.map((absIdx) => {
             const message$ = conversation.data.log[absIdx - logOffset];
             if (!message$) return null;
             return (
@@ -169,13 +175,30 @@ export const StepPanel: FC<Props> = () => {
                 serverId={serverId}
                 messageIndex={absIdx}
                 hideAvatar
+                compact
                 inlineToolBlocks
                 isToolResult={message$.role.peek() === 'system'}
               />
             );
           })}
+          {responseIndex !== undefined && (
+            <Button
+              variant="link"
+              className="h-auto px-0 py-2 text-xs"
+              onClick={() => {
+                close();
+                window.dispatchEvent(
+                  new CustomEvent('gptme:jump-to-message', {
+                    detail: { conversationId, messageIndex: responseIndex },
+                  })
+                );
+              }}
+            >
+              Back to conversation
+            </Button>
+          )}
         </div>
-      </ScrollArea>
+      </div>
     </div>
   );
 };

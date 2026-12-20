@@ -835,7 +835,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                 className="flex h-[75dvh] max-h-[75dvh] flex-col rounded-t-xl p-0 [&_[data-step-panel-close]]:hidden"
                 data-testid="step-bottom-sheet"
               >
-                <SheetTitle className="sr-only">Step Details</SheetTitle>
+                <SheetTitle className="sr-only">Turn details</SheetTitle>
                 <div className="flex min-h-0 flex-1">
                   <div className="min-w-0 flex-1">
                     <Memo>
