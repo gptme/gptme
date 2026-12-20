@@ -459,8 +459,52 @@ async def test_clarification_stays_attention_after_opening(
         assert "1 attention" in str(indicator.render())
         app.action_show_work()
         await pilot.pause()
-        assert "unviewed" not in str(
-            app.screen.query_one("#work-overview-content", Static).render()
+        for _ in range(50):
+            content = str(
+                app.screen.query_one("#work-overview-content", Static).render()
+            )
+            if "[clarification_needed] researcher" in content:
+                break
+            await pilot.pause()
+        assert "[clarification_needed] researcher" in content
+        assert "unviewed" not in content
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_invalid_utf8_viewed_markers_do_not_break_tui(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Corrupt cosmetic markers must not break startup or opening a child."""
+    manager = _manager(tmp_path)
+    child = replace(_child(tmp_path), status="success", elapsed_s=14)
+    monkeypatch.setattr(
+        "gptme.tools.subagent.subagent_snapshots", lambda *a, **kw: [child]
+    )
+    monkeypatch.setattr("gptme.tools.watch.watch_snapshots", lambda *a, **kw: [])
+    marker = manager.logdir / "tui-work-viewed.json"
+    marker.write_bytes(b"\xff\xfe")
+    app = GptmeApp(manager, workspace=tmp_path)
+    async with app.run_test() as pilot:
+        assert not app.query_one("#work-indicator", Static).display
+        app.action_show_work()
+        await pilot.pause()
+        for _ in range(50):
+            content = str(
+                app.screen.query_one("#work-overview-content", Static).render()
+            )
+            if "researcher" in content:
+                break
+            await pilot.pause()
+        assert "researcher" in content
+        assert "unviewed" in content
+        # Corruption after mount also exercises the key handler's reload path.
+        marker.write_bytes(b"\xff\xfe")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app._child_view, ChildView)
+        assert work_key(manager.logdir, manager.current_branch, child) in load_viewed(
+            manager.logdir
         )
 
 

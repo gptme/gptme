@@ -80,7 +80,7 @@ def load_viewed(logdir: Path | None) -> set[WorkKey]:
     path = viewed_path(logdir)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return set()
     if not isinstance(raw, list):
         return set()
