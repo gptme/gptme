@@ -320,6 +320,46 @@ to that UI's origin and enable the Compose ``--cors-origin`` command.
    the default) that browsers use, or cookie-authenticated uploads from the UI
    are rejected as cross-origin.
 
+**Serving under a sub-path.** To host the UI at ``https://host.example/chat/``
+next to other things on the same host (dashboard at ``/``, shared wildcard
+certificate and auth), build the UI with its mount point and let the proxy strip
+the prefix:
+
+.. code-block:: bash
+
+    cd webui && VITE_BASE_PATH=/chat/ npm run build
+    GPTME_WEBUI_DIR=$PWD/dist gptme-server
+
+The build prefixes its assets, icons and worklet with ``/chat/``, and the UI
+discovers its server at ``/chat/api/v2`` on the page's own origin, so no manual
+server setup is needed. The default build (no ``VITE_BASE_PATH``) is mounted at
+``/``, so ``chat.gptme.org``, the bundled server UI, Tauri and the extension are
+unchanged. A relative base cannot work here: a deep link such as
+``/chat/conversation/x`` would resolve ``./assets`` against the wrong directory.
+
+Caddy:
+
+.. code-block:: text
+
+    host.example {
+        handle_path /chat/* {
+            reverse_proxy 127.0.0.1:5700
+        }
+    }
+
+nginx (the trailing slashes on ``location`` and ``proxy_pass`` strip the prefix;
+keep the streaming settings from the example above):
+
+.. code-block:: nginx
+
+    location /chat/ {
+        proxy_pass http://127.0.0.1:5700/;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
 **Local-only access.** If you only want the server reachable from the host
 itself (for example, behind a VPN or an SSH tunnel), skip the proxy entirely and
 keep the default loopback bind — open an SSH tunnel from your client with
