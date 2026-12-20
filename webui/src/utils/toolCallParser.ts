@@ -84,6 +84,147 @@ export function isNativeToolName(name: string): boolean {
 }
 
 /**
+ * Decode native tool kwargs. The server uses json_repair; the webui previously
+ * used strict JSON.parse, so a brace-complete payload with a missing comma
+ * collapsed to a generic ```tool-call``` block. Repair only brace-complete
+ * objects so streamed prefixes stay visible as text.
+ */
+export function parseNativeKwargs(text: string): Record<string, unknown> | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const parsed = parseObjectJson(trimmed);
+  if (parsed) return parsed;
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+  return parseObjectJson(repairNativeJson(trimmed));
+}
+
+function parseObjectJson(text: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function isJsonWs(ch: string): boolean {
+  return ch === ' ' || ch === '\n' || ch === '\r' || ch === '\t';
+}
+
+function startsValue(ch: string): boolean {
+  return (
+    ch === '"' ||
+    ch === '{' ||
+    ch === '[' ||
+    ch === '-' ||
+    (ch >= '0' && ch <= '9') ||
+    ch === 't' ||
+    ch === 'f' ||
+    ch === 'n'
+  );
+}
+
+/**
+ * Conservative repairs for the cases gptme's json_repair already accepts.
+ * Structural edits stay outside strings so a value like `"echo ,}"` is unchanged.
+ */
+function repairNativeJson(text: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  let pendingValue = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        out += ch;
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        out += ch;
+        inString = false;
+        pendingValue = true;
+        continue;
+      }
+      if (ch === '\n') {
+        out += '\\n';
+        continue;
+      }
+      if (ch === '\r') {
+        out += '\\r';
+        continue;
+      }
+      if (ch === '\t') {
+        out += '\\t';
+        continue;
+      }
+      out += ch;
+      continue;
+    }
+    if (isJsonWs(ch)) {
+      out += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < text.length && isJsonWs(text[j])) j++;
+      if (j < text.length && (text[j] === '}' || text[j] === ']')) continue;
+      out += ch;
+      pendingValue = false;
+      continue;
+    }
+    if (ch === ':') {
+      out += ch;
+      pendingValue = false;
+      continue;
+    }
+    if (ch === '}' || ch === ']') {
+      out += ch;
+      pendingValue = true;
+      continue;
+    }
+    if (pendingValue && startsValue(ch)) {
+      out += ',';
+      pendingValue = false;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '{' || ch === '[') {
+      out += ch;
+      pendingValue = false;
+      continue;
+    }
+    out += ch;
+    if (ch === 't' || ch === 'f' || ch === 'n') {
+      while (i + 1 < text.length && text[i + 1] >= 'a' && text[i + 1] <= 'z') {
+        i++;
+        out += text[i];
+      }
+      pendingValue = true;
+      continue;
+    }
+    if (ch === '-' || (ch >= '0' && ch <= '9')) {
+      while (i + 1 < text.length && /[0-9.eE+-]/.test(text[i + 1])) {
+        i++;
+        out += text[i];
+      }
+      pendingValue = true;
+    }
+  }
+  return out;
+}
+
+/**
  * Parse ToolUse objects from markdown codeblock content.
  *
  * Tool calls in gptme messages appear as fenced markdown codeblocks
@@ -137,18 +278,14 @@ export function parseToolCalls(content: string): ToolUse[] {
 
   for (const call of native) {
     if (!call.complete) continue;
-    try {
-      const kwargs: unknown = JSON.parse(call.json);
-      if (!kwargs || typeof kwargs !== 'object' || Array.isArray(kwargs)) continue;
-      results.push({
-        tool: call.tool,
-        args: null,
-        content: null,
-        kwargs: kwargs as Record<string, unknown>,
-      });
-    } catch {
-      // Incomplete or malformed arguments must never count as an executed call.
-    }
+    const kwargs = parseNativeKwargs(call.json);
+    if (!kwargs) continue;
+    results.push({
+      tool: call.tool,
+      args: null,
+      content: null,
+      kwargs,
+    });
   }
   return results;
 }

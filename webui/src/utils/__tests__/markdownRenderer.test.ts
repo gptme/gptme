@@ -640,6 +640,22 @@ describe('shared historical tool previews', () => {
     expect(div.querySelector('[data-tool-preview]')).toBeNull();
     expect(div.textContent).toContain('{"command":"echo');
   });
+
+  it('repairs brace-complete native JSON into the same preview as valid JSON', async () => {
+    const div = document.createElement('div');
+    const parser = smd.parser(customRenderer(div, false, true));
+    await act(async () => {
+      smd.parser_write(
+        parser,
+        '```tool-call shell\n{"command": "echo hi" "background": true}\n```'
+      );
+      smd.parser_end(parser);
+    });
+    const preview = div.querySelector('[data-tool-preview="shell"]');
+    expect(preview).not.toBeNull();
+    expect(preview?.querySelector('pre')?.textContent).toBe('echo hi');
+    expect(within(preview as HTMLElement).getByText('Background')).toBeTruthy();
+  });
 });
 
 it('preserves a legacy shell command trailing newline in history', async () => {

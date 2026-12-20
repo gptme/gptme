@@ -9,6 +9,7 @@ import { createRemoteImagePlaceholder, isRemoteImageUrl } from '@/utils/remoteIm
 import { TabbedCodeBlock } from '@/components/TabbedCodeBlock';
 import { ToolPreview } from '@/components/ToolPreview';
 import type { ToolUse } from '@/types/conversation';
+import { parseNativeKwargs } from '@/utils/toolCallParser';
 import { registerToolPreviewBlock } from '@/utils/toolBlockPanel';
 
 /**
@@ -194,18 +195,14 @@ export function customRenderer(
       let toolUse: ToolUse | null = null;
       if (!standardMarkdown && data.code && data.summary) {
         if (langtag.startsWith('tool-call ')) {
-          try {
-            const kwargs: unknown = JSON.parse(data.codeText);
-            if (kwargs && typeof kwargs === 'object' && !Array.isArray(kwargs)) {
-              toolUse = {
-                tool: langtag.slice('tool-call '.length),
-                args: null,
-                content: null,
-                kwargs: kwargs as Record<string, unknown>,
-              };
-            }
-          } catch {
-            // Malformed/incomplete arguments retain the generic code rendering.
+          const kwargs = parseNativeKwargs(data.codeText);
+          if (kwargs) {
+            toolUse = {
+              tool: langtag.slice('tool-call '.length),
+              args: null,
+              content: null,
+              kwargs,
+            };
           }
         } else if (langtag === 'shell') {
           toolUse = { tool: 'shell', args: [], content: data.codeText };
