@@ -63,12 +63,20 @@ export function useWorkspacePathLinks({
         }
         return known;
       },
-      getWorkspaceRoots: () =>
-        (cache.roots ??= client
-          .getChatConfig(conversationId)
-          .then(({ chat, workspace_path }) =>
-            [chat.workspace, workspace_path].filter((root) => root !== undefined)
-          )),
+      getWorkspaceRoots: () => {
+        if (!cache.roots) {
+          const roots = client
+            .getChatConfig(conversationId)
+            .then(({ chat, workspace_path }) =>
+              [chat.workspace, workspace_path].filter((root) => root !== undefined)
+            );
+          cache.roots = roots;
+          roots.catch(() => {
+            if (cache.roots === roots) cache.roots = undefined;
+          });
+        }
+        return cache.roots;
+      },
       onOpen: ({ dir, name }) => {
         workspaceNavigateTo$.set({
           path: dir,

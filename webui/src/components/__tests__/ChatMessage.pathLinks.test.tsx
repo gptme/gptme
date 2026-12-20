@@ -115,6 +115,36 @@ describe('ChatMessage workspace path links', () => {
     expect(mockListWorkspace).toHaveBeenCalledTimes(2);
   });
 
+  it('retries a workspace lookup that failed once when the same content is relinked', async () => {
+    mockListWorkspace.mockReset().mockResolvedValue([{ name: 'report.md', type: 'file' }]);
+    const message$ = observable<Message | StreamingMessage>({
+      role: 'assistant',
+      content: 'See `/home/me/ws/out/report.md`.',
+    });
+    const ui = (callIds: string) => (
+      <SettingsProvider>
+        <div data-tool-panel-host="">
+          <ChatMessage
+            message$={message$}
+            conversationId="conv-1"
+            serverId="server-2"
+            knownCallIdsKey={callIds}
+          />
+        </div>
+      </SettingsProvider>
+    );
+    mockClient.getChatConfig.mockClear().mockRejectedValueOnce(new Error('503'));
+    const { rerender } = render(ui('[]'));
+    await settle();
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    // A later tool result rebuilds the DOM from the same message content.
+    rerender(ui('["call-1"]'));
+    expect(
+      await screen.findByRole('link', { name: '/home/me/ws/out/report.md' })
+    ).toBeInTheDocument();
+    expect(mockClient.getChatConfig).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ['a user message', 'user', true],
     ['a layout without a side panel', 'assistant', false],

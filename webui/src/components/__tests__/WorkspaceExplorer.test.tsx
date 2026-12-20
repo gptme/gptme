@@ -276,6 +276,25 @@ describe('WorkspaceExplorer external navigation', () => {
     expect(mockWorkspaceServer).toHaveBeenLastCalledWith(undefined);
   });
 
+  it('does not keep a source override when only the server changes', async () => {
+    mockListWorkspace.mockImplementation(async (id: string) => [file(`${id}.md`)]);
+    act(() => {
+      workspaceNavigateTo$.set({
+        path: 'docs',
+        root: 'workspace',
+        selectName: 'conv-2.md',
+        source: { conversationId: 'conv-2', serverId: 'server-2' },
+      });
+    });
+    const { rerender } = render(<WorkspaceExplorer conversationId="chat" serverId="server-a" />);
+    expect(await screen.findByTestId('file-preview')).toHaveTextContent('conv-2.md');
+
+    rerender(<WorkspaceExplorer conversationId="chat" serverId="server-b" />);
+
+    expect(await screen.findByText('chat.md')).toBeInTheDocument();
+    expect(mockWorkspaceServer).toHaveBeenLastCalledWith('server-b');
+  });
+
   it('drops a pending selection for good when the panel switches conversation', async () => {
     const docs = deferred<FileType[]>();
     mockListWorkspace.mockImplementation((id: string, path: string) =>

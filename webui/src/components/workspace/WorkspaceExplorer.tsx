@@ -23,10 +23,13 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
   // not showing. Browse that one until the panel itself moves to another conversation.
   const [source, setSource] = useState<{
     panelConversationId: string;
+    panelServerId?: string;
     target: WorkspaceExplorerProps;
   } | null>(null);
   const { conversationId, serverId } =
-    source?.panelConversationId === props.conversationId ? source.target : props;
+    source?.panelConversationId === props.conversationId && source.panelServerId === props.serverId
+      ? source.target
+      : props;
   const [files, setFiles] = useState<FileType[]>([]);
   const [currentPath, setCurrentPath] = useState('');
   const [selectedFile, setSelectedFile] = useState<FileType | null>(null);
@@ -59,11 +62,14 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
   // arriving in the same commit sets its selection afterwards.
   useEffect(() => {
     setSource((current) =>
-      current?.panelConversationId === props.conversationId ? current : null
+      current?.panelConversationId === props.conversationId &&
+      current.panelServerId === props.serverId
+        ? current
+        : null
     );
     pendingSelectRef.current = null;
     setSelectedFile(null);
-  }, [props.conversationId]);
+  }, [props.conversationId, props.serverId]);
 
   // Listen for external navigation requests (e.g. from "open in workspace" in ChatMessage)
   const navigateTo = use$(workspaceNavigateTo$);
@@ -72,7 +78,15 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
     const { root, path, selectName } = navigateTo;
     const target = navigateTo.source ?? { conversationId: props.conversationId };
     workspaceNavigateTo$.set(null);
-    setSource(navigateTo.source ? { panelConversationId: props.conversationId, target } : null);
+    setSource(
+      navigateTo.source
+        ? {
+            panelConversationId: props.conversationId,
+            panelServerId: props.serverId,
+            target,
+          }
+        : null
+    );
     // Always list again: the shown files may predate the requested one, or be an error.
     // An older listing still in flight must not consume the new selection.
     latestRequestRef.current++;
@@ -85,7 +99,7 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
     setActiveRoot(root);
     setCurrentPath(path);
     setSelectedFile(null);
-  }, [navigateTo, props.conversationId]);
+  }, [navigateTo, props.conversationId, props.serverId]);
 
   const loadFiles = useCallback(async () => {
     const requestId = ++latestRequestRef.current;
