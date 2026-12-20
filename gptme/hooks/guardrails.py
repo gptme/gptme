@@ -452,14 +452,13 @@ def _shell_text_block_reason(
     """
     from ..guards import check
 
-    effective_cwd = cwd or workspace
-    if effective_cwd is None:
-        from ..util.workspace import current_workspace
+    if workspace is None:
+        from ..util.workspace import current_workspace, get_session_workspace
 
         try:
-            effective_cwd = current_workspace()
+            workspace = get_session_workspace() or current_workspace()
         except OSError:
-            effective_cwd = None
+            workspace = None
 
     # ``check()`` takes one directory, and the secret-path rule uses it both to
     # anchor relative paths and as the root exempted from broad system prefixes
@@ -467,7 +466,7 @@ def _shell_text_block_reason(
     # command sees, but letting it choose the exemption root would let a
     # persistent ``cd /root`` widen it to all of ``/root``. Keep the workspace
     # as the exemption root, as before this rule moved into ``gptme.guards``.
-    decision = check(cmd, cwd=workspace or effective_cwd)
+    decision = check(cmd, cwd=workspace)
     if decision.action == "allow":
         return None
     reason = decision.reason

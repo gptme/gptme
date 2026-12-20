@@ -406,7 +406,7 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
         base = None  # the process cwd was removed; keep the lexical scan
     return find_secret_reach(
         cmd,
-        _is_secret_path,
+        lambda path: _is_secret_path(path, workspace),
         _normalize_path_token,
         links_to_secret=lambda path: _spelling_links_to_secret(path, base),
         workspace=base,
