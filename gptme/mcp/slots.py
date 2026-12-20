@@ -497,6 +497,10 @@ def parse_argument(arg: str, container: bool = False) -> Slot:
     label, value = m[1], m[2]
     if _CODE_FLAG_RE.fullmatch(label[:-1]) and not (container and label == "-e="):
         return Slot(value, Kind.CODE, Form.FLAG, label)
+    if not container and label.startswith("-e") and not label.startswith("--"):
+        # the attached "-eNAME=x" of ruby, perl or node is code, not a flag named
+        # "eNAME": "ruby -eAPI_KEY=%x[id]" runs id
+        return Slot(arg[2:], Kind.CODE, Form.FLAG, "-e")
     if label in {"--env=", "--header="}:
         inner = parse_argument(value)
         return replace(inner, prefix=label + inner.prefix)

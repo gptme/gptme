@@ -176,3 +176,20 @@ def test_code_slot_keeps_query_of_fetched_url_visible(command, args):
 def test_value_kept_visible_on_purpose_is_not_hidden_by_its_label(arg):
     """`env token=/bin/sh sh -c 'exec "$token"'`: the approver sees what runs."""
     assert shown_args("env", [arg, "sh", "-c", 'exec "$token"'])[0] == arg
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        # ruby's attached "-e" runs its argument: "%x[id]" runs id
+        ("ruby", ["-eAPI_KEY=%x[id]"]),
+        ("ruby", ["-ePGPASSWORD=%x[id]"]),
+        ("perl", ["-eTOKEN=qx(id)"]),
+    ],
+)
+def test_attached_e_of_a_code_runner_is_code(command, args):
+    assert shown_args(command, args) == args
+
+
+def test_attached_e_of_a_container_runner_still_hides_the_secret():
+    assert shown_args("docker", ["-eAPI_KEY=sekrit123456"]) == ["-eAPI_KEY=***"]
