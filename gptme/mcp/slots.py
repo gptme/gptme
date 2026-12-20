@@ -121,6 +121,9 @@ _CONTAINER_RUNNERS = {"docker", "podman", "nerdctl"}
 _COMMAND_CODE_FLAGS = {"node": {"-p", "--print"}, "perl": {"-E"}}
 # a value that starts as a URL
 _URL_START_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+# A webhook is called over the network. Any other scheme-like value under a hook
+# can be a relative path that a shell runs ("evil://payload" runs ./evil:/payload).
+_WEBHOOK_URL_RE = re.compile(r"https?://", re.IGNORECASE)
 # the connection string rule applies to env keys with one of these words, or a
 # credential name
 _CONNECTION_KEY_WORDS = frozenset(
@@ -323,9 +326,11 @@ def _names_non_secret(key: str, value: str = "") -> bool:
     suffixes = _NON_VALUE_SUFFIXES - _SECRET_BEARING_SUFFIXES
     if words and words[-1] in suffixes:
         # "hook" is also a webhook, whose secret is in the URL path. Only a bare
-        # URL is one: "x=1;token=./evil.sh;u=https://h" is a command that
+        # http(s) URL is one: "x=1;token=./evil.sh;u=https://h" is a command that
         # merely contains a URL
-        webhook = bool(_URL_START_RE.match(value)) and not _CODE_CHARS_RE.search(value)
+        webhook = bool(_WEBHOOK_URL_RE.match(value)) and not _CODE_CHARS_RE.search(
+            value
+        )
         return not (words[-1] == "hook" and webhook)
     return key.lower() in _CREDENTIAL_PATH_NAMES
 
