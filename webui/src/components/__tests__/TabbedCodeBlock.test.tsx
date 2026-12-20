@@ -117,3 +117,58 @@ describe('TabbedCodeBlock markdown preview nested fences', () => {
     }
   );
 });
+
+describe('TabbedCodeBlock preview height cap', () => {
+  const markdown = (lines: number) =>
+    Array.from({ length: lines }, (_, i) => `Line ${i + 1}`).join('\n\n');
+  const mdBlock = (codeText: string) => (
+    <TabbedCodeBlock
+      language="markdown"
+      codeText={codeText}
+      code={document.createElement('code')}
+    />
+  );
+  const openPreview = () => fireEvent.click(screen.getByRole('button', { name: /preview/i }));
+
+  it('leaves a short markdown preview uncapped, with no toggle', () => {
+    const { container } = render(mdBlock(markdown(3)));
+    openPreview();
+
+    const preview = container.querySelector('.preview-content')!;
+    expect(preview).not.toHaveClass('inline-preview-capped');
+    expect(screen.queryByRole('button', { name: /expand/i })).not.toBeInTheDocument();
+  });
+
+  it('caps a long markdown preview until Expand, and caps it again on Collapse', () => {
+    const { container } = render(mdBlock(markdown(40)));
+    openPreview();
+
+    const preview = container.querySelector('.preview-content')!;
+    const expand = screen.getByRole('button', { name: 'Expand' });
+    expect(preview).toHaveClass('inline-preview-capped');
+    expect(expand).toHaveAttribute('aria-expanded', 'false');
+    expect(expand).toHaveAttribute('aria-controls', preview.id);
+
+    fireEvent.click(expand);
+    expect(preview).not.toHaveClass('inline-preview-capped');
+    const collapse = screen.getByRole('button', { name: 'Collapse' });
+    expect(collapse).toHaveAttribute('aria-expanded', 'true');
+
+    fireEvent.click(collapse);
+    expect(preview).toHaveClass('inline-preview-capped');
+  });
+
+  it('hides the toggle on the Code tab', () => {
+    render(mdBlock(markdown(40)));
+
+    expect(screen.queryByRole('button', { name: 'Expand' })).not.toBeInTheDocument();
+  });
+
+  it('gives the HTML iframe the capped height', () => {
+    render(block(HTML));
+    openPreview();
+
+    expect(frame()).toHaveClass('inline-preview-frame');
+    expect(frame()).not.toHaveClass('min-h-[450px]');
+  });
+});

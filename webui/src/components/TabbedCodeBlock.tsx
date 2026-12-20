@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useId } from 'react';
 import { iconForLangtag } from '@/utils/codeBlockIcons';
 import * as smd from '@/utils/smd';
 import { customRenderer } from '@/utils/markdownRenderer';
@@ -32,6 +32,10 @@ export const TabbedCodeBlock: React.FC<TabbedCodeBlockProps> = ({ language, code
   // The exact content the user chose to run: new content needs a new click.
   const [allowedHtml, setAllowedHtml] = useState<string | null>(null);
   const isInteractive = allowedHtml === codeText;
+  // The preview is capped at the tool-block height so a long one cannot take
+  // over the chat (gptme/gptme#6581); Expand lifts the cap.
+  const [expanded, setExpanded] = useState(false);
+  const previewId = useId();
 
   const LangIcon = iconForLangtag(language || '');
 
@@ -40,6 +44,10 @@ export const TabbedCodeBlock: React.FC<TabbedCodeBlockProps> = ({ language, code
 
   // Determine if preview should be available - only for markdown or HTML
   const hasPreview = isMarkdown || language?.toLowerCase() === 'html';
+
+  // Roughly the line count that fills the cap; shorter previews need no toggle.
+  const isLongMarkdown = isMarkdown && (codeText.length > 2000 || codeText.split('\n').length > 25);
+  const isCapped = isLongMarkdown && !expanded;
 
   // Handle markdown rendering when the preview tab is selected
   useEffect(() => {
@@ -101,11 +109,37 @@ export const TabbedCodeBlock: React.FC<TabbedCodeBlockProps> = ({ language, code
           </div>
         )}
         <div
-          ref={previewRef}
-          className={`preview-content prose prose-sm dark:prose-invert mx-4 !mt-[-10px] mb-4 max-w-none ${
+          className={`relative mb-4 ${
             activeTab === 'code' || language === 'html' || renderError ? '!hidden' : ''
           }`}
-        ></div>
+        >
+          <div
+            ref={previewRef}
+            id={previewId}
+            className={`preview-content prose prose-sm dark:prose-invert mx-4 !mt-[-10px] max-w-none ${
+              isCapped ? 'inline-preview-capped' : ''
+            }`}
+          ></div>
+          {isCapped && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-background to-transparent"
+            />
+          )}
+        </div>
+        {isLongMarkdown && activeTab === 'preview' && !renderError && (
+          <div className="flex justify-center pb-2">
+            <button
+              type="button"
+              className="rounded border px-2 py-1 text-xs hover:bg-gray-100 dark:hover:bg-gray-800"
+              aria-expanded={expanded}
+              aria-controls={previewId}
+              onClick={() => setExpanded(!expanded)}
+            >
+              {expanded ? 'Collapse' : 'Expand'}
+            </button>
+          </div>
+        )}
         {/* Mount only on the Preview tab: a mounted iframe parses its srcDoc
             even while CSS keeps it hidden. The HTML is model output, so the
             default preview is static; running it can send data to any host
@@ -130,7 +164,7 @@ export const TabbedCodeBlock: React.FC<TabbedCodeBlockProps> = ({ language, code
               key={isInteractive ? 'interactive' : 'static'}
               sandbox={isInteractive ? 'allow-scripts' : ''}
               srcDoc={isInteractive ? codeText : staticHtmlPreviewSrcDoc(codeText)}
-              className="min-h-[450px] w-full border-0"
+              className="inline-preview-frame w-full border-0"
               title="HTML Preview"
             ></iframe>
           </>
