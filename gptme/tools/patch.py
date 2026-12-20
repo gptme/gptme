@@ -154,8 +154,14 @@ class Patch:
 
         # Fallback: try relaxed matching (treat whitespace-only lines as equivalent)
         # Use the last exact-match candidate so a retry-normalized ORIGINAL is
-        # compared in the same line-ending form.
-        match_span = self._find_relaxed_match(content, chunk)
+        # compared in the same line-ending form. A CR-only candidate is the
+        # divider's leftover content CR, not a whitespace-only line; relaxed
+        # matching would splice it into an unrelated blank line.
+        match_span = (
+            None
+            if chunk and not chunk.strip("\r")
+            else self._find_relaxed_match(content, chunk)
+        )
         if match_span is None:
             # if original chunk not found, include file contents in error for fast recovery
             file_contents = (

@@ -230,3 +230,14 @@ def test_a_crlf_original_with_a_whitespace_line_matches_relaxed():
 
     assert apply(lf_patch, content) == "new"
     assert apply(crlf_patch, content) == "new"
+
+
+def test_a_cr_only_original_does_not_match_a_blank_line_relaxed():
+    # The retry guard keeps an ORIGINAL of just "\r" from becoming an empty
+    # string, but relaxed matching still treated it as a whitespace-only line:
+    # it matched a blank line and spliced raw CRLF UPDATED text into the file.
+    content = "a\n\nb\n"
+    patch = "<<<<<<< ORIGINAL\n\r\n=======\nnew1\r\nnew2\r\n>>>>>>> UPDATED\n"
+
+    with pytest.raises(ValueError, match="original chunk not found"):
+        apply(patch, content)
