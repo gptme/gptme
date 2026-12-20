@@ -35,6 +35,9 @@ export const TabbedCodeBlock: React.FC<TabbedCodeBlockProps> = ({ language, code
   // The preview is capped at the tool-block height so a long one cannot take
   // over the chat (gptme/gptme#6581); Expand lifts the cap.
   const [expanded, setExpanded] = useState(false);
+  // Set when the rendered preview is taller than the cap: source length alone
+  // misses short sources that render tall (many headings).
+  const [overflows, setOverflows] = useState(false);
   const previewId = useId();
 
   const LangIcon = iconForLangtag(language || '');
@@ -47,7 +50,8 @@ export const TabbedCodeBlock: React.FC<TabbedCodeBlockProps> = ({ language, code
 
   // Roughly the line count that fills the cap; shorter previews need no toggle.
   const isLongMarkdown = isMarkdown && (codeText.length > 2000 || codeText.split('\n').length > 25);
-  const isCapped = isLongMarkdown && !expanded;
+  const hasToggle = isLongMarkdown || overflows;
+  const isCapped = isMarkdown && !expanded;
 
   // Handle markdown rendering when the preview tab is selected
   useEffect(() => {
@@ -68,6 +72,14 @@ export const TabbedCodeBlock: React.FC<TabbedCodeBlockProps> = ({ language, code
       }
     }
   }, [codeText, language, isMarkdown]);
+
+  // Measure while capped on the Preview tab; the pane is display:none on Code.
+  useEffect(() => {
+    const el = previewRef.current;
+    if (el && isMarkdown && activeTab === 'preview' && !expanded) {
+      setOverflows(el.scrollHeight > el.clientHeight + 1);
+    }
+  }, [codeText, isMarkdown, activeTab, expanded, renderError]);
 
   return (
     <div>
@@ -118,16 +130,18 @@ export const TabbedCodeBlock: React.FC<TabbedCodeBlockProps> = ({ language, code
             id={previewId}
             className={`preview-content prose prose-sm dark:prose-invert mx-4 !mt-[-10px] max-w-none ${
               isCapped ? 'inline-preview-capped' : ''
+            } ${isMarkdown && expanded ? 'inline-preview-expanded' : ''} ${
+              isCapped && hasToggle ? 'pb-12' : ''
             }`}
           ></div>
-          {isCapped && (
+          {isCapped && hasToggle && (
             <div
               aria-hidden="true"
               className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-background to-transparent"
             />
           )}
         </div>
-        {isLongMarkdown && activeTab === 'preview' && !renderError && (
+        {hasToggle && activeTab === 'preview' && !renderError && (
           <div className="flex justify-center pb-2">
             <button
               type="button"

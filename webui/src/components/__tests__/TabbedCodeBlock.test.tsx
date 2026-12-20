@@ -130,13 +130,41 @@ describe('TabbedCodeBlock preview height cap', () => {
   );
   const openPreview = () => fireEvent.click(screen.getByRole('button', { name: /preview/i }));
 
-  it('leaves a short markdown preview uncapped, with no toggle', () => {
+  it('gives a short markdown preview no toggle, fade or bottom padding', () => {
     const { container } = render(mdBlock(markdown(3)));
     openPreview();
 
     const preview = container.querySelector('.preview-content')!;
-    expect(preview).not.toHaveClass('inline-preview-capped');
+    expect(preview).not.toHaveClass('pb-12');
+    expect(container.querySelector('[aria-hidden="true"].bg-gradient-to-t')).toBeNull();
     expect(screen.queryByRole('button', { name: /expand/i })).not.toBeInTheDocument();
+  });
+
+  it('caps a preview that renders tall from a short source, and offers Expand', () => {
+    // Few characters and lines, but the rendered height overflows the cap.
+    // jsdom has no layout, so report the overflow it would measure.
+    const scrollHeight = jest
+      .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
+      .mockReturnValue(2000);
+    try {
+      const { container } = render(mdBlock(markdown(3)));
+      openPreview();
+
+      const preview = container.querySelector('.preview-content')!;
+      expect(preview).toHaveClass('inline-preview-capped');
+      fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
+      expect(preview).toHaveClass('inline-preview-expanded');
+    } finally {
+      scrollHeight.mockRestore();
+    }
+  });
+
+  it('leaves room under the fade so the last lines can scroll clear of it', () => {
+    const { container } = render(mdBlock(markdown(40)));
+    openPreview();
+
+    expect(container.querySelector('.preview-content')).toHaveClass('pb-12');
+    expect(container.querySelector('[aria-hidden="true"].bg-gradient-to-t')).not.toBeNull();
   });
 
   it('caps a long markdown preview until Expand, and caps it again on Collapse', () => {
@@ -150,7 +178,10 @@ describe('TabbedCodeBlock preview height cap', () => {
     expect(expand).toHaveAttribute('aria-controls', preview.id);
 
     fireEvent.click(expand);
+    // The tool-block rule caps .preview-content on its own; the expanded class
+    // is what outranks it, so the class must be set, not just the cap removed.
     expect(preview).not.toHaveClass('inline-preview-capped');
+    expect(preview).toHaveClass('inline-preview-expanded');
     const collapse = screen.getByRole('button', { name: 'Collapse' });
     expect(collapse).toHaveAttribute('aria-expanded', 'true');
 
