@@ -94,7 +94,7 @@ def _http_error(url: str, code: int):
     return HTTPError(url, code, "error", {}, None)  # type: ignore[arg-type]
 
 
-def _verify_with_statuses(tmp_path, monkeypatch, statuses: list[int]):
+def _verify_with_statuses(tmp_path, monkeypatch, statuses: list):
     redirects = tmp_path / "_redirects"
     redirects.write_text("/admin / 200\n")
     calls: list[str] = []
@@ -103,6 +103,8 @@ def _verify_with_statuses(tmp_path, monkeypatch, statuses: list[int]):
     def fake_urlopen(request, timeout):
         calls.append(request.full_url)
         status = statuses[min(len(calls), len(statuses)) - 1]
+        if isinstance(status, BaseException):
+            raise status
         if status != 200:
             raise _http_error(request.full_url, status)
         return _FakeResponse()
@@ -141,3 +143,53 @@ def test_verify_deep_links_does_not_retry_missing_route(tmp_path, monkeypatch):
     assert failures == ["/admin: HTTP 404"]
     assert len(calls) == 1
     assert sleeps == []
+
+
+def test_verify_deep_links_retries_header_timeout_and_dropped_connection(
+    tmp_path, monkeypatch
+):
+    # urlopen does not wrap errors from getresponse() in URLError, so a stalled
+    # or reset connection arrives as a bare TimeoutError / RemoteDisconnected.
+    from http.client import RemoteDisconnected
+
+    failures, calls, sleeps = _verify_with_statuses(
+        tmp_path,
+        monkeypatch,
+        [TimeoutError("timed out"), RemoteDisconnected("closed"), 200],
+    )
+    assert failures == []
+    assert len(calls) == 3
+    assert sleeps == [2.0, 4.0]
+
+
+def test_verify_deep_links_reports_persistent_timeout(tmp_path, monkeypatch):
+    failures, calls, _ = _verify_with_statuses(
+        tmp_path, monkeypatch, [TimeoutError("timed out")]
+    )
+    assert failures == ["/admin: TimeoutError: timed out (after 3 attempts)"]
+    assert len(calls) == 3
+
+
+def test_verify_deep_links_rejects_zero_attempts(tmp_path):
+    import pytest
+
+    redirects = tmp_path / "_redirects"
+    redirects.write_text("/admin / 200\n")
+    with pytest.raises(ValueError, match="attempts"):
+        verify_cloudflare_pages_deep_links.verify_deep_links(
+            "https://chat.example", redirects, timeout=1.0, attempts=0
+        )
+
+
+def test_cli_rejects_zero_attempts(tmp_path, monkeypatch):
+    import pytest
+
+    redirects = tmp_path / "_redirects"
+    redirects.write_text("/admin / 200\n")
+    monkeypatch.setattr(
+        "sys.argv",
+        ["verify", "--redirects-path", str(redirects), "--attempts", "0"],
+    )
+    with pytest.raises(SystemExit) as exc:
+        verify_cloudflare_pages_deep_links.parse_args()
+    assert exc.value.code == 2

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import sys
 import time
 from pathlib import Path
@@ -50,6 +51,11 @@ def probe_deep_link(url: str, timeout: float) -> tuple[str | None, bool]:
         return f"HTTP {exc.code}", exc.code >= 500
     except URLError as exc:
         return str(exc.reason), True
+    except (OSError, http.client.HTTPException) as exc:
+        # urlopen only wraps request errors in URLError; a header read timeout
+        # or a dropped connection surfaces as a bare TimeoutError / OSError /
+        # RemoteDisconnected.
+        return f"{type(exc).__name__}: {exc}", True
 
     if status != 200 or "text/html" not in content_type.lower():
         return f"expected 200 text/html, got {status} {content_type!r}", False
@@ -64,6 +70,8 @@ def verify_deep_links(
     retry_delay: float = 5.0,
     sleep: Callable[[float], None] = time.sleep,
 ) -> list[str]:
+    if attempts < 1:
+        raise ValueError(f"attempts must be >= 1, got {attempts}")
     failures: list[str] = []
     sources = load_spa_redirect_sources(redirects_path)
     probe_paths = sorted({probe_path_for_redirect_source(source) for source in sources})
@@ -91,6 +99,13 @@ def verify_deep_links(
     return failures
 
 
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be >= 1, got {number}")
+    return number
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Verify that deployed Cloudflare Pages SPA deep links work."
@@ -114,7 +129,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--attempts",
-        type=int,
+        type=_positive_int,
         default=4,
         help="Attempts per route when it returns 5xx or a network error.",
     )
