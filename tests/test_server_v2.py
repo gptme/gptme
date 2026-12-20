@@ -3815,16 +3815,19 @@ def test_v2_conversation_put_injects_system_prompt(client: FlaskClient):
     assert "Answer in bullet points." in system_messages
 
 
+@pytest.mark.parametrize("value", ["false", None])
 @pytest.mark.parametrize("key", ["enabled", "auto_start"])
-def test_v2_chat_config_rejects_quoted_mcp_flag(client: FlaskClient, key: str):
-    """A quoted "false" is truthy, so the API must not accept it as an MCP flag."""
+def test_v2_chat_config_rejects_non_boolean_mcp_flag(
+    client: FlaskClient, key: str, value: str | None
+):
+    """A quoted "false" is truthy and null cannot be saved to TOML."""
     conversation_id = create_conversation(client)["conversation_id"]
     url = f"/api/v2/conversations/{conversation_id}/config"
 
-    patched = client.patch(url, json={"mcp": {key: "false"}})
+    patched = client.patch(url, json={"mcp": {key: value}})
     created = client.put(
-        f"/api/v2/conversations/test-quoted-mcp-{key}-{uuid.uuid4().hex}",
-        json={"config": {"mcp": {key: "false"}}},
+        f"/api/v2/conversations/test-bad-mcp-{key}-{uuid.uuid4().hex}",
+        json={"config": {"mcp": {key: value}}},
     )
 
     for response in (patched, created):

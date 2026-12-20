@@ -20,7 +20,7 @@ USER_MCP_ON = MCPConfig(enabled=True, auto_start=True)
 
 
 @pytest.mark.parametrize("key", ["enabled", "auto_start"])
-@pytest.mark.parametrize("value", ["false", "no", 0, 1])
+@pytest.mark.parametrize("value", ["false", "no", 0, 1, None])
 def test_from_dict_rejects_non_boolean_flag(key: str, value):
     with pytest.raises(ValueError, match=f"mcp.{key} must be true or false"):
         MCPConfig.from_dict({key: value})

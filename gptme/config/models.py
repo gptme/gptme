@@ -306,8 +306,15 @@ class MCPConfig:
         enabled_declared = "enabled" in doc
         auto_start_declared = "auto_start" in doc
         servers_declared = "servers" in doc
-        enabled = _require_bool("mcp.enabled", doc.pop("enabled", False))
-        auto_start = _require_bool("mcp.auto_start", doc.pop("auto_start", False))
+        enabled = doc.pop("enabled", False)
+        auto_start = doc.pop("auto_start", False)
+        # Not _require_bool: it passes None, and a JSON null here would override
+        # a lower layer and then fail to serialize to TOML.
+        for key, flag in (("enabled", enabled), ("auto_start", auto_start)):
+            if not isinstance(flag, bool):
+                raise ValueError(
+                    f"mcp.{key} must be true or false, got {type(flag).__name__}"
+                )
         raw_servers = doc.pop("servers", [])
         if not isinstance(raw_servers, list):
             raise ValueError("mcp.servers must be a list")
