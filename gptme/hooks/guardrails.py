@@ -377,6 +377,13 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
     if read := _substitution_read_secret(cmd, workspace):
         return read
 
+    from ._brace_expand import find_brace_secret_in_cmd
+
+    if brace_secret := find_brace_secret_in_cmd(
+        cmd, _is_secret_path, _links_to_secret, workspace
+    ):
+        return brace_secret
+
     try:
         # punctuation_chars splits shell operators glued to a word, so
         # `cd ~/.config/gptme;` yields the path rather than `~/.config/gptme;`.
