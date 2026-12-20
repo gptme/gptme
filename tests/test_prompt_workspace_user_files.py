@@ -148,3 +148,25 @@ def test_injection_budget_skip_does_not_warn_about_large_file(tmp_path, caplog):
             list(inject_agent_instruction_files(None, [big], workspace=workspace))
     warned = [r for r in caplog.records if "Agent instruction file" in r.getMessage()]
     assert len(warned) == 1
+
+
+def test_injection_survives_file_removed_after_read(tmp_path, monkeypatch, caplog):
+    """The size check runs after the read; a file deleted in between must not
+    abort injection or raise out of the hook."""
+    import gptme.hooks.agents_md_inject as inject_mod
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    gone = workspace / "AGENTS.md"
+    gone.write_text("# Rules")
+    monkeypatch.setattr(
+        inject_mod, "read_agent_file", lambda *a, **k: (gone.unlink(), "# Rules")[1]
+    )
+
+    with caplog.at_level("WARNING", logger="gptme.prompts.workspace"):
+        msgs = list(
+            inject_mod.inject_agent_instruction_files(None, [gone], workspace=workspace)
+        )
+
+    assert any("# Rules" in m.content for m in msgs)
+    assert not [r for r in caplog.records if "Agent instruction file" in r.getMessage()]
