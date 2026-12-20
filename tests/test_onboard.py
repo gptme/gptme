@@ -8,6 +8,7 @@ import pytest
 from gptme.cli.onboard import (
     _detect_providers,
     _get_default_model,
+    _select_provider,
     _show_provider_status,
     _test_provider,
 )
@@ -335,3 +336,20 @@ class TestModelValidation:
     def test_leading_slash_rejected(self):
         """/gpt-4o (no provider) must be rejected."""
         assert not self._is_valid_model("/gpt-4o")
+
+
+class TestSelectProvider:
+    """Test _select_provider's prompt handling and recommended-model display."""
+
+    def test_no_available_providers_returns_none(self):
+        """Nothing has a key: no prompt, no selection."""
+        assert _select_provider({}) is None
+
+    def test_number_choice_returns_provider(self, capsys):
+        """A numeric answer maps back to the listed provider name."""
+        with patch("gptme.cli.onboard.Prompt.ask", return_value="1"):
+            result = _select_provider({"openai": (True, "OPENAI_API_KEY")})
+
+        assert result == "openai"
+        out = capsys.readouterr().out
+        assert "recommended:" in out
