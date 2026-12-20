@@ -1156,15 +1156,6 @@ def _spawn_subagent(
         # concurrent run (gptme/gptme#4990).
         _own_acp_run: list[Subagent] = []
 
-        def _save_acp_session_id(client: Any) -> None:
-            session_id = getattr(client, "last_session_id", None)
-            if not isinstance(session_id, str):
-                return
-            sa_ref = _own_acp_run[0] if _own_acp_run else None
-            if sa_ref is not None:
-                object.__setattr__(sa_ref, "acp_session_id", session_id)
-                persist_subagent_meta(sa_ref)
-
         def run_acp_subagent():
             # Bind retry generation at thread birth so test-teardown interrupts
             # abort backoffs even for LLM calls that start after teardown.
@@ -1183,72 +1174,18 @@ def _spawn_subagent(
 
                 import asyncio
 
-                async def _acp_run():
-                    from ...acp.client import GptmeAcpClient
-
-                    collected_text: list[str] = []
-
-                    def on_update(session_id: str, update) -> None:
-                        """Collect text from session updates."""
-                        # Extract text from agent_message_chunk updates
-                        update_type = getattr(update, "type", None)
-                        if update_type == "agent_message_chunk":
-                            chunk = getattr(update, "chunk", None)
-                            if chunk:
-                                text = getattr(chunk, "text", None) or (
-                                    chunk.get("text")
-                                    if isinstance(chunk, dict)
-                                    else None
-                                )
-                                if text:
-                                    collected_text.append(text)
-
-                    client = GptmeAcpClient(
-                        workspace=workspace,
-                        command=acp_command,
-                        auto_confirm=True,
-                        env=_ACP_SUBAGENT_ENV,
-                        on_update=on_update,
-                    )
-                    try:
-                        async with client:
-                            result = await client.run(prompt, cwd=workspace)
-                    finally:
-                        # run() records the ID immediately after new_session(), so
-                        # retain it even when prompt() or connection teardown fails.
-                        _save_acp_session_id(client)
-                    stop_reason = getattr(result, "stop_reason", "unknown")
-                    result_text = "".join(collected_text) if collected_text else None
-
-                    clarification_result = (
-                        clarification_result_from_content(result_text)
-                        if result_text
-                        else None
-                    )
-                    if clarification_result:
-                        status = clarification_result.status
-                        summary = clarification_result.result
-                    else:
-                        status = "success" if stop_reason == "end_turn" else "failure"
-                        summary = (
-                            result_text[:500]
-                            if result_text
-                            else f"ACP stop_reason={stop_reason}"
-                        )
-                    return status, summary
-
                 try:
-                    status, summary = asyncio.run(_acp_run())
-
-                    usage = own_run._read_usage()
-                    result = ReturnType(status, summary, **usage)
+                    turn = asyncio.run(_run_acp_turn(own_run, workspace, prompt))
+                    result = ReturnType(
+                        turn.status, turn.result, **own_run._read_usage()
+                    )
                     if not set_subagent_result_if_absent(
                         agent_id, result, attempt=own_run
                     ):
                         return
                     notify_completion(
                         agent_id,
-                        status,
+                        result.status,
                         _exec._summarize_result(result, max_chars=2000),
                         parent_logdir=parent_logdir,
                         parent_branch=parent_branch,
@@ -2225,27 +2162,48 @@ def subagent_steer(
     )
 
 
-def _collect_acp_update_text(update: Any, chunks: list[str]) -> None:
-    """Append text from an ACP agent-message update to ``chunks``."""
-    if getattr(update, "type", None) != "agent_message_chunk":
-        return
-    chunk = getattr(update, "chunk", None)
-    text = getattr(chunk, "text", None) or (
-        chunk.get("text") if isinstance(chunk, dict) else None
-    )
-    if text:
-        chunks.append(text)
+async def _run_acp_turn(sa: Subagent, workspace: Path, message: str) -> ReturnType:
+    """Collect just this prompt's reply, excluding session banners and replay."""
+    from ...acp.client import GptmeAcpClient
 
+    chunks: list[str] = []
+    active_session: str | None = None
 
-def _acp_result(response: Any, chunks: list[str]) -> ReturnType:
-    """Build a subagent result from ACP response metadata and text chunks."""
-    text = "".join(chunks) or None
-    clarification = clarification_result_from_content(text) if text else None
-    if clarification:
+    def on_update(session_id: str, update: Any) -> None:
+        if (
+            session_id != active_session
+            or update.session_update != "agent_message_chunk"
+        ):
+            return
+        if update.content.type == "text":
+            chunks.append(update.content.text)
+
+    async with GptmeAcpClient(
+        workspace=workspace,
+        command=sa.acp_command or "gptme-acp",
+        auto_confirm=True,
+        env=_ACP_SUBAGENT_ENV,
+        on_update=on_update,
+    ) as client:
+        session_id = sa.acp_session_id
+        if session_id is None:
+            session_id = await client.new_session(cwd=workspace)
+            # Retain this attempt's session even if the prompt or teardown fails.
+            object.__setattr__(sa, "acp_session_id", session_id)
+            persist_subagent_meta(sa)
+        else:
+            await client.load_session(session_id, cwd=workspace)
+
+        active_session = session_id
+        response = await client.prompt(session_id, message)
+
+    text = "".join(chunks)
+    if clarification := clarification_result_from_content(text):
         return clarification
-    if getattr(response, "stop_reason", None) == "end_turn":
-        return ReturnType("success", text)
-    return ReturnType("failure", text)
+    return ReturnType(
+        "success" if response.stop_reason == "end_turn" else "failure",
+        text or f"ACP stop_reason={response.stop_reason}",
+    )
 
 
 def subagent_continue(
@@ -2399,28 +2357,7 @@ def subagent_continue(
                     import asyncio
 
                     assert sa.acp_session_id is not None
-                    acp_session_id = sa.acp_session_id
-
-                    async def continue_acp() -> ReturnType:
-                        from ...acp.client import GptmeAcpClient
-
-                        collected_text: list[str] = []
-
-                        def on_update(_session_id: str, update: Any) -> None:
-                            _collect_acp_update_text(update, collected_text)
-
-                        async with GptmeAcpClient(
-                            workspace=workspace,
-                            command=sa.acp_command or "gptme-acp",
-                            auto_confirm=True,
-                            env=_ACP_SUBAGENT_ENV,
-                            on_update=on_update,
-                        ) as client:
-                            await client.load_session(acp_session_id, cwd=workspace)
-                            response = await client.prompt(acp_session_id, message)
-                        return _acp_result(response, collected_text)
-
-                    result = asyncio.run(continue_acp())
+                    result = asyncio.run(_run_acp_turn(sa, workspace, message))
                 else:
                     raise ValueError(
                         f"Unsupported subagent execution mode: {sa.execution_mode!r}"

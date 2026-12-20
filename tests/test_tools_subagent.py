@@ -2387,7 +2387,8 @@ def test_acp_mode_creates_subagent():
     mock_client = AsyncMock()
     mock_result = MagicMock()
     mock_result.stop_reason = "end_turn"
-    mock_client.run = AsyncMock(return_value=mock_result)
+    mock_client.new_session = AsyncMock(return_value="session-1")
+    mock_client.prompt = AsyncMock(return_value=mock_result)
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock(return_value=None)
 
@@ -2438,7 +2439,8 @@ def test_acp_mode_stores_result():
     mock_client = AsyncMock()
     mock_result = MagicMock()
     mock_result.stop_reason = "end_turn"
-    mock_client.run = AsyncMock(return_value=mock_result)
+    mock_client.new_session = AsyncMock(return_value="session-1")
+    mock_client.prompt = AsyncMock(return_value=mock_result)
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock(return_value=None)
 
@@ -2489,13 +2491,17 @@ def test_acp_mode_preserves_clarification_status():
         async def __aexit__(self, *args):
             return None
 
-        async def run(self, prompt, cwd=None):
-            chunk = MagicMock()
-            chunk.text = "```clarify\nWhich format should I use?\n```"
-            update = MagicMock()
-            update.type = "agent_message_chunk"
-            update.chunk = chunk
-            self.on_update("session-1", update)
+        async def new_session(self, cwd):
+            return "session-1"
+
+        async def prompt(self, session_id, message):
+            content = MagicMock(
+                type="text", text="```clarify\nWhich format should I use?\n```"
+            )
+            self.on_update(
+                session_id,
+                MagicMock(session_update="agent_message_chunk", content=content),
+            )
             result = MagicMock()
             result.stop_reason = "end_turn"
             return result
@@ -2580,7 +2586,7 @@ def test_cancelled_queued_acp_does_not_launch_after_slot_frees():
     assert sem.acquire(timeout=0)
 
     mock_client = AsyncMock()
-    mock_client.run = AsyncMock()
+    mock_client.prompt = AsyncMock()
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock(return_value=None)
     cleanup_calls: list[str] = []
@@ -2612,7 +2618,7 @@ def test_cancelled_queued_acp_does_not_launch_after_slot_frees():
         assert not sa.thread.is_alive()
 
         mock_client.__aenter__.assert_not_awaited()
-        mock_client.run.assert_not_awaited()
+        mock_client.prompt.assert_not_awaited()
         mock_notify.assert_not_called()
         assert cleanup_calls == ["test-acp-cancelled"]
 
@@ -2642,7 +2648,8 @@ def test_acp_mode_subagent_batch():
     mock_client = AsyncMock()
     mock_result = MagicMock()
     mock_result.stop_reason = "end_turn"
-    mock_client.run = AsyncMock(return_value=mock_result)
+    mock_client.new_session = AsyncMock(return_value="session-1")
+    mock_client.prompt = AsyncMock(return_value=mock_result)
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock(return_value=None)
 
