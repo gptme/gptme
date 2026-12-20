@@ -459,6 +459,17 @@ def test_null_value_inside_section_is_treated_as_omitted():
     assert merged.rag.max_tokens == 5
 
 
+@pytest.mark.parametrize(
+    "plugin",
+    [{"retrieval": {"k": None}}, {"retrieval": None}],
+    ids=["null-key", "null-namespace"],
+)
+def test_null_value_inside_plugin_is_treated_as_omitted(plugin):
+    merged = _template().merge(ProjectConfig.from_dict({"plugin": plugin}))
+
+    assert merged.plugin["retrieval"] == {"k": 3, "mode": "dense"}
+
+
 def test_code_built_sections_layer_per_key():
     """A config built in code has no presence record: a field counts as set
     when it differs from its default."""
@@ -501,3 +512,6 @@ def test_legacy_context_selector_table_layers_per_key():
 
     assert merged.context.selector.max_selected == 3
     assert merged.context.selector.strategy == "rule"
+    # The migrated table never set ``enabled``; the template's value stays.
+    assert merged.context.enabled is True
+    assert merged.context.budget == 0.5

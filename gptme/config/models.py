@@ -1001,16 +1001,22 @@ def _explicit_project_keys(config_data: dict) -> dict[str, frozenset[str]]:
         if isinstance(selector, dict):
             explicit["context.selector"] = _declared_keys(selector)
     elif isinstance(legacy_selector, dict) and legacy_selector:
-        # from_dict migrates the old [context_selector] table into [context].
-        explicit["context"] = frozenset({"enabled", "selector"})
+        # from_dict migrates the old [context_selector] table into [context]
+        # with a synthetic ``enabled=False``; only ``selector`` was set.
+        explicit["context"] = frozenset({"selector"})
         explicit["context.selector"] = _declared_keys(legacy_selector)
     return explicit
 
 
 def _layer_dict(base: dict, override: dict) -> dict:
-    """Layer ``override`` over ``base`` per key; nested tables layer recursively."""
+    """Layer ``override`` over ``base`` per key; nested tables layer recursively.
+
+    A null value counts as omitted, as it does for dataclass sections.
+    """
     merged = dict(base)
     for key, value in override.items():
+        if value is None:
+            continue
         if isinstance(value, dict) and isinstance(merged.get(key), dict):
             merged[key] = _layer_dict(merged[key], value)
         else:
