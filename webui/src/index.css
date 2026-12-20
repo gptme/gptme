@@ -192,6 +192,11 @@
   background-color: hsl(var(--codesnip-background));
 }
 
+/* A file path that exists in the workspace: opens in the side panel */
+.chat-message .workspace-path-link {
+  @apply cursor-pointer rounded-sm underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring;
+}
+
 /* ToolPreview paints its own surface (shared with the approval/running cards);
    the markdown code theme above must not apply to it in history. */
 .chat-message [data-tool-preview] pre,

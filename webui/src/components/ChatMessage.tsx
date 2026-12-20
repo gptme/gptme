@@ -45,6 +45,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { ChatInput } from '@/components/ChatInput';
+import { useWorkspacePathLinks } from '@/hooks/useWorkspacePathLinks';
 import { workspaceNavigateTo$ } from '@/stores/workspaceExplorer';
 import {
   speakTextNow,
@@ -361,6 +362,14 @@ const ChatMessageComponent: FC<Props> = ({
     knownCallIds$.set(knownCallIds);
   }, [knownCallIds, knownCallIds$]);
 
+  const linkWorkspacePaths = useWorkspacePathLinks({
+    message$,
+    knownCallIds$,
+    contentRef,
+    conversationId,
+    serverId,
+  });
+
   // Callback ref: initializes the parser whenever the content div mounts.
   // This fires inside <Memo> when the div appears (e.g. after exiting edit mode),
   // unlike useEffect which only fires on outer component re-render.
@@ -401,6 +410,7 @@ const ChatMessageComponent: FC<Props> = ({
         previousContent$.set(existingContent);
         previousProcessed$.set(processedContent);
       }
+      linkWorkspacePaths();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [settings.blocksDefaultOpen]
@@ -675,6 +685,7 @@ const ChatMessageComponent: FC<Props> = ({
                               selectName: sanitizedPath.substring(
                                 sanitizedPath.lastIndexOf('/') + 1
                               ),
+                              source: { conversationId, serverId },
                             });
                             rightSidebarVisible$.set(true);
                             rightSidebarActiveTab$.set('workspace');
