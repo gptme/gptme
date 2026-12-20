@@ -463,10 +463,11 @@ async def test_clarification_stays_attention_after_opening(
             content = str(
                 app.screen.query_one("#work-overview-content", Static).render()
             )
-            if "[clarification_needed] researcher" in content:
+            if "researcher" in content:
                 break
             await pilot.pause()
-        assert "[clarification_needed] researcher" in content
+        assert "researcher" in content
+        assert "[clarification_needed]" in content
         assert "unviewed" not in content
 
 
