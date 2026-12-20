@@ -70,6 +70,11 @@ on an earlier one landing.
 """.strip()
 
 
+def _normalize_crlf(text: str) -> str:
+    """Collapse CRLF line endings in patch text, leaving lone CRs as content."""
+    return text.replace("\r\n", "\n")
+
+
 def _resolve_path(raw_path: str, *, resolve_symlinks: bool = True) -> Path:
     """Resolve a path and reject relative traversal outside the current directory."""
     path_display = Path(raw_path).expanduser()
@@ -93,7 +98,10 @@ def _parse_patches_from_content(
 ) -> list[tuple[Path, str]]:
     """Parse multiple conflict-marker patches from markdown content and pair with paths."""
     # The markdown format pairs one complete ORIGINAL/UPDATED block per path.
-    patches = [_stringify_patch(patch) for patch in Patch._from_codeblock(content)]
+    patches = [
+        _stringify_patch(patch)
+        for patch in Patch._from_codeblock(_normalize_crlf(content))
+    ]
     if len(patches) != len(paths):
         if len(patches) > len(paths):
             raise ValueError(
@@ -138,7 +146,10 @@ def _parse_patches_from_kwargs(
             )
 
         result.append(
-            (_resolve_path(path_value, resolve_symlinks=resolve_symlinks), patch_value)
+            (
+                _resolve_path(path_value, resolve_symlinks=resolve_symlinks),
+                _normalize_crlf(patch_value),
+            )
         )
 
     return result
@@ -176,7 +187,7 @@ def _parse_confirmation_payload(
     sections: list[tuple[Path, list[str]]] = []
     end_marker: str | None = None
     first_original_line = False
-    lines = iter(content.strip().split("\n"))
+    lines = iter(_normalize_crlf(content).strip().split("\n"))
     for line in lines:
         if end_marker is not None:
             sections[-1][1].append(line)
@@ -540,6 +551,8 @@ def _entries_from_call(
 
     if not code:
         raise _CallInputError("No patch content provided")
+
+    code = _normalize_crlf(code)
 
     # Multi-hunk format: paths embedded in content with === PATH: ... === headers
     # Only the first line selects this format: a simple-format patch may contain
