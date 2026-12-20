@@ -1913,6 +1913,43 @@ def test_shallow_files_ignores_looping_and_dangling_links(tmp_path: Path) -> Non
     assert str(tmp_path / "ok.txt") in found
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        'grep -r "${NEEDLE: -5}" .',
+        'rg --hidden "${NEEDLE: -5}" .',
+    ],
+)
+def test_unsupported_substring_pattern_is_conservative(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    from gptme.guards.secret_path import detect
+
+    monkeypatch.setenv("NEEDLE", "MYTOKEN")
+    (secret_tree / ".env").write_text("TOKEN=synthetic\n")
+    assert detect(command, secret_tree) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -r $'$NEEDLE' .",
+        "grep -r -e $'$NEEDLE' .",
+        "grep -r -e$'$NEEDLE' .",
+        "grep -r --regexp=$'$NEEDLE' .",
+        "rg --hidden $'$NEEDLE' .",
+    ],
+)
+def test_ansi_c_search_pattern_retains_literal_dollar(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    from gptme.guards.secret_path import detect
+
+    monkeypatch.setenv("NEEDLE", "nomatch")
+    (secret_tree / ".env").write_text("VALUE=$NEEDLE synthetic\n")
+    assert detect(command, secret_tree) is not None
+
+
 def test_dollar_default_expansion_reaches_secret(
     secret_tree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

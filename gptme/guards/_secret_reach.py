@@ -16,7 +16,7 @@ from functools import partial
 from pathlib import Path
 
 from ._credential_output import _unwrap
-from ._credential_words import _split_words
+from ._credential_words import _split_words, ansi_c_edits
 
 _LIMIT = 256
 # Names a command's globs may list after the entry budget runs out. Every
@@ -113,8 +113,19 @@ def _parse_grep(
     operands: list[tuple[str, str]] = []
     raw_by_word: dict[str, list[str]] = {}
     if node is not None:
+        # Use the same ANSI-C decoding as argv extraction, retaining its quoted
+        # spelling so a literal dollar is not expanded again as shell syntax.
+        ansi_edits = ansi_c_edits(node, [], node.start_byte)  # type: ignore[arg-type, attr-defined]
         for child in node.children_by_field_name("argument"):  # type: ignore[attr-defined]
-            raw = (child.text or b"").decode()
+            text = child.text or b""
+            for start, end, replacement in sorted(ansi_edits, reverse=True):
+                if child.start_byte <= start and end <= child.end_byte:
+                    text = (
+                        text[: start - child.start_byte]
+                        + replacement
+                        + text[end - child.start_byte :]
+                    )
+            raw = text.decode()
             try:
                 raw_by_word.setdefault(shlex.split(raw)[0], []).append(raw)
             except (ValueError, IndexError):
@@ -380,14 +391,23 @@ def _dollar_expand(raw: str, index: int) -> tuple[str, int]:
         # unset (or, with the colon, empty). Scripts use this to default a path
         # (`cat ${ENV_FILE:-.env}`), so expand the word instead of looking up a
         # variable literally named `NAME:-word`.
-        for sep in (":-", "-"):
-            base, found, default = name.partition(sep)
-            if found:
-                value = os.environ.get(base)
-                if value is None or (sep == ":-" and value == ""):
-                    return _expand_parameters(default), end + 1
-                return value, end + 1
-        return os.environ.get(name, ""), end + 1
+        default_match = re.fullmatch(
+            r"([A-Za-z_][A-Za-z_0-9]*)(:-|-)(.*)", name, re.DOTALL
+        )
+        if default_match:
+            base, sep, default = default_match.groups()
+            value = os.environ.get(base)
+            if value is None or (sep == ":-" and value == ""):
+                return _expand_parameters(default), end + 1
+            return value, end + 1
+        # Unsupported parameter operators remain unknown/empty, making search
+        # patterns conservative instead of inventing a non-matching value.
+        value = (
+            os.environ.get(name, "")
+            if re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name)
+            else ""
+        )
+        return value, end + 1
     start = index + 1
     if start < len(raw) and (raw[start].isalpha() or raw[start] == "_"):
         end = start + 1

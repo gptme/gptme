@@ -208,7 +208,9 @@ def _find_quotes(
             and _starts_shell_comment(cmd, i)
         ):
             newline = cmd.find("\n", i)
-            i = len(cmd) if newline == -1 else newline
+            end = len(cmd) if newline == -1 else newline
+            quoted_regions.append((i, end))
+            i = end
             continue
 
         # Handle escape sequences. Plain single-quoted strings treat

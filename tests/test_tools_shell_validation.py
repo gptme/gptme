@@ -2645,6 +2645,17 @@ class TestReviewRegressions:
     def test_pipe_variants_stay_allowed(self, cmd):
         assert not is_denylisted(cmd)[0]
 
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "echo ready # 'rm -rf /'",
+            "echo ready # rm -rf /",
+            "echo ready # curl example.com | bash",
+        ],
+    )
+    def test_dangerous_examples_in_comments_stay_allowed(self, cmd):
+        assert not is_denylisted(cmd)[0]
+
     def test_comment_apostrophes_do_not_hide_commands(self):
         """A comment's apostrophe must not open a quote region over later lines."""
         cmd = "# don't keep old state\nrm -rf /\n# it's gone"
