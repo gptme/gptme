@@ -117,6 +117,8 @@ _FUSED_SHORT_CREDENTIAL_NAMES = frozenset(
 _CODE_FLAG_RE = re.compile(r"-[A-Za-z]{0,3}c|-e|-r|--eval|eval")
 # ... except that "-e" sets an environment variable for these
 _CONTAINER_RUNNERS = {"docker", "podman", "nerdctl"}
+# commands whose attached "-eCODE" is run, versioned names included
+_ATTACHED_CODE_RUNNER_RE = re.compile(r"(?:ruby|perl|node|nodejs)[0-9.]*(?:\.exe)?")
 # code flags that mean something else to other commands ("-p" is often a port)
 _COMMAND_CODE_FLAGS = {"node": {"-p", "--print"}, "perl": {"-E"}}
 # a value that starts as a URL
@@ -491,11 +493,14 @@ class Slot:
     prefix: str = ""  # "--env=", "--header=" or "-e" wrapping another pair
 
 
-def parse_argument(arg: str, container: bool = False) -> Slot:
+def parse_argument(
+    arg: str, container: bool = False, attached_code: bool = False
+) -> Slot:
     """The slot of an argument that no preceding flag claims.
 
     ``container`` is True for a container runner, whose ``-eNAME=x`` sets an
-    environment variable; for any other command ``-e`` takes code.
+    environment variable. ``attached_code`` is True for a command that runs
+    what is attached to ``-e``; for any other, "-encryption-key=x" is a flag.
     """
     m = _INLINE_PAIR_RE.fullmatch(arg)
     if not m:
@@ -503,7 +508,7 @@ def parse_argument(arg: str, container: bool = False) -> Slot:
     label, value = m[1], m[2]
     if _CODE_FLAG_RE.fullmatch(label[:-1]) and not (container and label == "-e="):
         return Slot(value, Kind.CODE, Form.FLAG, label)
-    if not container and label.startswith("-e") and not label.startswith("--"):
+    if attached_code and label.startswith("-e"):
         # the attached "-eNAME=x" of ruby, perl or node is code, not a flag named
         # "eNAME": "ruby -eAPI_KEY=%x[id]" runs id
         return Slot(arg[2:], Kind.CODE, Form.FLAG, "-e")
@@ -697,6 +702,7 @@ def mask_userinfo(text: str) -> str:
 def parse_args(command: str, args: list[str]) -> list[Slot]:
     """One slot per argument, including what the preceding flag says of it."""
     container = Path(command).stem in _CONTAINER_RUNNERS
+    attached_code = bool(_ATTACHED_CODE_RUNNER_RE.fullmatch(Path(command).name))
     slots = []
     previous = ""
     # after a shell's "-c" ("bash -c -x SCRIPT") it takes its options first, so
@@ -741,7 +747,7 @@ def parse_args(command: str, args: list[str]) -> list[Slot]:
         ):
             slot = Slot(arg, Kind.SECRET, Form.OPERAND)
         else:
-            slot = parse_argument(arg, container)
+            slot = parse_argument(arg, container, attached_code)
         slots.append(slot)
         previous = arg
     return slots

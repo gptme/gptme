@@ -191,6 +191,19 @@ def test_attached_e_of_a_code_runner_is_code(command, args):
     assert shown_args(command, args) == args
 
 
+@pytest.mark.parametrize("command", ["srv", "/usr/bin/python3"])
+def test_single_dash_long_credential_flag_is_not_attached_code(command):
+    """Only ruby, perl and node run what is attached to "-e"."""
+    args = [f"-encryption-key={S}"]
+    assert shown_args(command, args) == ["-encryption-key=***"]
+
+
+@pytest.mark.parametrize("command", ["/usr/bin/ruby3.2", "perl5.36", "node.exe"])
+def test_attached_e_of_a_versioned_code_runner_is_code(command):
+    args = ["-eAPI_KEY=%x[id]"]
+    assert shown_args(command, args) == args
+
+
 def test_attached_e_of_a_container_runner_still_hides_the_secret():
     assert shown_args("docker", ["-eAPI_KEY=sekrit123456"]) == ["-eAPI_KEY=***"]
 
@@ -203,6 +216,7 @@ def test_attached_e_of_a_container_runner_still_hides_the_secret():
         "--env=NODE_OPTIONS=--require=/opt/my_https://payload@host/start.js",
         "BASH_ENV=./https://payload@host/start.sh",
         "BASH_ENV=https://payload@host/start.sh",
+        "GIT_ASKPASS=https://payload@host/askpass.sh",
         "-ePYTHONSTARTUP=https://payload@host/start.py",
     ],
 )

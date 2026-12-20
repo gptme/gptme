@@ -59,6 +59,13 @@ _CODE_ENV_PREFIXES = ("LD_", "DYLD_", "GIT_CONFIG", "BASH_FUNC_")
 _PATH_ENV_NAMES = frozenset(
     {
         "PATH",
+        "SHELL",
+        "GIT_ASKPASS",
+        "SSH_ASKPASS",
+        "SUDO_ASKPASS",
+        "GIT_SSH",
+        "GIT_PROXY_COMMAND",
+        "UV_PYTHON",
         "ENV",
         "BASH_ENV",
         "ZDOTDIR",
