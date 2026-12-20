@@ -53,6 +53,8 @@ export function WorkspaceExplorer({ conversationId }: WorkspaceExplorerProps) {
     latestRequestRef.current++;
     pendingSelectRef.current = selectName ? { conversationId, root, path, name: selectName } : null;
     setNavigationCount((count) => count + 1);
+    // A dotfile is absent from the default listing, so show hidden files to find it.
+    if (selectName?.startsWith('.')) setShowHidden(true);
     setActiveRoot(root);
     setCurrentPath(path);
     setSelectedFile(null);

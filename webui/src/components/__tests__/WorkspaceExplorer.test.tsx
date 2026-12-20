@@ -212,4 +212,18 @@ describe('WorkspaceExplorer external navigation', () => {
     expect(await screen.findByText('report.md')).toBeInTheDocument();
     expect(screen.queryByTestId('file-preview')).not.toBeInTheDocument();
   });
+
+  it('shows hidden files to select a requested dotfile', async () => {
+    mockListWorkspace.mockImplementation(async (_id: string, _path: string, showHidden: boolean) =>
+      showHidden ? [file('.env'), file('a.md')] : [file('a.md')]
+    );
+    render(<WorkspaceExplorer conversationId="conv-1" />);
+    expect(await screen.findByText('a.md')).toBeInTheDocument();
+
+    act(() => {
+      workspaceNavigateTo$.set({ path: '', root: 'workspace', selectName: '.env' });
+    });
+
+    expect(await screen.findByTestId('file-preview')).toHaveTextContent('.env');
+  });
 });
