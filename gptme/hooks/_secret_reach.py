@@ -1140,13 +1140,24 @@ def find_secret_reach(
                         if path not in seen:
                             seen.add(path)
                             matches.append(path)
-                # Every match is its own share holder: the first large match
-                # must not spend the whole entry budget and leave later matches
-                # with only the one-entry floor. `operands_left` includes this
-                # operand's single share only when it takes one; its matches
-                # replace that share, so the other operands keep one each.
-                matches_left = len(matches)
-                for path in matches:
+                # Every directory match is its own share holder: the first
+                # large match must not spend the whole entry budget and leave
+                # later matches with only the one-entry floor. Plain files are
+                # still checked directly, but do not reserve a scan share.
+                # `operands_left` includes this operand's single share only
+                # when it takes one; its matches replace that share, so the
+                # other operands keep one each.
+                scan_flags = [
+                    recursive
+                    and os.path.isdir(path)
+                    and not any(
+                        fnmatch.fnmatchcase(Path(path).name, pattern)
+                        for pattern in (grep.exclude_dirs if grep else [])
+                    )
+                    for path in matches
+                ]
+                matches_left = sum(scan_flags)
+                for path, scans_path in zip(matches, scan_flags, strict=True):
                     shares_left = (
                         operands_left - (1 if needs_share else 0) + matches_left
                     )
@@ -1158,7 +1169,8 @@ def find_secret_reach(
                         budget=budget,
                         operands_left=shares_left,
                     )
-                    matches_left -= 1
+                    if scans_path:
+                        matches_left -= 1
                     if found is not None:
                         return found
                 # A glob cut short by the listing/name budget is not evidence

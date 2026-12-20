@@ -156,3 +156,43 @@ def test_expanded_literal_directory_matches_share_the_scan_budget(
     )
     found = _find_secret_path_in_cmd("grep -r TOKEN $DIRS")
     assert found is not None and found.endswith("zz.pem")
+
+
+@pytest.mark.parametrize("command", ["grep -r TOKEN $DIRS", "grep -r TOKEN *"])
+def test_harmless_file_matches_do_not_take_scan_shares(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # An operand can match one directory beside many harmless files. The files
+    # are still checked directly, but must not reserve a directory's scan share.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "aaa.txt").write_text("no match\n")
+    (tmp_path / "config" / "zz.pem").write_text("TOKEN=synthetic\n")
+    names = ["config"]
+    for index in range(20):
+        name = f"file{index:02d}.txt"
+        (tmp_path / name).write_text("no match\n")
+        names.append(name)
+    monkeypatch.setenv("DIRS", " ".join(names))
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 16)
+
+    real_scandir = os.scandir
+
+    class OrderedScan:
+        def __init__(self, path):
+            with real_scandir(path) as entries:
+                self.entries = iter(sorted(entries, key=lambda entry: entry.name))
+
+        def __enter__(self):
+            return self.entries
+
+        def __exit__(self, *_args):
+            pass
+
+    monkeypatch.setattr(
+        _secret_reach, "os", SimpleNamespace(**{**vars(os), "scandir": OrderedScan})
+    )
+    found = _find_secret_path_in_cmd(command)
+    assert found is not None and found.endswith("zz.pem")
