@@ -11037,6 +11037,60 @@ to that UI's origin and enable the Compose ``--cors-origin`` command.
    the default) that browsers use, or cookie-authenticated uploads from the UI
    are rejected as cross-origin.
 
+**Serving under a sub-path.** To host the UI at ``https://host.example/chat/``
+next to other things on the same host (dashboard at ``/``, shared wildcard
+certificate and auth), build the UI with its mount point and let the proxy strip
+the prefix:
+
+.. code-block:: bash
+
+    cd webui && VITE_BASE_PATH=/chat/ npm run build
+    GPTME_WEBUI_DIR=$PWD/dist gptme-server
+
+A ``/chat/`` build only works through the proxy: it requests its assets under
+``/chat/``, which the server itself does not serve, so opening
+``http://localhost:5700`` directly shows a blank page.
+
+The build prefixes its assets, icons and worklet with ``/chat/``, and the UI
+discovers its server at ``/chat/api/v2`` on the page's own origin, so no manual
+server setup is needed. The default build (no ``VITE_BASE_PATH``) is mounted at
+``/``, so ``chat.gptme.org``, the bundled server UI, Tauri and the extension are
+unchanged. A relative base cannot work here: a deep link such as
+``/chat/conversation/x`` would resolve ``./assets`` against the wrong directory.
+
+The server sets its auth cookie at ``Path=/api/`` and ``Path=/preview/``. A
+browser would not send those to ``/chat/api/`` or ``/chat/preview/``, so both
+examples rewrite each cookie path onto the mount point (the two scopes stay
+separate).
+
+Caddy:
+
+.. code-block:: text
+
+    host.example {
+        redir /chat /chat/
+        handle_path /chat/* {
+            reverse_proxy 127.0.0.1:5700 {
+                header_down Set-Cookie "(.*)Path=/(api|preview)/" "${1}Path=/chat/${2}/"
+            }
+        }
+    }
+
+nginx (the trailing slashes on ``location`` and ``proxy_pass`` strip the prefix;
+keep the streaming settings from the example above):
+
+.. code-block:: nginx
+
+    location /chat/ {
+        proxy_pass http://127.0.0.1:5700/;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_cookie_path /api/ /chat/api/;
+        proxy_cookie_path /preview/ /chat/preview/;
+    }
+
 **Local-only access.** If you only want the server reachable from the host
 itself (for example, behind a VPN or an SSH tunnel), skip the proxy entirely and
 keep the default loopback bind — open an SSH tunnel from your client with
@@ -22751,7 +22805,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 357,518 source lines · 531,741 test lines · generated 2026-12-20T17:03:43+00:00
+Profile: **monorepo** · 357,569 source lines · 531,851 test lines · generated 2026-12-20T17:50:33+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22806,7 +22860,7 @@ Counts exclude prose and configuration files.
 |---|---:|---:|---:|---|
 | Core | 132,601 | 11,660 | 8% | 2026-12-20 |
 | Tools | 65,920 | 0 | 0% | 2026-12-20 |
-| Web UI | 59,870 | 60,757 | 50% | 2026-12-20 |
+| Web UI | 59,921 | 60,867 | 50% | 2026-12-20 |
 | Eval | 33,256 | 153 | 0% | 2026-12-19 |
 | Server | 29,034 | 0 | 0% | 2026-12-19 |
 | LLM | 17,823 | 0 | 0% | 2026-12-20 |
@@ -22828,7 +22882,7 @@ Counts exclude prose and configuration files.
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
-| 2026-W51 | ccb9daef9d | 357,518 | 531,741 | `gptme/server/api_v2.py` (6,143) |
+| 2026-W51 | 6a07a14dfd | 357,569 | 531,851 | `gptme/server/api_v2.py` (6,143) |
 
 
    :parser: myst_parser.parsers.docutils_

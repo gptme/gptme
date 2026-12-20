@@ -927,6 +927,51 @@ as same-origin. Keep <code class="docutils literal notranslate"><span class="pre
 the default) that browsers use, or cookie-authenticated uploads from the UI
 are rejected as cross-origin.</p>
 </div>
+<p><strong>Serving under a sub-path.</strong> To host the UI at <code class="docutils literal notranslate"><span class="pre">https://host.example/chat/</span></code>
+next to other things on the same host (dashboard at <code class="docutils literal notranslate"><span class="pre">/</span></code>, shared wildcard
+certificate and auth), build the UI with its mount point and let the proxy strip
+the prefix:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">cd</span><span class="w"> </span>webui<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nv">VITE_BASE_PATH</span><span class="o">=</span>/chat/<span class="w"> </span>npm<span class="w"> </span>run<span class="w"> </span>build
+<span class="nv">GPTME_WEBUI_DIR</span><span class="o">=</span><span class="nv">$PWD</span>/dist<span class="w"> </span>gptme-server
+</pre></div>
+</div>
+<p>A <code class="docutils literal notranslate"><span class="pre">/chat/</span></code> build only works through the proxy: it requests its assets under
+<code class="docutils literal notranslate"><span class="pre">/chat/</span></code>, which the server itself does not serve, so opening
+<code class="docutils literal notranslate"><span class="pre">http://localhost:5700</span></code> directly shows a blank page.</p>
+<p>The build prefixes its assets, icons and worklet with <code class="docutils literal notranslate"><span class="pre">/chat/</span></code>, and the UI
+discovers its server at <code class="docutils literal notranslate"><span class="pre">/chat/api/v2</span></code> on the page’s own origin, so no manual
+server setup is needed. The default build (no <code class="docutils literal notranslate"><span class="pre">VITE_BASE_PATH</span></code>) is mounted at
+<code class="docutils literal notranslate"><span class="pre">/</span></code>, so <code class="docutils literal notranslate"><span class="pre">chat.gptme.org</span></code>, the bundled server UI, Tauri and the extension are
+unchanged. A relative base cannot work here: a deep link such as
+<code class="docutils literal notranslate"><span class="pre">/chat/conversation/x</span></code> would resolve <code class="docutils literal notranslate"><span class="pre">./assets</span></code> against the wrong directory.</p>
+<p>The server sets its auth cookie at <code class="docutils literal notranslate"><span class="pre">Path=/api/</span></code> and <code class="docutils literal notranslate"><span class="pre">Path=/preview/</span></code>. A
+browser would not send those to <code class="docutils literal notranslate"><span class="pre">/chat/api/</span></code> or <code class="docutils literal notranslate"><span class="pre">/chat/preview/</span></code>, so both
+examples rewrite each cookie path onto the mount point (the two scopes stay
+separate).</p>
+<p>Caddy:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>host.example {
+    redir /chat /chat/
+    handle_path /chat/* {
+        reverse_proxy 127.0.0.1:5700 {
+            header_down Set-Cookie "(.*)Path=/(api|preview)/" "${1}Path=/chat/${2}/"
+        }
+    }
+}
+</pre></div>
+</div>
+<p>nginx (the trailing slashes on <code class="docutils literal notranslate"><span class="pre">location</span></code> and <code class="docutils literal notranslate"><span class="pre">proxy_pass</span></code> strip the prefix;
+keep the streaming settings from the example above):</p>
+<div class="highlight-nginx notranslate"><div class="highlight"><pre><span></span><span class="k">location</span><span class="w"> </span><span class="s">/chat/</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="kn">proxy_pass</span><span class="w"> </span><span class="s">http://127.0.0.1:5700/</span><span class="p">;</span>
+<span class="w">    </span><span class="kn">proxy_buffering</span><span class="w"> </span><span class="no">off</span><span class="p">;</span>
+<span class="w">    </span><span class="kn">proxy_read_timeout</span><span class="w"> </span><span class="s">3600s</span><span class="p">;</span>
+<span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Host</span><span class="w"> </span><span class="nv">$host</span><span class="p">;</span>
+<span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">X-Forwarded-Proto</span><span class="w"> </span><span class="nv">$scheme</span><span class="p">;</span>
+<span class="w">    </span><span class="kn">proxy_cookie_path</span><span class="w"> </span><span class="s">/api/</span><span class="w"> </span><span class="s">/chat/api/</span><span class="p">;</span>
+<span class="w">    </span><span class="kn">proxy_cookie_path</span><span class="w"> </span><span class="s">/preview/</span><span class="w"> </span><span class="s">/chat/preview/</span><span class="p">;</span>
+<span class="p">}</span>
+</pre></div>
+</div>
 <p><strong>Local-only access.</strong> If you only want the server reachable from the host
 itself (for example, behind a VPN or an SSH tunnel), skip the proxy entirely and
 keep the default loopback bind — open an SSH tunnel from your client with
