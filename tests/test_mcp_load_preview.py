@@ -575,7 +575,13 @@ def test_mask_url_ends_a_credential_value_at_the_next_hash(
     [
         ("https://h/mcp?token?x=SECRET", "https://h/mcp?token?x=***"),
         ("https://h/mcp?api_key?=SECRET", "https://h/mcp?api_key?=***"),
-        ("https://h/mcp?a=1&token?x=SECRET&b=2", "https://h/mcp?a=1&token?x=***&b=2"),
+        # a name may hold several "?" (RFC 3986), not just one
+        ("https://h/mcp?token?a?b=SECRET", "https://h/mcp?token?a?b=***"),
+        ("https://h/mcp?token??=SECRET", "https://h/mcp?token??=***"),
+        (
+            "https://h/mcp?a=1&token?a?b=SECRET&b=2",
+            "https://h/mcp?a=1&token?a?b=***&b=2",
+        ),
         ("https://h/mcp?region?token=SECRET", "https://h/mcp?region?token=***"),
     ],
 )

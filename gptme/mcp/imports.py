@@ -1372,12 +1372,6 @@ def _userinfo_re(slashes: str) -> re.Pattern[str]:
 
 _URL_USERINFO_RE = _userinfo_re("/")
 _URL_SPECIAL_USERINFO_RE = _userinfo_re("/\\\\")
-# the name may hold ONE "?" ("?token?x=" is the key "token?x"); more made a run of
-# "?" quadratic. The value stops before a "?" that starts another parameter and may
-# be empty, so "?token=?part=X" is still masked by name to the next "&"/"#"
-_URL_PARAM_RE = re.compile(
-    r"([?&#])((?:[^=?&#]*\?)?[^=?&#]*)=((?:[^?&#]|\?(?![^=?&#]*=))*)"
-)
 # signature and OAuth code parameters: whole names only ("zipcode" stays visible)
 _URL_SECRET_PARAMS = frozenset({"sig", "code"})
 
@@ -1390,37 +1384,43 @@ def _mask(value: str) -> str:
 def _mask_url_params(url: str) -> str:
     """Mask credential-named query and fragment values.
 
-    ``_URL_PARAM_RE`` stops a value at a ``?`` that begins another parameter, so
-    a credential after an earlier parameter with a value is still examined. A
-    credential value, however, may itself contain ``?`` and ``=`` (RFC 3986), so
-    once the name is a credential the value runs to the next hard separator
-    (``&``/``#``) instead.
+    A parameter name runs from a ``?``/``&``/``#`` to the next ``=`` and may
+    itself hold any number of ``?`` (RFC 3986), so the segments are scanned
+    directly: a regex name class that spanned a run of ``?`` backtracked over
+    it at every start. A credential value may hold ``?`` and ``=`` too, so once
+    the name is a credential the value runs to the next hard separator
+    (``&``/``#``).
     """
     out: list[str] = []
     last = 0
-    pos = 0
-    # next "#", advanced only once passed: a find per match rescans the URL
-    hash_at = url.find("#")
-    while m := _URL_PARAM_RE.search(url, pos):
-        if 0 <= hash_at < m.start(3):
-            hash_at = url.find("#", m.start(3))
-        name = unquote(m[2])
+    i = 0
+    n = len(url)
+    while i < n:
+        if url[i] not in "?&#":
+            i += 1
+            continue
+        eq = i + 1
+        while eq < n and url[eq] not in "=&#":
+            eq += 1
+        if eq >= n or url[eq] != "=":
+            i = eq  # no "name=value" here: skip the whole segment
+            continue
+        name = unquote(url[i + 1 : eq])
         # a hash route puts its own "?" before the name: "#/cb?code="
         if (
             _CREDENTIAL_NAME_RE.search(name)
             or name.rpartition("?")[2].lower() in _URL_SECRET_PARAMS
         ):
             # the next "#" ends the value, even a second one ("#/a?token=X#tail")
-            end = hash_at if hash_at != -1 else len(url)
-            amp = url.find("&", m.start(3), end)  # bounded: linear overall
-            if amp != -1:
-                end = amp
-            out.append(url[last : m.start(3)])
-            out.append(_mask(url[m.start(3) : end]))
-            last = pos = end
+            end = eq + 1
+            while end < n and url[end] not in "&#":
+                end += 1
+            out.append(url[last : eq + 1])
+            out.append(_mask(url[eq + 1 : end]))
+            last = i = end
         else:
             # keep scanning inside the value: a "?" may start another parameter
-            pos = m.start(3)
+            i = eq
     out.append(url[last:])
     return "".join(out)
 
