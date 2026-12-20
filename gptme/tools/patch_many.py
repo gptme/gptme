@@ -88,6 +88,60 @@ def _resolve_path(raw_path: str, *, resolve_symlinks: bool = True) -> Path:
     return path if resolve_symlinks else path_display.absolute()
 
 
+_SIMPLE_OPENER_RE = re.compile(r"<<<<<<< ORIGINAL(?:\r\n|\n)")
+
+
+def _split_simple_patch_blocks(content: str) -> list[str]:
+    """Split simple-format hunks on openers outside a hunk body.
+
+    An LF-framed hunk may contain a literal line ``<<<<<<< ORIGINAL\\r`` in
+    UPDATED (for example a CRLF conflict-marker fixture). Scanning to the
+    closing marker first keeps that line inside its hunk instead of treating it
+    as the start of another block.
+    """
+    blocks: list[str] = []
+    pos = 0
+    length = len(content)
+    while pos < length:
+        while pos < length and content[pos].isspace():
+            pos += 1
+        if pos >= length:
+            break
+        opener = _SIMPLE_OPENER_RE.match(content, pos)
+        if opener is None:
+            blocks.append(content[pos:])
+            break
+
+        block_start = pos
+        pos = opener.end()
+        first_line = True
+        saw_divider = False
+        block_end: int | None = None
+        while pos < length:
+            line_end = content.find("\n", pos)
+            next_pos = length if line_end == -1 else line_end + 1
+            raw_line = content[pos:next_pos].removesuffix("\n")
+            bare_line = raw_line.removesuffix("\r")
+            if first_line:
+                # DIVIDER includes its leading newline, which the opener
+                # already consumed, so a marker-like first line is content.
+                first_line = False
+            elif not saw_divider:
+                if bare_line == "=======":
+                    saw_divider = True
+            elif bare_line.startswith(">>>>>>> UPDATED"):
+                block_end = pos + len(">>>>>>> UPDATED")
+                break
+            pos = next_pos
+
+        if block_end is None:
+            blocks.append(content[block_start:])
+            break
+        blocks.append(content[block_start:block_end])
+        pos = block_end
+    return blocks
+
+
 def _parse_patches_from_content(
     content: str, paths: list[Path]
 ) -> list[tuple[Path, str]]:
@@ -96,7 +150,7 @@ def _parse_patches_from_content(
     # Parse blocks separately so CRLF framing in one block does not collapse a
     # trailing content CR in an LF-framed sibling block.
     patches: list[str] = []
-    for block in re.split(r"(?=<<<<<<< ORIGINAL\r?\n)", content):
+    for block in _split_simple_patch_blocks(content):
         if not block.strip():
             continue
         try:

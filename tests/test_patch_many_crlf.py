@@ -152,6 +152,22 @@ def test_a_mixed_lf_and_crlf_simple_payload_preserves_each_block(tmp_path):
     assert second.read_bytes() == b"new\n"
 
 
+def test_a_crlf_opener_line_inside_an_lf_updated_body_stays_literal(tmp_path):
+    # LF-framed hunks keep a trailing CR as content, so a line spelling
+    # "<<<<<<< ORIGINAL\r" inside UPDATED is not the start of a new block.
+    target = tmp_path / "fixture.txt"
+    target.write_bytes(b"old\n")
+    patch = (
+        "<<<<<<< ORIGINAL\nold\n=======\n"
+        "first\n<<<<<<< ORIGINAL\r\nsecond\n>>>>>>> UPDATED\n"
+    )
+
+    messages = list(execute_patch_many(patch, [str(target)], None))
+
+    assert "atomically" in messages[0].content.lower(), messages
+    assert target.read_bytes() == b"first\n<<<<<<< ORIGINAL\nsecond\n"
+
+
 @pytest.mark.parametrize("patch_text", [PATCH, as_crlf(PATCH)])
 def test_a_crlf_filename_survives_confirmation_parsing(patch_text):
     # POSIX filenames may contain CRLF. Serialized confirmation headers keep
