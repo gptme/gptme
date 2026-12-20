@@ -668,8 +668,17 @@ def _mask_credential_value(value: str) -> str:
 _WORD_BREAKS = frozenset(" \t\r\n'\"`=:,;|&()<>")
 
 
+# java options whose operand is a file, never a URL
+_PATH_OPTION_RE = re.compile(r"-(?:javaagent|agentpath|Xbootclasspath(?:/[ap])?):")
+# the longest of them: "-Xbootclasspath/a:"
+_PATH_OPTION_LEN = 18
+
+
 def _is_inside_path(text: str, start: int) -> bool:
-    """True if ``text[start:]`` continues a path: "./https://x@h/a.sh"."""
+    """True if ``text[start:]`` is part of a path: "./https://x@h/a.sh"."""
+    before = text[max(0, start - _PATH_OPTION_LEN) : start]
+    if any(m.end() == len(before) for m in _PATH_OPTION_RE.finditer(before)):
+        return True
     while start and text[start - 1] not in _WORD_BREAKS:
         start -= 1
         if text[start] in "/\\":

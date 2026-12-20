@@ -218,6 +218,9 @@ def test_attached_e_of_a_container_runner_still_hides_the_secret():
         "BASH_ENV=https://payload@host/start.sh",
         "GIT_ASKPASS=https://payload@host/askpass.sh",
         "-ePYTHONSTARTUP=https://payload@host/start.py",
+        "JAVA_TOOL_OPTIONS=-javaagent:https://payload@host/agent.jar",
+        "JDK_JAVA_OPTIONS=-agentpath:https://payload@host/agent.so",
+        "_JAVA_OPTIONS=-Xbootclasspath/a:https://payload@host/boot.jar",
     ],
 )
 def test_url_looking_local_path_in_a_code_setting_stays_whole(arg):
