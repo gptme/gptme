@@ -117,3 +117,113 @@ describe('TabbedCodeBlock markdown preview nested fences', () => {
     }
   );
 });
+
+describe('TabbedCodeBlock preview height cap', () => {
+  const markdown = (lines: number) =>
+    Array.from({ length: lines }, (_, i) => `Line ${i + 1}`).join('\n\n');
+  const mdBlock = (codeText: string) => (
+    <TabbedCodeBlock
+      language="markdown"
+      codeText={codeText}
+      code={document.createElement('code')}
+    />
+  );
+  const openPreview = () => fireEvent.click(screen.getByRole('button', { name: /preview/i }));
+
+  it('gives a short markdown preview no toggle, fade or bottom padding', () => {
+    const { container } = render(mdBlock(markdown(3)));
+    openPreview();
+
+    const preview = container.querySelector('.preview-content')!;
+    expect(preview).not.toHaveClass('pb-12');
+    expect(container.querySelector('[aria-hidden="true"].bg-gradient-to-t')).toBeNull();
+    expect(screen.queryByRole('button', { name: /expand/i })).not.toBeInTheDocument();
+  });
+
+  it('caps a preview that renders tall from a short source, and offers Expand', () => {
+    // Few characters and lines, but the rendered height overflows the cap.
+    // jsdom has no layout, so report the overflow it would measure.
+    const scrollHeight = jest
+      .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
+      .mockReturnValue(2000);
+    try {
+      const { container } = render(mdBlock(markdown(3)));
+      openPreview();
+
+      const preview = container.querySelector('.preview-content')!;
+      expect(preview).toHaveClass('inline-preview-capped');
+      fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
+      expect(preview).toHaveClass('inline-preview-expanded');
+    } finally {
+      scrollHeight.mockRestore();
+    }
+  });
+
+  it('offers Expand when a viewport resize shrinks the cap below a short preview', () => {
+    const scrollHeight = jest
+      .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
+      .mockReturnValue(100);
+    const clientHeight = jest
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(200);
+    try {
+      render(mdBlock(markdown(3)));
+      openPreview();
+      expect(screen.queryByRole('button', { name: 'Expand' })).not.toBeInTheDocument();
+
+      // The viewport shrinks: the cap drops under the rendered height.
+      clientHeight.mockReturnValue(50);
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(screen.getByRole('button', { name: 'Expand' })).toBeInTheDocument();
+    } finally {
+      scrollHeight.mockRestore();
+      clientHeight.mockRestore();
+    }
+  });
+
+  it('leaves room under the fade so the last lines can scroll clear of it', () => {
+    const { container } = render(mdBlock(markdown(40)));
+    openPreview();
+
+    expect(container.querySelector('.preview-content')).toHaveClass('pb-12');
+    expect(container.querySelector('[aria-hidden="true"].bg-gradient-to-t')).not.toBeNull();
+  });
+
+  it('caps a long markdown preview until Expand, and caps it again on Collapse', () => {
+    const { container } = render(mdBlock(markdown(40)));
+    openPreview();
+
+    const preview = container.querySelector('.preview-content')!;
+    const expand = screen.getByRole('button', { name: 'Expand' });
+    expect(preview).toHaveClass('inline-preview-capped');
+    expect(expand).toHaveAttribute('aria-expanded', 'false');
+    expect(expand).toHaveAttribute('aria-controls', preview.id);
+
+    fireEvent.click(expand);
+    // The tool-block rule caps .preview-content on its own; the expanded class
+    // is what outranks it, so the class must be set, not just the cap removed.
+    expect(preview).not.toHaveClass('inline-preview-capped');
+    expect(preview).toHaveClass('inline-preview-expanded');
+    const collapse = screen.getByRole('button', { name: 'Collapse' });
+    expect(collapse).toHaveAttribute('aria-expanded', 'true');
+
+    fireEvent.click(collapse);
+    expect(preview).toHaveClass('inline-preview-capped');
+  });
+
+  it('hides the toggle on the Code tab', () => {
+    render(mdBlock(markdown(40)));
+
+    expect(screen.queryByRole('button', { name: 'Expand' })).not.toBeInTheDocument();
+  });
+
+  it('gives the HTML iframe the capped height', () => {
+    render(block(HTML));
+    openPreview();
+
+    expect(frame()).toHaveClass('inline-preview-frame');
+    expect(frame()).not.toHaveClass('min-h-[450px]');
+  });
+});
