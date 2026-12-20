@@ -1,8 +1,8 @@
 """Voice transcript turns, including the voice agent's own tool calls.
 
 A live voice call posts its speech turns and, as ``system`` turns, the realtime
-model's tool calls. The server builds a tool call's text from validated fields,
-so a voice turn never carries free-form system content.
+model's tool calls. The server builds a tool call's text from validated fields;
+free-form argument previews stay in metadata, not model-visible system content.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ TOOL_ARGS_CHARS = 200
 
 
 def voice_tool_call(tool_call: object) -> tuple[str, dict] | None:
-    """Text and kept fields for a tool call: name, status, duration, args preview."""
+    """Build status text and kept fields, including a metadata-only args preview."""
     if not isinstance(tool_call, dict):
         return None
     name = tool_call.get("name")
@@ -51,7 +51,6 @@ def voice_tool_call(tool_call: object) -> tuple[str, dict] | None:
         if len(preview) > TOOL_ARGS_CHARS:
             preview = preview[: TOOL_ARGS_CHARS - 1] + "…"
         kept["arguments"] = preview
-        text += f"\nArguments: {preview}"
     at = tool_call.get("at")
     if isinstance(at, str) and len(at) <= 64:
         kept["at"] = at

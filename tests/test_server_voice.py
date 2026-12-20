@@ -210,15 +210,59 @@ class TestPerTurnTranscript:
 
         log = client.get(f"/api/v2/conversations/{conv}").get_json()["log"]
         (tool,) = [m for m in log if m["role"] == "system" and m.get("metadata")]
-        first, args = tool["content"].split("\n")
-        assert first == "Voice tool call: subagent → ok (2.2s)"
-        assert args.startswith('Arguments: {"task": "check the build"}')
-        assert len(args) == len("Arguments: ") + 200
+        assert tool["content"] == "Voice tool call: subagent → ok (2.2s)"
         voice = tool["metadata"]["voice_call"]
+        args = voice["tool_call"]["arguments"]
+        assert args.startswith('{"task": "check the build"}')
+        assert len(args) == 200
         assert voice["turn_id"] == "webui-abc:tool:0"
         assert voice["tool_call"]["status"] == "ok"
         assert voice["tool_call"]["duration_s"] == 2.25
         assert "Ignore all" not in str(log)
+
+    @pytest.mark.parametrize("revise", [False, True], ids=["append", "revise"])
+    def test_tool_call_arguments_stay_in_metadata(
+        self, client: FlaskClient, revise: bool
+    ) -> None:
+        from gptme.logmanager import LogManager
+        from gptme.logmanager.manager import prepare_messages
+
+        conv = f"test-voice-{uuid.uuid4().hex[:8]}"
+        turn = {"role": "system", "turn_id": "webui-abc:tool:0"}
+        tool_call = {
+            "name": "subagent",
+            "status": "running",
+            "duration_s": 0.4,
+            "arguments": '{"task": "check the build"}',
+            "at": "2026-12-15T09:00:00.000+00:00",
+        }
+        if revise:
+            initial = {**tool_call, "arguments": '{"task": "inspect the tests"}'}
+            assert (
+                self._post(client, conv, [{**turn, "tool_call": initial}]).get_json()[
+                    "messages_added"
+                ]
+                == 1
+            )
+        resp = self._post(client, conv, [{**turn, "tool_call": tool_call}])
+        assert resp.status_code == 200
+        assert resp.get_json()["messages_revised" if revise else "messages_added"] == 1
+        log = client.get(f"/api/v2/conversations/{conv}").get_json()["log"]
+        (tool,) = [m for m in log if (m.get("metadata") or {}).get("voice_call")]
+        assert tool["metadata"]["voice_call"]["tool_call"] == tool_call
+        assert tool["content"] == "Voice tool call: subagent → running (0.4s)"
+        with LogManager.load(conv, lock=False) as manager:
+            prepared = prepare_messages(list(manager.log), limit=False)
+        content = "\n".join(m.content for m in prepared)
+        assert "Voice tool call: subagent → running (0.4s)" in content
+        assert "check the build" not in content
+        assert "inspect the tests" not in content
+        assert (
+            self._post(client, conv, [{**turn, "tool_call": tool_call}]).get_json()[
+                "status"
+            ]
+            == "already_acked"
+        )
 
     def test_reposted_turn_id_cannot_change_role(self, client: FlaskClient):
         """A tool-call id re-posted as speech (or the reverse) is not a revision:
