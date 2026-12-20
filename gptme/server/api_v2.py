@@ -24,7 +24,7 @@ from concurrent.futures import wait as futures_wait
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from itertools import islice
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Literal, cast, get_args
 
 import flask
@@ -2687,9 +2687,17 @@ def _validate_chat_config_types(chat: dict) -> str | None:
         return "'config.chat.tools' must be a list of strings"
     workspace = chat.get("workspace")
     if workspace is not None and (
-        not isinstance(workspace, str) or "\x00" in workspace or len(workspace) > 4096
+        not isinstance(workspace, str)
+        or "\x00" in workspace
+        or len(workspace) > 4096
+        # A component over NAME_MAX makes every later stat() raise ENAMETOOLONG,
+        # which Path.exists() does not swallow, so prompt building 500s.
+        or any(
+            len(part.encode(errors="surrogatepass")) > 255
+            for part in PurePath(workspace).parts
+        )
     ):
-        return "'config.chat.workspace' must be a path string (max 4096 chars)"
+        return "'config.chat.workspace' must be a path string (max 4096 chars, 255 bytes per component)"
     return None
 
 

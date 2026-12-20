@@ -24,6 +24,8 @@ from flask.testing import FlaskClient  # fmt: skip
         {"workspace": 5},
         {"workspace": "x" * 5000},
         {"workspace": "a\u0000b"},
+        {"workspace": "/tmp/" + "w" * 256},
+        {"workspace": "/tmp/" + "\u00e9" * 128 + "/sub"},
     ],
     ids=lambda c: next(iter(c)) + "=" + type(next(iter(c.values()))).__name__,
 )
