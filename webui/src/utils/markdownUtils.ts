@@ -50,10 +50,11 @@ marked.use(
  * This function widens outer fences (e.g. ``` → ````) so inner fences
  * are treated as content, not fence boundaries.
  *
- * Used in TWO rendering paths:
+ * Used in these rendering paths:
  * - `parseMarkdownContent()` below (marked-based, used for non-chat rendering)
  * - `ChatMessage.tsx` (smd-based, the main chat message renderer)
- * Both must call this before feeding content to their parser.
+ * - `TabbedCodeBlock.tsx` and `MarkdownPreviewTabs.tsx` (smd-based Preview tabs)
+ * Each must call this before feeding content to its parser.
  */
 export function processNestedCodeBlocks(content: string) {
   const lines = content.split('\n');
