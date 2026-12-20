@@ -10,11 +10,16 @@ from pathlib import Path
 import pytest
 
 from gptme.cli.cmd_resume import _last_reasoning, _user_message
+from gptme.lessons.skill_events import EVENTS_FILENAME, read_skill_events
 from gptme.logmanager.manager import Log, _disk_snapshot, _MergedSnapshot
 from gptme.prompt_queue import (
     _write_parked_lines,
     drain_prompt_queue,
     get_prompt_queue_path,
+)
+from gptme.util.context_savings import (
+    CONTEXT_SAVINGS_FILENAME,
+    summarize_context_savings,
 )
 
 separators = pytest.mark.parametrize(
@@ -86,3 +91,35 @@ def test_resume_readers(tmp_path, sep):
 
     assert _user_message(tmp_path) == f"first{sep}second"
     assert _last_reasoning(tmp_path) == f"third{sep}fourth"
+
+
+@separators
+def test_read_skill_events(tmp_path, sep):
+    _write(
+        tmp_path / EVENTS_FILENAME,
+        _row(
+            invocation_id="inv-1",
+            session_id="sess-1",
+            skill_name=f"skill{sep}name",
+            skill_path=f"/skills/a{sep}b",
+            surface="cli",
+            phase="started",
+            timestamp="2026-01-01T00:00:00+00:00",
+        ),
+    )
+
+    events = read_skill_events(tmp_path)
+    assert [e.skill_name for e in events] == [f"skill{sep}name"]
+
+
+@separators
+def test_summarize_context_savings(tmp_path, sep):
+    _write(
+        tmp_path / CONTEXT_SAVINGS_FILENAME,
+        _row(source=f"shell{sep}tool", saved_tokens=42),
+    )
+
+    summary = summarize_context_savings(tmp_path)
+    assert summary.entries == 1
+    assert summary.total_saved_tokens == 42
+    assert summary.saved_tokens_by_source == {f"shell{sep}tool": 42}
