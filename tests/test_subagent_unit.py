@@ -1887,6 +1887,74 @@ class TestSubagentCancel:
         sem.release()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("choices", "expected"),
+    [
+        ([("yes", "allow_once"), ("no", "reject_once")], "no"),
+        ([("never", "reject_always"), ("deny", "reject_once")], "deny"),
+        ([("same", "allow_once"), ("same", "reject_once")], None),
+        ([("yes", "allow_always"), ("never", "reject_always")], None),
+        ([], None),
+    ],
+)
+async def test_acp_permission_declines_only_this_request(
+    choices: list[tuple[str, str]], expected: str | None
+) -> None:
+    schema = pytest.importorskip("acp.schema")
+    handler = subagent_api._AcpSubagentHandler()
+    handler.active_session = "active"
+    options = [
+        schema.PermissionOption(option_id=key, name=key, kind=kind)
+        for key, kind in choices
+    ]
+    response = await handler.request_permission("active", options, MagicMock())
+    assert handler.denied
+    if expected is None:
+        assert response.outcome.outcome == "cancelled"
+    else:
+        assert response.outcome.outcome == "selected"
+        assert response.outcome.option_id == expected
+
+
+def test_acp_permission_denial_preserves_recovered_json(tmp_path, monkeypatch, caplog):
+    from unittest.mock import AsyncMock
+
+    schema = pytest.importorskip("acp.schema")
+
+    def client_factory(**kwargs):
+        handler = kwargs["client_factory"]()
+
+        async def prompt(session_id, message):
+            await handler.request_permission(session_id, [], MagicMock())
+            await handler.session_update(
+                session_id,
+                schema.AgentMessageChunk(
+                    content=schema.TextContentBlock(type="text", text='{"score": 99}')
+                ),
+            )
+            return schema.PromptResponse(stop_reason="end_turn")
+
+        client = AsyncMock()
+        client.__aenter__.return_value = client
+        client.new_session.return_value = "session"
+        client.prompt = prompt
+        return client
+
+    monkeypatch.setattr("gptme.acp.client.GptmeAcpClient", client_factory)
+    subagent(
+        "acp-json",
+        "score",
+        use_acp=True,
+        workdir=tmp_path,
+        output_schema={"score": "integer"},
+    )
+    result = subagent_api.subagent_wait("acp-json", timeout=10)
+    assert result["status"] == "success", result
+    assert result["result"] == {"score": 99}
+    assert "ACP permission denied" in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # Completed subagent continuation tests
 # ---------------------------------------------------------------------------

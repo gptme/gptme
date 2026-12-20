@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { StepPanel, countLines } from '../StepPanel';
+import { StepPanel, countLines, previewLanguageForToolBlock } from '../StepPanel';
 import { conversations$ } from '@/stores/conversations';
 import {
   openStepInPanel,
@@ -93,6 +93,63 @@ describe('StepPanel', () => {
     );
     await user.click(screen.getByRole('button', { name: 'Copy output' }));
     expect(writeText).toHaveBeenCalledWith(text);
+  });
+
+  it('previews a saved HTML file instead of showing only its source (gptme/gptme#6581)', () => {
+    selectedToolBlock$.set({
+      conversationId: 'c1',
+      blockIndex: 0,
+      lang: 'save game_of_life.html',
+      text: '<h1>Life</h1>',
+    });
+    render(<StepPanel conversationId="c1" />);
+
+    expect(screen.getByRole('tab', { name: /preview/i })).toHaveAttribute('aria-selected', 'true');
+    const frame = screen.getByTitle('HTML Preview');
+    expect(frame.getAttribute('sandbox')).toBe('');
+    expect(frame.getAttribute('srcdoc')).toContain('<h1>Life</h1>');
+  });
+
+  it('resets to the Preview tab when switching to another previewable tool block', async () => {
+    const user = userEvent.setup({ skipHover: true });
+    selectedToolBlock$.set({
+      conversationId: 'c1',
+      messageIndex: 1,
+      blockIndex: -1,
+      lang: 'markdown',
+      text: '# First doc',
+    });
+    render(<StepPanel conversationId="c1" />);
+
+    await user.click(screen.getByRole('tab', { name: /code/i }));
+    expect(screen.getByRole('tab', { name: /code/i })).toHaveAttribute('aria-selected', 'true');
+
+    act(() => {
+      selectedToolBlock$.set({
+        conversationId: 'c1',
+        messageIndex: 1,
+        blockIndex: -1,
+        lang: 'markdown',
+        text: '# Second doc',
+      });
+    });
+
+    expect(screen.getByRole('tab', { name: /preview/i })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: /code/i })).toHaveAttribute('aria-selected', 'false');
+  });
+
+  it.each([
+    ['save report.md', 'md'],
+    ['save page.HTML', 'HTML'],
+    ['markdown', 'markdown'],
+    ['html', 'html'],
+    ['patch page.html', null],
+    ['append notes.md', null],
+    ['save script.py', null],
+    ['result', null],
+    ['tool-call read', null],
+  ])('previewLanguageForToolBlock(%j) is %j', (lang, expected) => {
+    expect(previewLanguageForToolBlock(lang)).toBe(expected);
   });
 
   it('shows an empty state when nothing is selected', () => {

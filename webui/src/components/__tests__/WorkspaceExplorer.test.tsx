@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { WorkspaceExplorer } from '../workspace/WorkspaceExplorer';
 import type { FileType } from '@/types/workspace';
+import { workspaceNavigateTo$ } from '@/stores/workspaceExplorer';
 
 const mockListWorkspace = jest.fn();
 
@@ -15,7 +16,7 @@ jest.mock('@/contexts/ApiContext', () => ({
 }));
 
 jest.mock('../workspace/FilePreview', () => ({
-  FilePreview: () => <div data-testid="file-preview" />,
+  FilePreview: ({ file }: { file: FileType }) => <div data-testid="file-preview">{file.name}</div>,
 }));
 
 function deferred<T>() {
@@ -95,5 +96,134 @@ describe('WorkspaceExplorer request ownership', () => {
 
     await waitFor(() => expect(screen.getByText('attachment.txt')).toBeInTheDocument());
     expect(screen.queryByText('stale workspace failure')).not.toBeInTheDocument();
+  });
+});
+
+describe('WorkspaceExplorer external navigation', () => {
+  beforeEach(() => {
+    mockListWorkspace.mockReset();
+    workspaceNavigateTo$.set(null);
+  });
+
+  it('selects the requested file after listing its directory', async () => {
+    mockListWorkspace.mockImplementation(async (_id: string, path: string) =>
+      path === 'docs' ? [file('other.md'), file('report.md')] : [file('root.txt')]
+    );
+    render(<WorkspaceExplorer conversationId="conv-1" />);
+    expect(await screen.findByText('root.txt')).toBeInTheDocument();
+
+    act(() => {
+      workspaceNavigateTo$.set({ path: 'docs', root: 'workspace', selectName: 'report.md' });
+    });
+
+    expect(await screen.findByTestId('file-preview')).toHaveTextContent('report.md');
+    expect(screen.queryByText('Select a file to preview')).not.toBeInTheDocument();
+  });
+
+  it('selects the requested file when its directory is already listed', async () => {
+    mockListWorkspace.mockResolvedValue([file('a.md'), file('b.md')]);
+    render(<WorkspaceExplorer conversationId="conv-1" />);
+    expect(await screen.findByText('b.md')).toBeInTheDocument();
+
+    act(() => {
+      workspaceNavigateTo$.set({ path: '', root: 'workspace', selectName: 'b.md' });
+    });
+
+    expect(await screen.findByTestId('file-preview')).toHaveTextContent('b.md');
+  });
+
+  it('shows no preview when the requested file is not in the listing', async () => {
+    mockListWorkspace.mockImplementation(async (_id: string, path: string) =>
+      path === 'docs' ? [file('other.md')] : [file('root.txt')]
+    );
+    render(<WorkspaceExplorer conversationId="conv-1" />);
+    expect(await screen.findByText('root.txt')).toBeInTheDocument();
+
+    act(() => {
+      workspaceNavigateTo$.set({ path: 'docs', root: 'workspace', selectName: 'gone.md' });
+    });
+
+    expect(await screen.findByText('other.md')).toBeInTheDocument();
+    expect(screen.queryByTestId('file-preview')).not.toBeInTheDocument();
+    expect(screen.getByText('Select a file to preview')).toBeInTheDocument();
+  });
+
+  it('does not apply a pending selection after the user navigates elsewhere', async () => {
+    const docs = deferred<FileType[]>();
+    mockListWorkspace.mockImplementation((_id: string, path: string) =>
+      path === 'docs' ? docs.promise : Promise.resolve([file('report.md')])
+    );
+    render(<WorkspaceExplorer conversationId="conv-1" />);
+    expect(await screen.findByText('report.md')).toBeInTheDocument();
+
+    act(() => {
+      workspaceNavigateTo$.set({ path: 'docs', root: 'workspace', selectName: 'report.md' });
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Attachments' }));
+
+    expect(await screen.findByText('report.md')).toBeInTheDocument();
+    await act(async () => docs.resolve([file('report.md')]));
+    expect(screen.queryByTestId('file-preview')).not.toBeInTheDocument();
+  });
+
+  it('relists an already shown directory to select a file written since', async () => {
+    mockListWorkspace
+      .mockResolvedValueOnce([file('old.md')])
+      .mockResolvedValue([file('old.md'), file('new.md')]);
+    render(<WorkspaceExplorer conversationId="conv-1" />);
+    expect(await screen.findByText('old.md')).toBeInTheDocument();
+
+    act(() => {
+      workspaceNavigateTo$.set({ path: '', root: 'workspace', selectName: 'new.md' });
+    });
+
+    expect(await screen.findByTestId('file-preview')).toHaveTextContent('new.md');
+  });
+
+  it('retries a failed listing when navigating to the same directory', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockListWorkspace
+      .mockRejectedValueOnce(new Error('listing failed'))
+      .mockResolvedValue([file('report.md')]);
+    render(<WorkspaceExplorer conversationId="conv-1" />);
+    expect(await screen.findByText('listing failed')).toBeInTheDocument();
+
+    act(() => {
+      workspaceNavigateTo$.set({ path: '', root: 'workspace', selectName: 'report.md' });
+    });
+
+    expect(await screen.findByTestId('file-preview')).toHaveTextContent('report.md');
+    expect(screen.queryByText('listing failed')).not.toBeInTheDocument();
+  });
+
+  it('does not carry a pending selection into another conversation', async () => {
+    const docs = deferred<FileType[]>();
+    mockListWorkspace.mockImplementation((id: string, path: string) =>
+      id === 'conv-1' && path === 'docs' ? docs.promise : Promise.resolve([file('report.md')])
+    );
+    const { rerender } = render(<WorkspaceExplorer conversationId="conv-1" />);
+    expect(await screen.findByText('report.md')).toBeInTheDocument();
+
+    act(() => {
+      workspaceNavigateTo$.set({ path: 'docs', root: 'workspace', selectName: 'report.md' });
+    });
+    rerender(<WorkspaceExplorer conversationId="conv-2" />);
+
+    expect(await screen.findByText('report.md')).toBeInTheDocument();
+    expect(screen.queryByTestId('file-preview')).not.toBeInTheDocument();
+  });
+
+  it('shows hidden files to select a requested dotfile', async () => {
+    mockListWorkspace.mockImplementation(async (_id: string, _path: string, showHidden: boolean) =>
+      showHidden ? [file('.env'), file('a.md')] : [file('a.md')]
+    );
+    render(<WorkspaceExplorer conversationId="conv-1" />);
+    expect(await screen.findByText('a.md')).toBeInTheDocument();
+
+    act(() => {
+      workspaceNavigateTo$.set({ path: '', root: 'workspace', selectName: '.env' });
+    });
+
+    expect(await screen.findByTestId('file-preview')).toHaveTextContent('.env');
   });
 });

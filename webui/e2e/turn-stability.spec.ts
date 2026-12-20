@@ -1046,7 +1046,7 @@ test('rendered result preview stays inside a bounded pane', async ({ page }, tes
   const opened = await disclosureStep(page, 'output-open', () =>
     summary.click({ modifiers: ['Shift'] })
   );
-  const previewTab = page.locator('[data-message-index="1"]').getByRole('button', {
+  const previewTab = page.locator('[data-message-index="1"]').getByRole('tab', {
     name: /Preview/,
   });
   const preview = await disclosureStep(page, 'preview', () => previewTab.click());

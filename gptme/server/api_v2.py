@@ -1243,8 +1243,6 @@ def _parse_mcp_request(body: dict, current: MCPConfig) -> MCPConfig:
             for srv in data["servers"]
         ]
     mcp = MCPConfig.from_dict(data)
-    if not isinstance(mcp.enabled, bool) or not isinstance(mcp.auto_start, bool):
-        raise ValueError("enabled and auto_start must be booleans")
     on_disk = {srv.name: srv for srv in current.servers}
     seen: set[str] = set()
     for srv in mcp.servers:

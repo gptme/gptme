@@ -38,6 +38,17 @@ _RESULT_STUBS_PREFIX = (
     "Tool results dropped from the active context remain in the lossless master log."
 )
 
+_RESULT_STUBS_RECALL = "Recall one by its stable ID:"
+_RESULT_STUBS_NO_RECALL = (
+    "The recall tool is not loaded. Ask the user to enable it with "
+    "/tools load recall before requesting saved output."
+)
+_LEGACY_RESULT_STUBS_RE = re.compile(
+    rf"{re.escape(_RESULT_STUBS_PREFIX)} "
+    rf"(?:{re.escape(_RESULT_STUBS_RECALL)}|{re.escape(_RESULT_STUBS_NO_RECALL)})"
+    r"(?:\n\[result #\d+, [\d,]+ tokens\](?: — recall_result\(\d+\))?)+\s*"
+)
+
 # Intro line of a compacted view. It precedes the checkpoint message, so a
 # later re-compaction can recognise the earlier checkpoint in the log.
 _CHECKPOINT_INTRO_PREFIX = "Previous conversation resumed from"
@@ -102,7 +113,11 @@ the structured checkpoint and no further tool calls.
 
 
 def _checkpoint_fits(messages: list[Message], model: Any) -> bool:
-    """Request fit is independent of the operator's compaction trigger budget."""
+    """Request fit is independent of the operator's compaction trigger budget.
+
+    Must never accept more than ``get_request_input_limit`` allows, or
+    ``limit_log`` would trim the history before the checkpoint sees it.
+    """
     from ...config import get_config
 
     cfg = get_config()
@@ -570,7 +585,13 @@ def _is_result_stubs_message(msg: Message) -> bool:
         return False
     if msg.metadata and msg.metadata.get("result_stubs"):
         return True
-    return msg.content.startswith(_RESULT_STUBS_PREFIX)
+    # Views written before catalogs were tagged. Match the whole generated
+    # shape, not the first sentence: tool output can quote that sentence. A
+    # message with a call_id is always a tool result, and dropping it would
+    # orphan its call.
+    return (
+        not msg.call_id and _LEGACY_RESULT_STUBS_RE.fullmatch(msg.content) is not None
+    )
 
 
 def _is_compaction_artifact(msg: Message) -> bool:
@@ -1050,14 +1071,9 @@ def _build_dropped_result_stubs(
 
     if not lines:
         return None
-    instructions = (
-        "Recall one by its stable ID:"
-        if recall_available
-        else "The recall tool is not loaded. Ask the user to enable it with "
-        "/tools load recall before requesting saved output."
-    )
+    instructions = _RESULT_STUBS_RECALL if recall_available else _RESULT_STUBS_NO_RECALL
     content = f"{_RESULT_STUBS_PREFIX} {instructions}\n" + "\n".join(lines)
-    return Message("system", content)
+    return Message("system", content, metadata=MessageMetadata(result_stubs=True))
 
 
 _TRUNCATION_MARK = "\n\n[... middle truncated to fit context budget ...]\n\n"

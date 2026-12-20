@@ -13,7 +13,7 @@ import tomlkit
 
 from ..util import path_with_tilde
 from ._plugins_migration import warn_legacy_empty_enabled
-from .models import ProjectConfig
+from .models import ProjectConfig, _disable_malformed_mcp_flags
 from .trust import withhold_untrusted
 from .user import InvalidConfigError, _merge_config_data, _read_config_text
 
@@ -157,6 +157,10 @@ def _get_project_config_cached(
         local_config_data = tomlkit.loads(local_text).unwrap()
         local_path = config_path.parent / "gptme.local.toml"
         layers.append((str(path_with_tilde(local_path)), local_config_data))
+    # Per file and before the merge, so the warning names the file to fix.
+    for source, data in layers:
+        _disable_malformed_mcp_flags(data.get("mcp"), source)
+    if local_text is not None:
         config_data = _merge_config_data(config_data, local_config_data)
 
     warn_legacy_empty_enabled(config_path, layers)

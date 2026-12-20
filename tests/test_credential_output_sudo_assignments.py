@@ -4,7 +4,11 @@ import shlex
 
 import pytest
 
-from gptme.hooks._credential_output import credential_output_reason
+from gptme.hooks._credential_output import (
+    _BUDGET_REASON,
+    _REASON,
+    credential_output_reason,
+)
 
 
 def _nested_sudo_shell(depth: int, inner: str = "make") -> str:
@@ -85,6 +89,22 @@ def test_command_behind_sudo_assignments_is_refused(command: str) -> None:
 @pytest.mark.parametrize(
     "command",
     [
+        # BSD auth type and login class take the next word as their value.
+        "sudo -a passwd printenv",
+        "sudo -c staff printenv",
+        "sudo -Ec staff env",
+        "sudo -c staff FOO=1 env",
+        "echo env | sudo -a passwd -s",
+        "doas -a passwd printenv",
+    ],
+)
+def test_command_behind_auth_type_and_login_class_is_refused(command: str) -> None:
+    assert credential_output_reason(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "sudo FOO=1",
         "sudo FOO=1 -l",
         "sudo FOO=1 make install",
@@ -131,7 +151,7 @@ def test_depth_budget_still_refuses_deep_plain_nesting() -> None:
     command = "make"
     for _ in range(10):
         command = "sh -c " + shlex.quote(command)
-    assert credential_output_reason(command) is not None
+    assert credential_output_reason(command) == _REASON
 
 
 def test_ambiguous_expanded_operands_cannot_multiply_the_readings() -> None:
@@ -146,4 +166,4 @@ def test_ambiguous_expanded_operands_cannot_multiply_the_readings() -> None:
     for _ in range(4):
         operands = " ".join(f"$D/a{i}=1" for i in range(10))
         command = "sh -c " + shlex.quote(command) + "; sudo " + operands + " true"
-    assert credential_output_reason(command) is not None
+    assert credential_output_reason(command) == _BUDGET_REASON
