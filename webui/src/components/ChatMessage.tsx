@@ -287,6 +287,8 @@ interface Props {
    * panel, so opening a block there doesn't replace the panel's own content.
    */
   inlineToolBlocks?: boolean;
+  /** Sidebar layout: no transcript gutters or viewport-based indentation. */
+  compact?: boolean;
 }
 
 const ChatMessageComponent: FC<Props> = ({
@@ -311,6 +313,7 @@ const ChatMessageComponent: FC<Props> = ({
   hideAvatar,
   isToolResult,
   inlineToolBlocks,
+  compact = false,
 }) => {
   const { getClient, connectionConfig } = useApi();
   const { getCreditPurchaseUrl } = useEmbeddedContext();
@@ -833,7 +836,7 @@ const ChatMessageComponent: FC<Props> = ({
         if (message$.role.get() === undefined) return null;
         return (
           <div className={`role-${message$.role.get()} ${wrapperClasses$.get()}`}>
-            <div className="mx-auto max-w-3xl px-4">
+            <div className={compact ? 'min-w-0' : 'mx-auto max-w-3xl px-4'}>
               <div className="relative">
                 {!hideAvatar && (
                   // Render the avatar only on medium+ screens. On small screens, the avatar is hidden to save space.
@@ -857,7 +860,11 @@ const ChatMessageComponent: FC<Props> = ({
                 )}
 
                 <div
-                  className={`md:px-12 ${isToolResult ? 'md:ml-4 md:border-l-2 md:border-border/40' : ''}`}
+                  className={
+                    compact
+                      ? 'min-w-0'
+                      : `md:px-12 ${isToolResult ? 'md:ml-4 md:border-l-2 md:border-border/40' : ''}`
+                  }
                 >
                   <div
                     className={`group/message relative flex flex-col ${messageClasses$.get()}`}

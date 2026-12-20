@@ -16,6 +16,7 @@ import {
   rightSidebarVisible$,
   selectedStep$,
   stepGroupMembers$,
+  stepGroupResponses$,
 } from '@/stores/sidebar';
 import { ConversationContent } from '../ConversationContent';
 import { EXECUTING_CARD_DELAY_MS } from '../InlineToolExecution';
@@ -59,10 +60,11 @@ const mockBuildStepRoles = jest.fn((_messages: Message[]) => new Map());
 let mockStepRoles = new Map<
   number,
   {
-    type: 'grouped' | 'group-start' | 'tool-result';
-    groupId: number;
+    type: 'grouped' | 'group-start' | 'tool-result' | 'response';
+    groupId?: number;
     count?: number;
     tools?: string[];
+    responseIndex?: number;
   }
 >();
 
@@ -663,16 +665,19 @@ describe('group turns setting', () => {
 
   it('keeps shared step membership until the last split view unmounts', async () => {
     mockStepRoles = new Map([
-      [0, { type: 'group-start', groupId: 0, count: 1, tools: [] }],
+      [0, { type: 'group-start', groupId: 0, count: 1, tools: [], responseIndex: 2 }],
       [1, { type: 'tool-result', groupId: 0 }],
+      [2, { type: 'response' }],
     ]);
     mockConversation$.data.log.set([
       message('assistant', 'Working'),
       message('system', 'Tool result'),
+      message('assistant', 'Done'),
     ]);
     const first = renderComponent();
     const second = renderComponent();
     expect(stepGroupMembers$['demo/test'].get()).toEqual({ 0: [0, 1] });
+    expect(stepGroupResponses$['demo/test'].get()).toEqual({ 0: 2 });
     first.unmount();
     expect(stepGroupMembers$['demo/test'].get()).toEqual({ 0: [0, 1] });
     second.unmount();
@@ -681,6 +686,7 @@ describe('group turns setting', () => {
       await Promise.resolve();
     });
     expect(stepGroupMembers$['demo/test'].get()).toBeUndefined();
+    expect(stepGroupResponses$['demo/test'].get()).toBeUndefined();
   });
 
   it('only marks the step pressed while its panel is visible', () => {

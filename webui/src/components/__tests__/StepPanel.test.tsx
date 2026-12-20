@@ -10,6 +10,7 @@ import {
   selectedStep$,
   selectedToolBlock$,
   stepGroupMembers$,
+  stepGroupResponses$,
 } from '@/stores/sidebar';
 
 jest.mock('../ChatMessage', () => ({
@@ -18,16 +19,19 @@ jest.mock('../ChatMessage', () => ({
     messageIndex,
     conversationId,
     serverId,
+    compact,
   }: {
     message$: { content: { get: () => string } };
     messageIndex: number;
     conversationId: string;
     serverId?: string;
+    compact?: boolean;
   }) => (
     <div
       data-testid={`msg-${messageIndex}`}
       data-conversation={conversationId}
       data-server={serverId}
+      data-compact={compact}
     >
       {message$.content.get()}
     </div>
@@ -39,6 +43,7 @@ describe('StepPanel', () => {
     selectedStep$.set(null);
     selectedToolBlock$.set(null);
     stepGroupMembers$.set({});
+    stepGroupResponses$.set({});
     conversations$.set(new Map());
   });
 
@@ -154,10 +159,13 @@ describe('StepPanel', () => {
 
   it('shows an empty state when nothing is selected', () => {
     render(<StepPanel conversationId="c1" />);
-    expect(screen.getByText(/Select a step/)).toBeInTheDocument();
+    expect(screen.getByText(/Select a turn/)).toBeInTheDocument();
   });
 
-  it('renders the selected group members at their window-relative log positions', () => {
+  it('includes the final reply and jumps back with an absolute index', async () => {
+    const user = userEvent.setup();
+    const jump = jest.fn();
+    window.addEventListener('gptme:jump-to-message', jump);
     conversations$.set('c1', {
       data: {
         id: 'c1',
@@ -171,11 +179,20 @@ describe('StepPanel', () => {
       logOffset: 10,
     } as never);
     stepGroupMembers$['c1'].set({ 11: [11, 12] });
+    stepGroupResponses$['c1'].set({ 11: 13 });
     selectedStep$.set({ conversationId: 'c1', groupId: 11 });
     render(<StepPanel conversationId="c1" />);
     expect(screen.getByTestId('msg-11')).toHaveTextContent('step A');
     expect(screen.getByTestId('msg-12')).toHaveTextContent('result A');
-    expect(screen.queryByTestId('msg-13')).not.toBeInTheDocument();
+    expect(screen.getByTestId('msg-13')).toHaveTextContent('final');
+    expect(screen.getByTestId('msg-11')).toHaveAttribute('data-compact', 'true');
+    expect(screen.getByTestId('turn-details-scroll')).toHaveClass('min-h-0', 'overflow-y-auto');
+    await user.click(screen.getByRole('button', { name: 'Back to conversation' }));
+    expect((jump.mock.calls[0][0] as CustomEvent).detail).toEqual({
+      conversationId: 'c1',
+      messageIndex: 13,
+    });
+    window.removeEventListener('gptme:jump-to-message', jump);
   });
 
   it('follows the clicked split-pane conversation and its server, not the layout conversation', () => {
