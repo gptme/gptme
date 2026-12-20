@@ -519,7 +519,6 @@ async def test_mark_viewed_merges_markers_from_another_tui(
     base = _child(tmp_path)
     other = replace(base, run_id="other-run", status="success")
     other_key = work_key(manager.logdir, None, other)
-    assert save_viewed(manager.logdir, {other_key})
 
     child = replace(base, status="success", elapsed_s=14)
     monkeypatch.setattr(
@@ -528,6 +527,8 @@ async def test_mark_viewed_merges_markers_from_another_tui(
     monkeypatch.setattr("gptme.tools.watch.watch_snapshots", lambda *a, **kw: [])
     app = GptmeApp(manager, workspace=tmp_path)
     async with app.run_test() as pilot:
+        assert other_key not in app._work_viewed
+        assert save_viewed(manager.logdir, {other_key})
         app._mark_child_viewed(manager.logdir, None, child)
         await pilot.pause()
 

@@ -5,11 +5,14 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import tempfile
 import time
-from pathlib import Path  # noqa: TC003 — used at runtime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from rich.cells import cell_len, set_cell_size
+
+from ..logmanager.locking import conversation_lifecycle_lock
 
 if TYPE_CHECKING:
     from ..tools.subagent import SubagentSnapshot
@@ -108,22 +111,37 @@ def save_viewed(logdir: Path | None, viewed: set[WorkKey]) -> bool:
     if logdir is None:
         return True
     log = str(logdir.resolve())
-    payload = [
-        [branch, run_id, started_at, status]
-        for stored_log, branch, run_id, started_at, status in sorted(
-            viewed, key=lambda k: (k[1], k[2], k[3], k[4])
-        )
-        if stored_log == log
-    ]
     path = viewed_path(logdir)
-    tmp = path.with_name(f"{path.name}.tmp")
+    tmp: Path | None = None
     try:
-        tmp.write_text(json.dumps(payload), encoding="utf-8")
-        os.replace(tmp, path)
+        # Merge inside the shared cross-process gate: two TUIs can both have
+        # stale in-memory sets. The gate also excludes conversation deletion.
+        with conversation_lifecycle_lock(logdir):
+            merged = viewed | load_viewed(logdir)
+            payload = [
+                [branch, run_id, started_at, status]
+                for stored_log, branch, run_id, started_at, status in sorted(
+                    merged, key=lambda k: (k[1], k[2], k[3], k[4])
+                )
+                if stored_log == log
+            ]
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=logdir,
+                prefix=f"{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as stream:
+                tmp = Path(stream.name)
+                stream.write(json.dumps(payload))
+            os.replace(tmp, path)
     except OSError:
-        with contextlib.suppress(OSError):
-            tmp.unlink()
         return False
+    finally:
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
     return True
 
 

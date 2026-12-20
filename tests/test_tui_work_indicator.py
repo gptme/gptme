@@ -1,6 +1,9 @@
 """Work footer semantics: zeros omitted, success is not attention."""
 
 import json
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -119,21 +122,76 @@ def test_work_summary_terminal_monitors(
     assert "Check the build" in summary
 
 
-def test_save_viewed_write_error_keeps_existing_markers(tmp_path: Path) -> None:
-    """A failed write returns False instead of raising, and does not truncate.
+def test_concurrent_viewed_saves_keep_both_markers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two TUIs may save stale in-memory sets while the first replaces its file."""
+    first = work_key(
+        tmp_path,
+        "main",
+        SimpleNamespace(run_id="first", started_at=1, status="success"),
+    )
+    second = work_key(
+        tmp_path,
+        "main",
+        SimpleNamespace(run_id="second", started_at=2, status="success"),
+    )
+    replacing = threading.Event()
+    release = threading.Event()
+    second_started = threading.Event()
+    replace = os.replace
+    sources: list[Path] = []
 
-    Reproduces the Greptile P1 / AI-review P2: opening a transcript must not
-    tear down the TUI on a write error, and the previous markers must survive.
-    The temp path is a directory so the atomic write fails with OSError.
-    """
+    def paused_replace(src: Path, dst: Path) -> None:
+        sources.append(Path(src))
+        if len(sources) == 1:
+            replacing.set()
+            assert release.wait(5)
+        replace(src, dst)
+
+    def second_save() -> bool:
+        second_started.set()
+        return save_viewed(tmp_path, {second})
+
+    monkeypatch.setattr("gptme.tui.work.os.replace", paused_replace)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(save_viewed, tmp_path, {first})
+        try:
+            assert replacing.wait(5)
+            b = pool.submit(second_save)
+            assert second_started.wait(5)
+        finally:
+            release.set()
+        assert a.result(timeout=5)
+        assert b.result(timeout=5)
+
+    assert load_viewed(tmp_path) == {first, second}
+    assert len(set(sources)) == 2
+    assert all(not src.exists() for src in sources)
+
+
+@pytest.mark.parametrize("failure", ["create", "replace", "lock"])
+def test_save_viewed_write_error_keeps_existing_markers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Filesystem failures stay cosmetic and preserve the previous markers."""
     child = SimpleNamespace(run_id="run-1", started_at=12.5, status="success")
     key = work_key(tmp_path, "main", child)
     assert save_viewed(tmp_path, {key}) is True
 
-    (tmp_path / "tui-work-viewed.json.tmp").mkdir()
+    def unavailable(*args: object, **kwargs: object) -> None:
+        raise OSError("read-only filesystem")
+
+    target = {
+        "create": "tempfile.NamedTemporaryFile",
+        "replace": "os.replace",
+        "lock": "conversation_lifecycle_lock",
+    }[failure]
+    monkeypatch.setattr(f"gptme.tui.work.{target}", unavailable)
     other = SimpleNamespace(run_id="run-2", started_at=13.5, status="success")
     assert save_viewed(tmp_path, {work_key(tmp_path, "main", other)}) is False
 
     loaded = load_viewed(tmp_path)
     assert key in loaded
     assert not is_unviewed(loaded, tmp_path, "main", child)
+    assert not list(tmp_path.glob("tui-work-viewed.json.*.tmp"))
