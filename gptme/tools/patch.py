@@ -263,10 +263,11 @@ class Patch:
             if after_divider.startswith(UPDATED[1:]):
                 # Special case: empty content followed immediately by UPDATED marker
                 modified = ""
+                rest = after_divider[len(UPDATED[1:]) :]
             else:
                 if UPDATED not in after_divider:  # pragma: no cover
                     raise ValueError("invalid patch format: missing >>>>>>> UPDATED")
-                modified, _ = re.split(re.escape(UPDATED), after_divider, maxsplit=1)
+                modified, rest = re.split(re.escape(UPDATED), after_divider, maxsplit=1)
 
                 # Check for extra ======= markers in the updated content
                 # Use regex with negative lookahead to match exactly 7 equals signs
@@ -277,6 +278,23 @@ class Patch:
                         "invalid patch format: extra ======= marker found in updated content. "
                         "Use only one ======= between original and updated content."
                     )
+
+            if "<<<<<<< ORIGINAL" in rest:
+                # Hunks are split on the LF ORIGINAL marker above, so a following
+                # hunk whose markers use CRLF never becomes its own segment: it
+                # used to be dropped here while the earlier hunks still applied.
+                # Collapse only its CRLF endings and parse it instead of losing
+                # the edit without an error.
+                remainder = rest.replace("\r\n", "\n")
+                if ORIGINAL not in remainder:
+                    raise ValueError(
+                        "invalid patch format: a hunk after `>>>>>>> UPDATED` "
+                        "could not be parsed. Use the same LF markers for every hunk."
+                    )
+                trailing = list(cls._from_codeblock(remainder))
+                yield Patch(original, modified)
+                yield from trailing
+                continue
 
             yield Patch(original, modified)
 

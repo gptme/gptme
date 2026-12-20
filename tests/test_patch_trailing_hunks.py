@@ -1,0 +1,87 @@
+"""A following hunk must not be silently dropped after ``>>>>>>> UPDATED``.
+
+Hunks are split on the LF ``<<<<<<< ORIGINAL\\n`` marker, so a later hunk
+whose markers use CRLF was never split out: the first hunk applied, everything
+after its closing marker was discarded, and the patch reported success. Such a
+hunk is parsed and applied now instead of silently losing the edit.
+"""
+
+import pytest
+
+from gptme.tools.patch import apply, execute_patch
+
+FILE = 'def hello():\n    print("Hello world")\n\nx = 1\n'
+
+LF_HUNK = (
+    "<<<<<<< ORIGINAL\n"
+    '    print("Hello world")\n'
+    "=======\n"
+    '    print("hi")\n'
+    ">>>>>>> UPDATED\n"
+)
+
+LATER_LF_HUNK = "<<<<<<< ORIGINAL\nx = 1\n=======\nx = 2\n>>>>>>> UPDATED\n"
+
+CRLF_HUNK = LATER_LF_HUNK.replace("\n", "\r\n")
+
+UNPARSED_ERROR = "a hunk after `>>>>>>> UPDATED` could not be parsed"
+
+
+def test_an_lf_hunk_followed_by_a_crlf_hunk_applies_both():
+    # Without the trailing-hunk handling this reported success with only the
+    # first hunk applied: x = 2 was dropped and the file never mentioned it.
+    assert apply(LF_HUNK + CRLF_HUNK, FILE) == (
+        'def hello():\n    print("hi")\n\nx = 2\n'
+    )
+
+
+def test_an_empty_updated_hunk_followed_by_a_crlf_hunk_applies_both():
+    # Same drop through the special case for an empty UPDATED block.
+    empty_updated = (
+        '<<<<<<< ORIGINAL\n    print("Hello world")\n=======\n>>>>>>> UPDATED\n'
+    )
+    content = 'def hello():\n    print("Hello world")\n\nx = 1\n'
+
+    assert apply(empty_updated + CRLF_HUNK, content) == ("def hello():\n\n\nx = 2\n")
+
+
+def test_a_crlf_hunk_between_lf_hunks_is_applied_in_order():
+    content = 'def hello():\n    print("Hello world")\n\nx = 1\ny = 1\n'
+    middle = "<<<<<<< ORIGINAL\r\nx = 1\r\n=======\r\nx = 2\r\n>>>>>>> UPDATED\r\n"
+    last = "<<<<<<< ORIGINAL\ny = 1\n=======\ny = 2\n>>>>>>> UPDATED\n"
+
+    assert apply(LF_HUNK + middle + last, content) == (
+        'def hello():\n    print("hi")\n\nx = 2\ny = 2\n'
+    )
+
+
+def test_a_following_hunk_with_a_near_miss_lf_marker_is_rejected():
+    # Any opening marker that is not exactly ``<<<<<<< ORIGINAL\n`` (here a
+    # trailing space) is not a hunk marker; it must not be dropped in silence.
+    near_miss = LATER_LF_HUNK.replace("<<<<<<< ORIGINAL\n", "<<<<<<< ORIGINAL \n")
+
+    with pytest.raises(ValueError, match=UNPARSED_ERROR):
+        apply(LF_HUNK + near_miss, FILE)
+
+
+def test_a_rejected_trailing_hunk_writes_nothing(tmp_path):
+    target = tmp_path / "target.txt"
+    target.write_bytes(b'def hello():\n    print("Hello world")\n\nx = 1\n')
+    near_miss = LATER_LF_HUNK.replace("<<<<<<< ORIGINAL\n", "<<<<<<< ORIGINAL \n")
+
+    messages = list(execute_patch(LF_HUNK + near_miss, [str(target)], None))
+
+    assert any(UNPARSED_ERROR in m.content for m in messages)
+    assert target.read_bytes() == b'def hello():\n    print("Hello world")\n\nx = 1\n'
+
+
+def test_lf_hunks_still_apply_when_separated_by_a_blank_line():
+    assert apply(LF_HUNK + "\n" + LATER_LF_HUNK, FILE) == (
+        'def hello():\n    print("hi")\n\nx = 2\n'
+    )
+
+
+def test_lf_hunks_still_apply_with_trailing_whitespace():
+    assert apply(LF_HUNK + LATER_LF_HUNK + "\n\n", FILE) == (
+        'def hello():\n    print("hi")\n\nx = 2\n'
+    )
