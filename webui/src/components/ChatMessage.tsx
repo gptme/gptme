@@ -22,7 +22,7 @@ import * as smd from '@/utils/smd';
 import { customRenderer, type CustomRenderer } from '@/utils/markdownRenderer';
 import { attachToolBlockPanelOpener } from '@/utils/toolBlockPanel';
 import { processNestedCodeBlocks } from '@/utils/markdownUtils';
-import { followingToolCallIds, renderNativeToolCalls } from '@/utils/nativeToolCalls';
+import { renderNativeToolCalls } from '@/utils/nativeToolCalls';
 import {
   Clipboard,
   Check,
@@ -238,6 +238,8 @@ export function isSystemSuccessContent(content: string | undefined): boolean {
   );
 }
 
+const EMPTY_KNOWN_CALL_IDS: ReadonlySet<string> = new Set();
+
 interface Props {
   message$: Observable<Message | StreamingMessage>;
   previousMessage$?: Observable<Message | undefined>;
@@ -250,6 +252,11 @@ interface Props {
    *  `Error:` system message, so this is the full tail and the helper skips
    *  consecutive system errors before deciding. */
   messagesAfterNextLog$?: Observable<Array<Message | StreamingMessage> | undefined>;
+  /** `call_id`s of the tool results immediately following this message in the
+   *  saved log. A bare plugin tool name (no `.`/`/`) is only recognized as a
+   *  native tool call when a following result carries the same id, so this must
+   *  be supplied for every message, not only the hidden-error rows above. */
+  knownCallIds?: ReadonlySet<string>;
   conversationId: string;
   serverId?: string;
   agentAvatarUrl?: string;
@@ -285,6 +292,7 @@ const ChatMessageComponent: FC<Props> = ({
   nextMessage$,
   nextLogMessage$,
   messagesAfterNextLog$,
+  knownCallIds,
   conversationId,
   serverId,
   agentAvatarUrl,
@@ -333,6 +341,17 @@ const ChatMessageComponent: FC<Props> = ({
   const renderer$ = useObservable<CustomRenderer | null>(null);
   const parser$ = useObservable<smd.Parser | null>(null);
 
+  // Mirror the `knownCallIds` prop into an observable: a plain prop change does
+  // not retrigger `useObserveEffect`, but a following tool result arriving after
+  // mount must re-render a bare plugin call. Keyed by the id list so the new Set
+  // identity a parent creates per render does not force a rebuild.
+  const knownCallIds$ = useObservable<ReadonlySet<string>>(knownCallIds ?? EMPTY_KNOWN_CALL_IDS);
+  const knownCallIdsKey = knownCallIds ? Array.from(knownCallIds).sort().join(',') : '';
+  useEffect(() => {
+    knownCallIds$.set(knownCallIds ?? EMPTY_KNOWN_CALL_IDS);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [knownCallIdsKey]);
+
   // Callback ref: initializes the parser whenever the content div mounts.
   // This fires inside <Memo> when the div appears (e.g. after exiting edit mode),
   // unlike useEffect which only fires on outer component re-render.
@@ -352,14 +371,10 @@ const ChatMessageComponent: FC<Props> = ({
       // Write existing content to the new parser (handles re-mount after edit mode)
       const message = message$.peek();
       if (!message) return;
-      const knownCallIds = followingToolCallIds([
-        nextLogMessage$?.peek(),
-        ...(messagesAfterNextLog$?.peek() ?? []),
-      ]);
       const existingContent = renderNativeToolCalls(
         message$.content.peek() || '',
         'isComplete' in message && !message.isComplete,
-        knownCallIds
+        knownCallIds$.peek()
       );
       if (existingContent) {
         previousContent$.set('');
@@ -388,10 +403,7 @@ const ChatMessageComponent: FC<Props> = ({
     const value = message$.content.get();
     const message = message$.peek();
     if (!message) return;
-    const knownCallIds = followingToolCallIds([
-      nextLogMessage$?.get(),
-      ...(messagesAfterNextLog$?.get() ?? []),
-    ]);
+    const knownCallIds = knownCallIds$.get();
     const previousContent = previousContent$.get();
     const content = renderNativeToolCalls(
       value || '',

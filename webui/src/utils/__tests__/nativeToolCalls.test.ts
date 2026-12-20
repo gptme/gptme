@@ -100,6 +100,21 @@ describe('native tool transcripts', () => {
     expect(parseToolCalls(text)[0].kwargs?.path).toBe('/tmp/x');
   });
 
+  it('collects following call ids from a start offset without copying the tail', () => {
+    const messages = [
+      { role: 'assistant' as const, call_id: 'call_1' },
+      { role: 'system' as const, call_id: 'call_2' },
+      { role: 'system' as const, call_id: 'call_3' },
+      { role: 'assistant' as const, call_id: 'call_4' },
+    ];
+    // Starting at index 1 collects the consecutive system results only.
+    expect(followingToolCallIds(messages, 1)).toEqual(new Set(['call_2', 'call_3']));
+    // Starting at 0 stops at the first non-system message.
+    expect(followingToolCallIds(messages, 0)).toEqual(new Set());
+    // Starting past the end is empty.
+    expect(followingToolCallIds(messages, messages.length)).toEqual(new Set());
+  });
+
   it('recognizes plugin tool names without a dot or slash when call_id matches a tool result', () => {
     const pluginCall = '@feedback-extra(call_plugin_1): {"rating":5}';
     const proseMention = '@mention(bob): {"text":"hi"}';

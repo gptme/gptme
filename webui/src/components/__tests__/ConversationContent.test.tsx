@@ -287,6 +287,7 @@ jest.mock('../ChatMessage', () => ({
     onDelete,
     nextLogMessage$,
     messagesAfterNextLog$,
+    knownCallIds,
   }: {
     message$: { get: () => Message };
     messageIndex?: number;
@@ -294,6 +295,7 @@ jest.mock('../ChatMessage', () => ({
     onDelete?: unknown;
     nextLogMessage$?: { get: () => Message | undefined };
     messagesAfterNextLog$?: { get: () => Array<Message> | undefined };
+    knownCallIds?: ReadonlySet<string>;
   }) => (
     <div
       data-testid="chat-message"
@@ -304,6 +306,7 @@ jest.mock('../ChatMessage', () => ({
         ?.get()
         ?.map((m) => m.content)
         .join('|')}
+      data-known-call-ids={knownCallIds ? Array.from(knownCallIds).sort().join(',') : ''}
     >
       {message$.get()?.content}
     </div>
@@ -1147,6 +1150,28 @@ describe('virtual message list', () => {
     const rendered = document.querySelectorAll('[data-message-index]');
     expect(rendered.length).toBe(8);
     expect(rendered.length).toBeLessThan(50);
+  });
+
+  it('supplies following tool-result call ids for every message, not only error rows', () => {
+    act(() => {
+      mockConversation$.data.log.set([
+        message('user', 'go'),
+        message('assistant', '@feedback-extra(call_plugin_1): {"rating":5}'),
+        { role: 'system', content: 'recorded', call_id: 'call_plugin_1' },
+        message('assistant', 'done'),
+      ]);
+    });
+    renderComponent();
+
+    const rows = document.querySelectorAll('[data-message-index]');
+    const knownCallIdsOf = (rowIndex: number) =>
+      rows[rowIndex]
+        .querySelector('[data-testid="chat-message"]')!
+        .getAttribute('data-known-call-ids');
+    // The assistant row before the tool result sees its call_id, so a bare
+    // plugin name can render even though no hidden-error props exist.
+    expect(knownCallIdsOf(1)).toBe('call_plugin_1');
+    expect(knownCallIdsOf(0)).toBe('');
   });
 
   it('renders all messages when the list is smaller than the virtualizer window', () => {

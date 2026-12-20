@@ -315,6 +315,32 @@ describe('ChatMessage', () => {
     expect(view.container.querySelector('details')).not.toHaveAttribute('open');
   });
 
+  it('renders a bare plugin call when a following tool result supplies its call_id', async () => {
+    const message$ = observable<Message>({
+      role: 'assistant',
+      content: 'Recorded.\n@feedback-extra(call_plugin_1): {"rating":5}',
+    });
+    const tree = (knownCallIds: ReadonlySet<string>) => (
+      <SettingsProvider>
+        <ChatMessage
+          message$={message$}
+          conversationId={testConversationId}
+          knownCallIds={knownCallIds}
+        />
+      </SettingsProvider>
+    );
+    const view = render(tree(new Set()));
+    // No matching call_id yet: the bare plugin name stays raw prose.
+    expect(view.container).toHaveTextContent('@feedback-extra(call_plugin_1)');
+
+    // The tool result arrives after mount; the prop change must re-render it.
+    view.rerender(tree(new Set(['call_plugin_1'])));
+    await waitFor(() =>
+      expect(view.container).not.toHaveTextContent('@feedback-extra(call_plugin_1)')
+    );
+    expect(view.container).toHaveTextContent('feedback-extra');
+  });
+
   it('keeps the edit draft open when saving is blocked, then closes after success', async () => {
     const onEdit = jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     const message$ = observable<Message>({ role: 'user', content: 'original' });

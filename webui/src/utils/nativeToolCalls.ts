@@ -21,12 +21,18 @@ const NATIVE_HEADER = /^@([^\r\n]+?)\(([\w.:-]+)\):[ \t]*(?=\{)/gm;
 const PARTIAL_NATIVE_HEADER =
   /(^|\n)@(?:[^\r\n]*\([\w.:-]*\)?:?[ \t]*|[\w./:-]*\.[\w./:-]*|[\w.-]*)$/;
 
-/** Collect tool-result `call_id`s from the consecutive system messages after a turn. */
+/**
+ * Collect tool-result `call_id`s from the consecutive system messages after a
+ * turn, starting at `start`. Taking the array plus an offset avoids copying the
+ * conversation tail for every row (which is O(n²) across a full log).
+ */
 export function followingToolCallIds(
-  messages: Iterable<{ role?: string; call_id?: string } | undefined>
+  messages: ReadonlyArray<{ role?: string; call_id?: string } | undefined>,
+  start = 0
 ): Set<string> {
   const ids = new Set<string>();
-  for (const msg of messages) {
+  for (let i = start; i < messages.length; i++) {
+    const msg = messages[i];
     if (!msg) continue;
     if (msg.role !== 'system') break;
     if (msg.call_id) ids.add(msg.call_id);

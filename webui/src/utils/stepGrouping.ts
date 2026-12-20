@@ -109,7 +109,10 @@ function extractToolSteps(content: string, knownCallIds?: ReadonlySet<string>): 
   }
 
   for (const span of native) {
-    for (const call of parseToolCalls(content.slice(span.start, span.end))) {
+    // Pass knownCallIds so a bare plugin name (e.g. `feedback-extra`) that was
+    // recognized in the first scan is not rejected again here; the second scan
+    // sees only the span and cannot re-derive the following tool result.
+    for (const call of parseToolCalls(content.slice(span.start, span.end), knownCallIds)) {
       const arg = getToolSummary(call);
       let snippet = '';
       if (call.kwargs && Object.keys(call.kwargs).length > 0) {
@@ -217,10 +220,7 @@ export function buildStepRoles(
           if (tool) toolSet.add(tool);
         } else if (msg.role === 'assistant' && msg.content) {
           // Extract rich tool-call detail from assistant messages
-          const extracted = extractToolSteps(
-            msg.content,
-            followingToolCallIds(messages.slice(idx + 1))
-          );
+          const extracted = extractToolSteps(msg.content, followingToolCallIds(messages, idx + 1));
           allSteps.push(...extracted);
         }
       }
