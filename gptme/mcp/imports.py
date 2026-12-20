@@ -1389,7 +1389,7 @@ def _mask_url_params(url: str) -> str:
     directly: a regex name class that spanned a run of ``?`` backtracked over
     it at every start. A credential value may hold ``?`` and ``=`` too, so once
     the name is a credential the value runs to the next hard separator
-    (``&``/``#``).
+    (``&``/``#``); in a fragment, a route path before a ``?`` is not the key.
     """
     out: list[str] = []
     last = 0
@@ -1406,11 +1406,11 @@ def _mask_url_params(url: str) -> str:
             i = eq  # no "name=value" here: skip the whole segment
             continue
         name = unquote(url[i + 1 : eq])
-        # a hash route puts its own "?" before the name: "#/cb?code="
-        if (
-            _CREDENTIAL_NAME_RE.search(name)
-            or name.rpartition("?")[2].lower() in _URL_SECRET_PARAMS
-        ):
+        # a hash route's own "?" ends its path: "#/auth/cb?state=abc" -> "state"
+        path, _, tail = name.rpartition("?")
+        if url[i] == "#" and "/" in path:
+            name = tail
+        if _CREDENTIAL_NAME_RE.search(name) or tail.lower() in _URL_SECRET_PARAMS:
             # the next "#" ends the value, even a second one ("#/a?token=X#tail")
             end = eq + 1
             while end < n and url[end] not in "&#":

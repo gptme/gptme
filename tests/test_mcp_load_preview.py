@@ -592,6 +592,40 @@ def test_mask_url_masks_a_credential_name_with_a_later_question_mark(
     assert imports._mask_url(url) == shown
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        # a hash route path before its own "?" is not the key: a word in the
+        # path ("auth", "api-keys", "token-docs") must not hide the value of
+        # the real key ("state", "tab", "page") from the approval preview
+        "https://app/x#/auth/callback?state=abc&r=1",
+        "https://app/x#/settings/api-keys?tab=general",
+        "https://app/x#/token-docs?page=2",
+        "https://h/cb#auth/callback?state=abc",
+        # a credential word in the route path, real key is "page"
+        "https://app/x#/token?page=2",
+    ],
+)
+def test_mask_url_keeps_a_hash_route_parameter_visible(url: str) -> None:
+    assert imports._mask_url(url) == url
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        # a credential key in the route's query part still masks
+        ("https://h/cb#/a?token=X#tail", "https://h/cb#/a?token=***#tail"),
+        ("https://h/cb#/cb?code=X", "https://h/cb#/cb?code=***"),
+        # a fragment key with a later "?" and no route path stays one key
+        ("https://h/mcp#token?x=SECRET", "https://h/mcp#token?x=***"),
+        # a credential-looking route segment with no "?" keeps masking
+        ("https://h/cb#/api/token=SECRET", "https://h/cb#/api/token=***"),
+    ],
+)
+def test_mask_url_still_masks_a_hash_route_credential(url: str, shown: str) -> None:
+    assert imports._mask_url(url) == shown
+
+
 def test_registry_preview_lists_headers_the_registry_adds():
     """The approval preview names registry-added headers, not caller-supplied ones."""
     from gptme.tools.mcp import _load_confirm_preview
