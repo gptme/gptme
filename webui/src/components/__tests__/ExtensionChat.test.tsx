@@ -1,0 +1,72 @@
+import '@testing-library/jest-dom';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import ExtensionChat from '../ExtensionChat';
+
+type Listener = (msg: Record<string, unknown>) => void;
+
+const sent: Record<string, unknown>[] = [];
+let fromWorker: Listener;
+
+beforeEach(() => {
+  sent.length = 0;
+  Element.prototype.scrollIntoView = jest.fn();
+  Object.assign(globalThis, {
+    chrome: {
+      runtime: {
+        onMessage: { addListener: jest.fn(), removeListener: jest.fn() },
+        sendMessage: async (msg: Record<string, unknown>) => {
+          sent.push(msg);
+          return msg.type === 'LIST_CONVS' ? { ok: true, conversations: [] } : { ok: true };
+        },
+        connect: () => ({
+          onMessage: {
+            addListener: (fn: Listener) => void (fromWorker = fn),
+            removeListener: jest.fn(),
+          },
+          onDisconnect: { addListener: jest.fn(), removeListener: jest.fn() },
+          postMessage: jest.fn(),
+          disconnect: jest.fn(),
+        }),
+      },
+    },
+  });
+});
+
+const worker = (msg: Record<string, unknown>) => act(async () => fromWorker(msg));
+
+it('holds the turn for a tool decision, then streams the follow-up', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: 'write it' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+  await worker({ type: 'REPLY' });
+  await worker({
+    type: 'TOOL_PENDING',
+    tool: { toolId: 't1', title: 'save a.txt', body: 'the body' },
+  });
+  await worker({ type: 'STEP_COMPLETE' });
+
+  expect(screen.getByRole('group', { name: 'Approve save a.txt' })).toHaveTextContent('the body');
+  expect(input).toBeDisabled();
+  expect(sent.some((m) => m.type === 'CONFIRM_TOOL')).toBe(false);
+
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Run' })));
+  expect(sent.at(-1)).toMatchObject({ type: 'CONFIRM_TOOL', toolId: 't1', action: 'confirm' });
+  expect(screen.queryByRole('group')).not.toBeInTheDocument();
+
+  await worker({ type: 'TOOL_OUTPUT', output: 'Saved to a.txt' });
+  await worker({ type: 'GENERATING' });
+  await worker({ type: 'TOKEN', token: 'All' });
+  await worker({ type: 'REPLY', content: 'All done' });
+  await worker({ type: 'STEP_COMPLETE' });
+
+  expect(screen.getByText('Saved to a.txt')).toBeInTheDocument();
+  expect(screen.getByText('All done')).toBeInTheDocument();
+  expect(input).toBeEnabled();
+
+  // An idle stream dropping later is not an error worth showing.
+  await worker({ type: 'ERROR', error: 'SSE connection lost' });
+  expect(screen.queryByText(/SSE connection lost/)).not.toBeInTheDocument();
+});

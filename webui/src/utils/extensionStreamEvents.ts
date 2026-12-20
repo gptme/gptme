@@ -6,6 +6,7 @@ type LegacyGenerationProgressEvent = {
 
 type GenerationCompleteEvent = {
   type: 'generation_complete';
+  message?: { content?: string };
 };
 
 type ErrorEvent = {
@@ -13,12 +14,67 @@ type ErrorEvent = {
   error?: string;
 };
 
-type StreamEvent = LegacyGenerationProgressEvent | GenerationCompleteEvent | ErrorEvent;
+type ConnectedEvent = { type: 'connected'; session_id?: string };
+
+type ToolPendingEvent = {
+  type: 'tool_pending';
+  tool_id?: string;
+  auto_confirm?: boolean;
+  tooluse?: {
+    tool?: string;
+    args?: string[] | null;
+    content?: string | null;
+    kwargs?: Record<string, string> | null;
+  };
+};
+
+type ToolExecutingEvent = { type: 'tool_executing'; tool_id?: string };
+
+type ToolOutputEvent = { type: 'tool_output'; output?: string };
+
+type BareEvent = { type: 'generation_started' | 'step_complete' | 'ping' };
+
+type StreamEvent =
+  | LegacyGenerationProgressEvent
+  | GenerationCompleteEvent
+  | ErrorEvent
+  | ConnectedEvent
+  | ToolPendingEvent
+  | ToolExecutingEvent
+  | ToolOutputEvent
+  | BareEvent;
+
+/** A tool call the server is holding until the user decides. */
+export interface PendingToolCall {
+  toolId: string;
+  /** Tool name and arguments. */
+  title: string;
+  /** Exactly what would run: native-call arguments, or the block content. */
+  body: string;
+}
 
 export type ParsedExtensionStreamEvent =
+  | { type: 'connected'; sessionId: string }
+  | { type: 'started' }
   | { type: 'token'; token: string }
-  | { type: 'complete' }
+  | { type: 'complete'; content?: string }
+  | { type: 'tool_pending'; tool: PendingToolCall }
+  | { type: 'tool_resolved'; toolId: string }
+  | { type: 'tool_output'; output: string }
+  | { type: 'step_complete' }
+  | { type: 'ping' }
   | { type: 'error'; error: string };
+
+function describeToolCall(toolId: string, event: ToolPendingEvent): PendingToolCall {
+  const { tool = 'tool', args, content, kwargs } = event.tooluse ?? {};
+  const header = args?.join(' ') ?? '';
+  return {
+    toolId,
+    title: header === tool || header.startsWith(`${tool} `) ? header : `${tool} ${header}`.trim(),
+    // Tools read kwargs before content, so show whichever will actually be used.
+    body: kwargs ? JSON.stringify(kwargs, null, 2) : (content ?? ''),
+  };
+}
 
 export function parseExtensionStreamLine(line: string): ParsedExtensionStreamEvent | null {
   if (!line.startsWith('data: ')) return null;
@@ -37,7 +93,37 @@ export function parseExtensionStreamLine(line: string): ParsedExtensionStreamEve
     }
 
     if (event.type === 'generation_complete') {
-      return { type: 'complete' };
+      // The saved reply: authoritative, and the only text when a model does not stream.
+      const content = event.message?.content;
+      return content ? { type: 'complete', content } : { type: 'complete' };
+    }
+
+    if (event.type === 'generation_started') {
+      return { type: 'started' };
+    }
+
+    if (event.type === 'step_complete' || event.type === 'ping') {
+      return { type: event.type };
+    }
+
+    if (event.type === 'connected') {
+      return event.session_id ? { type: 'connected', sessionId: event.session_id } : null;
+    }
+
+    if (event.type === 'tool_pending') {
+      if (!event.tool_id) return null;
+      // An auto-approved call needs no decision; it may also withdraw an earlier prompt.
+      return event.auto_confirm
+        ? { type: 'tool_resolved', toolId: event.tool_id }
+        : { type: 'tool_pending', tool: describeToolCall(event.tool_id, event) };
+    }
+
+    if (event.type === 'tool_executing') {
+      return event.tool_id ? { type: 'tool_resolved', toolId: event.tool_id } : null;
+    }
+
+    if (event.type === 'tool_output') {
+      return event.output ? { type: 'tool_output', output: event.output } : null;
     }
 
     if (event.type === 'error') {

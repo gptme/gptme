@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react';
 import { Plus, RefreshCw } from 'lucide-react';
 import { displayNameFromId } from '@/utils/conversationId';
+import type { PendingToolCall } from '@/utils/extensionStreamEvents';
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -43,6 +44,8 @@ interface StreamState {
   buffer: string;
 }
 
+type PendingTool = PendingToolCall & { submitted?: boolean };
+
 type Action =
   | { type: 'CONNECTED' }
   | { type: 'DISCONNECTED'; reason: string }
@@ -54,13 +57,20 @@ type Action =
   | { type: 'HISTORY_ERROR'; error: string }
   | { type: 'STREAM_START' }
   | { type: 'STREAM_TOKEN'; token: string }
-  | { type: 'STREAM_DONE' }
+  | { type: 'STREAM_REPLY'; content: string }
+  | { type: 'STEP_COMPLETE' }
   | { type: 'STREAM_ERROR'; error: string }
+  | { type: 'STREAM_LOST'; error: string }
+  | { type: 'TOOL_PENDING'; tool: PendingToolCall }
+  | { type: 'TOOL_SUBMITTED'; toolId: string }
+  | { type: 'TOOL_FAILED'; toolId: string; error: string }
+  | { type: 'TOOL_RESOLVED'; toolId: string }
   | { type: 'SET_SELECTION'; text: string | null };
 
 interface State {
   msgs: Message[];
   stream: StreamState;
+  pendingTools: PendingTool[];
   online: boolean;
   status: string;
   convId: string;
@@ -80,6 +90,7 @@ function makeConvId(): string {
 const INIT: State = {
   msgs: [],
   stream: { generating: false, buffer: '' },
+  pendingTools: [],
   online: false,
   status: '● Connecting…',
   convId: makeConvId(),
@@ -103,6 +114,7 @@ function reducer(state: State, action: Action): State {
         convId: action.convId,
         msgs: action.msgs,
         stream: { generating: false, buffer: '' },
+        pendingTools: [],
         online: true,
         status: '● Connected',
       };
@@ -112,6 +124,7 @@ function reducer(state: State, action: Action): State {
         convId: action.convId,
         msgs: [],
         stream: { generating: false, buffer: '' },
+        pendingTools: [],
         online: true,
         status: '● Connected',
       };
@@ -133,22 +146,56 @@ function reducer(state: State, action: Action): State {
         ...state,
         stream: { ...state.stream, generating: true, buffer: state.stream.buffer + action.token },
       };
-    case 'STREAM_DONE':
+    case 'STREAM_REPLY': {
+      const content = action.content || state.stream.buffer;
       return {
         ...state,
-        msgs: [
-          ...state.msgs,
-          state.stream.buffer
-            ? { role: 'assistant' as const, content: state.stream.buffer }
-            : { role: 'system' as const, content: 'No response received.' },
-        ],
-        stream: { generating: false, buffer: '' },
+        msgs: content ? [...state.msgs, { role: 'assistant', content }] : state.msgs,
+        stream: { ...state.stream, buffer: '' },
       };
+    }
+    case 'STEP_COMPLETE':
+      return { ...state, stream: { generating: false, buffer: '' } };
+    case 'STREAM_LOST':
+      // An idle stream closing is not worth reporting.
+      if (!state.stream.generating && state.pendingTools.length === 0) return state;
+      return reducer(state, { type: 'STREAM_ERROR', error: action.error });
     case 'STREAM_ERROR':
       return {
         ...state,
         msgs: [...state.msgs, { role: 'system', content: `Error: ${action.error}` }],
         stream: { generating: false, buffer: '' },
+        pendingTools: [],
+      };
+    case 'TOOL_PENDING':
+      return {
+        ...state,
+        pendingTools: [
+          ...state.pendingTools.filter((t) => t.toolId !== action.tool.toolId),
+          action.tool,
+        ],
+      };
+    case 'TOOL_SUBMITTED':
+      return {
+        ...state,
+        stream: { ...state.stream, generating: true },
+        pendingTools: state.pendingTools.map((t) =>
+          t.toolId === action.toolId ? { ...t, submitted: true } : t
+        ),
+      };
+    case 'TOOL_FAILED':
+      return {
+        ...state,
+        msgs: [...state.msgs, { role: 'system', content: `Error: ${action.error}` }],
+        stream: { ...state.stream, generating: false },
+        pendingTools: state.pendingTools.map((t) =>
+          t.toolId === action.toolId ? { ...t, submitted: false } : t
+        ),
+      };
+    case 'TOOL_RESOLVED':
+      return {
+        ...state,
+        pendingTools: state.pendingTools.filter((t) => t.toolId !== action.toolId),
       };
     case 'SET_SELECTION':
       return { ...state, selection: action.text };
@@ -220,7 +267,7 @@ export default function ExtensionChat() {
   // Auto-scroll on new content
   useEffect(() => {
     msgsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [state.msgs, state.stream.buffer]);
+  }, [state.msgs, state.stream.buffer, state.pendingTools]);
 
   // Listen for selection updates from the content script.
   useEffect(() => {
@@ -341,9 +388,48 @@ export default function ExtensionChat() {
     inputRef.current?.focus();
   }, [refreshHistory, state.online, state.stream.generating, state.convId]);
 
+  const awaitingApproval = state.pendingTools.length > 0;
+  const busy = state.stream.generating || awaitingApproval;
+
+  const decideTool = useCallback(
+    async (tool: PendingTool, action: 'confirm' | 'skip') => {
+      // Before the request: the server's events can beat its response.
+      dispatch({ type: 'TOOL_SUBMITTED', toolId: tool.toolId });
+      try {
+        const resp = await sendToBg({
+          type: 'CONFIRM_TOOL',
+          convId: state.convId,
+          toolId: tool.toolId,
+          action,
+        });
+        if (!resp.ok) throw new Error(String(resp.error ?? 'tool decision failed'));
+        dispatch({ type: 'TOOL_RESOLVED', toolId: tool.toolId });
+        if (resp.alreadyHandled) {
+          // Decided elsewhere: no further events are owed to this click.
+          dispatch({ type: 'STEP_COMPLETE' });
+          return;
+        }
+        dispatch({
+          type: 'ADD_MESSAGE',
+          msg: {
+            role: 'system',
+            content: `${action === 'confirm' ? 'Approved' : 'Skipped'}: ${tool.title}`,
+          },
+        });
+      } catch (e) {
+        dispatch({
+          type: 'TOOL_FAILED',
+          toolId: tool.toolId,
+          error: e instanceof Error ? e.message : 'tool decision failed',
+        });
+      }
+    },
+    [state.convId]
+  );
+
   const send = useCallback(() => {
     const input = inputRef.current;
-    if (!input || !state.online || state.stream.generating || pendingRef.current) return;
+    if (!input || !state.online || busy || pendingRef.current) return;
     const text = input.value.trim();
     if (!text) return;
 
@@ -360,6 +446,7 @@ export default function ExtensionChat() {
     const port = chrome.runtime.connect({ name: 'gptme-stream' });
     streamPortRef.current = port;
     let finished = false;
+    let replied = false;
 
     const cleanup = () => {
       if (streamPortRef.current === port) streamPortRef.current = null;
@@ -378,19 +465,42 @@ export default function ExtensionChat() {
       }
     };
 
+    // The port outlives a step so that approving a tool can stream the follow-up.
+    // It is dropped by the next send, a conversation switch, or an error.
     function handleMessage(msg: Record<string, unknown>) {
       if (msg.convId && msg.convId !== state.convId) return;
       if (msg.type === 'STARTED') {
         pendingRef.current = false;
+      } else if (msg.type === 'GENERATING') {
+        dispatch({ type: 'STREAM_START' });
       } else if (msg.type === 'TOKEN') {
         pendingRef.current = false;
         dispatch({ type: 'STREAM_TOKEN', token: String(msg.token ?? '') });
-      } else if (msg.type === 'DONE') {
-        dispatch({ type: 'STREAM_DONE' });
+      } else if (msg.type === 'REPLY') {
+        replied = true;
+        dispatch({ type: 'STREAM_REPLY', content: String(msg.content ?? '') });
+      } else if (msg.type === 'TOOL_PENDING') {
+        dispatch({ type: 'TOOL_PENDING', tool: msg.tool as PendingToolCall });
+      } else if (msg.type === 'TOOL_RESOLVED') {
+        dispatch({ type: 'TOOL_RESOLVED', toolId: String(msg.toolId ?? '') });
+      } else if (msg.type === 'TOOL_OUTPUT') {
+        dispatch({
+          type: 'ADD_MESSAGE',
+          msg: { role: 'system', content: String(msg.output ?? '') },
+        });
+      } else if (msg.type === 'STEP_COMPLETE') {
+        pendingRef.current = false;
+        if (!replied) {
+          replied = true;
+          dispatch({
+            type: 'ADD_MESSAGE',
+            msg: { role: 'system', content: 'No response received.' },
+          });
+        }
+        dispatch({ type: 'STEP_COMPLETE' });
         void refreshHistory();
-        finish();
       } else if (msg.type === 'ERROR') {
-        dispatch({ type: 'STREAM_ERROR', error: String(msg.error ?? 'send failed') });
+        dispatch({ type: 'STREAM_LOST', error: String(msg.error ?? 'send failed') });
         finish();
       }
     }
@@ -398,7 +508,7 @@ export default function ExtensionChat() {
     function handleDisconnect() {
       cleanup();
       if (!finished) {
-        dispatch({ type: 'STREAM_ERROR', error: 'Extension stream disconnected — retry message' });
+        dispatch({ type: 'STREAM_LOST', error: 'Extension stream disconnected — retry message' });
       }
     }
 
@@ -411,7 +521,7 @@ export default function ExtensionChat() {
       dispatch({ type: 'STREAM_ERROR', error: e instanceof Error ? e.message : 'send failed' });
       finish();
     }
-  }, [refreshHistory, state.online, state.stream.generating, state.selection, state.convId]);
+  }, [refreshHistory, state.online, busy, state.selection, state.convId]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -525,6 +635,37 @@ export default function ExtensionChat() {
             </span>
           </div>
         )}
+        {state.pendingTools.map((tool) => (
+          <div
+            key={tool.toolId}
+            role="group"
+            aria-label={`Approve ${tool.title}`}
+            className="space-y-2 rounded-lg border border-border p-2 text-sm"
+          >
+            <p className="break-all font-medium">Run {tool.title}?</p>
+            {tool.body && (
+              <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">
+                {tool.body}
+              </pre>
+            )}
+            <div className="flex gap-2">
+              <button
+                onClick={() => void decideTool(tool, 'confirm')}
+                disabled={tool.submitted}
+                className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
+              >
+                Run
+              </button>
+              <button
+                onClick={() => void decideTool(tool, 'skip')}
+                disabled={tool.submitted}
+                className="rounded-md border border-input px-3 py-1 text-xs disabled:opacity-50"
+              >
+                Skip
+              </button>
+            </div>
+          </div>
+        ))}
         <div ref={msgsEndRef} />
       </div>
 
@@ -534,14 +675,20 @@ export default function ExtensionChat() {
           <textarea
             ref={inputRef}
             onKeyDown={handleKeyDown}
-            placeholder={state.online ? 'Ask gptme…' : 'Connect to server to chat…'}
-            disabled={!state.online || state.stream.generating}
+            placeholder={
+              !state.online
+                ? 'Connect to server to chat…'
+                : awaitingApproval
+                  ? 'Run or skip the tool first…'
+                  : 'Ask gptme…'
+            }
+            disabled={!state.online || busy}
             className="flex-1 resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
             rows={2}
           />
           <button
             onClick={() => void send()}
-            disabled={!state.online || state.stream.generating}
+            disabled={!state.online || busy}
             className="self-end rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
           >
             Send

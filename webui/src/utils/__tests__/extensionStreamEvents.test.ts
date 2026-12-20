@@ -23,6 +23,29 @@ describe('parseExtensionStreamLine', () => {
     });
   });
 
+  it('reports the session and tool requests', () => {
+    const line = (event: object) => parseExtensionStreamLine(`data: ${JSON.stringify(event)}`);
+    expect(line({ type: 'connected', session_id: 's1' })).toEqual({
+      type: 'connected',
+      sessionId: 's1',
+    });
+    // Native calls carry their arguments in kwargs, which take precedence over content.
+    expect(
+      line({
+        type: 'tool_pending',
+        tool_id: 't1',
+        tooluse: { tool: 'shell', content: 'ignored', kwargs: { command: 'ls' } },
+      })
+    ).toEqual({
+      type: 'tool_pending',
+      tool: { toolId: 't1', title: 'shell', body: JSON.stringify({ command: 'ls' }, null, 2) },
+    });
+    expect(line({ type: 'tool_pending', tool_id: 't1', auto_confirm: true })).toEqual({
+      type: 'tool_resolved',
+      toolId: 't1',
+    });
+  });
+
   it('ignores non-data and malformed lines', () => {
     expect(parseExtensionStreamLine('event: ping')).toBeNull();
     expect(parseExtensionStreamLine('data: not-json')).toBeNull();
