@@ -1383,13 +1383,13 @@ def _mask(value: str) -> str:
 
 def _mask_url_params(url: str) -> str:
     """Mask credential values; scan names directly to allow any number of ``?``.
-    Credential values may hold ``?`` and ``=``; only ``&``/``#`` end them.
-    A raw fragment route ends at its first ``?``; encoded separators are key data.
+    Values may hold ``?``/``=``; a raw fragment route ends at its first ``?``.
     """
     out: list[str] = []
     last = 0
     i = 0
     n = len(url)
+    fragment = url.find("#")
     while i < n:
         if url[i] not in "?&#":
             i += 1
@@ -1410,9 +1410,10 @@ def _mask_url_params(url: str) -> str:
             _CREDENTIAL_NAME_RE.search(name)
             or name.rpartition("?")[2].lower() in _URL_SECRET_PARAMS
         ):
-            # the next "#" ends the value, even a second one ("#/a?token=X#tail")
+            # past the first "#" a later "#" is content, not a new fragment
+            stop = "&" if 0 <= fragment <= i else "&#"
             end = eq + 1
-            while end < n and url[end] not in "&#":
+            while end < n and url[end] not in stop:
                 end += 1
             out.append(url[last : eq + 1])
             out.append(_mask(url[eq + 1 : end]))

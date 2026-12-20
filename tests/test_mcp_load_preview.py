@@ -558,15 +558,20 @@ def test_mask_url_keeps_the_fragment_after_an_empty_credential_value(
 @pytest.mark.parametrize(
     ("url", "shown"),
     [
-        ("https://h/cb#/a?token=X#tail", "https://h/cb#/a?token=***#tail"),
-        ("https://h/cb?x=1#/a?token=X#tail", "https://h/cb?x=1#/a?token=***#tail"),
+        # in the query, "#" starts the fragment and still ends the value
+        ("https://h/cb?token=X#tail", "https://h/cb?token=***#tail"),
+        # past the fragment start, a later "#" is fragment content: an app
+        # reading the fragment sees all of "X#tail" as the token, so it hides too
+        ("https://h/cb#/a?token=X#tail", "https://h/cb#/a?token=***"),
+        ("https://h/cb?x=1#/a?token=X#tail", "https://h/cb?x=1#/a?token=***"),
+        # "&" still ends the value inside the fragment
         ("https://h/cb#/a?token=X&y=1#tail", "https://h/cb#/a?token=***&y=1#tail"),
     ],
 )
-def test_mask_url_ends_a_credential_value_at_the_next_hash(
+def test_mask_url_ends_a_credential_value_at_the_next_hash_in_the_query(
     url: str, shown: str
 ) -> None:
-    """A credential after the first "#" still stops at the next one, not the end."""
+    """A later "#" ends the value in the query, but not inside the fragment."""
     assert imports._mask_url(url) == shown
 
 
@@ -613,8 +618,9 @@ def test_mask_url_keeps_a_hash_route_parameter_visible(url: str) -> None:
 @pytest.mark.parametrize(
     ("url", "shown"),
     [
-        # a credential key in the route's query part still masks
-        ("https://h/cb#/a?token=X#tail", "https://h/cb#/a?token=***#tail"),
+        # a credential key in the route's query part still masks; a later "#"
+        # inside the fragment is part of the value, so it hides too
+        ("https://h/cb#/a?token=X#tail", "https://h/cb#/a?token=***"),
         ("https://h/cb#/cb?code=X", "https://h/cb#/cb?code=***"),
         # a fragment key with a later "?" and no route path stays one key
         ("https://h/mcp#token?x=SECRET", "https://h/mcp#token?x=***"),
