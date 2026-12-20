@@ -461,7 +461,13 @@ def _shell_text_block_reason(
         except OSError:
             effective_cwd = None
 
-    decision = check(cmd, cwd=effective_cwd)
+    # ``check()`` takes one directory, and the secret-path rule uses it both to
+    # anchor relative paths and as the root exempted from broad system prefixes
+    # (``/root/`` when HOME is ``/root``). The shell's own cwd is what the
+    # command sees, but letting it choose the exemption root would let a
+    # persistent ``cd /root`` widen it to all of ``/root``. Keep the workspace
+    # as the exemption root, as before this rule moved into ``gptme.guards``.
+    decision = check(cmd, cwd=workspace or effective_cwd)
     if decision.action == "allow":
         return None
     reason = decision.reason

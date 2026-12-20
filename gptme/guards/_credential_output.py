@@ -157,6 +157,9 @@ _DEFAULT_SHELL_WRAPPERS = {
 # Positional words a wrapper takes before the command (`chrt 10 cmd`,
 # `taskset 0x1 cmd`, `flock lockfile cmd`).
 _WRAPPER_POSITIONALS = {"chrt": 1, "taskset": 1, "flock": 1, "chroot": 1}
+# Wrappers that also accept `VAR=value` operands before the command
+# (`sudo FOO=1 printenv`), which set the environment rather than name it.
+_ENV_ASSIGNING_WRAPPERS = {"sudo", "doas"}
 # Wrappers whose `-c`/`--command` operand is a shell command string
 # (`script -qc env /dev/null`, `flock -c env lock`). They unwrap to
 # `sh -c STRING` so the nested-shell check covers the string.
@@ -241,16 +244,22 @@ _BWRAP_OPTION_WORDS = {
     f"--{name}": count
     for count, names in enumerate(
         (
-            "help version unshare-all share-net unshare-user unshare-user-try "
-            "unshare-ipc unshare-pid unshare-net unshare-uts unshare-cgroup "
-            "unshare-cgroup-try disable-userns assert-userns-disabled clearenv "
-            "new-session die-with-parent as-pid-1",
-            "argv0 userns userns2 pidns uid gid hostname chdir unsetenv lock-file "
-            "sync-fd remount-ro exec-label file-label proc dev tmpfs mqueue dir "
-            "seccomp add-seccomp-fd block-fd userns-block-fd info-fd json-status-fd "
-            "cap-add cap-drop perms size overlay-src tmp-overlay ro-overlay",
-            "bind bind-try dev-bind dev-bind-try ro-bind ro-bind-try bind-fd "
-            "ro-bind-fd file bind-data ro-bind-data symlink setenv chmod",
+            (
+                "help version unshare-all share-net unshare-user unshare-user-try "
+                "unshare-ipc unshare-pid unshare-net unshare-uts unshare-cgroup "
+                "unshare-cgroup-try disable-userns assert-userns-disabled clearenv "
+                "new-session die-with-parent as-pid-1"
+            ),
+            (
+                "argv0 userns userns2 pidns uid gid hostname chdir unsetenv lock-file "
+                "sync-fd remount-ro exec-label file-label proc dev tmpfs mqueue dir "
+                "seccomp add-seccomp-fd block-fd userns-block-fd info-fd json-status-fd "
+                "cap-add cap-drop perms size overlay-src tmp-overlay ro-overlay"
+            ),
+            (
+                "bind bind-try dev-bind dev-bind-try ro-bind ro-bind-try bind-fd "
+                "ro-bind-fd file bind-data ro-bind-data symlink setenv chmod"
+            ),
             "overlay",
         )
     )
@@ -914,6 +923,11 @@ def _unwrap(
             if inner is None:
                 return words
             words = inner
+            # sudo/doas take `VAR=value` operands before the command; they set
+            # the environment, not the command to run (`sudo FOO=1 printenv`).
+            if name in _ENV_ASSIGNING_WRAPPERS:
+                while words and _ASSIGNMENT.match(words[0]):
+                    words = words[1:]
         elif name == "env":
             i = 0
             options = True

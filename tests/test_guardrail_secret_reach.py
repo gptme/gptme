@@ -1875,3 +1875,50 @@ def test_unsplittable_reader_command_fails_closed(
 
 def test_splittable_ansi_c_word_is_not_refused(secret_tree: Path) -> None:
     assert _find_secret_path_in_cmd("cat README.md $'a\\tb'") is None
+
+
+def test_shell_text_block_reason_keeps_workspace_as_exemption_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The shell's own cwd must not replace the workspace for the secret rule.
+
+    The secret-path rule exempts paths under the workspace from the broad
+    system prefixes; letting a persistent ``cd`` choose that root would let an
+    agent widen its own exemption.
+    """
+    from gptme.guards import Decision
+    from gptme.hooks.guardrails import _shell_text_block_reason
+
+    seen: list[Path | None] = []
+
+    def fake_check(cmd: str, cwd: Path | None = None) -> Decision:
+        seen.append(cwd)
+        return Decision()
+
+    monkeypatch.setattr("gptme.guards.check", fake_check)
+    workspace = tmp_path / "proj"
+    shell_cwd = workspace / "sub"
+    assert _shell_text_block_reason("ls", "shell command", workspace, shell_cwd) is None
+    assert seen == [workspace]
+
+
+def test_shallow_files_ignores_looping_and_dangling_links(tmp_path: Path) -> None:
+    """A self-referential link must not make the guard raise (ELOOP)."""
+    from gptme.guards._secret_reach import _Budget, _shallow_files
+
+    (tmp_path / "ok.txt").write_text("synthetic\n")
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    (tmp_path / "dangling").symlink_to(tmp_path / "missing")
+    found = list(_shallow_files(str(tmp_path), _Budget(), follow_file_symlinks=True))
+    assert str(tmp_path / "ok.txt") in found
+
+
+def test_dollar_default_expansion_reaches_secret(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`${VAR:-.env}` must expand to its default word, not a literal name."""
+    from gptme.guards.secret_path import detect
+
+    monkeypatch.delenv("ENV_FILE", raising=False)
+    assert detect("cat ${ENV_FILE:-.env}", secret_tree) is not None
+    assert detect("cat ${ENV_FILE-.env}", secret_tree) is not None

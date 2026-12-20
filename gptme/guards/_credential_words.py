@@ -76,16 +76,18 @@ def _split_words(node: "Node") -> list[str] | None:
         except ValueError:
             return None
 
-    words = split([(s, e, b"") for s, e in removed])
-    if words is not None:
-        return words
     # shlex does not know `$'...'`, where `\\'` is a quote character rather
-    # than a terminator. Spell each one out as the plain word bash makes of it.
+    # than a terminator, and it leaves the `$` and the escapes in place when
+    # the string happens to split. Spell each one out as the plain word bash
+    # makes of it first; with no `$'...'` word this is the same as a plain
+    # split.
     try:
         ansi_edits = ansi_c_edits(node, removed, start)
     except _UnsplittableWord:
         return None
-    return split([(s, e, b"") for s, e in removed] + ansi_edits)
+    if ansi_edits:
+        return split([(s, e, b"") for s, e in removed] + ansi_edits)
+    return split([(s, e, b"") for s, e in removed])
 
 
 _ANSI_C_ESCAPES = {

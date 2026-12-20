@@ -172,11 +172,17 @@ def _shell_context(cmd: str) -> list[int]:
     return ctx
 
 
-def _find_quotes(cmd: str) -> list[tuple[int, int]]:
+def _find_quotes(
+    cmd: str, skip: list[tuple[int, int]] | None = None
+) -> list[tuple[int, int]]:
     """Find all quoted regions in a command string.
 
     Returns a list of (start, end) tuples for each quoted region. An ANSI-C
     string (``$'...'``) starts at its quote and may contain escaped quotes.
+
+    ``skip`` names regions that are inert to shell quoting, such as heredoc
+    bodies: an apostrophe there is data, not a quote that opens a region
+    covering (and thereby hiding) later commands.
     """
     quoted_regions = []
     in_single = False
@@ -186,7 +192,24 @@ def _find_quotes(cmd: str) -> list[tuple[int, int]]:
 
     i = 0
     while i < len(cmd):
+        if skip:
+            end = next((e for s, e in skip if s <= i < e), None)
+            if end is not None:
+                i = end
+                continue
         c = cmd[i]
+
+        # A shell comment is not quoting, so an apostrophe in one (``# don't``)
+        # is literal and must not open a region over the lines that follow.
+        if (
+            c == "#"
+            and not in_single
+            and not in_double
+            and _starts_shell_comment(cmd, i)
+        ):
+            newline = cmd.find("\n", i)
+            i = len(cmd) if newline == -1 else newline
+            continue
 
         # Handle escape sequences. Plain single-quoted strings treat
         # backslashes as literal; ``$'...'`` strings do not.

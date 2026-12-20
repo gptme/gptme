@@ -376,6 +376,17 @@ def _dollar_expand(raw: str, index: int) -> tuple[str, int]:
         if end < 0:
             return "$", index + 1
         name = raw[index + 2 : end]
+        # `${NAME:-word}` (and `${NAME-word}`) expands to the word when NAME is
+        # unset (or, with the colon, empty). Scripts use this to default a path
+        # (`cat ${ENV_FILE:-.env}`), so expand the word instead of looking up a
+        # variable literally named `NAME:-word`.
+        for sep in (":-", "-"):
+            base, found, default = name.partition(sep)
+            if found:
+                value = os.environ.get(base)
+                if value is None or (sep == ":-" and value == ""):
+                    return _expand_parameters(default), end + 1
+                return value, end + 1
         return os.environ.get(name, ""), end + 1
     start = index + 1
     if start < len(raw) and (raw[start].isalpha() or raw[start] == "_"):
@@ -757,15 +768,35 @@ def _shallow_files(
         if include_hidden or not entry.name.startswith(".")
     ]
     for entry in children:
-        if entry.is_file(follow_symlinks=follow_file_symlinks):
+        if _is_file(entry, follow_file_symlinks):
             yield entry.path
     for entry in children:
-        if entry.is_dir(follow_symlinks=False):
+        if _is_dir(entry):
             for child in budget.entries(entry.path):
-                if (include_hidden or not child.name.startswith(".")) and child.is_file(
-                    follow_symlinks=follow_file_symlinks
+                if (include_hidden or not child.name.startswith(".")) and _is_file(
+                    child, follow_file_symlinks
                 ):
                     yield child.path
+
+
+def _is_file(entry: os.DirEntry[str], follow_symlinks: bool) -> bool:
+    """``entry.is_file`` that treats an unreadable or looping link as not-a-file.
+
+    Following a symlink can raise ``OSError`` (ELOOP for a self-referential
+    link, ``PermissionError`` for a link into an unreadable directory). That is
+    a property of the tree, not a reason for the guard to raise.
+    """
+    try:
+        return entry.is_file(follow_symlinks=follow_symlinks)
+    except OSError:
+        return False
+
+
+def _is_dir(entry: os.DirEntry[str]) -> bool:
+    try:
+        return entry.is_dir(follow_symlinks=False)
+    except OSError:
+        return False
 
 
 def _check_with_share(
