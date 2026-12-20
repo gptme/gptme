@@ -29,6 +29,27 @@ describe('same-origin discovery', () => {
   const mockFetch = jest.fn();
   beforeEach(() => mockFetch.mockReset());
 
+  it('probes and returns the mount point when served under a sub-path', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ api_version: 2, message: 'gptme v2 API' }),
+    });
+    expect(await probeSameOriginServer('https://agent.example', mockFetch, '/chat/')).toBe(
+      'https://agent.example/chat'
+    );
+    expect(mockFetch).toHaveBeenCalledWith('https://agent.example/chat/api/v2', expect.anything());
+  });
+
+  it('treats a relative base (extension build) as the root', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ api_version: 2, message: 'gptme v2 API' }),
+    });
+    expect(await probeSameOriginServer('http://myhost:5700', mockFetch, './')).toBe(
+      'http://myhost:5700'
+    );
+  });
+
   it('recognizes a non-loopback gptme API without sending stored credentials', async () => {
     mockFetch.mockResolvedValue({
       ok: true,
@@ -126,6 +147,43 @@ describe('same-origin discovery', () => {
     expect(registry.connectedServerIds).toEqual(['lan']);
   });
 
+  it('moves the default along but keeps the root entry when remounted at a sub-path', async () => {
+    const fetcher = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ api_version: 2, message: 'gptme v2 API' }),
+    });
+    const registry = makeRegistry();
+    for (const base of ['/', '/chat/']) {
+      const origin = await probeSameOriginServer('https://host.example', fetcher, base);
+      adoptSameOriginServer(registry, origin!, '');
+      if (base === '/') registry.servers[0].authToken = 'root-secret';
+    }
+    // A separate server may still run at the root, so it must not be retargeted or dropped.
+    expect(registry.servers.map((s) => s.baseUrl)).toEqual([
+      'https://host.example',
+      'https://host.example/chat',
+    ]);
+    expect(registry.servers[0]).toMatchObject({ id: 'local', authToken: 'root-secret' });
+    expect(registry.activeServerId).toBe(registry.servers[1].id);
+    expect(registry.connectedServerIds).toContain(registry.servers[1].id);
+  });
+
+  it('keeps both servers when a root and a sub-path deployment share one registry', async () => {
+    const fetcher = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ api_version: 2, message: 'gptme v2 API' }),
+    });
+    const registry = makeRegistry();
+    for (const base of ['/', '/chat/', '/chat/', '/']) {
+      const origin = await probeSameOriginServer('https://host.example', fetcher, base);
+      adoptSameOriginServer(registry, origin!, '');
+    }
+    expect(registry.servers.map((s) => s.baseUrl).sort()).toEqual([
+      'https://host.example',
+      'https://host.example/chat',
+    ]);
+  });
+
   it('keeps a stored same-origin token and supports repeated discovery', () => {
     const registry = makeRegistry();
     registry.servers[0].baseUrl = 'http://myhost:5700';
@@ -214,6 +272,32 @@ describe('deriveServerName', () => {
   it('returns "Server" for malformed URLs', () => {
     expect(deriveServerName('not-a-url')).toBe('Server');
     expect(deriveServerName('')).toBe('Server');
+  });
+});
+
+describe('retargetPresetLocalToBundledOrigin under a sub-path', () => {
+  it('leaves a saved mounted preset and its token alone', () => {
+    const registry = {
+      servers: [
+        {
+          id: 'local',
+          name: 'Local',
+          baseUrl: 'http://localhost/chat',
+          authToken: 'secret',
+          useAuthToken: true,
+          isPreset: true,
+          createdAt: 1,
+          lastUsedAt: 1,
+        },
+      ],
+      activeServerId: 'local',
+      connectedServerIds: ['local'],
+    } as unknown as Parameters<typeof retargetPresetLocalToBundledOrigin>[0];
+    retargetPresetLocalToBundledOrigin(registry, 'http://localhost', '/chat/');
+    expect(registry.servers[0]).toMatchObject({
+      baseUrl: 'http://localhost/chat',
+      authToken: 'secret',
+    });
   });
 });
 

@@ -6,6 +6,7 @@ import {
   type ServerRegistry,
 } from '@/types/servers';
 import { isImplicitLocalServer } from '@/utils/localServer';
+import { mountPath } from '@/utils/basePath';
 
 const STORAGE_KEY = 'gptme_servers';
 
@@ -40,6 +41,8 @@ export function getBundledLoopbackOrigin(
     const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
     if (!isLoopback) return null;
     if (DEV_SERVER_PORTS.has(parsed.port)) return null;
+    // Mount point is applied by same-origin discovery, which clears credentials
+    // that belonged to a different server; do not retarget saved entries here.
     return parsed.origin;
   } catch {
     return null;
@@ -53,8 +56,12 @@ export function getBundledLoopbackOrigin(
  * still be found and updated when the server restarts on a new port. */
 export function retargetPresetLocalToBundledOrigin(
   registry: ServerRegistry,
-  pageOrigin?: string
+  pageOrigin?: string,
+  base?: string
 ): void {
+  // Under a sub-path the saved entry may already be the mounted server; same-origin
+  // discovery owns that case and clears credentials that belonged to another server.
+  if (mountPath(base)) return;
   const origin = getBundledLoopbackOrigin(pageOrigin);
   if (!origin) return;
   const preset = registry.servers.find((s) => {
@@ -75,13 +82,15 @@ export function retargetPresetLocalToBundledOrigin(
  * or attach a token belonging to one of the configured servers. */
 export async function probeSameOriginServer(
   pageOrigin: string = window.location.origin,
-  fetcher: typeof fetch = fetch
+  fetcher: typeof fetch = fetch,
+  base?: string
 ): Promise<string | null> {
   let origin: string;
   try {
     const parsed = new URL(pageOrigin);
     if (!['http:', 'https:'].includes(parsed.protocol)) return null;
-    origin = parsed.origin;
+    // Served under a sub-path (`/chat/`): the API lives under the same prefix.
+    origin = `${parsed.origin}${mountPath(base)}`;
   } catch {
     return null;
   }
@@ -137,6 +146,16 @@ export function adoptSameOriginServer(
     }
   });
   const existing = registry.servers.find((s) => normalizeUrl(s.baseUrl) === normalizeUrl(origin));
+  // A root deployment may have been remounted at a sub-path, or a separate server
+  // may still run at the bare origin. Both share this registry, so keep the root
+  // entry and its token; only carry the default selection over to the new mount.
+  const rootOrigin = new URL(origin).origin;
+  const rootPreset =
+    !existing && !preset && normalizeUrl(rootOrigin) !== normalizeUrl(origin)
+      ? registry.servers.find(
+          (s) => s.isPreset && normalizeUrl(s.baseUrl) === normalizeUrl(rootOrigin)
+        )
+      : undefined;
   const target = existing ??
     preset ?? {
       id: generateServerId(),
@@ -148,7 +167,7 @@ export function adoptSameOriginServer(
       lastUsedAt: Date.now(),
     };
   if (!existing && !preset) registry.servers.push(target);
-  const wasDefault = registry.activeServerId === preset?.id;
+  const wasDefault = registry.activeServerId === (preset ?? rootPreset)?.id;
   if (normalizeUrl(target.baseUrl) !== normalizeUrl(origin)) {
     target.authToken = null;
     target.useAuthToken = false;
