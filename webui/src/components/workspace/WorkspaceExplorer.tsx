@@ -33,7 +33,12 @@ export function WorkspaceExplorer({ conversationId }: WorkspaceExplorerProps) {
   // show-hidden while a request is pending must not let the older response win.
   const latestRequestRef = useRef(0);
   // File to select once the listing requested by an external navigation lands.
-  const pendingSelectRef = useRef<{ conversationId: string; name: string } | null>(null);
+  const pendingSelectRef = useRef<{
+    conversationId: string;
+    root: WorkspaceRoot;
+    path: string;
+    name: string;
+  } | null>(null);
   // Bumped by external navigation so it lists again even when root and path are unchanged.
   const [navigationCount, setNavigationCount] = useState(0);
 
@@ -46,7 +51,7 @@ export function WorkspaceExplorer({ conversationId }: WorkspaceExplorerProps) {
     // Always list again: the shown files may predate the requested one, or be an error.
     // An older listing still in flight must not consume the new selection.
     latestRequestRef.current++;
-    pendingSelectRef.current = selectName ? { conversationId, name: selectName } : null;
+    pendingSelectRef.current = selectName ? { conversationId, root, path, name: selectName } : null;
     setNavigationCount((count) => count + 1);
     setActiveRoot(root);
     setCurrentPath(path);
@@ -65,10 +70,11 @@ export function WorkspaceExplorer({ conversationId }: WorkspaceExplorerProps) {
       const data = await listWorkspace(conversationId, currentPath, showHidden, activeRoot);
       if (isCurrent()) {
         setFiles(data);
-        const selectName = pendingSelectRef.current?.name;
-        if (selectName) {
+        const pending = pendingSelectRef.current;
+        // On mount, the initial listing may still be current for another directory.
+        if (pending && pending.root === activeRoot && pending.path === currentPath) {
           pendingSelectRef.current = null;
-          setSelectedFile(data.find((f) => f.type === 'file' && f.name === selectName) ?? null);
+          setSelectedFile(data.find((f) => f.type === 'file' && f.name === pending.name) ?? null);
         }
       }
     } catch (err) {
