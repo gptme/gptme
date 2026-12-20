@@ -74,11 +74,14 @@ export const TabbedCodeBlock: React.FC<TabbedCodeBlockProps> = ({ language, code
   }, [codeText, language, isMarkdown]);
 
   // Measure while capped on the Preview tab; the pane is display:none on Code.
+  // The cap is viewport-relative, so re-measure on resize too.
   useEffect(() => {
     const el = previewRef.current;
-    if (el && isMarkdown && activeTab === 'preview' && !expanded) {
-      setOverflows(el.scrollHeight > el.clientHeight + 1);
-    }
+    if (!el || !isMarkdown || activeTab !== 'preview' || expanded) return;
+    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
   }, [codeText, isMarkdown, activeTab, expanded, renderError]);
 
   return (

@@ -159,6 +159,30 @@ describe('TabbedCodeBlock preview height cap', () => {
     }
   });
 
+  it('offers Expand when a viewport resize shrinks the cap below a short preview', () => {
+    const scrollHeight = jest
+      .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
+      .mockReturnValue(100);
+    const clientHeight = jest
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(200);
+    try {
+      render(mdBlock(markdown(3)));
+      openPreview();
+      expect(screen.queryByRole('button', { name: 'Expand' })).not.toBeInTheDocument();
+
+      // The viewport shrinks: the cap drops under the rendered height.
+      clientHeight.mockReturnValue(50);
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(screen.getByRole('button', { name: 'Expand' })).toBeInTheDocument();
+    } finally {
+      scrollHeight.mockRestore();
+      clientHeight.mockRestore();
+    }
+  });
+
   it('leaves room under the fade so the last lines can scroll clear of it', () => {
     const { container } = render(mdBlock(markdown(40)));
     openPreview();
