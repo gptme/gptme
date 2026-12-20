@@ -52,8 +52,8 @@ deny_groups = [
             # Root-equivalent operand: `/`, `/./`, `/..`, `//`, `/*`, `'/'`,
             # `/""`. Quotes and `.`/`*` after `/` may repeat; a real path
             # component such as `/tmp/foo` does not match.
-            r"rm\s+-rf\s+['\"]*(?:/(?:\.{1,2}|\*)?)+['\"]*(?:\s|$|[;&|)])",
-            r"sudo\s+rm\s+-rf\s+['\"]*(?:/(?:\.{1,2}|\*)?)+['\"]*(?:\s|$|[;&|)])",
+            r"rm\s+-rf\s+['\"]*(?:/(?:\.{1,2}|\*)?)+['\"]*(?:\s|$|[;&|)`])",
+            r"sudo\s+rm\s+-rf\s+['\"]*(?:/(?:\.{1,2}|\*)?)+['\"]*(?:\s|$|[;&|)`])",
             r"rm\s+-rf\s+\*",
         ],
         "Destructive file operations are blocked. Specify exact paths and avoid operations that could delete system files or entire directories.",
@@ -86,7 +86,7 @@ deny_groups = [
                 r"\|\s*"
                 r"(?:(?:sudo|doas|env|command|exec|nohup|setsid|nice|ionice|stdbuf|time|timeout)"
                 r"(?:\s+(?:-\S+|[A-Za-z_][A-Za-z_0-9]*=\S*|\d+(?:\.\d+)?[smhd]?))*\s+)?"
-                r"(?:[^\s|;&()]*/)?(?:bash|sh|dash|zsh|ksh|fish|ash)(?=[\s)};|&<>]|$)"
+                r"(?:[^\s|;&()]*/)?(?:bash|sh|dash|zsh|ksh|fish|ash)(?=[\s)};|&<>`]|$)"
             ),
         ],
         "Piping to shell interpreters or script execution is blocked. This pattern can execute arbitrary code and is a security risk.",
@@ -96,8 +96,11 @@ deny_groups = [
 # A pipe into a script interpreter: whether it runs the piped text depends on
 # its arguments, which _interpreter_gets_program() parses.
 _INTERPRETER_PIPE_RE = re.compile(
-    r"\|\s*(?P<interp>(?:[^\s|;&()]*/)?(?:python[\d.]*|perl|ruby|node))"
-    r"(?=[\s)};|&]|$)"
+    r"\|\s*"
+    r"(?:(?:sudo|doas|env|command|exec|nohup|setsid|nice|ionice|stdbuf|time|timeout)"
+    r"(?:\s+(?:-\S+|[A-Za-z_][A-Za-z_0-9]*=\S*|\d+(?:\.\d+)?[smhd]?))*\s+)?"
+    r"(?P<interp>(?:[^\s|;&()]*/)?(?:python[\d.]*|perl|ruby|node))"
+    r"(?=[\s)};|&<>`]|$)"
 )
 _PIPE_REASON = (
     "Piping to shell interpreters or script execution is blocked. This pattern "
@@ -229,8 +232,13 @@ def _interpreter_args(rest: str) -> list[str] | None:
     for token, before_redirect in tokens:
         if token in _COMMAND_SEPARATORS:
             break
-        if set(token) <= set("<>&") and set(token) & set("<>"):
-            # a redirect (`2>/dev/null`, `>&1`): drop its fd and target
+        # shlex groups adjacent operators into one token (`);`, `|&`), so a
+        # separator can arrive glued to punctuation. Treat any token that
+        # starts with a control operator as the end of the interpreter's args.
+        if token[:1] in "|&;()":
+            break
+        if set(token) <= set("<>&|") and set(token) & set("<>"):
+            # a redirect (`2>/dev/null`, `>&1`, `>|`): drop its fd and target
             if args and args[-1].isdigit() and fd_adjacent:
                 args.pop()
             next(tokens, None)

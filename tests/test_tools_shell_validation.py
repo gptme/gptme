@@ -198,8 +198,12 @@ class TestFindHeredocRegions:
         # a comment, and a substitution in it is still caught.
         cmd = "cat << EOF\n#$(printf x)\n"
         regions = _find_heredoc_regions(cmd)
-        assert len(regions) == 1
-        assert regions[0][1] == len(cmd)
+        covered = {index for start, end in regions for index in range(start, end)}
+        # The leading ``#`` is body data, never a comment ...
+        assert cmd.index("#") in covered
+        # ... while the substitution span stays visible to validation.
+        assert cmd.index("$(") not in covered
+        assert max(end for _, end in regions) == len(cmd)
 
     @pytest.mark.parametrize(
         "body",

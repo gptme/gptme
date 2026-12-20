@@ -172,6 +172,63 @@ def _shell_context(cmd: str) -> list[int]:
     return ctx
 
 
+def _region_has_substitution(cmd: str, start: int, end: int) -> bool:
+    """True when bash can run a command substitution inside the region."""
+    region = cmd[start:end]
+    return "$(" in region or "`" in region
+
+
+def _inert_body_regions(
+    cmd: str, start: int, end: int, *, literal: bool
+) -> list[tuple[int, int]]:
+    """Body spans bash cannot execute commands from.
+
+    A quoted delimiter makes the whole body literal. An unquoted delimiter
+    still expands ``$(...)`` and backticks, so those spans stay out of the
+    inert set and remain visible to validation, while the rest of the body is
+    masked so a leading ``#`` is heredoc data, not a shell comment.
+    """
+    if literal:
+        return [(start, end)]
+    spans: list[tuple[int, int]] = []
+    cursor = start
+    index = start
+    while index < end:
+        if cmd.startswith("$(", index):
+            depth = 0
+            close = -1
+            probe = index + 2
+            while probe < end:
+                if cmd[probe] == "(":
+                    depth += 1
+                elif cmd[probe] == ")":
+                    if depth == 0:
+                        close = probe
+                        break
+                    depth -= 1
+                probe += 1
+            if close == -1:
+                break  # unbalanced: leave the rest visible to validation
+            if index > cursor:
+                spans.append((cursor, index))
+            cursor = close + 1
+            index = cursor
+            continue
+        if cmd[index] == "`":
+            close = cmd.find("`", index + 1, end)
+            if close == -1:
+                break
+            if index > cursor:
+                spans.append((cursor, index))
+            cursor = close + 1
+            index = cursor
+            continue
+        index += 1
+    if cursor < end:
+        spans.append((cursor, end))
+    return spans
+
+
 def _find_quotes(
     cmd: str, skip: list[tuple[int, int]] | None = None
 ) -> list[tuple[int, int]]:
@@ -250,7 +307,11 @@ def _find_quotes(
                 start = i
                 in_double = True
             else:
-                quoted_regions.append((start, i + 1))
+                # Double quotes do not make command substitution inert: bash
+                # still runs ``$(...)`` and backticks inside them. Only treat
+                # the region as literal when it contains no substitution.
+                if not _region_has_substitution(cmd, start, i + 1):
+                    quoted_regions.append((start, i + 1))
                 in_double = False
 
         i += 1
@@ -562,7 +623,13 @@ def _find_heredoc_regions(cmd: str) -> list[tuple[int, int]]:
                 # the body. Whether the remaining text is the delimiter itself
                 # or a truncated body, the region extends to EOF; the delimiter
                 # line, if present, is shell syntax, not a following command.
-                heredoc_regions.append((content_start, len(cmd)))
+                # An unquoted delimiter still expands substitutions in the
+                # body, so those spans stay visible to validation.
+                heredoc_regions.extend(
+                    _inert_body_regions(
+                        cmd, content_start, len(cmd), literal=delimiter_quoted
+                    )
+                )
                 break
 
             if delimiter_quoted:
@@ -602,8 +669,11 @@ def _find_heredoc_regions(cmd: str) -> list[tuple[int, int]]:
 
             if nl == -1:
                 # The continuation chain runs to EOF; bash ends the heredoc at
-                # EOF. Register the remainder as body.
-                heredoc_regions.append((content_start, len(cmd)))
+                # EOF. Register the remainder as body, keeping any ``$(...)``
+                # or backtick spans visible to validation.
+                heredoc_regions.extend(
+                    _inert_body_regions(cmd, content_start, len(cmd), literal=False)
+                )
                 break
             # ``<<-`` strips the leading tabs of the joined line, not those of
             # each physical line.
@@ -611,8 +681,11 @@ def _find_heredoc_regions(cmd: str) -> list[tuple[int, int]]:
             if (line.lstrip("\t") if strip_tabs else line) == delimiter:
                 # Include the terminator line but preserve its newline, so a
                 # real command on the following line stays independently
-                # visible.
-                heredoc_regions.append((content_start, nl))
+                # visible. An unquoted delimiter expands substitutions, so
+                # keep those spans visible to validation.
+                heredoc_regions.extend(
+                    _inert_body_regions(cmd, content_start, nl, literal=False)
+                )
                 break
 
             pos = nl + 1

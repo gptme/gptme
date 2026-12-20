@@ -609,8 +609,107 @@ def _tilde_expand(raw: str, index: int) -> tuple[str, int]:
     return os.path.expanduser(raw[index:end]), end
 
 
+def _split_brace_alternatives(body: str) -> list[str] | None:
+    """Split a brace body on top-level commas, or return None without one."""
+    parts: list[str] = []
+    depth = 0
+    quote = ""
+    escaped = False
+    start = 0
+    for i, char in enumerate(body):
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\" and quote != "'":
+            escaped = True
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+            continue
+        if char in "\"'":
+            quote = char
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(body[start:i])
+            start = i + 1
+    if not parts:
+        return None
+    parts.append(body[start:])
+    return parts
+
+
+def _brace_expand(raw: str, *, limit: int = 64) -> list[str]:
+    """Expand unquoted bash brace alternations (``{.env,README.md}``).
+
+    Brace expansion happens before pathname expansion, so the guard must see
+    the words bash would actually use. Quoted braces stay literal, and
+    ``${VAR...}`` parameter expansions are not alternations.
+    """
+    quote = ""
+    escaped = False
+    depth = 0
+    start = -1
+    has_comma = False
+    for i, char in enumerate(raw):
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\" and quote != "'":
+            escaped = True
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+            continue
+        if char in "\"'":
+            quote = char
+            continue
+        if char == "{":
+            if i > 0 and raw[i - 1] == "$":
+                continue  # ${VAR...} is parameter expansion, not a brace word
+            if depth == 0:
+                start = i
+                has_comma = False
+            depth += 1
+            continue
+        if char == "}" and depth:
+            depth -= 1
+            if depth == 0 and has_comma:
+                alternatives = _split_brace_alternatives(raw[start + 1 : i])
+                if alternatives is not None:
+                    expanded: list[str] = []
+                    for alternative in alternatives:
+                        for variant in _brace_expand(
+                            raw[:start] + alternative + raw[i + 1 :], limit=limit
+                        ):
+                            expanded.append(variant)
+                            if len(expanded) >= limit:
+                                return expanded
+                    return expanded
+            continue
+        if char == "," and depth == 1:
+            has_comma = True
+    return [raw]
+
+
 def _glob_patterns(raw: str, *, include_literal: bool = False) -> list[str]:
     """Preserve quoting and split unquoted expansions on default IFS whitespace."""
+    variants = _brace_expand(raw)
+    if len(variants) == 1:
+        return _glob_patterns_single(raw, include_literal=include_literal)
+    patterns: list[str] = []
+    for variant in variants:
+        for pattern in _glob_patterns_single(variant, include_literal=True):
+            if pattern not in patterns:
+                patterns.append(pattern)
+    return patterns
+
+
+def _glob_patterns_single(raw: str, *, include_literal: bool = False) -> list[str]:
     quote = ""
     escaped = False
     active = False

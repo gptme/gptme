@@ -944,7 +944,9 @@ def _unwrap(
                     or (arg.startswith(("-u", "-C")) and len(arg) > 2)
                 ):
                     i += 1
-                elif _ASSIGNMENT.match(arg):
+                elif "=" in arg and not arg.startswith("-"):
+                    # `env` accepts any name containing `=`, including names
+                    # that are not shell identifiers (`env a-b=1 printenv`).
                     i += 1
                 else:
                     break
@@ -1143,7 +1145,10 @@ def _runs_stdin_as_code(words: list[str]) -> bool:
     if name in _SHELLS:
         return _shell_options(name, args)[2] is True
     if words[0] in {"source", "."}:  # `PurePosixPath(".").name` is empty
-        return bool(args) and _is_stdin_operand(args[0])
+        # Bash accepts `--` as end of options for both builtins, so the
+        # stdin path can be the second operand.
+        operands = args[1:] if args[:1] == ["--"] else args
+        return bool(operands) and _is_stdin_operand(operands[0])
     if name in {"sudo", "doas"}:
         # Still wrapped, so there is no command: `-s`/`-i` start a shell.
         shell_flags = {"s", "i"} if name == "sudo" else {"s"}
