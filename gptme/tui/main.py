@@ -544,6 +544,8 @@ def main(
 
         try:
             parsed_tool_allowlist = parse_tool_specs([tool_allowlist])
+            if parsed_tool_allowlist is None:
+                parsed_tool_allowlist = ""
         except ValueError as e:
             raise click.UsageError(str(e)) from e
 

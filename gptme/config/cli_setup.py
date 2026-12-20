@@ -258,6 +258,12 @@ def setup_config_from_cli(
         if spec := relative_tool_selector(saved_tools):
             allowlist_spec = spec
     if allowlist_spec is not None:
+        # Resolve registry plugins before expanding relative defaults or
+        # validating plugin names; TUI init() otherwise discovers them too late.
+        if not discover_plugins and allowlist_spec.startswith(("+", "-")):
+            from ..init import _init_plugins
+
+            _init_plugins()
         implicit_watch = False
         resolved_tool_allowlist, implicit_watch = resolve_tool_allowlist_spec(
             allowlist_spec, interactive=interactive

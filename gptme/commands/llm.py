@@ -256,7 +256,13 @@ def cmd_tools(ctx: CommandContext):
                 spec, interactive="watch" in resolved_names
             )
             chat_config.implicit_watch = implicit_watch and "watch" in resolved_names
-        chat_config.tools = resolved_names
+        persisted_tools = list(
+            dict.fromkeys(
+                str(tool.source_path) if tool.source_path else tool.name
+                for tool in get_tools()
+            )
+        )
+        chat_config.tools = persisted_tools
         # A load is an explicit replacement: freeze the resolved names so a
         # stored ``+x``/``-x`` selector cannot reappear on CLI resume.
         # Keep the existing or recovered provenance unless this load is watch
@@ -268,7 +274,7 @@ def cmd_tools(ctx: CommandContext):
         # Update it too, or its persistence hint would resurrect the selector.
         live_chat = get_config().chat
         if live_chat is not None and live_chat._logdir == ctx.manager.logdir:
-            live_chat.tools = resolved_names.copy()
+            live_chat.tools = persisted_tools.copy()
             live_chat._relative_tool_spec = None
             live_chat.implicit_watch = chat_config.implicit_watch
         model = get_default_model()

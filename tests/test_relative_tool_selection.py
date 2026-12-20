@@ -514,3 +514,99 @@ def test_relative_tools_load_preserves_watch_provenance(
             tool.name for tool in init_tools(resumed.chat.tools, interactive=False)
         ]
     assert ("watch" in loaded) is (not implicit)
+
+
+@pytest.mark.parametrize("selection", ["+myplugin_tool", "-watch"])
+def test_relative_resume_discovers_registry_plugins(tmp_path, monkeypatch, selection):
+    """The TUI setup caller defers discovery unless relative expansion needs it."""
+    from gptme.plugins import registry
+    from gptme.plugins.plugin import GptmePlugin
+
+    plugin = GptmePlugin(
+        name="selection-test", tools=[ToolSpec(name="myplugin_tool", desc="plugin")]
+    )
+    monkeypatch.setattr(registry, "_all_plugins", [])
+
+    def discover(**kwargs):
+        registry._all_plugins[:] = [plugin]
+        return [plugin]
+
+    monkeypatch.setattr("gptme.plugins.discover_all_plugins", discover)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    setup_config_from_cli(
+        workspace=workspace,
+        logdir=tmp_path / "logs",
+        model=None,
+        tool_allowlist=selection,
+        tool_format=None,
+        stream=True,
+        interactive=True,
+        agent_path=None,
+        discover_plugins=True,
+    )
+    clear_tools()
+    registry._all_plugins.clear()
+    resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    assert "myplugin_tool" in (resumed.chat.tools or [])
+    assert "myplugin_tool" in [t.name for t in init_tools(resumed.chat.tools)]
+
+
+def test_tools_load_preserves_custom_file_on_resume(tmp_path, monkeypatch):
+    tool_file = tmp_path / "custom_rel.py"
+    tool_file.write_text(
+        "from gptme.tools.base import ToolSpec\n"
+        'tool = ToolSpec(name="custom_rel", desc="custom")\n'
+    )
+    first = _setup(tmp_path, f"+{tool_file}", True)
+    assert first.chat
+    init_tools(first.chat.tools)
+    monkeypatch.setattr(
+        "gptme.commands.llm._replacement_prompt", lambda *a, **k: iter(())
+    )
+    monkeypatch.setattr(
+        "gptme.llm.models.get_default_model", lambda: MagicMock(full="test")
+    )
+    manager = MagicMock(logdir=tmp_path / "logs")
+    list(
+        cmd_tools(
+            CommandContext(
+                manager=manager, args=["load", "complete"], full_args="load complete"
+            )
+        )
+    )
+    saved = ChatConfig.from_logdir(tmp_path / "logs")
+    assert str(tool_file) in (saved.tools or [])
+    assert "custom_rel" not in (saved.tools or [])
+    clear_tools()
+    resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    assert "custom_rel" in [t.name for t in init_tools(resumed.chat.tools)]
+
+
+@pytest.mark.parametrize("value", [",", ",,", " , "])
+def test_tui_separator_only_selection_disables_tools(tmp_path, monkeypatch, value):
+    from click.testing import CliRunner
+
+    from gptme.tui import main as tui_main
+
+    captured = []
+
+    class SetupReached(Exception):
+        pass
+
+    real_setup = setup_config_from_cli
+
+    def setup(**kwargs):
+        config = real_setup(**kwargs)
+        captured.append(config.chat.tools)
+        raise SetupReached
+
+    monkeypatch.setattr(tui_main, "setup_config_from_cli", setup)
+    result = CliRunner().invoke(
+        tui_main.main,
+        ["--name", "empty-tools", "--workspace", str(tmp_path), "--tools", value],
+    )
+    assert isinstance(result.exception, SetupReached), result.output
+    assert captured == [[]]

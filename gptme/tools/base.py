@@ -699,6 +699,7 @@ class ToolSpec:
     hooks: dict[str, tuple[str, HookFunc, int]] = field(default_factory=dict)
     commands: dict[str, Callable] = field(default_factory=dict)
     text_only: bool = False
+    source_path: Path | None = field(default=None, compare=False, repr=False)
 
     def __init__(
         self,
@@ -723,6 +724,7 @@ class ToolSpec:
         hooks: dict[str, tuple[str, HookFunc, int]] | None = None,
         commands: dict[str, Callable] | None = None,
         text_only: bool = False,
+        source_path: Path | None = None,
     ):
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "desc", desc)
@@ -749,6 +751,7 @@ class ToolSpec:
         object.__setattr__(self, "hooks", hooks or {})
         object.__setattr__(self, "commands", commands or {})
         object.__setattr__(self, "text_only", text_only)
+        object.__setattr__(self, "source_path", source_path)
 
     @staticmethod
     def _normalize_functions(
@@ -1861,7 +1864,10 @@ def load_from_file(path: Path) -> list[ToolSpec]:
     spec.loader.exec_module(module)
 
     # Discover ToolSpec instances in the imported module
-    tools = list(_iter_tool_specs(module))
+    tools = [
+        dataclasses.replace(tool, source_path=resolved_path)
+        for tool in _iter_tool_specs(module)
+    ]
 
     if tools:
         tool_names = [t.name for t in tools]

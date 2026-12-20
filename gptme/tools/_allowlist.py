@@ -63,9 +63,13 @@ def relative_tool_selector(tools: list[str] | None) -> str | None:
         item = tools[0]
         if item.startswith(("+", "-")):
             prefix = item[0]
-            return prefix + ",".join(
-                part.strip().removeprefix(prefix) for part in item[1:].split(",")
-            )
+            parts = [part.strip() for part in item[1:].split(",")]
+            opposite = "-" if prefix == "+" else "+"
+            if any(part.startswith(opposite) for part in parts):
+                raise ValueError(
+                    "Cannot mix '+tool' (additive) and '-tool' (exclusion) syntax"
+                )
+            return prefix + ",".join(part.removeprefix(prefix) for part in parts)
         return None
     if all(item.startswith("+") for item in tools):
         return relative_tool_selector(["+" + ",".join(item[1:] for item in tools)])
