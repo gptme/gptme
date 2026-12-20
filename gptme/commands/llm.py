@@ -256,6 +256,13 @@ def cmd_tools(ctx: CommandContext):
                 spec, interactive="watch" in resolved_names
             )
             chat_config.implicit_watch = implicit_watch and "watch" in resolved_names
+        elif chat_config.tools is None:
+            # Plain defaults: a loaded ``watch`` can only have come from
+            # ``init_tools``' interactive default (an explicit ``/tools load
+            # watch`` saves a concrete list). Record that provenance before the
+            # concrete list replaces ``None``, or a later non-interactive resume
+            # treats the automatic tool as explicitly chosen.
+            chat_config.implicit_watch = "watch" in resolved_names
         persisted_tools = list(
             dict.fromkeys(
                 str(tool.source_path) if tool.source_path else tool.name

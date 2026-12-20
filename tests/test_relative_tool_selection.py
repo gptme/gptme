@@ -516,6 +516,56 @@ def test_relative_tools_load_preserves_watch_provenance(
     assert ("watch" in loaded) is (not implicit)
 
 
+def test_default_tools_load_preserves_implicit_watch(tmp_path):
+    """A plain-defaults session that loads a tool keeps watch provenance.
+
+    ``chat.tools`` is ``None`` in a session started without ``--tools``; watch
+    is loaded by ``init_tools``' interactive default. ``/tools load`` then
+    writes a concrete list, and the saved provenance must still mark watch as
+    implicit so a non-interactive resume drops it.
+    """
+    first = _setup(tmp_path, None, True)
+    assert first.chat
+    assert first.chat.tools is None
+    init_tools(first.chat.tools, interactive=True)
+    logdir = tmp_path / "logs"
+    assert ChatConfig.from_logdir(logdir).tools is None
+    manager = MagicMock()
+    manager.log.messages = [Message("user", "hello")]
+    manager.logdir = logdir
+    ctx = CommandContext(
+        args=["load", "python"], full_args="load python", manager=manager
+    )
+    from gptme.tools import get_available_tools
+
+    available = get_available_tools() + [ToolSpec(name="python", desc="python")]
+    with (
+        patch("gptme.tools.get_available_tools", return_value=available),
+        patch(
+            "gptme.llm.models.get_default_model",
+            return_value=MagicMock(full="provider/model"),
+        ),
+        patch("gptme.commands.llm._replacement_prompt", return_value=[]),
+    ):
+        list(cmd_tools(ctx) or [])
+
+    saved = ChatConfig.from_logdir(logdir)
+    assert "watch" in (saved.tools or [])
+    assert saved.implicit_watch
+    assert first.chat.tools == saved.tools
+    assert first.chat.implicit_watch
+
+    clear_tools()
+    resumed = _setup(tmp_path, None, False)
+    assert resumed.chat
+    assert "watch" not in (resumed.chat.tools or [])
+    with patch("gptme.tools.get_available_tools", return_value=available):
+        loaded = [
+            tool.name for tool in init_tools(resumed.chat.tools, interactive=False)
+        ]
+    assert "watch" not in loaded
+
+
 @pytest.mark.parametrize("selection", ["+myplugin_tool", "-watch"])
 def test_relative_resume_discovers_registry_plugins(tmp_path, monkeypatch, selection):
     """The TUI setup caller defers discovery unless relative expansion needs it."""
