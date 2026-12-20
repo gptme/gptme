@@ -6,6 +6,8 @@ export type WorkspaceRoot = 'workspace' | 'attachments';
 export interface WorkspaceNavigateRequest {
   path: string;
   root: WorkspaceRoot;
+  /** File name inside `path` to select once the directory is listed */
+  selectName?: string;
 }
 
 /**
