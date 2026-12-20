@@ -44,7 +44,10 @@ function useImageSrc(url: string, authHeader: string | null, onError: () => void
       });
     return () => {
       controller.abort();
-      if (created) URL.revokeObjectURL(created);
+      if (!created) return;
+      URL.revokeObjectURL(created);
+      // Forget it too: the same token can come back and match this request again.
+      setBlob(undefined);
     };
   }, [url, authHeader, onError]);
 

@@ -99,4 +99,32 @@ describe('ViewedImageThumbnails', () => {
     await waitFor(() => expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:2'));
     authHeader = null;
   });
+
+  it.each([
+    ['a tokenless render', null],
+    ['a token still loading', 'Bearer b'],
+  ])('does not reuse a revoked blob when a token returns after %s', async (_, other) => {
+    authHeader = 'Bearer a';
+    global.fetch = jest.fn((_url, init) =>
+      (init?.headers as Record<string, string>).Authorization === 'Bearer b'
+        ? new Promise<Response>(() => {})
+        : Promise.resolve({ ok: true, blob: async () => new Blob() } as Response)
+    );
+    let n = 0;
+    URL.createObjectURL = jest.fn(() => `blob:${++n}`);
+    URL.revokeObjectURL = jest.fn();
+    const view = () => <ViewedImageThumbnails images={images} conversationId="c" />;
+    const { rerender } = render(view());
+    await waitFor(() => expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:1'));
+
+    authHeader = other;
+    rerender(view());
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:1');
+
+    authHeader = 'Bearer a';
+    rerender(view());
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:2'));
+    authHeader = null;
+  });
 });
