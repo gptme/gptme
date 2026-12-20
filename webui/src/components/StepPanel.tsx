@@ -98,7 +98,12 @@ export const StepPanel: FC<Props> = () => {
               : `Preview — ${toolBlock.lang}`
           )}
           <div className="flex min-h-0 flex-1 flex-col" data-testid="step-panel-tool-block">
-            <PreviewTabs variant="panel" content={toolBlock.text} language={previewLanguage} />
+            <PreviewTabs
+              key={`${toolBlock.messageIndex}:${toolBlock.blockIndex}:${toolBlock.lang}:${toolBlock.text}`}
+              variant="panel"
+              content={toolBlock.text}
+              language={previewLanguage}
+            />
           </div>
         </div>
       );

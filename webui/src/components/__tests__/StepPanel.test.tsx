@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StepPanel, countLines, previewLanguageForToolBlock } from '../StepPanel';
 import { conversations$ } from '@/stores/conversations';
@@ -108,6 +108,34 @@ describe('StepPanel', () => {
     const frame = screen.getByTitle('HTML Preview');
     expect(frame.getAttribute('sandbox')).toBe('');
     expect(frame.getAttribute('srcdoc')).toContain('<h1>Life</h1>');
+  });
+
+  it('resets to the Preview tab when switching to another previewable tool block', async () => {
+    const user = userEvent.setup({ skipHover: true });
+    selectedToolBlock$.set({
+      conversationId: 'c1',
+      messageIndex: 1,
+      blockIndex: -1,
+      lang: 'markdown',
+      text: '# First doc',
+    });
+    render(<StepPanel conversationId="c1" />);
+
+    await user.click(screen.getByRole('tab', { name: /code/i }));
+    expect(screen.getByRole('tab', { name: /code/i })).toHaveAttribute('aria-selected', 'true');
+
+    act(() => {
+      selectedToolBlock$.set({
+        conversationId: 'c1',
+        messageIndex: 1,
+        blockIndex: -1,
+        lang: 'markdown',
+        text: '# Second doc',
+      });
+    });
+
+    expect(screen.getByRole('tab', { name: /preview/i })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: /code/i })).toHaveAttribute('aria-selected', 'false');
   });
 
   it.each([

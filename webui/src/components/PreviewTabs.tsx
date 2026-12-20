@@ -74,6 +74,10 @@ export function PreviewTabs({
   const previewPanelId = `${id}-preview`;
   const previewContentId = `${id}-preview-content`;
 
+  // Set when the rendered preview is taller than the cap: source length alone
+  // misses short sources that render tall (many headings).
+  const [overflows, setOverflows] = useState(false);
+
   const LangIcon = iconForLangtag(language || '');
   const isMarkdown = kind === 'markdown';
   const isHtml = kind === 'html';
@@ -81,7 +85,8 @@ export function PreviewTabs({
   // Roughly the line count that fills the cap; shorter previews need no toggle.
   const isLongMarkdown =
     !isPanel && isMarkdown && (content.length > 2000 || content.split('\n').length > 25);
-  const isCapped = isLongMarkdown && !expanded;
+  const hasToggle = isLongMarkdown || overflows;
+  const isCapped = !isPanel && isMarkdown && !expanded;
 
   useEffect(() => {
     if (previewRef.current && isMarkdown) {
@@ -99,6 +104,17 @@ export function PreviewTabs({
       }
     }
   }, [content, isMarkdown]);
+
+  // Measure while capped on the Preview tab; the pane is hidden on Code.
+  // The cap is viewport-relative, so re-measure on resize too.
+  useEffect(() => {
+    const el = previewRef.current;
+    if (!el || isPanel || !isMarkdown || activeTab !== 'preview' || expanded) return;
+    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [content, isPanel, isMarkdown, activeTab, expanded, renderError]);
 
   const tabClass = (tab: 'code' | 'preview') =>
     `px-4 py-2 ${isPanel ? 'text-sm font-medium' : 'text-xs font-normal'} transition-colors ${
@@ -215,16 +231,18 @@ export function PreviewTabs({
                     id={previewContentId}
                     className={`preview-content prose prose-sm dark:prose-invert max-w-none ${
                       isPanel ? 'chat-message px-4 py-3' : 'mx-4 !mt-[-10px]'
-                    } ${isCapped ? 'inline-preview-capped' : ''}`}
+                    } ${isCapped ? 'inline-preview-capped' : ''} ${
+                      !isPanel && isMarkdown && expanded ? 'inline-preview-expanded' : ''
+                    } ${isCapped && hasToggle ? 'pb-12' : ''}`}
                   ></div>
-                  {isCapped && (
+                  {isCapped && hasToggle && (
                     <div
                       aria-hidden="true"
                       className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-background to-transparent"
                     />
                   )}
                 </div>
-                {isLongMarkdown && !renderError && (
+                {hasToggle && !renderError && (
                   <div className="flex justify-center pb-2">
                     <button
                       type="button"
