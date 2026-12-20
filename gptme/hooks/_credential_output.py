@@ -9,6 +9,7 @@ import posixpath
 import re
 import shlex
 from collections.abc import Callable
+from contextvars import ContextVar
 from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
@@ -1780,7 +1781,44 @@ def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
     return credential_output_reason(" ".join(parts), depth + 1, shell=shell)
 
 
+# `without_sudo_assignments` reads each shell-expanded `VAR=value` operand as an
+# alternative command, so one sudo with K such operands needs K+1 readings of
+# the same source. Each reading also descends into the nested shells in that
+# source, so a crafted command like `sh -c '<inner>'; sudo $D/a=1 ... true`
+# multiplies the readings at every nesting level (gptme/gptme#6592). Bound the
+# total per top-level call; exhausting the budget refuses (fail closed) instead
+# of stalling the pre-execution guard. Benign commands need a handful of
+# readings, so only the pathological shapes reach the cap.
+_MAX_READINGS = 512
+_READING_BUDGET: ContextVar[list[int] | None] = ContextVar(
+    "credential_output_reading_budget", default=None
+)
+
+
 def credential_output_reason(
+    command: str, depth: int = 0, shell: str = "bash", piped: bool = False
+) -> str | None:
+    """Return a static refusal reason, never matched source or variable values.
+
+    A single reading budget is shared by every recursive call in one top-level
+    invocation, so an ambiguous command cannot make the guard do unbounded work.
+    """
+    budget = _READING_BUDGET.get()
+    owner = budget is None
+    if budget is None:
+        budget = [_MAX_READINGS]
+        _READING_BUDGET.set(budget)
+    try:
+        if budget[0] <= 0:
+            return _REASON
+        budget[0] -= 1
+        return _credential_output_reason_body(command, depth, shell, piped)
+    finally:
+        if owner:
+            _READING_BUDGET.set(None)
+
+
+def _credential_output_reason_body(
     command: str, depth: int = 0, shell: str = "bash", piped: bool = False
 ) -> str | None:
     """Return a static refusal reason, never matched source or variable values.

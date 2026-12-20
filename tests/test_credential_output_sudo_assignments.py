@@ -103,3 +103,18 @@ def test_depth_budget_still_refuses_deep_plain_nesting() -> None:
     for _ in range(10):
         command = "sh -c " + shlex.quote(command)
     assert credential_output_reason(command) is not None
+
+
+def test_ambiguous_expanded_operands_cannot_multiply_the_readings() -> None:
+    """A crafted command must not make the guard read the same source forever.
+
+    ``sh -c '<inner>'; sudo $D/a=1 ... true`` nests a K-way ambiguous sudo
+    reading inside a shell at every level, so the readings multiply per level
+    (30,744 readings / ~5s at K=10, levels=4 before the budget). The per-call
+    budget refuses the pathological shape instead of stalling the guard.
+    """
+    command = "make"
+    for _ in range(4):
+        operands = " ".join(f"$D/a{i}=1" for i in range(10))
+        command = "sh -c " + shlex.quote(command) + "; sudo " + operands + " true"
+    assert credential_output_reason(command) is not None
