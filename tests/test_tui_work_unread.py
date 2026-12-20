@@ -16,6 +16,7 @@ from gptme.tools.subagent.api import SubagentSnapshot
 from gptme.tools.watch import Watch
 from gptme.tui.app import GptmeApp, WorkOverviewScreen
 from gptme.tui.child_view import ChildView
+from gptme.tui.work import load_viewed, save_viewed, work_key
 
 
 def _manager(tmp_path: Path) -> LogManager:
@@ -465,6 +466,33 @@ async def test_clarification_stays_attention_after_opening(
 
 @pytest.mark.slow
 @pytest.mark.asyncio
+async def test_mark_viewed_merges_markers_from_another_tui(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Marking one child must not drop markers another TUI already saved."""
+    manager = _manager(tmp_path)
+    base = _child(tmp_path)
+    other = replace(base, run_id="other-run", status="success")
+    other_key = work_key(manager.logdir, None, other)
+    assert save_viewed(manager.logdir, {other_key})
+
+    child = replace(base, status="success", elapsed_s=14)
+    monkeypatch.setattr(
+        "gptme.tools.subagent.subagent_snapshots", lambda *a, **kw: [child]
+    )
+    monkeypatch.setattr("gptme.tools.watch.watch_snapshots", lambda *a, **kw: [])
+    app = GptmeApp(manager, workspace=tmp_path)
+    async with app.run_test() as pilot:
+        app._mark_child_viewed(manager.logdir, None, child)
+        await pilot.pause()
+
+    loaded = load_viewed(manager.logdir)
+    assert other_key in loaded
+    assert work_key(manager.logdir, None, child) in loaded
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
 async def test_viewed_marker_survives_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -491,6 +519,17 @@ async def test_viewed_marker_survives_restart(
         assert not indicator.display
         app2.action_show_work()
         await pilot.pause()
-        assert "unviewed" not in str(
-            app2.screen.query_one("#work-overview-content", Static).render()
-        )
+        # Wait for the overview's off-loop first read to land, then assert the
+        # child row is actually rendered before checking it is not "unviewed":
+        # an empty or still-loading panel would pass a bare negative assertion.
+        content = ""
+        for _ in range(50):
+            content = str(
+                app2.screen.query_one("#work-overview-content", Static).render()
+            )
+            if "[success]" in content and "researcher" in content:
+                break
+            await pilot.pause()
+        assert "[success]" in content
+        assert "researcher" in content
+        assert "unviewed" not in content

@@ -4113,6 +4113,9 @@ class GptmeApp(App):
     ) -> None:
         if child.status in ("running", "unknown"):
             return
+        # Merge with what is on disk: another TUI on the same conversation may
+        # have saved a marker since this one last loaded the file.
+        self._work_viewed |= load_viewed(logdir)
         self._work_viewed.add(self._work_key(logdir, branch, child))
         save_viewed(logdir, self._work_viewed)
         self.run_worker(self._update_work_indicator())

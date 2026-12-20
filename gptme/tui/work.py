@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import time
 from pathlib import Path  # noqa: TC003 — used at runtime
 from typing import TYPE_CHECKING, Any
@@ -96,9 +98,15 @@ def load_viewed(logdir: Path | None) -> set[WorkKey]:
     return keys
 
 
-def save_viewed(logdir: Path | None, viewed: set[WorkKey]) -> None:
+def save_viewed(logdir: Path | None, viewed: set[WorkKey]) -> bool:
+    """Persist viewed keys atomically. Returns False if the write failed.
+
+    The marker is cosmetic, so a write error must not propagate into a Textual
+    action handler and tear down the TUI. Writing to a sibling temp file and
+    replacing it keeps a crash or partial write from truncating the only copy.
+    """
     if logdir is None:
-        return
+        return True
     log = str(logdir.resolve())
     payload = [
         [branch, run_id, started_at, status]
@@ -107,7 +115,16 @@ def save_viewed(logdir: Path | None, viewed: set[WorkKey]) -> None:
         )
         if stored_log == log
     ]
-    viewed_path(logdir).write_text(json.dumps(payload), encoding="utf-8")
+    path = viewed_path(logdir)
+    tmp = path.with_name(f"{path.name}.tmp")
+    try:
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------

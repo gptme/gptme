@@ -53,3 +53,23 @@ def test_viewed_roundtrip_is_per_logdir(tmp_path: Path) -> None:
 def test_corrupt_viewed_file_is_empty(tmp_path: Path) -> None:
     (tmp_path / "tui-work-viewed.json").write_text("{not-json", encoding="utf-8")
     assert load_viewed(tmp_path) == set()
+
+
+def test_save_viewed_write_error_keeps_existing_markers(tmp_path: Path) -> None:
+    """A failed write returns False instead of raising, and does not truncate.
+
+    Reproduces the Greptile P1 / AI-review P2: opening a transcript must not
+    tear down the TUI on a write error, and the previous markers must survive.
+    The temp path is a directory so the atomic write fails with OSError.
+    """
+    child = SimpleNamespace(run_id="run-1", started_at=12.5, status="success")
+    key = work_key(tmp_path, "main", child)
+    assert save_viewed(tmp_path, {key}) is True
+
+    (tmp_path / "tui-work-viewed.json.tmp").mkdir()
+    other = SimpleNamespace(run_id="run-2", started_at=13.5, status="success")
+    assert save_viewed(tmp_path, {work_key(tmp_path, "main", other)}) is False
+
+    loaded = load_viewed(tmp_path)
+    assert key in loaded
+    assert not is_unviewed(loaded, tmp_path, "main", child)
