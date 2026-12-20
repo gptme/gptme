@@ -60,8 +60,9 @@ export function PreviewTabs({
     isPanel && kind ? 'preview' : 'code'
   );
   const previewRef = useRef<HTMLDivElement>(null);
-  // The rendered document, inside the capped box: it keeps growing with the
-  // content after the box has stopped at its cap.
+  // Inline only: the rendered document inside the capped box, which keeps growing
+  // with the content after the box has stopped at its cap. The panel renders
+  // straight into `.chat-message`, whose styles match direct children.
   const documentRef = useRef<HTMLDivElement>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
   // The exact content the user chose to run: new content needs a new click.
@@ -92,12 +93,13 @@ export function PreviewTabs({
   const isCapped = !isPanel && isMarkdown && !expanded;
 
   useEffect(() => {
-    if (documentRef.current && isMarkdown) {
+    const target = isPanel ? previewRef.current : documentRef.current;
+    if (target && isMarkdown) {
       try {
-        documentRef.current.innerHTML = '';
+        target.innerHTML = '';
         setRenderError(null);
         // Standard mode: no chat chrome around the rendered document.
-        const renderer = customRenderer(documentRef.current, false, false, true, true);
+        const renderer = customRenderer(target, false, false, true, true);
         const parser = smd.parser(renderer);
         smd.parser_write(parser, processNestedCodeBlocks(content).processedContent);
         smd.parser_end(parser);
@@ -106,7 +108,7 @@ export function PreviewTabs({
         setRenderError('Failed to render preview');
       }
     }
-  }, [content, isMarkdown]);
+  }, [content, isPanel, isMarkdown]);
 
   // Measure while capped on the Preview tab; the pane is hidden on Code. The
   // height changes after that too: images load, nested blocks open, the column
@@ -250,7 +252,7 @@ export function PreviewTabs({
                       !isPanel && isMarkdown && expanded ? 'inline-preview-expanded' : ''
                     } ${isCapped && hasToggle ? 'pb-12' : ''}`}
                   >
-                    <div ref={documentRef}></div>
+                    {!isPanel && <div ref={documentRef}></div>}
                   </div>
                   {isCapped && hasToggle && (
                     <div
