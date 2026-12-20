@@ -114,25 +114,28 @@ class Patch:
         # Fast path: try exact match first (backward compatible)
         chunk = self.original
         first_match = content.find(chunk)
-        if first_match == -1 and len(chunk) > 1 and chunk.endswith("\r"):
-            # Markers written with LF but content lines copied with CRLF leave
-            # the divider's own CR on the end of both chunks, and the trailing
-            # CR above then suppresses the normalization that would drop it.
-            # read_text_lf() removes CRLF from the file, so only the chunk
-            # without it can match. This runs only after the literal reading
-            # failed, so a chunk that really ends in a content CR is unaffected.
+        if first_match == -1 and (
+            "\r\n" in chunk or (len(chunk) > 1 and chunk.endswith("\r"))
+        ):
+            # Markers written with LF but content lines copied with CRLF: a
+            # multi-line ORIGINAL keeps its inner CRLFs, and a CRLF right
+            # before the divider leaves the divider's own CR on the end of both
+            # chunks (where the trailing CR above then suppresses the
+            # normalization that would drop it). read_text_lf() removes CRLF
+            # from the file, so only the chunk without them can match. This
+            # runs only after the literal reading failed, so a chunk that
+            # really contains CRs is unaffected.
             # A chunk of nothing but that CR is left alone: the empty string
             # matches everywhere and would splice the update in at offset 0.
-            chunk = chunk[:-1]
-            updated = updated.removesuffix("\r")
-            # Dropping that one CR is only enough for a single-line chunk:
-            # ORIGINAL can still mix LF and CRLF (typed markers around pasted
-            # content), and the file itself has none (read_text_lf), so any
-            # CRLF left inside the chunk would still miss. UPDATED came from
-            # the same paste and is normalized with it, or the replacement
-            # would write a stray CRLF into an LF file.
+            if len(chunk) > 1 and chunk.endswith("\r"):
+                chunk = chunk[:-1]
+            # The file is LF-normalized here, so any CRLF left inside the
+            # chunk or updated must go: ORIGINAL can mix LF and CRLF (typed
+            # markers around pasted content), and UPDATED came from the same
+            # paste, or the replacement would write a stray CRLF (or a doubled
+            # CR on a CRLF target) into the file.
             chunk = chunk.replace("\r\n", "\n")
-            updated = updated.replace("\r\n", "\n")
+            updated = updated.removesuffix("\r").replace("\r\n", "\n")
             first_match = content.find(chunk)
         if first_match != -1:
             # Start one character later, not after the chunk: matches can overlap.

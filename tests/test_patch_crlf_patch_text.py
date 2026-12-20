@@ -176,3 +176,44 @@ def test_a_mixed_ending_original_normalizes_updated_crlf(tmp_path, newline):
     next(execute_patch(patch, [str(target)], None))
 
     assert target.read_bytes() == newline.join([b"a", b"new1", b"new2", b"z", b""])
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_an_original_with_inner_crlf_but_an_lf_before_the_divider(tmp_path, newline):
+    # Pasting a multi-line Windows selection without its final line break and
+    # then typing an LF divider leaves CRLF inside ORIGINAL, but the chunk does
+    # not end in CR. The retry used to check only the chunk's last character,
+    # so the patch failed with "original chunk not found in file" even though
+    # the text looked identical.
+    target = tmp_path / "target.txt"
+    target.write_bytes(newline.join([b"a", b"old", b"z", b""]))
+    patch = "<<<<<<< ORIGINAL\na\r\nold\n=======\na\r\nnew\n>>>>>>> UPDATED\n"
+
+    next(execute_patch(patch, [str(target)], None))
+
+    assert target.read_bytes() == newline.join([b"a", b"new", b"z", b""])
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_an_inner_crlf_original_with_a_trailing_crlf_updated(tmp_path, newline):
+    # Same paste on the UPDATED side: a CRLF right before the LF closing
+    # marker leaves a trailing CR on updated. With an ORIGINAL that has inner
+    # CRLF but no trailing CR, that CR must be dropped along with the CRLFs.
+    target = tmp_path / "target.txt"
+    target.write_bytes(newline.join([b"a", b"old", b"z", b""]))
+    patch = (
+        "<<<<<<< ORIGINAL\na\r\nold\n=======\na\r\nnew1\r\nnew2\r\n>>>>>>> UPDATED\n"
+    )
+
+    next(execute_patch(patch, [str(target)], None))
+
+    assert target.read_bytes() == newline.join([b"a", b"new1", b"new2", b"z", b""])
+
+
+def test_the_inner_crlf_retry_keeps_a_lone_cr_as_content():
+    # Only CRLF is a line ending in the retry; a bare CR inside ORIGINAL is
+    # content and must still match the file's lone CR.
+    content = "alpha\rbeta\ngamma\n"
+    patch = "<<<<<<< ORIGINAL\nalpha\rbeta\r\ngamma\n=======\ndone\n>>>>>>> UPDATED\n"
+
+    assert apply(patch, content) == "done\n"
