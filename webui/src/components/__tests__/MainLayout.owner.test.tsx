@@ -106,7 +106,9 @@ jest.mock('@/components/ui/resizable', () => {
 });
 
 jest.mock('@/components/ui/sheet', () => ({
-  Sheet: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  Sheet: ({ children, open }: { children: React.ReactNode; open?: boolean }) => (
+    <div data-open={String(!!open)}>{children}</div>
+  ),
   SheetContent: ({ children, side }: { children: React.ReactNode; side?: string }) => (
     <div data-side={side}>{children}</div>
   ),
@@ -511,8 +513,8 @@ describe('MainLayout right sidebar owner threading', () => {
 
 describe('MainLayout mobile right sheet choice', () => {
   const desktopWidth = window.innerWidth;
-  const bottomSheet = () => document.querySelector('[data-side="bottom"]');
-  const sideSheet = () => document.querySelector('[data-side="right"]');
+  const bottomSheet = () => document.querySelector('[data-open="true"] > [data-side="bottom"]');
+  const sideSheet = () => document.querySelector('[data-open="true"] > [data-side="right"]');
   const openToolBlock = () =>
     act(() =>
       openToolBlockInPanel({
@@ -542,6 +544,7 @@ describe('MainLayout mobile right sheet choice', () => {
     act(() => openRightSidebarTab('settings'));
     expect(sideSheet()).not.toBeNull();
     act(() => setRightSidebarSheetOpen(false));
+    expect(sideSheet()).toBeNull();
 
     openToolBlock();
 
@@ -559,7 +562,12 @@ describe('MainLayout mobile right sheet choice', () => {
     const settingsPanel = screen.getByTestId('settings-panel');
     act(() => openRightSidebarTab('step'));
 
-    expect(bottomSheet()).toBeNull();
+    expect(sideSheet()).not.toBeNull();
     expect(screen.getByTestId('settings-panel')).toBe(settingsPanel);
+
+    // Dismissal must not swap trees either, or the side sheet would lose its exit animation.
+    act(() => setRightSidebarSheetOpen(false));
+    expect(document.querySelector('[data-side="right"]')).not.toBeNull();
+    expect(document.querySelector('[data-side="bottom"]')).toBeNull();
   });
 });
