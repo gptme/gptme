@@ -232,8 +232,8 @@ def _split_commands(tokens: list[str]) -> list[tuple[str, list[str], str]]:
             if argv:
                 items.append(("cmd", argv, token))
                 argv = []
-            elif items and items[-1][0] == "cmd":
-                items[-1] = ("cmd", items[-1][1], token)
+            elif items and items[-1][0] in ("cmd", ")"):
+                items[-1] = (items[-1][0], items[-1][1], token)
         else:
             argv.append(token)
     if argv:
@@ -704,9 +704,11 @@ def _classify(
             return _BROAD_STAGING_ADD, False
         return None, False
     if sub == "commit":
-        longs, _paths, shorts = _split_args(args, *_ARITY["commit"])
+        longs, paths, shorts = _split_args(args, *_ARITY["commit"])
         # `commit -n` is --no-verify, so only the long form is a dry run.
-        if ("--all" in longs or "a" in shorts) and "--dry-run" not in longs:
+        if (
+            "--all" in longs or "a" in shorts or _whole_tree(paths, base)
+        ) and "--dry-run" not in longs:
             return _BROAD_STAGING_COMMIT, False
         return None, False
     if sub in ("pull", "rebase", "merge"):
@@ -880,8 +882,11 @@ def detect(
     # Repos created by `git init` earlier in this command (only when the init
     # ran in a single known directory): their initial import may stage broadly.
     fresh: set[Path] = set()
-    # ``then``/``do`` bodies until the matching ``fi``/``done``. ``else``/``elif``
-    # stay in the current body; they do not nest.
+    # Repos created and then potentially committed earlier in this string do
+    # not exist on disk yet, so the real broad-staging predicate cannot see them.
+    committed: set[Path] = set()
+    # Count compound statements, not their ``then``/``do`` bodies: an ``elif``
+    # has another ``then`` but still only one matching ``fi``.
     block_depth = 0
     for kind, argv, separator in _split_commands(tokens):
         if kind == "(":  # a subshell: its cd's and exports end with it
@@ -892,20 +897,26 @@ def detect(
         if kind == ")":
             if scopes:
                 dirs, fallback, env_state, unverifiable, block_depth = scopes.pop()
+            previous = separator
+            if separator and separator != "&&" and fallback:
+                dirs = list(dict.fromkeys(dirs + fallback))
+                fallback = []
             continue
         raw0 = argv[0] if argv else ""
-        if raw0 in ("then", "do"):
-            block_depth += 1
-        elif raw0 in ("else", "elif"):
-            block_depth = max(block_depth, 1)
-        elif raw0 in ("fi", "done"):
-            block_depth = max(0, block_depth - 1)
+        for keyword in argv:
+            if keyword in ("if", "while", "until", "for", "select"):
+                block_depth += 1
+            elif keyword in ("fi", "done"):
+                block_depth = max(0, block_depth - 1)
+            elif keyword not in _KEYWORDS:
+                break
         # A command after `&&` / `||` or inside `then`/`else`/`do` may not run.
         conditional = (
             previous in ("&&", "||")
             or raw0 in ("then", "else", "elif", "do")
             or block_depth > 0
         )
+        skipped_cd = previous == "||" or block_depth > 0
         in_pipeline = previous == "|" or separator == "|"
         backgrounded = separator == "&"
         previous = separator
@@ -942,7 +953,7 @@ def detect(
                 cd_target = rest[0] if rest else "~"
                 new = list(dict.fromkeys(_resolve(cd_target, d) for d in dirs))
                 seen.update(d for d in new if d != UNKNOWN_DIR)
-                if separator == "&&":
+                if separator == "&&" and not skipped_cd:
                     fallback = list(dict.fromkeys(fallback + dirs))
                     dirs = new
                 else:
@@ -1000,8 +1011,17 @@ def detect(
                 ]
                 rule = next((r for r, _ in classifications if r), None)
                 stack_write = any(writes for _, writes in classifications)
-                if rule in _BROAD_STAGING and targets and set(targets) <= fresh:
+                if (
+                    rule in _BROAD_STAGING
+                    and targets
+                    and set(targets) <= fresh - committed
+                ):
                     rule = None
+                if (
+                    sub == "commit"
+                    and "--dry-run" not in _split_args(args, *_ARITY["commit"])[0]
+                ):
+                    committed.update(set(targets) & fresh)
                 if (
                     rule is None
                     and sub in ("pull", "rebase", "merge")
@@ -1050,7 +1070,9 @@ def detect(
                         for target in targets:
                             if shared_checkout(target):
                                 return SHARED_CHECKOUT, _shared_reason(rule, target)
-                            if staging and broad_staging(target):
+                            if staging and (
+                                target in committed or broad_staging(target)
+                            ):
                                 return BROAD_STAGING, _staging_reason(rule, target)
                     if stack_write:
                         for target in targets:

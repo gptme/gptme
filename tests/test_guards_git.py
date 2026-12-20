@@ -423,6 +423,94 @@ def test_git_dir_option_targets_that_repo():
     assert detect(f"git --git-dir={OTHER}/.git reset --hard", cwd=SHARED) is None
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "true || cd /repo/other && git reset --hard",
+        "[ -d .git ] || cd /repo/other && git reset --hard",
+        "if false; then cd /repo/other && git status; fi; git reset --hard",
+        "cd /repo/other && (make); git reset --hard",
+        "cd /repo/other && (make) || git reset --hard",
+        "(false) && export GIT_DIR=/repo/other/.git; git reset --hard",
+    ],
+)
+def test_skipped_cd_and_subshell_separators_keep_the_shared_target(
+    command: str,
+) -> None:
+    assert detect(command, SHARED) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git commit -m wip .",
+        "git commit -m wip -- .",
+        "git commit -m wip :/",
+        "git commit --only -m wip .",
+        "git commit --include -m wip .",
+    ],
+)
+def test_whole_tree_commit_pathspec_is_broad(command: str) -> None:
+    assert detect(command, SHARED) is not None
+    assert detect(command, OTHER, broad_staging=True) is not None
+    assert detect(command, OTHER) is None
+    assert (
+        detect(
+            command.replace("git commit", "git commit --dry-run", 1),
+            OTHER,
+            broad_staging=True,
+        )
+        is None
+    )
+
+
+def test_commit_parent_pathspec_is_broad_from_a_subdirectory(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sub = repo / "src"
+    sub.mkdir()
+    assert (
+        git.detect(
+            "git commit -m wip -- ..",
+            sub,
+            shared_checkout=lambda p: False,
+            stash_stack_shared=lambda p: False,
+            broad_staging=lambda p: True,
+            autostash=lambda p, subcommand: False,
+        )
+        is not None
+    )
+
+
+@pytest.mark.parametrize(
+    "branches",
+    [
+        "if false; then :; elif true; then :; fi",
+        "if false; then :; elif false; then :; elif true; then :; else :; fi",
+        "if true; then if false; then :; elif true; then :; fi; fi",
+    ],
+)
+def test_finished_elif_chain_does_not_taint_later_export(branches: str) -> None:
+    assert (
+        detect(f"{branches}; export GIT_DIR=/repo/other/.git; git reset --hard", SHARED)
+        is None
+    )
+
+
+def test_initial_import_exemption_ends_after_commit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    new = tmp_path / "new"
+    command = (
+        f"git init {new} && git -C {new} commit --allow-empty -m init"
+        f" && git -C {new} add -A"
+    )
+    assert git.detect(command, tmp_path) is not None
+    assert git.detect(f"git init {new} && git -C {new} add -A", tmp_path) is None
+
+
 def test_failed_cd_then_semicolon_checks_cwd_too():
     # If the cd fails, `git status` is skipped but the reset still runs in cwd.
     assert (
