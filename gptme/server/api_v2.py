@@ -3010,13 +3010,17 @@ def _parse_conversation_create(
 
     from ..tools import freeze_tool_allowlist_to_names, relative_tool_selector
 
-    # Freeze ``+x``/``-x`` to concrete names before get_toolchain/save so a
-    # create with ``["+read"]`` cannot persist a selector that CLI resume
-    # would re-expand.
-    if relative_tool_selector(request_config.tools):
-        request_config.tools = freeze_tool_allowlist_to_names(
-            request_config.tools, interactive=request_config.interactive
-        )
+    # Freeze ``+x``/``-x`` to concrete names before mkdir/get_toolchain/save so
+    # a create with ``["+read"]`` cannot persist a selector that CLI resume
+    # would re-expand, and an invalid selector (e.g. ``-read-only``) 400s
+    # without leaving a directory that blocks retry.
+    try:
+        if relative_tool_selector(request_config.tools):
+            request_config.tools = freeze_tool_allowlist_to_names(
+                request_config.tools, interactive=request_config.interactive
+            )
+    except ValueError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
 
     # Rejected here rather than after the conversation's directory is created,
     # so a request that can never succeed doesn't allocate its lock. This lets

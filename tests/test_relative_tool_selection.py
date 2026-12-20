@@ -387,3 +387,40 @@ def test_cmd_tools_load_keeps_implicit_watch_on_defaults(tmp_path):
     saved = ChatConfig.from_logdir(logdir)
     assert saved.tools == ["shell", "python"]
     assert saved.implicit_watch
+
+
+def test_cmd_tools_load_watch_clears_implicit_watch(tmp_path):
+    logdir = tmp_path / "logs"
+    ChatConfig(
+        _logdir=logdir,
+        tools=["shell", "save"],
+        implicit_watch=True,
+    ).save()
+
+    manager = MagicMock()
+    manager.log = MagicMock()
+    manager.log.messages = [Message("user", "hello")]
+    manager.logdir = logdir
+    ctx = CommandContext(
+        args=["load", "watch"], full_args="load watch", manager=manager
+    )
+    replacement = Message("system", "replacement")
+    model_meta = MagicMock(full="provider/model")
+
+    with (
+        patch("gptme.llm.models.get_default_model", return_value=model_meta),
+        patch("gptme.commands.llm._replacement_prompt", return_value=[replacement]),
+        patch("gptme.tools.load_tool") as load_tool,
+        patch("gptme.tools.get_tools") as get_tools_mock,
+    ):
+        load_tool.return_value = ToolSpec(name="watch", desc="watch")
+        get_tools_mock.return_value = [
+            ToolSpec(name="shell", desc="shell"),
+            ToolSpec(name="save", desc="save"),
+            ToolSpec(name="watch", desc="watch"),
+        ]
+        list(cmd_tools(ctx) or [])
+
+    saved = ChatConfig.from_logdir(logdir)
+    assert saved.tools == ["shell", "save", "watch"]
+    assert not saved.implicit_watch

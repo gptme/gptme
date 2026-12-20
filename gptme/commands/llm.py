@@ -244,8 +244,10 @@ def cmd_tools(ctx: CommandContext):
         chat_config.tools = [tool.name for tool in get_tools()]
         # A load is an explicit replacement: freeze the resolved names so a
         # stored ``+x``/``-x`` selector cannot reappear on CLI resume.
-        # Leave implicit_watch as loaded from disk: overwriting a concrete list
-        # that still had implicit watch must not drop that provenance.
+        # Leave implicit_watch as loaded from disk unless this load is watch
+        # itself: that makes the saved watch explicit.
+        if new_tool.name == "watch":
+            chat_config.implicit_watch = False
         chat_config.save()
         model = get_default_model()
         if model is None:
