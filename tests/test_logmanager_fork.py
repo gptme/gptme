@@ -24,6 +24,8 @@ def test_fork_keeps_compaction_artifacts(tmp_path: Path, monkeypatch, branch: st
     (logdir / "tool-outputs" / "autocompact-abc.txt").write_text("original output")
     (logdir / "compaction.jsonl").write_text("{}\n")
     (logdir / "config.toml").write_text('[chat]\nworkspace = "/tmp"\n')
+    # LogManager takes no lock under pytest, so plant the file it would leave.
+    (logdir / ".lock").touch()
     if branch != "main":
         manager.branch(branch)
 

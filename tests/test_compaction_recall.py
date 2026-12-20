@@ -1140,10 +1140,10 @@ def test_result_catalog_recognition():
 
 @pytest.mark.parametrize("call_id", ["call-1", None])
 def test_tool_output_quoting_catalog_survives_compaction(
-    tmp_path: Path, call_id: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call_id: str | None
 ) -> None:
     """Real output stays, the stale untagged catalog goes, the new one is tagged."""
-    from gptme.llm.models import set_default_model
+    from gptme.llm.models import get_model
     from gptme.tools.autocompact.resume import (
         _RESULT_STUBS_PREFIX,
         _RESULT_STUBS_RECALL,
@@ -1151,7 +1151,11 @@ def test_tool_output_quoting_catalog_survives_compaction(
         _resume_via_llm,
     )
 
-    set_default_model("openai/gpt-4o")
+    for target in (
+        "gptme.tools.autocompact.resume.get_default_model",
+        "gptme.llm.models.get_default_model",
+    ):
+        monkeypatch.setattr(target, lambda: get_model("openai/gpt-4o"))
     tool_output = f"{_RESULT_STUBS_PREFIX} <- first line of README.md\nimportant data"
     legacy = f"{_RESULT_STUBS_PREFIX} {_RESULT_STUBS_RECALL}\n{_CATALOG_LINES}"
     dropped = Message("system", "old output " * 50, call_id="call-0")
