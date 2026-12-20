@@ -2217,14 +2217,16 @@ async def _run_acp_turn(sa: Subagent, workspace: Path, message: str) -> ReturnTy
         response = await client.prompt(session_id, message)
 
     text = "".join(handler.chunks)
-    if clarification := clarification_result_from_content(text):
-        return clarification
-    if handler.denied:
-        text = f"ACP permission denied. Background subagents cannot approve tool requests.\n{text}".rstrip()
-    return ReturnType(
+    result = clarification_result_from_content(text) or ReturnType(
         "success" if response.stop_reason == "end_turn" else "failure",
         text or f"ACP stop_reason={response.stop_reason}",
     )
+    if handler.denied:
+        notice = (
+            "ACP permission denied. Background subagents cannot approve tool requests."
+        )
+        return replace(result, result=f"{notice}\n{result.result}")
+    return result
 
 
 def subagent_continue(

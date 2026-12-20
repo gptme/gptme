@@ -55,8 +55,13 @@ def test_acp_declines_tool_requests_on_launch_and_resume(
         if index == 1:
             subagent("writer", message, use_acp=True, isolated=False, workdir=tmp_path)
         else:
+            message += "\n```clarify\nCan you save it instead?\n```"
             subagent_continue("writer", message)
         result = subagent_wait("writer", timeout=20)
         assert not (tmp_path / name).exists()
-        assert result["status"] == "failure", result
         assert "ACP permission denied" in result["result"], result
+        if index == 1:
+            assert result["status"] == "failure", result
+        else:
+            assert result["status"] == "clarification_needed", result
+            assert result["result"].endswith("Can you save it instead?")
