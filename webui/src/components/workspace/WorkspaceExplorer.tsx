@@ -33,7 +33,9 @@ export function WorkspaceExplorer({ conversationId }: WorkspaceExplorerProps) {
   // show-hidden while a request is pending must not let the older response win.
   const latestRequestRef = useRef(0);
   // File to select once the listing requested by an external navigation lands.
-  const pendingSelectRef = useRef<string | null>(null);
+  const pendingSelectRef = useRef<{ conversationId: string; name: string } | null>(null);
+  // Bumped by external navigation so it lists again even when root and path are unchanged.
+  const [navigationCount, setNavigationCount] = useState(0);
 
   // Listen for external navigation requests (e.g. from "open in workspace" in ChatMessage)
   const navigateTo = use$(workspaceNavigateTo$);
@@ -41,29 +43,27 @@ export function WorkspaceExplorer({ conversationId }: WorkspaceExplorerProps) {
     if (!navigateTo) return;
     const { root, path, selectName } = navigateTo;
     workspaceNavigateTo$.set(null);
-    const sameListing = root === activeRoot && path === currentPath && !loading && !error;
-    if (selectName && sameListing) {
-      // No new listing request will run, so select from the files already shown.
-      pendingSelectRef.current = null;
-      setSelectedFile(files.find((f) => f.type === 'file' && f.name === selectName) ?? null);
-      return;
-    }
-    pendingSelectRef.current = selectName ?? null;
+    // Always list again: the shown files may predate the requested one, or be an error.
+    pendingSelectRef.current = selectName ? { conversationId, name: selectName } : null;
+    setNavigationCount((count) => count + 1);
     setActiveRoot(root);
     setCurrentPath(path);
     setSelectedFile(null);
-  }, [navigateTo, activeRoot, currentPath, loading, error, files]);
+  }, [navigateTo, conversationId]);
 
   const loadFiles = useCallback(async () => {
     const requestId = ++latestRequestRef.current;
     const isCurrent = () => requestId === latestRequestRef.current;
+    if (pendingSelectRef.current?.conversationId !== conversationId) {
+      pendingSelectRef.current = null;
+    }
     try {
       setLoading(true);
       setError(null);
       const data = await listWorkspace(conversationId, currentPath, showHidden, activeRoot);
       if (isCurrent()) {
         setFiles(data);
-        const selectName = pendingSelectRef.current;
+        const selectName = pendingSelectRef.current?.name;
         if (selectName) {
           pendingSelectRef.current = null;
           setSelectedFile(data.find((f) => f.type === 'file' && f.name === selectName) ?? null);
@@ -97,7 +97,7 @@ export function WorkspaceExplorer({ conversationId }: WorkspaceExplorerProps) {
 
   useEffect(() => {
     loadFiles();
-  }, [loadFiles]);
+  }, [loadFiles, navigationCount]);
 
   const handleFileClick = (file: FileType) => {
     setSelectedFile(file);

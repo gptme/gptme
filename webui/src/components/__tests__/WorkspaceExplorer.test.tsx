@@ -165,4 +165,51 @@ describe('WorkspaceExplorer external navigation', () => {
     await act(async () => docs.resolve([file('report.md')]));
     expect(screen.queryByTestId('file-preview')).not.toBeInTheDocument();
   });
+
+  it('relists an already shown directory to select a file written since', async () => {
+    mockListWorkspace
+      .mockResolvedValueOnce([file('old.md')])
+      .mockResolvedValue([file('old.md'), file('new.md')]);
+    render(<WorkspaceExplorer conversationId="conv-1" />);
+    expect(await screen.findByText('old.md')).toBeInTheDocument();
+
+    act(() => {
+      workspaceNavigateTo$.set({ path: '', root: 'workspace', selectName: 'new.md' });
+    });
+
+    expect(await screen.findByTestId('file-preview')).toHaveTextContent('new.md');
+  });
+
+  it('retries a failed listing when navigating to the same directory', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockListWorkspace
+      .mockRejectedValueOnce(new Error('listing failed'))
+      .mockResolvedValue([file('report.md')]);
+    render(<WorkspaceExplorer conversationId="conv-1" />);
+    expect(await screen.findByText('listing failed')).toBeInTheDocument();
+
+    act(() => {
+      workspaceNavigateTo$.set({ path: '', root: 'workspace', selectName: 'report.md' });
+    });
+
+    expect(await screen.findByTestId('file-preview')).toHaveTextContent('report.md');
+    expect(screen.queryByText('listing failed')).not.toBeInTheDocument();
+  });
+
+  it('does not carry a pending selection into another conversation', async () => {
+    const docs = deferred<FileType[]>();
+    mockListWorkspace.mockImplementation((id: string, path: string) =>
+      id === 'conv-1' && path === 'docs' ? docs.promise : Promise.resolve([file('report.md')])
+    );
+    const { rerender } = render(<WorkspaceExplorer conversationId="conv-1" />);
+    expect(await screen.findByText('report.md')).toBeInTheDocument();
+
+    act(() => {
+      workspaceNavigateTo$.set({ path: 'docs', root: 'workspace', selectName: 'report.md' });
+    });
+    rerender(<WorkspaceExplorer conversationId="conv-2" />);
+
+    expect(await screen.findByText('report.md')).toBeInTheDocument();
+    expect(screen.queryByTestId('file-preview')).not.toBeInTheDocument();
+  });
 });
