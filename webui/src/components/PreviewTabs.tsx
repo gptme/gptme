@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useId } from 'react';
+import { PanelRightOpen } from 'lucide-react';
 import { iconForLangtag } from '@/utils/codeBlockIcons';
 import * as smd from '@/utils/smd';
 import { customRenderer } from '@/utils/markdownRenderer';
@@ -32,6 +33,8 @@ interface PreviewTabsProps {
   truncated?: boolean;
   /** Full file size in bytes, when truncated. */
   totalSize?: number;
+  /** Shows an "Open in side panel" button in the tab bar. */
+  onOpenInPanel?: () => void;
 }
 
 /**
@@ -49,6 +52,7 @@ export function PreviewTabs({
   codeHtml,
   truncated,
   totalSize,
+  onOpenInPanel,
 }: PreviewTabsProps) {
   const kind = previewKindFor(language);
   const isPanel = variant === 'panel';
@@ -152,6 +156,17 @@ export function PreviewTabs({
           role="tablist"
         >
           {isPanel ? [previewTab, codeTab] : [codeTab, previewTab]}
+          {onOpenInPanel && (
+            <button
+              type="button"
+              className="ml-auto inline-flex items-center gap-1 px-3 py-2 text-xs text-muted-foreground transition-colors hover:bg-gray-100 hover:text-foreground dark:hover:bg-gray-800"
+              title="Open in side panel"
+              aria-label="Open in side panel"
+              onClick={onOpenInPanel}
+            >
+              <PanelRightOpen className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       )}
 
@@ -192,11 +207,14 @@ export function PreviewTabs({
                 <div
                   className={`relative ${isPanel ? '' : 'mb-4'} ${renderError ? '!hidden' : ''}`}
                 >
+                  {/* `prose` is a no-op here (no typography plugin), so the panel
+                      borrows `chat-message` for the chat's heading, list and
+                      table styles; inline previews inherit them already. */}
                   <div
                     ref={previewRef}
                     id={previewContentId}
                     className={`preview-content prose prose-sm dark:prose-invert max-w-none ${
-                      isPanel ? 'p-4' : 'mx-4 !mt-[-10px]'
+                      isPanel ? 'chat-message px-4 py-3' : 'mx-4 !mt-[-10px]'
                     } ${isCapped ? 'inline-preview-capped' : ''}`}
                   ></div>
                   {isCapped && (

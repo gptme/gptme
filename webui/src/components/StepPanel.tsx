@@ -91,7 +91,12 @@ export const StepPanel: FC<Props> = () => {
     if (previewLanguage) {
       return (
         <div className="flex h-full min-h-0 flex-col" data-testid="step-panel">
-          {header(`Tool output — ${toolBlock.lang}`)}
+          {/* A bare md/html fence comes from the chat's inline preview, not a tool. */}
+          {header(
+            /\s/.test(toolBlock.lang.trim())
+              ? `Tool output — ${toolBlock.lang}`
+              : `Preview — ${toolBlock.lang}`
+          )}
           <div className="flex min-h-0 flex-1 flex-col" data-testid="step-panel-tool-block">
             <PreviewTabs variant="panel" content={toolBlock.text} language={previewLanguage} />
           </div>
