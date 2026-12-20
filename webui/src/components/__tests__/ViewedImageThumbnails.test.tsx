@@ -71,4 +71,32 @@ describe('ViewedImageThumbnails', () => {
     expect(fetchMock.mock.calls[1][1].headers).toEqual({ Authorization: 'Bearer fresh' });
     authHeader = null;
   });
+
+  it('does not show a revoked blob while a refreshed token loads', async () => {
+    authHeader = 'Bearer a';
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce({ ok: true, blob: async () => new Blob() })
+      .mockResolvedValueOnce({ ok: false, status: 401 })
+      .mockResolvedValue({ ok: true, blob: async () => new Blob() });
+    global.fetch = fetchMock;
+    let n = 0;
+    URL.createObjectURL = jest.fn(() => `blob:${++n}`);
+    URL.revokeObjectURL = jest.fn();
+    const view = () => <ViewedImageThumbnails images={images} conversationId="c" />;
+    const { rerender } = render(view());
+    await waitFor(() => expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:1'));
+
+    authHeader = 'Bearer b';
+    rerender(view());
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:1');
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    expect(await screen.findByText('Preview unavailable: shot.png')).toBeInTheDocument();
+
+    authHeader = 'Bearer c';
+    rerender(view());
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:2'));
+    authHeader = null;
+  });
 });

@@ -16,7 +16,10 @@ interface Props {
  * needs one gets the image fetched like any other API call.
  */
 function useImageSrc(url: string, authHeader: string | null, onError: () => void) {
-  const [blobUrl, setBlobUrl] = useState<string>();
+  // The blob is tied to the request that made it: a refresh revokes the old
+  // one, so serving it meanwhile would show (and fail) a dead URL.
+  const request = `${url}\n${authHeader ?? ''}`;
+  const [blob, setBlob] = useState<{ request: string; url: string }>();
 
   useEffect(() => {
     if (!authHeader) return;
@@ -34,7 +37,7 @@ function useImageSrc(url: string, authHeader: string | null, onError: () => void
         const blob = await response.blob();
         if (controller.signal.aborted) return;
         created = URL.createObjectURL(blob);
-        setBlobUrl(created);
+        setBlob({ request: `${url}\n${authHeader}`, url: created });
       })
       .catch(() => {
         if (!controller.signal.aborted) onError();
@@ -45,7 +48,7 @@ function useImageSrc(url: string, authHeader: string | null, onError: () => void
     };
   }, [url, authHeader, onError]);
 
-  return authHeader ? blobUrl : url;
+  return authHeader ? (blob?.request === request ? blob.url : undefined) : url;
 }
 
 interface ThumbnailProps {
