@@ -2235,7 +2235,12 @@ async def _run_acp_turn(sa: Subagent, workspace: Path, message: str) -> ReturnTy
         notice = (
             "ACP permission denied. Background subagents cannot approve tool requests."
         )
-        return replace(result, result=f"{notice}\n{result.result}")
+        # A recovered turn may return JSON for subagent_wait or a batch.
+        # Keep the payload intact so the parent can still parse it.
+        if result.status == "success" and text:
+            logger.warning("Subagent %s: %s", sa.agent_id, notice)
+        else:
+            return replace(result, result=f"{notice}\n{result.result}")
     return result
 
 

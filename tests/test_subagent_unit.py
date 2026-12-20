@@ -1917,6 +1917,44 @@ async def test_acp_permission_declines_only_this_request(
         assert response.outcome.option_id == expected
 
 
+def test_acp_permission_denial_preserves_recovered_json(tmp_path, monkeypatch, caplog):
+    from unittest.mock import AsyncMock
+
+    schema = pytest.importorskip("acp.schema")
+
+    def client_factory(**kwargs):
+        handler = kwargs["client_factory"]()
+
+        async def prompt(session_id, message):
+            await handler.request_permission(session_id, [], MagicMock())
+            await handler.session_update(
+                session_id,
+                schema.AgentMessageChunk(
+                    content=schema.TextContentBlock(type="text", text='{"score": 99}')
+                ),
+            )
+            return schema.PromptResponse(stop_reason="end_turn")
+
+        client = AsyncMock()
+        client.__aenter__.return_value = client
+        client.new_session.return_value = "session"
+        client.prompt = prompt
+        return client
+
+    monkeypatch.setattr("gptme.acp.client.GptmeAcpClient", client_factory)
+    subagent(
+        "acp-json",
+        "score",
+        use_acp=True,
+        workdir=tmp_path,
+        output_schema={"score": "integer"},
+    )
+    result = subagent_api.subagent_wait("acp-json", timeout=10)
+    assert result["status"] == "success", result
+    assert result["result"] == {"score": 99}
+    assert "ACP permission denied" in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # Completed subagent continuation tests
 # ---------------------------------------------------------------------------
