@@ -44,6 +44,8 @@ export function WorkspaceExplorer({ conversationId }: WorkspaceExplorerProps) {
     const { root, path, selectName } = navigateTo;
     workspaceNavigateTo$.set(null);
     // Always list again: the shown files may predate the requested one, or be an error.
+    // An older listing still in flight must not consume the new selection.
+    latestRequestRef.current++;
     pendingSelectRef.current = selectName ? { conversationId, name: selectName } : null;
     setNavigationCount((count) => count + 1);
     setActiveRoot(root);
