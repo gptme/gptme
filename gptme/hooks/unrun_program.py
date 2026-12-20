@@ -28,15 +28,25 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# The user wants to see the program itself used, not just its logic checked.
-# `--dry-run` flags and "non-interactive" are not such requests.
+# The user asks to actually run or try the program, not just check its logic.
+# A bare mention ("fix the bug in interactive mode", "add an --interactive flag",
+# "make the plot interactive", "a dry run of the migration", "run through the test
+# suite", `--dry-run`, "non-interactive") is not such a request, so the mode or UI
+# word must follow a verb that uses the program.
+_USE_VERB = r"\b(?:run|try|launch|start|play|test|drive|exercise|walk\s+through)\b"
 _REHEARSAL_REQUEST = re.compile(
-    r"\brehears\w*"
-    r"|\b(?:run|walk)[- ]?through\b"
-    r"|(?<!-)\bdry[- ]run\b"
-    r"|(?<!non-)(?<!non)\binteractive(?:ly)?\b"
-    r"|\b(?:TUI|n?curses)\b"
-    r"|\bkey ?(?:press|stroke)(?:es|s)?\b",
+    "|".join(
+        [
+            r"\brehears\w*",
+            (
+                r"\b(?:run|walk)[- ]?through\s+(?:of\s+)?"
+                r"(?:it|the\s+(?:program|app|tui|cli|game|tool|script)s?)\b"
+            ),
+            _USE_VERB + r"[^.\n]{0,40}\b(?:"
+            r"(?<!-)(?<!non-)(?<!non)interactive(?:ly)?(?!\s+(?:flag|option|argument|param))"
+            r"|TUI|n?curses|key ?(?:press|stroke)(?:es|s)?)\b",
+        ]
+    ),
     re.IGNORECASE,
 )
 
@@ -57,7 +67,9 @@ _TMUX_START = r"(?:new(?:-session)?|neww|new-window|split(?:-window)?|send(?:-ke
 # program (not `which tmux` or `tmux -V`), `script -qc`, or a pty/pexpect call.
 # Installing a driver or saving a file that mentions one does not start anything.
 _TERMINAL_DRIVER = re.compile(
-    r"(?:^|[;&|(]|&&|\|\|)\s*(?:\w+=\S*\s+)*tmux\s+(?:-[LSf]\s+\S+\s+|-\S+\s+)*"
+    r"(?:^|[;&|(]|&&|\|\|)\s*(?:(?:\w+=\S*|sudo|nohup|exec|env|command)\s+)*"
+    # Disjoint alternatives (`-L name` vs. any other flag): no backtracking blowup.
+    r"tmux\s+(?:-[LSf]\s+\S+\s+|-(?![LSf]\s)\S+\s+)*"
     + _TMUX_START
     + r"|(?:^|[;&|(])\s*script\s+-\w*[qc]"
     r"|\bpty\.(?:spawn|fork)\b|\bopenpty\b|\bpexpect\.(?:spawn|run)\b",

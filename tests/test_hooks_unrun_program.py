@@ -68,10 +68,45 @@ def test_other_commands_do_not_count(command):
         "Rotate the API key and open a new window",
         "Run the migration with --dry-run",
         "Make it work in non-interactive mode",
+        "Fix the bug in interactive mode",
+        "add an --interactive flag",
+        "Make the plot interactive",
+        "run through the test suite",
+        "do a dry run of the migration",
+        "make it non interactive",
+        "Fix the TUI layout",
+        "Add keypress handling to the parser",
     ],
 )
 def test_ordinary_requests_get_no_notice(request_text):
     assert not _run(*_step("pytest -q"), request=request_text)
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Can you do a dress rehearsal with viewer.py?",
+        "Run the app interactively and check that q quits",
+        "Try it interactively",
+        "Launch the TUI and press a few keys",
+        "Walk through it in a real terminal",
+        "Do a run-through of the app",
+    ],
+)
+def test_requests_to_run_the_program_get_a_notice(request_text):
+    assert _run(*_step("pytest -q"), request=request_text)
+
+
+def test_many_flag_tokens_do_not_backtrack():
+    """~44 flag tokens used to hang the regex for over 20 s."""
+    import time
+
+    from gptme.hooks.unrun_program import _TERMINAL_DRIVER
+
+    start = time.monotonic()
+    assert not _TERMINAL_DRIVER.search("tmux " + "-L x " * 44 + "-")
+    assert _TERMINAL_DRIVER.search("tmux " + "-L x " * 44 + "new -d 'python x.py'")
+    assert time.monotonic() - start < 2
 
 
 def test_repeats_until_the_cap_and_resets_for_the_next_request():
@@ -96,6 +131,8 @@ def test_retried_generation_gets_the_same_notice():
         "tmux new-session -d 'python viewer.py'",
         "tmux -L rehearsal new-session -d 'python viewer.py'",
         "tmux send-keys -t s q Enter",
+        "sudo tmux new-session -d 'python viewer.py'",
+        "nohup tmux new -d 'python viewer.py'",
         "python3 -c 'import pty; pty.spawn(x)'",
     ],
 )
@@ -231,7 +268,8 @@ def test_failed_ipython_terminal_cell_does_not_silence(result):
     assert _run(*spawn, *_step("pytest -q"))
 
 
-def test_registered_by_default(monkeypatch):
+def test_opt_in_only(monkeypatch):
+    """Default-on for every user is Erik's call (gptme/gptme#6623): opt-in for now."""
     from types import SimpleNamespace
 
     monkeypatch.setattr(
@@ -241,6 +279,11 @@ def test_registered_by_default(monkeypatch):
     clear_hooks()
     try:
         init_hooks(interactive=True, no_confirm=True)
+        assert "unrun_program" not in [
+            h.name for h in get_hooks(HookType.GENERATION_PRE)
+        ]
+        clear_hooks()
+        init_hooks(allowlist=["unrun_program"])
         assert "unrun_program" in [h.name for h in get_hooks(HookType.GENERATION_PRE)]
     finally:
         clear_hooks()

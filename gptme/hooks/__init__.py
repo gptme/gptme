@@ -287,6 +287,8 @@ def init_hooks(
         non_default_hooks = {
             # Deprecated JSONL knowledge delivery requires an explicit allowlist.
             "knowledge_inject",
+            # New behaviour for every turn: opt-in until Erik decides on default-on (#6623).
+            "unrun_program",
             "test",
             "cli_confirm",
             "auto_confirm",

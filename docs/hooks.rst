@@ -676,9 +676,9 @@ gptme ships with several built-in hooks that provide core functionality:
 
 **Loop Control**
 
-- ``unrun_program``: When the user asked for a rehearsal, run-through or interactive
-  run, and only scripts or tests were run so far, without a terminal (``tmux``,
-  ``pty``), asks the model to start the program itself or say it was not run
+- ``unrun_program`` (opt-in, via the hook allowlist): When the user asked to
+  rehearse the program or run/try it interactively, and only scripts or tests
+  were run so far, without a terminal (``tmux``, ``pty``), asks the model to start the program itself or say it was not run
   (`#6491 <https://github.com/gptme/gptme/issues/6491>`_)
 - ``stuck_detect``: Before each step, nudges the model when it repeats the same
   tool call(s) ``GPTME_STUCK_REPEAT_THRESHOLD`` times (default 3) since the last
