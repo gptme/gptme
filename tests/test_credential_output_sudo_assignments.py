@@ -38,6 +38,11 @@ def _nested_sudo_shell(depth: int, inner: str = "make") -> str:
         # An option value and an expanded path stay in the reading they came from.
         "sudo -p 'Password=' FOO=1 printenv",
         "sudo FOO=1 $HOME/a=b/printenv API_KEY",
+        # Empty quoted prefixes do not quote the expansion that follows them.
+        "sudo FOO=1 ''$HOME/a=b/printenv API_KEY",
+        'sudo FOO=1 ""$HOME/a=b/printenv API_KEY',
+        "sudo FOO=1 ''${HOME}/a=b/printenv API_KEY",
+        "sudo FOO=1 ''\"$HOME\"/a=b/printenv API_KEY",
         # doas takes no assignments, and neither does sudo after `--`: there a
         # word with a `=` is the command itself.
         "doas a=b/printenv",
@@ -54,6 +59,8 @@ def _nested_sudo_shell(depth: int, inner: str = "make") -> str:
         "sudo \\~/x=1 printenv",
         "sudo '~/x=1' env",
         "sudo '$D/a=1' printenv",
+        'sudo "\\$D/a=1" printenv',
+        "sudo \\$D/a=1 printenv",
         # The shell expands these to absolute paths before sudo sees them.
         "sudo ~/a=b/printenv",
         "sudo $HOME/a=b/printenv",
@@ -86,6 +93,8 @@ def test_command_behind_sudo_assignments_is_refused(command: str) -> None:
         "sudo -E FOO=1 systemctl restart nginx",
         "sudo /opt/a=b/run --check",
         "sudo ~/a=b/run --check",
+        "sudo FOO=1 ''$HOME/a=b/run build",
+        'sudo FOO=1 ""$HOME/a=b/run build',
         "echo hi | sudo FOO=1 tee /tmp/x",
     ],
 )

@@ -24,23 +24,28 @@ def _word(node: Node) -> str:
     return split[0] if len(split) == 1 else text
 
 
-def _expands_to_path(word: str, raw: str) -> bool:
-    """Whether the shell expands this operand into an absolute path.
+def _expands_to_path(word: str, operand: Node) -> bool:
+    """Whether the shell may expand this operand into an absolute path.
 
-    ``word`` is ``raw`` after shlex removed quoting, so the leading character of
-    ``raw`` says whether that expansion actually happens: a quoted or escaped
-    ``~`` stays literal (``sudo '~/x=1' printenv`` passes ``~/x=1`` to sudo as
-    an assignment), while a ``$`` inside double quotes still expands.
+    Inspect expansion nodes rather than the first source character: empty
+    quoted prefixes do not quote a following expansion. Tilde expansion still
+    requires an unquoted leading tilde, unlike parameter/command expansion.
     """
     if "/" not in word:
         return False
-    lead = raw[:1]
+    lead = (operand.text or b"")[:1]
     if word[0] == "~":
-        return lead == "~"
+        return lead == b"~"
     if word[0] in "$`":
-        return lead not in ("'", "\\")
+        pending = [operand]
+        while pending:
+            node = pending.pop()
+            if node.type in {"simple_expansion", "expansion", "command_substitution"}:
+                return True
+            pending.extend(node.named_children)
+        return False
     if word[0] == "{":
-        return lead == "{"
+        return lead == b"{"
     return False
 
 
@@ -104,7 +109,7 @@ def without_sudo_assignments(
                 word = words[at]
                 if "=" not in word or word.startswith("/"):
                     break
-                expands = _expands_to_path(word, (operands[at].text or b"").decode())
+                expands = _expands_to_path(word, operands[at])
                 if expands and (dropped or word.startswith("~/")):
                     # A bare `~/x=1` is a path sudo runs, which the original
                     # reading already judges as the command; an expanded word is
