@@ -7,14 +7,17 @@ so a voice turn never carries free-form system content.
 
 from __future__ import annotations
 
+import functools
 import math
 import re
 from typing import TYPE_CHECKING, Literal
 
+from ..message import Message
+
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from ..message import Message
+    from ..logmanager import LogManager
 
 _TOOL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 _TOOL_STATUS = re.compile(r"[a-z_]{1,32}")
@@ -118,3 +121,94 @@ def with_tool_call(msg: Message, tool_call: dict) -> dict:
         "tool_call": tool_call,
     }
     return metadata
+
+
+def collect_voice_turns(
+    messages: Iterable[Message],
+    turns: Iterable[dict],
+    call_sid: str,
+    call_metadata: dict,
+) -> tuple[list[Message], dict[str, str], dict[str, dict]]:
+    """Messages to append, plus text and tool call for each turn to revise."""
+    seen_turns = seen_voice_turns(messages, call_sid)
+    added: list[Message] = []
+    # A provider can revise a turn after it was posted (e.g. a longer final
+    # transcript for the same utterance): update it in place.
+    revised: dict[str, str] = {}  # turn_id -> revised text
+    revised_tool_calls: dict[str, dict] = {}
+    appended: dict[str, int] = {}  # turn_id -> index in added
+    for turn in turns:
+        parsed = parse_voice_turn(turn)
+        if parsed is None:  # empty, unknown role or raw system text
+            continue
+        role, text, tool_call = parsed
+        turn_id = turn.get("turn_id")
+        if turn_id and turn_id in seen_turns:
+            # A revision keeps the role: a re-posted id may not turn a
+            # server-built tool call into free text, or the reverse.
+            seen_role, seen_text, seen_tool_call = seen_turns[turn_id]
+            if role != seen_role or (text, tool_call) == (seen_text, seen_tool_call):
+                continue
+            seen_turns[turn_id] = (role, text, tool_call)
+            if turn_id in appended:
+                index = appended[turn_id]
+                added[index] = revise_voice_message(added[index], text, tool_call)
+            else:
+                revised[turn_id] = text
+                if tool_call is not None:
+                    revised_tool_calls[turn_id] = tool_call
+            continue
+
+        metadata = dict(call_metadata)
+        if tool_call is not None:
+            metadata["tool_call"] = tool_call
+        if turn_id:
+            metadata["turn_id"] = turn_id
+            seen_turns[turn_id] = (role, text, tool_call)
+            appended[turn_id] = len(added)
+        added.append(
+            Message(role=role, content=text, metadata={"voice_call": metadata})
+        )
+    return added, revised, revised_tool_calls
+
+
+def revise_voice_turns(
+    manager: LogManager,
+    revised: dict[str, str],
+    revised_tool_calls: dict[str, dict],
+    call_sid: str,
+) -> None:
+    """Apply posted turn revisions to the messages already in the log."""
+    for turn_id, text in revised.items():
+        tool_call = revised_tool_calls.get(turn_id)
+        manager.revise(
+            functools.partial(is_voice_turn, call_sid=call_sid, turn_id=turn_id),
+            text,
+            metadata=(
+                functools.partial(with_tool_call, tool_call=tool_call)
+                if tool_call is not None
+                else None
+            ),
+        )
+
+
+def is_voice_turn(msg: Message, call_sid: str, turn_id: str) -> bool:
+    """Whether *msg* stores the given turn of this call."""
+    voice_call = (msg.metadata or {}).get("voice_call") or {}
+    return (
+        voice_call.get("call_sid") == call_sid and voice_call.get("turn_id") == turn_id
+    )
+
+
+def first_revised_index(
+    messages: Iterable[Message], revised: dict[str, str], call_sid: str
+) -> int:
+    """Index of the first message a revision touched, or 0."""
+    return next(
+        (
+            i
+            for i, msg in enumerate(messages)
+            if any(is_voice_turn(msg, call_sid, turn_id) for turn_id in revised)
+        ),
+        0,
+    )

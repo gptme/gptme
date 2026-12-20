@@ -7,7 +7,6 @@ Data models live in session_models.py; execution logic in session_step.py.
 """
 
 import dataclasses
-import functools
 import logging
 import math
 import re
@@ -1750,7 +1749,6 @@ def api_conversation_transcript(conversation_id: str):
             # by turn), otherwise once per call (post-call promotion).
             # Full history, not the compacted view: a turn compacted out of
             # the view was still posted and must not be appended again.
-            seen_turns = voice.seen_voice_turns(manager.history_log.messages, call_sid)
             if not per_turn and voice.voice_call_recorded(
                 manager.history_log.messages, call_sid
             ):
@@ -1760,69 +1758,10 @@ def api_conversation_transcript(conversation_id: str):
                     messages_added=0,
                 )
 
-            added: list[Message] = []
-            # A provider can revise a turn after it was posted (e.g. a longer
-            # final transcript for the same utterance): update it in place.
-            revised: dict[str, str] = {}  # turn_id -> revised text
-            revised_tool_calls: dict[str, dict] = {}
-            appended: dict[str, int] = {}  # turn_id -> index in added
-            for turn in turns:
-                parsed = voice.parse_voice_turn(turn)
-                if parsed is None:  # empty, unknown role or raw system text
-                    continue
-                role, text, tool_call = parsed
-                turn_id = turn.get("turn_id")
-                if turn_id and turn_id in seen_turns:
-                    # A revision keeps the role: a re-posted id may not turn a
-                    # server-built tool call into free text, or the reverse.
-                    seen_role, seen_text, seen_tool_call = seen_turns[turn_id]
-                    if role != seen_role or (text, tool_call) == (
-                        seen_text,
-                        seen_tool_call,
-                    ):
-                        continue
-                    seen_turns[turn_id] = (role, text, tool_call)
-                    if turn_id in appended:
-                        index = appended[turn_id]
-                        added[index] = voice.revise_voice_message(
-                            added[index], text, tool_call
-                        )
-                    else:
-                        revised[turn_id] = text
-                        if tool_call is not None:
-                            revised_tool_calls[turn_id] = tool_call
-                    continue
-
-                metadata = dict(call_metadata)
-                if tool_call is not None:
-                    metadata["tool_call"] = tool_call
-                if turn_id:
-                    metadata["turn_id"] = turn_id
-                    seen_turns[turn_id] = (role, text, tool_call)
-                    appended[turn_id] = len(added)
-                msg = Message(
-                    role=role, content=text, metadata={"voice_call": metadata}
-                )
-                added.append(msg)
-
-            def _is_turn(msg: Message, turn_id: str) -> bool:
-                voice_call = (msg.metadata or {}).get("voice_call") or {}
-                return (
-                    voice_call.get("call_sid") == call_sid
-                    and voice_call.get("turn_id") == turn_id
-                )
-
-            for turn_id, text in revised.items():
-                tool_call = revised_tool_calls.get(turn_id)
-                manager.revise(
-                    functools.partial(_is_turn, turn_id=turn_id),
-                    text,
-                    metadata=(
-                        functools.partial(voice.with_tool_call, tool_call=tool_call)
-                        if tool_call is not None
-                        else None
-                    ),
-                )
+            added, revised, revised_tool_calls = voice.collect_voice_turns(
+                manager.history_log.messages, turns, call_sid, call_metadata
+            )
+            voice.revise_voice_turns(manager, revised, revised_tool_calls, call_sid)
             for msg in added:
                 manager.append(msg)
                 if not revised:
@@ -1840,13 +1779,8 @@ def api_conversation_transcript(conversation_id: str):
                     conversation_id,
                     {
                         "type": "conversation_edited",
-                        "index": next(
-                            (
-                                i
-                                for i, msg in enumerate(manager.log.messages)
-                                if any(_is_turn(msg, t) for t in revised)
-                            ),
-                            0,
+                        "index": voice.first_revised_index(
+                            manager.log.messages, revised, call_sid
                         ),
                         "truncated": False,
                         "log": log_dict.get("log", []),
