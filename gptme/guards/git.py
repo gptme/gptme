@@ -177,6 +177,30 @@ def broad_staging_guarded(cwd: Path) -> bool:
     return not no_commits
 
 
+def broad_staging_allowed(cwd: Path) -> bool:
+    """Explicit config opt-out, including for a repo not created on disk yet."""
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            [
+                "git",
+                f"--git-dir={cwd / '.git'}",
+                "config",
+                "--bool",
+                "safety.allowBroadStaging",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+            env=_query_env(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and result.stdout.strip() == "true"
+
+
 def autostash_enabled(cwd: Path, subcommand: str) -> bool:
     """Whether a plain ``pull``/``rebase``/``merge`` at *cwd* would autostash.
 
@@ -457,8 +481,10 @@ def _split_args(
             break
         if arg.startswith("--"):
             longs.append(arg.split("=", 1)[0])
-            if arg in long_with_value:
-                i += 1  # the value is the next token
+            if "=" not in arg and any(
+                option.startswith(arg) for option in long_with_value
+            ):
+                i += 1  # exact or abbreviated option: the value is next
         elif arg.startswith("-") and arg != "-":
             for j, letter in enumerate(arg[1:], start=1):
                 if letter in short_attached_value:
@@ -850,6 +876,7 @@ def detect(
     stash_stack_shared: Callable[[Path], bool] = shares_stash_stack,
     autostash: Callable[[Path, str], bool] = autostash_enabled,
     broad_staging: Callable[[Path], bool] = broad_staging_guarded,
+    allow_broad_staging: Callable[[Path], bool] = broad_staging_allowed,
 ) -> tuple[str, str] | None:
     """Return ``(rule id, reason)`` if *command* (run in *cwd*) must be denied.
 
@@ -891,6 +918,16 @@ def detect(
     # has another ``then`` but still only one matching ``fi``.
     block_depth = 0
     for kind, argv, separator in _split_commands(tokens):
+        # Conditional directory changes can branch at every step. Never drop
+        # candidates and then claim a destructive command has a known target.
+        # Collapse to uncertainty for read-only commands; fail closed otherwise.
+        if len(dirs) > 32 or len(fallback) > 32:
+            if _DESTRUCTIVE_WORDS.search(command):
+                return UNPARSED, (
+                    "Blocked: too many possible working directories to verify "
+                    "the git targets. Split the command into smaller steps."
+                )
+            dirs, fallback = [UNKNOWN_DIR], []
         if kind == "(":  # a subshell: its cd's and exports end with it
             scopes.append(
                 (
@@ -1082,7 +1119,11 @@ def detect(
                             if shared_checkout(target):
                                 return SHARED_CHECKOUT, _shared_reason(rule, target)
                             if staging and (
-                                target in committed or broad_staging(target)
+                                (
+                                    target in committed
+                                    and not allow_broad_staging(target)
+                                )
+                                or broad_staging(target)
                             ):
                                 return BROAD_STAGING, _staging_reason(rule, target)
                     if stack_write:

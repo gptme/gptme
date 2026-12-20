@@ -1263,6 +1263,49 @@ def test_scoped_git_add_variable_allowed_without_broad_flag() -> None:
     )
 
 
+@pytest.mark.parametrize("block", ["if true; then", "while false; do"])
+def test_conditional_directory_growth_is_bounded(block: str, monkeypatch) -> None:
+    original = git._resolve
+    calls = 0
+
+    def counted(path: str, base: Path) -> Path:
+        nonlocal calls
+        calls += 1
+        assert calls <= 256, "directory-state expansion must stay bounded"
+        return original(path, base)
+
+    monkeypatch.setattr(git, "_resolve", counted)
+    chain = " && ".join(f"cd d{i}" for i in range(20))
+    end = "fi" if block.startswith("if") else "done"
+    command = f"{block} {chain} && git status; {end}"
+    assert detect(command, OTHER) is None
+    # An overflow is uncertainty, not permission to discard possible targets.
+    assert detect(command + "; git reset --hard", SHARED) is not None
+
+
+@pytest.mark.parametrize("option", ["--mess", "--auth", "--dat", "--trail"])
+@pytest.mark.parametrize("value", ['"$msg"', "'.'", "'--pathspec-from-file=x'"])
+def test_abbreviated_commit_option_values_are_not_paths(option, value) -> None:
+    assert detect(f"git commit {option} {value} -- owned.py", SHARED) is None
+    assert detect(f"git commit {option} {value} -- .", SHARED) is not None
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_in_command_commit_respects_global_broad_staging_setting(
+    tmp_path: Path, monkeypatch, enabled: bool
+) -> None:
+    config = tmp_path / "gitconfig"
+    config.write_text(f"[safety]\nallowBroadStaging = {str(enabled).lower()}\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    new = tmp_path / "new"
+    command = (
+        f"git init {new} && git -C {new} commit --allow-empty -m init"
+        f" && git -C {new} add -A"
+    )
+    assert (git.detect(command, tmp_path) is None) is enabled
+
+
 def test_separate_git_dir_marker_recognized(tmp_path: Path) -> None:
     from gptme.guards.git import _git_dir_marker
 
