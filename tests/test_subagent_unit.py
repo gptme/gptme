@@ -1912,7 +1912,7 @@ class TestSubagentContinue:
 
         class FailingAcpClient:
             def __init__(self, *args, **kwargs):
-                self.last_session_id = None
+                pass
 
             async def __aenter__(self):
                 return self
@@ -1920,8 +1920,10 @@ class TestSubagentContinue:
             async def __aexit__(self, *args):
                 return None
 
-            async def run(self, prompt, cwd=None):
-                self.last_session_id = "session-after-new"
+            async def new_session(self, cwd):
+                return "session-after-new"
+
+            async def prompt(self, session_id, message):
                 raise RuntimeError("prompt failed")
 
         import gptme.acp.client as acp_client
@@ -1951,7 +1953,7 @@ class TestSubagentContinue:
 
         class FailingAcpClient:
             def __init__(self, *args, **kwargs):
-                self.last_session_id = None
+                pass
 
             async def __aenter__(self):
                 return self
@@ -1959,8 +1961,10 @@ class TestSubagentContinue:
             async def __aexit__(self, *args):
                 return None
 
-            async def run(self, prompt, cwd=None):
-                self.last_session_id = "session-own"
+            async def new_session(self, cwd):
+                return "session-own"
+
+            async def prompt(self, session_id, message):
                 raise RuntimeError("own run failed")
 
         import gptme.acp.client as acp_client
@@ -2353,8 +2357,8 @@ class TestSubagentContinue:
         calls: list[tuple] = []
 
         class FakeAcpClient:
-            def __init__(self, *args, on_update=None, **kwargs):
-                self.on_update = on_update
+            def __init__(self, *args, client_factory, **kwargs):
+                self.handler = client_factory()
 
             async def __aenter__(self):
                 return self
@@ -2367,11 +2371,29 @@ class TestSubagentContinue:
 
             async def prompt(self, session_id, message):
                 calls.append(("prompt", session_id, message))
-                chunk = MagicMock(text="Continued result")
-                self.on_update(
+
+                async def send(sid, kind, text, **metadata):
+                    await self.handler.session_update(
+                        sid,
+                        MagicMock(
+                            session_update=kind,
+                            content=MagicMock(type="text", text=text),
+                        ),
+                        **metadata,
+                    )
+
+                # The session banner can arrive after load_session returns.
+                await send(
                     session_id,
-                    MagicMock(type="agent_message_chunk", chunk=chunk),
+                    "agent_message_chunk",
+                    "Resumed session",
+                    gptme_session_open="resumed",
                 )
+                await send("different-session", "agent_message_chunk", "unrelated")
+                await send(session_id, "agent_thought_chunk", "thinking")
+                await send(session_id, "user_message_chunk", message)
+                await send(session_id, "agent_message_chunk", "Continued ")
+                await send(session_id, "agent_message_chunk", "result")
                 return MagicMock(stop_reason="end_turn")
 
         import gptme.acp.client as acp_client
@@ -6288,15 +6310,15 @@ class TestTokenBudgetTracking:
                 break
 
         class FakeUpdate:
-            type = "agent_message_chunk"
-            chunk = {"text": "ACP completed."}
+            session_update = "agent_message_chunk"
+            content = MagicMock(type="text", text="ACP completed.")
 
         class FakeRunResult:
             stop_reason = "end_turn"
 
         class FakeAcpClient:
-            def __init__(self, *args, on_update=None, **kwargs):
-                self.on_update = on_update
+            def __init__(self, *args, client_factory, **kwargs):
+                self.handler = client_factory()
 
             async def __aenter__(self):
                 return self
@@ -6304,7 +6326,10 @@ class TestTokenBudgetTracking:
             async def __aexit__(self, exc_type, exc, tb):
                 return None
 
-            async def run(self, prompt, cwd=None):
+            async def new_session(self, cwd):
+                return "session-1"
+
+            async def prompt(self, session_id, message):
                 logdir.mkdir(parents=True, exist_ok=True)
                 (logdir / "conversation.jsonl").write_text(
                     json.dumps(
@@ -6321,8 +6346,7 @@ class TestTokenBudgetTracking:
                     )
                     + "\n"
                 )
-                if self.on_update:
-                    self.on_update("session-1", FakeUpdate())
+                await self.handler.session_update("session-1", FakeUpdate())
                 return FakeRunResult()
 
         monkeypatch.setattr(acp_client, "GptmeAcpClient", FakeAcpClient)
