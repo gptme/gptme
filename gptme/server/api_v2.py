@@ -2671,6 +2671,18 @@ def api_conversation(conversation_id: str):
     return resp
 
 
+def _path_component_len(part: str) -> int:
+    """Length of a path component in the unit the host's NAME_MAX limits.
+
+    NTFS limits names to 255 UTF-16 code units; POSIX filesystems to 255 bytes.
+    ``surrogatepass`` keeps a lone surrogate from raising here, so it still
+    reaches the later 400 instead of becoming a 500.
+    """
+    if os.name == "nt":
+        return len(part.encode("utf-16-le", errors="surrogatepass")) // 2
+    return len(part.encode(errors="surrogatepass"))
+
+
 def _validate_chat_config_types(chat: dict) -> str | None:
     """Reject wrongly typed config.chat fields that would otherwise 500.
 
@@ -2692,10 +2704,7 @@ def _validate_chat_config_types(chat: dict) -> str | None:
         or len(workspace) > 4096
         # A component over NAME_MAX makes every later stat() raise ENAMETOOLONG,
         # which Path.exists() does not swallow, so prompt building 500s.
-        or any(
-            len(part.encode(errors="surrogatepass")) > 255
-            for part in PurePath(workspace).parts
-        )
+        or any(_path_component_len(part) > 255 for part in PurePath(workspace).parts)
     ):
         return "'config.chat.workspace' must be a path string (max 4096 chars, 255 bytes per component)"
     return None

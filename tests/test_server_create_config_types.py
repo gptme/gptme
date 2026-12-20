@@ -25,7 +25,7 @@ from flask.testing import FlaskClient  # fmt: skip
         {"workspace": "x" * 5000},
         {"workspace": "a\u0000b"},
         {"workspace": "/tmp/" + "w" * 256},
-        {"workspace": "/tmp/" + "\u00e9" * 128 + "/sub"},
+        {"workspace": "/tmp/" + "\u00e9" * 256 + "/sub"},
     ],
     ids=lambda c: next(iter(c)) + "=" + type(next(iter(c.values()))).__name__,
 )
@@ -34,3 +34,14 @@ def test_create_conversation_rejects_wrong_chat_types(client: FlaskClient, chat)
     resp = client.put(f"/api/v2/conversations/{conv}", json={"config": {"chat": chat}})
     assert resp.status_code == 400, resp.get_data(as_text=True)
     assert "config.chat" in resp.get_json()["error"]
+
+
+def test_workspace_component_length_uses_host_name_unit(monkeypatch):
+    """NTFS counts UTF-16 units: 128 'é' is 256 UTF-8 bytes but a valid Windows name."""
+    from gptme.server import api_v2
+
+    name = "\u00e9" * 128
+    assert api_v2._path_component_len(name) == 256
+    monkeypatch.setattr(api_v2.os, "name", "nt")
+    assert api_v2._path_component_len(name) == 128
+    assert api_v2._path_component_len("\U0001f600" * 128) == 256
