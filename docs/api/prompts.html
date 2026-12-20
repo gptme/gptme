@@ -834,7 +834,7 @@ helping the assistant understand context across conversation boundaries.</p>
 </dd>
 </dl>
 <p>Example output (interactive=True, model=’claude-sonnet-5-5’):</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.39.1.dev20261217+a52f2d261, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.39.1.dev20261217+7b6e4bca8, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
 You are designed to help users with programming tasks, such as writing code, debugging, and learning new concepts.
 You can run code, execute terminal commands, and access the filesystem on the local machine.
 You will help the user with writing code, either from scratch or in existing projects.
@@ -879,7 +879,7 @@ Only claim what you actually ran. When asked to rehearse, test or verify a progr
 If you could only check helper functions, simulate state by hand, or skip a step, say so plainly in your summary and list the parts that were not exercised. Do not call a task complete or "all passing" on the strength of tests that do not run the behaviour in question, and report discrepancies you notice (e.g. the program cannot do what the user asked). Do not write "Ran command" or command output yourself; wait for the system result. Regression tests must exercise the real implementation. Check exit status. If a test fails, report the failure and any skipped steps (including commands after &amp;&amp;). Only report a pass after a successful rerun.
 </pre></div>
 </div>
-<p>Tokens: 803</p>
+<p>Tokens: 806</p>
 </dd></dl>
 
 <dl class="py function">
@@ -948,7 +948,7 @@ per OpenAI best practices for function calling:
 <p>For text-based formats (markdown/xml), examples are kept even for reasoning models,
 since they serve as documentation in the system prompt rather than few-shot examples.</p>
 </div></blockquote>
-<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7f5b9252f560&gt;, tool_format=’markdown’):</p>
+<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7fd37d35b560&gt;, tool_format=’markdown’):</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># Tools Overview</span>
 
 <span class="gu">## append</span>
@@ -2522,7 +2522,7 @@ Key features:
 <span class="k">-</span><span class="w"> </span>Agent profiles: Use profile names as agent_id for automatic profile detection
 <span class="k">-</span><span class="w"> </span>model="provider/model": Override parent's model (route cheap tasks to faster models)
 <span class="k">-</span><span class="w"> </span>use_subprocess=True: Run subagent in subprocess for output isolation
-<span class="k">-</span><span class="w"> </span>use_acp=True: Run subagent via ACP protocol (supports any ACP-compatible agent)
+<span class="k">-</span><span class="w"> </span>use_acp=True: Run an ACP agent. Background subagents decline ACP permission requests.
 <span class="k">-</span><span class="w"> </span>acp_command="claude-code-acp": Use a different ACP agent (default: gptme-acp)
 <span class="k">-</span><span class="w"> </span>isolation="worktree": Run subagent in a git worktree for filesystem isolation (preferred over isolated=True)
 <span class="k">-</span><span class="w"> </span>workdir="/path/to/dir": Set the working directory for the subagent (defaults to cwd)
@@ -2761,7 +2761,7 @@ The following Python functions are available:
 <span class="k">&gt; </span><span class="ge">User: delegate this task to a Claude Code agent</span>
 <span class="k">&gt; </span><span class="ge">Assistant: I'll use ACP mode to run this via a different agent harness.</span>
 <span class="sb">```ipython</span>
-<span class="n">subagent</span><span class="p">(</span><span class="s2">"claude-task"</span><span class="p">,</span> <span class="s2">"Analyze and refactor the auth module"</span><span class="p">,</span> <span class="n">use_acp</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">acp_command</span><span class="o">=</span><span class="s2">"claude-code-acp"</span><span class="p">)</span>
+<span class="n">subagent</span><span class="p">(</span><span class="s2">"claude-task"</span><span class="p">,</span> <span class="s2">"Review the auth module and suggest improvements"</span><span class="p">,</span> <span class="n">use_acp</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">acp_command</span><span class="o">=</span><span class="s2">"claude-code-acp"</span><span class="p">)</span>
 <span class="sb">```</span>
 <span class="gu">### List Subagents (observability)</span>
 

@@ -663,7 +663,7 @@ Key features:
 <span class="k">-</span><span class="w"> </span>Agent profiles: Use profile names as agent_id for automatic profile detection
 <span class="k">-</span><span class="w"> </span>model="provider/model": Override parent's model (route cheap tasks to faster models)
 <span class="k">-</span><span class="w"> </span>use_subprocess=True: Run subagent in subprocess for output isolation
-<span class="k">-</span><span class="w"> </span>use_acp=True: Run subagent via ACP protocol (supports any ACP-compatible agent)
+<span class="k">-</span><span class="w"> </span>use_acp=True: Run an ACP agent. Background subagents decline ACP permission requests.
 <span class="k">-</span><span class="w"> </span>acp_command="claude-code-acp": Use a different ACP agent (default: gptme-acp)
 <span class="k">-</span><span class="w"> </span>isolation="worktree": Run subagent in a git worktree for filesystem isolation (preferred over isolated=True)
 <span class="k">-</span><span class="w"> </span>workdir="/path/to/dir": Set the working directory for the subagent (defaults to cwd)
@@ -1003,7 +1003,7 @@ subagent("feature-planner", "Feature X adds new functionality", mode="planner", 
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #44cc44">Assistant</td>
   <td>
     <pre style="margin-right: 1em; padding: 5px; margin-bottom: 0.5em; white-space: pre-wrap;">I'll use ACP mode to run this via a different agent harness.<div style="opacity: 0.8;"><div style="display: inline-block; margin-bottom: -.5px; margin-top: 1em; border: 0 #888 solid; border-width: 1px 1px 0 1px; border-radius: 3px 3px 0 0; padding: 0.3em 0.6em; font-size: 0.7em; background-color: #000; color: #FFF">ipython</div>
-<pre style="background-color: #000; color: #ccc; margin-right: 1em; margin-top: 0; padding: 5px; margin-bottom: 0.5em; overflow: scroll;">subagent("claude-task", "Analyze and refactor the auth module", use_acp=True, acp_command="claude-code-acp")
+<pre style="background-color: #000; color: #ccc; margin-right: 1em; margin-top: 0; padding: 5px; margin-bottom: 0.5em; overflow: scroll;">subagent("claude-task", "Review the auth module and suggest improvements", use_acp=True, acp_command="claude-code-acp")
 </pre></div></pre>
   </td>
 </tr>
@@ -1748,6 +1748,8 @@ Subprocess mode captures stdout/stderr separately from the parent.</p></li>
 <li><p><strong>use_acp</strong> – If True, run subagent via ACP (Agent Client Protocol).
 This enables multi-harness support — the subagent can be any
 ACP-compatible agent (gptme, Claude Code, Cursor, etc.).
+Background subagents decline ACP permission requests. The agent
+can still perform operations its own policy allows without asking.
 Requires the <code class="docutils literal notranslate"><span class="pre">acp</span></code> package: pip install ‘gptme[acp]’.</p></li>
 <li><p><strong>acp_command</strong> – ACP agent command to invoke (default: “gptme-acp”).
 Only used when use_acp=True. Can be any ACP-compatible CLI.</p></li>
@@ -2541,6 +2543,11 @@ ACP launches and continuations are rejected when an operator tool allowlist is
 active, because the ACP backend cannot enforce that boundary; use thread or
 subprocess mode instead. Default non-interactive tools (including <code class="docutils literal notranslate"><span class="pre">complete</span></code>)
 are not an operator restriction and do not disable ACP.</p>
+<p>With <code class="docutils literal notranslate"><span class="pre">use_acp=True</span></code>, gptme declines ACP permission requests on both the
+initial task and follow-ups. A background subagent has no interactive approver.
+The agent can still perform actions its own policy allows without asking.
+Choose a trusted executable and configure its permissions before launch.
+For interactive approval, use <a class="reference internal" href="../tui.html"><span class="doc">the TUI</span></a> with <code class="docutils literal notranslate"><span class="pre">--acp</span></code>.</p>
 <p>Three ways to restrict tools:</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">profile=&quot;explorer&quot;</span></code> (or any built-in profile) — applies a tool allowlist at spawn
