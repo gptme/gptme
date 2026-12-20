@@ -175,6 +175,14 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     !stepOnlyWorkspace;
   if (showingSidePanel !== sidePanelShown) setSidePanelShown(showingSidePanel);
 
+  // Dismissing drops the Step tab and may activate a leftover one, which would flip
+  // `stepOnlyWorkspace` on the very render the sheet starts closing and swap the tree mid
+  // exit animation. While closed (closing), keep the variant the open sheet had.
+  const rightSheetOpen = rightVisible && !!rightActiveTab && !!currentConversation;
+  const openStepOnlyRef = useRef(stepOnlyWorkspace);
+  if (rightSheetOpen) openStepOnlyRef.current = stepOnlyWorkspace;
+  const stepBottomSheet = rightSheetOpen ? stepOnlyWorkspace : openStepOnlyRef.current;
+
   // Fetch conversations from primary server
   const { data, isError, error, isLoading, isFetching, fetchNextPage, hasNextPage, refetch } =
     useConversationsInfiniteQuery();
@@ -819,11 +827,8 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         {/* Right Sidebar - Sheet for mobile. Step/tool-output details open as a bottom
             sheet (keeps the chat visible above it); other panels use the side sheet. */}
         {currentSection === 'chat' && (
-          <Sheet
-            open={rightVisible && !!rightActiveTab && !!currentConversation}
-            onOpenChange={setRightSidebarSheetOpen}
-          >
-            {stepOnlyWorkspace ? (
+          <Sheet open={rightSheetOpen} onOpenChange={setRightSidebarSheetOpen}>
+            {stepBottomSheet ? (
               <SheetContent
                 side="bottom"
                 // The sheet brings its own close button; hide the panel's to avoid two overlapping X's.

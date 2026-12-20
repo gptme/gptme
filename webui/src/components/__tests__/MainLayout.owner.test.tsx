@@ -551,6 +551,13 @@ describe('MainLayout mobile right sheet choice', () => {
     expect(rightSidebarOpenTabs$.peek()).toEqual(['settings', 'step']);
     expect(bottomSheet()).not.toBeNull();
     expect(sideSheet()).toBeNull();
+
+    // Dismissing drops the Step tab and activates the leftover one; the closing sheet must keep
+    // its bottom tree instead of swapping to a side sheet mid exit animation.
+    act(() => setRightSidebarSheetOpen(false));
+    expect(rightSidebarOpenTabs$.peek()).toEqual(['settings']);
+    expect(document.querySelector('[data-side="bottom"]')).not.toBeNull();
+    expect(document.querySelector('[data-side="right"]')).toBeNull();
   });
 
   it('stays a side sheet while switching tabs, so panels are not remounted', async () => {
