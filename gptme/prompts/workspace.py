@@ -550,7 +550,9 @@ def read_agent_file(
             or not unchanged()
         ):
             raise OSError(f"Instruction file changed during validation: {agent_file}")
-        return _decode_instruction_bytes(stream.read())
+        data = stream.read()
+        _warn_if_large_instruction_file(agent_file, len(data))
+        return _decode_instruction_bytes(data)
 
 
 def _warn_if_large_instruction_file(path: Path, size: int) -> None:
@@ -882,9 +884,6 @@ def prompt_workspace(
             resolved = str(agent_file.resolve())
             if resolved in seen_paths:
                 continue
-            _warn_if_large_instruction_file(
-                agent_file, len(content.encode("utf-8", "surrogateescape"))
-            )
             content_hash = _content_hash(content)
             agent_files.append(agent_file)
             captured_instructions[agent_file] = content

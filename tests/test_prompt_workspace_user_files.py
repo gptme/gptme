@@ -71,15 +71,28 @@ def test_prompt_workspace_ignores_user_level_directory(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("location", ["user", "workspace"])
+@pytest.mark.parametrize(
+    ("data", "expected_kb"),
+    [
+        pytest.param(b"x" * 300_000, 292, id="ascii"),
+        pytest.param(b"x\r\n" * 100_000, 292, id="crlf"),
+        pytest.param(b"\xe9" * 300_000, 292, id="cp1252-large"),
+        pytest.param(b"\xe9" * 200_000, None, id="cp1252-small"),
+        pytest.param(b"x" * (256 * 1024), None, id="at-threshold"),
+    ],
+)
 def test_prompt_workspace_warns_on_large_instruction_file(
-    tmp_path, monkeypatch, caplog, location
+    tmp_path, monkeypatch, caplog, location, data, expected_kb
 ):
-    """An instruction file over 256 KB is still loaded, with a warning naming it."""
+    """Warnings use on-disk bytes, regardless of decoding or newline conversion."""
     prompt_workspace, workspace, config_dir = _user_config_workspace(
         tmp_path, monkeypatch
     )
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.locale.getpreferredencoding", lambda _: "cp1252"
+    )
     big = (config_dir if location == "user" else workspace) / "AGENTS.md"
-    big.write_text("x" * 300_000)
+    big.write_bytes(data)
     small = config_dir / "CLAUDE.md"
     small.write_text("# Small user rules")
 
@@ -94,9 +107,14 @@ def test_prompt_workspace_warns_on_large_instruction_file(
     if location == "user":
         assert str(big.resolve()) in files
     else:
-        assert any("x" * 1000 in msg.content for msg in msgs)
+        content = data.decode("cp1252").replace("\r\n", "\n")
+        assert any(content in msg.content for msg in msgs)
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
-    large = [w for w in warnings if "292 KB" in w]
-    assert len(large) == 1
-    assert str(big) in large[0]
+    large = [w for w in warnings if "Agent instruction file" in w]
+    if expected_kb is None:
+        assert not large
+    else:
+        assert len(large) == 1
+        assert f"{expected_kb} KB" in large[0]
+        assert str(big) in large[0]
     assert not any("CLAUDE.md" in w for w in warnings)
