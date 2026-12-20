@@ -1,0 +1,147 @@
+"""Tests for the unrun_program hook (gptme/gptme#6491)."""
+
+import json
+
+import pytest
+
+from gptme.hooks import HookType, clear_hooks, get_hooks, init_hooks
+from gptme.hooks.unrun_program import _MAX_NOTICES, NOTICE, unrun_program_hook
+from gptme.message import Message
+from gptme.tools import init_tools
+from gptme.tools.base import get_tool_format, set_tool_format
+
+REQUEST = "Can you do a dress rehearsal with viewer.py? Pause, save, reopen it."
+
+
+@pytest.fixture(autouse=True)
+def _tools():
+    before = get_tool_format()
+    init_tools(allowlist=["shell", "save", "read", "ipython"])
+    yield
+    set_tool_format(before)
+
+
+def _step(command: str, output: str = "ok", thinking: str = "") -> list[Message]:
+    """One markdown shell call and its result."""
+    think = f"<think>\n{thinking}\n</think>\n" if thinking else ""
+    return [
+        Message("assistant", f"{think}Running it.\n\n```shell\n{command}\n```"),
+        Message("system", f"Ran command: `{command}`\n\n```stdout\n{output}\n```"),
+    ]
+
+
+def _run(*messages: Message, request: str = REQUEST) -> list:
+    return list(unrun_program_hook([Message("user", request), *messages]))
+
+
+def test_notice_after_script_run():
+    out = _run(*_step("ls"), *_step("python3 rehearse.py"))
+    assert len(out) == 1
+    assert out[0].role == "system" and out[0].hide
+    assert out[0].content == NOTICE
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest -q",
+        "cd app && python -u check.py",
+        "python3 -c 'import viewer'",
+        "python3 - <<'EOF'\nimport viewer\nEOF",
+        "node check.mjs",
+        "cargo test",
+    ],
+)
+def test_script_and_test_commands_count(command):
+    assert _run(*_step(command))
+
+
+@pytest.mark.parametrize("command", ["ls", "cat viewer.py", "cat <<EOF\nhi\nEOF"])
+def test_other_commands_do_not_count(command):
+    assert not _run(*_step(command))
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Fix the failing test in viewer.py",
+        "Rotate the API key and open a new window",
+        "Run the migration with --dry-run",
+        "Make it work in non-interactive mode",
+    ],
+)
+def test_ordinary_requests_get_no_notice(request_text):
+    assert not _run(*_step("pytest -q"), request=request_text)
+
+
+def test_repeats_until_the_cap_and_resets_for_the_next_request():
+    step = _step("python3 rehearse.py")
+    assert _run(*step * _MAX_NOTICES)
+    assert not _run(*step * (_MAX_NOTICES + 1))
+    # A run followed by another step does not repeat the notice by itself.
+    assert not _run(*step, *_step("ls"))
+    # The same words again are a new request: no state is kept between calls.
+    again = [Message("assistant", "Done."), Message("user", REQUEST)]
+    assert _run(*step * (_MAX_NOTICES + 1), *again, *step)
+
+
+def test_retried_generation_gets_the_same_notice():
+    step = _step("python3 rehearse.py")
+    assert _run(*step) == _run(*step) != []
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["tmux new-session -d 'python viewer.py'", "python3 -c 'import pty; pty.spawn(x)'"],
+)
+def test_no_notice_once_a_terminal_was_used(command):
+    assert not _run(*_step(command), *_step("pytest -q"))
+    assert not _run(*_step(command))
+
+
+def test_mentioning_tmux_does_not_count_as_using_it():
+    """Reasoning about tmux, or a file that mentions it, is not a terminal run."""
+    assert _run(*_step("python3 rehearse.py", thinking="Let me use tmux."))
+    assert _run(*_step("cat README.md", output="use tmux"), *_step("pytest"))
+
+
+def test_harness_nudge_does_not_start_a_new_request():
+    nudge = Message(
+        "user", "<system>No tool call</system>", metadata={"harness_nudge": True}
+    )
+    assert _run(Message("assistant", "Hm."), nudge, *_step("pytest -q"))
+    assert not _run(*_step("pytest -q") * _MAX_NOTICES, nudge, *_step("pytest -q"))
+
+
+def test_only_right_after_a_tool_result():
+    call = _step("pytest -q")[0]
+    assert not _run()
+    assert not _run(call)
+    assert not list(unrun_program_hook([]))
+
+
+def test_native_tool_calls():
+    set_tool_format("tool")
+    args = json.dumps({"command": "python3 rehearse.py"})
+    call = Message("assistant", f"Running it.\n\n@shell(call_1): {args}")
+    result = Message("system", "Ran command", call_id="call_1")
+    assert _run(call, result)
+
+    args = json.dumps({"command": "tmux new-session -d 'python viewer.py'"})
+    tmux = Message("assistant", f"Starting it.\n\n@shell(call_0): {args}")
+    assert not _run(tmux, result, call, result)
+
+
+def test_registered_by_default(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        "gptme.config.get_config",
+        lambda: SimpleNamespace(get_env=lambda key, default=None: default),
+    )
+    clear_hooks()
+    try:
+        init_hooks(interactive=True, no_confirm=True)
+        assert "unrun_program" in [h.name for h in get_hooks(HookType.GENERATION_PRE)]
+    finally:
+        clear_hooks()

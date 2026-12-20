@@ -189,6 +189,10 @@ def init_hooks(
         "cut_off_reply": lambda: __import__(
             "gptme.hooks.cut_off_reply", fromlist=["register"]
         ).register(),
+        # A script run is not the rehearsal the user asked for (#6491).
+        "unrun_program": lambda: __import__(
+            "gptme.hooks.unrun_program", fromlist=["register"]
+        ).register(),
         "markdown_validation": lambda: __import__(
             "gptme.hooks.markdown_validation", fromlist=["register"]
         ).register(),
