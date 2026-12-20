@@ -1,5 +1,6 @@
 """Work footer semantics: zeros omitted, success is not attention."""
 
+import errno
 import json
 import os
 import threading
@@ -156,10 +157,11 @@ def test_concurrent_viewed_saves_keep_both_markers(
             # Prove the first save holds the real cross-process gate before
             # releasing it. Removing the lock must fail, not depend on timing.
             with (
-                pytest.raises(OSError, match=r"\[Errno (11|13|36)\]"),
+                pytest.raises(OSError, match=".") as contention,
                 conversation_lifecycle_lock(tmp_path, blocking=False),
             ):
                 pass
+            assert contention.value.errno in (errno.EAGAIN, errno.EACCES, errno.EDEADLK)
         finally:
             second_started.set()
         return save_viewed(tmp_path, {second})
