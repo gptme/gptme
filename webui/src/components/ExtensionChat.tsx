@@ -11,6 +11,7 @@
 
 import { useCallback, useEffect, useReducer, useRef } from 'react';
 import { Plus, RefreshCw } from 'lucide-react';
+import { displayNameFromId } from '@/utils/conversationId';
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -175,7 +176,7 @@ function normalizeMessages(log: Message[] | undefined): Message[] {
 }
 
 function formatConversationLabel(conv: ConversationSummary): string {
-  const name = conv.name || conv.id;
+  const name = conv.name || displayNameFromId(conv.id);
   if (!Number.isFinite(conv.modified)) return name;
   const date = new Date(conv.modified * 1000).toLocaleDateString([], {
     month: 'short',
@@ -443,8 +444,7 @@ export default function ExtensionChat() {
             onChange={(e) => {
               if (e.target.value) void loadConversation(e.target.value);
             }}
-            className="h-7 max-w-[165px] truncate rounded-md border border-input bg-background px-2 text-xs
-                       text-foreground disabled:opacity-50"
+            className="h-7 max-w-[165px] truncate rounded-md border border-input bg-background px-2 text-xs text-foreground disabled:opacity-50"
           >
             <option value="">{state.historyLoading ? 'Loading history' : 'History'}</option>
             {state.history.map((conv) => (
@@ -456,8 +456,7 @@ export default function ExtensionChat() {
           <button
             onClick={() => void refreshHistory()}
             disabled={!state.online || state.stream.generating || state.historyLoading}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground
-                       transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
             title="Refresh history"
             aria-label="Refresh history"
           >
@@ -466,8 +465,7 @@ export default function ExtensionChat() {
           <button
             onClick={() => void newConversation()}
             disabled={!state.online || state.stream.generating}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground
-                       transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
             title="New conversation"
             aria-label="New conversation"
           >
@@ -538,16 +536,13 @@ export default function ExtensionChat() {
             onKeyDown={handleKeyDown}
             placeholder={state.online ? 'Ask gptme…' : 'Connect to server to chat…'}
             disabled={!state.online || state.stream.generating}
-            className="flex-1 resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm
-                       placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring
-                       disabled:opacity-50"
+            className="flex-1 resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
             rows={2}
           />
           <button
             onClick={() => void send()}
             disabled={!state.online || state.stream.generating}
-            className="self-end rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground
-                       transition-colors hover:bg-primary/90 disabled:opacity-50"
+            className="self-end rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
           >
             Send
           </button>

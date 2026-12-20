@@ -23,6 +23,7 @@ import type { ConversationSummary, Message, ToolUse } from '@/types/conversation
 import type { PendingElicitation } from '@/stores/conversations';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
 import { isLocalUrl, withLocalAddressSpace } from '@/utils/addressSpace';
+import { generateConversationId, rememberConversationIds } from '@/utils/conversationId';
 import { emitServerApprovedTool } from '@/lib/hostAnalytics';
 import { type Observable } from '@legendapp/state';
 import { batch, observable } from '@legendapp/state';
@@ -2073,6 +2074,7 @@ export class ApiClient {
           : [];
       const nextCursor = Array.isArray(response) ? undefined : (response.next_cursor ?? undefined);
 
+      rememberConversationIds(conversations.map((conv) => conv.id));
       return { conversations, nextCursor };
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
@@ -2429,8 +2431,7 @@ export class ApiClient {
     }
   ): Promise<string> {
     // Generate conversation ID immediately
-    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const conversationId = `chat-${timestamp}`;
+    const conversationId = generateConversationId();
 
     // Create user message (files will be added after upload)
     const message: Message = {

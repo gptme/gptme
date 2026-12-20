@@ -1901,7 +1901,7 @@ describe('createConversationWithPlaceholder workspace defaults', () => {
     // Flush microtasks — idPromise should be resolved by now.
     await Promise.resolve();
     expect(idResolved).toBe(true);
-    expect(conversationId).toMatch(/^chat-/);
+    expect(conversationId).toMatch(/^\d{4}-\d{2}-\d{2}-[a-z]+-[a-z]+-[a-z]+/);
     expect(fetchWasCalled).toBe(true); // fetch started in background
 
     // Now let the server respond and verify the pending creation settles.

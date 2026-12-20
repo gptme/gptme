@@ -59,6 +59,7 @@ from ..message import (
 from ..tools import ToolUse
 from ..util.context import enrich_messages_with_context
 from ..util.conversation_ids import conversation_id_error, validate_conversation_id
+from ..util.generate_name import display_name_from_id
 from ..util.reduce import (
     _drop_orphaned_tool_pairs,
     limit_log,
@@ -1923,9 +1924,9 @@ class LogManager:
 
     @property
     def name(self) -> str:
-        """Get the user-friendly display name from ChatConfig, fallback to chat_id."""
+        """The name from ChatConfig, or one derived from chat_id."""
         chat_config = ChatConfig.from_logdir(self.logdir)
-        return chat_config.name or self.chat_id
+        return chat_config.name or display_name_from_id(self.chat_id)
 
     def _write_event_log(self, event_type: str, **extra: object) -> None:
         """Write an event to the event log and optionally a checkpoint.

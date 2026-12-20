@@ -246,7 +246,7 @@ def test_search_chats_date_stops_after_result_limit(tmp_path, monkeypatch, capsy
     captured = capsys.readouterr()
     assert requested_details == [False]
     assert "Search results for 'needle' (showing 1):" in captured.out
-    assert "1. Newest match (1 matches):" in captured.out
+    assert "1. Newest match (id: newest-match) (1 matches):" in captured.out
 
 
 def _write_chats(logs_home, contents: list[str]) -> None:
