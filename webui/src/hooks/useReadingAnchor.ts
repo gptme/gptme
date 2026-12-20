@@ -1,0 +1,220 @@
+import { useCallback, useRef, type MutableRefObject } from 'react';
+import type { Virtualizer } from '@tanstack/react-virtual';
+
+/** A character in the transcript and where it sat relative to the viewport top. */
+interface Anchor {
+  node: Text;
+  offset: number;
+  top: number;
+}
+
+// Frames without movement before the layout counts as settled, and the most
+// frames to wait for that after the last width change.
+const SETTLED_FRAMES = 8;
+const MAX_FRAMES = 120;
+// Input that means the reader is moving the view themselves.
+const USER_INPUT_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+
+/** The box of the first rendered character at or after `offset`, if any. */
+function charRect(node: Text, offset: number): DOMRect | undefined {
+  const range = document.createRange();
+  // Collapsed whitespace has no box, so look on to the next character.
+  for (let i = offset; i < node.length; i++) {
+    range.setStart(node, i);
+    range.setEnd(node, i + 1);
+    const rect = range.getClientRects?.()[0];
+    if (rect && rect.height > 0) return rect;
+  }
+  return undefined;
+}
+
+interface Line {
+  node: Text;
+  offset: number;
+  y: number;
+}
+
+/**
+ * The highest line under `node` that ends below `top`, if higher than `best`.
+ * Document order is not enough: a message's date stamp can come first in the
+ * DOM and be drawn under its text.
+ */
+function highestLine(node: Node, top: number, best: Line | null): Line | null {
+  if (node instanceof Text) {
+    if (!node.data.trim()) return best;
+    let low = 0;
+    let high = node.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      const rect = charRect(node, middle);
+      if (!rect || rect.bottom > top) high = middle;
+      else low = middle + 1;
+    }
+    const rect = charRect(node, low);
+    return rect && (!best || rect.top < best.y) ? { node, offset: low, y: rect.top } : best;
+  }
+  if (node instanceof Element) {
+    const rect = node.getBoundingClientRect();
+    // Skip subtrees above the viewport or below the best line so far. A
+    // zero-height box (display: contents) says nothing about its children.
+    if (rect.height > 0 && (rect.bottom <= top || (best && rect.top >= best.y))) return best;
+  }
+  for (const child of node.childNodes) best = highestLine(child, top, best);
+  return best;
+}
+
+/** The character to hold on to: on the highest line of the first visible row. */
+function findAnchorChar(list: Element, top: number): Line | null {
+  for (const row of list.children) {
+    const line = highestLine(row, top, null);
+    if (line) return line;
+  }
+  return null;
+}
+
+/**
+ * Keeps the reader's place when the message list changes width, e.g. when a side
+ * panel opens or closes and everything above the reader rewraps.
+ *
+ * Neither the virtualizer's scroll correction nor CSS scroll anchoring holds the
+ * line being read across that, and together they leave a permanent drift
+ * (gptme/gptme#6651). So remember the character at the top of the viewport while
+ * the width is stable, and put it back there while the layout settles. The same
+ * character is kept until the reader scrolls, so closing the panel again lands
+ * exactly where it started. A reader at the bottom stays at the bottom.
+ *
+ * Returns a ref for the virtual list element, a direct child of the scroll
+ * container.
+ */
+export function useReadingAnchor<TScroll extends Element, TItem extends Element>(
+  virtualizerRef: MutableRefObject<Virtualizer<TScroll, TItem>>
+): (list: HTMLElement | null) => void {
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  return useCallback(
+    (list: HTMLElement | null) => {
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+      const container = list?.parentElement;
+      if (!list || !container || typeof ResizeObserver === 'undefined') return;
+
+      let width = container.clientWidth;
+      let scrollTop = container.scrollTop;
+      let atBottom = true;
+      let anchor: Anchor | null = null;
+      let holdFrame: number | null = null;
+      let stableFrames = 0;
+      let frames = 0;
+
+      const anchorTop = (node: Text, offset: number) => {
+        const rect = node.isConnected && offset < node.length ? charRect(node, offset) : undefined;
+        return rect ? rect.top - container.getBoundingClientRect().top : null;
+      };
+
+      // Record where the reader is. The held character only changes once the
+      // viewport has scrolled; content moving under it just updates its offset.
+      const remember = () => {
+        const scrolled = container.scrollTop !== scrollTop;
+        scrollTop = container.scrollTop;
+        atBottom = container.scrollHeight - scrollTop - container.clientHeight <= 1;
+        if (atBottom) {
+          anchor = null;
+          return;
+        }
+        if (!scrolled && anchor) {
+          const top = anchorTop(anchor.node, anchor.offset);
+          if (top !== null) {
+            anchor.top = top;
+            return;
+          }
+        }
+        const found = findAnchorChar(list, container.getBoundingClientRect().top);
+        const top = found && anchorTop(found.node, found.offset);
+        anchor = found && top !== null ? { node: found.node, offset: found.offset, top } : null;
+      };
+
+      const restore = () => {
+        if (atBottom) {
+          const bottom = container.scrollHeight - container.clientHeight;
+          if (Math.abs(bottom - container.scrollTop) < 1) return false;
+          container.scrollTop = bottom;
+          return true;
+        }
+        const top = anchor && anchorTop(anchor.node, anchor.offset);
+        if (!anchor || top === null || Math.abs(top - anchor.top) < 1) return false;
+        container.scrollTop += top - anchor.top;
+        return true;
+      };
+
+      const release = () => {
+        if (holdFrame === null) return;
+        cancelAnimationFrame(holdFrame);
+        holdFrame = null;
+        container.style.overflowAnchor = '';
+        virtualizerRef.current.shouldAdjustScrollPositionOnItemSizeChange = undefined;
+        scrollTop = container.scrollTop;
+      };
+
+      const settle = () => {
+        const moved = restore();
+        stableFrames = moved ? 0 : stableFrames + 1;
+        frames++;
+        if (stableFrames >= SETTLED_FRAMES || frames >= MAX_FRAMES) release();
+        else holdFrame = requestAnimationFrame(settle);
+      };
+
+      // While holding, this is the only thing allowed to move the viewport.
+      const hold = () => {
+        width = container.clientWidth;
+        stableFrames = 0;
+        frames = 0;
+        container.style.overflowAnchor = 'none';
+        virtualizerRef.current.shouldAdjustScrollPositionOnItemSizeChange = () => false;
+        restore();
+        if (holdFrame === null) holdFrame = requestAnimationFrame(settle);
+      };
+
+      // A hidden pane has no width: keep what was recorded until it is shown, and
+      // don't treat its first width as a change.
+      const widthChanged = () =>
+        width > 0 && container.clientWidth > 0 && container.clientWidth !== width;
+
+      const onScroll = () => {
+        if (widthChanged()) hold();
+        else if (holdFrame === null && container.scrollTop !== scrollTop) remember();
+      };
+
+      // The viewport changed size, or the list changed height.
+      const onLayout = () => {
+        if (widthChanged()) hold();
+        // Content rewrapped during a hold: correct it straight away.
+        else if (holdFrame !== null) restore();
+        else if (container.clientWidth > 0) {
+          width = container.clientWidth;
+          remember();
+        }
+      };
+
+      const resizeObserver = new ResizeObserver(onLayout);
+      // The virtualizer writes the list's height as a style. Watching that rather
+      // than its size avoids a ResizeObserver loop with the row measurements.
+      const heightObserver = new MutationObserver(onLayout);
+
+      container.addEventListener('scroll', onScroll, { passive: true });
+      USER_INPUT_EVENTS.forEach((type) =>
+        container.addEventListener(type, release, { passive: true })
+      );
+      resizeObserver.observe(container);
+      heightObserver.observe(list, { attributeFilter: ['style'] });
+
+      cleanupRef.current = () => {
+        release();
+        resizeObserver.disconnect();
+        heightObserver.disconnect();
+        container.removeEventListener('scroll', onScroll);
+        USER_INPUT_EVENTS.forEach((type) => container.removeEventListener(type, release));
+      };
+    },
+    [virtualizerRef]
+  );
+}

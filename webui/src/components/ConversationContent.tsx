@@ -13,6 +13,7 @@ import { ChatInput, type ChatOptions } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
 import { ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { useConversation } from '@/hooks/useConversation';
+import { useReadingAnchor } from '@/hooks/useReadingAnchor';
 import { BranchIndicator } from './BranchIndicator';
 import { computeForkPoints } from '@/utils/branchUtils';
 import { buildStepRoles, groupMemberIndices, type StepRole } from '@/utils/stepGrouping';
@@ -486,6 +487,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   virtualizerRef.current = virtualizer;
   visibleMessageIndicesRef.current = visibleMessageIndices;
   userRunsRef.current = userRuns;
+  const readingAnchorRef = useReadingAnchor(virtualizerRef);
 
   // Pending rAF handle for scroll-to-bottom — cancelled before re-scheduling so
   // a burst of log updates queues at most one scroll per animation frame.
@@ -1208,6 +1210,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             The outer div establishes the total scroll height; each item is
             absolutely positioned via transform so the container never reflows. */}
         <div
+          ref={readingAnchorRef}
           style={{
             height: `${virtualizer.getTotalSize()}px`,
             width: '100%',

@@ -1,0 +1,168 @@
+import { renderHook } from '@testing-library/react';
+import type { Virtualizer } from '@tanstack/react-virtual';
+import { useReadingAnchor } from '../useReadingAnchor';
+
+// jsdom has no layout: one line per character of the paragraph, each 10px tall,
+// plus a date stamp that comes first in the DOM but is drawn below the text.
+const LINE = 10;
+const VIEWPORT = 100;
+
+function setup() {
+  const layout = { width: 800, scrollTop: 0, shift: 0 };
+
+  const container = document.createElement('div');
+  const list = document.createElement('div');
+  const row = document.createElement('div');
+  const stamp = document.createElement('span');
+  const paragraph = document.createElement('p');
+  stamp.textContent = 'date';
+  paragraph.textContent = 'x'.repeat(100);
+  row.append(stamp, paragraph);
+  list.append(row);
+  container.append(list);
+  // The hook drops characters that have left the document.
+  document.body.append(container);
+
+  Object.defineProperties(container, {
+    clientWidth: { get: () => layout.width },
+    clientHeight: { get: () => VIEWPORT },
+    scrollHeight: { get: () => 1000 + layout.shift },
+    scrollTop: {
+      get: () => layout.scrollTop,
+      set: (value: number) => {
+        layout.scrollTop = value;
+      },
+    },
+  });
+  const box = (top: number, height: number) =>
+    ({ top, bottom: top + height, height, width: 100 }) as DOMRect;
+  container.getBoundingClientRect = () => box(0, VIEWPORT);
+  for (const element of [list, row, paragraph]) {
+    element.getBoundingClientRect = () => box(layout.shift - layout.scrollTop, 1000);
+  }
+  stamp.getBoundingClientRect = () => box(90, LINE);
+
+  jest.spyOn(document, 'createRange').mockImplementation(() => {
+    let node: Node;
+    let offset = 0;
+    return {
+      setStart: (start: Node, at: number) => {
+        node = start;
+        offset = at;
+      },
+      setEnd: () => {},
+      getClientRects: () => [
+        node.parentElement === stamp
+          ? box(90, LINE)
+          : box(layout.shift - layout.scrollTop + offset * LINE, LINE),
+      ],
+    } as unknown as Range;
+  });
+
+  const virtualizer = {} as Virtualizer<Element, Element>;
+  const { result } = renderHook(() => useReadingAnchor({ current: virtualizer }));
+  result.current(list);
+
+  const scrollTo = (top: number) => {
+    layout.scrollTop = top;
+    container.dispatchEvent(new Event('scroll'));
+  };
+  // What rewrapping does: the width changes and the content above moves.
+  const resize = (width: number, shift: number) => {
+    layout.width = width;
+    layout.shift = shift;
+    resizeCallback();
+  };
+
+  return { layout, container, virtualizer, scrollTo, resize, ref: result.current };
+}
+
+let resizeCallback: () => void;
+let frames: Map<number, FrameRequestCallback>;
+const runFrames = () => {
+  while (frames.size) {
+    const [id, callback] = frames.entries().next().value!;
+    frames.delete(id);
+    callback(0);
+  }
+};
+
+describe('useReadingAnchor', () => {
+  const originalResizeObserver = global.ResizeObserver;
+
+  beforeEach(() => {
+    frames = new Map();
+    let nextFrame = 0;
+    jest.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      frames.set(++nextFrame, callback);
+      return nextFrame;
+    });
+    jest.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      frames.delete(id);
+    });
+    global.ResizeObserver = class {
+      constructor(callback: () => void) {
+        resizeCallback = callback;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+  });
+
+  afterEach(() => {
+    global.ResizeObserver = originalResizeObserver;
+    jest.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  it('returns to the same place after a round trip through a narrower width', () => {
+    const { layout, container, virtualizer, scrollTo, resize } = setup();
+    scrollTo(300);
+
+    resize(600, 70);
+    expect(layout.scrollTop).toBe(370);
+    expect(container.style.overflowAnchor).toBe('none');
+    expect(virtualizer.shouldAdjustScrollPositionOnItemSizeChange).toBeDefined();
+    runFrames();
+    expect(container.style.overflowAnchor).toBe('');
+    expect(virtualizer.shouldAdjustScrollPositionOnItemSizeChange).toBeUndefined();
+
+    resize(800, 0);
+    runFrames();
+    expect(layout.scrollTop).toBe(300);
+  });
+
+  it('keeps a reader at the bottom at the bottom', () => {
+    const { layout, scrollTo, resize } = setup();
+    scrollTo(900);
+
+    resize(600, 200);
+    runFrames();
+    expect(layout.scrollTop).toBe(1100);
+  });
+
+  it('lets the reader take over while the layout is settling', () => {
+    const { layout, container, scrollTo, resize } = setup();
+    scrollTo(300);
+    resize(600, 70);
+
+    container.dispatchEvent(new Event('wheel'));
+    scrollTo(500);
+    runFrames();
+
+    expect(layout.scrollTop).toBe(500);
+    expect(container.style.overflowAnchor).toBe('');
+  });
+
+  it('stops listening once the list is detached', () => {
+    const { layout, scrollTo, ref } = setup();
+    scrollTo(300);
+    ref(null);
+
+    // A live listener would see the new width on this scroll and start holding.
+    layout.width = 600;
+    scrollTo(400);
+    expect(frames.size).toBe(0);
+  });
+});

@@ -90,12 +90,16 @@ async function measureScrollCloseSource(
     injectCloseShiftPx = 0,
     openWith = 'summary',
     closeWith = 'button',
+    beforeOpen,
+    whileOpen,
   }: {
     injectCloseShiftPx?: number;
     // 'summary' opens a source from the conversation summary popover (right sidebar,
     // desktop only). 'step-group' opens the collapsed step group that holds the source.
     openWith?: 'summary' | 'step-group';
     closeWith?: 'button' | 'escape';
+    beforeOpen?: () => Promise<void>;
+    whileOpen?: () => Promise<void>;
   } = {}
 ) {
   const viewport = page.getByTestId('message-scroll-viewport');
@@ -106,6 +110,7 @@ async function measureScrollCloseSource(
 
   const beforeY = await findTextRangeY(page, phrase);
   const scrollTopBefore = await viewport.evaluate((el) => el.scrollTop);
+  await beforeOpen?.();
 
   const preClickAt = Date.now();
   if (openWith === 'step-group') {
@@ -135,6 +140,7 @@ async function measureScrollCloseSource(
   await settleViewport(page);
 
   const openY = await findTextRangeY(page, phrase);
+  await whileOpen?.();
 
   if (closeWith === 'escape') {
     await page.keyboard.press('Escape');
@@ -204,9 +210,25 @@ for (const width of [1280, 1440] as const) {
   }
 }
 
+const EXTRA_TOOL_STEPS = [
+  'gptme virtualized message list scroll anchoring',
+  'gptme web interface side panel source viewer',
+].flatMap((query, i) => [
+  {
+    role: 'assistant',
+    content: `Searching further.\n\n\`\`\`ipython\nsearch("${query}")\n\`\`\``,
+    timestamp: `2026-01-01T00:00:02.${2 * i + 1}00Z`,
+  },
+  {
+    role: 'system',
+    content: 'Search results:\n1. https://github.com/gptme/gptme - gptme repository',
+    timestamp: `2026-01-01T00:00:02.${2 * i + 2}00Z`,
+  },
+]);
+
 // Mocked server for the editable conversation: a long assistant stream with a
 // web-search source, so the surface is editable without a live gptme-server.
-async function mockEditableConversation(page: Page) {
+async function mockEditableConversation(page: Page, { extraSteps = false } = {}) {
   await page.route('**/api/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -271,6 +293,9 @@ async function mockEditableConversation(page: Page) {
             content: 'Search results:\n1. https://github.com/gptme/gptme - gptme repository',
             timestamp: '2026-01-01T00:00:02Z',
           },
+          // Two more tool steps make the collapsed step group wrap onto another line at
+          // the width the chat has while the source panel is open (gptme/gptme#6651).
+          ...(extraSteps ? EXTRA_TOOL_STEPS : []),
           {
             role: 'assistant',
             content: [filler(1), filler(2), EDITABLE_TARGET, filler(3), filler(4), filler(5)].join(
@@ -420,5 +445,42 @@ for (const { theme, width, height, openWith, closeWith, faultShiftPx = 0 } of [
     } else {
       expect(Math.abs(metrics.closeDeltaPx!)).toBeLessThanOrEqual(2);
     }
+  });
+}
+
+// gptme/gptme#6651: an item above the reader that wraps at the narrower width must not
+// leave the reader somewhere else after the source panel closes again.
+for (const pauseMs of [0, 500] as const) {
+  test(`reading anchor survives a step group above wrapping (pause=${pauseMs}ms)`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await mockEditableConversation(page, { extraSteps: true });
+    await page.goto('/chat/editable-scroll-test');
+    await expect(page.getByText(EDITABLE_TARGET)).toBeAttached({ timeout: 10000 });
+    await settleViewport(page);
+
+    const groupRow = page.locator('[data-step-group]').first();
+    const groupHeight = async () => (await groupRow.boundingBox())!.height;
+    let wideHeight = 0;
+    let narrowHeight = 0;
+    const metrics = await measureScrollCloseSource(page, EDITABLE_TARGET, pauseMs, {
+      beforeOpen: async () => {
+        wideHeight = await groupHeight();
+      },
+      whileOpen: async () => {
+        narrowHeight = await groupHeight();
+      },
+    });
+    await testInfo.attach('wrapping-group-metrics.json', {
+      body: JSON.stringify({ pauseMs, wideHeight, narrowHeight, ...metrics }, null, 2),
+      contentType: 'application/json',
+    });
+
+    // The fixture only exercises the bug if the group really wraps.
+    expect(narrowHeight).toBeGreaterThan(wideHeight);
+    // Text between the top of the viewport and the sentence still rewraps while open.
+    expect(Math.abs(metrics.openDeltaPx!)).toBeLessThan(100);
+    expect(Math.abs(metrics.closeDeltaPx!)).toBeLessThanOrEqual(2);
   });
 }
