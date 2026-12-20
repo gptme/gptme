@@ -144,13 +144,24 @@ test.describe('Conversation Creation', () => {
     await expect(input).toBeVisible({ timeout: 10000 });
     await expect(input).toBeEnabled({ timeout: 20000 });
     await input.fill('Hello from the e2e test');
+    const creation = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'PUT' &&
+        /\/api\/v2\/conversations\/[^/]+$/.test(new URL(response.url()).pathname)
+    );
     await input.press('Enter');
 
     // Server-side creation must succeed and navigate to the new conversation.
     // Regression guard: the server once rejected every webui create with
     // "workspace escapes conversation logdir" because the webui sends an
     // explicit workspace ('.') with each create request.
-    await page.waitForURL(/\/chat\/chat-/, { timeout: 15000 });
+    const created = await creation;
+    expect(created.ok()).toBe(true);
+    const conversationId = new URL(created.url()).pathname.split('/').pop()!;
+    expect(conversationId).toMatch(/^\d{4}-\d{2}-\d{2}-[a-z]+-[a-z]+-[a-z]+(?:-\d+)?$/);
+    await expect(page).toHaveURL((url) => url.pathname === `/chat/${conversationId}`, {
+      timeout: 15000,
+    });
 
     // The submitted message should be rendered in the conversation.
     // exact: true is required — when the server under test can actually generate
