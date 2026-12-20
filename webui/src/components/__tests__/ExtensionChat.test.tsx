@@ -382,3 +382,65 @@ it('leaves a card usable when the one re-attach also fails', async () => {
   await worker({ type: 'ERROR', error: 'SSE request failed: 500' });
   expect(screen.getByRole('button', { name: 'Run' })).toBeEnabled();
 });
+
+it('re-attaches after a decision made with no stream, so the busy flag clears', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('write it');
+  await worker({
+    type: 'TOOL_PENDING',
+    tool: { toolId: 't1', title: 'save a.txt', body: 'the body' },
+  });
+  await worker({ type: 'STEP_COMPLETE' });
+  await act(async () => fromDisconnect());
+  await worker({ type: 'ERROR', error: 'SSE request failed: 500' });
+  portPosted.length = 0;
+
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Run' })));
+  expect(portPosted.some((m) => m.type === 'ATTACH')).toBe(true);
+
+  // The server finished while nothing was listening.
+  await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: false });
+  expect(screen.getByRole('textbox')).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'New conversation' })).toBeEnabled();
+});
+
+it('does not re-attach when the worker is put to sleep while the panel is idle', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('hello');
+  await worker({ type: 'REPLY', content: 'hi' });
+  await worker({ type: 'STEP_COMPLETE' });
+  portPosted.length = 0;
+
+  await act(async () => fromDisconnect());
+
+  expect(portPosted.some((m) => m.type === 'ATTACH')).toBe(false);
+  expect(screen.getByRole('textbox')).toBeEnabled();
+});
+
+it('does not let a slow log reload overwrite a turn sent after the reconnect', async () => {
+  let releaseLog: (value: Record<string, unknown>) => void = () => {};
+  const base = chrome.runtime.sendMessage as (m: Record<string, unknown>) => Promise<unknown>;
+  Object.assign(chrome.runtime, {
+    sendMessage: (msg: Record<string, unknown>) =>
+      msg.type === 'LOAD_CONV' ? new Promise((resolve) => void (releaseLog = resolve)) : base(msg),
+  });
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('hello');
+  await worker({ type: 'TOKEN', token: 'Hel' });
+  await act(async () => fromDisconnect());
+  await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: false });
+
+  // A whole new turn starts and finishes before the saved log arrives.
+  await send('again');
+  await worker({ type: 'REPLY', content: 'second reply' });
+  await worker({ type: 'STEP_COMPLETE' });
+  await act(async () =>
+    releaseLog({ ok: true, conversation: { id: 'c', log: [{ role: 'user', content: 'old log' }] } })
+  );
+
+  expect(screen.queryByText('old log')).not.toBeInTheDocument();
+  expect(screen.getByText('second reply')).toBeInTheDocument();
+});

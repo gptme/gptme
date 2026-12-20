@@ -356,6 +356,10 @@ export default function ExtensionChat() {
   const reattachRef = useRef(0);
   // Set when a dropped connection may have missed the end of a reply.
   const recoveringRef = useRef(false);
+  // Mirrors `busy`, for callbacks that outlive a render.
+  const busyRef = useRef(false);
+  // Bumped by every live event and send, so a slow log reload can tell the panel moved on.
+  const epochRef = useRef(0);
 
   const refreshHistory = useCallback(async () => {
     dispatch({ type: 'HISTORY_LOADING' });
@@ -418,7 +422,9 @@ export default function ExtensionChat() {
 
       const loseStream = (error: string) => {
         if (finished) return;
-        const retry = reattachRef.current < 1;
+        // An idle panel has nothing to recover: a worker the browser put to sleep
+        // would otherwise be re-attached (and its log reloaded) forever.
+        const retry = reattachRef.current < 1 && (busyRef.current || recoveringRef.current);
         // With no re-attach left, no snapshot will ever release the composer.
         dispatch({ type: 'STREAM_LOST', error, final: !retry });
         finish();
@@ -433,6 +439,7 @@ export default function ExtensionChat() {
       // It is dropped by the next send, a conversation switch, or an error.
       function handleMessage(msg: Record<string, unknown>) {
         if (msg.convId && msg.convId !== convId) return;
+        if (msg.type !== 'SNAPSHOT') epochRef.current += 1;
         if (
           msg.type === 'STARTED' ||
           msg.type === 'GENERATING' ||
@@ -457,11 +464,13 @@ export default function ExtensionChat() {
           };
           dispatch(snapshot);
           if (recoveringRef.current && !snapshot.generating) {
+            const epoch = epochRef.current;
             // The reply may have finished while we were disconnected, and the
             // server does not replay missed events: the saved log is the truth.
             sendToBg({ type: 'LOAD_CONV', convId })
               .then((resp) => {
-                if (resp.ok && resp.conversation) {
+                // A send or live event since the request would be overwritten.
+                if (resp.ok && resp.conversation && epochRef.current === epoch) {
                   const log = (resp.conversation as ConversationResponse).log;
                   dispatch({ type: 'RELOAD_LOG', convId, msgs: normalizeMessages(log) });
                 }
@@ -666,6 +675,9 @@ export default function ExtensionChat() {
 
   const awaitingApproval = state.pendingTools.length > 0;
   const busy = state.stream.generating || awaitingApproval || state.runningTools.length > 0;
+  useEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
 
   const decideTool = useCallback(
     async (tool: PendingTool, action: 'confirm' | 'skip') => {
@@ -685,9 +697,16 @@ export default function ExtensionChat() {
         if (!resp.ok) throw new Error(String(resp.error ?? 'tool decision failed'));
         if (resp.alreadyHandled) {
           dispatch({ type: 'TOOL_STALE', toolId: tool.toolId });
-          return;
+        } else {
+          dispatch({ type: 'TOOL_RESOLVED', toolId: tool.toolId });
         }
-        dispatch({ type: 'TOOL_RESOLVED', toolId: tool.toolId });
+        if (!streamPortRef.current) {
+          // The stream was lost for good, so nothing would deliver the outcome or clear
+          // the busy flag the decision set. Attach once more; if that fails it is final.
+          reattachRef.current = 1;
+          recoveringRef.current = true;
+          openStream(state.convId, { type: 'ATTACH' });
+        }
       } catch (e) {
         dispatch({
           type: 'TOOL_FAILED',
@@ -696,7 +715,7 @@ export default function ExtensionChat() {
         });
       }
     },
-    [state.convId]
+    [openStream, state.convId]
   );
 
   const send = useCallback(() => {
@@ -706,6 +725,8 @@ export default function ExtensionChat() {
     if (!text) return;
 
     pendingRef.current = true;
+    busyRef.current = true;
+    epochRef.current += 1;
     input.value = '';
     let content = text;
     if (state.selection) {
