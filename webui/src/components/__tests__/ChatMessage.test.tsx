@@ -341,6 +341,40 @@ describe('ChatMessage', () => {
     expect(view.container).toHaveTextContent('feedback-extra');
   });
 
+  it('keeps expanded blocks toggled when a following tool result rewrites a plugin call', async () => {
+    const message$ = observable<Message>({
+      role: 'assistant',
+      content: '@shell(call_1): {"command":"ls -la"}\n@feedback-extra(call_plugin_1): {"rating":5}',
+    });
+    const tree = (knownCallIdsKey: string) => (
+      <SettingsProvider>
+        <ChatMessage
+          message$={message$}
+          conversationId={testConversationId}
+          knownCallIdsKey={knownCallIdsKey}
+        />
+      </SettingsProvider>
+    );
+    const view = render(tree(''));
+    const block = () =>
+      [...view.container.querySelectorAll('details')].find((el) =>
+        el.textContent?.includes('ls -la')
+      );
+    expect(block()).toBeDefined();
+    const toggled = !block()!.open;
+    act(() => {
+      block()!.open = toggled;
+    });
+
+    // The tool result arrives after mount, so the plugin call is rewritten as a
+    // fence. Blocks before it render identically and must keep their state.
+    view.rerender(tree(JSON.stringify(['call_plugin_1'])));
+    await waitFor(() =>
+      expect(view.container).not.toHaveTextContent('@feedback-extra(call_plugin_1)')
+    );
+    expect(block()!.open).toBe(toggled);
+  });
+
   it('renders existing content exactly once after cancelling an edit', () => {
     const message$ = observable<Message>({ role: 'user', content: 'original' });
     const view = renderWithProviders(

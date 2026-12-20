@@ -433,20 +433,23 @@ const ChatMessageComponent: FC<Props> = ({
       previousContent$.set('');
       previousProcessed$.set('');
       if (contentRef.current) {
-        // A widening rebuild changes fence lines only, so everything before the
-        // first changed line renders the same blocks again. Keep the user's
-        // open/collapsed choices for those instead of resetting to defaults.
+        // A widening rebuild changes fence lines only, and a plugin call rewritten
+        // once its tool result arrives changes only the tail. Either way everything
+        // before the first changed line renders the same blocks again, so keep the
+        // user's open/collapsed choices for those instead of resetting to defaults.
         let stablePrefix = 0;
         let openStates: boolean[] = [];
-        if (content.startsWith(previousContent)) {
+        {
+          const limit = Math.min(previousProcessed.length, processedContent.length);
           let diff = 0;
-          while (
-            diff < previousProcessed.length &&
-            processedContent[diff] === previousProcessed[diff]
-          )
-            diff++;
+          while (diff < limit && processedContent[diff] === previousProcessed[diff]) diff++;
           stablePrefix = processedContent.lastIndexOf('\n', diff - 1) + 1;
-          openStates = Array.from(contentRef.current.querySelectorAll('details'), (el) => el.open);
+          if (stablePrefix > 0) {
+            openStates = Array.from(
+              contentRef.current.querySelectorAll('details'),
+              (el) => el.open
+            );
+          }
         }
         contentRef.current.innerHTML = '';
         const renderer = customRenderer(
