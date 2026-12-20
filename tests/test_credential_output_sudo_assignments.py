@@ -47,6 +47,13 @@ def _nested_sudo_shell(depth: int, inner: str = "make") -> str:
         "echo env | doas a=b/sh",
         "sudo -- a=b/printenv",
         "sudo FOO=1 -- a=b/printenv",
+        # A quoted or escaped tilde stays literal, so sudo reads the word as an
+        # assignment and runs the next word (`sudo '~/x=1' printenv`).
+        "sudo '~/x=1' printenv",
+        'sudo "~/x=1" printenv',
+        "sudo \\~/x=1 printenv",
+        "sudo '~/x=1' env",
+        "sudo '$D/a=1' printenv",
         # The shell expands these to absolute paths before sudo sees them.
         "sudo ~/a=b/printenv",
         "sudo $HOME/a=b/printenv",
@@ -94,6 +101,12 @@ def test_harmless_command_behind_sudo_assignments_is_allowed(command: str) -> No
         # not exhaust the depth budget the way five plain `sh -c` levels do.
         _nested_sudo_shell(5),
         _nested_sudo_shell(7),
+        # The depth cap allows eight nested shells; a sudo assignment at every
+        # level costs one extra reading per level, not a doubling.
+        _nested_sudo_shell(8),
+        # Many sibling nested shells next to one sudo assignment must not trip
+        # the reading budget (2 * N + 2 readings for N siblings).
+        "sudo X=1 true; " + "; ".join("bash -c true" for _ in range(300)),
         # Each shell-expanded word after sudo is dropped one at a time, and that
         # recursion must not consume the budget either.
         "sudo " + " ".join(f"$D/{c}=1" for c in "abcdefghij") + " make",

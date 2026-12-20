@@ -59,6 +59,10 @@ _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
 # It never begins with another letter.
 _TIMEOUT_DURATION = re.compile(r"(?:\+?[.0-9][0-9A-Za-z.]*|inf(?:inity)?)")
 _REASON = "Credential output blocked: shell tracing or variable-value dump."
+_BUDGET_REASON = (
+    "Credential output blocked: this command has too many nested shells to "
+    "check. Split it into smaller commands."
+)
 _UNKNOWN_OPTION_REASON = (
     "Credential output blocked: cannot tell what a command runner would run "
     "(unknown option or ambiguous long option). Spell the option out."
@@ -1781,7 +1785,7 @@ def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
     return credential_output_reason(" ".join(parts), depth + 1, shell=shell)
 
 
-@budgeted_reading(_REASON)
+@budgeted_reading(_BUDGET_REASON)
 def credential_output_reason(
     command: str, depth: int = 0, shell: str = "bash", piped: bool = False
 ) -> str | None:

@@ -25,7 +25,12 @@ if TYPE_CHECKING:
 
 P = ParamSpec("P")
 
-MAX_READINGS = 512
+# A depth-8 chain of nested shells needs ``2 * 8 + 1`` readings when every
+# level also carries a sudo assignment, and a sibling list of N nested shells
+# next to one sudo assignment needs ``2 * N + 2``. The cap sits well above the
+# legitimate shapes (a 1000-sibling list) and far below the crafted shape the
+# budget exists to refuse (~30_000 readings, gptme/gptme#6592).
+MAX_READINGS = 2048
 _BUDGET: ContextVar[list[int] | None] = ContextVar(
     "credential_output_reading_budget", default=None
 )

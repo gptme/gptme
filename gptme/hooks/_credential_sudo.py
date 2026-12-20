@@ -24,6 +24,26 @@ def _word(node: Node) -> str:
     return split[0] if len(split) == 1 else text
 
 
+def _expands_to_path(word: str, raw: str) -> bool:
+    """Whether the shell expands this operand into an absolute path.
+
+    ``word`` is ``raw`` after shlex removed quoting, so the leading character of
+    ``raw`` says whether that expansion actually happens: a quoted or escaped
+    ``~`` stays literal (``sudo '~/x=1' printenv`` passes ``~/x=1`` to sudo as
+    an assignment), while a ``$`` inside double quotes still expands.
+    """
+    if "/" not in word:
+        return False
+    lead = raw[:1]
+    if word[0] == "~":
+        return lead == "~"
+    if word[0] in "$`":
+        return lead not in ("'", "\\")
+    if word[0] == "{":
+        return lead == "{"
+    return False
+
+
 def without_sudo_assignments(
     root: Node,
     source: bytes,
@@ -82,10 +102,13 @@ def without_sudo_assignments(
                     if command_index("sudo", consumed) == len(consumed):
                         break
                 word = words[at]
-                if "=" not in word or word.startswith(("/", "~/")):
+                if "=" not in word or word.startswith("/"):
                     break
-                expands = word[0] in "~$`{" and "/" in word
-                if expands and dropped:
+                expands = _expands_to_path(word, (operands[at].text or b"").decode())
+                if expands and (dropped or word.startswith("~/")):
+                    # A bare `~/x=1` is a path sudo runs, which the original
+                    # reading already judges as the command; an expanded word is
+                    # dropped on its own so the recursion judges it first.
                     break
                 spans.add((operands[at].start_byte, operands[at].end_byte))
                 dropped = True
