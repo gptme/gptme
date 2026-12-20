@@ -57,7 +57,8 @@ _ERROR_HINT_RE = re.compile(
     r"|error during execution"
     r"|error executing tool"
     r"|atomic patch aborted"
-    r"|^(?:error|fatal|usage):"
+    r"|permission denied"
+    r"|\b(?:[a-z]*error|fatal|usage):"
     r"|modulenotfounderror"
     r"|syntaxerror"
     r"|=+\s+failures\s+=+"
@@ -135,7 +136,7 @@ def _unfenced(text: str) -> str:
 
 
 def _command_output(block: str) -> str:
-    """Command output only: drop the echoed ``Ran command`` header and first bash fence."""
+    """Command output only: omit the command echo and stop at its status footer."""
     lines = block.splitlines(keepends=True)
     if lines and lines[0].startswith("Ran "):
         lines = lines[1:]
@@ -156,6 +157,10 @@ def _command_output(block: str) -> str:
                 continue
             out.append(line)
             continue
+        # Any following text belongs to a later merged tool result, not this
+        # command. A status-looking line inside stdout/stderr is still output.
+        if _RETURN_CODE_RE.fullmatch(stripped):
+            break
         open_m = _OPEN_FENCE_RE.match(stripped)
         if open_m:
             fence_len = len(open_m.group(1))

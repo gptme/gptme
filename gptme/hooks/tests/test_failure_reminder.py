@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Literal
 
+import pytest
+
 from gptme.hooks import HookRegistry, HookType, get_hooks, get_registry, set_registry
 from gptme.hooks.failure_reminder import (
     _SENTINEL,
@@ -59,6 +61,36 @@ class TestFailureSummaries:
         )
         summaries = failure_summaries(msgs)
         assert summaries == ["command exited 1"]
+
+    @pytest.mark.parametrize(
+        ("command", "output"),
+        [
+            (
+                "cp out.srt /root/x",
+                "cp: cannot create regular file '/root/x': Permission denied",
+            ),
+            ("mypy captions.py", "captions.py:3: error: Incompatible types"),
+            ("node captions.js", "TypeError: Cannot read properties of undefined"),
+        ],
+    )
+    def test_ordinary_status_one_errors(self, command: str, output: str) -> None:
+        msgs = _convo(
+            _result(
+                f"Ran command: `{command}`\n\n"
+                f"```stderr\n{output}\n```\n\nReturn code: 1\n"
+            )
+        )
+        assert failure_summaries(msgs) == ["command exited 1"]
+        (reminder,) = [m for m in failure_reminder_hook(msgs) if isinstance(m, Message)]
+        assert "command exited 1" in reminder.content
+        assert output not in reminder.content
+
+    def test_grep_then_rejected_patch_does_not_misattribute_error(self) -> None:
+        grep = _result("Ran command: `grep foo bar`\n\nNo output\nReturn code: 1\n")
+        patch = _result("Error during execution: Invalid patch: missing marker")
+        # Markdown/XML consumers merge adjacent tool results with Message.concat.
+        msgs = _convo(grep.concat(patch))
+        assert failure_summaries(msgs) == ["Error during execution: Invalid patch"]
 
     def test_successful_command_is_silent(self) -> None:
         msgs = _convo(
