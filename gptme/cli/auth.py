@@ -19,7 +19,7 @@ import webbrowser
 import click
 from rich.console import Console
 
-from ..service_urls import DEFAULT_SERVICE_URL, is_supabase_service_url
+from ..constants import DEFAULT_SERVICE_URL, is_supabase_service_url
 
 logger = logging.getLogger(__name__)
 console = Console()

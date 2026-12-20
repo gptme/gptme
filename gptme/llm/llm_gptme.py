@@ -52,14 +52,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..config import Config
-from ..credentials import get_credentials_dir
-from ..service_urls import (
+from ..constants import (
     DEFAULT_SERVICE_URL,
     LEGACY_SUPABASE_URL,
     SUPABASE_SERVICE_URLS,
     SUPABASE_URL,
     is_supabase_service_url,
 )
+from ..credentials import get_credentials_dir
 from ..util.file_write import fsync_directory
 
 logger = logging.getLogger(__name__)
@@ -92,7 +92,7 @@ DEFAULT_BASE_URL = f"{_SUPABASE_FUNCTIONS_V1}/messages"
 # Base for model listing — OpenAI SDK appends /models → /functions/v1/models ✓
 DEFAULT_MODELS_BASE_URL = _SUPABASE_FUNCTIONS_V1
 
-# DEFAULT_SERVICE_URL (token storage keying, not API calls) lives in ..service_urls.
+# DEFAULT_SERVICE_URL (token storage keying, not API calls) lives in ..constants.
 
 # Device auth edge function.
 DEFAULT_DEVICE_AUTH_URL = f"{_SUPABASE_FUNCTIONS_V1}/device-auth"
