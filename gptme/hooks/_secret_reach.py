@@ -815,6 +815,7 @@ def _check_with_share(
     operand: str,
     budget: _Budget,
     operands_left: int,
+    cut_short: list[tuple[str, bool, str, int]] | None = None,
 ) -> str | None:
     """Check one path against a fair share of the shared directory budget.
 
@@ -825,6 +826,8 @@ def _check_with_share(
     holders, so giving each one a share keeps none silently unchecked. The
     floor of one entry can overspend the nominal cap by at most the number of
     remaining shares, which is bounded by the command length and match budget.
+    If ``cut_short`` is given, a scan that used its whole share is recorded so
+    leftover entries can be handed back to it once every share is known.
     """
     share = max(1, budget.remaining // max(1, operands_left))
     # A shallow scan never lists a glob, so the scan budget has no listing or
@@ -832,6 +835,8 @@ def _check_with_share(
     operand_budget = _Budget(remaining=share, listing_remaining=0, names_remaining=0)
     found = check(path, scanned=scanned, operand=operand, budget=operand_budget)
     budget.remaining -= share - operand_budget.remaining
+    if cut_short is not None and found is None and operand_budget.remaining <= 0:
+        cut_short.append((path, scanned, operand, share))
     return found
 
 
@@ -1131,6 +1136,7 @@ def find_secret_reach(
         # Only globs and directories take a share. Count each occurrence once
         # (even repeated argv words) and reserve its share until it is processed.
         operands_left = sum(needs_share for _, needs_share in operands)
+        cut_short: list[tuple[str, bool, str, int]] = []
         for operand, needs_share in operands:
             if operand in patterns:
                 # Deduplicate: one raw word can be both the grep pattern and a
@@ -1181,6 +1187,7 @@ def find_secret_reach(
                         operand=operand,
                         budget=budget,
                         operands_left=shares_left,
+                        cut_short=cut_short,
                     )
                     if scans_path:
                         matches_left -= 1
@@ -1207,8 +1214,23 @@ def find_secret_reach(
                     operand=operand,
                     budget=budget,
                     operands_left=operands_left,
+                    cut_short=cut_short,
                 )
                 if found is not None:
                     return found
             operands_left -= needs_share
+        # Shares later paths did not use go back to the scans they cut short.
+        for left, (path, scanned, operand, used) in zip(
+            range(len(cut_short), 0, -1), cut_short, strict=True
+        ):
+            extra = budget.remaining // left
+            if extra <= 0:
+                continue
+            retry = _Budget(
+                remaining=used + extra, listing_remaining=0, names_remaining=0
+            )
+            found = check_path(path, scanned=scanned, operand=operand, budget=retry)
+            if found is not None:
+                return found
+            budget.remaining -= max(0, extra - retry.remaining)
     return None

@@ -237,3 +237,40 @@ def test_repeated_glob_listings_reuse_cached_names(
     )
     assert _find_secret_path_in_cmd("cat big/nomatch* big/nomatch*") is None
     assert len(visited) <= 4 + 40
+
+
+def test_unused_shares_go_back_to_a_cut_short_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # Default budget 256: a/ has 200 harmless files and then the secret; b/
+    # has only 5 files. a/ must not stop at half the budget while b/'s share
+    # goes unused.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a").mkdir()
+    for index in range(200):
+        (tmp_path / "a" / f"junk{index:03d}.txt").write_text("no match\n")
+    (tmp_path / "a" / "zz.pem").write_text("TOKEN=synthetic\n")
+    (tmp_path / "b").mkdir()
+    for index in range(5):
+        (tmp_path / "b" / f"junk{index}.txt").write_text("no match\n")
+
+    real_scandir = os.scandir
+
+    class OrderedScan:
+        def __init__(self, path):
+            with real_scandir(path) as entries:
+                self.entries = iter(sorted(entries, key=lambda entry: entry.name))
+
+        def __enter__(self):
+            return self.entries
+
+        def __exit__(self, *_args):
+            pass
+
+    monkeypatch.setattr(
+        _secret_reach, "os", SimpleNamespace(**{**vars(os), "scandir": OrderedScan})
+    )
+    found = _find_secret_path_in_cmd("grep -r TOKEN */")
+    assert found is not None and found.endswith("zz.pem")
