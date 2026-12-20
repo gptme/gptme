@@ -147,11 +147,10 @@ export function adoptSameOriginServer(
   });
   const existing = registry.servers.find((s) => normalizeUrl(s.baseUrl) === normalizeUrl(origin));
   // Deployments at `/` and under sub-paths of one origin share this registry. A
-  // selected preset among them follows whichever one serves the page. Keep the
+  // selected entry for one of them follows whichever one serves the page. Keep the
   // other entries and their tokens: those servers may still be running.
-  const pageOrigin = new URL(origin).origin;
   const siblingSelected = registry.servers.some(
-    (s) => s.id === registry.activeServerId && s.isPreset && urlOrigin(s.baseUrl) === pageOrigin
+    (s) => s.id === registry.activeServerId && isDeploymentEntry(s, origin)
   );
   const target = existing ??
     preset ?? {
@@ -171,6 +170,7 @@ export function adoptSameOriginServer(
     target.sseToken = null;
   }
   target.baseUrl = origin;
+  target.isPageServer = true;
   if (!existing || target.isPreset) target.name = new URL(origin).host;
   if (!existing) target.isPreset = true;
   if (preset && preset.id !== target.id) {
@@ -339,6 +339,29 @@ function urlOrigin(url: string): string | null {
   }
 }
 
+/** Whether an entry stands for a gptme deployment on the page's origin, as
+ *  opposed to a server elsewhere or one the user added and never served from. */
+function isDeploymentEntry(server: ServerConfig, pageUrl: string): boolean {
+  return (
+    Boolean(server.isPreset || server.isPageServer) &&
+    urlOrigin(server.baseUrl) === urlOrigin(pageUrl)
+  );
+}
+
+/** Another tab's startup makes its own deployment the shared default. A tab
+ *  served by a different deployment on this origin keeps its own selected. */
+function keepPageServerSelected(incoming: ServerRegistry): void {
+  const pageServer = sameOriginServer$.peek();
+  if (!pageServer) return;
+  const isPageServer = (s: ServerConfig) => normalizeUrl(s.baseUrl) === normalizeUrl(pageServer);
+  const current = serverRegistry$.peek().activeServerId;
+  const next = incoming.servers.find((s) => s.id === incoming.activeServerId);
+  if (!next || isPageServer(next) || !isDeploymentEntry(next, pageServer)) return;
+  if (incoming.servers.some((s) => s.id === current && isPageServer(s))) {
+    incoming.activeServerId = current;
+  }
+}
+
 /** Normalize URL for duplicate detection: lowercase, strip trailing slash */
 function normalizeUrl(url: string): string {
   return url.toLowerCase().replace(/\/+$/, '');
@@ -368,6 +391,7 @@ if (typeof window !== 'undefined') {
       try {
         const parsed = JSON.parse(event.newValue) as ServerRegistry;
         if (parsed.servers?.length > 0) {
+          keepPageServerSelected(parsed);
           _syncingFromStorage = true;
           serverRegistry$.set(normalizeRegistry(parsed));
           _syncingFromStorage = false;

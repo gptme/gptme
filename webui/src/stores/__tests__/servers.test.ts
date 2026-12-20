@@ -15,6 +15,7 @@ import {
   removeServer,
   updateServer,
   serverRegistry$,
+  sameOriginServer$,
 } from '../servers';
 
 let mockIsEmbeddedMode = false;
@@ -186,6 +187,57 @@ describe('same-origin discovery', () => {
       'https://host.example',
       'https://host.example/chat',
     ]);
+  });
+
+  it('hands the default back from a user-added entry that the page adopted', () => {
+    const registry = makeRegistry();
+    registry.servers[0].baseUrl = 'https://host.example';
+    registry.servers.push({
+      ...registry.servers[0],
+      id: 'added',
+      baseUrl: 'https://host.example/chat',
+      isPreset: false,
+    });
+    adoptSameOriginServer(registry, 'https://host.example/chat', '');
+    expect(registry.activeServerId).toBe('added');
+    adoptSameOriginServer(registry, 'https://host.example', '');
+    expect(registry.activeServerId).toBe('local');
+    expect(registry.servers.map((s) => s.id)).toEqual(['local', 'added']);
+  });
+
+  it.each([
+    ['another deployment adopting the default', 'root', 'chat', 'chat'],
+    ['a choice of a server outside this origin', 'remote', 'chat', 'remote'],
+    ['any change after this tab chose another server', 'root', 'remote', 'root'],
+  ])('syncing from another tab handles %s', (_, incoming, current, expected) => {
+    const entry = (id: string, baseUrl: string, isPreset: boolean) => ({
+      ...makeRegistry().servers[0],
+      id,
+      baseUrl,
+      isPreset,
+    });
+    const registry = (activeServerId: string): ServerRegistry => ({
+      activeServerId,
+      connectedServerIds: [activeServerId],
+      servers: [
+        entry('root', 'https://host.example', true),
+        entry('chat', 'https://host.example/chat', true),
+        entry('remote', 'https://other.example.com', false),
+      ],
+    });
+    const previous = serverRegistry$.peek();
+    sameOriginServer$.set('https://host.example/chat');
+    serverRegistry$.set(registry(current));
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: 'gptme_servers',
+        newValue: JSON.stringify(registry(incoming)),
+      })
+    );
+    expect(serverRegistry$.peek().activeServerId).toBe(expected);
+    expect(serverRegistry$.peek().connectedServerIds).toContain(expected);
+    sameOriginServer$.set(null);
+    serverRegistry$.set(previous);
   });
 
   it.each([
