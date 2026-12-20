@@ -53,7 +53,7 @@ marked.use(
  * Used in these rendering paths:
  * - `parseMarkdownContent()` below (marked-based, used for non-chat rendering)
  * - `ChatMessage.tsx` (smd-based, the main chat message renderer)
- * - `TabbedCodeBlock.tsx` and `MarkdownPreviewTabs.tsx` (smd-based Preview tabs)
+ * - `PreviewTabs.tsx` (smd-based Preview tabs, inline and side panel)
  * Each must call this before feeding content to its parser.
  */
 export function processNestedCodeBlocks(content: string) {
