@@ -196,3 +196,44 @@ def test_harmless_file_matches_do_not_take_scan_shares(
     )
     found = _find_secret_path_in_cmd(command)
     assert found is not None and found.endswith("zz.pem")
+
+
+def test_repeated_glob_listings_reuse_cached_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # After the listing budget is spent, a later glob over the same directory
+    # reuses its names instead of scanning the directory again.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "big").mkdir()
+    for index in range(40):
+        (tmp_path / "big" / f"junk{index:02d}.txt").write_text("no match\n")
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 4)
+    monkeypatch.setattr(_secret_reach, "_NAME_LIMIT", 100)
+    real_scandir = os.scandir
+    visited: list[str] = []
+
+    class CountingScan:
+        def __init__(self, path):
+            self.entries = real_scandir(path)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.entries.close()
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            entry = next(self.entries)
+            visited.append(entry.name)
+            return entry
+
+    monkeypatch.setattr(
+        _secret_reach, "os", SimpleNamespace(**{**vars(os), "scandir": CountingScan})
+    )
+    assert _find_secret_path_in_cmd("cat big/nomatch* big/nomatch*") is None
+    assert len(visited) <= 4 + 40

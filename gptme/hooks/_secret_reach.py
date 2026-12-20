@@ -67,6 +67,9 @@ class _Budget:
     # shallow scan may spend. Together with the name budget it bounds listing
     # work as before, without letting a listing starve a scan.
     listing_remaining: int = field(default_factory=lambda: _LIMIT)
+    # Directories fully listed through the name budget, so later globs over
+    # the same directory reuse the names instead of scanning it again.
+    name_cache: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def listing_exhausted(self) -> bool:
@@ -748,25 +751,35 @@ def _matching_names(parent: str, component: str, budget: _Budget) -> list[str] |
     """Every entry of ``parent`` matching ``component``, listed by name only.
 
     Spends the command's name budget; returns None once it runs out, so the
-    caller cannot conclude that an unlisted entry does not match.
+    caller cannot conclude that an unlisted entry does not match. A fully
+    listed directory is cached so later globs do not scan it again.
     """
-    matches: list[str] = []
-    try:
-        with os.scandir(parent) as entries:
-            while budget.names_remaining > 0:
-                entry = next(entries, None)
-                if entry is None:
-                    return matches
-                budget.names_remaining -= 1
-                if entry.name.startswith(".") and not component.startswith("."):
-                    continue
-                if fnmatch.fnmatchcase(entry.name, component):
-                    matches.append(entry.path)
-    except OSError:
-        return matches
-    # Cap reached: like the entry budget, this may also fire when the
-    # directory ended exactly here, which fails closed (the safe direction).
-    return None
+    names = budget.name_cache.get(parent)
+    if names is None:
+        names = []
+        try:
+            with os.scandir(parent) as entries:
+                while budget.names_remaining > 0:
+                    entry = next(entries, None)
+                    if entry is None:
+                        budget.name_cache[parent] = names
+                        break
+                    budget.names_remaining -= 1
+                    names.append(entry.name)
+                else:
+                    # Cap reached: like the entry budget, this may also fire
+                    # when the directory ended exactly here, which fails
+                    # closed (the safe direction).
+                    return None
+        except OSError:
+            pass
+    skip_hidden = not component.startswith(".")
+    return [
+        os.path.join(parent, name)
+        for name in names
+        if not (skip_hidden and name.startswith("."))
+        and fnmatch.fnmatchcase(name, component)
+    ]
 
 
 def _shallow_files(
