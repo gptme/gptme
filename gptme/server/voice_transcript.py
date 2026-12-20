@@ -84,7 +84,7 @@ def seen_voice_turns(
         voice = (msg.metadata or {}).get("voice_call") or {}
         turn_id = voice.get("turn_id")
         if voice.get("call_sid") == call_sid and isinstance(turn_id, str) and turn_id:
-            tool_call = voice.get("tool_call")
+            tool_call = voice.get("tool_call") if msg.role == "system" else None
             seen[turn_id] = (
                 msg.role,
                 msg.content,
@@ -162,6 +162,7 @@ def collect_voice_turns(
             continue
 
         metadata = dict(call_metadata)
+        metadata.pop("tool_call", None)
         if tool_call is not None:
             metadata["tool_call"] = tool_call
         if turn_id:

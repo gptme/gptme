@@ -264,6 +264,33 @@ class TestPerTurnTranscript:
             == "already_acked"
         )
 
+    @pytest.mark.parametrize("role", ["user", "assistant"])
+    def test_speech_does_not_inherit_call_metadata_tool_call(
+        self, client: FlaskClient, role: str
+    ) -> None:
+        conv = f"test-voice-{uuid.uuid4().hex[:8]}"
+        payload = {
+            "turns": [{"role": role, "text": "hi", "turn_id": "webui-abc:0"}],
+            "call_metadata": {
+                "call_sid": "webui-abc",
+                "tool_call": {"name": "look", "status": "running"},
+                "source": "webui",
+            },
+        }
+        url = f"/api/v2/conversations/{conv}/transcript"
+        assert client.post(url, json=payload).get_json()["messages_added"] == 1
+        log = client.get(f"/api/v2/conversations/{conv}").get_json()["log"]
+        (speech,) = [m for m in log if (m.get("metadata") or {}).get("voice_call")]
+        assert speech["metadata"]["voice_call"] == {
+            "call_sid": "webui-abc",
+            "source": "webui",
+            "turn_id": "webui-abc:0",
+        }
+        assert client.post(url, json=payload).get_json()["status"] == "already_acked"
+        payload["turns"][0]["text"] = "hello"
+        assert client.post(url, json=payload).get_json()["messages_revised"] == 1
+        assert client.post(url, json=payload).get_json()["status"] == "already_acked"
+
     def test_reposted_turn_id_cannot_change_role(self, client: FlaskClient):
         """A tool-call id re-posted as speech (or the reverse) is not a revision:
         a system message never receives free text."""
