@@ -64,8 +64,6 @@ _TERMINAL_DRIVER = re.compile(
     re.MULTILINE,
 )
 
-_TMUX_TOOL_START = re.compile(r"(?:new|send)[_-](?:session|keys)\b")
-
 _MAX_NOTICES = 5
 
 NOTICE = (
@@ -85,16 +83,19 @@ def _tool_calls(msg: Message) -> list[_Call]:
     """One entry per tool call in an assistant message."""
     from ..context.compress import remove_reasoning
     from ..tools.base import ToolUse
+    from ..tools.tmux import get_tmux_operations
+
+    def text(use: ToolUse) -> str:
+        operations = get_tmux_operations(use)
+        if operations is not None:
+            # A batch runs every operation; keep each verb, split as execution does.
+            return "\n".join(verb for verb, _ in operations)
+        return "\n".join([use.content or "", *map(str, (use.kwargs or {}).values())])
 
     # "Let me use tmux" inside private reasoning is not a tool call.
     content = remove_reasoning(msg.content, drop_unclosed=True)
     return [
-        (
-            use.tool,
-            "\n".join([use.content or "", *map(str, (use.kwargs or {}).values())]),
-            use.call_id,
-        )
-        for use in ToolUse.iter_from_content(content)
+        (use.tool, text(use), use.call_id) for use in ToolUse.iter_from_content(content)
     ]
 
 
@@ -109,8 +110,8 @@ def _drives_terminal(call: _Call) -> bool:
     """
     tool, text, _ = call
     if tool == "tmux":
-        # gptme's tmux tool: only new_session and send_keys run anything.
-        return bool(_TMUX_TOOL_START.match(text.lstrip()))
+        # gptme's tmux tool: only new-session and send-keys run anything.
+        return any(verb in ("new-session", "send-keys") for verb in text.split("\n"))
     return tool in ("shell", "ipython") and bool(_TERMINAL_DRIVER.search(text))
 
 

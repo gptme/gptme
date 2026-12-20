@@ -244,3 +244,19 @@ def test_registered_by_default(monkeypatch):
         assert "unrun_program" in [h.name for h in get_hooks(HookType.GENERATION_PRE)]
     finally:
         clear_hooks()
+
+
+@pytest.mark.parametrize(
+    "batch",
+    [
+        "list-sessions; new-session python viewer.py",
+        "list-sessions\nsend-keys s q Enter",
+    ],
+)
+def test_later_launch_in_a_tmux_batch_counts(batch):
+    """The tmux tool runs every operation of a batch, not only the first."""
+    set_tool_format("tool")
+    args = json.dumps({"command": batch})
+    tmux = Message("assistant", f"Starting it.\n\n@tmux(call_0): {args}")
+    result = Message("system", "Ran command", call_id="call_0")
+    assert not _run(tmux, result, *_step("pytest -q"))
