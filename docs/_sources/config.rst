@@ -715,7 +715,9 @@ itself. The budget is not enforced as a hard limit: a run that never calls
 conversations) and subagents (thread or subprocess mode) are never pushed back,
 even when they inherit the variable, so a human or a delegated task can finish. Pushback
 needs the session log to record its attempts; when none is available it is
-skipped.
+skipped. An unparseable ``GPTME_PERSIST`` (for example ``soon``) is ignored with
+a warning so it cannot break unrelated commands; ``--persist`` on the command
+line still rejects a bad duration.
 
 .. rubric:: CLI Options via Environment Variables
 

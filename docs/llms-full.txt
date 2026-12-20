@@ -4013,7 +4013,9 @@ itself. The budget is not enforced as a hard limit: a run that never calls
 conversations) and subagents (thread or subprocess mode) are never pushed back,
 even when they inherit the variable, so a human or a delegated task can finish. Pushback
 needs the session log to record its attempts; when none is available it is
-skipped.
+skipped. An unparseable ``GPTME_PERSIST`` (for example ``soon``) is ignored with
+a warning so it cannot break unrelated commands; ``--persist`` on the command
+line still rejects a bad duration.
 
 .. rubric:: CLI Options via Environment Variables
 
@@ -22736,7 +22738,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 356,827 source lines · 529,879 test lines · generated 2026-12-20T02:21:13+00:00
+Profile: **monorepo** · 356,843 source lines · 529,906 test lines · generated 2026-12-20T02:42:12+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22789,7 +22791,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 132,229 | 11,660 | 8% | 2026-12-20 |
+| Core | 132,245 | 11,660 | 8% | 2026-12-20 |
 | Tools | 65,885 | 0 | 0% | 2026-12-20 |
 | Web UI | 59,662 | 60,029 | 50% | 2026-12-20 |
 | Eval | 33,256 | 153 | 0% | 2026-12-19 |
@@ -22798,9 +22800,9 @@ Counts exclude prose and configuration files.
 | scripts | 11,298 | 0 | 0% | 2026-12-19 |
 | Desktop | 3,443 | 267 | 7% | 2026-12-19 |
 | site | 3,387 | 130 | 4% | 2026-12-19 |
-| docs | 725 | 0 | 0% | 2026-12-19 |
+| docs | 725 | 0 | 0% | 2026-12-20 |
 | .github | 88 | 0 | 0% | 2026-12-20 |
-| Tests | 0 | 457,640 | 100% | 2026-12-20 |
+| Tests | 0 | 457,667 | 100% | 2026-12-20 |
 
 # Trend (weekly git samples)
 
@@ -22813,7 +22815,7 @@ Counts exclude prose and configuration files.
 | 2026-W48 | cfe82cf6ae | 306,540 | 426,801 | `gptme/tui/app.py` (5,874) |
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
-| 2026-W51 | 0c5a17463a | 356,827 | 529,879 | `gptme/server/api_v2.py` (6,143) |
+| 2026-W51 | 95b1564f35 | 356,843 | 529,906 | `gptme/server/api_v2.py` (6,143) |
 
 
    :parser: myst_parser.parsers.docutils_

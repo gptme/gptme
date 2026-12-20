@@ -1275,7 +1275,9 @@ itself. The budget is not enforced as a hard limit: a run that never calls
 conversations) and subagents (thread or subprocess mode) are never pushed back,
 even when they inherit the variable, so a human or a delegated task can finish. Pushback
 needs the session log to record its attempts; when none is available it is
-skipped.</p>
+skipped. An unparseable <code class="docutils literal notranslate"><span class="pre">GPTME_PERSIST</span></code> (for example <code class="docutils literal notranslate"><span class="pre">soon</span></code>) is ignored with
+a warning so it cannot break unrelated commands; <code class="docutils literal notranslate"><span class="pre">--persist</span></code> on the command
+line still rejects a bad duration.</p>
 <p class="rubric">CLI Options via Environment Variables</p>
 <p>All CLI options can also be set via environment variables with the <code class="docutils literal notranslate"><span class="pre">GPTME_</span></code> prefix.
 The variable name is derived from the parameter name in uppercase.</p>
