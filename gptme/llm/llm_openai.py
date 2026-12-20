@@ -1502,9 +1502,9 @@ def chat(
             reserve_request(send_client, str(provider), response_kwargs)
             reserve_recovery_request()
             response = send_client.responses.create(**response_kwargs)
-        # Match the streaming path: an incomplete response (e.g. it hit the
-        # output token limit) still counts usage but is not a success.
-        incomplete = _obj_get(response, "status", None) == "incomplete"
+        # A failed generation can still carry usage and partial output.
+        status = _obj_get(response, "status")
+        incomplete = status == "incomplete"
         details = _obj_get(response, "incomplete_details", None)
         if incomplete:
             logger.warning(
@@ -1517,8 +1517,12 @@ def chat(
             model,
             reasoning_effort=reasoning_effort,
             served_model=served_model_from(response),
-            success=not incomplete,
+            success=not incomplete and status != "failed",
         )
+        if status == "failed":
+            raise ResponsesStreamError.from_error(
+                "response.failed", _obj_get(response, "error")
+            )
         if incomplete:
             metadata = metadata or {"model": model}
             metadata["incomplete"] = True
