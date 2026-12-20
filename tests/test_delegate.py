@@ -280,6 +280,32 @@ def test_tool_allowlist_untouched_without_delegation_or_in_subagent(monkeypatch)
     assert d.delegate_tool_allowlist(None) is None
 
 
+def test_fork_strips_delegation_from_regenerated_prompt():
+    """``/model`` and ``/tools load`` re-append the prompt; the fork must strip it.
+
+    The regenerated prompt lands later in the log with a ``prompt_generation``
+    marker and carries the delegation section again, so a fork that only
+    stripped the leading block would still tell the child to fan out.
+    """
+    parent = [
+        Message("system", "You are gptme."),
+        Message("user", "go"),
+        Message("assistant", "ok"),
+        Message(
+            "system",
+            f"# Other\n\nkeep\n\n{d.DELEGATION_HEADER}\n\nUse subagents.",
+            metadata={"prompt_generation": "abc123"},
+        ),
+    ]
+
+    fork = d.strip_delegation_messages(parent)
+
+    assert not any(
+        isinstance(m.content, str) and d.DELEGATION_HEADER in m.content for m in fork
+    )
+    assert fork[-1].content == "# Other\n\nkeep"
+
+
 def test_fork_keeps_tool_result_that_prints_the_header():
     """A shell result containing the heading is data, not the prompt (Greptile P2)."""
     shell = Message(
