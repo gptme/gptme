@@ -42,6 +42,8 @@ from gptme.hooks._credential_output import credential_output_reason
         "sudo FOO=1 $HOME/a=b/printenv",
         "sudo FOO=1 $'BAR=/x' BAZ=1 env",
         "sudo </dev/null FOO=1 env",
+        "sudo {fd}<&0 FOO=1 printenv",
+        "sudo 0</dev/null FOO=1 env",
         "find . -exec sudo FOO=1 env \\;",
     ],
 )
