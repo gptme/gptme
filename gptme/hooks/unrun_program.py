@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..message import Message
 from . import HookType, StopPropagation, register_hook
+from ._policy_block import POLICY_BLOCK_MARKER, TOOL_DENIAL_PREFIX
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -48,8 +49,15 @@ _SCRIPT_RUN = re.compile(
     re.IGNORECASE,
 )
 
-# Ways to give a program a real terminal.
-_TERMINAL_DRIVER = re.compile(r"\b(?:tmux|pty|pexpect)\b|\bscript\s+-\w*[qc]")
+# A shell command that gives a program a real terminal: tmux as the command (not
+# `which tmux` or `grep tmux`), `script -qc`, or a pty/pexpect call. Installing a
+# driver or saving a file that mentions one does not start anything.
+_TERMINAL_DRIVER = re.compile(
+    r"(?:^|[;&|(]|&&|\|\|)\s*(?:\w+=\S*\s+)*tmux\b"
+    r"|(?:^|[;&|(])\s*script\s+-\w*[qc]"
+    r"|\bpty\.(?:spawn|fork)\b|\bopenpty\b|\bpexpect\.(?:spawn|run)\b",
+    re.MULTILINE,
+)
 
 _MAX_NOTICES = 5
 
@@ -83,7 +91,20 @@ def _runs_script(calls: list[tuple[str, str]]) -> bool:
 
 
 def _uses_terminal(calls: list[tuple[str, str]]) -> bool:
-    return any(tool == "tmux" or _TERMINAL_DRIVER.search(text) for tool, text in calls)
+    return any(
+        tool == "tmux" or (tool == "shell" and _TERMINAL_DRIVER.search(text))
+        for tool, text in calls
+    )
+
+
+def _started(results: list[Message]) -> bool:
+    """False when a tool result says the call was denied or failed."""
+    return not any(
+        (m.metadata or {}).get("tool_status") == "denied"
+        or m.content.startswith((TOOL_DENIAL_PREFIX, POLICY_BLOCK_MARKER))
+        or re.search(r"^Return code: [1-9]", m.content, re.MULTILINE)
+        for m in results
+    )
 
 
 def needs_run_check(messages: list[Message]) -> bool:
@@ -103,13 +124,18 @@ def needs_run_check(messages: list[Message]) -> bool:
     # Only right after a tool step: its results follow the assistant message.
     if not turn or turn[-1].role != "system":
         return False
-    steps = [m for m in turn if m.role == "assistant"]
-    if not steps or not _runs_script(_tool_calls(steps[-1])):
+    # Each assistant step with the results that follow it.
+    steps: list[tuple[list[tuple[str, str]], list[Message]]] = []
+    for m in turn:
+        if m.role == "assistant":
+            steps.append((_tool_calls(m), []))
+        elif steps:
+            steps[-1][1].append(m)
+    if not steps or not _runs_script(steps[-1][0]):
         return False
-    calls = [_tool_calls(m) for m in steps]
     # Each script run so far got one notice, unless a terminal was already used.
-    return sum(map(_runs_script, calls)) <= _MAX_NOTICES and not any(
-        map(_uses_terminal, calls)
+    return sum(_runs_script(calls) for calls, _ in steps) <= _MAX_NOTICES and not any(
+        _uses_terminal(calls) and _started(results) for calls, results in steps
     )
 
 

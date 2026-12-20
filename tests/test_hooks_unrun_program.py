@@ -105,6 +105,44 @@ def test_mentioning_tmux_does_not_count_as_using_it():
     assert _run(*_step("cat README.md", output="use tmux"), *_step("pytest"))
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "which tmux",
+        "command -v tmux || echo missing",
+        "grep -rn pty .",
+        "pip install pexpect",
+        "echo 'import pexpect' > helper.py",
+    ],
+)
+def test_probes_and_setup_do_not_count_as_terminal_use(command):
+    """`which tmux` then an import-based script is exactly the #6491 failure."""
+    assert _run(*_step(command), *_step("python3 rehearse.py"))
+
+
+def test_saved_text_mentioning_a_driver_is_not_terminal_use():
+    save = Message(
+        "assistant",
+        "Saving.\n\n```save rehearse.py\nimport pexpect  # tmux pty\n```",
+    )
+    assert _run(save, Message("system", "Saved"), *_step("python3 rehearse.py"))
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        Message(
+            "system", "Tool execution denied: no", metadata={"tool_status": "denied"}
+        ),
+        Message("system", "[policy-block] tmux is not allowed"),
+        Message("system", "Ran command\n\n```stdout\nno server\n```\nReturn code: 1"),
+    ],
+)
+def test_denied_or_failed_terminal_call_does_not_silence(result):
+    call = _step("tmux new-session -d 'python viewer.py'")[0]
+    assert _run(call, result, *_step("python3 rehearse.py"))
+
+
 def test_harness_nudge_does_not_start_a_new_request():
     nudge = Message(
         "user", "<system>No tool call</system>", metadata={"harness_nudge": True}
