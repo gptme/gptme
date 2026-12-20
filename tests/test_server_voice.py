@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import time
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -269,7 +269,7 @@ class TestPerTurnTranscript:
         self, client: FlaskClient, role: str
     ) -> None:
         conv = f"test-voice-{uuid.uuid4().hex[:8]}"
-        payload = {
+        payload: dict[str, Any] = {
             "turns": [{"role": role, "text": "hi", "turn_id": "webui-abc:0"}],
             "call_metadata": {
                 "call_sid": "webui-abc",
