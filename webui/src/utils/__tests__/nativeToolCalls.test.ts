@@ -100,6 +100,16 @@ describe('native tool transcripts', () => {
     expect(parseToolCalls(text)[0].kwargs?.path).toBe('/tmp/x');
   });
 
+  it.each(['{"items": ["fix "null" check"]}', '{"items": ["wait "5" s"]}'])(
+    'keeps ambiguous inner quotes as raw native JSON: %s',
+    (json) => {
+      const text = `@feedback(call_1): ${json}`;
+      expect(nativeToolCalls(text)[0]).toMatchObject({ complete: true, json });
+      expect(parseToolCalls(text)).toEqual([]);
+      expect(renderNativeToolCalls(text)).toContain(json);
+    }
+  );
+
   it('repairs brace-complete native JSON the way the server does', () => {
     const missingComma = '@shell(call_1): {"command": "echo hi" "background": true}';
     expect(parseToolCalls(missingComma)[0].kwargs).toEqual({

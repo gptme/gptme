@@ -641,6 +641,20 @@ describe('shared historical tool previews', () => {
     expect(div.textContent).toContain('{"command":"echo');
   });
 
+  it.each(['{"items": ["fix "null" check"]}', '{"items": ["wait "5" s"]}'])(
+    'keeps ambiguous inner quotes visible without a preview: %s',
+    async (json) => {
+      const div = document.createElement('div');
+      const parser = smd.parser(customRenderer(div, false, true));
+      await act(async () => {
+        smd.parser_write(parser, `\`\`\`tool-call feedback\n${json}\n\`\`\``);
+        smd.parser_end(parser);
+      });
+      expect(div.querySelector('[data-tool-preview]')).toBeNull();
+      expect(div.textContent).toContain(json);
+    }
+  );
+
   it('repairs brace-complete native JSON into the same preview as valid JSON', async () => {
     const div = document.createElement('div');
     const parser = smd.parser(customRenderer(div, false, true));

@@ -95,7 +95,8 @@ export function parseNativeKwargs(text: string): Record<string, unknown> | null 
   const parsed = parseObjectJson(trimmed);
   if (parsed) return parsed;
   if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
-  return parseObjectJson(repairNativeJson(trimmed));
+  const repaired = repairNativeJson(trimmed);
+  return repaired === null ? null : parseObjectJson(repaired);
 }
 
 function parseObjectJson(text: string): Record<string, unknown> | null {
@@ -129,7 +130,7 @@ function startsValue(ch: string): boolean {
  * Conservative repairs for the cases gptme's json_repair already accepts.
  * Structural edits stay outside strings so a value like `"echo ,}"` is unchanged.
  */
-function repairNativeJson(text: string): string {
+function repairNativeJson(text: string): string | null {
   let out = '';
   let inString = false;
   let escaped = false;
@@ -148,6 +149,10 @@ function repairNativeJson(text: string): string {
         continue;
       }
       if (ch === '"') {
+        // A quote adjacent to another token may be an unescaped inner quote.
+        // Do not turn that ambiguity into invented array elements/properties.
+        const next = text[i + 1];
+        if (next && !isJsonWs(next) && !':,}]'.includes(next)) return null;
         out += ch;
         inString = false;
         pendingValue = true;
