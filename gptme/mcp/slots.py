@@ -118,7 +118,9 @@ _CODE_FLAG_RE = re.compile(r"-[A-Za-z]{0,3}c|-e|-r|--eval|eval")
 # ... except that "-e" sets an environment variable for these
 _CONTAINER_RUNNERS = {"docker", "podman", "nerdctl"}
 # commands whose attached "-eCODE" is run, versioned names included
-_ATTACHED_CODE_RUNNER_RE = re.compile(r"(?:ruby|perl|node|nodejs)[0-9.]*(?:\.exe)?")
+_ATTACHED_CODE_RUNNER_RE = re.compile(
+    r"(?:ruby|perl|node|nodejs|lua|luajit)[0-9.]*(?:\.exe)?"
+)
 # code flags that mean something else to other commands ("-p" is often a port)
 _COMMAND_CODE_FLAGS = {"node": {"-p", "--print"}, "perl": {"-E"}}
 # a value that starts as a URL
@@ -509,7 +511,7 @@ def parse_argument(
     if _CODE_FLAG_RE.fullmatch(label[:-1]) and not (container and label == "-e="):
         return Slot(value, Kind.CODE, Form.FLAG, label)
     if attached_code and label.startswith("-e"):
-        # the attached "-eNAME=x" of ruby, perl or node is code, not a flag named
+        # the attached "-eNAME=x" of an interpreter is code, not a flag named
         # "eNAME": "ruby -eAPI_KEY=%x[id]" runs id
         return Slot(arg[2:], Kind.CODE, Form.FLAG, "-e")
     if label in {"--env=", "--header="}:
@@ -720,10 +722,6 @@ def parse_args(command: str, args: list[str]) -> list[Slot]:
     in_code = False
     code_flags = _COMMAND_CODE_FLAGS.get(Path(command).stem, set())
     for arg in args:
-        if _is_code_setting(arg):
-            slots.append(Slot(arg, Kind.CODE))
-            previous = arg
-            continue
         code_flag = previous in code_flags or (
             _CODE_FLAG_RE.fullmatch(previous) and not (container and previous == "-e")
         )
@@ -741,6 +739,8 @@ def parse_args(command: str, args: list[str]) -> list[Slot]:
         )
         if code_flag or script or (not webhook and _is_code_named_flag(previous)):
             slot = Slot(arg, Kind.CODE, Form.OPERAND)
+        elif _is_code_setting(arg):
+            slot = Slot(arg, Kind.CODE)
         elif (
             _is_key_slot_flag(previous)
             and not previous.startswith("-D")
@@ -775,7 +775,7 @@ def shown_args(command: str, args: list[str]) -> list[str]:
         value = mask(slot)
         if slot.kind is Kind.CODE:
             # it selects what code runs: only a URL's userinfo is hidden
-            if not _is_path_setting(slot.value):
+            if not (slot.form is Form.BARE and _is_path_setting(slot.value)):
                 value = mask_userinfo(value)
         else:
             value = _URL_RE.sub(lambda m: _mask_url(m[0]), value)
