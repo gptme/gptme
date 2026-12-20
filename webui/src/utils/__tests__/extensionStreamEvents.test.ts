@@ -34,7 +34,23 @@ describe('parseExtensionStreamLine', () => {
     ).toEqual({
       type: 'connected',
       sessionId: 's1',
+      generating: false,
+      executingTools: [],
       pendingTools: [{ toolId: 't0', title: 'save', body: 'x' }],
+    });
+    expect(
+      line({
+        type: 'connected',
+        session_id: 's1',
+        generating: true,
+        executing_tools: ['t9'],
+      })
+    ).toEqual({
+      type: 'connected',
+      sessionId: 's1',
+      generating: true,
+      executingTools: ['t9'],
+      pendingTools: [],
     });
     // Native calls carry their arguments in kwargs, which take precedence over content.
     expect(

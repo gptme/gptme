@@ -22,6 +22,8 @@ interface Message {
   role: 'user' | 'assistant' | 'system' | 'tool';
   content: string;
   hide?: boolean;
+  /** Retract this notice if the matching tool decision fails. */
+  fromToolId?: string;
 }
 
 interface ConversationSummary {
@@ -62,7 +64,8 @@ type Action =
   | { type: 'STREAM_ERROR'; error: string }
   | { type: 'STREAM_LOST'; error: string }
   | { type: 'TOOL_PENDING'; tool: PendingToolCall }
-  | { type: 'TOOL_SUBMITTED'; toolId: string }
+  | { type: 'SNAPSHOT'; pendingTools: PendingToolCall[]; generating: boolean }
+  | { type: 'TOOL_SUBMITTED'; toolId: string; note: string }
   | { type: 'TOOL_FAILED'; toolId: string; error: string }
   | { type: 'TOOL_RESOLVED'; toolId: string }
   | { type: 'TOOL_STALE'; toolId: string }
@@ -165,7 +168,17 @@ function reducer(state: State, action: Action): State {
     case 'STREAM_LOST':
       // An idle stream closing is not worth reporting.
       if (!state.stream.generating && state.pendingTools.length === 0) return state;
-      return reducer(state, { type: 'STREAM_ERROR', error: action.error });
+      if (state.pendingTools.length === 0) {
+        return reducer(state, { type: 'STREAM_ERROR', error: action.error });
+      }
+      // Keep the card so a new message cannot race an outstanding decision.
+      // Buttons stay disabled until ATTACH restores a live stream.
+      return {
+        ...state,
+        msgs: [...state.msgs, { role: 'system', content: `Error: ${action.error}` }],
+        stream: { generating: false, buffer: '' },
+        pendingTools: state.pendingTools.map((t) => ({ ...t, submitted: true })),
+      };
     case 'STREAM_ERROR':
       return {
         ...state,
@@ -181,6 +194,14 @@ function reducer(state: State, action: Action): State {
           action.tool,
         ],
       };
+    case 'SNAPSHOT':
+      return {
+        ...state,
+        stream: action.generating
+          ? { generating: true, buffer: state.stream.buffer }
+          : { generating: false, buffer: '' },
+        pendingTools: action.pendingTools,
+      };
     case 'TOOL_SUBMITTED':
       return {
         ...state,
@@ -188,20 +209,25 @@ function reducer(state: State, action: Action): State {
         pendingTools: state.pendingTools.map((t) =>
           t.toolId === action.toolId ? { ...t, submitted: true } : t
         ),
+        msgs: [...state.msgs, { role: 'system', content: action.note, fromToolId: action.toolId }],
       };
     case 'TOOL_FAILED':
       return {
         ...state,
-        msgs: [...state.msgs, { role: 'system', content: `Error: ${action.error}` }],
+        msgs: [
+          ...state.msgs.filter((m) => m.fromToolId !== action.toolId),
+          { role: 'system', content: `Error: ${action.error}` },
+        ],
         stream: idleUnlessStreaming(state.stream),
         pendingTools: state.pendingTools.map((t) =>
           t.toolId === action.toolId ? { ...t, submitted: false } : t
         ),
       };
     case 'TOOL_STALE':
-      // Decided elsewhere: no further events are owed to this click.
+      // Decided elsewhere: drop our speculative notice; no further events are owed.
       return {
         ...state,
+        msgs: state.msgs.filter((m) => m.fromToolId !== action.toolId),
         stream: idleUnlessStreaming(state.stream),
         pendingTools: state.pendingTools.filter((t) => t.toolId !== action.toolId),
       };
@@ -257,6 +283,8 @@ export default function ExtensionChat() {
   // Guards against double-send during the window between ADD_MESSAGE dispatch
   // and the first STREAM_TOKEN (when state.stream.generating becomes true).
   const pendingRef = useRef(false);
+  // One reconnect after a dropped port; reset once a live event arrives.
+  const reattachRef = useRef(0);
 
   const refreshHistory = useCallback(async () => {
     dispatch({ type: 'HISTORY_LOADING' });
@@ -303,14 +331,41 @@ export default function ExtensionChat() {
         }
       };
 
+      const loseStream = (error: string) => {
+        if (finished) return;
+        dispatch({ type: 'STREAM_LOST', error });
+        finish();
+        if (reattachRef.current < 1) {
+          reattachRef.current += 1;
+          openStream(convId, { type: 'ATTACH' });
+        }
+      };
+
       // The port outlives a step so that approving a tool can stream the follow-up.
       // It is dropped by the next send, a conversation switch, or an error.
       function handleMessage(msg: Record<string, unknown>) {
         if (msg.convId && msg.convId !== convId) return;
+        if (
+          msg.type === 'STARTED' ||
+          msg.type === 'GENERATING' ||
+          msg.type === 'TOKEN' ||
+          msg.type === 'TOOL_PENDING' ||
+          msg.type === 'SNAPSHOT'
+        ) {
+          reattachRef.current = 0;
+        }
         if (msg.type === 'STARTED') {
           pendingRef.current = false;
         } else if (msg.type === 'GENERATING') {
           dispatch({ type: 'STREAM_START' });
+        } else if (msg.type === 'SNAPSHOT') {
+          dispatch({
+            type: 'SNAPSHOT',
+            pendingTools: Array.isArray(msg.pendingTools)
+              ? (msg.pendingTools as PendingToolCall[])
+              : [],
+            generating: Boolean(msg.generating),
+          });
         } else if (msg.type === 'TOKEN') {
           pendingRef.current = false;
           dispatch({ type: 'STREAM_TOKEN', token: String(msg.token ?? '') });
@@ -338,21 +393,19 @@ export default function ExtensionChat() {
           dispatch({ type: 'STEP_COMPLETE' });
           void refreshHistory();
         } else if (msg.type === 'ERROR') {
-          dispatch({ type: 'STREAM_LOST', error: String(msg.error ?? 'send failed') });
-          finish();
+          // The server carries on without us, so a blind retry can repeat work.
+          loseStream(String(msg.error ?? 'send failed'));
         }
       }
 
       function handleDisconnect() {
-        cleanup();
-        if (!finished) {
-          // The server carries on without us, so a blind retry can repeat work.
-          dispatch({
-            type: 'STREAM_LOST',
-            error:
-              'Lost the extension connection. The server may still be working: reopen the panel before retrying.',
-          });
+        if (finished) {
+          cleanup();
+          return;
         }
+        loseStream(
+          'Lost the extension connection. The server may still be working: reopen the panel before retrying.'
+        );
       }
 
       port.onMessage.addListener(handleMessage);
@@ -443,10 +496,15 @@ export default function ExtensionChat() {
 
   const loadConversation = useCallback(
     async (convId: string) => {
-      if (!state.online || state.stream.generating || convId === state.convId) return;
-      streamPortRef.current?.postMessage({ type: 'CANCEL', convId: state.convId });
+      if (!state.online || state.stream.generating) return;
+      const sameConv = convId === state.convId;
+      // Same id with a live port is a no-op; a dropped port must re-attach.
+      if (sameConv && streamPortRef.current) return;
+      if (!sameConv) {
+        streamPortRef.current?.postMessage({ type: 'CANCEL', convId: state.convId });
+        sendToBg({ type: 'CANCEL', convId: state.convId }).catch(() => {});
+      }
       streamPortRef.current?.disconnect();
-      sendToBg({ type: 'CANCEL', convId: state.convId }).catch(() => {});
 
       const loadResp = await sendToBg({ type: 'LOAD_CONV', convId });
       if (!loadResp.ok || !loadResp.conversation) {
@@ -500,7 +558,11 @@ export default function ExtensionChat() {
   const decideTool = useCallback(
     async (tool: PendingTool, action: 'confirm' | 'skip') => {
       // Before the request: the server's events can beat its response.
-      dispatch({ type: 'TOOL_SUBMITTED', toolId: tool.toolId });
+      dispatch({
+        type: 'TOOL_SUBMITTED',
+        toolId: tool.toolId,
+        note: `${action === 'confirm' ? 'Approved' : 'Skipped'}: ${tool.title}`,
+      });
       try {
         const resp = await sendToBg({
           type: 'CONFIRM_TOOL',
@@ -514,13 +576,6 @@ export default function ExtensionChat() {
           return;
         }
         dispatch({ type: 'TOOL_RESOLVED', toolId: tool.toolId });
-        dispatch({
-          type: 'ADD_MESSAGE',
-          msg: {
-            role: 'system',
-            content: `${action === 'confirm' ? 'Approved' : 'Skipped'}: ${tool.title}`,
-          },
-        });
       } catch (e) {
         dispatch({
           type: 'TOOL_FAILED',

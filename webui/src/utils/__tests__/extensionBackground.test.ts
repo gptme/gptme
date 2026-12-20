@@ -88,3 +88,81 @@ it('steps with the stream session and keeps streaming past a tool request', asyn
     body: { tool_id: 't1', action: 'skip' },
   });
 });
+
+async function attachAndEmit(
+  fromPanel: ReturnType<typeof hook>,
+  posted: Record<string, unknown>[],
+  connected: Record<string, unknown>
+) {
+  posted.length = 0;
+  fromPanel.listeners[0]({ type: 'ATTACH', convId: 'c1' });
+  await tick();
+  emit(connected);
+  await tick();
+}
+
+it('keeps the attach stream while the server is generating or executing a tool', async () => {
+  const fromPanel = hook();
+  const posted: Record<string, unknown>[] = [];
+  onConnect.listeners[0]({
+    name: 'gptme-stream',
+    onDisconnect: hook(),
+    onMessage: fromPanel,
+    postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+  });
+
+  await attachAndEmit(fromPanel, posted, {
+    type: 'connected',
+    session_id: 's1',
+    generating: true,
+    pending_tools: [],
+    executing_tools: [],
+  });
+  expect(posted).toEqual([
+    expect.objectContaining({ type: 'SNAPSHOT', generating: true, pendingTools: [] }),
+  ]);
+
+  emit({ type: 'generation_progress', token: 'hi' });
+  await tick();
+  expect(posted.map((m) => m.type)).toEqual(['SNAPSHOT', 'TOKEN']);
+  expect(posted.at(-1)).toMatchObject({ token: 'hi' });
+
+  await attachAndEmit(fromPanel, posted, {
+    type: 'connected',
+    session_id: 's1',
+    generating: false,
+    pending_tools: [],
+    executing_tools: ['t-run'],
+  });
+  expect(posted).toEqual([
+    expect.objectContaining({ type: 'SNAPSHOT', generating: true, pendingTools: [] }),
+  ]);
+  emit({ type: 'tool_output', output: 'done' });
+  await tick();
+  expect(posted.map((m) => m.type)).toEqual(['SNAPSHOT', 'TOOL_OUTPUT']);
+});
+
+it('closes an idle attach stream so later tokens are dropped', async () => {
+  const fromPanel = hook();
+  const posted: Record<string, unknown>[] = [];
+  onConnect.listeners[0]({
+    name: 'gptme-stream',
+    onDisconnect: hook(),
+    onMessage: fromPanel,
+    postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+  });
+
+  await attachAndEmit(fromPanel, posted, {
+    type: 'connected',
+    session_id: 's1',
+    generating: false,
+    pending_tools: [],
+    executing_tools: [],
+  });
+  expect(posted).toEqual([
+    expect.objectContaining({ type: 'SNAPSHOT', generating: false, pendingTools: [] }),
+  ]);
+  emit({ type: 'generation_progress', token: 'late' });
+  await tick();
+  expect(posted.map((m) => m.type)).toEqual(['SNAPSHOT']);
+});

@@ -323,13 +323,21 @@ chrome.runtime.onConnect.addListener((port) => {
         );
         activeStreams.set(currentConvId, { cancel: stream.cancel, port });
 
-        const { sessionId, pendingTools } = await stream.connected;
+        const { sessionId, pendingTools, generating, executingTools } = await stream.connected;
         if (attach) {
-          for (const tool of pendingTools) {
-            postToPort(port, { type: 'TOOL_PENDING', convId: currentConvId, tool });
-          }
-          // Nothing to decide: do not leave an idle stream open.
-          if (pendingTools.length === 0 && activeStreams.get(currentConvId)?.port === port) {
+          const working = generating || executingTools.length > 0;
+          // One snapshot so a re-attach can drop stale cards if the server is idle,
+          // and keep the stream when a generation or tool is still running.
+          postToPort(port, {
+            type: 'SNAPSHOT',
+            convId: currentConvId,
+            pendingTools,
+            generating: working,
+          });
+          if (
+            !(working || pendingTools.length > 0) &&
+            activeStreams.get(currentConvId)?.port === port
+          ) {
             stopActiveStream(currentConvId);
           }
           return;
