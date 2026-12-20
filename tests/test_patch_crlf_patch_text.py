@@ -161,3 +161,18 @@ def test_a_multi_line_original_written_in_crlf_matches_an_lf_file(tmp_path):
     next(execute_patch(patch, [str(target)], None))
 
     assert target.read_bytes() == b"a\nnew\nz\n"
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_a_mixed_ending_original_normalizes_updated_crlf(tmp_path, newline):
+    # ORIGINAL that mixes LF and CRLF (markers typed on LF, content pasted from
+    # a Windows file) used to skip the normalization: UPDATED kept its inner
+    # CRLFs, landing on a CRLF file as "new1\r\r\nnew2" and on an LF file with
+    # a stray CR.
+    target = tmp_path / "target.txt"
+    target.write_bytes(newline.join([b"a", b"old", b"z", b""]))
+    patch = "<<<<<<< ORIGINAL\na\nold\r\n=======\na\nnew1\r\nnew2\r\n>>>>>>> UPDATED\n"
+
+    next(execute_patch(patch, [str(target)], None))
+
+    assert target.read_bytes() == newline.join([b"a", b"new1", b"new2", b"z", b""])
