@@ -141,7 +141,7 @@ def _expand_range(body: str, budget: int) -> tuple[list[str] | None, bool]:
 def expand_brace_word(
     word: str, max_expansions: int = MAX_BRACE_EXPANSIONS
 ) -> tuple[list[str], bool]:
-    """Expand one level of braces in a path-shaped word.
+    """Expand one level of braces, including bare filenames that may be links.
 
     Returns ``(variants, unverifiable)``. When ``unverifiable`` is True, the
     caller must fail closed and refuse the command.
@@ -155,14 +155,17 @@ def expand_brace_word(
         if _is_whole_word_quoted(target):
             return [], False
 
-    if not _has_unquoted_brace_list(target) or not _is_path_shaped(target):
+    if not _has_unquoted_brace_list(target):
         return [], False
+    path_shaped = _is_path_shaped(target)
 
+    # Keep the existing non-path-shaped unverifiable-expression exemption;
+    # bounded bare variants still need link checks, just like bare operands.
     # Fail closed on shell metacharacters that make static expansion unverifiable.
     # Brace expansion precedes globbing. Literal path checks cannot verify a
     # glob's matches (including links), so do not pass these variants through.
     if any(ch in target for ch in ("$", "'", '"', "\\", "*", "?", "[")):
-        return [], True
+        return [], path_shaped
 
     variants = [""]
     i = 0
@@ -186,7 +189,7 @@ def expand_brace_word(
         body = target[idx + 1 : close]
         if "{" in body:
             # Nested brace -> unverifiable.
-            return [], True
+            return [], path_shaped
 
         alts: list[str] | None = None
         if "," in body:
@@ -194,14 +197,14 @@ def expand_brace_word(
         elif ".." in body:
             alts, over_budget = _expand_range(body, max_expansions)
             if over_budget:
-                return [], True
+                return [], path_shaped
 
         if alts is None:
             literal = target[idx : close + 1]
             variants = [v + literal for v in variants]
         else:
             if len(variants) * len(alts) > max_expansions:
-                return [], True
+                return [], path_shaped
             variants = [v + alt for v in variants for alt in alts]
 
         i = close + 1

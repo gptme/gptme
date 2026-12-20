@@ -51,6 +51,7 @@ class TestBraceExpansionPolicy:
             "cat ~/.config/{gptme,x}/config.toml",
             # Additional one-level list spellings
             "cat ~/.ssh/id_{rsa,ed25519}",
+            "cat ./keys/id_{rsa,ed25519}",
             "cat .{env,txt}",
             "cat {.env,README.md}",
             "python script.py --file=~/.{aws,x}/config",
@@ -84,10 +85,20 @@ class TestBraceExpansionPolicy:
             "cat './'client.{pem,txt}",
             'cat ./"client".{pem,txt}',
             'cat --file="./"client.{pem,txt}',
+            'cat "$HOME"/.{aws,x}/config',
+            'cat ~/.{aws,"a b"}/config',
         ],
     )
     def test_refuses_joined_quoted_prefix(self, cmd: str, tmp_path: Path) -> None:
         assert _find_secret_path_in_cmd(cmd, tmp_path) is not None
+
+    @pytest.mark.parametrize("operand", ["{notes,other}.txt", "item-{1..3}.txt"])
+    def test_refuses_bare_brace_secret_link(self, operand: str, tmp_path: Path) -> None:
+        secret = tmp_path / ".env"
+        secret.write_text("synthetic fixture\n")
+        for name in ("notes.txt", "item-2.txt"):
+            (tmp_path / name).symlink_to(secret)
+        assert _find_secret_path_in_cmd(f"cat {operand}", tmp_path) is not None
 
     @pytest.mark.parametrize("pattern", ["*.txt", "?.txt", "[n]*.txt"])
     def test_refuses_brace_glob_secret_link(self, pattern: str, tmp_path: Path) -> None:
