@@ -228,6 +228,39 @@ def test_apply_persist_warns_and_ignores_invalid_env():
     assert _apply_persist(ctx, param, "soon") is None
 
 
+@pytest.mark.parametrize("resilient", [False, True])
+def test_persist_env_warning_respects_resilient_parsing(monkeypatch, capsys, resilient):
+    """Completion stays silent; normal invocation still warns for the same value."""
+    monkeypatch.setenv("GPTME_PERSIST", "soon")
+    with gptme_main.make_context("gptme", [], resilient_parsing=resilient):
+        pass
+    stderr = capsys.readouterr().err
+    if resilient:
+        assert stderr == ""
+    else:
+        assert "ignoring invalid GPTME_PERSIST='soon'" in stderr
+
+
+def test_invalid_persist_env_shell_completion():
+    """Exercise Click's actual completion entry point, not just the callback."""
+    from click.testing import CliRunner
+
+    result = CliRunner().invoke(
+        gptme_main,
+        [],
+        prog_name="gptme",
+        env={
+            "GPTME_PERSIST": "soon",
+            "_GPTME_COMPLETE": "bash_complete",
+            "COMP_WORDS": "gptme --per",
+            "COMP_CWORD": "1",
+        },
+    )
+    assert result.exit_code == 0, result.output
+    assert "--persist" in result.stdout
+    assert result.stderr == ""
+
+
 def _manager(tmp_path, messages: list[Message]):
     from gptme.logmanager import LogManager
 

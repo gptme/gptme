@@ -26,10 +26,12 @@ def _apply_persist(ctx: click.Context, param: click.Parameter, value: str | None
             else None
         )
         if source is ParameterSource.ENVIRONMENT:
-            click.echo(
-                f"Warning: ignoring invalid {PERSIST_ENV}={value!r} ({e})",
-                err=True,
-            )
+            # Completion parses options too, but must not print command warnings.
+            if ctx is not None and not ctx.resilient_parsing:
+                click.echo(
+                    f"Warning: ignoring invalid {PERSIST_ENV}={value!r} ({e})",
+                    err=True,
+                )
             return None
         raise click.BadParameter(str(e)) from e
     os.environ[PERSIST_ENV] = value
