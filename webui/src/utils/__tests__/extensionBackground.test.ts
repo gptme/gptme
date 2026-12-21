@@ -327,3 +327,27 @@ it('does not notify the owner when its own send replaces the stream or it cancel
   await tick();
   expect(a.posted).toEqual([]);
 });
+
+it.each(['displaced', 'passive attach'])('ignores CANCEL from a %s non-owner', async (kind) => {
+  const a = panel();
+  const b = panel();
+  if (kind === 'displaced') {
+    a.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'first' });
+    await tick();
+  }
+  b.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'second' });
+  await tick();
+  if (kind === 'passive attach') {
+    a.send({ type: 'ATTACH', convId: 'c1' });
+    await tick();
+  }
+  a.send({ type: 'CANCEL' });
+  await tick();
+  emit({ type: 'connected', session_id: 's2' });
+  emit({ type: 'generation_progress', token: 'new owner' });
+  await tick();
+  expect(b.posted).toContainEqual({ type: 'TOKEN', convId: 'c1', token: 'new owner' });
+  expect(requests).toContainEqual(
+    expect.objectContaining({ url: expect.stringMatching(/\/step$/), body: { session_id: 's2' } })
+  );
+});

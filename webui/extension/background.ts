@@ -305,7 +305,7 @@ chrome.runtime.onConnect.addListener((port) => {
 
   port.onMessage.addListener((msg: Record<string, unknown>) => {
     if (msg.type === 'CANCEL') {
-      if (convId) stopActiveStream(convId);
+      if (convId && activeStreams.get(convId)?.port === port) stopActiveStream(convId);
       return;
     }
 
