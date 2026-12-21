@@ -314,7 +314,14 @@ it('does not let a passive attach take over another panel, including before conn
   emit({ type: 'generation_progress', token: 'still here' });
   await tick();
   expect(a.posted).toContainEqual({ type: 'TOKEN', convId: 'c1', token: 'still here' });
-  expect(b.posted).toEqual([]);
+  expect(b.posted).toEqual([
+    {
+      type: 'ERROR',
+      convId: 'c1',
+      terminal: true,
+      error: 'Another panel already owns this conversation stream',
+    },
+  ]);
 });
 
 it('does not notify the owner when its own send replaces the stream or it cancels', async () => {

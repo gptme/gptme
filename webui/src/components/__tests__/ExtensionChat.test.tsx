@@ -630,3 +630,39 @@ it.each(['generating', 'approval', 'running tool'])(
     ]);
   }
 );
+
+it.each(['new', 'history'])(
+  'does not send an unowned runtime CANCEL when opening %s after takeover',
+  async (navigation) => {
+    Object.assign(chrome.runtime, {
+      sendMessage: async (msg: Record<string, unknown>) => {
+        sent.push(msg);
+        if (msg.type === 'LIST_CONVS')
+          return { ok: true, conversations: [{ id: 'other', name: 'Other conversation' }] };
+        if (msg.type === 'LOAD_CONV') return { ok: true, conversation: { id: 'other', log: [] } };
+        return { ok: true };
+      },
+    });
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('hello');
+    await worker({
+      type: 'ERROR',
+      terminal: true,
+      error: 'Another panel took over this conversation stream',
+    });
+    sent.length = 0;
+    if (navigation === 'new') {
+      await act(async () =>
+        fireEvent.click(screen.getByRole('button', { name: 'New conversation' }))
+      );
+      expect(sent).toContainEqual(expect.objectContaining({ type: 'CREATE_CONV' }));
+    } else {
+      await act(async () =>
+        fireEvent.change(screen.getByRole('combobox'), { target: { value: 'other' } })
+      );
+      expect(sent).toContainEqual({ type: 'LOAD_CONV', convId: 'other' });
+    }
+    expect(sent.filter((m) => m.type === 'CANCEL')).toEqual([]);
+  }
+);

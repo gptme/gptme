@@ -667,7 +667,7 @@ export default function ExtensionChat() {
       const sameConv = convId === state.convId;
       // Same id with a live port is a no-op; a dropped port must re-attach.
       if (sameConv && streamPortRef.current) return;
-      if (!sameConv) sendToBg({ type: 'CANCEL', convId: state.convId }).catch(() => {});
+      // Cancel only through our owning port, never another panel's stream.
       dropStream(sameConv ? undefined : state.convId);
 
       const loadResp = await sendToBg({ type: 'LOAD_CONV', convId });
@@ -694,7 +694,6 @@ export default function ExtensionChat() {
   const newConversation = useCallback(async () => {
     if (!state.online || state.stream.generating) return;
     dropStream(state.convId);
-    sendToBg({ type: 'CANCEL', convId: state.convId }).catch(() => {});
 
     const convId = makeConvId();
     const createResp = await sendToBg({
