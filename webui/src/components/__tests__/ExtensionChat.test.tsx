@@ -527,3 +527,73 @@ it('does not let a keepalive discard the log a reconnect is loading', async () =
 
   expect(screen.getByText('Hello there, the full reply')).toBeInTheDocument();
 });
+
+it.each(['New conversation', 'Conversation history'])(
+  'allows %s recovery after a final drop without unlocking Send',
+  async (control) => {
+    const base = chrome.runtime.sendMessage as (m: Record<string, unknown>) => Promise<unknown>;
+    Object.assign(chrome.runtime, {
+      sendMessage: async (msg: Record<string, unknown>) => {
+        if (msg.type === 'LIST_CONVS') {
+          return {
+            ok: true,
+            conversations: [{ id: 'other', name: 'Other chat', modified: 0, messages: 1 }],
+          };
+        }
+        if (msg.type === 'LOAD_CONV') {
+          return { ok: true, conversation: { id: msg.convId, log: [] } };
+        }
+        return base(msg);
+      },
+    });
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('hi');
+    await worker({ type: 'TOKEN', token: 'Par' });
+    await act(async () => fromDisconnect());
+    await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: true });
+    portPosted.length = 0;
+    await act(async () => fromDisconnect());
+
+    expect(portPosted.some((m) => m.type === 'ATTACH')).toBe(false);
+    expect(screen.getByRole('textbox')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Refresh history' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'New conversation' })).toBeEnabled();
+    expect(screen.getByRole('combobox', { name: 'Conversation history' })).toBeEnabled();
+
+    if (control === 'New conversation') {
+      const creates = sent.filter((m) => m.type === 'CREATE_CONV').length;
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: control })));
+      expect(sent.filter((m) => m.type === 'CREATE_CONV')).toHaveLength(creates + 1);
+    } else {
+      await act(async () =>
+        fireEvent.change(screen.getByRole('combobox', { name: control }), {
+          target: { value: 'other' },
+        })
+      );
+      expect(portPosted).toContainEqual({ type: 'ATTACH', convId: 'other' });
+      await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: false });
+    }
+    expect(screen.getByRole('textbox')).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+  }
+);
+
+it('keeps Send disabled when the last snapshot said the server is still answering', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hi' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await worker({ type: 'GENERATING' });
+  await worker({ type: 'TOKEN', token: 'Par' });
+
+  // First drop uses the one re-attach; the snapshot reports the answer is still running.
+  await act(async () => fromDisconnect());
+  await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: true });
+  // A second drop before any new token exhausts the re-attach budget.
+  await act(async () => fromDisconnect());
+
+  expect(screen.getByRole('textbox')).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+});

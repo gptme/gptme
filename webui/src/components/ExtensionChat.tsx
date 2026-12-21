@@ -95,6 +95,8 @@ interface State {
   pendingTools: PendingTool[];
   /** Approved or auto-approved calls that have not finished. */
   runningTools: string[];
+  /** The last server snapshot reported a reply in progress. */
+  serverGenerating: boolean;
   online: boolean;
   status: string;
   convId: string;
@@ -116,6 +118,7 @@ const INIT: State = {
   stream: { generating: false, buffer: '' },
   pendingTools: [],
   runningTools: [],
+  serverGenerating: false,
   online: false,
   status: '● Connecting…',
   convId: makeConvId(),
@@ -151,6 +154,7 @@ function reducer(state: State, action: Action): State {
         stream: { generating: false, buffer: '' },
         pendingTools: [],
         runningTools: [],
+        serverGenerating: false,
         online: true,
         status: '● Connected',
       };
@@ -162,6 +166,7 @@ function reducer(state: State, action: Action): State {
         stream: { generating: false, buffer: '' },
         pendingTools: [],
         runningTools: [],
+        serverGenerating: false,
         online: true,
         status: '● Connected',
       };
@@ -192,7 +197,7 @@ function reducer(state: State, action: Action): State {
       };
     }
     case 'STEP_COMPLETE':
-      return { ...state, stream: { generating: false, buffer: '' } };
+      return { ...state, stream: { generating: false, buffer: '' }, serverGenerating: false };
     case 'STREAM_LOST':
       // An idle stream closing is not worth reporting.
       if (
@@ -207,6 +212,8 @@ function reducer(state: State, action: Action): State {
         msgs: [...state.msgs, { role: 'system', content: `Error: ${action.error}` }],
         // Hold the composer until SNAPSHOT says the server is idle, unless there is
         // no snapshot to wait for. Keep any partial reply so a drop does not blank it.
+        // On a final drop, serverGenerating holds the composer through busy while
+        // history and New remain available for recovery.
         stream:
           state.pendingTools.length > 0 || action.final
             ? { generating: false, buffer: '' }
@@ -224,6 +231,7 @@ function reducer(state: State, action: Action): State {
         stream: { generating: false, buffer: '' },
         pendingTools: [],
         runningTools: [],
+        serverGenerating: false,
       };
     case 'TOOL_PENDING':
       return {
@@ -254,6 +262,7 @@ function reducer(state: State, action: Action): State {
         ...state,
         pendingTools: mergePending(state.pendingTools, action.pendingTools),
         runningTools: action.runningTools,
+        serverGenerating: action.generating,
         // The server's flag is authoritative, except while a reply is arriving:
         // STEP_COMPLETE ends that one.
         stream: state.stream.buffer
@@ -269,6 +278,7 @@ function reducer(state: State, action: Action): State {
         ...state,
         msgs: committed,
         runningTools: action.runningTools,
+        serverGenerating: action.generating,
         stream: action.generating
           ? { generating: true, buffer: state.stream.buffer }
           : { generating: false, buffer: '' },
@@ -700,7 +710,11 @@ export default function ExtensionChat() {
   }, [refreshHistory, dropStream, state.online, state.stream.generating, state.convId]);
 
   const awaitingApproval = state.pendingTools.length > 0;
-  const busy = state.stream.generating || awaitingApproval || state.runningTools.length > 0;
+  const busy =
+    state.stream.generating ||
+    state.serverGenerating ||
+    awaitingApproval ||
+    state.runningTools.length > 0;
   useEffect(() => {
     busyRef.current = busy;
     runningToolsRef.current = state.runningTools;
