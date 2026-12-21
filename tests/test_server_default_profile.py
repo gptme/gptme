@@ -356,3 +356,58 @@ class TestDockerEntrypointUsesDefaultProfile:
             "without requiring the client to set --agent-profile."
         )
         assert "computer-use" in text
+
+
+# ---------------------------------------------------------------------------
+# --default-workspace (gptme/gptme#6133)
+# ---------------------------------------------------------------------------
+
+
+def _workspace_client(default_workspace: Path | None) -> FlaskClient:
+    from gptme.server.app import create_app  # fmt: skip
+
+    app = create_app(default_workspace=default_workspace)
+    app.config["TESTING"] = True
+    return app.test_client()
+
+
+def _created_workspace(client: FlaskClient, chat: dict | None = None) -> str:
+    conv_id = f"test-default-workspace-{random.randint(0, 10_000_000)}"
+    body: dict = {"config": {"chat": chat}} if chat is not None else {}
+    resp = client.put(f"/api/v2/conversations/{conv_id}", json=body)
+    assert resp.status_code == 200, resp.get_json()
+    resp = client.get(f"/api/v2/conversations/{conv_id}/config")
+    assert resp.status_code == 200, resp.get_json()
+    return resp.get_json()["chat"]["workspace"]
+
+
+class TestDefaultWorkspace:
+    def test_no_opt_in_keeps_isolated_log_workspace(self):
+        client = _workspace_client(None)
+        workspace = _created_workspace(client)
+        assert workspace.endswith("/workspace")
+        assert client.get("/api/v2").get_json()["default_workspace"] is None
+
+    def test_opt_in_default_applies_when_client_names_none(self, tmp_path):
+        (tmp_path / "gptme.toml").write_text('[agent]\nname = "Bob"\n')
+        client = _workspace_client(tmp_path)
+        assert _created_workspace(client) == str(tmp_path.resolve())
+        assert client.get("/api/v2").get_json()["default_workspace"] == {
+            "path": str(tmp_path.resolve()),
+            "agent_name": "Bob",
+        }
+
+    def test_explicit_client_workspace_wins(self, tmp_path):
+        other = tmp_path / "other"
+        other.mkdir()
+        default = tmp_path / "default"
+        default.mkdir()
+        client = _workspace_client(default)
+        assert _created_workspace(client, {"workspace": str(other)}) == str(other)
+        log_workspace = _created_workspace(client, {"workspace": "@log"})
+        assert log_workspace != str(default.resolve())
+        assert log_workspace.endswith("/workspace")
+
+    def test_rejects_missing_directory(self, tmp_path):
+        with pytest.raises(ValueError, match="not a directory"):
+            _workspace_client(tmp_path / "missing")

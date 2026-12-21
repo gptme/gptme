@@ -1637,6 +1637,18 @@ def api_server_health():
     )
 
 
+def _server_default_workspace_info() -> dict | None:
+    """Describe the deployment's default workspace for new conversations, if set."""
+    path = flask.current_app.config.get("SERVER_DEFAULT_WORKSPACE")
+    if not path:
+        return None
+    agent_name = None
+    project = get_project_config(Path(path), quiet=True)
+    if project is not None and project.agent is not None:
+        agent_name = project.agent.name
+    return {"path": path, "agent_name": agent_name}
+
+
 @v2_api.route("/api/v2")
 @api_doc_simple(responses={200: ApiRootResponse}, tags=["meta"])
 def api_root():
@@ -1662,6 +1674,7 @@ def api_root():
         "contract_revision": CONTRACT_REVISION,
         "capabilities": capabilities,
         "provider_configured": provider_configured,
+        "default_workspace": _server_default_workspace_info(),
     }
     response = flask.jsonify(body)
     response.headers["X-API-Version"] = str(API_VERSION)
@@ -2968,7 +2981,12 @@ def _parse_conversation_create(
     config_dict.setdefault("chat", {})
     if not isinstance(config_dict["chat"], dict):
         return flask.jsonify({"error": "'config.chat' must be an object"}), 400
-    config_dict["chat"].setdefault("workspace", "@log")
+    # A deployment default (--default-workspace) replaces @log only when the
+    # client named no workspace; an explicit value, including "@log", wins.
+    config_dict["chat"].setdefault(
+        "workspace",
+        flask.current_app.config.get("SERVER_DEFAULT_WORKSPACE") or "@log",
+    )
     config_raw_workspace_is_log = config_dict["chat"]["workspace"] == "@log"
     if type_error := _validate_chat_config_types(config_dict["chat"]):
         return flask.jsonify({"error": type_error}), 400

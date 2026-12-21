@@ -41,7 +41,9 @@ API_VERSION = 2
 # CONTRACT_REVISION bump: clients can detect the capability instead of guessing
 # whether starring returns 405 (gptme/gptme#5187).
 # Revision 4 — optional macOS computer permission status.
-CONTRACT_REVISION = 4
+# Revision 5 — optional /api/v2 "default_workspace" (server --default-workspace),
+# so clients can show where a new conversation will run before the first send.
+CONTRACT_REVISION = 5
 
 logger = logging.getLogger(__name__)
 
@@ -214,6 +216,15 @@ class ApiCapabilities(BaseModel):
     )
 
 
+class DefaultWorkspaceInfo(BaseModel):
+    """The deployment's default workspace for new conversations."""
+
+    path: str = Field(..., description="Absolute workspace path")
+    agent_name: str | None = Field(
+        None, description="Agent name from the workspace's gptme.toml, if any"
+    )
+
+
 class ApiRootResponse(BaseModel):
     """Response from the V2 API root endpoint."""
 
@@ -233,6 +244,10 @@ class ApiRootResponse(BaseModel):
     provider_configured: bool = Field(
         True,
         description="Whether an LLM provider is configured. False means the server started in degraded mode with no API keys or cloud auth. Clients should surface onboarding UI when false.",
+    )
+    default_workspace: DefaultWorkspaceInfo | None = Field(
+        None,
+        description="Workspace applied to new conversations that name none (server --default-workspace). Null means they get an isolated per-conversation workspace (@log).",
     )
 
 
