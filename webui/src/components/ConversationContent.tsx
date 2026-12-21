@@ -572,8 +572,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // at the tail or one who just sent a message. Each agent step starts a new
   // generation; re-arming unconditionally pulled a reader who had scrolled up
   // (or jumped to an earlier turn) back to the bottom on every step. Measure
-  // the viewport rather than trust isScrolledUp$: the scroll-lock paths in
-  // scrollToBottom abort auto-scroll without updating it.
+  // the viewport rather than infer the reader's position from UI state.
   useObserveEffect(conversation$?.isGenerating, () => {
     const log = conversation$?.data.log.peek();
     const justSent = log?.[log.length - 1]?.role === 'user';
@@ -617,32 +616,40 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         return;
       }
       const container = scrollContainerRef.current;
+      const pinnedTop = container ? container.scrollHeight - container.clientHeight : 0;
       if (container) {
         // If scrollTop regressed below where we started, the user scrolled up
         // during the isAutoScrolling$ lock window.  Abort without snapping.
         const composerShift = composerScrollShiftRef.current - composerShiftAtSnapshot;
         if (container.scrollTop - composerShift < scrollTopSnapshot) {
           autoScrollAborted$.set(true);
+          isScrolledUp$.set(true);
           if (scrollGenRef.current === gen) isAutoScrolling$.set(false);
           return;
         }
-        container.scrollTop = container.scrollHeight - container.clientHeight;
+        container.scrollTop = pinnedTop;
       }
+      // Compare against the position we assigned, not the next frame's bottom:
+      // streamed content can grow the tail without the reader moving at all.
+      const composerShiftAtPin = composerScrollShiftRef.current;
       requestAnimationFrame(() => {
         if (scrollGenRef.current === gen) {
-          // If scrollTop drifted away from true bottom while isAutoScrolling$
-          // was true, the user scrolled during the lock (onScroll exits early
-          // and can't set autoScrollAborted$ itself).  Honour it here before
-          // releasing the lock so the viewport stays where the user put it.
+          // onScroll exits early during the lock. Detect backward movement here,
+          // discounting composer shifts and browser clamping if content shrank.
           const c = scrollContainerRef.current;
-          if (c && c.scrollHeight - c.scrollTop - c.clientHeight > 1) {
+          const composerShift = composerScrollShiftRef.current - composerShiftAtPin;
+          if (
+            c &&
+            c.scrollTop < Math.min(pinnedTop + composerShift, c.scrollHeight - c.clientHeight) - 1
+          ) {
             autoScrollAborted$.set(true);
+            isScrolledUp$.set(true);
           }
           isAutoScrolling$.set(false);
         }
       });
     });
-  }, [autoScrollAborted$, isAutoScrolling$, scrollContainerRef]);
+  }, [autoScrollAborted$, isAutoScrolling$, isScrolledUp$, scrollContainerRef]);
 
   // Turn minimap: one tick per user row. Roles of rendered rows do not change
   // while streaming, so ticks only recompute when the row list does.

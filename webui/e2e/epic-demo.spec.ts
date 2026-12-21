@@ -178,16 +178,19 @@ test('jump, inspect a source, follow a subagent, open an output, and keep the pl
   await ticks.first().click();
   await expect.poll(scrollTop).toBeLessThan(tail);
   await expect(question).toBeInViewport();
-  // Let the jump settle before taking the reference position.
-  let place = await scrollTop();
-  await expect
-    .poll(async () => {
-      const now = await scrollTop();
-      const settled = now === place;
-      place = now;
-      return settled;
-    })
-    .toBe(true);
+  // Require stability across several rendered frames, not two same-frame reads.
+  const place = await viewport.evaluate(async (el) => {
+    let previous = el.scrollTop;
+    let stableFrames = 0;
+    for (let frame = 0; frame < 120; frame++) {
+      await new Promise(requestAnimationFrame);
+      const now = el.scrollTop;
+      stableFrames = Math.abs(now - previous) < 0.1 ? stableFrames + 1 : 0;
+      previous = now;
+      if (stableFrames >= 6) return Math.round(now);
+    }
+    throw new Error('Minimap jump did not settle within 120 frames');
+  });
 
   // An answer streams in below; the reader stays where they jumped to.
   await emit(page, { type: 'generation_started' });
