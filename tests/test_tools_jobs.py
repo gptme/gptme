@@ -31,6 +31,14 @@ def _clean_jobs():
     _legacy_pointer_shown.clear()
 
 
+@pytest.fixture
+def jobs_reachable(monkeypatch):
+    """Pin `jobs` as callable instead of relying on the global tool registry (#6421)."""
+    monkeypatch.delenv("GPTME_SANDBOX", raising=False)
+    with patch("gptme.tools.has_tool", return_value=True):
+        yield
+
+
 def _run_shell(command: str):
     """Run through the public entry point; return (messages, bash executions)."""
     with (
@@ -93,6 +101,7 @@ def test_unknown_job_is_reported():
     assert "No job with ID #999" in job_stop(999).content
 
 
+@pytest.mark.usefixtures("jobs_reachable")
 @pytest.mark.parametrize("command", ["job-kill 1", "job-kill 999"])
 def test_job_kill_text_is_never_run_as_bash(command):
     messages, bash = _run_shell(command)
@@ -111,6 +120,7 @@ def test_job_kill_text_is_never_run_as_bash(command):
         ("jobs", "jobs_list()"),
     ],
 )
+@pytest.mark.usefixtures("jobs_reachable")
 def test_legacy_control_naming_a_managed_job_gets_one_pointer_then_runs(
     monkeypatch, command, use
 ):
@@ -128,10 +138,17 @@ def test_legacy_control_naming_a_managed_job_gets_one_pointer_then_runs(
     assert bash.call_args.args[0] == command
 
 
+@pytest.mark.parametrize("reachable", [True, False])
 @pytest.mark.parametrize("command", ["kill 7", "wait 7", "output 7", "jobs"])
-def test_legacy_control_without_a_matching_job_is_plain_bash(command):
-    messages, bash = _run_shell(command)
+def test_legacy_control_without_a_matching_job_is_plain_bash(
+    monkeypatch, command, reachable
+):
+    """No managed job #7: plain Bash, whether or not `jobs` is loaded."""
+    monkeypatch.delenv("GPTME_SANDBOX", raising=False)
+    with patch("gptme.tools.has_tool", return_value=reachable):
+        messages, bash = _run_shell(command)
     bash.assert_called_once()
+    assert bash.call_args.args[0] == command
     assert messages == []
 
 
