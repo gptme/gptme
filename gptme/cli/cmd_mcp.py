@@ -936,13 +936,10 @@ def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
         plan_file,
     )
 
-    user_path = Path(user_config.config_path)
-    if not user_path.is_file():
-        raise click.ClickException(
-            f"User config {path_with_tilde(user_path)} not found; "
-            "there are no global MCP servers to match against."
-        )
     # Read-only: a preview must not create the config or strip unknown keys.
+    # No existence gate: servers may come from config.local.toml or
+    # config.runtime.toml, which this load merges. With no config at all every
+    # credential-bearing row is reported as kept and nothing is written.
     user_mcp = user_config.load_user_config(read_only=True).mcp
 
     def load_project_mcp(workspace: Path):

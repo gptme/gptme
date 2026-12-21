@@ -374,18 +374,32 @@ def test_requires_explicit_root():
     assert result.exit_code != 0
 
 
-def test_missing_user_config_fails_without_creating_it(
+def test_missing_user_config_is_not_created_and_strips_nothing(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ):
     missing = tmp_path / "nowhere" / "config.toml"
     monkeypatch.setattr("gptme.config.user.config_path", str(missing))
-    (tmp_path / "logs").mkdir()
+    path = _conv(tmp_path / "logs", "a", INHERITED)
 
-    result = _run(str(tmp_path / "logs"))
+    result = _run("--apply", str(tmp_path / "logs"))
 
-    assert result.exit_code != 0
-    assert "User config" in result.output
+    assert result.exit_code == 0, result.output
+    assert "kept: no current global server" in result.output
     assert not missing.exists()
+    assert SECRET in path.read_text()
+
+
+def test_servers_in_the_local_layer_are_matched(tmp_path, user_config):
+    """config.local.toml is merged into the user config, so its servers are
+    globals for this command even when config.toml does not exist."""
+    user_config.unlink()
+    user_config.parent.joinpath("config.local.toml").write_text(USER_CONFIG)
+    path = _conv(tmp_path / "logs", "a", INHERITED)
+
+    result = _run("--apply", str(tmp_path / "logs"))
+
+    assert result.exit_code == 0, result.output
+    assert SECRET not in path.read_text()
 
 
 def _fake_group(fd: int, real_fstat, gid_offset: int = 1) -> os.stat_result:

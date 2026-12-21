@@ -676,7 +676,9 @@ copy. ``strip-secrets`` cleans those on request:
 
 You must name the directories to clean; it never runs on its own. Each
 directory is a folder of conversations or one conversation. It reads, but never
-changes, your user and project config and starts no MCP server.
+changes, your user and project config and starts no MCP server. Servers in
+``config.local.toml`` or ``config.runtime.toml`` count as globals too, since the
+user config is loaded with those layers merged.
 
 A server is cleaned only if it matches a server in your *current* user or
 project config by name, command, arguments, URL, transport and non-secret
