@@ -1,5 +1,6 @@
 import { useApi } from '@/contexts/ApiContext';
 import { conversations$, updateConversation } from '@/stores/conversations';
+import { serverRegistry$ } from '@/stores/servers';
 import { useForm, useFieldArray } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { formSchema, type FormSchema } from '@/schemas/conversationSettings';
@@ -150,8 +151,13 @@ export const formValuesToChatConfig = (
   return result;
 };
 
-export const useConversationSettings = (conversationId: string) => {
-  const { api } = useApi();
+export const useConversationSettings = (conversationId: string, serverId?: string) => {
+  const { getClient } = useApi();
+  // Resolve the implicit owner reactively, matching useConversation: hosted
+  // startup can switch the primary server after this hook mounted on a direct
+  // conversation route.
+  const requestedOwner = use$(() => serverId ?? serverRegistry$.activeServerId.get());
+  const api = getClient(requestedOwner);
   const conversation$ = conversations$.get(conversationId);
   const chatConfig = use$(conversation$?.chatConfig);
   const [configError, setConfigError] = useState<string | null>(null);
