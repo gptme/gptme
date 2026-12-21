@@ -131,11 +131,19 @@ export const ConversationTitleBar: FC<Props> = ({ conversation, serverId, onOpen
     // Forking from a non-main branch must also keep that branch.
     const index = toAbsoluteIndex(state?.logOffset.peek() ?? 0, log.length - 1);
     const branch = state?.currentBranch.peek() ?? 'main';
+    const forkOwnerId = owned.serverId;
     try {
       const forkedId = await owner.forkConversation(conversation.id, index, branch);
       await invalidateList();
+      // The page may have moved to another server while the fork was pending:
+      // open the fork on the server that created it, as the message-level fork does.
       const params = new URLSearchParams(window.location.search);
       params.delete('split');
+      if (forkOwnerId) {
+        params.set('server', forkOwnerId);
+      } else {
+        params.delete('server');
+      }
       navigate(chatRoute(forkedId, params.toString()));
     } catch {
       toast.error('Failed to fork conversation');

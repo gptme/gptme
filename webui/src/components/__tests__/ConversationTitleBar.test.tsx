@@ -240,4 +240,39 @@ describe('ConversationTitleBar', () => {
       expect(mockFork).toHaveBeenCalledWith('2026-12-17-chat', 199, 'feat/branch-x')
     );
   });
+
+  it('opens the fork on the server that created it, even if the page moved', async () => {
+    const user = userEvent.setup();
+    updateConversation('2026-12-17-chat', {
+      logOffset: 0,
+      currentBranch: 'main',
+      data: {
+        id: '2026-12-17-chat',
+        name: 'Planning chat',
+        log: [{ role: 'user' as const, content: 'hi' }],
+        logfile: '2026-12-17-chat',
+        branches: {},
+        workspace: '.',
+      },
+    });
+    mockFork.mockImplementation(async () => {
+      // The user switched to another server's chat while the fork was pending.
+      window.history.pushState({}, '', '/chat/other?server=other&split=a,b');
+      return 'forked-chat';
+    });
+    render(
+      <ConversationTitleBar
+        conversation={conv({ serverId: 'secondary' })}
+        onOpenInSplitView={jest.fn()}
+      />
+    );
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Fork' }));
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalled());
+    const target = String(mockNavigate.mock.calls[0][0]);
+    expect(target).toContain('forked-chat');
+    expect(target).toContain('server=secondary');
+    expect(target).not.toContain('split=');
+    window.history.pushState({}, '', '/');
+  });
 });
