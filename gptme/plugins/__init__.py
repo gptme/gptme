@@ -16,6 +16,7 @@ custom tools currently work via TOOL_MODULES.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -103,18 +104,26 @@ def discover_plugins(
         return []
 
     # Check cache first (keyed by resolved paths)
-    cache_key = tuple(p.resolve() for p in plugin_paths)
+    def _resolve(p: Path) -> Path:
+        try:
+            return p.resolve()
+        except (OSError, RuntimeError, ValueError):  # loop, ENAMETOOLONG, NUL
+            return p
+
+    cache_key = tuple(_resolve(p) for p in plugin_paths)
     if cache_key in _plugin_cache:
         return _plugin_cache[cache_key]
 
     plugins: list[Plugin] = []
 
     for search_path in plugin_paths:
-        if not search_path.exists():
+        # os.path.exists is False for any OSError (EACCES, ENAMETOOLONG, loops)
+        # where Path.exists() would raise and abort startup.
+        if not os.path.exists(search_path):
             logger.debug(f"Plugin search path does not exist: {search_path}")
             continue
 
-        if not search_path.is_dir():
+        if not os.path.isdir(search_path):
             logger.warning(f"Plugin search path is not a directory: {search_path}")
             continue
 

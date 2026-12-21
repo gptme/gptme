@@ -293,10 +293,10 @@ def resolve_prompt_file_paths(
             p = config_dir / entry
         try:
             resolved = p.resolve()
-        except OSError:
-            # If resolve fails (e.g., path doesn't exist yet), keep as-is
+        except (OSError, RuntimeError, ValueError):
+            # If resolve fails (e.g., symlink loop, over-long name, NUL byte), keep as-is
             resolved = p
-        if not resolved.exists():
+        if not os.path.exists(resolved):
             logger.debug(f"User-configured file not found: {resolved}")
             continue
         pairs.append((p, resolved))
@@ -968,6 +968,8 @@ def prompt_workspace(
                     logger.warning(
                         f"Skipping file outside workspace: {f} (from glob '{fileglob}')"
                     )
+                except (OSError, RuntimeError) as e:
+                    logger.warning(f"Skipping unresolvable file {f}: {e}")
         else:
             # Only warn for explicitly configured files, not defaults
             if project and project.files is not None:

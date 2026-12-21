@@ -1,0 +1,89 @@
+"""Hostile path values in user config / env must be skipped with a warning, not abort startup.
+
+Symlink loop -> RuntimeError (py<3.13), over-long component -> OSError ENAMETOOLONG,
+NUL byte -> ValueError from Path.resolve()/exists().
+"""
+
+from pathlib import Path
+
+import pytest
+
+from gptme.plugins import discover_plugins
+from gptme.prompts.workspace import resolve_prompt_file_paths
+
+
+@pytest.fixture
+def bad_paths(tmp_path: Path) -> dict[str, str]:
+    (tmp_path / "a").symlink_to(tmp_path / "b")
+    (tmp_path / "b").symlink_to(tmp_path / "a")
+    return {
+        "loop": str(tmp_path / "a"),
+        "toolong": str(tmp_path / ("x" * 300)),
+        "nul": str(tmp_path) + "/x\x00y",
+    }
+
+
+@pytest.mark.parametrize("kind", ["loop", "toolong", "nul"])
+def test_discover_plugins_skips_unresolvable(bad_paths, kind):
+    assert discover_plugins([Path(bad_paths[kind])]) == []
+
+
+@pytest.mark.parametrize("kind", ["loop", "toolong", "nul"])
+def test_prompt_files_skip_unresolvable(bad_paths, tmp_path, kind):
+    assert resolve_prompt_file_paths([bad_paths[kind]], tmp_path) == []
+
+
+@pytest.mark.parametrize("kind", ["loop", "toolong"])
+def test_lessons_extra_dirs_env_skips_unresolvable(bad_paths, kind, monkeypatch):
+    from gptme.lessons.index import LessonIndex
+
+    monkeypatch.setenv("GPTME_LESSONS_EXTRA_DIRS", bad_paths[kind])
+    LessonIndex._default_dirs()  # must not raise
+
+
+def test_try_resolve_dir_nul_returns_none(bad_paths):
+    from gptme.lessons.index import _try_resolve_dir
+
+    assert _try_resolve_dir(bad_paths["nul"], "test") is None
+
+
+@pytest.mark.parametrize("kind", ["loop", "nul"])
+def test_plugin_lesson_dirs_skip_unresolvable_plugin_path(bad_paths, kind, monkeypatch):
+    from gptme.config import get_config
+    from gptme.lessons.index import LessonIndex
+
+    cfg = get_config()
+    monkeypatch.setattr(
+        type(cfg),
+        "get_plugin_config",
+        lambda self: ([Path(bad_paths[kind])], None),
+    )
+    LessonIndex._default_dirs()  # must not raise
+
+
+def test_plugin_config_keeps_dedup_after_unresolvable_entry(bad_paths, tmp_path):
+    from gptme.config import Config, UserConfig
+
+    good = tmp_path / "plugins"
+    good.mkdir()
+    user = UserConfig()
+    user.plugins.paths = [bad_paths["loop"], bad_paths["nul"], str(good), str(good)]
+    paths, _ = Config(user=user).get_plugin_config()
+    assert paths.count(good) == 1
+    assert len(paths) == 3
+
+
+def test_project_files_glob_skips_symlink_loop(tmp_path):
+    """A glob matching a symlink loop must skip it, not raise from f.resolve()."""
+    from gptme.prompts.workspace import prompt_workspace
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "a").symlink_to(ws / "b")
+    (ws / "b").symlink_to(ws / "a")
+    (ws / "ok.md").write_text("hello")
+    (ws / "gptme.toml").write_text('[prompt]\nfiles = ["*"]\n')
+    msgs = list(prompt_workspace(ws, include_user_context=False))
+    files = [Path(str(f)).name for m in msgs for f in m.files]
+    assert "ok.md" in files
+    assert "a" not in files
