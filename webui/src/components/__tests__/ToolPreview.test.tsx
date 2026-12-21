@@ -51,8 +51,27 @@ it.each([
 });
 
 it('omits Raw arguments when the preview is the arguments JSON', () => {
-  render(<ToolPreview toolUse={{ ...native({ path: '/tmp/test' }), tool: 'read' }} />);
+  const { container } = render(
+    <ToolPreview toolUse={{ ...native({ path: '/tmp/test' }), tool: 'read' }} />
+  );
+  // The preview really is the arguments JSON; otherwise the hidden button would
+  // not prove redundancy, it would just prove the preview went missing.
+  expect(container.querySelector('pre')?.textContent).toBe(
+    JSON.stringify({ path: '/tmp/test' }, null, 2)
+  );
   expect(screen.queryByRole('button', { name: 'Raw arguments' })).not.toBeInTheDocument();
+});
+
+// The redundancy check compares the rendered code to the kwargs JSON, so a
+// preview that is something else (here, a non-shell tool's `content`) keeps them.
+it('keeps Raw arguments when the preview is not the arguments JSON', () => {
+  const { container } = render(
+    <ToolPreview
+      toolUse={{ ...native({ path: '/tmp/test' }), tool: 'read', content: 'file contents' }}
+    />
+  );
+  expect(container.querySelector('pre')?.textContent).toBe('file contents');
+  expect(screen.getByRole('button', { name: 'Raw arguments' })).toBeInTheDocument();
 });
 
 it('copies the exact command, expands long single lines and toggles visual wrapping only', async () => {
