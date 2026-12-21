@@ -222,8 +222,27 @@ interface ActiveStream {
 // Active SSE subscriptions keyed by conversationId
 const activeStreams = new Map<string, ActiveStream>();
 
-function stopActiveStream(convId: string) {
-  activeStreams.get(convId)?.cancel();
+/**
+ * Stop the active stream for `convId`.
+ *
+ * When `displacedBy` is passed and the current owner is a *different* port, the
+ * owner is told it lost the stream before being cancelled. Without that notice
+ * the displaced panel never sees `DONE` or `ERROR` (the abort is swallowed by
+ * `read().catch`) and hangs with the spinner and the composer held. The notice
+ * also acts as the takeover guard: a panel that receives it shows the error and
+ * stops rather than re-attaching, so two busy panels cannot ping-pong.
+ */
+function stopActiveStream(convId: string, displacedBy?: chrome.runtime.Port) {
+  const existing = activeStreams.get(convId);
+  if (!existing) return;
+  if (displacedBy && existing.port !== displacedBy) {
+    postToPort(existing.port, {
+      type: 'ERROR',
+      convId,
+      error: 'Another panel took over this conversation stream',
+    });
+  }
+  existing.cancel();
   activeStreams.delete(convId);
 }
 
@@ -321,8 +340,9 @@ chrome.runtime.onConnect.addListener((port) => {
           } satisfies StorageSession);
         }
 
-        // Cancel any existing stream, then subscribe BEFORE step so early tokens aren't missed.
-        stopActiveStream(currentConvId);
+        // Cancel any existing stream (telling a different owner it was displaced),
+        // then subscribe BEFORE step so early tokens aren't missed.
+        stopActiveStream(currentConvId, port);
 
         const stream = cl.subscribeEvents(
           currentConvId,
