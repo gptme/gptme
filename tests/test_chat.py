@@ -2149,7 +2149,7 @@ def test_get_user_input_cancels_on_include_paths_interrupt(monkeypatch):
     """Ctrl-C during path inclusion must cancel preprocessing, not print Ctrl-D."""
     import sys
 
-    from gptme.chat import _get_user_input
+    from gptme.chat import PromptCancelled, _get_user_input
     from gptme.logmanager import Log
     from gptme.message import Message
     from gptme.util.interrupt import _interruptible_var, clear_interruptible
@@ -2165,8 +2165,60 @@ def test_get_user_input_cancels_on_include_paths_interrupt(monkeypatch):
     clear_interruptible()
 
     result = _get_user_input(Log(messages=[Message("assistant", "ok")]), None)
-    assert result is None
+    assert isinstance(result, PromptCancelled)
     assert _interruptible_var.get() is False
+
+
+def test_interactive_prompt_reprompts_after_include_paths_interrupt(
+    tmp_path, monkeypatch
+):
+    """Ctrl-C during path inclusion must cancel the message, not the session."""
+    import sys
+
+    from gptme.chat import _run_chat_loop
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.util.interrupt import _interruptible_var
+
+    _chat_mod = sys.modules["gptme.chat"]
+    manager = LogManager.load(
+        tmp_path, initial_msgs=[Message("assistant", "ok")], create=True
+    )
+
+    calls = {"prompt_user": 0, "include_paths": 0}
+
+    def fake_include_paths(msg, workspace=None, **kwargs):
+        calls["include_paths"] += 1
+        assert _interruptible_var.get() is True
+        raise KeyboardInterrupt
+
+    def fake_prompt_user(value=None):
+        calls["prompt_user"] += 1
+        if calls["prompt_user"] == 1:
+            return "hello /"
+        raise EOFError
+
+    def fail_process(*args, **kwargs):
+        pytest.fail("a cancelled prompt must not start a turn")
+
+    monkeypatch.setattr(_chat_mod, "include_paths", fake_include_paths)
+    monkeypatch.setattr(_chat_mod, "prompt_user", fake_prompt_user)
+    monkeypatch.setattr(_chat_mod, "_process_message_conversation", fail_process)
+    monkeypatch.setattr(_chat_mod, "trigger_hook", lambda *a, **k: [])
+    monkeypatch.setattr(_chat_mod, "execute_cmd", lambda *a, **k: False)
+
+    _run_chat_loop(
+        manager=manager,
+        prompt_queue=[],
+        stream=False,
+        tool_format="markdown",
+        model=None,
+        interactive=True,
+    )
+
+    assert calls["prompt_user"] == 2, "Ctrl-C should re-prompt, not exit"
+    assert calls["include_paths"] == 1
+    assert len(manager.log) == 1, "the cancelled message must not be appended"
 
 
 def test_auto_naming_thread_registry_cleans_up_and_deduplicates(tmp_path, monkeypatch):
