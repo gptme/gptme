@@ -65,30 +65,16 @@ const log = [
 
 for (const width of [1280, 390]) {
   test(`tool results pair with their call behind one row (${width}px)`, async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto('/?demo=1');
-    await page.getByText('Introduction to gptme').first().click();
+    // Size first: resizing after load crosses the mobile breakpoint and remounts the
+    // demo loader, which can overwrite the fixture at any later moment.
+    await page.setViewportSize({ width, height: 900 });
+    // By URL: the conversation list is behind the drawer at phone width.
+    await page.goto('/chat/introduction?demo=1');
     await expect(page.locator('[data-message-index]').first()).toBeVisible();
     await page.evaluate(async (fixture) => {
       const { replaceLog } = await import('/src/stores/conversations.ts');
       replaceLog('introduction', fixture);
     }, log);
-    await page.setViewportSize({ width, height: 900 });
-    if (width < 768) {
-      // Crossing the breakpoint remounts the demo loader; install the fixture again.
-      await expect
-        .poll(() =>
-          page.evaluate(async () => {
-            const { conversations$ } = await import('/src/stores/conversations.ts');
-            return conversations$.get('introduction').data.log.peek()?.length;
-          })
-        )
-        .toBeGreaterThan(0);
-      await page.evaluate(async (fixture) => {
-        const { replaceLog } = await import('/src/stores/conversations.ts');
-        replaceLog('introduction', fixture);
-      }, log);
-    }
     await page
       .getByRole('button', { name: /steps?/ })
       .first()
