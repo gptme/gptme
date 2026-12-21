@@ -118,6 +118,7 @@ export const MenuBar: FC<MenuBarProps> = ({ showSidebarToggle = false }) => {
         </Link>
         <div
           ref={setMenuBarTitleSlot}
+          {...dragRegionProps}
           className="flex min-w-0 flex-1 items-center"
           data-testid="menubar-title-slot"
         />

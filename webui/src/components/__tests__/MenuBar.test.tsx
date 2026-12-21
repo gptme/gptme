@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { createPortal } from 'react-dom';
 import type { EmbeddedMenuItem } from '@/lib/embeddedContext';
 import { shortcutsDialogOpen$ } from '@/stores/shortcutsDialog';
 import { leftSidebarCollapsed$ } from '@/stores/sidebar';
@@ -240,6 +241,35 @@ describe('MenuBar keyboard shortcuts and embedded menu', () => {
     const toggle = within(macBar).getByTestId('desktop-sidebar-toggle');
     expect(toggle).not.toHaveAttribute('data-tauri-drag-region');
   });
+
+  it.each([false, true])(
+    'marks the empty title-slot target as draggable only for the macOS overlay (macOS=%s)',
+    async (macOS) => {
+      mockIsTauriMacOS = macOS;
+      const user = userEvent.setup();
+      const onTitleClick = jest.fn();
+      const { rerender } = render(<MenuBar showSidebarToggle />);
+      const slot = screen.getByTestId('menubar-title-slot');
+
+      // Tauri checks the event target itself, not its draggable ancestors.
+      if (macOS) {
+        expect(slot).toHaveAttribute('data-tauri-drag-region');
+      } else {
+        expect(slot).not.toHaveAttribute('data-tauri-drag-region');
+      }
+
+      rerender(
+        <>
+          <MenuBar showSidebarToggle />
+          {createPortal(<button onClick={onTitleClick}>Edit title</button>, slot)}
+        </>
+      );
+      const titleButton = within(slot).getByRole('button', { name: 'Edit title' });
+      expect(titleButton).not.toHaveAttribute('data-tauri-drag-region');
+      await user.click(titleButton);
+      expect(onTitleClick).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('hides the desktop sidebar toggle by default on pages without a sidebar', () => {
     render(<MenuBar />);
