@@ -233,16 +233,20 @@ def allocate_attachment_path(
     path = Path(filename)
     suffix = "".join(path.suffixes)
     stem = path.name[: -len(suffix)] if suffix else path.name
+    # A name like "a" + ".b"*127 is a legal 255-byte basename whose whole suffix
+    # block is 254 bytes, so trimming only the stem leaves no room for "-N".
+    # Fall back to the final suffix, then to no suffix, so allocation succeeds.
     for counter in range(1, 10001):
-        tail = f"-{counter}{suffix}"
-        room = _NAME_MAX - len(tail.encode())
-        if room < 1:
-            break
-        trimmed = stem.encode()[:room].decode(errors="ignore")
-        candidate = f"{trimmed}{tail}"
-        candidate_path = attachments_dir / candidate
-        if candidate not in reserved_names and not os.path.lexists(candidate_path):
-            return candidate_path
+        for candidate_suffix in (suffix, path.suffix, ""):
+            tail = f"-{counter}{candidate_suffix}"
+            room = _NAME_MAX - len(tail.encode())
+            if room < 1:
+                continue
+            trimmed = stem.encode()[:room].decode(errors="ignore")
+            candidate = f"{trimmed}{tail}"
+            candidate_path = attachments_dir / candidate
+            if candidate not in reserved_names and not os.path.lexists(candidate_path):
+                return candidate_path
     raise ValueError(f"Could not allocate unique name for {filename}")
 
 
@@ -439,7 +443,7 @@ def upload_files(conversation_id: str):
             all_files.extend(request.files.getlist(key))
 
         # First pass: validate all files before writing any (prevents partial-upload state)
-        validated: list[tuple[Path, bytes]] = []
+        validated: list[tuple[str, Path, bytes]] = []
         reserved_names: set[str] = set()
         for file in all_files:
             if not file.filename:
@@ -474,7 +478,7 @@ def upload_files(conversation_id: str):
             except ValueError as e:
                 return flask.jsonify({"error": str(e)}), 409
             reserved_names.add(file_path.name)
-            validated.append((file_path, content))
+            validated.append((filename, file_path, content))
 
         if not validated:
             return flask.jsonify({"error": "No valid files uploaded"}), 400
@@ -484,18 +488,30 @@ def upload_files(conversation_id: str):
         uploaded: list[FileType] = []
         created: list[Path] = []
         try:
-            for file_path, content in validated:
-                # Exclusive creation prevents overwriting an entry created after allocation.
-                with file_path.open("xb") as fh:
-                    created.append(file_path)
-                    fh.write(content)
+            for index, (filename, file_path, content) in enumerate(validated):
+                # Exclusive creation prevents overwriting an entry created after
+                # allocation. Losing that race to a concurrent upload must keep the
+                # documented duplicate-rename behaviour, not fail the request, so
+                # re-allocate against the names this batch already reserved.
+                while True:
+                    try:
+                        with file_path.open("xb") as fh:
+                            created.append(file_path)
+                            fh.write(content)
+                        break
+                    except FileExistsError:
+                        file_path = allocate_attachment_path(
+                            attachments_dir, filename, reserved_names
+                        )
+                        reserved_names.add(file_path.name)
+                        validated[index] = (filename, file_path, content)
         except BaseException:
             # Best-effort rollback: remove only files this request created, so a
             # failed batch does not leave earlier files behind for a retry to duplicate.
             for created_path in created:
                 created_path.unlink(missing_ok=True)
             raise
-        for file_path, _ in validated:
+        for _, file_path, _ in validated:
             stat = file_path.stat()
             uploaded.append(
                 {

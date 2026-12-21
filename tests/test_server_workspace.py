@@ -1043,14 +1043,41 @@ class TestUploadFilesEndpoint:
         assert resp.status_code == 200
         assert modes == ["xb"]
 
-    def test_upload_creation_conflict_returns_409(
+    def test_upload_long_suffix_block_gets_collision_name(self, client: FlaskClient):
+        """A 255-byte name whose suffix block fills the limit still collides.
+
+        "a" + ".b" * 127 is a legal basename, but its whole suffix block is 254
+        bytes, so trimming only the stem leaves no room for the "-N" counter.
+        """
+        conv_id = self._create_conv(client)
+        name = "a" + ".b" * 127
+        names = []
+        for _ in range(2):
+            resp = client.post(
+                f"/api/v2/conversations/{conv_id}/workspace/upload",
+                data={"file": (io.BytesIO(b"content"), name)},
+                content_type="multipart/form-data",
+            )
+            assert resp.status_code == 200
+            names.append(resp.get_json()["files"][0]["name"])
+        assert names[0] == name
+        assert names[1] == "a-1.b"
+        assert len(names[1].encode()) <= 255
+
+    def test_upload_creation_conflict_renames_and_retries(
         self, client: FlaskClient, monkeypatch
     ):
+        """Losing the exclusive-create race renames instead of failing."""
+        from gptme.logmanager import LogManager
+
         conv_id = self._create_conv(client)
+        attachments = LogManager.load(conv_id, lock=False).logdir / "attachments"
         original_open = Path.open
 
         def conflict_open(path, mode="r", *args, **kwargs):
-            if path.name == "conflict.txt":
+            if mode == "xb" and path.name == "conflict.txt":
+                # A concurrent upload won the name between allocation and write.
+                path.write_bytes(b"RACER")
                 raise FileExistsError("Concurrent creation")
             return original_open(path, mode, *args, **kwargs)
 
@@ -1060,12 +1087,15 @@ class TestUploadFilesEndpoint:
             data={"file": (io.BytesIO(b"content"), "conflict.txt")},
             content_type="multipart/form-data",
         )
-        assert resp.status_code == 409
+        assert resp.status_code == 200
+        assert resp.get_json()["files"][0]["name"] == "conflict-1.txt"
+        assert (attachments / "conflict.txt").read_bytes() == b"RACER"
+        assert (attachments / "conflict-1.txt").read_bytes() == b"content"
 
-    def test_upload_late_conflict_rolls_back_earlier_files(
+    def test_upload_late_conflict_renames_and_keeps_earlier_files(
         self, client: FlaskClient, monkeypatch
     ):
-        """A name taken after allocation fails the batch without keeping a.txt."""
+        """A name taken after allocation is renamed; earlier files are kept."""
         from gptme.logmanager import LogManager
 
         conv_id = self._create_conv(client)
@@ -1088,9 +1118,41 @@ class TestUploadFilesEndpoint:
             },
             content_type="multipart/form-data",
         )
-        assert resp.status_code == 409
-        assert sorted(p.name for p in attachments.iterdir()) == ["b.txt"]
+        assert resp.status_code == 200
+        names = sorted(f["name"] for f in resp.get_json()["files"])
+        assert names == ["a.txt", "b-1.txt"]
+        assert (attachments / "a.txt").read_bytes() == b"A"
         assert (attachments / "b.txt").read_bytes() == b"RACER"
+        assert (attachments / "b-1.txt").read_bytes() == b"B"
+
+    def test_upload_write_failure_rolls_back_earlier_files(
+        self, client: FlaskClient, monkeypatch
+    ):
+        """A non-race write failure still rolls back files this request created."""
+        from gptme.logmanager import LogManager
+
+        conv_id = self._create_conv(client)
+        attachments = LogManager.load(conv_id, lock=False).logdir / "attachments"
+        original_open = Path.open
+
+        def failing_open(path, mode="r", *args, **kwargs):
+            if mode == "xb" and path.name == "b.txt":
+                raise OSError("disk full")
+            return original_open(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", failing_open)
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data={
+                "file": [
+                    (io.BytesIO(b"A"), "a.txt"),
+                    (io.BytesIO(b"B"), "b.txt"),
+                ]
+            },
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 500
+        assert list(attachments.iterdir()) == []
 
     def test_upload_over_dangling_symlink_gets_new_name(self, client: FlaskClient):
         from gptme.logmanager import LogManager
