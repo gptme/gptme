@@ -114,6 +114,23 @@ describe('ConversationTitleBar', () => {
     expect(mockGetChatConfig).not.toHaveBeenCalled();
   });
 
+  it('does not submit on the WebKit IME commit Enter (isComposing false, keyCode 229)', async () => {
+    const user = userEvent.setup();
+    render(<ConversationTitleBar conversation={conv()} onOpenInSplitView={jest.fn()} />);
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    const input = await screen.findByRole('textbox', { name: 'Conversation name' });
+    fireEvent.change(input, { target: { value: 'ロードマップ' } });
+    // WebKit dispatches the Enter that commits an IME candidate after
+    // compositionend, so isComposing is already false.
+    const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'keyCode', { get: () => 229 });
+    fireEvent(input, event);
+    expect(input).toBeInTheDocument();
+    expect(mockGetChatConfig).not.toHaveBeenCalled();
+    expect(mockUpdateChatConfig).not.toHaveBeenCalled();
+  });
+
   it('shows the new name of an open chat on a secondary server', async () => {
     const user = userEvent.setup();
     const secondary = { ...mockApi, baseUrl: 'http://secondary' };

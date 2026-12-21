@@ -170,8 +170,11 @@ export const ConversationTitleBar: FC<Props> = ({ conversation, serverId, onOpen
           onChange={(e) => setRenameValue(e.target.value)}
           onBlur={() => void submitRename()}
           onKeyDown={(e) => {
-            // Enter that accepts an IME candidate is not a submit.
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing) void submitRename();
+            // Enter that accepts an IME candidate is not a submit. WebKit
+            // dispatches that Enter after compositionend with isComposing
+            // false and keyCode 229, so the flag alone is not enough.
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229)
+              void submitRename();
             if (e.key === 'Escape') {
               committedRef.current = true;
               setRenaming(false);

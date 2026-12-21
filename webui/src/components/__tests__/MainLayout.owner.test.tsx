@@ -373,6 +373,16 @@ describe('MainLayout right sidebar owner threading', () => {
     view.unmount();
   });
 
+  it('does not title a secondary-server route with the primary server copy of the same id', () => {
+    // The primary list holds conv-1 ("Same ID chat"); the secondary list has not
+    // loaded yet. The title menu must not read the primary copy's name/starred
+    // while it mutates the secondary server.
+    mockSecondaryConversations = [];
+    renderLayout(`/chat/conv-1?server=${SECONDARY_SERVER_ID}`);
+
+    expect(screen.getByTestId('conversation-title-bar-name')).not.toHaveTextContent('Same ID chat');
+  });
+
   it('lets the explicit server URL parameter override the summary owner', async () => {
     renderLayout(`/chat/conv-1?server=${SECONDARY_SERVER_ID}`);
 
