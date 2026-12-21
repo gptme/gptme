@@ -10,6 +10,7 @@ Tests browse_workspace and preview_file endpoints, including:
 
 import io
 import shutil
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -1330,6 +1331,57 @@ class TestUploadFilesEndpoint:
         )
         assert resp.status_code == 413
         assert "error" in resp.get_json()
+
+    def test_upload_never_buffers_file_in_memory(
+        self, client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Size check and write stream the spooled part; read() would hold every
+        file of a request (up to MAX_CONTENT_LENGTH) in server memory at once."""
+        from werkzeug.datastructures import FileStorage
+
+        def _no_read(self, *a, **kw):
+            # The test client itself reads FileStorage while encoding the body;
+            # only calls from the route are forbidden.
+            if sys._getframe(1).f_code.co_filename.endswith("workspace_api.py"):
+                raise AssertionError("upload route must not FileStorage.read()")
+            return self.stream.read(*a, **kw)
+
+        monkeypatch.setattr(FileStorage, "read", _no_read, raising=False)
+        conv_id = self._create_conv(client)
+        payload = bytes(range(256)) * 4096  # 1 MiB: spooled to disk by werkzeug
+        data = {"file": (io.BytesIO(payload), "big.bin")}
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data=data,
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 200
+        saved = client.get(f"/api/v2/conversations/{conv_id}/files/attachments/big.bin")
+        assert saved.status_code == 200
+        assert saved.data == payload
+
+    def test_upload_over_file_limit_returns_413_without_reading(
+        self, client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        from werkzeug.datastructures import FileStorage
+
+        def _no_read(self, *a, **kw):
+            # The test client itself reads FileStorage while encoding the body;
+            # only calls from the route are forbidden.
+            if sys._getframe(1).f_code.co_filename.endswith("workspace_api.py"):
+                raise AssertionError("oversize file must be rejected before read()")
+            return self.stream.read(*a, **kw)
+
+        monkeypatch.setattr(FileStorage, "read", _no_read, raising=False)
+        conv_id = self._create_conv(client)
+        data = {"file": (io.BytesIO(b"x" * (50 * 1024 * 1024 + 1)), "huge.bin")}
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data=data,
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 413
+        assert "exceeds 50MB" in resp.get_json()["error"]
 
     def test_upload_empty_file_accepted(self, client: FlaskClient):
         """Zero-byte files are valid uploads."""

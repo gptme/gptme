@@ -9,6 +9,7 @@ from typing import Literal, TypedDict
 
 import flask
 from typing_extensions import NotRequired
+from werkzeug.datastructures import FileStorage
 
 from ..config import ChatConfig, Config, get_project_config, load_user_config
 from ..config.models import MCP_SECRET_KEY_RE
@@ -272,6 +273,19 @@ def _is_debug_errors_enabled() -> bool:
     In production, this should be disabled (default) to prevent information leakage.
     """
     return os.environ.get("GPTME_DEBUG_ERRORS", "").lower() in ("1", "true", "yes")
+
+
+def uploaded_file_size(file: FileStorage) -> int:
+    """Size in bytes of an uploaded multipart part, without reading it.
+
+    werkzeug spools parts over 500 kB to a temp file; ``file.read()`` would load
+    the whole part into memory before any size limit could reject it.
+    """
+    stream = file.stream
+    stream.seek(0, os.SEEK_END)
+    size = stream.tell()
+    stream.seek(0)
+    return size
 
 
 def server_error(error: Exception) -> tuple[flask.Response, int]:

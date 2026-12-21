@@ -102,3 +102,27 @@ class TestAudioTranscriptionOversize:
             f"Expected 413 for oversize audio, got {resp.status_code}: {resp.get_json()}"
         )
         assert "limit" in resp.get_json().get("error", "").lower()
+
+    def test_oversize_audio_rejected_without_reading(self, client, monkeypatch):
+        """The size check must not load the part: the request cap is 256 MiB."""
+        import sys
+
+        from werkzeug.datastructures import FileStorage
+
+        def _no_read(self, *a, **kw):
+            # The test client reads FileStorage while encoding the body; only
+            # reads from the route are forbidden.
+            if sys._getframe(1).f_code.co_filename.endswith("api_v2.py"):
+                raise AssertionError("oversize audio must be rejected before read()")
+            return self.stream.read(*a, **kw)
+
+        monkeypatch.setattr(FileStorage, "read", _no_read, raising=False)
+        monkeypatch.setattr(api_v2, "_MAX_TRANSCRIPTION_AUDIO_BYTES", 16)
+        data = {"file": (io.BytesIO(b"\x00" * 64), "test.wav")}
+        resp = client.post(
+            "/api/v2/audio/transcriptions",
+            data=data,
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 413
+        assert "limit" in resp.get_json()["error"]
