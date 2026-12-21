@@ -29,7 +29,7 @@ from ..message import Message, MessageMetadata, UsageData, msgs2dicts
 from ..telemetry import record_llm_request
 from ..tools.base import ToolSpec, find_json_end, toolcall_re, truncate_tool_description
 from ..tools.native_names import canonical_tool_name, native_tool_name
-from .constants import _MIN_RESPONSE_TOKENS
+from .constants import _MIN_RESPONSE_TOKENS, parse_api_timeout
 from .models import ModelMeta, get_model
 from .request_limits import (
     bounded_attempts,
@@ -926,12 +926,7 @@ def _init_anthropic(
 
     # Get configurable API timeout (default: client's own default of 10 minutes)
     timeout_str = config.get_env("LLM_API_TIMEOUT")
-    try:
-        timeout = float(timeout_str) if timeout_str else NOT_GIVEN
-    except ValueError as parse_err:
-        raise ValueError(
-            f"Invalid LLM_API_TIMEOUT value: {timeout_str!r}. Must be a valid number."
-        ) from parse_err
+    timeout = parse_api_timeout(timeout_str, NOT_GIVEN)
 
     # LLM_PROXY_URL is the generic proxy (prefixes anthropic/ on the wire).
     # ANTHROPIC_BASE_URL is the SDK-native host override and must also work from
@@ -980,12 +975,7 @@ def _get_gptme_client() -> "Anthropic":
     api_key = get_api_key(config)
     if _anthropic_gptme is None or _anthropic_gptme_key != api_key:
         timeout_str = config.get_env("LLM_API_TIMEOUT")
-        try:
-            timeout = float(timeout_str) if timeout_str else NOT_GIVEN
-        except ValueError as parse_err:
-            raise ValueError(
-                f"Invalid LLM_API_TIMEOUT value: {timeout_str!r}. Must be a valid number."
-            ) from parse_err
+        timeout = parse_api_timeout(timeout_str, NOT_GIVEN)
 
         _anthropic_gptme = Anthropic(
             api_key=api_key,
@@ -1038,12 +1028,7 @@ def _chat_timeout() -> float:
     timeout_str = config.get_env("LLM_API_TIMEOUT")
     if not timeout_str:
         return 600.0
-    try:
-        return float(timeout_str)
-    except ValueError as exc:
-        raise ValueError(
-            f"Invalid LLM_API_TIMEOUT value: {timeout_str!r}. Must be a valid number."
-        ) from exc
+    return parse_api_timeout(timeout_str, 600.0)
 
 
 def _compaction_betas_kwargs(messages: list[Message]) -> dict[str, Any]:

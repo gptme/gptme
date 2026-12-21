@@ -1746,6 +1746,22 @@ def test_chat_uses_configured_timeout():
     assert mock_client.messages.create.call_args.kwargs["timeout"] == 300.0
 
 
+@pytest.mark.parametrize("value", ["0", "-1", "nan"])
+def test_chat_timeout_rejects_non_positive_or_nan(value):
+    """LLM_API_TIMEOUT=0 made every request time out at once and retry like a
+    hang; -1/nan failed late in httpx. _chat_timeout() names the setting."""
+    from unittest.mock import patch
+
+    import gptme.llm.llm_anthropic as llm_anthropic
+
+    with patch("gptme.config.get_config") as mock_get_config:
+        mock_get_config.return_value.get_env.side_effect = lambda key, *args: (
+            value if key == "LLM_API_TIMEOUT" else None
+        )
+        with pytest.raises(ValueError, match="Invalid LLM_API_TIMEOUT"):
+            llm_anthropic._chat_timeout()
+
+
 def test_chat_large_max_tokens_bypasses_sdk_streaming_check():
     """Regression: a real SDK client with the default timeout must accept a
     non-streaming chat() call with a 64k max_tokens budget.
