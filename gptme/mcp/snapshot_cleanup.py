@@ -95,7 +95,8 @@ def find_conversation_configs(roots: Iterable[Path]) -> list[Path]:
     A root is either a conversation directory (holds ``config.toml``) or a
     directory of them. Nothing is searched deeper than one level. Symlinked
     ``config.toml`` files *and* symlinked child directories are skipped, so a
-    link cannot redirect a write outside the selected roots.
+    link cannot redirect a write outside the selected roots. A root the caller
+    names is resolved as given (it may itself be a link).
     """
     found: list[Path] = []
     seen: set[Path] = set()

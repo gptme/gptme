@@ -691,9 +691,10 @@ changed or been removed. A stored credential cannot be told apart from an
 intentional one, so decide those yourself.
 
 Running it again changes nothing. A file that is edited while the command runs is
-skipped, not overwritten. Symlinked conversation directories and ``config.toml``
-files are skipped so a link cannot redirect a write outside the directories you
-named. The command exits non-zero when a planned write fails or a file changed
+skipped, not overwritten. A symlinked conversation subdirectory or
+``config.toml`` inside a named directory is skipped, so a link cannot redirect a
+write outside the directories you named; a directory you name yourself is
+resolved as given. The command exits non-zero when a planned write fails or a file changed
 during the run, so a cleanup script does not report success while credentials
 remain. Stop gptme first, and pause any tool that syncs the directory: an older
 synced copy can bring the removed values back, and removing a row changes which

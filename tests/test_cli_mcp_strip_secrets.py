@@ -360,4 +360,5 @@ def test_missing_user_config_fails_without_creating_it(
     result = _run(str(tmp_path / "logs"))
 
     assert result.exit_code != 0
+    assert "User config" in result.output
     assert not missing.exists()
