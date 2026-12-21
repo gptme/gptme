@@ -262,11 +262,16 @@ def get_cached_metas(
 
 def put_cached_metas(
     logs_dir: Path,
-    records: list[tuple[Path, os.stat_result, ConversationMeta]],
+    records: list[tuple[str, ConversationMeta]],
     *,
     detail: bool,
 ) -> None:
-    """Batch-upsert ConversationMeta entries in one transaction."""
+    """Batch-upsert ``(signature, meta)`` rows in one transaction.
+
+    Each signature must come from :func:`meta_signature` taken *before* the
+    metadata was read, so a file changed mid-listing leaves a row that no
+    longer validates instead of fresh-looking stale content.
+    """
     if not records:
         return
     conn = _open_db()
@@ -275,8 +280,8 @@ def put_cached_metas(
     logs_key = str(logs_dir.resolve())
     detail_int = 1 if detail else 0
     rows = []
-    for conv_fn, conv_stat, meta in records:
-        sig = meta_signature(conv_fn.parent, conv_stat, detail=detail)
+    cutoff = time.time_ns() - _RACY_WINDOW_NS
+    for sig, meta in records:
         if _is_racily_clean(sig):
             continue
         ag_mtime = (
@@ -284,6 +289,8 @@ def put_cached_metas(
             if meta.agent_path
             else 0
         )
+        if ag_mtime > cutoff:
+            continue
         rows.append(
             (
                 logs_key,
@@ -407,7 +414,10 @@ def iter_search_candidates(
 
         workers = min(8, os.cpu_count() or 4)
 
-        def _check(item: tuple[Path, os.stat_result]) -> bool:
+        def _check(item: tuple[Path, os.stat_result]) -> bool | None:
+            # None: not examined because the deadline passed first.
+            if deadline is not None and time.monotonic() >= deadline:
+                return None
             return _file_matches_query(
                 item[0],
                 use_raw_prefilter=use_raw_prefilter,
@@ -424,6 +434,12 @@ def iter_search_candidates(
                 batch = scanned[start : start + _PARALLEL_SEARCH_BATCH]
                 matches = list(executor.map(_check, batch))
                 for (conv_fn, st), is_match in zip(batch, matches, strict=True):
+                    if is_match is None or (
+                        deadline is not None and time.monotonic() >= deadline
+                    ):
+                        if progress is not None:
+                            progress["timed_out"] = True
+                        return
                     examined += 1
                     if is_match:
                         yield conv_fn, st

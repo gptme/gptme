@@ -1121,3 +1121,75 @@ def test_raw_prefilter_skipped_for_letters_non_ascii_lowercases_to() -> None:
     assert conv_index.can_use_raw_bytes_prefilter("abc")
     assert not conv_index.can_use_raw_bytes_prefilter("kelvin")
     assert not conv_index.can_use_raw_bytes_prefilter("Ink")
+
+
+def test_conv_index_row_does_not_outlive_an_edit_made_while_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rename landing while metadata is built must not be cached as current."""
+    import os
+
+    from gptme.logmanager import conv_index
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    monkeypatch.setattr("gptme.logmanager.conversations.get_logs_dir", lambda: logs_dir)
+    monkeypatch.setattr(conv_index, "_trusted_cache_base", str(tmp_path / "cache"))
+    monkeypatch.setenv("GPTME_CONVERSATIONS_INDEX", "1")
+    msgs = [{"role": "user", "content": "hi", "timestamp": "2026-01-01T00:00:00Z"}]
+    conv_dir = _make_conversation(logs_dir, "conv", msgs)
+    cfg = conv_dir / "config.toml"
+    cfg.write_text('[chat]\nname = "Old"\n', encoding="utf-8")
+    _settle(conv_dir)
+
+    real = conversations_mod._meta_from_file
+
+    def rename_during_read(conv_fn: Path, **kwargs):
+        meta = real(conv_fn, **kwargs)
+        cfg.write_text('[chat]\nname = "New name"\n', encoding="utf-8")
+        st = cfg.stat()
+        os.utime(cfg, ns=(st.st_atime_ns, st.st_mtime_ns - 10_000_000_000))
+        return meta
+
+    monkeypatch.setattr(conversations_mod, "_meta_from_file", rename_during_read)
+    assert list_conversations(10, detail=False)[0].name == "Old"
+    monkeypatch.setattr(conversations_mod, "_meta_from_file", real)
+    assert list_conversations(10, detail=False)[0].name == "New name"
+
+
+def test_search_candidates_stop_within_a_parallel_batch_at_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deadline is honoured per file, not once per 128-file batch."""
+    import os
+    import threading
+
+    from gptme.logmanager import conv_index
+
+    clock = {"now": 0.0}
+    calls = {"n": 0}
+    lock = threading.Lock()
+
+    def fake_match(conv_fn, **kwargs):
+        with lock:
+            calls["n"] += 1
+            if calls["n"] >= 40:
+                clock["now"] = 100.0
+        return True
+
+    monkeypatch.setattr(conv_index, "_file_matches_query", fake_match)
+    monkeypatch.setattr(conv_index.time, "monotonic", lambda: clock["now"])
+    st = os.stat(__file__)
+    scanned = [(Path(f"/nonexistent/{i}/conversation.jsonl"), st) for i in range(160)]
+    progress: dict[str, int | bool] = {}
+    hits = list(
+        conv_index.iter_search_candidates(
+            "abc",
+            scanned,
+            logs_dir=Path("/nonexistent"),
+            deadline=50.0,
+            progress=progress,
+        )
+    )
+    assert progress["timed_out"] is True
+    assert len(hits) < 40 + 16, len(hits)

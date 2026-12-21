@@ -234,13 +234,14 @@ def chats_search(
                 for conv_fn, st, matching in raw_hits:
                     conv = cached.get(conv_fn.parent.name)
                     if conv is None:
+                        sig = conv_index.meta_signature(conv_fn.parent, st, detail=True)
                         try:
                             conv = conv_mod._meta_from_file(
                                 conv_fn, detail=True, conv_stat=st
                             )
                         except OSError:
                             continue
-                        missing_records.append((conv_fn, st, conv))
+                        missing_records.append((sig, conv))
                     entry = _conv_to_dict(conv)
                     entry["matches"] = len(matching)
                     entry["snippets"] = [

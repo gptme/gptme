@@ -827,7 +827,7 @@ def _iter_metas_with_cache(
     metadata it consumed. Unreadable entries are skipped, never cut the page.
     """
     batch_size = 64
-    pending: list[tuple[Path, os.stat_result, ConversationMeta]] = []
+    pending: list[tuple[str, ConversationMeta]] = []
     try:
         idx = 0
         while idx < len(scanned):
@@ -838,10 +838,11 @@ def _iter_metas_with_cache(
             for conv_fn, st in batch:
                 meta = cached.get(conv_fn.parent.name)
                 if meta is None:
+                    sig = conv_index.meta_signature(conv_fn.parent, st, detail=detail)
                     meta = _read_meta_or_skip(conv_fn, detail=detail, conv_stat=st)
                     if meta is None:
                         continue
-                    pending.append((conv_fn, st, meta))
+                    pending.append((sig, meta))
                 yield meta
             if len(pending) >= 256:
                 conv_index.put_cached_metas(logs_dir, pending, detail=detail)
