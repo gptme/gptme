@@ -226,6 +226,43 @@ _URL_PATTERN = re.compile(r'https?://[^\s<>"\')]+')
 _BARE_FILENAME_PATTERN = re.compile(
     r"(?<![A-Za-z0-9_./~\\-])[A-Za-z0-9_-]{2,120}(?:\.[A-Za-z0-9_-]{1,40}){0,3}\.[A-Za-z][A-Za-z0-9]{0,9}(?![A-Za-z0-9_/\\(-]|\.[A-Za-z0-9_-])"
 )
+# Well-known files without an extension. They are concrete files (unlike a
+# bare working directory) so reads of an actively edited Makefile or
+# Dockerfile stay protected.
+_EXTENSIONLESS_FILENAMES: frozenset[str] = frozenset(
+    {
+        "Makefile",
+        "GNUmakefile",
+        "Dockerfile",
+        "Containerfile",
+        "Justfile",
+        "justfile",
+        "Procfile",
+        "Gemfile",
+        "Rakefile",
+        "Vagrantfile",
+        "Jenkinsfile",
+        "Brewfile",
+        "LICENSE",
+        "CODEOWNERS",
+        ".env",
+        ".envrc",
+        ".gitignore",
+        ".gitattributes",
+        ".dockerignore",
+        ".editorconfig",
+        ".bashrc",
+        ".zshrc",
+        ".profile",
+    }
+)
+_EXTENSIONLESS_FILENAME_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_./~\\-])((?:[A-Za-z0-9_.~-]+/)*(?:"
+    + "|".join(
+        re.escape(n) for n in sorted(_EXTENSIONLESS_FILENAMES, key=len, reverse=True)
+    )
+    + r"))(?![A-Za-z0-9_/\\-]|\.[A-Za-z0-9_-])"
+)
 _KNOWN_FILE_EXTENSIONS: frozenset[str] = frozenset(
     {
         # Code
@@ -755,7 +792,7 @@ _FENCED_FILE_READ_RE = re.compile(
     r"([^\s`\n]+\.[A-Za-z][A-Za-z0-9]{0,9})\n"
 )
 _WRITE_CONFIRM_RE = re.compile(
-    r"^(?:Saved to |Patched file |Patch successfully applied to |Appended to |Created file )([^\s`\n:]+)",
+    r"^(?:Saved to |Patched file |Patch successfully applied to |Appended to |Created file )`?([^\s`\n:]+)",
     re.MULTILINE,
 )
 _TOOL_WRITE_CALL_RE = re.compile(r"```(?:save|patch|append)\s+([^\s`\n]+)")
@@ -767,6 +804,8 @@ _STRUCTURED_READ_CALL_RE = re.compile(
     r"@read\([^)]*\):\s*\{[^}]*\"(?:path|filename)\"\s*:\s*\"([^\"]+)\""
 )
 _PATCH_FAILED_RE = re.compile(r"Patch failed\b", re.IGNORECASE)
+# A command that changes the persistent shell's working directory.
+_CWD_CHANGE_RE = re.compile(r"(?:^|[;&|(]\s*)(?:cd|pushd|popd)(?:\s|$)")
 _SHELL_PIPE_OR_CHAIN_RE = re.compile(r"[|;&]")
 _HAS_FILE_EXT_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,9}$")
 
@@ -983,12 +1022,18 @@ def _extract_file_paths(content: str) -> set[str]:
         for p in _RELATIVE_FILE_PATH_PATTERN.findall(cleaned)
         if ".." not in p
     }
+    bare_paths |= {
+        p for p in _EXTENSIONLESS_FILENAME_PATTERN.findall(cleaned) if ".." not in p
+    }
     return abs_paths | rel_paths | bare_paths
 
 
 def _is_concrete_file_path(path: str) -> bool:
-    """True when ``path`` refers to a concrete file (has a known extension),
-    not a bare working directory like ``~/Programming/gptme`` or a binary."""
+    """True when ``path`` refers to a concrete file (has a known extension or
+    is a well-known extensionless file like ``Makefile``), not a bare working
+    directory like ``~/Programming/gptme`` or a binary."""
+    if _path_basename(path.rstrip("/")) in _EXTENSIONLESS_FILENAMES:
+        return True
     m = _HAS_FILE_EXT_RE.search(path)
     if not m:
         return False
@@ -1063,9 +1108,9 @@ def _paths_refer_to_same_file(
 
     Prevents cross-directory supersession (e.g. ``pkg_a/models.py`` vs
     ``pkg_b/models.py``), while still matching exact paths, absolute-vs-relative
-    suffix matches (``/repo/src/worker.py`` vs ``src/worker.py``), and
-    unambiguous bare-basename matches when at most one directory-qualified path
-    in the log shares that basename.
+    suffix matches (``/repo/src/worker.py`` vs ``src/worker.py``), and a bare
+    basename against an absolute path when that is the only directory-qualified
+    path in the log sharing the basename.
     """
     if not path_a or not path_b:
         return False
@@ -1078,6 +1123,13 @@ def _paths_refer_to_same_file(
     base_a = _path_basename(path_a)
     base_b = _path_basename(path_b)
     if base_a != base_b or base_a.lower() in _AMBIGUOUS_BASENAMES:
+        return False
+    # One side is a bare basename. Resolved against the same working directory,
+    # ``models.py`` and ``pkg_b/models.py`` are different files, and the shell
+    # may have changed directory in between, so only an absolute/home path can
+    # match a bare basename (and only when it is the sole qualified path seen).
+    qualified = path_a if has_dir_a else path_b
+    if not qualified.startswith(("/", "~")):
         return False
     return len(dir_paths_by_base.get(base_a, ())) <= 1
 
@@ -1197,6 +1249,9 @@ class _LogScoringContext:
     dir_paths_by_base: dict[str, set[str]]
     # Highest message index where a repeatable command was executed.
     last_cmd_idx: dict[str, int]
+    # Supersession key of the repeatable command run at each message index.
+    # Keys of cwd-dependent commands carry the working-directory epoch.
+    cmd_key_by_idx: dict[int, str]
 
 
 def _record_dir_path(clean: str, dir_paths_by_base: dict[str, set[str]]) -> None:
@@ -1237,6 +1292,12 @@ def build_log_scoring_context(log: list[Message]) -> _LogScoringContext:
     writes_by_base: dict[str, dict[str, int]] = {}
     dir_paths_by_base: dict[str, set[str]] = {}
     last_cmd_idx: dict[str, int] = {}
+    cmd_key_by_idx: dict[int, str] = {}
+    # gptme's shell is persistent: a ``cd`` in one call changes where later
+    # calls run, so the same command text before and after it is not the same
+    # check. Bump an epoch on every directory change and key cwd-dependent
+    # commands by it.
+    cwd_epoch = 0
 
     for i, m in enumerate(log):
         if m.role in ("user", "assistant"):
@@ -1257,7 +1318,7 @@ def build_log_scoring_context(log: list[Message]) -> _LogScoringContext:
                         last_ref_idx[k] = i
             continue
 
-        prev = log[i - 1] if i > 0 else None
+        prev = _previous_visible(log, i)
         # System / tool output message: extract structured read/write/command metadata
         # from the header only (O(1) per message instead of scanning 50KB bodies).
         read_paths, is_full_read = _extract_read_subject_paths(m, prev)
@@ -1283,7 +1344,12 @@ def build_log_scoring_context(log: list[Message]) -> _LogScoringContext:
         if cmd:
             cmd_key = _normalize_command_key(cmd)
             if cmd_key:
+                if not cmd_key.startswith(("cd /", "cd ~")):
+                    cmd_key = f"{cwd_epoch}:{cmd_key}"
                 last_cmd_idx[cmd_key] = i
+                cmd_key_by_idx[i] = cmd_key
+            if _CWD_CHANGE_RE.search(cmd):
+                cwd_epoch += 1
 
     return _LogScoringContext(
         log_length=log_length,
@@ -1292,7 +1358,21 @@ def build_log_scoring_context(log: list[Message]) -> _LogScoringContext:
         writes_by_base=writes_by_base,
         dir_paths_by_base=dir_paths_by_base,
         last_cmd_idx=last_cmd_idx,
+        cmd_key_by_idx=cmd_key_by_idx,
     )
+
+
+def _previous_visible(log: list[Message], idx: int) -> Message | None:
+    """The message before ``idx``, skipping UI-only notices between call and result."""
+    return next((log[i] for i in range(idx - 1, -1, -1) if not log[i].ui_only), None)
+
+
+def _head_and_tail(content: str) -> str:
+    """Bounded scan window: shell output names its artifacts at either end
+    (``Wrote report to ...``, a traceback's last frame)."""
+    if len(content) <= 2 * _HEADER_SCAN_CHARS:
+        return content
+    return content[:_HEADER_SCAN_CHARS] + "\n" + content[-_HEADER_SCAN_CHARS:]
 
 
 def _has_recent_ref(paths: set[str], idx: int, ctx: _LogScoringContext) -> bool:
@@ -1349,7 +1429,7 @@ def score_tool_output_relevance(
     if distance_from_end < _PRUNE_MIN_AGE:
         return 5.0  # too recent — always keep
 
-    prev = log[idx - 1] if idx > 0 else None
+    prev = _previous_visible(log, idx)
     age_score = 0.0 - min(distance_from_end * 0.15, 2.0)
 
     # 1. Superseded file read: same file was later fully re-read or modified.
@@ -1362,19 +1442,23 @@ def score_tool_output_relevance(
         ):
             return age_score
 
-    # 2. Superseded repeatable shell command (e.g. git status/diff, pytest, lint, exact sed).
-    cmd = _extract_ran_command(msg.content[:1200])
-    if cmd:
-        cmd_key = _normalize_command_key(cmd)
-        if cmd_key and ctx.last_cmd_idx.get(cmd_key, -1) > idx:
-            return age_score
+    # 2. Superseded repeatable shell command (e.g. git status/diff, pytest, lint,
+    #    exact sed) run again later from the same working directory.
+    cmd_key = ctx.cmd_key_by_idx.get(idx)
+    if cmd_key and ctx.last_cmd_idx.get(cmd_key, -1) > idx:
+        return age_score
 
     # 3. Resolved Patch failed error: target file was subsequently patched/saved.
     head = msg.content[:400]
-    if _PATCH_FAILED_RE.search(head):
-        failed_targets: set[str] = set()
-        failed_targets |= {
-            p for p in _extract_file_paths(head) if _is_concrete_file_path(p)
+    patch_failed = _PATCH_FAILED_RE.search(head)
+    if patch_failed:
+        # Only the failure line names the target; the dump after it is the
+        # file's own contents, whose imports/paths are unrelated files.
+        line_start = head.rfind("\n", 0, patch_failed.start()) + 1
+        line_end = head.find("\n", patch_failed.end())
+        failure_line = head[line_start : line_end if line_end != -1 else None]
+        failed_targets: set[str] = {
+            p for p in _extract_file_paths(failure_line) if _is_concrete_file_path(p)
         }
         if not failed_targets and prev is not None and prev.role == "assistant":
             prev_targets: set[str] = set()
@@ -1398,7 +1482,7 @@ def score_tool_output_relevance(
             return 5.0
         err_paths = {
             p
-            for p in _extract_file_paths(msg.content[:_HEADER_SCAN_CHARS])
+            for p in _extract_file_paths(_head_and_tail(msg.content))
             if _is_concrete_file_path(p)
         }
         unmodified_err_paths = {
@@ -1426,7 +1510,7 @@ def score_tool_output_relevance(
     if distance_from_end < _SNAPSHOT_MAX_AGE:
         header_paths = {
             p
-            for p in _extract_file_paths(msg.content[:_HEADER_SCAN_CHARS])
+            for p in _extract_file_paths(_head_and_tail(msg.content))
             if _is_concrete_file_path(p)
         }
         if header_paths and _has_recent_ref(header_paths, idx, ctx):

@@ -658,7 +658,6 @@ class TestPhase0SupersessionAndRecency:
         assert score_tool_output_relevance(err, 0, [err, fix, *gap, active_ref]) < 1.0
 
     def test_precomputed_context_matches_direct_scoring_and_structured_tool_guard(self):
-        from gptme.tools.autocompact.engine import _is_tool_output
         from gptme.tools.autocompact.scoring import (
             build_log_scoring_context,
             score_tool_output_relevance,
@@ -680,9 +679,16 @@ class TestPhase0SupersessionAndRecency:
             ) == score_tool_output_relevance(m, i, log, _ctx=ctx)
         # Superseded read_res drops
         assert score_tool_output_relevance(read_res, 1, log, _ctx=ctx) < 1.0
-        # Fast guard in _is_tool_output must reject plain assistant prose (no ```/< /@)
+
+    def test_is_tool_output_guard_rejects_prose_before_tool_detection(
+        self, monkeypatch
+    ):
+        from gptme.tools.autocompact import engine
+
+        # The detector would say "tool use"; only the fast guard can reject.
+        monkeypatch.setattr(engine, "message_contains_tool_use", lambda msg: True)
         plain_assistant = _msg("assistant", "Just a plain response with no tools.")
-        assert not _is_tool_output(
+        assert not engine._is_tool_output(
             _msg("system", "system instruction"), plain_assistant
         )
 
@@ -781,3 +787,94 @@ class TestPhase0SupersessionAndRecency:
 
         # pytest in repoB must NOT supersede failing pytest in repoA
         assert score_tool_output_relevance(fail_repo_a, 0, log) == 5.0
+
+
+class TestPhase0ReviewFollowups:
+    """Regressions for the second review round on gptme/gptme#5944."""
+
+    def test_extensionless_well_known_file_read_is_protected(self):
+        from gptme.tools.autocompact.scoring import (
+            _extract_file_paths,
+            _is_concrete_file_path,
+            score_tool_output_relevance,
+        )
+
+        for text, path in [
+            ("cat Makefile", "Makefile"),
+            ("fix the Makefile.", "Makefile"),
+            ("cat docker/Dockerfile", "docker/Dockerfile"),
+            ("cat .env", ".env"),
+        ]:
+            assert path in _extract_file_paths(text)
+            assert _is_concrete_file_path(path)
+        # Not a well-known name, not a directory
+        assert _extract_file_paths("MyMakefile Makefile.am bin/run") == set()
+
+        body = "\n".join(f"\t$(CC) -o target{i} src{i}.c" for i in range(200))
+        read = _tool(f"Ran command: `cat Makefile`\n\n```stdout\n{body}\n```")
+        log = [
+            read,
+            *[_msg("user", f"step {i}") for i in range(4)],
+            _msg("assistant", "Now fix the Makefile target"),
+        ]
+        assert score_tool_output_relevance(read, 0, log) == 5.0
+
+    def test_command_supersession_respects_persistent_shell_cd(self):
+        from gptme.tools.autocompact.scoring import score_tool_output_relevance
+
+        fail_a = _tool("Ran command: `pytest`\nReturn code: 1\n```stdout\nFAILED\n```")
+        cd_b = _tool("Ran command: `cd ../repoB`\n")
+        pass_b = _tool("Ran command: `pytest`\n```stdout\n1 passed\n```")
+        padding = [_msg("user", f"step {i}") for i in range(4)]
+
+        # A separate cd call in between: the later pytest ran elsewhere.
+        assert (
+            score_tool_output_relevance(fail_a, 0, [fail_a, cd_b, pass_b, *padding])
+            == 5.0
+        )
+        # Same directory: the later run supersedes.
+        assert score_tool_output_relevance(fail_a, 0, [fail_a, pass_b, *padding]) < 1.0
+        # An absolute inline cd names its directory, so it still supersedes
+        # across an unrelated directory change.
+        abs_fail = _tool(
+            "Ran command: `cd ~/repoA && pytest`\nReturn code: 1\n```stdout\nFAILED\n```"
+        )
+        abs_pass = _tool(
+            "Ran command: `cd ~/repoA && pytest`\n```stdout\n1 passed\n```"
+        )
+        log = [abs_fail, cd_b, abs_pass, *padding]
+        assert score_tool_output_relevance(abs_fail, 0, log) < 1.0
+
+    def test_bare_basename_not_superseded_by_relative_qualified_path(self):
+        from gptme.tools.autocompact.scoring import score_tool_output_relevance
+
+        cd_a = _tool("Ran command: `cd pkg_a`\n")
+        read_bare = _tool(
+            "Ran command: `cat models.py`\n\n```stdout\nclass A: pass\n```"
+        )
+        read_b = _tool(
+            "Ran command: `cat pkg_b/models.py`\n\n```stdout\nclass B: pass\n```"
+        )
+        padding = [_msg("user", f"step {i}") for i in range(4)]
+        log = [cd_a, read_bare, read_b, *padding, _msg("user", "Check models.py")]
+        assert score_tool_output_relevance(read_bare, 1, log) == 5.0
+
+    def test_patch_failed_target_ignores_paths_in_dumped_contents(self):
+        from gptme.tools.autocompact.scoring import score_tool_output_relevance
+
+        patch_call = _msg("assistant", "```patch src/app.ts\n...\n```")
+        patch_fail = _tool(
+            "Error during execution: Patch failed: original chunk not found in file\n"
+            "Here are the actual file contents:\n```original\n"
+            "import x from './utils/helpers.ts'\n```"
+        )
+        save_helpers = _tool("Saved to src/utils/helpers.ts")
+        patch_ok = _tool("Patch successfully applied to `src/app.ts`")
+        padding = [_msg("user", f"step {i}") for i in range(4)]
+
+        # Saving the unrelated imported file does not resolve the failure.
+        log = [patch_call, patch_fail, save_helpers, *padding]
+        assert score_tool_output_relevance(patch_fail, 1, log) == 5.0
+        # Patching the real target (backticked confirmation) does.
+        log = [patch_call, patch_fail, patch_ok, *padding]
+        assert score_tool_output_relevance(patch_fail, 1, log) < 1.0
