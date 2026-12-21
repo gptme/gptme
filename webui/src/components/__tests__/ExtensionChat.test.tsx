@@ -623,10 +623,17 @@ it.each(['generating', 'approval', 'running tool'])(
       screen.getByText('Error: Another panel took over this conversation stream')
     ).toBeInTheDocument();
     expect(screen.queryByRole('group')).not.toBeInTheDocument();
-    expect(screen.getByRole('textbox')).toBeEnabled();
+    expect(screen.getByRole('textbox')).toBeDisabled();
     await send('next turn');
+    expect(portPosted).toEqual([]);
+    // Losing ownership must not trap navigation or let us submit into ongoing work.
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: 'New conversation' }))
+    );
+    expect(screen.getByRole('textbox')).toBeEnabled();
+    await send('new conversation');
     expect(portPosted).toEqual([
-      expect.objectContaining({ type: 'SEND_AND_STEP', content: 'next turn' }),
+      expect.objectContaining({ type: 'SEND_AND_STEP', content: 'new conversation' }),
     ]);
   }
 );
@@ -666,3 +673,44 @@ it.each(['new', 'history'])(
     expect(sent.filter((m) => m.type === 'CANCEL')).toEqual([]);
   }
 );
+
+it('keeps Send locked after a rejected restore until an explicit idle re-attach', async () => {
+  Object.assign(chrome.runtime, {
+    sendMessage: async (msg: Record<string, unknown>) => {
+      sent.push(msg);
+      if (msg.type === 'GET_SELECTION') return { lastConversationId: 'c1' };
+      if (msg.type === 'LOAD_CONV') return { ok: true, conversation: { id: 'c1', log: [] } };
+      if (msg.type === 'LIST_CONVS')
+        return { ok: true, conversations: [{ id: 'c1', name: 'Saved' }] };
+      return { ok: true };
+    },
+  });
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  expect(portPosted.at(-1)).toMatchObject({ type: 'ATTACH', convId: 'c1' });
+  await worker({
+    type: 'ERROR',
+    convId: 'c1',
+    terminal: true,
+    error: 'Another panel already owns this conversation stream',
+  });
+  expect(screen.getByRole('textbox')).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+  portPosted.length = 0;
+  await send('must not interleave');
+  expect(portPosted).toEqual([]);
+  await act(async () =>
+    fireEvent.change(screen.getByRole('combobox', { name: 'Conversation history' }), {
+      target: { value: 'c1' },
+    })
+  );
+  expect(portPosted.at(-1)).toMatchObject({ type: 'ATTACH', convId: 'c1' });
+  await worker({
+    type: 'SNAPSHOT',
+    convId: 'c1',
+    generating: false,
+    pendingTools: [],
+    runningTools: [],
+  });
+  expect(screen.getByRole('textbox')).toBeEnabled();
+});

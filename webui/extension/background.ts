@@ -358,13 +358,50 @@ chrome.runtime.onConnect.addListener((port) => {
         // then subscribe BEFORE step so early tokens aren't missed.
         stopActiveStream(currentConvId, port);
 
+        let stepComplete = false;
+        let generating = !attach;
+        let pendingTools = new Set<string>();
+        let executingTools = new Set<string>();
+        const stopIfIdle = () => {
+          if (
+            stepComplete &&
+            !generating &&
+            pendingTools.size === 0 &&
+            executingTools.size === 0 &&
+            activeStreams.get(currentConvId)?.port === port
+          ) {
+            stopActiveStream(currentConvId);
+          }
+        };
         const stream = cl.subscribeEvents(
           currentConvId,
           (event) => {
+            // A completed step can still be waiting on tools. Release ownership
+            // only once the turn is idle, including tool-state updates after it.
+            if (event.type === 'started') {
+              generating = true;
+              stepComplete = false;
+            } else if (event.type === 'step_complete') {
+              generating = false;
+              stepComplete = true;
+            } else if (event.type === 'tool_pending') {
+              pendingTools.add(event.tool.toolId);
+            } else if (event.type === 'tool_running') {
+              pendingTools.delete(event.toolId);
+              executingTools.add(event.toolId);
+            } else if (event.type === 'tool_complete') {
+              executingTools.delete(event.toolId);
+            } else if (event.type === 'tool_state') {
+              generating = event.generating;
+              pendingTools = new Set(event.pendingTools.map((tool) => tool.toolId));
+              executingTools = new Set(event.executingTools);
+            }
             if (!postToPort(port, { ...toPortMessage(event), convId: currentConvId })) {
               stopActiveStream(currentConvId);
             } else if (event.type === 'error') {
               stopActiveStream(currentConvId);
+            } else if (event.type === 'step_complete' || event.type === 'tool_state') {
+              stopIfIdle();
             }
           },
           (error) => {
@@ -373,19 +410,22 @@ chrome.runtime.onConnect.addListener((port) => {
             postToPort(port, { type: 'ERROR', convId: currentConvId, error });
           },
           (connectedEvent) => {
+            pendingTools = new Set(connectedEvent.pendingTools.map((tool) => tool.toolId));
+            executingTools = new Set(connectedEvent.executingTools);
             if (!attach) return;
-            const { pendingTools, generating, executingTools } = connectedEvent;
-            const working = generating || executingTools.length > 0;
+            generating = connectedEvent.generating;
+            stepComplete = true;
+            const working = generating || executingTools.size > 0;
             // One snapshot so a re-attach can drop stale cards if the server is idle,
             // and keep the stream when a generation or tool is still running.
             postToPort(port, {
               type: 'SNAPSHOT',
               convId: currentConvId,
-              pendingTools,
-              runningTools: executingTools,
+              pendingTools: connectedEvent.pendingTools,
+              runningTools: connectedEvent.executingTools,
               generating,
             });
-            if (!(working || pendingTools.length > 0)) {
+            if (!(working || pendingTools.size > 0)) {
               if (activeStreams.get(currentConvId)?.port === port) stopActiveStream(currentConvId);
             }
           }

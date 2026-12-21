@@ -358,3 +358,56 @@ it.each(['displaced', 'passive attach'])('ignores CANCEL from a %s non-owner', a
     expect.objectContaining({ url: expect.stringMatching(/\/step$/), body: { session_id: 's2' } })
   );
 });
+
+it('lets another panel attach after a send finishes idle', async () => {
+  const a = panel();
+  a.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'first' });
+  await tick();
+  emit({ type: 'connected', session_id: 's1' });
+  emit({ type: 'generation_complete', message: { content: 'done' } });
+  emit({ type: 'step_complete' });
+  await tick();
+  const b = panel();
+  b.send({ type: 'ATTACH', convId: 'c1' });
+  await tick();
+  expect(requests.filter((r) => r.url.endsWith('/events'))).toHaveLength(2);
+  emit({ type: 'connected', session_id: 's2', generating: false, pending_tools: [] });
+  await tick();
+  expect(b.posted).toEqual([
+    expect.objectContaining({ type: 'SNAPSHOT', generating: false, pendingTools: [] }),
+  ]);
+  expect(a.posted.some((m) => m.type === 'ERROR')).toBe(false);
+  expect(requests.filter((r) => r.url.endsWith('/step'))).toHaveLength(1);
+});
+
+it.each(['pending', 'executing'])(
+  'keeps the owner across step_complete with a %s tool',
+  async (kind) => {
+    const a = panel();
+    a.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'run it' });
+    await tick();
+    emit({ type: 'connected', session_id: 's1' });
+    emit({ type: 'tool_pending', tool_id: 't1', auto_confirm: kind === 'executing' });
+    emit({ type: 'step_complete' });
+    await tick();
+    const b = panel();
+    b.send({ type: 'ATTACH', convId: 'c1' });
+    await tick();
+    expect(b.posted).toEqual([expect.objectContaining({ type: 'ERROR', terminal: true })]);
+    emit({ type: 'tool_state', generating: false, pending_tools: [], executing_tools: [] });
+    await tick();
+    b.send({ type: 'ATTACH', convId: 'c1' });
+    await tick();
+    expect(requests.filter((r) => r.url.endsWith('/events'))).toHaveLength(2);
+    emit({
+      type: 'connected',
+      session_id: 's2',
+      pending_tools: [{ tool_id: 'left', tooluse: { tool: 'save' } }],
+    });
+    await tick();
+    expect(b.posted.at(-1)).toMatchObject({
+      type: 'SNAPSHOT',
+      pendingTools: [{ toolId: 'left', title: 'save', body: '' }],
+    });
+  }
+);

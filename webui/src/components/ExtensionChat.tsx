@@ -64,7 +64,7 @@ type Action =
   | { type: 'STREAM_TOKEN'; token: string }
   | { type: 'STREAM_REPLY'; content: string }
   | { type: 'STEP_COMPLETE' }
-  | { type: 'STREAM_ERROR'; error: string }
+  | { type: 'STREAM_ERROR'; error: string; ownershipLost?: boolean }
   | { type: 'STREAM_LOST'; error: string; final: boolean }
   | { type: 'TOOL_PENDING'; tool: PendingToolCall }
   | { type: 'TOOL_RUNNING'; toolId: string }
@@ -92,6 +92,8 @@ type Action =
 interface State {
   msgs: Message[];
   stream: StreamState;
+  /** Another panel owns this conversation; reload explicitly before sending. */
+  ownershipLost: boolean;
   pendingTools: PendingTool[];
   /** Approved or auto-approved calls that have not finished. */
   runningTools: string[];
@@ -116,6 +118,7 @@ function makeConvId(): string {
 const INIT: State = {
   msgs: [],
   stream: { generating: false, buffer: '' },
+  ownershipLost: false,
   pendingTools: [],
   runningTools: [],
   serverGenerating: false,
@@ -150,6 +153,7 @@ function reducer(state: State, action: Action): State {
       return {
         ...state,
         convId: action.convId,
+        ownershipLost: state.ownershipLost && state.convId === action.convId,
         msgs: action.msgs,
         stream: { generating: false, buffer: '' },
         pendingTools: [],
@@ -162,6 +166,7 @@ function reducer(state: State, action: Action): State {
       return {
         ...state,
         convId: action.convId,
+        ownershipLost: false,
         msgs: [],
         stream: { generating: false, buffer: '' },
         pendingTools: [],
@@ -227,6 +232,7 @@ function reducer(state: State, action: Action): State {
     case 'STREAM_ERROR':
       return {
         ...state,
+        ownershipLost: state.ownershipLost || action.ownershipLost === true,
         msgs: [...state.msgs, { role: 'system', content: `Error: ${action.error}` }],
         stream: { generating: false, buffer: '' },
         pendingTools: [],
@@ -277,6 +283,7 @@ function reducer(state: State, action: Action): State {
       return {
         ...state,
         msgs: committed,
+        ownershipLost: false,
         runningTools: action.runningTools,
         serverGenerating: action.generating,
         stream: action.generating
@@ -557,7 +564,11 @@ export default function ExtensionChat() {
           if (msg.terminal === true) {
             // Ownership moved deliberately; recovering would steal the stream back.
             recoveringRef.current = false;
-            dispatch({ type: 'STREAM_ERROR', error: String(msg.error ?? 'send failed') });
+            dispatch({
+              type: 'STREAM_ERROR',
+              error: String(msg.error ?? 'send failed'),
+              ownershipLost: true,
+            });
             finish();
           } else {
             loseStream(String(msg.error ?? 'send failed'));
@@ -770,7 +781,7 @@ export default function ExtensionChat() {
 
   const send = useCallback(() => {
     const input = inputRef.current;
-    if (!input || !state.online || busy || pendingRef.current) return;
+    if (!input || !state.online || busy || state.ownershipLost || pendingRef.current) return;
     const text = input.value.trim();
     if (!text) return;
 
@@ -789,7 +800,7 @@ export default function ExtensionChat() {
     dispatch({ type: 'STREAM_START' });
 
     openStream(state.convId, { type: 'SEND_AND_STEP', content });
-  }, [openStream, state.online, busy, state.selection, state.convId]);
+  }, [openStream, state.online, busy, state.ownershipLost, state.selection, state.convId]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -946,17 +957,19 @@ export default function ExtensionChat() {
             placeholder={
               !state.online
                 ? 'Connect to server to chat…'
-                : awaitingApproval
-                  ? 'Run or skip the tool first…'
-                  : 'Ask gptme…'
+                : state.ownershipLost
+                  ? 'Open another conversation or reload this panel before sending…'
+                  : awaitingApproval
+                    ? 'Run or skip the tool first…'
+                    : 'Ask gptme…'
             }
-            disabled={!state.online || busy}
+            disabled={!state.online || busy || state.ownershipLost}
             className="flex-1 resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
             rows={2}
           />
           <button
             onClick={() => void send()}
-            disabled={!state.online || busy}
+            disabled={!state.online || busy || state.ownershipLost}
             className="self-end rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
           >
             Send
