@@ -51,7 +51,14 @@ it.each([
 });
 
 it('omits Raw arguments when the preview is the arguments JSON', () => {
-  render(<ToolPreview toolUse={{ ...native({ path: '/tmp/test' }), tool: 'read' }} />);
+  const { container } = render(
+    <ToolPreview toolUse={{ ...native({ path: '/tmp/test' }), tool: 'read' }} />
+  );
+  // The preview really is the arguments JSON; otherwise the hidden button would
+  // not prove redundancy, it would just prove the preview went missing.
+  expect(container.querySelector('pre')?.textContent).toBe(
+    JSON.stringify({ path: '/tmp/test' }, null, 2)
+  );
   expect(screen.queryByRole('button', { name: 'Raw arguments' })).not.toBeInTheDocument();
 });
 
