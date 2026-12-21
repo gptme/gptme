@@ -69,6 +69,26 @@ describe('describeToolResult', () => {
     expect(describeToolResult(log, 4)?.summary).toBe('echo b');
   });
 
+  it('does not read tool_call as an index into the calls this parser recognizes', () => {
+    // The server counted a call to a tool the webui does not parse, so the
+    // shell calls carry tool_call 1 and 2 while the parser sees only two calls.
+    const log = [
+      user,
+      assistant(
+        '```plugintool\nx\n```\n\n@shell(a): {"command": "echo a"}\n\n@shell(b): {"command": "echo b"}'
+      ),
+      result('ok', { metadata: { tool: 'plugintool', tool_call: 0 } }),
+      result('Ran command: `echo a`\n\n```stdout\na\n```', {
+        metadata: { tool: 'shell', tool_call: 1 },
+      }),
+      result('Ran command: `echo b`\n\n```stdout\nb\n```', {
+        metadata: { tool: 'shell', tool_call: 2 },
+      }),
+    ];
+    expect(describeToolResult(log, 3)?.summary).toBe('echo a');
+    expect(describeToolResult(log, 4)?.summary).toBe('echo b');
+  });
+
   it('leaves a result unpaired when tool_call names a different tool', () => {
     const log = [
       user,

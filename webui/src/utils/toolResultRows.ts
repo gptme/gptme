@@ -89,17 +89,21 @@ export function describeToolResult(
   const tool = result.metadata?.tool?.toLowerCase();
   if (!tool) return null;
   const calls = parseToolCalls(assistant.content, known);
-  // `tool_call` is this call's position among the assistant message's calls
-  // (set by execute_msg), so it stays exact when one call emits several tagged
-  // messages (a result plus an edit notice).
+  // Legacy results carry only a tool tag, and `tool_call` (the call's position
+  // among everything the server executed) can run ahead of the calls this
+  // parser recognizes, so it is never an index into `calls`. It only tells
+  // results of one call apart: a call that emits several tagged messages (a
+  // result plus an edit notice) counts once. Pair the k-th distinct call of
+  // that tool with the k-th call of that tool.
+  const results = messages
+    .slice(start, index + 1)
+    .filter((m) => m.metadata?.tool?.toLowerCase() === tool);
   const position = result.metadata?.tool_call;
-  if (position != null) {
-    const call = calls[position];
-    return call && call.tool.toLowerCase() === tool ? row(call) : null;
-  }
-  // Legacy results carry only a tool tag: pair with the k-th call of that tool.
-  const results = messages.slice(start, index + 1);
-  const rank = results.filter((m) => m.metadata?.tool?.toLowerCase() === tool).length - 1;
+  const rank =
+    position != null
+      ? new Set(results.map((m) => m.metadata?.tool_call).filter((p) => p != null && p < position))
+          .size
+      : results.length - 1;
   const call = calls.filter((c) => c.tool.toLowerCase() === tool)[rank];
   return call ? row(call) : null;
 }
