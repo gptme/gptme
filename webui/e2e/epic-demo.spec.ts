@@ -191,7 +191,7 @@ test('jump, inspect a source, follow a subagent, open an output, and keep the pl
 
   // An answer streams in below; the reader stays where they jumped to.
   await emit(page, { type: 'generation_started' });
-  for (const token of ['Trade-offs: ', 'B is faster, ', 'A is simpler.']) {
+  for (const token of ['Trade-offs: ', 'B is faster, ']) {
     await emit(page, { type: 'generation_progress', token });
     await page.waitForTimeout(100);
   }
@@ -233,18 +233,11 @@ test('jump, inspect a source, follow a subagent, open an output, and keep the pl
     'false'
   );
 
-  // Live subagent progress lands in the background tab without taking focus.
-  live.progress = 'Porting the tokenizer';
-  await page.getByTestId('workspace-tab-subagents').click();
-  const agents = page.getByTestId('subagents-panel');
-  await agents.getByRole('button', { name: 'Back to subagents' }).click();
-  await expect(agents.getByTestId('subagent-row').filter({ hasText: 'builder' })).toContainText(
-    'Porting the tokenizer',
-    { timeout: 15000 }
-  );
-  await outputsTab.click();
-  live.progress = 'Running the tests';
-  await page.waitForTimeout(3000);
+  // The answer keeps streaming while Artifacts is selected (the Subagents query
+  // is disabled while its tab is inactive, so the stream is the live path). It
+  // must not take the tab; its arrival is checked at the end.
+  await emit(page, { type: 'generation_progress', token: 'A is simpler.' });
+  await page.waitForTimeout(500);
   await expect(outputsTab).toHaveAttribute('aria-selected', 'true');
 
   // Back in the chat, the reader is still at the question they jumped to.
@@ -253,5 +246,5 @@ test('jump, inspect a source, follow a subagent, open an output, and keep the pl
 
   // The streamed answer did arrive; it is one click away.
   await page.getByRole('button', { name: 'Scroll to bottom' }).click();
-  await expect(viewport.getByText(/A is simpler/)).toBeInViewport();
+  await expect(viewport.getByText(/B is faster, A is simpler/)).toBeInViewport();
 });

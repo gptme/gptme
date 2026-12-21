@@ -571,11 +571,15 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // Re-arm auto-scroll when a generation starts or ends, but only for a reader
   // at the tail or one who just sent a message. Each agent step starts a new
   // generation; re-arming unconditionally pulled a reader who had scrolled up
-  // (or jumped to an earlier turn) back to the bottom on every step.
+  // (or jumped to an earlier turn) back to the bottom on every step. Measure
+  // the viewport rather than trust isScrolledUp$: the scroll-lock paths in
+  // scrollToBottom abort auto-scroll without updating it.
   useObserveEffect(conversation$?.isGenerating, () => {
     const log = conversation$?.data.log.peek();
     const justSent = log?.[log.length - 1]?.role === 'user';
-    if (justSent || !isScrolledUp$.peek()) autoScrollAborted$.set(false);
+    const el = scrollContainerRef.current;
+    const atBottom = !el || Math.abs(el.scrollHeight - (el.scrollTop + el.clientHeight)) <= 1;
+    if (justSent || atBottom) autoScrollAborted$.set(false);
   });
 
   const scrollToBottom = useCallback(() => {
