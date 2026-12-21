@@ -219,6 +219,16 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill -9 -0 2",  # bob-ai-review on gptme/gptme#6413: signal is -9, so -0 is a group target
         "kill -TERM -0 2",
         "kill -KILL -0 2",
+        "\\kill 2",  # gptme/gptme#6421 item 6: bash decodes the command word
+        "k'i'll 2",
+        'k"i"ll 2',
+        "/bin/k\\ill 2",
+        "command \\kill 2",
+        "$'\\x6b'ill 2",
+        "kill $'\\x32'",  # gptme/gptme#6421 round 6: ANSI-C escapes in the PID
+        "kill $'\\062'",
+        "kill -9 $'\\x2d\\x32'",
+        "kill \\2",
     ],
 )
 @pytest.mark.usefixtures("jobs_reachable")
@@ -251,6 +261,9 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "/bin/kill -0 2",
         "echo /bin/kill 2",
         "kill --signal 1 12345",  # long-form signal option takes the `1` as its value
+        "\\kill 99999",  # decoding finds kill, but the target is not protected
+        "kill $'\\x33'",
+        "echo \\kill 2",
     ],
 )
 def test_other_kill_commands_run(script):

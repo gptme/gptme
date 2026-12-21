@@ -14,9 +14,14 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tree_sitter import Node
 
 # kill options that take a value, so the value is not mistaken for a target.
 _KILL_VALUE_OPTS = frozenset({"-s", "-n", "--signal"})
@@ -192,11 +197,67 @@ def _job_stop_hint() -> str:
         "Managed background job IDs are not PIDs, and no job controls are "
         "reachable in this session, so a managed job cannot be stopped from here."
     )
+_EXPANSION_TYPES = frozenset(
+    {
+        "simple_expansion",
+        "expansion",
+        "command_substitution",
+        "arithmetic_expansion",
+        "process_substitution",
+    }
+)
+
+
+def _has_expansion(node: Node) -> bool:
+    stack = [node]
+    while stack:
+        n = stack.pop()
+        if n.type in _EXPANSION_TYPES:
+            return True
+        stack.extend(n.children)
+    return False
+
+
+def _decode_word(node: Node) -> str:
+    """The literal word bash makes of ``node``: ``\\kill``, ``k'i'll`` and
+    ``$'\\x6b'ill`` are all ``kill``.
+
+    A word that expands (``$X``, ``$(...)``) is not resolved: it keeps its
+    source text, so it still occupies an argument position.
+    """
+    raw = node.text or b""
+    text = raw.decode(errors="surrogateescape")
+    if _has_expansion(node):
+        return _unquote(text)
+    from ..hooks._credential_words import _decode_ansi_c
+
+    edits: list[tuple[int, int, bytes]] = []
+    stack = [node]
+    try:
+        while stack:
+            n = stack.pop()
+            if n.type == "ansi_c_string":
+                body = (n.text or b"").decode(errors="surrogateescape")[2:-1]
+                quoted = shlex.quote(_decode_ansi_c(body))
+                edits.append(
+                    (n.start_byte, n.end_byte, quoted.encode(errors="surrogateescape"))
+                )
+            else:
+                stack.extend(n.children)
+        for start, end, replacement in sorted(edits, reverse=True):
+            offset = node.start_byte
+            raw = raw[: start - offset] + replacement + raw[end - offset :]
+        parts = shlex.split(raw.decode(errors="surrogateescape"))
+    except ValueError:  # unbalanced quotes, or a `$'..'` we refuse to emulate
+        return _unquote(text)
+    return parts[0] if len(parts) == 1 else _unquote(text)
 
 
 def find_self_kill(cmd: str) -> str | None:
     """Return a refusal message if ``cmd`` runs a ``kill`` that hits gptme."""
-    if "kill" not in cmd:
+    # Cheap prefilter. Quotes and backslashes can split the word (`k'i'll`), and
+    # an ANSI-C string can spell it (`$'\\x6b'ill`).
+    if "kill" not in re.sub(r"[\\'\"]", "", cmd) and "$'" not in cmd:
         return None
     from .shell import _parse_bash
 
@@ -206,7 +267,7 @@ def find_self_kill(cmd: str) -> str | None:
         node = stack.pop()
         if node.type == "command":
             words = [
-                _unquote(c.text.decode())
+                _decode_word(c)
                 for c in node.named_children
                 if c.text is not None and c.type in _WORD_NODE_TYPES
             ]
