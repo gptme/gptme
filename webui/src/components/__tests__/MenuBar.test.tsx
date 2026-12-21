@@ -248,7 +248,11 @@ describe('MenuBar keyboard shortcuts and embedded menu', () => {
       mockIsTauriMacOS = macOS;
       const user = userEvent.setup();
       const onTitleClick = jest.fn();
-      const { rerender } = render(<MenuBar showSidebarToggle />);
+      const { rerender } = render(
+        <>
+          <MenuBar showSidebarToggle />
+        </>
+      );
       const slot = screen.getByTestId('menubar-title-slot');
 
       // Tauri checks the event target itself, not its draggable ancestors.
@@ -264,6 +268,8 @@ describe('MenuBar keyboard shortcuts and embedded menu', () => {
           {createPortal(<button onClick={onTitleClick}>Edit title</button>, slot)}
         </>
       );
+      expect(screen.getByTestId('menubar-title-slot')).toBe(slot);
+      expect(slot).toBeInTheDocument();
       const titleButton = within(slot).getByRole('button', { name: 'Edit title' });
       expect(titleButton).not.toHaveAttribute('data-tauri-drag-region');
       await user.click(titleButton);
