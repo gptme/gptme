@@ -554,10 +554,11 @@ test('opening a panel after expanding the last disclosure does not jump to the b
   await page.goto('/chat/editable-scroll-test');
   const viewport = page.getByTestId('message-scroll-viewport');
   const disclosure = page.locator('[data-message-index="5"] details').first();
-  await expect(disclosure).toBeAttached();
+  await expect(page.getByText('Inspect this command.')).toBeAttached({ timeout: 10000 });
   await settleViewport(page);
   await viewport.evaluate((el) => (el.scrollTop = el.scrollHeight));
   await settleViewport(page);
+  await expect(disclosure).toBeAttached({ timeout: 10000 });
   expect(
     await viewport.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
   ).toBeLessThanOrEqual(1);
