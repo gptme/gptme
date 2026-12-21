@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 import click
 
 from ..util.git_cmd import GIT_CMD
+from .unreachable_cwd import ReportUnreachableCwd
 
 if TYPE_CHECKING:
     from click.shell_completion import CompletionItem
@@ -154,7 +155,7 @@ def get_config(*args, **kwargs):
     return _get_config(*args, **kwargs)
 
 
-class LazyGroup(click.Group):
+class LazyGroup(ReportUnreachableCwd, click.Group):
     """Click group that imports heavyweight subcommands on demand."""
 
     _describing = False

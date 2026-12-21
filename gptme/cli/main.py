@@ -44,6 +44,7 @@ from .fatal_error import (
 )
 from .named_resume import ensure_new_conversation, warn_named_resume
 from .persist_option import persist_option
+from .unreachable_cwd import ReportUnreachableCwd
 
 # NOTE: keep module-level imports of the wider gptme package out of this file.
 # Importing gptme.cli.main should stay cheap: `gptme --help`, `--version`, and
@@ -106,7 +107,7 @@ def _discover_gptme_plugins() -> list[str]:
     return sorted(plugins)
 
 
-class _DynamicHelpCommand(click.Command):
+class _DynamicHelpCommand(ReportUnreachableCwd):
     """click.Command subclass that renders the dynamic parts of --help lazily.
 
     Computing the command list, tool availability, and recommended models
