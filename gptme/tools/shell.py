@@ -186,6 +186,7 @@ if TYPE_CHECKING:
 
     from ..hooks import StopPropagation
     from ..logmanager import LogManager
+    from .remote_executor import RemoteExecutor
 
 _is_windows = os.name == "nt"
 
@@ -3450,10 +3451,65 @@ def _format_shell_output(
     return msg
 
 
+def _execute_shell_remote(
+    remote: "RemoteExecutor",
+    cmd: str,
+    logdir: Path | None,
+    timeout: float | None,
+) -> Generator[Message, None, None]:
+    """Run an approved command in the remote tool executor (GPTME_TOOL_EXECUTOR).
+
+    Confirmation, denylist and output formatting stay on this side of the
+    boundary; only the command crosses. A KeyboardInterrupt closes the
+    connection, which cancels the command in the executor.
+    """
+    from ..util.workspace import current_workspace
+    from .remote_executor import RemoteExecutorError, current_session_id
+
+    cwd = current_workspace()
+    allowlisted = is_allowlisted(cmd, cwd=cwd)
+    try:
+        res = remote.run_shell(current_session_id(), str(cwd), cmd, timeout)
+    except RemoteExecutorError as exc:
+        yield Message(
+            "system",
+            f"Error: remote tool executor failed: {exc}",
+            metadata={"tool_status": "failed"},
+        )
+        return
+    returncode = res.returncode
+    timed_out = returncode == -124
+    byte_cap_exceeded = returncode == -125
+    yield Message(
+        "system",
+        _format_shell_output(
+            cmd,
+            res.stdout,
+            res.stderr,
+            returncode,
+            False,
+            allowlisted,
+            timed_out,
+            timeout_value=timeout,
+            logdir=logdir,
+            byte_cap_exceeded=byte_cap_exceeded,
+            cap_bytes=_get_max_output_bytes() if byte_cap_exceeded else None,
+        ),
+        metadata={"tool_status": "failed"}
+        if returncode is None or returncode < 0
+        else None,
+    )
+
+
 def execute_shell_impl(
     cmd: str, logdir: Path | None, timeout: float | None = None
 ) -> Generator[Message, None, None]:
     """Execute shell command and format output."""
+    from .remote_executor import get_remote_executor
+
+    if (remote := get_remote_executor()) is not None:
+        yield from _execute_shell_remote(remote, cmd, logdir, timeout)
+        return
     shell = get_shell()
     allowlisted = is_allowlisted(cmd, cwd=shell.get_cwd())
 
@@ -4168,6 +4224,17 @@ def execute_shell(
             yield Message("system", edited_self_kill)
             return
         if background:
+            from .remote_executor import get_remote_executor
+
+            if get_remote_executor() is not None:
+                # Background jobs are owned by this process; refuse rather than
+                # silently run them inside the server's secret boundary.
+                yield Message(
+                    "system",
+                    "Error: background shell jobs are not supported while "
+                    "GPTME_TOOL_EXECUTOR is set. Run the command in the foreground.",
+                )
+                return
             try:
                 job = start_background_job(command, memory_limit=_get_memory_limit())
             except (OSError, RuntimeError) as exc:

@@ -276,6 +276,8 @@ Tool-specific notes
 - **Screenshot** output is restricted to the configured output directory.
 - **MCP servers** are third-party programs with their own permissions, and their
   output is untrusted input. See :doc:`mcp`.
+- **Remote tool executor** can run shell and Python in a separate process or
+  container, outside the server's secrets. See :doc:`remote-tool-executor`.
 - **gptme-server** exposed beyond localhost needs authentication and TLS. See
   :doc:`server`.
 
