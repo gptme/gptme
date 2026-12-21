@@ -12,7 +12,9 @@ const native = (kwargs: Record<string, unknown>): ToolUse => ({
 });
 
 it('renders multiline and heredoc commands verbatim, highlighted and safely escaped', () => {
-  const { container } = render(<ToolPreview toolUse={native({ command, background: false })} />);
+  const { container } = render(
+    <ToolPreview toolUse={native({ command, background: false, timeout: 30 })} />
+  );
   expect(container.querySelector('pre')?.textContent).toBe(command);
   expect(container.querySelector('script')).toBeNull();
   expect(container.querySelector('code .hljs-string')).not.toBeNull();
@@ -25,9 +27,32 @@ it('renders multiline and heredoc commands verbatim, highlighted and safely esca
   fireEvent.click(raw);
   expect(raw).toHaveAttribute('aria-expanded', 'true');
   expect(container.querySelector('[data-raw-arguments]')).toBeVisible();
-  expect(container.querySelector('[data-raw-arguments] pre')?.textContent).toContain(
-    '"background"'
-  );
+  expect(container.querySelector('[data-raw-arguments] pre')?.textContent).toContain('"timeout"');
+});
+
+// gptme/gptme#6582 item 4: Raw arguments repeated a shell call's only argument.
+it.each([
+  ['command only', { command: 'ls -la' }],
+  ['command and background: false', { command: 'ls -la', background: false }],
+  ['command and background: true', { command: 'ls -la', background: true }],
+])('omits Raw arguments when the preview already shows them (%s)', (_label, kwargs) => {
+  const { container } = render(<ToolPreview toolUse={native(kwargs)} />);
+  expect(container.querySelector('pre')?.textContent).toBe('ls -la');
+  expect(screen.queryByRole('button', { name: 'Raw arguments' })).not.toBeInTheDocument();
+  expect(container.querySelector('[data-raw-arguments]')).toBeNull();
+});
+
+it.each([
+  ['an extra argument', { command: 'ls', cwd: '/tmp' }],
+  ['a non-boolean background', { command: 'ls', background: 'yes' }],
+])('keeps Raw arguments for %s', (_label, kwargs) => {
+  render(<ToolPreview toolUse={native(kwargs)} />);
+  expect(screen.getByRole('button', { name: 'Raw arguments' })).toBeInTheDocument();
+});
+
+it('omits Raw arguments when the preview is the arguments JSON', () => {
+  render(<ToolPreview toolUse={{ ...native({ path: '/tmp/test' }), tool: 'read' }} />);
+  expect(screen.queryByRole('button', { name: 'Raw arguments' })).not.toBeInTheDocument();
 });
 
 it('copies the exact command, expands long single lines and toggles visual wrapping only', async () => {
