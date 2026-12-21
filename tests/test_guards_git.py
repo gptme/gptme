@@ -1331,3 +1331,40 @@ def test_separate_git_dir_marker_recognized(tmp_path: Path) -> None:
     (meta / "objects").mkdir(parents=True)
     (meta / "HEAD").write_text("ref: refs/heads/master\n")
     assert _git_dir_marker(meta) == meta
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "env -S 'GIT_DIR=/repo/shared/.git git reset --hard'",
+        "env -S 'git reset --hard'",
+        "env -iS'git reset --hard'",
+        "env -S git reset --hard",
+        "env --split-string='git reset --hard'",
+        "env --split 'git reset --hard'",
+        "sudo env -S 'git reset --hard'",
+        "env -S 'g\"i\"t reset --hard'",
+    ],
+)
+def test_env_split_string_running_git_is_unverifiable(command: str) -> None:
+    found = git.detect(command, OTHER, shared_checkout=lambda p: p == SHARED)
+    assert found is not None
+    assert found[0] == git.UNPARSED
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "env -S 'ls -la'",
+        "env -u S git status",
+        "env -uSSH_AUTH_SOCK git status",
+        "env git commit -S -m wip owned.py",
+    ],
+)
+def test_env_split_string_check_allows_other_commands(command: str) -> None:
+    assert detect(command) is None
+
+
+@pytest.mark.parametrize("skipped", ["X=1", "env -S 'ls -la'"])
+def test_failed_cd_fallback_survives_a_commandless_segment(skipped: str) -> None:
+    assert detect(f"cd /repo/other && {skipped}; git reset --hard") is not None

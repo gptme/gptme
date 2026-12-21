@@ -60,6 +60,7 @@ _CHDIR_OPTS = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}
 _ENV_UNSET_OPTS = ("-u", "--unset")
 _ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 _KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{"}
+_QUOTING = str.maketrans("", "", "'\"\\")
 
 
 _REPO_ENV = ("GIT_DIR", "GIT_WORK_TREE")
@@ -294,6 +295,21 @@ def _wrapper_option(
     return opt, None, i, ignore_env
 
 
+def _is_env_split_string(opt: str) -> bool:
+    """env's ``-S`` (also inside a short cluster) or ``--split-string``."""
+    if opt.startswith("--"):
+        name = opt.partition("=")[0]
+        return len(name) > 2 and "--split-string".startswith(name)
+    if not opt.startswith("-"):
+        return False
+    for ch in opt[1:]:
+        if ch in "uC":  # the rest of the cluster is that option's argument
+            return False
+        if ch == "S":
+            return True
+    return False
+
+
 def _strip_wrappers(
     argv: list[str],
 ) -> tuple[list[str], dict[str, str], list[str], set[str], bool]:
@@ -305,6 +321,9 @@ def _strip_wrappers(
     cleared the inherited environment. Wrapper options are parsed with their
     arity, so an option value named ``git`` (``sudo -u git git ...``) is not
     mistaken for the wrapped command.
+
+    ``env -S`` carries the command inside one string, so the walk stops there
+    and that option stays first in the returned words.
     """
     env: dict[str, str] = {}
     chdirs: list[str] = []
@@ -341,6 +360,8 @@ def _strip_wrappers(
                 unset.clear()
                 clear = True
                 continue
+            if is_env and _is_env_split_string(opt):
+                return argv[i - 1 :], env, chdirs, unset, clear
             name, value, i, cluster_i = _wrapper_option(opt, argv, i, with_arg)
             if is_env and (
                 cluster_i
@@ -976,6 +997,14 @@ def detect(
             os.path.basename(word) in ("sudo", "doas") for word in argv
         )
         argv, prefix_env, chdirs, unset, clear = _strip_wrappers(argv)
+        if argv and _is_env_split_string(argv[0]):
+            # env has its own quoting for that string. Do not model it.
+            if any("git" in w.translate(_QUOTING) for w in argv):
+                return UNPARSED, (
+                    "Blocked: `env -S` / `--split-string` carries the git command "
+                    "inside one string, so the guard cannot check it (fail "
+                    "closed). Run it as `env NAME=value git ...`."
+                )
         if privilege_wrapper and (env_state or any(k in _REPO_ENV for k in prefix_env)):
             # Environment preservation is sudoers/doas-policy dependent.
             # Neither inherited nor stripped repo vars are a verified target.
@@ -1002,7 +1031,8 @@ def detect(
             # not. Do not model that split: fail closed.
             if any(name in _REPO_ENV and name in env_state for name in prefix_env):
                 unverifiable = True
-            continue
+            # No `continue`: the separator below must still restore the
+            # directory a failed `cd X && NAME=v;` leaves the shell in.
         if argv:
             word = argv[0]
             if word == "pushd":

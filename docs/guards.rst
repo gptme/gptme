@@ -35,10 +35,15 @@ Rules
        including ``GIT_DIR``/``GIT_WORK_TREE`` set by a variable, wrapper, or a
        conditional/name-only export. Literal ``export GIT_DIR=/path``, prefix
        ``GIT_DIR=/path git ...``, and ``git --git-dir=/path`` are followed.
+       ``env -S`` / ``--split-string`` around git is also denied.
    * - ``gh-body-quoting``
      - ``gh`` commands whose text the shell would expand, and ``gh`` commands
        using redirections, substitutions or wrappers. Use single quotes or
        ``--body-file``.
+
+The git rules catch accidental commands in their usual spellings. They are not a
+sandbox: git run through ``bash -c``, ``eval``, a variable command name
+(``$g reset``) or ``$'...'`` quoting is not recognised.
 
 Inside gptme
 ------------
