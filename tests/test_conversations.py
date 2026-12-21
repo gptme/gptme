@@ -1096,7 +1096,9 @@ def test_list_conversations_fills_limit_past_unreadable_entries(
     logs_dir = tmp_path / "logs"
     logs_dir.mkdir()
     monkeypatch.setattr("gptme.logmanager.conversations.get_logs_dir", lambda: logs_dir)
-    msgs = [{"role": "user", "content": "hi", "timestamp": "2026-01-01T00:00:00Z"}]
+    msgs: list[dict[str, object]] = [
+        {"role": "user", "content": "hi", "timestamp": "2026-01-01T00:00:00Z"}
+    ]
     unreadable = []
     for i in range(10):
         conv_dir = _make_conversation(logs_dir, f"conv-{i}", msgs)
@@ -1136,7 +1138,9 @@ def test_conv_index_row_does_not_outlive_an_edit_made_while_reading(
     monkeypatch.setattr("gptme.logmanager.conversations.get_logs_dir", lambda: logs_dir)
     monkeypatch.setattr(conv_index, "_trusted_cache_base", str(tmp_path / "cache"))
     monkeypatch.setenv("GPTME_CONVERSATIONS_INDEX", "1")
-    msgs = [{"role": "user", "content": "hi", "timestamp": "2026-01-01T00:00:00Z"}]
+    msgs: list[dict[str, object]] = [
+        {"role": "user", "content": "hi", "timestamp": "2026-01-01T00:00:00Z"}
+    ]
     conv_dir = _make_conversation(logs_dir, "conv", msgs)
     cfg = conv_dir / "config.toml"
     cfg.write_text('[chat]\nname = "Old"\n', encoding="utf-8")
