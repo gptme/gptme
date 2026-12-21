@@ -392,11 +392,36 @@ def _transient_openai_stream_error(error: BaseException) -> bool:
     )
 
 
+# Request-construction failures: replaying the identical request cannot succeed.
+# Matched by class name + module root so it covers httpx, httpx2 (Anthropic) and h11.
+_DETERMINISTIC_REQUEST_ERRORS = frozenset(
+    {"UnsupportedProtocol", "InvalidURL", "LocalProtocolError"}
+)
+
+
+def is_deterministic_request_error(error: BaseException) -> bool:
+    """True if *error* or a cause is a malformed-URL/header failure (bad scheme,
+    bad base URL, API key containing a newline) that every retry would repeat."""
+    seen: set[int] = set()
+    err: BaseException | None = error
+    while err is not None and id(err) not in seen:
+        seen.add(id(err))
+        for cls in type(err).__mro__:
+            if cls.__name__ in _DETERMINISTIC_REQUEST_ERRORS and (
+                cls.__module__ or ""
+            ).split(".", 1)[0] in {"httpx", "httpx2", "h11"}:
+                return True
+        err = err.__cause__ or err.__context__
+    return False
+
+
 def is_transient_provider_error(error: BaseException) -> bool:
     """Allowlist actual tagged transport/status failures, not arbitrary SDK errors."""
     if not getattr(error, "_gptme_from_llm_reply", False):
         return False
     if getattr(error, "_gptme_generation_chunk_hook_emitted", False):
+        return False
+    if is_deterministic_request_error(error):
         return False
     # Not at module level: gptme.chat loads this module for EmptyStreamError.
     import requests
