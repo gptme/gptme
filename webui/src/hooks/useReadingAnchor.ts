@@ -14,6 +14,17 @@ const SETTLED_FRAMES = 8;
 const MAX_FRAMES = 120;
 // Input that means the reader is moving the view themselves.
 const USER_INPUT_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+// Keys that move the view. A letter typed into the composer is not the reader
+// moving the transcript, so it must not end the hold (gptme/gptme#6663).
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
+
+/** A control the reader types into, rather than the transcript itself. */
+function isEditable(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
+  );
+}
 // The app moving the view on purpose (e.g. "Back to conversation"). The target
 // is unknown until the jump lands, so the held place must not be put back over it.
 const JUMP_EVENT = 'gptme:jump-to-message';
@@ -178,8 +189,14 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
         }
         const top = anchor && anchorTop(anchor.node, anchor.offset);
         if (!anchor || top === null || Math.abs(top - anchor.top) < 1) return false;
+        // The target can lie beyond the scroll range (content below the held
+        // character rewrapped shorter and the browser clamped scrollTop). A
+        // write that changes nothing is not movement: counting it as movement
+        // would keep the hold alive for MAX_FRAMES and force the browser's and
+        // the virtualizer's own corrections off for that whole window.
+        const before = container.scrollTop;
         container.scrollTop += top - anchor.top;
-        return true;
+        return container.scrollTop !== before;
       };
 
       // Nothing to put back: the held character left the document, or none was
@@ -264,10 +281,18 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
       // than its size avoids a ResizeObserver loop with the row measurements.
       const heightObserver = new MutationObserver(onLayout);
 
+      // Typing or clicking into the composer is not the reader moving the
+      // transcript: it must not cancel a hold that is still settling.
+      const onUserInput = (event: Event) => {
+        if (isEditable(event.target)) return;
+        if (event.type === 'keydown' && !SCROLL_KEYS.has((event as KeyboardEvent).key)) return;
+        release();
+      };
+
       container.addEventListener('scroll', onScroll, { passive: true });
       // Capture, so the hold is gone before a control's own handler scrolls.
       USER_INPUT_EVENTS.forEach((type) =>
-        pane.addEventListener(type, release, { capture: true, passive: true })
+        pane.addEventListener(type, onUserInput, { capture: true, passive: true })
       );
       window.addEventListener(JUMP_EVENT, onJump);
       resizeObserver.observe(container);
@@ -280,7 +305,7 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
         container.removeEventListener('scroll', onScroll);
         window.removeEventListener(JUMP_EVENT, onJump);
         USER_INPUT_EVENTS.forEach((type) =>
-          pane.removeEventListener(type, release, { capture: true })
+          pane.removeEventListener(type, onUserInput, { capture: true })
         );
       };
     },

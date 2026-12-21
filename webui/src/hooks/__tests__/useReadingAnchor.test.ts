@@ -37,8 +37,14 @@ function setup(options: { height?: number; streaming?: boolean } = {}) {
     },
     scrollTop: {
       get: () => layout.scrollTop,
+      // Browsers clamp a write to the scroll range, and the hold's correctness
+      // depends on it: a clamped write must not count as movement.
       set: (value: number) => {
-        layout.scrollTop = value;
+        const max = Math.max(
+          0,
+          (layout.forcedHeight ?? 1000 + layout.shift + layout.grow) - VIEWPORT
+        );
+        layout.scrollTop = Math.min(Math.max(value, 0), max);
       },
     },
   });
@@ -269,6 +275,50 @@ describe('useReadingAnchor', () => {
 
     expect(layout.scrollTop).toBe(500);
     expect(container.style.overflowAnchor).toBe('');
+  });
+
+  it('ends the hold when the correction cannot move the view', () => {
+    // The content below the held line rewraps shorter, so the browser clamps
+    // scrollTop to the new bottom and every correction writes the same value.
+    // Counting that as movement would keep the hold (and the corrections it
+    // switches off) alive for MAX_FRAMES.
+    const { layout, container, scrollTo, resize } = setup({ height: 1000 });
+    scrollTo(850);
+    layout.forcedHeight = 950;
+    resize(600, 100);
+
+    // A few frames are enough for a correction that never moves the view to
+    // settle (SETTLED_FRAMES); the bug kept the hold for MAX_FRAMES.
+    for (let i = 0; i < 10 && frames.size; i++) {
+      const [id, callback] = frames.entries().next().value!;
+      frames.delete(id);
+      callback(0);
+    }
+
+    expect(container.style.overflowAnchor).toBe('');
+  });
+
+  it('keeps holding while the reader types in the composer', () => {
+    // The composer sits inside the pane: typing is not the reader moving the
+    // transcript, so it must not cancel a hold that is still settling.
+    const { layout, container, scrollTo, resize } = setup();
+    const pane = document.createElement('main');
+    const composer = document.createElement('textarea');
+    document.body.append(pane);
+    pane.append(container, composer);
+    const { result } = renderHook(() =>
+      useReadingAnchor({ current: {} as Virtualizer<Element, Element> }, 'c', () => false)
+    );
+    result.current(container.firstElementChild as HTMLElement);
+    scrollTo(300);
+    resize(600, 70);
+    expect(container.style.overflowAnchor).toBe('none');
+
+    composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+
+    expect(container.style.overflowAnchor).toBe('none');
+    runFrames();
+    expect(layout.scrollTop).toBe(370);
   });
 
   it('lets a control beside the viewport take over', () => {
