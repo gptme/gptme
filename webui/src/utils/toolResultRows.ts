@@ -21,13 +21,25 @@ function countLines(text: string): number {
   return trimmed ? trimmed.split('\n').length : 0;
 }
 
+/** Fence tags that echo the call itself, not its output. */
+const ECHO_TAGS = new Set(['bash', 'shell', 'sh', 'console', 'tmux']);
+
 function outputLines(content: string): number {
-  // The outermost block as the transcript parses it: output that itself holds
-  // fences (a README) must not end the count at the first inner backticks.
-  const block = scanMarkdownFences(content).find((fence) => fence.depth === 0);
-  if (!block) return countLines(content);
-  const lines = content.slice(block.start, block.end).replace(/\n$/, '').split('\n');
-  return countLines(lines.slice(1, block.closerLine === null ? undefined : -1).join('\n'));
+  // Every outermost block as the transcript parses it: a failed command has a
+  // separate `stderr` block, and output that itself holds fences (a README)
+  // must not end the count at the first inner backticks.
+  const blocks = scanMarkdownFences(content).filter((fence) => fence.depth === 0);
+  if (blocks.length === 0) return countLines(content);
+  // A multi-line command is echoed in a `bash` block before the output. Count
+  // the output blocks only; when a result is one fenced block with a tool tag,
+  // that block is the output.
+  const output = blocks.filter((block) => !ECHO_TAGS.has(block.tag.toLowerCase()));
+  // A result whose whole output is fenced as `shell` is not an echo: count the
+  // blocks rather than reporting nothing.
+  return (output.length > 0 ? output : blocks).reduce((sum, block) => {
+    const lines = content.slice(block.start, block.end).replace(/\n$/, '').split('\n');
+    return sum + countLines(lines.slice(1, block.closerLine === null ? undefined : -1).join('\n'));
+  }, 0);
 }
 
 /**
@@ -76,11 +88,19 @@ export function describeToolResult(
 
   const tool = result.metadata?.tool?.toLowerCase();
   if (!tool) return null;
+  const calls = parseToolCalls(assistant.content, known);
+  // `tool_call` is this call's position among the assistant message's calls
+  // (set by execute_msg), so it stays exact when one call emits several tagged
+  // messages (a result plus an edit notice).
+  const position = result.metadata?.tool_call;
+  if (position != null) {
+    const call = calls[position];
+    return call && call.tool.toLowerCase() === tool ? row(call) : null;
+  }
+  // Legacy results carry only a tool tag: pair with the k-th call of that tool.
   const results = messages.slice(start, index + 1);
   const rank = results.filter((m) => m.metadata?.tool?.toLowerCase() === tool).length - 1;
-  const call = parseToolCalls(assistant.content, known).filter(
-    (c) => c.tool.toLowerCase() === tool
-  )[rank];
+  const call = calls.filter((c) => c.tool.toLowerCase() === tool)[rank];
   return call ? row(call) : null;
 }
 

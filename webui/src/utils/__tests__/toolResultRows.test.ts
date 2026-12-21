@@ -51,6 +51,33 @@ describe('describeToolResult', () => {
     });
   });
 
+  it('pairs a second tagged message from one call by tool_call, not by rank', () => {
+    const log = [
+      user,
+      assistant('@shell(a): {"command": "echo a"}\n\n@shell(b): {"command": "echo b"}'),
+      result('Ran command: `echo a`\n\n```stdout\na\n```', {
+        metadata: { tool: 'shell', tool_call: 0 },
+      }),
+      // execute_with_confirmation's edit notice is tagged output of the same call.
+      result('(content was edited by user)', { metadata: { tool: 'shell', tool_call: 0 } }),
+      result('Ran command: `echo b`\n\n```stdout\nb\n```', {
+        metadata: { tool: 'shell', tool_call: 1 },
+      }),
+    ];
+    expect(describeToolResult(log, 2)?.summary).toBe('echo a');
+    expect(describeToolResult(log, 3)?.summary).toBe('echo a');
+    expect(describeToolResult(log, 4)?.summary).toBe('echo b');
+  });
+
+  it('leaves a result unpaired when tool_call names a different tool', () => {
+    const log = [
+      user,
+      assistant('@shell(a): {"command": "echo a"}'),
+      result('x', { metadata: { tool: 'read', tool_call: 0 } }),
+    ];
+    expect(describeToolResult(log, 2)).toBeNull();
+  });
+
   it('marks a refused call as denied, not failed', () => {
     const native = assistant('@shell(call_a): {"command": "rm -rf /"}');
     const blocked = result('[policy-block] Command denied: `rm -rf /`', {
@@ -117,12 +144,44 @@ describe('describeToolResult', () => {
     expect(JSON.stringify([call, res])).toBe(before);
   });
 
-  it('counts output lines of the first fenced block, or of the whole result', () => {
+  it('counts output lines of every output block, or of the whole result', () => {
     const call = assistant('@shell(call_a): {"command": "x"}');
     const fenced = result('Ran command: x\n\n```stdout\n\n```', { call_id: 'call_a' });
     expect(describeToolResult([user, call, fenced], 2)?.lines).toBe(0);
     const bare = result('one\ntwo\n', { call_id: 'call_a' });
     expect(describeToolResult([user, call, bare], 2)?.lines).toBe(2);
+  });
+
+  it('counts stdout and stderr, not the echoed multi-line command', () => {
+    const call = assistant('@shell(call_a): {"command": "run"}');
+    const content = [
+      'Ran command:',
+      '```bash',
+      'set -e',
+      'make test',
+      '```',
+      '',
+      '```stdout',
+      'ok 1',
+      'ok 2',
+      '```',
+      '',
+      '```stderr',
+      'Traceback:',
+      'boom',
+      '```',
+    ].join('\n');
+    expect(describeToolResult([user, call, result(content, { call_id: 'call_a' })], 2)?.lines).toBe(
+      4
+    );
+  });
+
+  it('counts a tagged block that is the whole output', () => {
+    const call = assistant('@read(call_a): {"path": "a.txt"}');
+    const content = '```a.txt\nline one\nline two\nline three\n```';
+    expect(describeToolResult([user, call, result(content, { call_id: 'call_a' })], 2)?.lines).toBe(
+      3
+    );
   });
 });
 

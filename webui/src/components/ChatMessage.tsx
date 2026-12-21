@@ -307,31 +307,41 @@ interface Props {
  * `<Memo>` from outside: `Memo` ignores prop changes, so pairing that arrives
  * after mount (step roles, a later call) must be read out here. The children
  * stay mounted inside the closed `<details>`, so the result renders as before.
+ *
+ * A result that may pair later (`stable`) keeps the same element tree paired
+ * and unpaired: only classes and the summary change, so React keeps the
+ * content `<Memo>` (and any expanded inner block) mounted. Unpaired stable
+ * rows are open and `display: contents`, laying their children out as before.
  */
 const ResultRow: FC<{
+  /** The message carries tool provenance, so pairing may still arrive. */
+  stable?: boolean;
   tool?: string;
   summary?: string;
   lines?: number;
   failed?: boolean;
   denied?: boolean;
   children: ReactNode;
-}> = ({ tool, summary, lines, failed, denied, children }) => {
-  if (tool === undefined) return <>{children}</>;
+}> = ({ stable = false, tool, summary, lines, failed, denied, children }) => {
+  if (!stable && tool === undefined) return <>{children}</>;
+  const paired = tool !== undefined;
   return (
     <details
-      className="group/result min-w-0"
+      className={paired ? 'group/result min-w-0' : 'contents'}
       data-tool-result-row={tool}
-      open={failed || denied || undefined}
+      open={paired ? failed || denied || undefined : true}
     >
-      <summary className="flex min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground">
-        <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-medium">{tool}</code>
-        <span className="truncate">{summary}</span>
-        <span className={`shrink-0 ${failed ? 'text-destructive' : ''}`}>
-          {failed ? 'failed · ' : denied ? 'not run · ' : '→ '}
-          {lines} line{lines === 1 ? '' : 's'}
-        </span>
-      </summary>
-      <div className="pt-2">{children}</div>
+      {paired && (
+        <summary className="flex min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground">
+          <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-medium">{tool}</code>
+          <span className="truncate">{summary}</span>
+          <span className={`shrink-0 ${failed ? 'text-destructive' : ''}`}>
+            {failed ? 'failed · ' : denied ? 'not run · ' : '→ '}
+            {lines} line{lines === 1 ? '' : 's'}
+          </span>
+        </summary>
+      )}
+      <div className={paired ? 'pt-2' : 'contents'}>{children}</div>
     </details>
   );
 };
@@ -1090,6 +1100,7 @@ const ChatMessageComponent: FC<Props> = ({
                       ) : (
                         <>
                           <ResultRow
+                            stable={hasToolProvenance(message$.get())}
                             tool={resultTool}
                             summary={resultSummary}
                             lines={resultLines}
