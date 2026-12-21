@@ -64,6 +64,19 @@ describe('describeToolResult', () => {
     });
   });
 
+  it('counts the whole output block when the output itself contains fences', () => {
+    const native = assistant('@shell(call_a): {"command": "cat README.md"}');
+    const readme = ['# Title', '', '```bash', 'make', '```', 'after', 'the end'].join('\n');
+    const log = [
+      user,
+      native,
+      result(`Ran command: \`cat README.md\`\n\n\`\`\`\`stdout\n${readme}\n\`\`\`\``, {
+        call_id: 'call_a',
+      }),
+    ];
+    expect(describeToolResult(log, 2)?.lines).toBe(7);
+  });
+
   it('keeps unpaired results as they are', () => {
     const native = assistant('@shell(call_a): {"command": "ls"}');
     // Legacy result: no call_id or tool metadata to pair on.

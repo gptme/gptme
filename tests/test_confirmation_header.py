@@ -121,6 +121,47 @@ def test_skipped_confirmation_is_marked_denied() -> None:
     assert msgs[0].metadata == {"tool_status": "denied"}
 
 
+@pytest.mark.parametrize(
+    ("edited", "allow_edit", "second"),
+    [
+        ("new", False, None),
+        ("", True, None),
+        ("new", True, ConfirmationResult.skip("Blocked by guardrail: nope")),
+    ],
+    ids=["edit-unsupported", "edit-empty", "edit-rejected"],
+)
+def test_aborted_edit_is_marked_denied(
+    edited: str, allow_edit: bool, second: ConfirmationResult | None
+) -> None:
+    """Every exit that skips execution carries the structured denial."""
+    executed = []
+    results = [ConfirmationResult.edit(edited), second]
+
+    def hook(
+        tool_use: ToolUse, preview: str | None = None, workspace: Path | None = None
+    ) -> ConfirmationResult | None:
+        return results.pop(0)
+
+    def execute(content: str, path: Path | None) -> Generator[Message, None, None]:
+        executed.append(content)
+        yield Message("system", "done")
+
+    register_hook("edit", HookType.TOOL_CONFIRM, hook)
+    with using_current_tool_use(ToolUse("memory", [], CONTENT)):
+        msgs = list(
+            execute_with_confirmation(
+                CONTENT,
+                [],
+                None,
+                execute_fn=execute,
+                get_path_fn=lambda *_: None,
+                allow_edit=allow_edit,
+            )
+        )
+    assert executed == []
+    assert [m.metadata for m in msgs] == [{"tool_status": "denied"}]
+
+
 def test_cli_header_outside_preview_and_editor(monkeypatch: pytest.MonkeyPatch) -> None:
     from gptme.hooks import cli_confirm
 

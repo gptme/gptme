@@ -169,11 +169,14 @@ def execute_with_confirmation(
                 yield Message(
                     "system",
                     "Editing is not supported for this command; execution aborted.",
+                    metadata={"tool_status": "denied"},
                 )
                 return
             if not result.edited_content:
                 yield Message(
-                    "system", "Editing returned no content; execution aborted."
+                    "system",
+                    "Editing returned no content; execution aborted.",
+                    metadata={"tool_status": "denied"},
                 )
                 return
 
@@ -192,7 +195,7 @@ def execute_with_confirmation(
                         edited_result.message
                         or "Edited content was not confirmed; execution aborted."
                     )
-                    yield Message("system", msg)
+                    yield Message("system", msg, metadata={"tool_status": "denied"})
                     return
 
         # Execute

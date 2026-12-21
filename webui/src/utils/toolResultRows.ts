@@ -1,4 +1,5 @@
 import type { Message } from '@/types/conversation';
+import { scanMarkdownFences } from './markdownFences';
 import { followingToolCallIds, nativeToolCalls } from './nativeToolCalls';
 import { getToolSummary, parseToolCalls } from './toolCallParser';
 
@@ -19,8 +20,12 @@ function countLines(text: string): number {
 }
 
 function outputLines(content: string): number {
-  const block = /```[^\n]*\n([\s\S]*?)```/.exec(content);
-  return countLines(block ? block[1] : content);
+  // The outermost block as the transcript parses it: output that itself holds
+  // fences (a README) must not end the count at the first inner backticks.
+  const block = scanMarkdownFences(content).find((fence) => fence.depth === 0);
+  if (!block) return countLines(content);
+  const lines = content.slice(block.start, block.end).replace(/\n$/, '').split('\n');
+  return countLines(lines.slice(1, block.closerLine === null ? undefined : -1).join('\n'));
 }
 
 /**
