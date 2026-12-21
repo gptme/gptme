@@ -764,6 +764,14 @@ def _unavailable_message(tool_name: str, matched_tools: list[ToolSpec]) -> str:
     )
 
 
+class UnknownToolError(ValueError):
+    """A tool allowlist entry names no available tool.
+
+    Subclasses ValueError so existing handlers keep working; CLI entry points
+    catch it to report a one-line error instead of a traceback.
+    """
+
+
 def get_toolchain(
     allowlist: list[str] | None,
     *,
@@ -789,7 +797,7 @@ def get_toolchain(
                 if not include_mcp and is_mcp_allowlist_entry(tool_name):
                     continue  # MCP names are not discoverable when include_mcp=False
                 if strict:
-                    raise ValueError(
+                    raise UnknownToolError(
                         f"Tool '{tool_name}' not found. Available tools: {', '.join(sorted(available_tool_names))}"
                     )
                 logger.warning("Tool '%s' in allowlist not found, skipping", tool_name)
