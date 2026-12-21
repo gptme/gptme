@@ -55,6 +55,18 @@ it('omits Raw arguments when the preview is the arguments JSON', () => {
   expect(screen.queryByRole('button', { name: 'Raw arguments' })).not.toBeInTheDocument();
 });
 
+// The redundancy check compares the rendered code to the kwargs JSON, so a
+// preview that is something else (here, a non-shell tool's `content`) keeps them.
+it('keeps Raw arguments when the preview is not the arguments JSON', () => {
+  const { container } = render(
+    <ToolPreview
+      toolUse={{ ...native({ path: '/tmp/test' }), tool: 'read', content: 'file contents' }}
+    />
+  );
+  expect(container.querySelector('pre')?.textContent).toBe('file contents');
+  expect(screen.getByRole('button', { name: 'Raw arguments' })).toBeInTheDocument();
+});
+
 it('copies the exact command, expands long single lines and toggles visual wrapping only', async () => {
   const long = 'echo ' + 'x; '.repeat(400);
   const writeText = jest.fn().mockResolvedValue(undefined);

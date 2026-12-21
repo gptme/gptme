@@ -1221,7 +1221,9 @@ const NATIVE_FIXTURES: NativeFixture[] = [
     callId: 'toolu_01HzVq8PkW3mN5bR7tY2cX9dLfJ4gA6s',
     json: '{"query":"release notes","limit":5,"filter":{"tag":"a \\"b\\" c"}}',
     argMarker: '{"query"',
-    expandedMarker: 'query',
+    // The preview is the pretty-printed arguments JSON, so assert the key and
+    // its value rather than a bare `query` that unrelated text could satisfy.
+    expandedMarker: '"query": "release notes"',
   },
 ];
 

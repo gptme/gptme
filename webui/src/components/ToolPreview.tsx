@@ -12,18 +12,19 @@ export function ToolPreview({ toolUse }: { toolUse: ToolUse }) {
   const id = useId();
   const rawId = useId();
   const kwargs = toolUse.kwargs;
+  const kwargsJson = kwargs ? JSON.stringify(kwargs, null, 2) : '';
   const shell = toolUse.tool === 'shell';
   const command = shell && typeof kwargs?.command === 'string' ? kwargs.command : null;
   // Legacy content remains authoritative when present (it is also the edit payload).
   const content = toolUse.content || command;
-  const code = content ?? (kwargs ? JSON.stringify(kwargs, null, 2) : '');
+  const code = content ?? kwargsJson;
   const isCommand = shell && content != null;
   // Raw arguments only when they hold something the preview does not already show:
   // the code is the kwargs JSON itself, or the shell command is the code and the
   // only other argument is the boolean `background` (shown as a badge when true).
   const rawIsRedundant =
     kwargs != null &&
-    (content == null ||
+    (code === kwargsJson ||
       (command != null &&
         content === command &&
         Object.entries(kwargs).every(
