@@ -206,11 +206,18 @@ def safe_workspace_path(workspace: Path, path: str | None = None) -> Path:
         raise ValueError(f"Path too long ({len(path.encode())} bytes)")
 
     # Resolve the full path
+    # Strict resolution detects symlink loops on every Python version (RuntimeError
+    # before 3.13, OSError(ELOOP) after; lax resolve() stops raising on 3.13+).
+    # Any other OSError (missing, dangling, unreadable) keeps the lax behaviour.
+    target = workspace / path
     try:
-        full_path = (workspace / path).resolve()
+        try:
+            full_path = target.resolve(strict=True)
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                raise
+            full_path = target.resolve()
     except (OSError, RuntimeError) as e:
-        # A symlink loop raises RuntimeError on Python < 3.13 and OSError(ELOOP)
-        # on 3.13+; either is a bad request, not a server error.
         raise ValueError(f"Path cannot be resolved: '{path}' ({e})") from e
 
     # Check if path is within workspace
