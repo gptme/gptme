@@ -14,6 +14,9 @@ import { Plus, RefreshCw } from 'lucide-react';
 import { displayNameFromId } from '@/utils/conversationId';
 import type { PendingToolCall } from '@/utils/extensionStreamEvents';
 
+/** Bounded re-attaches after a drop while the server still reports a running tool. */
+const MAX_RUNNING_TOOL_RECOVERIES = 3;
+
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
 /* ------------------------------------------------------------------ */
@@ -208,7 +211,9 @@ function reducer(state: State, action: Action): State {
           state.pendingTools.length > 0 || action.final
             ? { generating: false, buffer: '' }
             : { generating: true, buffer: state.stream.buffer },
-        runningTools: action.final ? [] : state.runningTools,
+        // Keep running tools: the server may still be executing an approved call,
+        // and only an authoritative snapshot may release the composer.
+        runningTools: state.runningTools,
         // With no re-attach left the cards stay usable: deciding does not need the stream.
         pendingTools: state.pendingTools.map((t) => ({ ...t, submitted: !action.final })),
       };
@@ -354,10 +359,14 @@ export default function ExtensionChat() {
   const pendingRef = useRef(false);
   // One reconnect after a dropped port; reset once a live event arrives.
   const reattachRef = useRef(0);
+  // Extra bounded re-attaches while the server still reports a running tool: the
+  // composer must not unlock before a snapshot proves the server is idle.
+  const recoverAttemptsRef = useRef(0);
   // Set when a dropped connection may have missed the end of a reply.
   const recoveringRef = useRef(false);
   // Mirrors `busy`, for callbacks that outlive a render.
   const busyRef = useRef(false);
+  const runningToolsRef = useRef<string[]>([]);
   const convIdRef = useRef('');
   // Bumped by every live event and send, so a slow log reload can tell the panel moved on.
   const epochRef = useRef(0);
@@ -426,10 +435,20 @@ export default function ExtensionChat() {
         // An idle panel has nothing to recover: a worker the browser put to sleep
         // would otherwise be re-attached (and its log reloaded) forever.
         const retry = reattachRef.current < 1 && (busyRef.current || recoveringRef.current);
+        // A tool the server is still executing keeps the composer locked, so it needs
+        // a bounded re-attach even after the one-reconnect budget is spent. Only a
+        // snapshot that reports no running tools may release the composer.
+        const recoverForRunningTools =
+          runningToolsRef.current.length > 0 &&
+          recoverAttemptsRef.current < MAX_RUNNING_TOOL_RECOVERIES;
         // With no re-attach left, no snapshot will ever release the composer.
-        dispatch({ type: 'STREAM_LOST', error, final: !retry });
+        dispatch({ type: 'STREAM_LOST', error, final: !retry && !recoverForRunningTools });
         finish();
-        if (retry) {
+        if (recoverForRunningTools) {
+          recoverAttemptsRef.current += 1;
+          recoveringRef.current = true;
+          openStream(convId, { type: 'ATTACH' });
+        } else if (retry) {
           reattachRef.current += 1;
           recoveringRef.current = true;
           openStream(convId, { type: 'ATTACH' });
@@ -440,13 +459,17 @@ export default function ExtensionChat() {
       // It is dropped by the next send, a conversation switch, or an error.
       function handleMessage(msg: Record<string, unknown>) {
         if (msg.convId && msg.convId !== convId) return;
-        if (msg.type !== 'SNAPSHOT') epochRef.current += 1;
+        // Keepalives are liveness pings, not progress: counting them would make a
+        // recovered log reload look stale and discard the messages it fetched.
+        if (msg.type !== 'SNAPSHOT' && msg.type !== 'KEEPALIVE') epochRef.current += 1;
+        // Only real progress refreshes the reconnect budget. A SNAPSHOT does not:
+        // a connection that keeps reporting ongoing work and dropping would
+        // otherwise re-attach forever despite the one-reconnect limit.
         if (
           msg.type === 'STARTED' ||
           msg.type === 'GENERATING' ||
           msg.type === 'TOKEN' ||
-          msg.type === 'TOOL_PENDING' ||
-          msg.type === 'SNAPSHOT'
+          msg.type === 'TOOL_PENDING'
         ) {
           reattachRef.current = 0;
         }
@@ -464,6 +487,8 @@ export default function ExtensionChat() {
             generating: Boolean(msg.generating),
           };
           dispatch(snapshot);
+          // Only an idle snapshot proves the server finished the tool.
+          if (snapshot.runningTools.length === 0) recoverAttemptsRef.current = 0;
           if (recoveringRef.current && !snapshot.generating) {
             const epoch = epochRef.current;
             // The reply may have finished while we were disconnected, and the
@@ -678,8 +703,9 @@ export default function ExtensionChat() {
   const busy = state.stream.generating || awaitingApproval || state.runningTools.length > 0;
   useEffect(() => {
     busyRef.current = busy;
+    runningToolsRef.current = state.runningTools;
     convIdRef.current = state.convId;
-  }, [busy, state.convId]);
+  }, [busy, state.convId, state.runningTools]);
 
   const decideTool = useCallback(
     async (tool: PendingTool, action: 'confirm' | 'skip') => {
@@ -732,6 +758,9 @@ export default function ExtensionChat() {
     pendingRef.current = true;
     busyRef.current = true;
     epochRef.current += 1;
+    // A new turn deserves a fresh reconnect budget.
+    reattachRef.current = 0;
+    recoverAttemptsRef.current = 0;
     input.value = '';
     let content = text;
     if (state.selection) {

@@ -473,3 +473,57 @@ it('does not re-attach to a conversation the user left while a decision was pend
 
   expect(portPosted.some((m) => m.type === 'ATTACH')).toBe(false);
 });
+
+it('keeps the composer locked when the stream dies for good while a tool runs', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('run it');
+  await worker({ type: 'REPLY', content: 'running it' });
+  await worker({ type: 'TOOL_RUNNING', toolId: 'auto1' });
+  await worker({ type: 'STEP_COMPLETE' });
+
+  // Each drop re-attaches while the server still reports the running tool, up to
+  // the bounded recovery budget; after that the loss is final.
+  for (let i = 0; i < 5; i += 1) {
+    await worker({ type: 'ERROR', error: 'SSE connection lost' });
+  }
+
+  // No snapshot has proven the server idle, so Send must stay locked.
+  expect(screen.getByRole('textbox')).toBeDisabled();
+
+  await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: false });
+  expect(screen.getByRole('textbox')).toBeEnabled();
+});
+
+it('does not let a keepalive discard the log a reconnect is loading', async () => {
+  let releaseLog: (value: Record<string, unknown>) => void = () => {};
+  const base = chrome.runtime.sendMessage as (m: Record<string, unknown>) => Promise<unknown>;
+  Object.assign(chrome.runtime, {
+    sendMessage: async (msg: Record<string, unknown>) =>
+      msg.type === 'LOAD_CONV'
+        ? new Promise((resolve) => {
+            releaseLog = resolve;
+          })
+        : base(msg),
+  });
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('hello');
+  await worker({ type: 'TOKEN', token: 'Hel' });
+  await act(async () => fromDisconnect());
+
+  await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: false });
+  // A liveness ping is not progress: it must not mark the in-flight reload stale.
+  await worker({ type: 'KEEPALIVE' });
+  await act(async () =>
+    releaseLog({
+      ok: true,
+      conversation: {
+        id: 'c',
+        log: [{ role: 'assistant', content: 'Hello there, the full reply' }],
+      },
+    })
+  );
+
+  expect(screen.getByText('Hello there, the full reply')).toBeInTheDocument();
+});
