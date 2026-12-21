@@ -331,16 +331,27 @@ const ResultRow: FC<{
       data-tool-result-row={tool}
       open={paired ? failed || denied || undefined : true}
     >
-      {paired && (
-        <summary className="flex min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground">
-          <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-medium">{tool}</code>
-          <span className="truncate">{summary}</span>
-          <span className={`shrink-0 ${failed ? 'text-destructive' : ''}`}>
-            {failed ? 'failed · ' : denied ? 'not run · ' : '→ '}
-            {lines} line{lines === 1 ? '' : 's'}
-          </span>
-        </summary>
-      )}
+      {/* Unpaired, the summary stays as an empty hidden element: a `<details>` with
+          none makes Chromium paint its default "Details" label even under
+          `display: contents`. */}
+      <summary
+        className={
+          paired
+            ? 'flex min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground'
+            : 'hidden'
+        }
+      >
+        {paired && (
+          <>
+            <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-medium">{tool}</code>
+            <span className="truncate">{summary}</span>
+            <span className={`shrink-0 ${failed ? 'text-destructive' : ''}`}>
+              {failed ? 'failed · ' : denied ? 'not run · ' : '→ '}
+              {lines} line{lines === 1 ? '' : 's'}
+            </span>
+          </>
+        )}
+      </summary>
       <div className={paired ? 'pt-2' : 'contents'}>{children}</div>
     </details>
   );

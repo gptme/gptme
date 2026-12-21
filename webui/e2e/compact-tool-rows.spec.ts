@@ -247,4 +247,11 @@ test('tagged unpaired results have no extra disclosure control', async ({ page }
   // UA-generated summary boxes are absent from layout too, not just DOM text.
   expect(await wrapper.evaluate((el) => el.getBoundingClientRect().height)).toBe(0);
   await expect(panel.locator('[data-tool-result-row]')).toHaveCount(0);
+  // `display: contents` has height 0 even while Chromium paints its default
+  // "Details" label for a summary-less <details>; an empty hidden summary
+  // replaces that label.
+  const summary = wrapper.locator(':scope > summary');
+  await expect(summary).toHaveCount(1);
+  await expect(summary).toBeHidden();
+  await expect(summary).toBeEmpty();
 });
