@@ -9,7 +9,9 @@ from click.testing import CliRunner
 
 from gptme.cli.cmd_capabilities import capabilities
 from gptme.cli.cmd_memory import memory_match
-from gptme.config.trust import find_precommit_config
+from gptme.config import Config, set_config
+from gptme.config.project import ProjectConfig
+from gptme.config.trust import approve_precommit_config, find_precommit_config
 
 
 @pytest.fixture
@@ -42,6 +44,21 @@ def test_capabilities_workspace_bad_path_is_usage_error(tmp_path, locked, kind):
     assert not isinstance(r.exception, OSError | RuntimeError)
 
 
+@pytest.mark.parametrize("mode", [0o400, 0o644])
+def test_capabilities_workspace_without_search_permission(tmp_path, mode):
+    workspace = tmp_path / "readable"
+    workspace.mkdir()
+    workspace.chmod(mode)
+    try:
+        if os.access(workspace, os.X_OK):
+            pytest.skip("permissions not enforced (root?)")
+        r = CliRunner().invoke(capabilities, ["--workspace", str(workspace)])
+        assert r.exit_code == 2, (r.output, r.exception)
+        assert not isinstance(r.exception, OSError | RuntimeError)
+    finally:
+        workspace.chmod(stat.S_IRWXU)
+
+
 def test_memory_match_lesson_dir_unreadable_is_usage_error(locked):
     r = CliRunner().invoke(memory_match, ["--lesson-dir", str(locked), "x"])
     assert r.exit_code == 2, r.output
@@ -50,3 +67,21 @@ def test_memory_match_lesson_dir_unreadable_is_usage_error(locked):
 
 def test_find_precommit_config_unreadable_workspace(locked):
     assert find_precommit_config(locked) is None
+
+
+@pytest.mark.parametrize("runner", ["pre-commit", "prek"])
+def test_precommit_approval_unreadable_workspace_in_repo(locked, monkeypatch, runner):
+    repo = locked.parent.parent
+    (repo / ".git").mkdir()
+    config = repo / ("prek.toml" if runner == "prek" else ".pre-commit-config.yaml")
+    config.write_text("repos = []\n" if runner == "prek" else "repos: []\n")
+    monkeypatch.setattr(
+        "shutil.which", lambda name: f"/usr/bin/{runner}" if name == runner else None
+    )
+    monkeypatch.delenv("GPTME_CHECK", raising=False)
+    monkeypatch.delenv("CHECK", raising=False)
+    monkeypatch.setattr("gptme.config.trust._launcher_trusts_all", False)
+    set_config(Config(project=ProjectConfig(_workspace=repo)))
+
+    assert approve_precommit_config(interactive=False, workspace=locked) is False
+    assert find_precommit_config(locked) == config

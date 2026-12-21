@@ -714,7 +714,7 @@ def find_precommit_config(workspace: Path | None) -> Path | None:
     for parent in parents:
         for name in names:
             candidate = parent / name
-            if candidate.is_file():
+            if os.path.isfile(candidate):
                 return candidate
         if parent == git_root:
             break
