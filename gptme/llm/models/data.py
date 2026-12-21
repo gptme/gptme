@@ -256,7 +256,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         },
         "claude-sonnet-4-6": {
             "context": 1_000_000,
-            "max_output": 64_000,
+            "max_output": 128_000,  # https://platform.claude.com/docs/en/models/sonnet-4-6/overview
             "context_budget": 0.9,
             # NOTE: at >200k context price is 2x for input and 1.5x for output
             "price_input": 3,
@@ -798,6 +798,11 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         # collection). The official ``@deepseek`` endpoint still trains on
         # prompts and is excluded under deny. Unpinned, this is the
         # OpenRouter default.
+        # Vision: native DeepSeek docs (``deepseek-flash`` accepts images,
+        # https://api-docs.deepseek.com/guides/vision) and OpenRouter's
+        # model architecture (``text+image->text``, rechecked 2026-12-20).
+        # Per-host endpoints still omit modality; the model-level flag is
+        # what gptme uses to attach screenshots instead of a warning.
         # https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash
         "deepseek/deepseek-v4.1-flash": {
             "context": 1_048_576,
@@ -805,6 +810,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "price_input": 0.3,
             "price_output": 1.2,
             "price_cache_read": 0.006,  # OpenRouter catalog, 2026-10-03
+            "supports_vision": True,  # OpenRouter input: text+image, 2026-12-20
             "supports_reasoning": True,
             "supports_parallel_tool_calls": True,  # DeepSeek API supports parallel tool calls
             "preferred_edit_format": "diff",
