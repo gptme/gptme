@@ -291,6 +291,11 @@ class AcpSessionRuntime:
 
         self._client: GptmeAcpClient | None = None
         self._session_id: str | None = None
+        # Model last sent to the live ACP session. ``self.model`` is updated by
+        # the server's /step handler before each prompt, so the runtime has to
+        # forward a difference instead of only configuring the model when the
+        # session starts.
+        self._session_model: str | None = None
         # Streamed reply text for the prompts still in flight, oldest turn
         # first. The ACP agent answers turns in order, so an update belongs to
         # the oldest prompt that has not returned yet. The runtime owns these
@@ -657,9 +662,39 @@ class AcpSessionRuntime:
             if abandoned:
                 self._stop_abandoned_loop(unstarted)
 
+    async def _sync_session_model(
+        self, client: GptmeAcpClient, session_id: str
+    ) -> None:
+        """Send the current model to a live ACP session when it changed."""
+        model = self.model
+        if not model or model == self._session_model:
+            return
+        try:
+            await client.set_session_model(session_id=session_id, model_id=model)
+        except NotImplementedError:
+            # Older adapters resolve the model themselves; remember the
+            # attempt so every prompt does not retry an unavailable RPC.
+            self._session_model = model
+            logger.debug(
+                "ACP client does not support set_session_model; "
+                "falling back to ACP-side model resolution"
+            )
+        except Exception:
+            logger.exception(
+                "Failed to set ACP session model %s for session %s",
+                model,
+                session_id,
+            )
+            raise
+        else:
+            self._session_model = model
+
     async def _start_entry(self) -> None:
         if self._client is not None and self._session_id is not None:
             return
+        # A new session has not received any model yet, even if a previous
+        # session on this runtime happened to use the current one.
+        self._session_model = None
 
         client = GptmeAcpClient(
             workspace=self.workspace,
@@ -678,23 +713,7 @@ class AcpSessionRuntime:
         try:
             await client.__aenter__()
             session_id = await client.new_session(cwd=self.workspace)
-            if self.model:
-                try:
-                    await client.set_session_model(
-                        session_id=session_id, model_id=self.model
-                    )
-                except NotImplementedError:
-                    logger.debug(
-                        "ACP client does not support set_session_model; "
-                        "falling back to ACP-side model resolution"
-                    )
-                except Exception:
-                    logger.exception(
-                        "Failed to set ACP session model %s for session %s",
-                        self.model,
-                        session_id,
-                    )
-                    raise
+            await self._sync_session_model(client, session_id)
         except BaseException:
             # Close a partially started client so a discarded runtime cannot
             # leak a child that __aenter__ spawned before raising.
@@ -795,6 +814,7 @@ class AcpSessionRuntime:
             )
 
         client = self._client
+        session_id = self._session_id
         buffer: list[str] = []
         lock = self._prompt_lock
         if lock is None:  # pragma: no cover - _run_on_loop creates it
@@ -803,13 +823,15 @@ class AcpSessionRuntime:
             async with lock:
                 if on_send is not None and not on_send():
                     raise AcpPromptNotSent
+                # /step updates ``self.model`` for each turn, but only start
+                # used to send it to the agent. Forward a switch to the live
+                # session before the prompt so the reply uses the new model.
+                await self._sync_session_model(client, session_id)
                 with self._callback_lock:
                     self._stream_buffers.append(buffer)
                     self._stream_owner = self._on_update
                     client.set_on_update(self._dispatch_update)
-                resp = await client.prompt(
-                    self._session_id, message, max_tokens=max_tokens
-                )
+                resp = await client.prompt(session_id, message, max_tokens=max_tokens)
         finally:
             with self._callback_lock:
                 # Drop this prompt's buffer by identity: ``list.remove`` compares
