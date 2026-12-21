@@ -22,6 +22,7 @@ from ..dirs import get_logs_dir
 from ..llm.models import get_default_model
 from ..logmanager import LogManager
 from ..message import Message
+from ..prompt_queue import queue_prompt
 from ..prompts import get_prompt
 from ..tools import get_toolchain
 from . import a2a_peers
@@ -790,16 +791,24 @@ def _handle_send_message(params: dict[str, Any]) -> dict[str, Any]:
                 reason="PEER_TASK_LIMIT",
             )
         try:
-            session = (
-                _append_task_message(task_id, user_text)
-                if resume
-                else _create_task_conversation(task_id, user_text)
-            )
             if resume:
+                # A running step snapshotted the transcript before generation,
+                # so appending the follow-up to the log would leave it unseen
+                # by the model and unanswered. Queue it as a steer instead: the
+                # running step drains steers at its next boundary, and the
+                # turn-end path starts a follow-up step when the turn is over.
+                # Hold the conversation lock so this is atomic with the step's
+                # reply commit and release.
+                with SessionManager.conversation_lock(task_id):
+                    sessions = SessionManager.get_sessions_for_conversation(task_id)
+                    if any(s.generating for s in sessions):
+                        queue_prompt(get_logs_dir() / task_id, user_text, steer=True)
+                        _clear_failure_sentinel(task_id)
+                        return {"task": _task_from_conversation(task_id)}
+                    session = _append_task_message(task_id, user_text)
                 _clear_failure_sentinel(task_id)
-                sessions = SessionManager.get_sessions_for_conversation(task_id)
-                if any(s.generating for s in sessions):
-                    return {"task": _task_from_conversation(task_id)}
+            else:
+                session = _create_task_conversation(task_id, user_text)
             if owner is not None:
                 a2a_peers.register_worker(task_id, session)
             event_cursor = _start_task(task_id, session)
