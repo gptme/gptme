@@ -781,3 +781,41 @@ class TestValidateBranchUnit:
                 assert result is not None, f"Should reject non-string: {value!r}"
                 _response, status_code = result
                 assert status_code == 400
+
+
+def test_agent_avatar_swap_after_check_is_not_followed(
+    client: FlaskClient, tmp_path, monkeypatch, auth_headers
+):
+    """A symlink swapped in after the avatar's containment and content checks
+    must not make the endpoint serve an image outside the agent directory."""
+    from unittest.mock import MagicMock
+
+    from gptme.server import api_v2
+
+    agent_dir = tmp_path / "agent"
+    agent_dir.mkdir()
+    avatar = agent_dir / "avatar.png"
+    avatar.write_bytes(_VALID_PNG)
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(_VALID_PNG + b"OUTSIDE")
+
+    mock_config = MagicMock()
+    mock_config.agent.avatar = "avatar.png"
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_project_config",
+        lambda path, quiet=True: mock_config,
+    )
+    real_check = api_v2._is_valid_image_content
+
+    def check_then_swap(path):
+        ok = real_check(path)
+        avatar.unlink()
+        avatar.symlink_to(outside)
+        return ok
+
+    monkeypatch.setattr(api_v2, "_is_valid_image_content", check_then_swap)
+    response = client.get(
+        f"/api/v2/agents/avatar?path={agent_dir}", headers=auth_headers
+    )
+    assert b"OUTSIDE" not in response.data
+    assert response.status_code == 404

@@ -196,6 +196,7 @@ from .openapi_docs import (
     api_doc,
     api_doc_simple,
 )
+from .workspace_api import _send_raw
 
 if TYPE_CHECKING:
     from .session_catalog import ExternalScanCache, ExternalSessionInput, RuntimeState
@@ -4686,7 +4687,8 @@ def api_conversation_agent_avatar(conversation_id: str):
 
     # Validate the path is within agent workspace (security) - do this BEFORE existence check
     try:
-        full_path.resolve().relative_to(chat_config.agent.resolve())
+        resolved = full_path.resolve()
+        resolved.relative_to(chat_config.agent.resolve())
     except ValueError:
         return flask.jsonify({"error": "Invalid avatar path"}), 400
 
@@ -4699,7 +4701,12 @@ def api_conversation_agent_avatar(conversation_id: str):
     if not _is_valid_image_content(full_path):
         return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
 
-    return flask.send_file(full_path)
+    # Opened without following symlinks: the agent can swap the file after
+    # the containment check above.
+    try:
+        return _send_raw(resolved, chat_config.agent)
+    except FileNotFoundError:  # removed or swapped since the checks above
+        return flask.jsonify({"error": "Avatar file not found"}), 404
 
 
 def _serve_agent_avatar(agent_path_str: str):
@@ -4722,7 +4729,8 @@ def _serve_agent_avatar(agent_path_str: str):
     # Otherwise, serve the file from agent workspace
     full_path = agent_path / avatar
     try:
-        full_path.resolve().relative_to(agent_path.resolve())
+        resolved = full_path.resolve()
+        resolved.relative_to(agent_path.resolve())
     except ValueError:
         return flask.jsonify({"error": "Invalid avatar path"}), 400
 
@@ -4735,7 +4743,10 @@ def _serve_agent_avatar(agent_path_str: str):
     if not _is_valid_image_content(full_path):
         return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
 
-    return flask.send_file(full_path)
+    try:
+        return _send_raw(resolved, agent_path)
+    except FileNotFoundError:  # removed or swapped since the checks above
+        return flask.jsonify({"error": "Avatar file not found"}), 404
 
 
 @v2_api.route("/api/v2/agents", methods=["GET"])

@@ -179,8 +179,8 @@ def _open_beneath(root: Path, path: Path) -> BinaryIO | None:
     component is opened with ``O_NOFOLLOW`` relative to its parent's fd: a
     symlink found now is a swap and raises ``FileNotFoundError``, as does
     anything that is not a regular file (a FIFO swapped in would block the
-    worker). Returns None where the platform lacks ``dir_fd``/``O_NOFOLLOW``,
-    or ``path`` is not under ``root``; the caller then opens by path.
+    worker), or a ``path`` outside ``root``. Returns None only where the
+    platform lacks ``dir_fd``/``O_NOFOLLOW``; the caller then opens by path.
     """
     if not hasattr(os, "O_NOFOLLOW") or os.open not in os.supports_dir_fd:
         return None
@@ -188,9 +188,9 @@ def _open_beneath(root: Path, path: Path) -> BinaryIO | None:
     try:
         parts = path.relative_to(real_root).parts
     except ValueError:
-        return None
+        raise FileNotFoundError(path) from None  # never fall back outside root
     if not parts:
-        return None
+        raise FileNotFoundError(path)
     dir_fd = os.open(real_root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         for name in parts[:-1]:
