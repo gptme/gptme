@@ -372,3 +372,24 @@ def test_legacy_pointer_bookkeeping_takes_the_job_lock():
         t.join()
         c.join()
     assert done.is_set()
+
+
+@pytest.mark.parametrize(
+    ("loaded", "shown"),
+    [
+        (None, True),  # docs rendering assumes every tool is loaded
+        ({"shell", "jobs", "ipython"}, True),
+        ({"shell", "ipython"}, False),  # instructions say "No job controls"
+        ({"shell", "jobs"}, False),  # the example's ipython calls do not exist
+    ],
+)
+def test_shell_examples_show_job_controls_only_when_callable(loaded, shown):
+    """gptme/gptme#6421 item 5: the examples must not contradict the instructions."""
+    from gptme.tools.shell import tool as shell_tool
+
+    with patch("gptme.tools.base._loaded_tool_names", return_value=loaded):
+        text = shell_tool.get_examples("markdown")
+    assert ("job_output(1)" in text) is shown
+    assert ('job_wait(1, timeout="20m")' in text) is shown
+    assert "Create a new vue project" in text  # the rest of the examples stay
+    assert "{%" not in text
