@@ -511,8 +511,9 @@ Streamable HTTP with no authentication, API key, or local install required:
     enabled = true
     url = "https://healthvietnam.com/mcp"
 
-It exposes 12 read-only tools covering 37 evidence-based clinical and WHO Asia-Pacific
-anthropometric calculations, medical and nutrition guides, and a 15-language directory.
+It exposes 12 read-only tools covering 60 evidence-based clinical and WHO Asia-Pacific
+calculators, 52 interactive health quiz methodologies, medical and nutrition guides, and a
+15-language directory.
 For educational and general reference lookup only — do not send personal health
 information (PHI). The repository also ships five standalone ``SKILL.md`` packs; see
 :doc:`skills` for how gptme loads skills.
