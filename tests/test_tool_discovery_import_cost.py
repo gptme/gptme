@@ -285,3 +285,88 @@ def test_enable_hint_manifest_fallback_respects_glob_allowlist(
     assert tools_mod._enable_hint_for_disabled_tool("hashline_edit") == ""
     # computer is NOT matched by ['hash*', 'read'], so it gets the enable hint.
     assert "+computer" in tools_mod._enable_hint_for_disabled_tool("computer")
+
+
+def test_help_static_plugin_tool_modules_and_unprobed_dynamic_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Entry-point `tool_modules` are discovered, hook plugins are skipped, and a
+    dynamic built-in without a lightweight probe falls back to importing its module."""
+    import importlib
+    import importlib.metadata
+    from types import SimpleNamespace
+
+    import gptme.tools
+    from gptme.cli import _help_static
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg_cfg"))
+    monkeypatch.delenv("TOOL_MODULES", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    loaded_hooks: list[str] = []
+
+    def _hook_load():
+        loaded_hooks.append("hook")
+
+    hook_ep = SimpleNamespace(name="h", value="gptme.hooks.x:plugin", load=_hook_load)
+
+    def _broken_load():
+        raise RuntimeError("plugin import failed")
+
+    broken_ep = SimpleNamespace(name="b", value="broken_pkg:plugin", load=_broken_load)
+    plugin = SimpleNamespace(
+        tools=[], tool_modules=["custom_pkg.tools", "custom_pkg.tools"]
+    )
+    plugin_ep = SimpleNamespace(
+        name="p", value="custom_pkg:plugin", load=lambda: plugin
+    )
+    monkeypatch.setattr(
+        importlib.metadata, "entry_points", lambda **kw: [hook_ep, broken_ep, plugin_ep]
+    )
+    discovered_with: list[list[str]] = []
+
+    def fake_discover(modules: list[str]) -> list[SimpleNamespace]:
+        discovered_with.append(list(modules))
+        return [
+            SimpleNamespace(name="from_plugin_module", is_available=True),
+            SimpleNamespace(name="unavailable_plugin_tool", is_available=False),
+        ]
+
+    monkeypatch.setattr(gptme.tools, "_discover_tools", fake_discover)
+    # No lightweight probe: each dynamic built-in is resolved by importing it.
+    monkeypatch.setattr(
+        _help_static, "_check_dynamic_builtin_available", lambda n: None
+    )
+    imported: list[str] = []
+    real_import = importlib.import_module
+    dynamic = {
+        "gptme.tools." + n
+        for n in ("browser", "morph", "precommit", "rag", "screenshot", "tmux")
+    }
+
+    def fake_import(name: str, package: str | None = None):
+        if name not in dynamic:
+            return real_import(name, package)
+        imported.append(name)
+        if name == "gptme.tools.tmux":
+            raise ImportError("broken optional dependency")
+        return SimpleNamespace(
+            tool=SimpleNamespace(name=name.rsplit(".", 1)[1], is_available=True)
+        )
+
+    monkeypatch.setattr("importlib.import_module", fake_import)
+    real_iter = gptme.tools.base._iter_tool_specs
+    monkeypatch.setattr(
+        "gptme.tools.base._iter_tool_specs",
+        lambda mod: [mod.tool] if isinstance(mod, SimpleNamespace) else real_iter(mod),
+    )
+
+    names = _help_static.get_cli_help_available_tools()
+
+    assert loaded_hooks == []  # gptme.hooks.* entry points provide no tools
+    assert discovered_with == [["custom_pkg.tools"]]
+    assert "from_plugin_module" in names
+    assert "unavailable_plugin_tool" not in names
+    assert "gptme.tools.browser" in imported
+    assert "browser" in names
+    assert "tmux" not in names  # import failure is skipped, not raised
