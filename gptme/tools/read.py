@@ -27,30 +27,17 @@ from .base import (
 from .pruner import plan_tool_output_prune
 
 instructions = """
-Read the content of one or more files, or list the contents of a directory.
-Paths can be relative or absolute.
-For files, output includes line numbers for easy reference.
-For directories, output shows a flat listing of immediate files and subdirectories.
-
-### When to use read
-
-Reading a file directly gives you its exact, current content with line numbers —
-eliminating guesswork from memory, file names, or comments. Prefer `read` over
-those shortcuts when the file itself is the source of truth.
-
-To read multiple files in a single call, put one path per line in the code block.
-Lines beginning with '#' are treated as comments and skipped.
-The line-range parameters (start_line, end_line) only apply when reading a single file.
-For files over 1 MiB, always supply start_line and end_line to read a section at a
-time; advance start_line to the next line after the shown range to paginate through
-the file. hashline_edit is not available for large-file ranged reads; use the save
-or patch tool to edit large files.
+Read current file contents with line numbers, or list immediate directory entries.
+Paths may be relative or absolute. For files over 1 MiB, supply start_line/end_line
+and paginate from the next unseen line. Large-file ranges cannot support
+hashline_edit; use patch or save instead.
 """.strip()
 
 instructions_format = {
     "markdown": (
         "Use a code block with the language tag: `read <path>` to read a file. "
-        "For multiple files, place one path per line inside the code block."
+        "For multiple files, place one path per line inside the code block; "
+        "blank lines and # comments are skipped. Line ranges apply to single files only."
     ),
 }
 
@@ -604,7 +591,7 @@ def execute_read(
 
 tool = ToolSpec(
     name="read",
-    desc="Read the content of one or more files, or list directory contents",
+    desc="Read files or list directories",
     instructions=instructions,
     instructions_format=instructions_format,
     examples=examples,
@@ -614,27 +601,23 @@ tool = ToolSpec(
         Parameter(
             name="path",
             type="string",
-            description="The path of the file or directory to read. "
-            "Optional when multiple paths are supplied in the code block (one per line).",
+            description="File or directory path.",
             required=False,
         ),
         Parameter(
             name="start_line",
             type="integer",
-            description="Line number to start reading from (1-indexed). "
-            "Ignored when reading multiple files.",
+            description="First line (1-indexed, default 1); single-file reads only.",
             required=False,
         ),
         Parameter(
             name="end_line",
             type="integer",
-            description="Line number to stop reading at (inclusive). "
-            "Ignored when reading multiple files.",
+            description="Last line (inclusive, default EOF); single-file reads only.",
             required=False,
         ),
     ],
     hints=frozenset({"file-ops", "read-only"}),
     read_only=True,
-    disabled_by_default=True,
 )
 __doc__ = tool.get_doc(__doc__)
