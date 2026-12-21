@@ -116,7 +116,10 @@ export const ConversationTitleBar: FC<Props> = ({ conversation, serverId, onOpen
   };
 
   const handleFork = async () => {
-    if (!owner) return;
+    if (!owner) {
+      toast.error('Failed to fork conversation: owning server is no longer available');
+      return;
+    }
     const state = conversations$.get(conversation.id);
     const log = state?.data?.log?.peek() ?? [];
     if (log.length === 0) {

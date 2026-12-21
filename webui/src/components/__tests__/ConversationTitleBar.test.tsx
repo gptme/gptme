@@ -175,6 +175,24 @@ describe('ConversationTitleBar', () => {
     expect(mockUpdateChatConfig).not.toHaveBeenCalled();
   });
 
+  it('reports a fork whose owning server is gone instead of doing nothing', async () => {
+    const user = userEvent.setup();
+    const { toast } = jest.requireMock('sonner') as { toast: { error: jest.Mock } };
+    mockOwner = null;
+    render(
+      <ConversationTitleBar
+        conversation={conv({ serverId: 'gone' })}
+        onOpenInSplitView={jest.fn()}
+      />
+    );
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Fork' }));
+    expect(mockFork).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      'Failed to fork conversation: owning server is no longer available'
+    );
+  });
+
   it('toggles the star through the metadata API', async () => {
     const user = userEvent.setup();
     mockToggleStar.mockResolvedValue(true);
