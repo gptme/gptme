@@ -316,10 +316,8 @@ class _ShellFenceState:
     # An unclosed multiline ``${...}``/``$[...]``: (opener, depth). Its ``<<``
     # is a pattern or a shift, never a heredoc operator.
     expansion: tuple[str, int] | None = None
-    # ``$(...)`` opened unquoted or in double quotes. The body is shell, so
-    # a heredoc there is real and a ``"`` in that body does not close the
-    # outer string. Tracking the unquoted form also keeps ``#`` glued to its
-    # closing ``)`` in the word, as a grouping ``)`` does not.
+    # ``$(...)`` opened unquoted or in double quotes. The body is shell, so a
+    # heredoc there is real and its ``"`` does not close the outer string.
     cmdsubs: list[_CmdSub] = field(default_factory=list)
     # posix: backslash escapes except inside single quotes.
     # powershell: backtick escapes except inside single quotes; backslash is literal.
@@ -388,11 +386,10 @@ class _ShellFenceState:
                     self.expansion = (line[i + 1], depth)
                     self.in_word = True
                     return
-            # ``$(...)`` is a command substitution, not quoted text (in
-            # double quotes) or a word boundary (unquoted). Scan it as shell
-            # so ``<<`` is a heredoc and a ``"`` in its body cannot close
-            # the outer string (gptme/gptme#6021). ``$((`` stays quoted:
-            # ``<<`` there is an arithmetic shift.
+            # ``$(...)`` is a command substitution, not quoted text or a word
+            # boundary. Scan it as shell so ``<<`` is a heredoc and a ``"`` in
+            # its body cannot close the outer string (gptme/gptme#6021). Not
+            # ``$((``: ``<<`` there is an arithmetic shift.
             if (
                 self.quote in ("", '"')
                 and not self.arithmetic_depth
