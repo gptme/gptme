@@ -411,3 +411,31 @@ it.each(['pending', 'executing'])(
     });
   }
 );
+
+it('releases ownership after the last pending call is skipped and the reply finishes', async () => {
+  const a = panel();
+  a.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'run it' });
+  await tick();
+  emit({ type: 'connected', session_id: 's1' });
+  emit({ type: 'generation_started' });
+  emit({ type: 'tool_pending', tool_id: 't1', auto_confirm: false });
+  emit({ type: 'step_complete' });
+  await tick();
+  await new Promise((resolve) =>
+    onMessage.listeners[0](
+      { type: 'CONFIRM_TOOL', convId: 'c1', toolId: 't1', action: 'skip' },
+      {},
+      resolve
+    )
+  );
+  // Skipping the last call starts the next reply with no tool_running or tool_state.
+  emit({ type: 'generation_started' });
+  emit({ type: 'generation_complete', message: { content: 'ok, skipped' } });
+  emit({ type: 'step_complete' });
+  await tick();
+  const b = panel();
+  b.send({ type: 'ATTACH', convId: 'c1' });
+  await tick();
+  expect(b.posted).toEqual([]);
+  expect(requests.filter((r) => r.url.endsWith('/events'))).toHaveLength(2);
+});

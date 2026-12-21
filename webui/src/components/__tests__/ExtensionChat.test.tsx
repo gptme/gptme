@@ -674,7 +674,7 @@ it.each(['new', 'history'])(
   }
 );
 
-it('keeps Send locked after a rejected restore until an explicit idle re-attach', async () => {
+it('keeps Send locked after a rejected restore until the panel is reopened', async () => {
   Object.assign(chrome.runtime, {
     sendMessage: async (msg: Record<string, unknown>) => {
       sent.push(msg);
@@ -685,7 +685,7 @@ it('keeps Send locked after a rejected restore until an explicit idle re-attach'
       return { ok: true };
     },
   });
-  render(<ExtensionChat />);
+  const view = render(<ExtensionChat />);
   await screen.findByText('● Connected');
   expect(portPosted.at(-1)).toMatchObject({ type: 'ATTACH', convId: 'c1' });
   await worker({
@@ -699,11 +699,11 @@ it('keeps Send locked after a rejected restore until an explicit idle re-attach'
   portPosted.length = 0;
   await send('must not interleave');
   expect(portPosted).toEqual([]);
-  await act(async () =>
-    fireEvent.change(screen.getByRole('combobox', { name: 'Conversation history' }), {
-      target: { value: 'c1' },
-    })
-  );
+  // The history list cannot re-select the current conversation, so reopen.
+  view.unmount();
+  portPosted.length = 0;
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
   expect(portPosted.at(-1)).toMatchObject({ type: 'ATTACH', convId: 'c1' });
   await worker({
     type: 'SNAPSHOT',

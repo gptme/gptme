@@ -381,6 +381,9 @@ chrome.runtime.onConnect.addListener((port) => {
             if (event.type === 'started') {
               generating = true;
               stepComplete = false;
+              // The server starts a reply only once no call awaits a decision.
+              // A skipped call gets no other event, so drop it here.
+              pendingTools.clear();
             } else if (event.type === 'step_complete') {
               generating = false;
               stepComplete = true;
