@@ -206,7 +206,12 @@ def safe_workspace_path(workspace: Path, path: str | None = None) -> Path:
         raise ValueError(f"Path too long ({len(path.encode())} bytes)")
 
     # Resolve the full path
-    full_path = (workspace / path).resolve()
+    try:
+        full_path = (workspace / path).resolve()
+    except (OSError, RuntimeError) as e:
+        # A symlink loop raises RuntimeError on Python < 3.13 and OSError(ELOOP)
+        # on 3.13+; either is a bad request, not a server error.
+        raise ValueError(f"Path cannot be resolved: '{path}' ({e})") from e
 
     # Check if path is within workspace
     if not full_path.is_relative_to(workspace):
@@ -289,7 +294,9 @@ def list_directory(
             continue
         try:
             files.append(wfile.to_dict())
-        except FileNotFoundError:
+        except OSError:
+            # Dangling (ENOENT), looping (ELOOP) or unreadable (EACCES) symlinks:
+            # skip the entry instead of failing the whole listing.
             continue
 
     return sorted(files, key=lambda f: (f["type"] == "file", f["name"].lower()))
