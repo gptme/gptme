@@ -707,7 +707,7 @@ def find_precommit_config(workspace: Path | None) -> Path | None:
         else (".pre-commit-config.yaml",)
     )
     parents = (workspace, *workspace.parents)
-    git_root = next((p for p in parents if (p / ".git").exists()), None)
+    git_root = next((p for p in parents if os.path.exists(p / ".git")), None)
     if git_root is None:
         # No repo: do not walk to /. Match runtime ``_resolve_check_config``.
         return None
