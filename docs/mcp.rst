@@ -497,6 +497,26 @@ flow. Generation uses your Kling account's credits. Kling also publishes a
 `Claude plugin with a SKILL.md pack <https://github.com/klingai-tech/claude-plugin>`_ and a
 `setup guide <https://kling.ai/app/mcp/guide>`_; see :doc:`skills` for how gptme loads skills.
 
+Health Vietnam Server (remote, zero-auth)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`Health Vietnam <https://github.com/healthvietnam/healthvietnam.com>`_ provides an
+open-knowledge public health and clinical calculators MCP server (CC-BY-4.0) over
+Streamable HTTP with no authentication, API key, or local install required:
+
+.. code-block:: toml
+
+    [[mcp.servers]]
+    name = "healthvietnam"
+    enabled = true
+    url = "https://healthvietnam.com/mcp"
+
+It exposes 12 read-only tools covering 37 evidence-based clinical and WHO Asia-Pacific
+anthropometric calculations, medical and nutrition guides, and a 15-language directory.
+For educational and general reference lookup only — do not send personal health
+information (PHI). The repository also ships five standalone ``SKILL.md`` packs; see
+:doc:`skills` for how gptme loads skills.
+
 Running MCP Servers
 -------------------
 
