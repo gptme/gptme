@@ -324,14 +324,50 @@ _RE_PYTHON_COMPOUND_HEADER = re.compile(
 )
 
 
-def _scan_line(line: str, open_quote: str | None = None) -> tuple[int, str | None]:
+def _single_quote_end(line: str, start: int) -> int | None:
+    """Return the index closing the single-quoted string at *start*, if any.
+
+    An apostrophe that has no closing quote on the same line is a literal
+    apostrophe (for example a Rust lifetime such as ``&'a``), not a string
+    delimiter.  The first unescaped quote only closes the string when it is not
+    followed by an identifier character, which distinguishes a quoted literal
+    like ``'a'`` from two adjacent lifetimes like ``'a,'b``.
+    """
+    i = start + 1
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "'":
+            nxt = line[i + 1] if i + 1 < n else ""
+            if not (nxt.isalnum() or nxt == "_"):
+                return i
+            return None
+        i += 1
+    return None
+
+
+def _scan_line(
+    line: str,
+    open_quote: str | None = None,
+    *,
+    slash_comments: bool = False,
+) -> tuple[int, str | None]:
     """Scan *line*, returning ``(net bracket depth, triple-quote left open)``.
 
     *open_quote* is the triple-quote delimiter (``'''`` or ``\"\"\"``) left open by
     a previous line, or ``None`` when the line starts outside a string.  The
     returned delimiter is the one still open at end of line, so callers can carry
     multi-line string state across lines instead of re-deciding per line.
-    Brackets and ``#`` comments inside strings are ignored.
+    Brackets and comments inside strings are ignored.
+
+    ``#`` always starts a comment.  When *slash_comments* is true, ``//`` also
+    starts a comment (C, Rust, JavaScript, ...); a ``}`` in such a comment must
+    not affect the bracket depth.  Apostrophes are only treated as string
+    delimiters when they actually close on the same line, so Rust lifetimes do
+    not swallow the header's opening brace.
     """
     depth = 0
     triple: str | None = open_quote  # multi-line string; persists across lines
@@ -364,10 +400,18 @@ def _scan_line(line: str, open_quote: str | None = None) -> tuple[int, str | Non
             continue
         if ch == "#":
             break
+        if slash_comments and ch == "/" and line.startswith("//", i):
+            break
         if ch in {"'", '"'}:
             if line.startswith(ch * 3, i):
                 triple = ch * 3
                 i += 3
+            elif ch == "'":
+                close = _single_quote_end(line, i)
+                if close is None:
+                    i += 1  # literal apostrophe (e.g. a Rust lifetime)
+                else:
+                    i = close + 1
             else:
                 single = ch
                 i += 1
@@ -413,16 +457,28 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
     header = file_lines[start - 1]
     header_indent = len(header) - len(header.lstrip())
     python_compound = bool(_RE_PYTHON_COMPOUND_HEADER.match(header.lstrip()))
-    bracket_depth, open_quote = _scan_line(header)
+    # Brace syntax (C, Rust, JavaScript, ...) uses ``//`` comments.  Python's
+    # ``//`` is floor division, so do not enable slash comments for a Python
+    # compound header (``if x:``, ``def f(...):``) even if a brace appears in a
+    # default value.  Updated when a brace block opened on a later line is seen.
+    python_colon_header = python_compound and header.rstrip().endswith(":")
+    slash_comments = not python_colon_header and ("{" in header or "//" in header)
+    bracket_depth, open_quote = _scan_line(header, slash_comments=slash_comments)
 
     end = start
     i = start  # file_lines[start] is the line AFTER the header (0-indexed)
     while i < total:
         line = file_lines[i]
+        if not slash_comments and not python_colon_header and "{" in line:
+            # A brace block whose ``{`` is on the next line uses the same
+            # comment syntax for the rest of the block.
+            slash_comments = True
         if bracket_depth > 0 or open_quote is not None:
             # Inside a multi-line header or a multi-line string: consume the line
             # verbatim, indentation carries no meaning here.
-            delta, open_quote = _scan_line(line, open_quote)
+            delta, open_quote = _scan_line(
+                line, open_quote, slash_comments=slash_comments
+            )
             bracket_depth += delta
             end = i + 1
             i += 1
@@ -435,7 +491,7 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             end = i + 1  # 1-indexed
             # A body line may open a triple-quoted string whose content is
             # left-aligned; track it so those lines stay inside the block.
-            _, open_quote = _scan_line(line)
+            _, open_quote = _scan_line(line, slash_comments=slash_comments)
             i += 1
         elif line.lstrip().startswith("#"):
             i += 1  # comments may separate continuation clauses
@@ -447,7 +503,7 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             end = i + 1  # absorb the continuation clause header itself
             # Continuation headers can span lines just like the initial header.
             # Carry their lexical state into the same scan/EOF guard above.
-            bracket_depth, open_quote = _scan_line(line)
+            bracket_depth, open_quote = _scan_line(line, slash_comments=slash_comments)
             i += 1
         else:
             break  # same or lower indent, not a continuation clause: block is complete
