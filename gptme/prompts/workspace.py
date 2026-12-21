@@ -549,12 +549,13 @@ def read_agent_file(
                     break
                 os.close(directory)
                 directory = child
+            # O_NOFOLLOW_ANY subsumes O_NOFOLLOW; macOS rejects the pair (EINVAL).
+            nofollow = os.O_NOFOLLOW
+            if remainder:
+                nofollow = getattr(os, "O_NOFOLLOW_ANY", nofollow)
             fd = os.open(
                 os.path.join(*remainder, target.name),
-                os.O_RDONLY
-                | os.O_NOFOLLOW
-                | os.O_NONBLOCK
-                | (getattr(os, "O_NOFOLLOW_ANY", 0) if remainder else 0),
+                os.O_RDONLY | nofollow | os.O_NONBLOCK,
                 dir_fd=directory,
             )
         finally:
