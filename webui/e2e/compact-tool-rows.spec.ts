@@ -272,6 +272,72 @@ test('a call watched live folds to its row when its result arrives', async ({ pa
   await expect(panel.getByText('Ran command').nth(1)).toBeHidden();
 });
 
+for (const width of [1280, 390]) {
+  test(`multi-call messages have independent call rows in a mixed run (${width}px)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/chat/introduction?demo=1');
+    await expect(page.locator('[data-message-index]').first()).toBeVisible();
+    await page.evaluate(async () => {
+      const { replaceLog, conversations$ } = await import('/src/stores/conversations.ts');
+      replaceLog('introduction', [
+        { role: 'user', content: 'Run three commands.' },
+        {
+          role: 'assistant',
+          content:
+            '@shell(call_a): {"command":"echo FIRST"}\n\n@shell(call_b): {"command":"echo SECOND"}',
+        },
+        { role: 'system', content: 'FIRST-OUTPUT', call_id: 'call_a' },
+        { role: 'system', content: 'SECOND-OUTPUT', call_id: 'call_b' },
+        { role: 'assistant', content: '@shell(call_c): {"command":"echo THIRD"}' },
+        { role: 'system', content: 'THIRD-OUTPUT', call_id: 'call_c' },
+        { role: 'assistant', content: 'Done.' },
+      ]);
+      conversations$.get('introduction').logOffset.set(10);
+    });
+    await page
+      .getByRole('button', { name: /steps?/ })
+      .first()
+      .click();
+    const panel = page.getByTestId('step-panel');
+    const run = panel.locator('[data-tool-run="shell"]');
+    await expect(run).toContainText('×3');
+    await run.click();
+    const units = panel.locator('[data-tool-unit="shell"]');
+    await expect(units).toHaveCount(3);
+    for (const [i, name] of ['FIRST', 'SECOND', 'THIRD'].entries()) {
+      await expect(units.nth(i)).toContainText(`echo ${name}`);
+      await expect(units.nth(i)).toHaveAttribute('aria-expanded', 'false');
+      await expect(panel.getByText(`${name}-OUTPUT`, { exact: true })).toBeHidden();
+      await units.nth(i).click();
+      await expect(panel.getByText(`${name}-OUTPUT`, { exact: true })).toBeVisible();
+      // Each expanded row shows only its own command and result.
+      if (i < 2) {
+        await expect(panel.locator('[data-tool-preview="shell"]:visible')).toHaveCount(1);
+        await expect(panel.locator('[data-tool-preview="shell"]:visible')).toContainText(
+          `echo ${name}`
+        );
+      } else {
+        await expect(panel.locator('[data-tool-call-summary]:visible')).toHaveText('echo THIRD');
+      }
+      await units.nth(i).click();
+    }
+    await units.nth(1).click();
+    await run.click();
+    await expect(panel.getByText('SECOND-OUTPUT', { exact: true })).toBeHidden();
+    await run.click();
+    await expect(panel.getByText('SECOND-OUTPUT', { exact: true })).toBeVisible();
+    await expect(panel.getByText('FIRST-OUTPUT', { exact: true })).toBeHidden();
+    await expect(panel.getByText('THIRD-OUTPUT', { exact: true })).toBeHidden();
+    expect(
+      await panel
+        .getByTestId('turn-details-scroll')
+        .evaluate((el) => el.scrollWidth - el.clientWidth)
+    ).toBeLessThanOrEqual(1);
+  });
+}
+
 // Unlike LEGACY above, these messages take ResultRow's stable, unpaired path.
 test('tagged unpaired results have no extra disclosure control', async ({ page }) => {
   await page.goto('/chat/introduction?demo=1');

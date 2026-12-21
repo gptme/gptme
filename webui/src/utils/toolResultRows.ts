@@ -1,4 +1,4 @@
-import type { Message } from '@/types/conversation';
+import type { Message, ToolUse } from '@/types/conversation';
 import { scanMarkdownFences } from './markdownFences';
 import { followingToolCallIds, nativeToolCalls } from './nativeToolCalls';
 import { getToolSummary, parseToolCalls } from './toolCallParser';
@@ -122,6 +122,8 @@ export interface ToolUnit {
   /** The first call's one-line summary and the output lines of all its results. */
   summary: string;
   lines: number;
+  /** Per-call presentation for a message containing multiple native calls. */
+  entries?: (ToolResultRow & { call: ToolUse; resultIndex: number })[];
 }
 
 export type TurnSegment =
@@ -170,6 +172,7 @@ function toolUnit(
   let denied = false;
   let lines = 0;
   let summary = '';
+  const entries: NonNullable<ToolUnit['entries']> = [];
   for (let k = 0; k < spans.length; k++) {
     const next = visible[at + 1 + k];
     if (next !== index + 1 + k) return null;
@@ -180,8 +183,26 @@ function toolUnit(
     lines += row.lines;
     summary ||= row.summary;
     indices.push(next);
+    if (spans.length > 1) {
+      const span = messages[next].call_id
+        ? spans.find((s) => s.callId === messages[next].call_id)
+        : spans[k];
+      if (!span) return null;
+      const [call] = parseToolCalls(message.content.slice(span.start, span.end), known);
+      if (!call) return null;
+      entries.push({ ...row, call, resultIndex: next });
+    }
   }
-  return { tool, indices, calls: spans.length, failed, denied, summary, lines };
+  return {
+    tool,
+    indices,
+    calls: spans.length,
+    failed,
+    denied,
+    summary,
+    lines,
+    ...(entries.length > 0 && { entries }),
+  };
 }
 
 /**

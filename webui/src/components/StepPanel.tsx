@@ -16,7 +16,7 @@ import { PreviewTabs, previewKindFor } from './PreviewTabs';
 import { ToolPreview } from './ToolPreview';
 import { followingToolCallIdsKey } from '@/utils/nativeToolCalls';
 import { describeToolResult, segmentToolRuns, type ToolUnit } from '@/utils/toolResultRows';
-import type { Message } from '@/types/conversation';
+import type { Message, ToolUse } from '@/types/conversation';
 
 /**
  * Logical line count for the panel footer. A single terminal newline ends the
@@ -211,12 +211,37 @@ export const StepPanel: FC<Props> = () => {
   // A completed call folds to its row, whether or not it was watched live; it
   // starts open only when it failed or did not run, or when the reader opened it.
   const unitOpen = (unit: ToolUnit) =>
-    runChoice.get(`unit:${unitKey(unit)}`) ?? (unit.failed || unit.denied);
+    unit.entries
+      ? unit.entries.some(
+          (entry) =>
+            runChoice.get(
+              `unit:${conversationId}:${logRevision}:${entry.resultIndex + logOffset}`
+            ) ??
+            (entry.failed || entry.denied)
+        )
+      : (runChoice.get(`unit:${unitKey(unit)}`) ?? (unit.failed || unit.denied));
 
   // One call and its paired result behind a single row naming the command. The
   // messages stay mounted (hidden), so opening one shows the call and its full
   // output unchanged. `hiddenByRun` hides the row itself inside a folded run.
-  const renderUnit = (unit: ToolUnit, hiddenByRun = false) => {
+  const renderUnit = (unit: ToolUnit, hiddenByRun = false, call?: ToolUse): React.ReactNode[] => {
+    if (unit.entries) {
+      return unit.entries.flatMap((entry) =>
+        renderUnit(
+          {
+            tool: entry.tool,
+            indices: [entry.resultIndex],
+            calls: 1,
+            failed: entry.failed,
+            denied: entry.denied ?? false,
+            summary: entry.summary,
+            lines: entry.lines,
+          },
+          hiddenByRun,
+          entry.call
+        )
+      );
+    }
     const choiceKey = `unit:${unitKey(unit)}`;
     const open = unitOpen(unit);
     return [
@@ -236,6 +261,13 @@ export const StepPanel: FC<Props> = () => {
           {unit.lines} line{unit.lines === 1 ? '' : 's'}
         </span>
       </button>,
+      ...(call
+        ? [
+            <div key={`${choiceKey}:call`} hidden={hiddenByRun || !open} className="min-w-0">
+              <ToolPreview toolUse={call} />
+            </div>,
+          ]
+        : []),
       ...unit.indices.map((i) => renderMessage(i + logOffset, hiddenByRun || !open, true)),
     ];
   };
@@ -278,11 +310,7 @@ export const StepPanel: FC<Props> = () => {
                 {segment.failed && <span>· includes a failure</span>}
                 {segment.denied && <span>· includes a call that did not run</span>}
               </button>,
-              ...segment.units.flatMap((unit) =>
-                unit.calls === 1
-                  ? renderUnit(unit, !open)
-                  : unit.indices.map((i) => renderMessage(i + logOffset, !open))
-              ),
+              ...segment.units.flatMap((unit) => renderUnit(unit, !open)),
             ];
           })}
           {responseIndex !== undefined && (

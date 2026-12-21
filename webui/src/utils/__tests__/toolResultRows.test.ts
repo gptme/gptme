@@ -320,6 +320,32 @@ describe('segmentToolRuns', () => {
     ]);
   });
 
+  it('pairs each multi-call row by call_id even when results arrive out of order', () => {
+    const log = [
+      user,
+      assistant('@shell(a): {"command":"echo FIRST"}\n\n@shell(b): {"command":"echo SECOND"}'),
+      done('b', 'shell', { content: 'SECOND', metadata: { tool: 'shell', tool_status: 'failed' } }),
+      done('a', 'shell', { content: 'FIRST' }),
+    ];
+    const [run] = segmentToolRuns(log, all(log));
+    expect(run.type).toBe('run');
+    if (run.type !== 'run') throw new Error('Expected a tool run');
+    expect(run.units[0].entries).toEqual([
+      expect.objectContaining({
+        summary: 'echo SECOND',
+        resultIndex: 2,
+        failed: true,
+        call: expect.objectContaining({ kwargs: { command: 'echo SECOND' } }),
+      }),
+      expect.objectContaining({
+        summary: 'echo FIRST',
+        resultIndex: 3,
+        failed: false,
+        call: expect.objectContaining({ kwargs: { command: 'echo FIRST' } }),
+      }),
+    ]);
+  });
+
   it('counts calls per message and flags a failure', () => {
     const log = [
       user,

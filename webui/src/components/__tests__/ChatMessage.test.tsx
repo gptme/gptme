@@ -1200,6 +1200,10 @@ describe('isSystemSuccessContent', () => {
       expect(screen.queryByText(description)).not.toBeInTheDocument();
       expect(view.container.querySelector('[data-tool-result-row]')).toBeNull();
       // An unpaired row keeps an empty hidden summary (no visible disclosure control).
+      const summary = view.container.querySelector('details > summary');
+      expect(summary).not.toBeNull();
+      expect(summary).toHaveClass('hidden');
+      expect(summary).toBeEmptyDOMElement();
       expect(view.container.querySelector('summary:not(.hidden)')).toBeNull();
       expect(view.container).toHaveTextContent(/previous_errors/);
       // Direct tool commands can follow a user row, not just an assistant.
@@ -1258,6 +1262,7 @@ describe('tool result rows', () => {
     // No visible disclosure control: the only summary is the empty hidden one that
     // stops Chromium painting its default "Details" label.
     const summaries = [...outer.children].filter((child) => child.tagName === 'SUMMARY');
+    expect(summaries).toHaveLength(1);
     expect(
       summaries.every((summary) => summary.classList.contains('hidden') && !summary.textContent)
     ).toBe(true);
