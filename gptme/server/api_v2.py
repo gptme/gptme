@@ -376,6 +376,23 @@ def _get_webui_deploy_inputs() -> dict[str, object] | None:
     return inputs
 
 
+def _is_valid_image_bytes(data: bytes) -> bool:
+    """Same check as _is_valid_image_content, on bytes already read."""
+    import io
+
+    try:
+        from PIL import Image, UnidentifiedImageError
+
+        with Image.open(io.BytesIO(data)) as img:
+            _ = img.format
+        return True
+    except (UnidentifiedImageError, OSError):
+        return False
+    except Exception:
+        logger.warning("Unexpected error validating image bytes", exc_info=True)
+        return False
+
+
 def _is_valid_image_content(path: "Path") -> bool:
     """Validate file content is a recognised image format using Pillow.
 
@@ -394,6 +411,40 @@ def _is_valid_image_content(path: "Path") -> bool:
     except Exception:
         logger.warning("Unexpected error validating image %s", path, exc_info=True)
         return False
+
+
+_MAX_AVATAR_BYTES = 8 * 1024 * 1024
+
+
+def _serve_checked_avatar(
+    root: "Path", full_path: "Path"
+) -> "flask.typing.ResponseReturnValue":
+    """Serve full_path (an avatar inside root) from a single race-free read.
+
+    Validation and response use the same bytes, and the file is opened without
+    following symlinks, so a symlink swapped in after the containment check
+    cannot make the server return a file outside root.
+    """
+    import io
+
+    from ..util.open_beneath import open_beneath
+
+    try:
+        with open_beneath(root, full_path.resolve()) as fobj:
+            mtime = os.fstat(fobj.fileno()).st_mtime
+            data = fobj.read(_MAX_AVATAR_BYTES + 1)
+    except OSError:  # missing, swapped for a symlink, not a regular file, unreadable
+        return flask.jsonify({"error": "Avatar file not found"}), 404
+    if len(data) > _MAX_AVATAR_BYTES:
+        return flask.jsonify({"error": "Avatar file too large"}), 400
+    if not _is_valid_image_bytes(data):
+        return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
+    return flask.send_file(
+        io.BytesIO(data),
+        download_name=full_path.name,
+        last_modified=mtime,
+        etag=hashlib.md5(data, usedforsecurity=False).hexdigest(),
+    )
 
 
 def _validate_model_input(model: str, expected_provider: str | None = None) -> str:
@@ -4692,13 +4743,7 @@ def api_conversation_agent_avatar(conversation_id: str):
     if full_path.suffix.lower() not in _ALLOWED_AVATAR_EXTS:
         return flask.jsonify({"error": "Avatar must be an image file"}), 400
 
-    if not full_path.exists():
-        return flask.jsonify({"error": "Avatar file not found"}), 404
-
-    if not _is_valid_image_content(full_path):
-        return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
-
-    return flask.send_file(full_path)
+    return _serve_checked_avatar(chat_config.agent, full_path)
 
 
 def _serve_agent_avatar(agent_path_str: str):
@@ -4728,13 +4773,7 @@ def _serve_agent_avatar(agent_path_str: str):
     if full_path.suffix.lower() not in _ALLOWED_AVATAR_EXTS:
         return flask.jsonify({"error": "Avatar must be an image file"}), 400
 
-    if not full_path.exists():
-        return flask.jsonify({"error": "Avatar file not found"}), 404
-
-    if not _is_valid_image_content(full_path):
-        return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
-
-    return flask.send_file(full_path)
+    return _serve_checked_avatar(agent_path, full_path)
 
 
 @v2_api.route("/api/v2/agents", methods=["GET"])
