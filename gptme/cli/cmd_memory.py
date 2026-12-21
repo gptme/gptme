@@ -11,6 +11,7 @@ See gptme/gptme#3734 for the design.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from dataclasses import replace
@@ -475,7 +476,7 @@ def memory_match(
             err=True,
         )
     for lesson_dir in lesson_dirs:
-        if lesson_dir.expanduser().is_dir():
+        if os.path.isdir(lesson_dir.expanduser()):
             continue
         message = f"--lesson-dir {str(lesson_dir)!r} is not an existing directory"
         # Same rule as above: a typo fails by hand, but never blocks a hook.
