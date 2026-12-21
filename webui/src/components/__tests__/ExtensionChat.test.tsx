@@ -597,3 +597,36 @@ it('keeps Send disabled when the last snapshot said the server is still answerin
   expect(screen.getByRole('textbox')).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
 });
+
+it.each(['generating', 'approval', 'running tool'])(
+  'does not reconnect after takeover while %s',
+  async (phase) => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('hello');
+    if (phase === 'approval') {
+      await worker({ type: 'TOOL_PENDING', tool: { toolId: 't1', title: 'save a', body: '' } });
+      await worker({ type: 'STEP_COMPLETE' });
+    } else if (phase === 'running tool') {
+      await worker({ type: 'TOOL_RUNNING', toolId: 'auto1' });
+      await worker({ type: 'STEP_COMPLETE' });
+    }
+    portPosted.length = 0;
+    await worker({
+      type: 'ERROR',
+      error: 'Another panel took over this conversation stream',
+      terminal: true,
+    });
+    await act(async () => fromDisconnect());
+    expect(portPosted).toEqual([]);
+    expect(
+      screen.getByText('Error: Another panel took over this conversation stream')
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('group')).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toBeEnabled();
+    await send('next turn');
+    expect(portPosted).toEqual([
+      expect.objectContaining({ type: 'SEND_AND_STEP', content: 'next turn' }),
+    ]);
+  }
+);

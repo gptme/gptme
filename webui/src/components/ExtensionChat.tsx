@@ -554,8 +554,14 @@ export default function ExtensionChat() {
           dispatch({ type: 'STEP_COMPLETE' });
           void refreshHistory();
         } else if (msg.type === 'ERROR') {
-          // The server carries on without us, so a blind retry can repeat work.
-          loseStream(String(msg.error ?? 'send failed'));
+          if (msg.terminal === true) {
+            // Ownership moved deliberately; recovering would steal the stream back.
+            recoveringRef.current = false;
+            dispatch({ type: 'STREAM_ERROR', error: String(msg.error ?? 'send failed') });
+            finish();
+          } else {
+            loseStream(String(msg.error ?? 'send failed'));
+          }
         }
       }
 

@@ -240,6 +240,7 @@ function stopActiveStream(convId: string, displacedBy?: chrome.runtime.Port) {
       type: 'ERROR',
       convId,
       error: 'Another panel took over this conversation stream',
+      terminal: true,
     });
   }
   existing.cancel();

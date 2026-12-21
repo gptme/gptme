@@ -12,6 +12,12 @@ function hook() {
 
 const onConnect = hook();
 const onMessage = hook();
+const disconnects: Listener[] = [];
+
+afterEach(() => {
+  disconnects.splice(0).forEach((disconnect) => disconnect());
+  requests.length = 0;
+});
 const area = { get: async () => ({}), set: async () => {}, remove: async () => {} };
 
 const requests: { url: string; body?: unknown }[] = [];
@@ -35,6 +41,12 @@ beforeAll(async () => {
     }),
   });
   await import('../../../extension/background');
+  const connect = onConnect.listeners[0];
+  onConnect.listeners[0] = (port: unknown) => {
+    const typed = port as { onDisconnect: ReturnType<typeof hook> };
+    connect(port);
+    disconnects.push(...typed.onDisconnect.listeners);
+  };
 });
 
 it('steps with the stream session and keeps streaming past a tool request', async () => {
@@ -248,4 +260,70 @@ it('does not open a stream for an attach whose panel port already closed', async
   await tick();
 
   expect(requests.filter((r) => r.url.endsWith('/events')).length).toBe(before);
+});
+
+function panel() {
+  const fromPanel = hook();
+  const closePanel = hook();
+  const posted: Record<string, unknown>[] = [];
+  onConnect.listeners[0]({
+    name: 'gptme-stream',
+    onDisconnect: closePanel,
+    onMessage: fromPanel,
+    postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+  });
+  return { posted, send: fromPanel.listeners[0], close: closePanel.listeners[0] };
+}
+
+it('sends a terminal notice on send takeover and keeps the new stream after the old owner disconnects', async () => {
+  const a = panel();
+  a.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'first' });
+  await tick();
+  emit({ type: 'connected', session_id: 's1' });
+  await tick();
+  const b = panel();
+  b.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'second' });
+  await tick();
+  expect(a.posted.at(-1)).toEqual({
+    type: 'ERROR',
+    convId: 'c1',
+    terminal: true,
+    error: 'Another panel took over this conversation stream',
+  });
+  a.close();
+  emit({ type: 'connected', session_id: 's2' });
+  emit({ type: 'generation_progress', token: 'second reply' });
+  await tick();
+  expect(b.posted).toContainEqual({ type: 'TOKEN', convId: 'c1', token: 'second reply' });
+  expect(requests.filter((r) => r.url.endsWith('/step')).map((r) => r.body)).toEqual([
+    { session_id: 's1' },
+    { session_id: 's2' },
+  ]);
+});
+
+it('does not let a passive attach take over another panel, including before connected', async () => {
+  const a = panel();
+  a.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'first' });
+  await tick();
+  const b = panel();
+  b.send({ type: 'ATTACH', convId: 'c1' });
+  await tick();
+  expect(requests.filter((r) => r.url.endsWith('/events'))).toHaveLength(1);
+  expect(a.posted).toEqual([]);
+  emit({ type: 'connected', session_id: 's1' });
+  emit({ type: 'generation_progress', token: 'still here' });
+  await tick();
+  expect(a.posted).toContainEqual({ type: 'TOKEN', convId: 'c1', token: 'still here' });
+  expect(b.posted).toEqual([]);
+});
+
+it('does not notify the owner when its own send replaces the stream or it cancels', async () => {
+  const a = panel();
+  a.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'first' });
+  await tick();
+  a.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'second' });
+  await tick();
+  a.send({ type: 'CANCEL' });
+  await tick();
+  expect(a.posted).toEqual([]);
 });
