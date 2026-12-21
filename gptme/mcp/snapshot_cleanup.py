@@ -42,6 +42,7 @@ from ..config.models import (
     mcp_servers_by_name,
     strip_inherited_mcp_secrets_dict,
 )
+from ..config.user import _group_grants_more_than_other
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -291,6 +292,7 @@ def apply_file(report: FileReport) -> FileReport:
             report.status = CHANGED
             report.reason = "file changed since it was read; not written"
             return report
+        destination_stat = path.stat()
         fd, tmp_name = tempfile.mkstemp(
             dir=path.parent, prefix=".config.toml.", suffix=".tmp"
         )
@@ -298,8 +300,20 @@ def apply_file(report: FileReport) -> FileReport:
             with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
                 handle.write(report._new_text)
                 handle.flush()
+                mode = destination_stat.st_mode & 0o7777
+                # A replacement gets the directory/process group, not the
+                # destination's. Restore the group before granting group access,
+                # or a retained 0640 mode could expose secrets to another group.
+                # Only when the group has access 'other' lacks; the move is
+                # pointless (and may fail) otherwise.
+                if (
+                    _group_grants_more_than_other(mode)
+                    and hasattr(os, "fchown")
+                    and os.fstat(handle.fileno()).st_gid != destination_stat.st_gid
+                ):
+                    os.fchown(handle.fileno(), -1, destination_stat.st_gid)
                 os.fsync(handle.fileno())
-            os.chmod(tmp_name, path.stat().st_mode & 0o7777)
+            os.chmod(tmp_name, mode)
             # Narrow the race again right before the swap.
             if path.read_bytes() != report._original:
                 report.status = CHANGED

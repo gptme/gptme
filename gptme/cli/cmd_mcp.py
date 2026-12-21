@@ -964,6 +964,7 @@ def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
         CHANGED: 0,
     }
     kept_rows = 0
+    kept_files = 0
     for path in find_conversation_configs(roots):
         report = plan_file(path, user_mcp, load_project_mcp)
         if apply:
@@ -973,16 +974,20 @@ def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
             continue
         suffix = f": {report.reason}" if report.reason else ""
         click.echo(f"{path_with_tilde(path)} [{report.status}]{suffix}")
+        file_kept_rows = 0
         for finding in report.findings:
             if finding.action in (KEPT_NO_GLOBAL, KEPT_DESTINATION_CHANGED):
-                kept_rows += 1
+                file_kept_rows += 1
             keys = ", ".join(finding.keys) or "no secret keys"
             click.echo(f"  {finding.server}: {labels[finding.action]} ({keys})")
+        if file_kept_rows:
+            kept_rows += file_kept_rows
+            kept_files += 1
 
     click.echo(
         f"\n{totals[APPLIED]} written, {totals[PLANNED]} to change, "
         f"{kept_rows} secret-bearing row(s) left in place in "
-        f"{totals[KEPT]} file(s), "
+        f"{kept_files} file(s), "
         f"{totals[CHANGED]} changed during run, {totals[FAILED]} failed, "
         f"{totals[SKIPPED]} skipped, {totals[CLEAN]} without secrets."
     )

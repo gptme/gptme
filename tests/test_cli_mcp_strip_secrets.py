@@ -327,7 +327,31 @@ API_KEY = "{OTHER_SECRET}"
     result = _run("--apply", str(tmp_path / "logs"))
 
     assert result.exit_code == 0, result.output
-    assert "1 secret-bearing row(s) left in place" in result.output
+    assert "1 secret-bearing row(s) left in place in 1 file(s)" in result.output
+
+
+def test_summary_counts_files_with_kept_rows_not_kept_status(tmp_path, user_config):
+    """A file can be APPLIED and still hold a row left in place."""
+    kept = (
+        INHERITED
+        + f"""
+[[mcp.servers]]
+name = "private"
+command = "private-server"
+[mcp.servers.env]
+API_KEY = "{OTHER_SECRET}"
+"""
+    )
+    _conv(tmp_path / "logs", "a", kept)
+    _conv(tmp_path / "logs", "b", INHERITED)
+
+    result = _run("--apply", str(tmp_path / "logs"))
+
+    assert result.exit_code == 0, result.output
+    assert "2 written" in result.output
+    # The kept row lives in a file whose status is APPLIED, so counting
+    # KEPT-status files would report 0.
+    assert "1 secret-bearing row(s) left in place in 1 file(s)" in result.output
 
 
 def test_apply_write_failure_exits_nonzero(tmp_path, user_config, monkeypatch):
@@ -362,3 +386,74 @@ def test_missing_user_config_fails_without_creating_it(
     assert result.exit_code != 0
     assert "User config" in result.output
     assert not missing.exists()
+
+
+def _fake_group(fd: int, real_fstat, gid_offset: int = 1) -> os.stat_result:
+    st = real_fstat(fd)
+    return os.stat_result(
+        (
+            st.st_mode,
+            st.st_ino,
+            st.st_dev,
+            st.st_nlink,
+            st.st_uid,
+            st.st_gid + gid_offset,
+            st.st_size,
+            st.st_atime,
+            st.st_mtime,
+            st.st_ctime,
+        )
+    )
+
+
+def test_apply_restores_destination_group_before_keeping_group_bits(
+    tmp_path, user_config, monkeypatch: pytest.MonkeyPatch
+):
+    """mkstemp creates the file in the directory's group, so a 0640 replacement
+    must move it back to the destination's group before it is published."""
+    path = _conv(tmp_path / "logs", "a", INHERITED)
+    path.chmod(0o640)
+    destination_gid = path.stat().st_gid
+
+    calls: list[tuple[int, int]] = []
+    real_fstat = os.fstat
+
+    def fake_fstat(fd: int):
+        return _fake_group(fd, real_fstat)
+
+    def fake_fchown(fd: int, uid: int, gid: int) -> None:
+        calls.append((uid, gid))
+
+    monkeypatch.setattr("gptme.mcp.snapshot_cleanup.os.fstat", fake_fstat)
+    monkeypatch.setattr("gptme.mcp.snapshot_cleanup.os.fchown", fake_fchown)
+
+    result = _run("--apply", str(tmp_path / "logs"))
+
+    assert result.exit_code == 0, result.output
+    assert calls == [(-1, destination_gid)]
+    assert path.stat().st_mode & 0o777 == 0o640
+
+
+def test_apply_does_not_move_group_when_mode_gives_group_nothing_extra(
+    tmp_path, user_config, monkeypatch: pytest.MonkeyPatch
+):
+    path = _conv(tmp_path / "logs", "a", INHERITED)
+    path.chmod(0o600)
+
+    calls: list[tuple[int, int]] = []
+    real_fstat = os.fstat
+
+    def fake_fstat(fd: int):
+        return _fake_group(fd, real_fstat)
+
+    def fake_fchown(fd: int, uid: int, gid: int) -> None:
+        calls.append((uid, gid))
+
+    monkeypatch.setattr("gptme.mcp.snapshot_cleanup.os.fstat", fake_fstat)
+    monkeypatch.setattr("gptme.mcp.snapshot_cleanup.os.fchown", fake_fchown)
+
+    result = _run("--apply", str(tmp_path / "logs"))
+
+    assert result.exit_code == 0, result.output
+    assert calls == []
+    assert path.stat().st_mode & 0o777 == 0o600
