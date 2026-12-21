@@ -159,6 +159,32 @@ class TestGetLoadedFiles:
         files = _get_loaded_files(log)
         assert resolved in files
 
+    def test_replaces_stale_set_from_another_conversation(self, tmp_path: Path):
+        """A leftover bound set must not hide this log's already-injected files."""
+        from gptme.logmanager import Log
+
+        stale_file = tmp_path / "conversation-a" / "AGENTS.md"
+        stale_file.parent.mkdir()
+        stale_file.write_text("# Conversation A")
+        fresh_file = tmp_path / "conversation-b" / "AGENTS.md"
+        fresh_file.parent.mkdir()
+        fresh_file.write_text("# Conversation B")
+        _loaded_agent_files_var.set({str(stale_file.resolve())})
+        log = Log(
+            messages=[
+                Message(
+                    "system",
+                    f'<agent-instructions source="{fresh_file.resolve()}">\n'
+                    f"# Conversation B\n</agent-instructions>",
+                )
+            ]
+        )
+
+        files = _get_loaded_files(log)
+
+        assert str(fresh_file.resolve()) in files
+        assert str(stale_file.resolve()) not in files
+
 
 class TestOnCwdChanged:
     """Tests for on_cwd_changed hook."""
