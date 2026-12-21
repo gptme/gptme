@@ -938,7 +938,7 @@ def test_lesson_candidates_discovery_failure_keeps_memories(
     assert "broken lesson dir" in captured.err
 
 
-@pytest.mark.parametrize("missing", ["nope", "a-file"])
+@pytest.mark.parametrize("missing", ["nope", "a-file", "x" * 256, "é" * 128])
 def test_match_rejects_lesson_dir_that_is_not_a_directory(lesson_env, missing):
     """A mistyped --lesson-dir must not read as "no lesson matched" (#5214)."""
     path = lesson_env.parent / missing
