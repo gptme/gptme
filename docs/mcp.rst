@@ -694,11 +694,16 @@ Running it again changes nothing. A file that is edited while the command runs i
 skipped, not overwritten. A symlinked conversation subdirectory or
 ``config.toml`` inside a named directory is skipped, so a link cannot redirect a
 write outside the directories you named; a directory you name yourself is
-resolved as given. The command exits non-zero when a planned write fails or a file changed
-during the run, so a cleanup script does not report success while credentials
-remain. Stop gptme first, and pause any tool that syncs the directory: an older
-synced copy can bring the removed values back, and removing a row changes which
-server the conversation starts.
+resolved as given. A UTF-8 byte order mark is accepted and kept.
+
+A file the command cannot read or check is reported as ``unverified``: it is not
+UTF-8, its TOML does not parse, its ``chat.workspace`` cannot be resolved, or its
+project config fails to load. Such a file may still hold credentials, so the
+command exits non-zero for it, as it does when a planned write fails or a file
+changed during the run. A cleanup script therefore does not report success while
+credentials remain. Stop gptme first, and pause any tool that syncs the
+directory: an older synced copy can bring the removed values back, and removing
+a row changes which server the conversation starts.
 
 It covers the files under the directories you name. It does not touch backups,
 sync history or other machines. Revoke any credential that may have been

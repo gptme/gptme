@@ -61,9 +61,16 @@ CLEAN = "clean"
 PLANNED = "planned"
 KEPT = "kept"  # holds secrets, but none that this cleanup may remove
 APPLIED = "applied"
-SKIPPED = "skipped"
+SKIPPED = "skipped"  # deliberately not read (symlink): nothing claimed
+UNVERIFIED = "unverified"  # could not be read or checked: secrets may remain
 FAILED = "failed"  # a planned write could not be made: secrets remain
 CHANGED = "changed-concurrently"
+
+# Older gptme wrote conversation configs without naming an encoding and some
+# Windows editors add a UTF-8 BOM, which tomlkit rejects. A BOM is lossless to
+# strip, so do that before decoding; other encodings stay unverified.
+_BOM = "\ufeff"
+_BOM_BYTES = _BOM.encode("utf-8")
 
 
 @dataclass
@@ -217,10 +224,15 @@ def plan_file(
         return FileReport(path, SKIPPED, reason="config.toml is a symlink")
     try:
         original = path.read_bytes()
-        text = original.decode("utf-8")
-        doc = tomlkit.loads(text)
+        has_bom = original.startswith(_BOM_BYTES)
+        text = original[len(_BOM_BYTES) :] if has_bom else original
+        doc = tomlkit.loads(text.decode("utf-8"))
     except (OSError, UnicodeDecodeError, tomlkit.exceptions.TOMLKitError) as error:
-        return FileReport(path, SKIPPED, reason=f"unreadable: {type(error).__name__}")
+        # The file may still hold credentials: the caller must not read the
+        # skipped line as a clean result.
+        return FileReport(
+            path, UNVERIFIED, reason=f"unreadable: {type(error).__name__}"
+        )
     raw = doc.unwrap()
     mcp_dict = raw.get("mcp")
     if not isinstance(mcp_dict, dict) or not mcp_dict_has_secret_values(mcp_dict):
@@ -228,7 +240,9 @@ def plan_file(
 
     workspace, reason = _project_workspace(raw, path.parent)
     if reason:
-        return FileReport(path, SKIPPED, reason=reason)
+        # Without the project layer we cannot tell which rows are inherited
+        # copies, so this file is unchecked rather than clean.
+        return FileReport(path, UNVERIFIED, reason=reason)
     project_mcp = None
     if workspace is not None:
         try:
@@ -236,7 +250,7 @@ def plan_file(
         except (OSError, ValueError) as error:
             return FileReport(
                 path,
-                SKIPPED,
+                UNVERIFIED,
                 reason=f"could not load project config: {type(error).__name__}",
             )
     global_by_name = mcp_servers_by_name(project_mcp, user_mcp)
@@ -279,6 +293,9 @@ def plan_file(
             findings,
             reason="could not edit this file's TOML layout safely",
         )
+    if has_bom:
+        # Keep the file's own byte order mark; only the touched rows change.
+        new_text = _BOM + new_text
     return FileReport(path, PLANNED, findings, _original=original, _new_text=new_text)
 
 

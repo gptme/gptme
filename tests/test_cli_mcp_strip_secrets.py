@@ -457,3 +457,48 @@ def test_apply_does_not_move_group_when_mode_gives_group_nothing_extra(
     assert result.exit_code == 0, result.output
     assert calls == []
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_utf8_bom_is_accepted_and_kept(tmp_path, user_config):
+    """Older editors add a BOM, which tomlkit rejects: it must be stripped to
+    read the file and restored on write."""
+    path = _conv(tmp_path / "logs", "a", INHERITED)
+    path.write_bytes(b"\xef\xbb\xbf" + INHERITED.encode("utf-8"))
+
+    result = _run("--apply", str(tmp_path / "logs"))
+
+    assert result.exit_code == 0, result.output
+    written = path.read_bytes()
+    assert written.startswith(b"\xef\xbb\xbf")
+    assert SECRET not in written.decode("utf-8")
+
+
+def test_unreadable_config_is_unverified_and_exits_nonzero(tmp_path, user_config):
+    """A file the command cannot decode may still hold credentials; it must not
+    be reported as a successful skip."""
+    path = _conv(tmp_path / "logs", "a", INHERITED)
+    path.write_bytes(INHERITED.encode("latin-1") + b"\n# caf\xe9\n")
+
+    result = _run("--apply", str(tmp_path / "logs"))
+
+    assert result.exit_code == 1
+    assert "unverified" in result.output
+    assert "unreadable: UnicodeDecodeError" in result.output
+    assert SECRET in path.read_text(encoding="latin-1")
+
+
+def test_unloadable_project_config_is_unverified_and_exits_nonzero(
+    tmp_path, user_config
+):
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    (workspace / "gptme.toml").write_text("[mcp\nbroken = \n")
+    body = INHERITED.replace("[chat]", f'[chat]\nworkspace = "{workspace}"')
+    path = _conv(tmp_path / "logs", "a", body)
+
+    result = _run("--apply", str(tmp_path / "logs"))
+
+    assert result.exit_code == 1
+    assert "unverified" in result.output
+    assert "could not load project config" in result.output
+    assert SECRET in path.read_text()

@@ -930,6 +930,7 @@ def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
         KEPT_NO_GLOBAL,
         PLANNED,
         SKIPPED,
+        UNVERIFIED,
         apply_file,
         find_conversation_configs,
         plan_file,
@@ -960,6 +961,7 @@ def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
         PLANNED: 0,
         APPLIED: 0,
         SKIPPED: 0,
+        UNVERIFIED: 0,
         FAILED: 0,
         CHANGED: 0,
     }
@@ -989,9 +991,10 @@ def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
         f"{kept_rows} secret-bearing row(s) left in place in "
         f"{kept_files} file(s), "
         f"{totals[CHANGED]} changed during run, {totals[FAILED]} failed, "
-        f"{totals[SKIPPED]} skipped, {totals[CLEAN]} without secrets."
+        f"{totals[UNVERIFIED]} unverified, {totals[SKIPPED]} skipped, "
+        f"{totals[CLEAN]} without secrets."
     )
     if not apply and totals[PLANNED]:
         click.echo("Dry run. Re-run with --apply to write these changes.")
-    if totals[CHANGED] or totals[FAILED]:
+    if totals[CHANGED] or totals[FAILED] or totals[UNVERIFIED]:
         sys.exit(1)
