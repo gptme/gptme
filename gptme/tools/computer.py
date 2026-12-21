@@ -300,9 +300,25 @@ def _get_api_resolution() -> tuple[int, int]:
             default_resolution = res
     if default_resolution is None:
         default_resolution = MAX_SCALING_TARGETS["XGA"]
-    width = int(os.getenv("WIDTH", str(default_resolution["width"])))
-    height = int(os.getenv("HEIGHT", str(default_resolution["height"])))
-    return width, height
+    return (
+        _env_positive_int("WIDTH", default_resolution["width"]),
+        _env_positive_int("HEIGHT", default_resolution["height"]),
+    )
+
+
+def _env_positive_int(name: str, default: int) -> int:
+    """WIDTH/HEIGHT are generic names other tools export; ignore unusable values."""
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value <= 0:
+        logger.warning("Ignoring invalid %s=%r, using %d", name, raw, default)
+        return default
+    return value
 
 
 def _chunks(s: str, chunk_size: int) -> list[str]:

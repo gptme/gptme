@@ -1,5 +1,10 @@
 """Tests for prompt helpers in gptme.constants."""
 
+import os
+import subprocess
+import sys
+
+import pytest
 from rich.console import Console
 
 from gptme.constants import prompt_assistant, prompt_user
@@ -41,3 +46,35 @@ def test_prompt_assistant_escapes_like_prompt_user():
     """Both prompt helpers escape user-controlled text identically."""
     name = "C++ [dev]"
     assert prompt_assistant(name).count("\\[") == prompt_user(name).count("\\[")
+
+
+@pytest.mark.parametrize("value", ["", "hot", "nan", "inf", "1e999"])
+@pytest.mark.parametrize("name", ["TEMPERATURE", "TOP_P"])
+def test_import_survives_invalid_sampling_env(name, value):
+    """TEMPERATURE/TOP_P are generic names other tools export; a bad value must not
+    make 'import gptme.constants' (and so every gptme command) raise."""
+    code = "import gptme.constants as c; print(c.TEMPERATURE, c.TOP_P)"
+    env = {**os.environ, name: value}
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr
+    temperature, top_p = map(float, out.stdout.split())
+    assert (temperature, top_p) == (0.0, 0.1)
+
+
+def test_valid_sampling_env_still_applies():
+    code = "import gptme.constants as c; print(c.TEMPERATURE, c.TOP_P)"
+    env = {**os.environ, "TEMPERATURE": "0.7", "TOP_P": "0.9"}
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert out.stdout.split() == ["0.7", "0.9"]
