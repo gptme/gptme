@@ -1,5 +1,6 @@
 import os
 import sys
+from importlib.machinery import PathFinder
 from pathlib import Path
 from typing import Literal, TypeAlias
 from unittest.mock import patch
@@ -181,6 +182,37 @@ def test_get_venv_site_packages_missing(tmp_path):
     """Should return None if no lib dir."""
     result = _get_venv_site_packages(tmp_path)
     assert result is None
+
+
+@pytest.mark.parametrize("already_present", [False, True])
+def test_setup_venv_paths_preserves_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, already_present: bool
+) -> None:
+    # Look up a fresh import even if pytest has already loaded packaging.
+    own = PathFinder.find_spec("packaging")
+    assert own is not None
+    sp = tmp_path / "Lib" / "site-packages"
+    sp.mkdir(parents=True)
+    (sp / "packaging.py").write_text('__version__ = "0.1"')
+    (sp / "project_only.py").touch()
+    editable = tmp_path / "src"
+    editable.mkdir()
+    (editable / "editable_only.py").touch()
+    (sp / "project.pth").write_text(
+        f"{editable}\nimport sys; sys.path.insert(0, {str(sp)!r})\n"
+    )
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    if already_present:
+        sys.path.insert(0, str(sp))
+
+    _setup_venv_paths()
+
+    selected = PathFinder.find_spec("packaging")
+    assert selected is not None and selected.origin == own.origin
+    assert PathFinder.find_spec("project_only") is not None
+    if not already_present:
+        assert PathFinder.find_spec("editable_only") is not None
 
 
 def test_setup_venv_paths_adds_to_sys_path(tmp_path):
