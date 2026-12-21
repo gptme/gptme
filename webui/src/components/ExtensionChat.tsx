@@ -212,10 +212,10 @@ function reducer(state: State, action: Action): State {
         msgs: [...state.msgs, { role: 'system', content: `Error: ${action.error}` }],
         // Hold the composer until SNAPSHOT says the server is idle, unless there is
         // no snapshot to wait for. Keep any partial reply so a drop does not blank it.
-        // If the last snapshot said the server is still answering, a send would be
-        // refused (409), so stay locked until the panel is reopened.
+        // On a final drop, serverGenerating holds the composer through busy while
+        // history and New remain available for recovery.
         stream:
-          state.pendingTools.length > 0 || (action.final && !state.serverGenerating)
+          state.pendingTools.length > 0 || action.final
             ? { generating: false, buffer: '' }
             : { generating: true, buffer: state.stream.buffer },
         // Keep running tools: the server may still be executing an approved call,
@@ -710,7 +710,11 @@ export default function ExtensionChat() {
   }, [refreshHistory, dropStream, state.online, state.stream.generating, state.convId]);
 
   const awaitingApproval = state.pendingTools.length > 0;
-  const busy = state.stream.generating || awaitingApproval || state.runningTools.length > 0;
+  const busy =
+    state.stream.generating ||
+    state.serverGenerating ||
+    awaitingApproval ||
+    state.runningTools.length > 0;
   useEffect(() => {
     busyRef.current = busy;
     runningToolsRef.current = state.runningTools;
