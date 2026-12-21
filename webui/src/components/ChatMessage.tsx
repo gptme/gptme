@@ -299,6 +299,7 @@ interface Props {
   resultSummary?: string;
   resultLines?: number;
   resultFailed?: boolean;
+  resultDenied?: boolean;
 }
 
 /**
@@ -312,20 +313,21 @@ const ResultRow: FC<{
   summary?: string;
   lines?: number;
   failed?: boolean;
+  denied?: boolean;
   children: ReactNode;
-}> = ({ tool, summary, lines, failed, children }) => {
+}> = ({ tool, summary, lines, failed, denied, children }) => {
   if (tool === undefined) return <>{children}</>;
   return (
     <details
       className="group/result min-w-0"
       data-tool-result-row={tool}
-      open={failed || undefined}
+      open={failed || denied || undefined}
     >
       <summary className="flex min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground">
         <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-medium">{tool}</code>
         <span className="truncate">{summary}</span>
         <span className={`shrink-0 ${failed ? 'text-destructive' : ''}`}>
-          {failed ? 'failed · ' : '→ '}
+          {failed ? 'failed · ' : denied ? 'not run · ' : '→ '}
           {lines} line{lines === 1 ? '' : 's'}
         </span>
       </summary>
@@ -361,6 +363,7 @@ const ChatMessageComponent: FC<Props> = ({
   resultSummary,
   resultLines,
   resultFailed,
+  resultDenied,
 }) => {
   const { getClient, connectionConfig } = useApi();
   const { getCreditPurchaseUrl } = useEmbeddedContext();
@@ -1091,6 +1094,7 @@ const ChatMessageComponent: FC<Props> = ({
                             summary={resultSummary}
                             lines={resultLines}
                             failed={resultFailed}
+                            denied={resultDenied}
                           >
                             <Memo>
                               {() => {

@@ -10,8 +10,10 @@ export interface ToolResultRow {
   summary: string;
   /** Lines of output (the first fenced block, else the whole result). */
   lines: number;
-  /** The call failed or was refused, so the output should stay in view. */
+  /** The call ran and failed. */
   failed: boolean;
+  /** The call did not run: blocked by policy, skipped by the user or aborted. */
+  denied?: boolean;
 }
 
 function countLines(text: string): number {
@@ -50,13 +52,13 @@ export function describeToolResult(
   if (assistant?.role !== 'assistant' || !assistant.content) return null;
 
   const known = followingToolCallIds(messages, start);
-  const failed =
-    result.metadata?.tool_status === 'failed' || result.metadata?.tool_status === 'denied';
+  const status = result.metadata?.tool_status;
   const row = (call: ReturnType<typeof parseToolCalls>[number]): ToolResultRow => ({
     tool: call.tool,
     summary: getToolSummary(call),
     lines: outputLines(result.content ?? ''),
-    failed,
+    failed: status === 'failed',
+    ...(status === 'denied' && { denied: true }),
   });
 
   if (result.call_id) {
@@ -92,6 +94,7 @@ export type TurnSegment =
       /** Number of calls in the run. */
       calls: number;
       failed: boolean;
+      denied: boolean;
     };
 
 interface ToolUnit {
@@ -99,6 +102,7 @@ interface ToolUnit {
   indices: number[];
   calls: number;
   failed: boolean;
+  denied: boolean;
 }
 
 /**
@@ -127,15 +131,17 @@ function toolUnit(
 
   const indices = [index];
   let failed = false;
+  let denied = false;
   for (let k = 0; k < spans.length; k++) {
     const next = visible[at + 1 + k];
     if (next !== index + 1 + k) return null;
     const row = describeToolResult(messages, next);
     if (!row || row.tool.toLowerCase() !== tool) return null;
     failed ||= row.failed;
+    denied ||= row.denied ?? false;
     indices.push(next);
   }
-  return { tool, indices, calls: spans.length, failed };
+  return { tool, indices, calls: spans.length, failed, denied };
 }
 
 /**
@@ -166,6 +172,7 @@ export function segmentToolRuns(
         indices: run.flatMap((unit) => unit.indices),
         calls: run.reduce((sum, unit) => sum + unit.calls, 0),
         failed: run.some((unit) => unit.failed),
+        denied: run.some((unit) => unit.denied),
       });
       at = cursor;
     } else {

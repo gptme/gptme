@@ -162,7 +162,6 @@ test('a second same-tool call joining a run does not close an opened result', as
     },
   ];
   const head = { role: 'user', content: 'Run two things.', timestamp: ts(0) };
-  const tail = { role: 'assistant', content: 'FINAL REPLY: done.', timestamp: ts(9) };
   const install = (fixture: unknown[]) =>
     page.evaluate(async (f) => {
       const { replaceLog } = await import('/src/stores/conversations.ts');

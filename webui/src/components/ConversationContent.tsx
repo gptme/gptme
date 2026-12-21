@@ -1403,6 +1403,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               resultSummary: toolResult?.summary,
               resultLines: toolResult?.lines,
               resultFailed: toolResult?.failed,
+              resultDenied: toolResult?.denied,
               previousMessage$,
               nextMessage$,
               nextLogMessage$,

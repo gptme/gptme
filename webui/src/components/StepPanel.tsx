@@ -195,6 +195,7 @@ export const StepPanel: FC<Props> = () => {
           resultSummary={result?.summary}
           resultLines={result?.lines}
           resultFailed={result?.failed}
+          resultDenied={result?.denied}
         />
       </div>
     );
@@ -217,7 +218,8 @@ export const StepPanel: FC<Props> = () => {
             }
             const runKey = `${conversationId}:${logRevision}:${segment.indices[0] + logOffset}`;
             const open =
-              runChoice.get(runKey) ?? (segment.failed || shownPlain.current.has(runKey));
+              runChoice.get(runKey) ??
+              (segment.failed || segment.denied || shownPlain.current.has(runKey));
             return [
               <button
                 key={`run:${runKey}`}
@@ -230,6 +232,7 @@ export const StepPanel: FC<Props> = () => {
                 <code className="rounded bg-muted px-1.5 py-0.5 font-medium">{segment.tool}</code>
                 <span>×{segment.calls}</span>
                 {segment.failed && <span>· includes a failure</span>}
+                {segment.denied && <span>· includes a call that did not run</span>}
               </button>,
               ...segment.indices.map((i) => renderMessage(i + logOffset, !open)),
             ];

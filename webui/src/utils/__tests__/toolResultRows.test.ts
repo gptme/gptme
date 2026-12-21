@@ -51,7 +51,7 @@ describe('describeToolResult', () => {
     });
   });
 
-  it('marks a policy block as failed so it stays open', () => {
+  it('marks a refused call as denied, not failed', () => {
     const native = assistant('@shell(call_a): {"command": "rm -rf /"}');
     const blocked = result('[policy-block] Command denied: `rm -rf /`', {
       call_id: 'call_a',
@@ -60,7 +60,8 @@ describe('describeToolResult', () => {
     expect(describeToolResult([user, native, blocked], 2)).toMatchObject({
       tool: 'shell',
       summary: 'rm -rf /',
-      failed: true,
+      failed: false,
+      denied: true,
     });
   });
 
@@ -143,7 +144,14 @@ describe('segmentToolRuns', () => {
       done('c', 'shell'),
     ];
     expect(segmentToolRuns(log, all(log))).toEqual([
-      { type: 'run', tool: 'shell', indices: [1, 2, 3, 4, 5, 6], calls: 3, failed: false },
+      {
+        type: 'run',
+        tool: 'shell',
+        indices: [1, 2, 3, 4, 5, 6],
+        calls: 3,
+        failed: false,
+        denied: false,
+      },
     ]);
   });
 
@@ -181,7 +189,14 @@ describe('segmentToolRuns', () => {
       done('c', 'shell'),
     ];
     expect(segmentToolRuns(log, all(log))).toEqual([
-      { type: 'run', tool: 'shell', indices: [1, 2, 3, 4, 5], calls: 3, failed: true },
+      {
+        type: 'run',
+        tool: 'shell',
+        indices: [1, 2, 3, 4, 5],
+        calls: 3,
+        failed: true,
+        denied: false,
+      },
     ]);
   });
 });
