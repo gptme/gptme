@@ -417,7 +417,9 @@ chrome.runtime.onConnect.addListener((port) => {
             executingTools = new Set(connectedEvent.executingTools);
             if (!attach) return;
             generating = connectedEvent.generating;
-            stepComplete = true;
+            // A restored generation still owes its completion events; an idle
+            // tool snapshot must not cut off the reply before step_complete.
+            stepComplete = !generating;
             const working = generating || executingTools.size > 0;
             // One snapshot so a re-attach can drop stale cards if the server is idle,
             // and keep the stream when a generation or tool is still running.

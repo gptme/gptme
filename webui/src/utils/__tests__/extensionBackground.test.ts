@@ -211,6 +211,59 @@ it('posts the attach snapshot before events that arrive in the same read', async
   expect(posted.map((m) => m.type)).toEqual(['SNAPSHOT', 'REPLY', 'STEP_COMPLETE']);
 });
 
+it('keeps a generating attach through an idle snapshot until its completion events', async () => {
+  const a = panel();
+  a.send({ type: 'ATTACH', convId: 'c1' });
+  await tick();
+  emit({ type: 'connected', session_id: 's1', generating: true });
+  emit({ type: 'generation_progress', token: 'partial' });
+  // An authoritative refresh can report idle before the completion frames arrive.
+  emit({ type: 'tool_state', generating: false, pending_tools: [], executing_tools: [] });
+  emit({ type: 'generation_complete', message: { content: 'complete reply' } });
+  emit({ type: 'step_complete' });
+  await tick();
+  expect(a.posted.map((m) => m.type)).toEqual([
+    'SNAPSHOT',
+    'TOKEN',
+    'TOOL_STATE',
+    'REPLY',
+    'STEP_COMPLETE',
+  ]);
+  expect(a.posted.at(-2)).toMatchObject({ content: 'complete reply' });
+
+  const b = panel();
+  b.send({ type: 'ATTACH', convId: 'c1' });
+  await tick();
+  expect(b.posted).toEqual([]);
+  expect(requests.filter((r) => r.url.endsWith('/events'))).toHaveLength(2);
+});
+
+it('keeps ownership through tool completion until the server continuation finishes', async () => {
+  const a = panel();
+  a.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'run it' });
+  await tick();
+  emit({ type: 'connected', session_id: 's1' });
+  emit({ type: 'tool_pending', tool_id: 'auto1', auto_confirm: true });
+  emit({ type: 'step_complete' });
+  emit({ type: 'tool_complete', tool_id: 'auto1' });
+  await tick();
+  // session_step.py emits tool_complete before electing and starting the reply.
+  const b = panel();
+  b.send({ type: 'ATTACH', convId: 'c1' });
+  await tick();
+  expect(b.posted).toEqual([expect.objectContaining({ type: 'ERROR', terminal: true })]);
+  emit({ type: 'generation_started' });
+  emit({ type: 'generation_progress', token: 'follow-up' });
+  emit({ type: 'generation_complete', message: { content: 'follow-up reply' } });
+  emit({ type: 'step_complete' });
+  await tick();
+  expect(a.posted).toContainEqual({ type: 'TOKEN', convId: 'c1', token: 'follow-up' });
+  expect(a.posted.at(-1)).toMatchObject({ type: 'STEP_COMPLETE' });
+  b.send({ type: 'ATTACH', convId: 'c1' });
+  await tick();
+  expect(requests.filter((r) => r.url.endsWith('/events'))).toHaveLength(2);
+});
+
 it('forwards tool state, running calls and their completion', async () => {
   const fromPanel = hook();
   const posted: Record<string, unknown>[] = [];
