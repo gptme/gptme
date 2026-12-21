@@ -527,3 +527,21 @@ it('does not let a keepalive discard the log a reconnect is loading', async () =
 
   expect(screen.getByText('Hello there, the full reply')).toBeInTheDocument();
 });
+
+it('keeps Send disabled when the last snapshot said the server is still answering', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hi' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await worker({ type: 'GENERATING' });
+  await worker({ type: 'TOKEN', token: 'Par' });
+
+  // First drop uses the one re-attach; the snapshot reports the answer is still running.
+  await act(async () => fromDisconnect());
+  await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: true });
+  // A second drop before any new token exhausts the re-attach budget.
+  await act(async () => fromDisconnect());
+
+  expect(screen.getByRole('textbox')).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+});
