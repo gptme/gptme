@@ -20,6 +20,7 @@ import ctypes
 import functools
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -100,13 +101,20 @@ def system_memory() -> tuple[int, float, bool] | None:
 
 def group_rss() -> dict[int, int]:
     """Resident memory in bytes per process group."""
+    # An absolute path + close_fds=False lets CPython take the posix_spawn
+    # path on macOS. A forked child (default close_fds=True, PATH-resolved
+    # "ps") trips libmalloc's atfork handler, which writes
+    # "MallocStackLogging: can't turn off..." to the inherited stderr and
+    # corrupts the TUI every time the monitor polls.
+    ps = shutil.which("ps") or "/bin/ps"
     try:
         out = subprocess.run(
-            ["ps", "-A", "-o", "pgid=,rss="],
+            [ps, "-A", "-o", "pgid=,rss="],
             capture_output=True,
             text=True,
             timeout=5,
             check=False,
+            close_fds=False,
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return {}

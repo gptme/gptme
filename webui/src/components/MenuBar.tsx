@@ -34,8 +34,10 @@ import {
 import { isTauriMacOS } from '@/utils/tauri';
 import { use$ } from '@legendapp/state/react';
 import { settingsModal$ } from '@/stores/settingsModal';
+import { setMenuBarTitleSlot } from '@/stores/menuBarTitleSlot';
 
 import { Fragment, type FC } from 'react';
+import { mountUrl } from '@/utils/basePath';
 
 function groupEmbeddedMenuItems(menuItems: EmbeddedMenuItem[]) {
   return menuItems.reduce<{ section?: string; items: EmbeddedMenuItem[] }[]>((groups, item) => {
@@ -52,7 +54,11 @@ function groupEmbeddedMenuItems(menuItems: EmbeddedMenuItem[]) {
   }, []);
 }
 
-export const MenuBar: FC = () => {
+export interface MenuBarProps {
+  showSidebarToggle?: boolean;
+}
+
+export const MenuBar: FC<MenuBarProps> = ({ showSidebarToggle = false }) => {
   const chatReturnPath = useChatReturnPath();
   const leftSidebarOpen = use$(leftSidebarVisible$);
   const leftSidebarCollapsed = use$(leftSidebarCollapsed$);
@@ -80,7 +86,7 @@ export const MenuBar: FC = () => {
         paddingTop: 'env(safe-area-inset-top, 0px)',
       }}
     >
-      <div {...dragRegionProps} className="flex items-center gap-1 sm:gap-4">
+      <div {...dragRegionProps} className="flex min-w-0 flex-1 items-center gap-1 sm:gap-4">
         <Button
           variant="ghost"
           size="icon"
@@ -90,24 +96,31 @@ export const MenuBar: FC = () => {
         >
           <Menu className="h-4 w-4" />
         </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="hidden h-7 w-7 md:inline-flex"
-          onClick={() => toggleLeftSidebarCollapsed()}
-          aria-label={leftSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          aria-pressed={!leftSidebarCollapsed}
-          data-testid="desktop-sidebar-toggle"
-        >
-          <PanelLeft className="h-4 w-4" />
-        </Button>
+        {showSidebarToggle && (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="hidden h-7 w-7 md:inline-flex"
+            onClick={() => toggleLeftSidebarCollapsed()}
+            aria-label={leftSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-expanded={!leftSidebarCollapsed}
+            data-testid="desktop-sidebar-toggle"
+          >
+            <PanelLeft className="h-4 w-4" />
+          </Button>
+        )}
         <Link
           to={chatReturnPath}
           className="flex items-center space-x-1 transition-opacity hover:opacity-80 sm:space-x-2"
         >
-          <img src="/logo.png" alt="gptme logo" className="w-4" />
+          <img src={mountUrl('/logo.png')} alt="gptme logo" className="w-4" />
           <span className="font-mono text-sm font-semibold sm:text-base">gptme</span>
         </Link>
+        <div
+          ref={setMenuBarTitleSlot}
+          className="flex min-w-0 flex-1 items-center"
+          data-testid="menubar-title-slot"
+        />
       </div>
 
       <div {...dragRegionProps} className="flex items-center gap-1 sm:gap-4">

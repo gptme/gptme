@@ -1025,6 +1025,11 @@ def _handle_openai_transient_error(
         httpx = importlib.import_module("httpx")
     except ImportError:
         httpx = None
+    # openai 3 streams over httpx2, so mid-stream transport errors are httpx2's.
+    try:
+        httpx2 = importlib.import_module("httpx2")
+    except ImportError:
+        httpx2 = None
 
     # Allow tests to override max_retries via environment variable
     # This breaks out of the retry loop early to prevent test timeouts
@@ -1061,6 +1066,13 @@ def _handle_openai_transient_error(
         should_retry = True
     elif httpx is not None and isinstance(e, httpx.NetworkError | httpx.ProtocolError):
         # httpx transport/protocol errors (server disconnects mid-stream, incomplete reads)
+        should_retry = True
+    elif httpx2 is not None and isinstance(
+        e, httpx2.NetworkError | httpx2.ProtocolError | httpx2.TimeoutException
+    ):
+        # openai 3 streams over httpx2. Stalled streams surface as raw
+        # TimeoutExceptions (the SDK doesn't wrap body-iteration errors), and
+        # they were retried before they stopped being converted to httpx errors.
         should_retry = True
     elif isinstance(e, APIStatusError):
         # Retry on all 5xx server errors (transient)
@@ -1677,6 +1689,9 @@ def chat(
         result.append(f"<think>\n{reasoning_content}\n</think>\n")
     if choice.message.content:
         result.append(choice.message.content)
+    refusal = getattr(choice.message, "refusal", None)
+    if isinstance(refusal, str) and refusal:
+        result.append(refusal)
     thought_signatures: dict[str, str] = {}
     for tool_call in choice.message.tool_calls or []:
         assert isinstance(tool_call, ChatCompletionMessageToolCall)
@@ -2186,13 +2201,14 @@ def _reraise_openai_stream_iteration_error(
     when a provider sends a malformed SSE chunk. That is not an
     ``openai.APIError``, so wrapping it as ``ValueError`` would skip
     ``_handle_openai_transient_error`` and ``is_provider_error()`` — the
-    session still dies opaque. Preserve real SDK and httpx errors; convert
+    session still dies opaque. Preserve real SDK and httpx/httpx2 errors; convert
     the rest to ``httpx.RemoteProtocolError``.
     """
     from openai import OpenAIError  # fmt: skip
 
     httpx = importlib.import_module("httpx")
-    if isinstance(exc, OpenAIError | httpx.HTTPError):
+    httpx2 = importlib.import_module("httpx2")
+    if isinstance(exc, OpenAIError | httpx.HTTPError | httpx2.HTTPError):
         raise exc
     raise httpx.RemoteProtocolError(
         f"OpenAI stream iteration failed while parsing a chunk from "
@@ -2343,17 +2359,22 @@ def _stream_with_client(
         optional_kwargs[_max_tokens_param_name(provider, api_model)] = max_tokens
     reasoning_effort = _resolve_reasoning_effort(provider, model_meta)
 
-    # Degeneration guard: detect repetition mid-stream and (when retry is
-    # enabled) retry once on a different OpenRouter subprovider.  Only active
-    # for OpenRouter backends; the guard is a no-op when the threshold env-var
-    # is set to 0/false/off.
+    # Degeneration guard: detect repetition mid-stream and abort the response
+    # (or, when retry is enabled on OpenRouter, retry once on a different
+    # subprovider).  Active for every OpenAI-compatible backend, including local
+    # servers, which can loop until max_tokens; a no-op when the threshold
+    # env-var is set to 0/false/off.
     degen_threshold = _degeneration_threshold()
-    _degen_enabled = degen_threshold is not None and _uses_openrouter_backend(
-        provider, model_meta
-    )
+    _degen_enabled = degen_threshold is not None
     # Retrying mid-stream is only safe when nothing has been emitted to the
     # caller yet; opt in with GPTME_DEGENERATION_RETRY=1.
-    _degen_retry_enabled = _degen_enabled and _degeneration_retry_enabled()
+    # Only OpenRouter can fail over to another subprovider, so only it may
+    # withhold the stream prefix for a retry.
+    _degen_retry_enabled = (
+        _degen_enabled
+        and _uses_openrouter_backend(provider, model_meta)
+        and _degeneration_retry_enabled()
+    )
     _degen_data: DegenerationData | None = None
     _ignored_providers: list[str] = []
 
@@ -2602,7 +2623,15 @@ def _stream_with_client(
                 # reasoning block before either, so content is not dropped and
                 # a tool call is not opened inside <think> (which would later
                 # splice "</think>" into its arguments).
-                if in_reasoning_block and (delta.content or delta.tool_calls):
+                raw_refusal = getattr(delta, "refusal", None)
+                refusal = (
+                    raw_refusal
+                    if isinstance(raw_refusal, str) and raw_refusal
+                    else None
+                )
+                if in_reasoning_block and (
+                    delta.content or refusal or delta.tool_calls
+                ):
                     yield from _emit("\n</think>\n\n")
                     in_reasoning_block = False
 
@@ -2611,6 +2640,12 @@ def _stream_with_client(
                         _degen_detected = True
                         break
                     yield from _emit(delta.content)
+
+                if refusal:
+                    if detector and detector.feed(refusal):
+                        _degen_detected = True
+                        break
+                    yield from _emit(refusal)
 
                 # Handle tool calls
                 if delta.tool_calls:

@@ -427,11 +427,13 @@ Configures:
 /plugin
 ^^^^^^^
 
-Manage gptme plugins.
+Manage gptme plugins. Shows both folder plugins and installed packages that
+register a ``gptme.plugins`` entry point, and whether ``[plugins] enabled``
+allows each one.
 
 .. code-block:: text
 
-   /plugin list           # List discovered plugins
+   /plugin list           # List discovered plugins and their status
    /plugin info <name>    # Show details about a plugin
 
 /checkpoint

@@ -2,6 +2,8 @@ import { RefreshCw, Smartphone, Monitor, Terminal, Globe } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useState, useEffect, useRef } from 'react';
+import { use$ } from '@legendapp/state/react';
+import { rightSidebarBrowserUrl$ } from '@/stores/sidebar';
 import { injectConsoleProxy } from '@/utils/consoleProxy';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import type { FC } from 'react';
@@ -30,13 +32,40 @@ interface Props {
 }
 
 export const BrowserPreview: FC<Props> = ({ defaultUrl = 'http://localhost:8080' }) => {
-  const [inputValue, setInputValue] = useState(defaultUrl);
-  const [currentUrl, setCurrentUrl] = useState(defaultUrl);
+  const requestedUrl = use$(rightSidebarBrowserUrl$);
+  const [inputValue, setInputValue] = useState(requestedUrl || defaultUrl);
+  const [currentUrl, setCurrentUrl] = useState(requestedUrl || defaultUrl);
+  // Bumped to reload the frame when the launcher re-opens the URL it is already on.
+  const [frameKey, setFrameKey] = useState(0);
   const [isMobile, setIsMobile] = useState(false);
   const [showConsole, setShowConsole] = useState(true);
   const [logs, setLogs] = useState<ConsoleMessage[]>([]);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const nextMessageId = useRef(0);
+
+  const currentUrlRef = useRef(currentUrl);
+  // A URL that was already requested when this component mounted is the first load, not a re-open.
+  const mountRequestRef = useRef(requestedUrl);
+  useEffect(() => {
+    currentUrlRef.current = currentUrl;
+  }, [currentUrl]);
+
+  // Sync URL when opened from the workspace `+` launcher (consume and clear so re-opening the same URL works)
+  useEffect(() => {
+    if (!requestedUrl) {
+      mountRequestRef.current = null;
+      return;
+    }
+    setInputValue(requestedUrl);
+    // The frame may have navigated away from `currentUrl`; an unchanged `src` would not reload it.
+    // Skip it on the mount-time request: that frame has only just started its first load.
+    if (requestedUrl === currentUrlRef.current && requestedUrl !== mountRequestRef.current) {
+      setLogs([]);
+      setFrameKey((key) => key + 1);
+    }
+    setCurrentUrl(requestedUrl);
+    rightSidebarBrowserUrl$.set(null);
+  }, [requestedUrl]);
 
   // Clear logs when URL changes
   useEffect(() => {
@@ -148,6 +177,7 @@ export const BrowserPreview: FC<Props> = ({ defaultUrl = 'http://localhost:8080'
       <div className={`relative flex-1 ${showConsole ? 'h-[60%]' : 'h-full'}`}>
         <div className="h-full border border-foreground/10 bg-muted/30 p-1">
           <iframe
+            key={frameKey}
             ref={iframeRef}
             src={currentUrl}
             onLoad={handleIframeLoad}

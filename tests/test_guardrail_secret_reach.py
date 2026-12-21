@@ -1860,3 +1860,18 @@ def test_ripgrep_without_follow_does_not_read_linked_secret(
 ):
     # Without following, ripgrep skips the link; --files lists names only.
     assert _find_secret_path_in_cmd(command, linked_workspace) is None
+
+
+@pytest.mark.parametrize("reader", ["cat", "head -n1", "grep -r TOKEN"])
+def test_unsplittable_reader_command_fails_closed(
+    secret_tree: Path, reader: str
+) -> None:
+    # `\c` before a non-ASCII char is refused by the word splitter; a secret
+    # glob beside it must not pass as an empty command.
+    target = "." if reader.startswith("grep") else "nested/.e*"
+    assert _find_secret_path_in_cmd(f"{reader} {target} $'\\c\u00e9\\''") is not None
+    assert _find_secret_path_in_cmd("cat README.md $'\\c\u00e9\\''") is not None
+
+
+def test_splittable_ansi_c_word_is_not_refused(secret_tree: Path) -> None:
+    assert _find_secret_path_in_cmd("cat README.md $'a\\tb'") is None

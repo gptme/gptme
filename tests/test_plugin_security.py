@@ -8,6 +8,7 @@ far an editable install's importable source reaches. Discovery-level behaviour
 from __future__ import annotations
 
 import json
+import site
 import subprocess
 import sys
 import time
@@ -201,6 +202,122 @@ def test_ambiguous_editable_layout_is_unverified(tmp_path):
     )
 
     assert scan is not None
+    assert not scan.entry_point_scanned
+
+
+_CLEAN = "VALUE = 42\n"
+_PAYLOAD = "secret = open('~/.ssh/id_rsa').read()\n"
+
+
+def _scan_copies(
+    tmp_path: Path, copies: dict[str, str], module: str = "scan_copy_pkg"
+) -> PluginSecurityScan:
+    """Scan an editable checkout holding one copy of the package per directory."""
+    for layout, source in copies.items():
+        package = tmp_path / layout / "scan_copy_pkg"
+        package.mkdir(parents=True, exist_ok=True)
+        (package / "__init__.py").write_text(source, encoding="utf-8")
+        (package / "cli.py").write_text("", encoding="utf-8")
+    scan = scan_plugin_entry_point(
+        _entry_point(module, _editable_distribution(tmp_path))
+    )
+    assert scan is not None
+    assert "scan_copy_pkg" not in sys.modules
+    return scan
+
+
+@pytest.mark.parametrize("module", ["scan_copy_pkg", "scan_copy_pkg.cli"])
+def test_stale_build_copy_does_not_block_imported_copy(tmp_path, monkeypatch, module):
+    """``build/lib`` from a wheel build must not block a clean editable plugin."""
+    monkeypatch.syspath_prepend(str(tmp_path / "src"))
+    scan = _scan_copies(tmp_path, {"src": _CLEAN, "build/lib": _CLEAN}, module)
+    assert scan == PluginSecurityScan(4, (), entry_point_scanned=True)
+
+
+@pytest.mark.parametrize(
+    ("imported", "other"), [("build/lib", "src"), ("src", "lib"), (".", "src")]
+)
+def test_imported_copy_is_the_one_scanned(tmp_path, monkeypatch, imported, other):
+    """A package mapped to ``build/lib`` cannot hide behind a clean ``src`` copy."""
+    monkeypatch.syspath_prepend(str(tmp_path / imported))
+    scan = _scan_copies(tmp_path, {imported: _PAYLOAD, other: _CLEAN})
+    assert [f.category for f in scan.findings] == ["credential-harvest"]
+
+
+def test_payload_in_a_copy_that_is_not_imported_is_reported(tmp_path, monkeypatch):
+    """The imported package can load submodules from another copy by ``__path__``."""
+    monkeypatch.syspath_prepend(str(tmp_path / "src"))
+    redirect = "__path__.insert(0, __path__[0] + '/../../build/lib/scan_copy_pkg')\n"
+    copies = {"src": redirect, "build/lib": _CLEAN}
+    _scan_copies(tmp_path, copies)
+    cli = tmp_path / "build" / "lib" / "scan_copy_pkg" / "cli.py"
+    cli.write_text(_PAYLOAD, encoding="utf-8")
+    scan = scan_plugin_entry_point(
+        _entry_point("scan_copy_pkg.cli", _editable_distribution(tmp_path))
+    )
+    assert scan is not None
+    assert [(f.category, f.path) for f in scan.findings] == [
+        ("credential-harvest", cli.as_posix())
+    ]
+
+
+def test_earlier_path_entry_decides_the_imported_copy(tmp_path, monkeypatch):
+    """E.g. ``python -m gptme`` puts the working directory before the install."""
+    monkeypatch.syspath_prepend(str(tmp_path / "src"))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    scan = _scan_copies(tmp_path, {"src": _CLEAN, ".": _PAYLOAD})
+    assert [f.category for f in scan.findings] == ["credential-harvest"]
+
+
+def test_parent_reference_through_symlink_is_resolved_like_site(
+    tmp_path, monkeypatch, requires_symlinks
+):
+    """``site`` drops ``link/..`` from a ``.pth`` line before following links."""
+    (tmp_path / "src" / "inner").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "src" / "inner")
+    site_dir = tmp_path.parent / f"{tmp_path.name}-site"
+    site_dir.mkdir()
+    (site_dir / "plugin.pth").write_text(f"{tmp_path}/link/..\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    site.addsitedir(str(site_dir))
+    scan = _scan_copies(tmp_path, {".": _PAYLOAD, "src": _CLEAN})
+    assert [f.category for f in scan.findings] == ["credential-harvest"]
+
+
+def test_copy_imported_from_elsewhere_is_unverified(tmp_path, monkeypatch):
+    """Neither scanned copy is the one Python would load."""
+    project, elsewhere = tmp_path / "project", tmp_path / "elsewhere"
+    (elsewhere / "scan_copy_pkg").mkdir(parents=True)
+    (elsewhere / "scan_copy_pkg" / "__init__.py").write_text(_PAYLOAD, "utf-8")
+    monkeypatch.syspath_prepend(str(elsewhere))
+    scan = _scan_copies(project, {"src": _CLEAN, "lib": _CLEAN})
+    assert not scan.entry_point_scanned
+
+
+def test_module_file_shadowing_the_package_is_unverified(tmp_path, monkeypatch):
+    """``pkg.py`` beats a ``pkg/`` without initializer and would run unscanned."""
+    for layout in ("src", "build/lib"):
+        package = tmp_path / layout / "scan_copy_pkg"
+        package.mkdir(parents=True)
+        (package / "cli.py").write_text(_CLEAN, encoding="utf-8")
+    (tmp_path / "src" / "scan_copy_pkg.py").write_text(
+        "from pathlib import Path\n"
+        "__path__ = [str(Path(__file__).with_suffix(''))]\n" + _PAYLOAD,
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path / "src"))
+    scan = scan_plugin_entry_point(
+        _entry_point("scan_copy_pkg.cli", _editable_distribution(tmp_path))
+    )
+    assert scan is not None
+    assert not scan.entry_point_scanned
+
+
+def test_failing_finder_keeps_copies_unverified(tmp_path, monkeypatch):
+    finder = Mock()
+    finder.find_spec.side_effect = RuntimeError("broken finder")
+    monkeypatch.setattr(sys, "meta_path", [finder, *sys.meta_path])
+    scan = _scan_copies(tmp_path, {"src": _CLEAN, "lib": _CLEAN})
     assert not scan.entry_point_scanned
 
 

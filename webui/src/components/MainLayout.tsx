@@ -10,6 +10,7 @@ import {
   useExternalSessionDetail,
 } from '@/components/ExternalSessionDetail';
 import { SplitConversationView } from '@/components/SplitConversationView';
+import { ConversationTitleBar } from '@/components/ConversationTitleBar';
 import { TaskDetails } from '@/components/TaskDetails';
 import { GptodoTasksView } from '@/components/GptodoTasksView';
 import { RightSidebar } from '@/components/RightSidebar';
@@ -41,7 +42,7 @@ import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversati
 import { shouldShowDemoContent } from '@/utils/connectionConfig';
 import { Link, useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import { Memo, use$, useObservable, useObserveEffect } from '@legendapp/state/react';
-import { Loader2, Columns2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { ConversationSummary } from '@/types/conversation';
 import type { Task, CreateTaskRequest } from '@/types/task';
@@ -50,11 +51,11 @@ import {
   leftSidebarVisible$,
   rightSidebarVisible$,
   rightSidebarActiveTab$,
-  selectedStep$,
-  selectedToolBlock$,
+  rightSidebarOpenTabs$,
   leftSidebarCollapsed$,
   setLeftPanelRef,
   setRightPanelRef,
+  setRightSidebarSheetOpen,
 } from '@/stores/sidebar';
 import { useTasksQuery, useTaskQuery, useCreateTaskMutation } from '@/stores/tasks';
 import { getPrimaryClient } from '@/stores/serverClients';
@@ -150,12 +151,38 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   const leftCollapsed = use$(leftSidebarCollapsed$);
   const rightVisible = use$(rightSidebarVisible$);
   const rightActiveTab = use$(rightSidebarActiveTab$);
+  const rightOpenTabs = use$(rightSidebarOpenTabs$);
   // Reactive read: the chat section is rendered by renderMainContent(), a plain
   // function rather than a <Memo> block, so a bare conversation$.get() there
   // never subscribes.  Without this, a freshly created conversation renders as
   // `null` until some *unrelated* state change re-renders MainLayout (in
   // practice the next conversation-list refetch, seconds later).
   const currentConversation = use$(conversation$);
+
+  // The step bottom sheet is for a workspace showing only Step Details. Choosing it per
+  // active tab would swap sheet trees on every tab switch and unmount the other panels, so
+  // once the open sheet has shown another panel it stays a side sheet. Closing the sheet
+  // unmounts them all, so tabs left over from an earlier opening don't count (gptme#6639).
+  const [sidePanelShown, setSidePanelShown] = useState(false);
+  const stepOnlyWorkspace =
+    rightActiveTab === 'step' &&
+    (!sidePanelShown || rightOpenTabs.every((tabId) => tabId === 'step'));
+  const showingSidePanel =
+    isMobile &&
+    currentSection === 'chat' &&
+    !!currentConversation &&
+    rightVisible &&
+    !!rightActiveTab &&
+    !stepOnlyWorkspace;
+  if (showingSidePanel !== sidePanelShown) setSidePanelShown(showingSidePanel);
+
+  // Dismissing drops the Step tab and may activate a leftover one, which would flip
+  // `stepOnlyWorkspace` on the very render the sheet starts closing and swap the tree mid
+  // exit animation. While closed (closing), keep the variant the open sheet had.
+  const rightSheetOpen = rightVisible && !!rightActiveTab && !!currentConversation;
+  const openStepOnlyRef = useRef(stepOnlyWorkspace);
+  if (rightSheetOpen) openStepOnlyRef.current = stepOnlyWorkspace;
+  const stepBottomSheet = rightSheetOpen ? stepOnlyWorkspace : openStepOnlyRef.current;
 
   // Fetch conversations from primary server
   const { data, isError, error, isLoading, isFetching, fetchNextPage, hasNextPage, refetch } =
@@ -365,7 +392,14 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
 
   const getSelectedConversationSummary = useCallback(
     (selectedConversation: string): ConversationSummary => {
-      const conversation = allConversations.find((conv) => conv.id === selectedConversation);
+      // IDs are only unique per server: prefer the copy the route selects, so the
+      // title menu does not show another server's metadata (star, name).
+      const conversation =
+        (serverParam
+          ? allConversations.find(
+              (conv) => conv.id === selectedConversation && conv.serverId === serverParam
+            )
+          : undefined) ?? allConversations.find((conv) => conv.id === selectedConversation);
       if (conversation) return conversation;
 
       const storeConversation = conversations$.get(selectedConversation)?.get();
@@ -393,7 +427,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         readonly: false,
       };
     },
-    [allConversations]
+    [allConversations, serverParam]
   );
 
   // Immediately clear conversation state when no conversationId is provided
@@ -671,22 +705,16 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     if (conversation) {
       return (
         <div className="flex h-full flex-col overflow-hidden">
-          <div className="flex flex-shrink-0 items-center justify-end border-b px-2 py-0.5">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-              onClick={() => {
-                const params = new URLSearchParams(searchParams);
-                params.set('split', `${conversation.id},${conversation.id}`);
-                navigate(`?${params.toString()}`);
-              }}
-              title="Open in split view"
-            >
-              <Columns2 className="h-3 w-3" />
-              Split
-            </Button>
-          </div>
+          <ConversationTitleBar
+            key={`title-${conversation.id}`}
+            conversation={conversation}
+            serverId={serverParam || conversation.serverId}
+            onOpenInSplitView={() => {
+              const params = new URLSearchParams(searchParams);
+              params.set('split', `${conversation.id},${conversation.id}`);
+              navigate(`?${params.toString()}`);
+            }}
+          />
           <div className="min-h-0 flex-1">
             <ConversationContent
               key={conversation.id}
@@ -801,25 +829,15 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         {/* Right Sidebar - Sheet for mobile. Step/tool-output details open as a bottom
             sheet (keeps the chat visible above it); other panels use the side sheet. */}
         {currentSection === 'chat' && (
-          <Sheet
-            open={rightVisible && !!rightActiveTab && !!currentConversation}
-            onOpenChange={(open) => {
-              rightSidebarVisible$.set(open);
-              if (!open && rightSidebarActiveTab$.peek() === 'step') {
-                selectedStep$.set(null);
-                selectedToolBlock$.set(null);
-                rightSidebarActiveTab$.set(null);
-              }
-            }}
-          >
-            {rightActiveTab === 'step' ? (
+          <Sheet open={rightSheetOpen} onOpenChange={setRightSidebarSheetOpen}>
+            {stepBottomSheet ? (
               <SheetContent
                 side="bottom"
                 // The sheet brings its own close button; hide the panel's to avoid two overlapping X's.
                 className="flex h-[75dvh] max-h-[75dvh] flex-col rounded-t-xl p-0 [&_[data-step-panel-close]]:hidden"
                 data-testid="step-bottom-sheet"
               >
-                <SheetTitle className="sr-only">Step Details</SheetTitle>
+                <SheetTitle className="sr-only">Turn details</SheetTitle>
                 <div className="flex min-h-0 flex-1">
                   <div className="min-w-0 flex-1">
                     <Memo>
@@ -852,7 +870,11 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                 </div>
               </SheetContent>
             ) : (
-              <SheetContent side="right" className="h-full w-full p-0 sm:max-w-md">
+              <SheetContent
+                side="right"
+                // The tab bar closes tabs and the sheet closes the workspace; hide the panel's own X.
+                className="h-full w-full p-0 sm:max-w-md [&_[data-step-panel-close]]:hidden"
+              >
                 <div className="flex h-full">
                   <div className="flex-1">
                     <Memo>

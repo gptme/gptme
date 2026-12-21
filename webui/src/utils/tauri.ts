@@ -14,6 +14,12 @@ export const isTauriEnvironment = () => {
 // the top bar must reserve left inset for traffic lights and expose a drag region.
 export const isTauriMacOS = () => {
   if (!isTauriEnvironment() || typeof navigator === 'undefined') return false;
+  // iPadOS 13+ WKWebView defaults to desktop mode ("MacIntel" / "Macintosh")
+  // with multi-touch support; exclude touch devices so iPad doesn't get a
+  // 76px traffic-light gutter.
+  if (typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1) {
+    return false;
+  }
   const uaDataPlatform = (navigator as Navigator & { userAgentData?: { platform?: string } })
     .userAgentData?.platform;
   const platform = uaDataPlatform || navigator.platform || navigator.userAgent || '';

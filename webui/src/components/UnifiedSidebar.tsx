@@ -39,6 +39,7 @@ import {
   conversationsQueryKey,
   conversationsCredentialsScope,
 } from '@/hooks/useConversationsInfiniteQuery';
+import { displayNameFromId, generateConversationId } from '@/utils/conversationId';
 
 // Simplified task display component for sidebar
 const TaskListItem: FC<{ task: Task; isSelected: boolean; onClick: () => void }> = ({
@@ -308,8 +309,7 @@ export const UnifiedSidebar: FC<Props> = ({
 
       try {
         const imported = parseConversationImportJSON(await file.text());
-        const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-        const conversationId = `chat-${timestamp}`;
+        const conversationId = generateConversationId();
         let restoredName = !imported.name;
 
         await api.createConversation(conversationId, imported.messages);
@@ -337,7 +337,7 @@ export const UnifiedSidebar: FC<Props> = ({
 
         initConversation(conversationId, {
           id: conversationId,
-          name: imported.name || conversationId,
+          name: imported.name || displayNameFromId(conversationId),
           log: imported.messages,
           logfile: conversationId,
           branches: {},
@@ -384,8 +384,8 @@ export const UnifiedSidebar: FC<Props> = ({
       />
       {/* Chats Section Header */}
       {currentSection === 'chat' && (
-        <div className="flex items-center gap-2 bg-background p-2">
-          <span className="ml-1 font-medium">Chats</span>
+        <div className="flex items-center gap-2 bg-background px-2 py-1.5">
+          <span className="ml-1 text-[13px] font-medium">Chats</span>
           {(selectedWorkspace || selectedAgent || routeAgentPath || hasSessionFilters) && (
             <TooltipProvider>
               <Tooltip>
@@ -489,8 +489,8 @@ export const UnifiedSidebar: FC<Props> = ({
       {/* Tasks Section Header */}
       {currentSection === 'tasks' && (
         <>
-          <div className="flex items-center gap-2 bg-background p-2">
-            <span className="ml-1 font-medium">Tasks</span>
+          <div className="flex items-center gap-2 bg-background px-2 py-1.5">
+            <span className="ml-1 text-[13px] font-medium">Tasks</span>
             <div className="flex-1" />
             <Button
               variant="ghost"

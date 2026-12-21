@@ -3,6 +3,9 @@ name: Build
 on:
   push:
     branches: [ master ]
+    # No `paths` on master pushes: release.yml judges only the runs on the release
+    # commit itself, and a path-filtered workflow creates no run at all, so an
+    # earlier commit's failure here would go unseen at a later docs-only HEAD.
   pull_request:
     # Stacked PRs target feature branches before their base lands on master.
     branches: [ master, 'feat/*' ]
@@ -412,3 +415,23 @@ jobs:
           fi
         done
         gh release upload "$TAG" "dist/${ASSET_BASE}"* --clobber
+
+  # gptme.org/downloads/ serves a releases.json snapshot taken at docs build
+  # time; rebuild it once this release's server binaries are uploaded. Same
+  # job as refresh-downloads in tauri.yml (see there).
+  refresh-downloads:
+    name: Refresh downloads snapshot
+    needs: [build-pyinstaller]
+    if: >-
+      !cancelled() &&
+      (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Rebuild docs on master
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run docs.yml --ref master

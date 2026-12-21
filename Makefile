@@ -151,6 +151,7 @@ docs: docs/conf.py docs/*.rst docs/.clean check-rst
 	uv run make -C docs html SPHINXOPTS="-W --keep-going"
 	uv run python scripts/docs_structure.py docs/_build/html --check
 	uv run python scripts/check_docs_assets.py docs/_build/html
+	uv run --with fonttools==4.66.1 --with brotli==1.2.1 python scripts/subset_docs_fonts.py --check docs/_build/html
 
 docs-structure: ## Show the built docs' sidebar navigation with each page's headings
 	uv run python scripts/docs_structure.py docs/_build/html --headings

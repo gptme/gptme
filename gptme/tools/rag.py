@@ -5,9 +5,11 @@ The RAG tool provides context-aware assistance by indexing and semantically sear
 
 .. rubric:: Installation
 
-The RAG tool requires the ``gptme-rag`` CLI to be installed::
+The RAG tool requires the ``gptme-rag`` CLI to be installed. The ``gptme-rag``
+release on PyPI predates the gptme-contrib package and lacks options this tool
+passes, so install it from gptme-contrib with the ``full`` extra::
 
-    pipx install gptme-rag
+    uv tool install "gptme-rag[full] @ git+https://github.com/gptme/gptme-contrib#subdirectory=packages/gptme-rag"
 
 .. rubric:: Configuration
 

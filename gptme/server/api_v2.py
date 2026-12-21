@@ -18,13 +18,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from base64 import b64encode
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from itertools import islice
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Literal, cast, get_args
 
 import flask
@@ -104,7 +104,12 @@ from ..logmanager.metadata import (
     validate_metadata_patch,
 )
 from ..message import Message
-from ..prompt_queue import drain_prompt_queue, drain_steer_prompts, queue_prompt
+from ..prompt_queue import (
+    PromptQueueError,
+    drain_prompt_queue,
+    drain_steer_prompts,
+    queue_prompt,
+)
 from ..tools import get_toolchain, get_tools, init_tools
 from ..tools.base import ToolFormat
 from ..util.content import is_message_command
@@ -121,6 +126,7 @@ from .api_v2_common import (
     _tools_unset,
     _validate_branch,
     _validate_conversation_id,
+    client_file_hashes,
     msg2dict,
 )
 from .api_v2_sessions import (
@@ -1237,8 +1243,6 @@ def _parse_mcp_request(body: dict, current: MCPConfig) -> MCPConfig:
             for srv in data["servers"]
         ]
     mcp = MCPConfig.from_dict(data)
-    if not isinstance(mcp.enabled, bool) or not isinstance(mcp.auto_start, bool):
-        raise ValueError("enabled and auto_start must be booleans")
     on_disk = {srv.name: srv for srv in current.servers}
     seen: set[str] = set()
     for srv in mcp.servers:
@@ -1350,11 +1354,31 @@ def _etag_conversations(conversations: "list[ConversationMeta]") -> str:
     return h.hexdigest()[:16]
 
 
-def _etag_conversation(logdir: "Path") -> str:
-    """Compute ETag from the conversation log file's mtime and size.
+def _latest_session_state(conversation_id: str) -> dict | None:
+    """State of the conversation's most recently active session, if any.
+
+    Lets REST polling clients see generation status and the last step error
+    without subscribing to SSE. Errors during /step propagate via SSE error
+    events, but clients that only poll the conversation would otherwise see
+    {"status": "ok"} from /step and never learn the LLM call failed.
+    """
+    sessions = SessionManager.get_sessions_for_conversation(conversation_id)
+    if not sessions:
+        return None
+    latest = max(sessions, key=lambda s: s.last_activity)
+    return {
+        "id": latest.id,
+        "generating": latest.generating,
+        "last_error": latest.last_error,
+    }
+
+
+def _etag_conversation(logdir: "Path", session_state: dict | None) -> str:
+    """Compute ETag from the log file's mtime and size, config and session state.
 
     Including size prevents stale 304s on filesystems with 1-second mtime
     granularity where two writes within the same tick leave mtime unchanged.
+    The config is hashed by content because the GET itself may re-save it.
     """
     logfile = logdir / "conversation.jsonl"
     try:
@@ -1363,7 +1387,12 @@ def _etag_conversation(logdir: "Path") -> str:
         size = stat.st_size
     except OSError:
         return ""
-    return hashlib.md5(f"{mtime}:{size}".encode()).hexdigest()[:16]
+    h = hashlib.md5(f"{mtime}:{size}:{json.dumps(session_state)}\n".encode())
+    try:
+        h.update((logdir / "config.toml").read_bytes())
+    except OSError:
+        pass  # missing or unreadable: the GET serves defaults
+    return h.hexdigest()[:16]
 
 
 v2_api = flask.Blueprint("v2_api", __name__)
@@ -1399,7 +1428,7 @@ def api_sessions_list():
                 manager = LogManager.load(conversation_id, lock=False)
                 message_count = len(list(manager.log.messages))
                 logdir = get_logs_dir() / conversation_id
-                chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+                chat_config = ChatConfig.load_or_create(logdir)
                 model = chat_config.model
             except Exception:
                 pass
@@ -2368,7 +2397,7 @@ def api_conversations():
         elif search:
             full_list = [
                 conv
-                for conv in get_user_conversations(detail=detail)
+                for conv in _search_source(logs_dir, detail=detail)
                 if (
                     search in conv.name.lower()
                     or search in conv.id.lower()
@@ -2446,7 +2475,7 @@ def api_conversations():
     # Pass detail=true to opt in to full cost/token stats (slower).
     if search:
         conversations = []
-        for conv in get_user_conversations(detail=detail):
+        for conv in _search_source(logs_dir, detail=detail):
             if (
                 search in conv.name.lower()
                 or search in conv.id.lower()
@@ -2539,7 +2568,10 @@ def api_conversation(conversation_id: str):
         return flask.jsonify({"error": "before requires limit to be set"}), 400
 
     logdir = get_logs_dir() / conversation_id
-    etag = _etag_conversation(logdir)
+    # One snapshot for both the ETag and the body: if a step started in between, a
+    # "generating" body would be cached under the idle ETag and outlive the step.
+    session_state = _latest_session_state(conversation_id)
+    etag = _etag_conversation(logdir, session_state)
     # Pagination params change the response body, so incorporate them into the ETag.
     etag_paged = f"{etag}-{limit}-{before}" if (etag and limit is not None) else etag
     if etag_paged and request.if_none_match.contains_weak(etag_paged):
@@ -2565,7 +2597,22 @@ def api_conversation(conversation_id: str):
                 {"error": f"Conversation not found: {conversation_id}"}
             ), 404
         with chat_config_lock(logdir):
-            chat_config = ChatConfig.load_or_create(logdir, ChatConfig()).save()
+            # Keep GET-driven migrations (inherited MCP secret stripping and
+            # legacy encoding), but never persist defaults from a degraded read.
+            chat_config = ChatConfig.load_or_create(logdir)
+            # An unreadable saved config comes back without a logdir so that
+            # nothing overwrites it; there is nothing to persist, and the GET
+            # must still succeed.
+            if chat_config._logdir is not None and not chat_config._degraded:
+                try:
+                    chat_config = chat_config.save()
+                except (OSError, ValueError) as e:
+                    # e.g. a workspace path the filesystem cannot link, or one
+                    # that would displace a non-empty ``@log`` directory: serve
+                    # the read, keep the file as it is.
+                    logger.warning(
+                        "Could not re-save chat config for %s: %s", conversation_id, e
+                    )
     log_dict = manager.to_dict(branches=True)
     log_dict["logdir"] = str(logdir)
 
@@ -2576,6 +2623,10 @@ def api_conversation(conversation_id: str):
                 _abs_to_rel_workspace(f, chat_config.workspace, manager.logdir)
                 for f in files
             ]
+        if hashes := msg.get("file_hashes"):
+            msg["file_hashes"] = client_file_hashes(
+                hashes, chat_config.workspace, manager.logdir
+            )
 
     # Apply message pagination when limit is specified.
     # Only the active-branch log is paginated; branches dict is left intact
@@ -2610,27 +2661,29 @@ def api_conversation(conversation_id: str):
     elif assistant_color:
         log_dict["agent"] = {"color": assistant_color}
 
-    # Surface session-level state so REST polling clients can see generation
-    # status and the last step error without subscribing to SSE.
-    # Errors during /step propagate via SSE error events, but clients that
-    # only poll the conversation would otherwise see {"status": "ok"} from
-    # /step and never learn the LLM call failed.
-    sessions = SessionManager.get_sessions_for_conversation(conversation_id)
-    if sessions:
-        # Pick the most recently active session — it's the one a polling
-        # client would care about.
-        latest = max(sessions, key=lambda s: s.last_activity)
-        log_dict["session"] = {
-            "id": latest.id,
-            "generating": latest.generating,
-            "last_error": latest.last_error,
-        }
+    if session_state:
+        log_dict["session"] = session_state
 
     resp = flask.make_response(flask.jsonify(log_dict))
     if etag_paged:
         resp.set_etag(etag_paged, weak=True)
         resp.cache_control.no_cache = True
     return resp
+
+
+def _path_component_len(part: str) -> int:
+    """Length of a path component in the unit the host's NAME_MAX limits.
+
+    NTFS limits names to 255 UTF-16 code units; POSIX filesystems to 255 bytes.
+    Count POSIX names with the filesystem codec, including surrogateescaped
+    bytes. Other lone surrogates still reach the later 400 rather than raising.
+    """
+    if os.name == "nt":
+        return len(part.encode("utf-16-le", errors="surrogatepass")) // 2
+    try:
+        return len(os.fsencode(part))
+    except UnicodeEncodeError:
+        return len(part.encode(errors="surrogatepass"))
 
 
 def _validate_chat_config_types(chat: dict) -> str | None:
@@ -2647,11 +2700,22 @@ def _validate_chat_config_types(chat: dict) -> str | None:
         isinstance(tools, list) and all(isinstance(t, str) for t in tools)
     ):
         return "'config.chat.tools' must be a list of strings"
-    workspace = chat.get("workspace")
-    if workspace is not None and (
-        not isinstance(workspace, str) or "\x00" in workspace or len(workspace) > 4096
+    return _validate_chat_workspace(chat.get("workspace"))
+
+
+def _validate_chat_workspace(workspace: object) -> str | None:
+    """Reject a workspace value that would break every later path operation."""
+    if workspace is None:
+        return None
+    if (
+        not isinstance(workspace, str)
+        or "\x00" in workspace
+        or len(workspace) > 4096
+        # A component over NAME_MAX makes every later stat() raise ENAMETOOLONG,
+        # which Path.exists() does not swallow, so prompt building 500s.
+        or any(_path_component_len(part) > 255 for part in PurePath(workspace).parts)
     ):
-        return "'config.chat.workspace' must be a path string (max 4096 chars)"
+        return "'config.chat.workspace' must be a path string (max 4096 chars, 255 bytes per component)"
     return None
 
 
@@ -3066,7 +3130,7 @@ def api_conversation_post(conversation_id: str):
             # A steering message the previous turn never reached was sent
             # before this one, so it goes into the log first.
             for steered in drain_steer_prompts(logdir, branch=log.current_branch):
-                log.append(steered)
+                steered = log.append(steered)
                 SessionManager.add_event(
                     conversation_id,
                     {
@@ -3074,7 +3138,7 @@ def api_conversation_post(conversation_id: str):
                         "message": msg2dict(steered, log.workspace, log.logdir),
                     },
                 )
-            log.append(msg)
+            msg = log.append(msg)
 
             # Notify all sessions that a new message was added
             SessionManager.add_event(
@@ -3099,11 +3163,11 @@ def api_conversation_post(conversation_id: str):
 
     responses: list[Message] = []
     try:
-        log.append(msg)
+        msg = log.append(msg)
         _len_after_cmd_append = len(log.log.messages)
 
         def _emit(m: Message) -> None:
-            log.append(m)
+            m = log.append(m)
             responses.append(m)
             SessionManager.add_event(
                 conversation_id,
@@ -3566,7 +3630,10 @@ def api_conversation_steer(conversation_id: str):
         )
         if not busy:
             return flask.jsonify({"error": "No turn that can be steered"}), 409
-        queue_prompt(logdir, content, steer=True)
+        try:
+            queue_prompt(logdir, content, steer=True)
+        except PromptQueueError as error:
+            return flask.jsonify({"error": str(error)}), 400
     return flask.jsonify({"status": "ok"})
 
 
@@ -3654,6 +3721,14 @@ def api_conversation_fork(conversation_id: str):
                 400,
             )
 
+        # Validate before copying attachments or publishing the destination log.
+        # A recovered config contains defaults that must not become fork settings.
+        source_config = ChatConfig.from_logdir(manager.logdir, create_workspace=False)
+        if source_config._degraded or source_config._logdir is None:
+            return flask.jsonify(
+                {"error": "Cannot fork: repair config.toml before forking"}
+            ), 409
+
         new_conversation_id = _generate_fork_conversation_id()
         new_logdir = get_logs_dir() / new_conversation_id
 
@@ -3665,7 +3740,6 @@ def api_conversation_fork(conversation_id: str):
         )
         fork_manager.write()
 
-        source_config = ChatConfig.from_logdir(manager.logdir)
         fork_name = f"Fork of {manager.name} @ msg {after_message + 1}"
         # A fork is a new conversation: it asks again until granted there.
         replace(
@@ -4269,6 +4343,17 @@ def api_conversation_config_patch(conversation_id: str):
         if isinstance(chat_patch.get("model"), str):
             # Save the same trimmed value that is validated under the lock.
             chat_patch["model"] = patch_model = chat_patch["model"].strip()
+        # The workspace guard must run before any side effects: containment
+        # alone passes for an over-long component nested inside the logdir,
+        # and persisting one breaks prompt building on every later request.
+        if chat_patch.get("workspace") is not None and not isinstance(
+            chat_patch["workspace"], str
+        ):
+            return flask.jsonify({"error": "chat.workspace must be a string path"}), 400
+        if (
+            workspace_error := _validate_chat_workspace(chat_patch.get("workspace"))
+        ) is not None:
+            return flask.jsonify({"error": workspace_error}), 400
 
     normalized_tools, forbidden = _resolve_requested_tools(tool_allowlist)
     if forbidden:
@@ -4327,6 +4412,17 @@ def api_conversation_config_patch(conversation_id: str):
                 409,
             )
 
+        # Recovery is read-only: even an explicit replacement of one bad field
+        # cannot safely persist defaults for other dropped or unreadable values.
+        existing_config = ChatConfig.from_logdir(logdir, create_workspace=False)
+        if existing_config._degraded or existing_config._logdir is None:
+            return flask.jsonify(
+                {
+                    "error": "Cannot save degraded chat config; repair config.toml "
+                    "before changing settings"
+                }
+            ), 400
+
         # Read the saved model and effort under the lock that writes them, so
         # a save that landed while this request waited is what we compare to.
         saved_model, saved_effort, saved_effective = _saved_model_and_effort(
@@ -4368,8 +4464,9 @@ def api_conversation_config_patch(conversation_id: str):
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
 
-        # Read-only in responses; a client may echo it back with the config.
+        # Read-only in responses; a client may echo them back with the config.
         req_json.pop("inherited_mcp", None)
+        req_json.pop("workspace_path", None)
 
         # Create and set config
         req_json["_logdir"] = logdir  # Pass logdir for "@log" workspace resolution
@@ -4378,7 +4475,13 @@ def api_conversation_config_patch(conversation_id: str):
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
 
-        existing_config = ChatConfig.from_logdir(logdir, create_workspace=False)
+        if not workspace_in_patch:
+            # from_dict infers a missing workspace from logdir/workspace, and
+            # falls back to the logdir when that link is absent (e.g. Windows
+            # without symlinks). load_or_create would apply that guess over the
+            # saved workspace.
+            request_config.workspace = existing_config.workspace
+
         stored_mcp = existing_config.mcp
         if _mcp_patch_is_inherit_default(request_config.mcp) and stored_mcp is None:
             request_config.mcp = None
@@ -4562,7 +4665,7 @@ def api_conversation_agent_avatar(conversation_id: str):
             404,
         )
 
-    chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+    chat_config = ChatConfig.load_or_create(logdir)
 
     agent_config = chat_config.agent_config
     if not agent_config or not agent_config.avatar:
@@ -5980,6 +6083,31 @@ _conversations_cache_lock = threading.Lock()
 # Bumped by every invalidation and in-place update. A fill stores its scan only
 # if no save happened since the scan began, so it cannot publish stale entries.
 _conversations_cache_generation: int = 0
+
+
+def _search_source(logs_dir: Path, *, detail: bool) -> Iterable[ConversationMeta]:
+    """Conversations for a list search: the cached list when it can serve it.
+
+    A search with detail=false matches on name, id and last_message_preview,
+    which the cached fast-scan entries already hold (in-place updates refresh
+    them on every save). The web UI searches as the user types, so a warm cache
+    saves one full rescan per query. A detail search, or a cache that is
+    missing, stale, capped or for another logs dir, scans the logs as before.
+    """
+    if not detail:
+        with _conversations_cache_lock:
+            cached = _conversations_cache
+            complete = _conversations_cache_complete
+            cached_logs_dir = _conversations_cache_logs_dir
+            cached_time = _conversations_cache_time
+        if (
+            cached is not None
+            and complete
+            and cached_logs_dir == logs_dir
+            and (time.monotonic() - cached_time) < _CONVERSATIONS_CACHE_TTL
+        ):
+            return cached
+    return get_user_conversations(detail=detail)
 
 
 def _invalidate_conversations_cache() -> None:

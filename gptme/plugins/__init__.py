@@ -25,7 +25,10 @@ from typing import TYPE_CHECKING
 from gptme.util import console
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
+
+    from ..config import Config
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +38,7 @@ _plugin_cache: dict[tuple[Path, ...], list[Plugin]] = {}
 # Track which plugins have been logged as loaded (to avoid duplicate logs)
 _loaded_plugins: set[str] = set()
 
-from .plugin import GptmePlugin
+from .plugin import GptmePlugin, normalize_plugin_name
 from .registry import (
     discover_all_plugins,
     get_all_plugins,
@@ -68,7 +71,9 @@ class Plugin:
     command_modules: list[str] = field(default_factory=list)
 
 
-def discover_plugins(plugin_paths: list[Path]) -> list[Plugin]:
+def discover_plugins(
+    plugin_paths: list[Path], *, config: Config | None = None
+) -> list[Plugin]:
     """
     Discover plugins from the given search paths with smart src/ layout detection.
 
@@ -85,10 +90,18 @@ def discover_plugins(plugin_paths: list[Path]) -> list[Plugin]:
 
     Args:
         plugin_paths: List of paths to search for plugins
+        config: Effective configuration, or the global config if omitted
 
     Returns:
         List of discovered Plugin instances
     """
+    # Loading a plugin dir prepends to sys.path, so the off switch has to stop
+    # here: an allowlist applied to the results would be too late.
+    from ..config import get_config
+
+    if (config if config is not None else get_config()).plugins_disabled():
+        return []
+
     # Check cache first (keyed by resolved paths)
     cache_key = tuple(p.resolve() for p in plugin_paths)
     if cache_key in _plugin_cache:
@@ -118,15 +131,12 @@ def discover_plugins(plugin_paths: list[Path]) -> list[Plugin]:
         # Strategy 2: Check for src/ layout (pyproject.toml + src/ directory)
         if (search_path / "pyproject.toml").exists() and (search_path / "src").exists():
             logger.debug(f"Detected src/ layout in {search_path}")
-            src_dir = search_path / "src"
-            for plugin_dir in src_dir.iterdir():
-                if not plugin_dir.is_dir():
-                    continue
-                if _is_plugin_dir(plugin_dir):
-                    plugin = _load_plugin(plugin_dir)
-                    if plugin:
-                        plugins.append(plugin)
-                        logger.debug(f"Discovered plugin: {plugin.name}")
+            for package in _src_layout_packages(search_path):
+                plugin = _load_plugin(package)
+                if plugin:
+                    plugin.tool_modules = _src_package_tool_modules(package, plugin)
+                    plugins.append(plugin)
+                    logger.debug(f"Discovered plugin: {plugin.name}")
             continue
 
         # Strategy 3: Search for plugin directories in the path
@@ -179,6 +189,17 @@ def _is_src_layout_plugin(path: Path) -> bool:
     return bool(_src_layout_packages(path))
 
 
+def _src_package_tool_modules(package: Path, inner: Plugin) -> list[str]:
+    """Tool modules for a package of a src-layout plugin.
+
+    Tool discovery walks the package itself, which finds top-level ToolSpecs and
+    every regular subpackage. Only modules of a ``tools/`` directory without
+    ``__init__.py`` are invisible to that walk and have to be listed.
+    """
+    walked = f"{package.name}.tools"
+    return [package.name, *(m for m in inner.tool_modules if m != walked)]
+
+
 def _load_src_layout_plugin(plugin_path: Path) -> Plugin | None:
     """Load a src-layout plugin (``pyproject.toml`` + ``src/<package>/``).
 
@@ -197,13 +218,13 @@ def _load_src_layout_plugin(plugin_path: Path) -> Plugin | None:
 
     plugin = Plugin(name=plugin_path.name, path=plugin_path)
     for package in packages:
-        plugin.tool_modules.append(package.name)
         logger.debug(f"  Found src-layout package: {package.name}")
         # Also pick up the package's hooks/ and commands/ subpackages, as the
         # direct-path strategy does; otherwise hook-only or hook+tool plugins
         # (e.g. gptme-lsp's post-save hook) load without their hooks.
         inner = _load_plugin(package)
         if inner:
+            plugin.tool_modules.extend(_src_package_tool_modules(package, inner))
             plugin.hook_modules.extend(inner.hook_modules)
             plugin.command_modules.extend(inner.command_modules)
     return plugin
@@ -312,6 +333,19 @@ def _mark_plugin_loaded(plugin: Plugin) -> bool:
     return False
 
 
+def _enabled_matcher(enabled_plugins: list[str] | None) -> Callable[[str], bool]:
+    """Return a predicate telling whether a folder plugin is in the allowlist.
+
+    Folder plugins are matched like entry-point plugins: hyphen/underscore and
+    case differences are ignored (see :func:`~gptme.plugins.plugin.normalize_plugin_name`).
+    ``None`` enables every plugin, an empty allowlist enables none.
+    """
+    if enabled_plugins is None:
+        return lambda name: True
+    normalized = {normalize_plugin_name(n) for n in enabled_plugins}
+    return lambda name: normalize_plugin_name(name) in normalized
+
+
 def get_plugin_tool_modules(
     plugin_paths: list[Path],
     enabled_plugins: list[str] | None = None,
@@ -333,13 +367,14 @@ def get_plugin_tool_modules(
     import time
 
     plugins = discover_plugins(plugin_paths)
+    is_enabled = _enabled_matcher(enabled_plugins)
 
     tool_modules: list[str] = []
     newly_loaded: list[str] = []
     load_times: dict[str, float] = {}
     for plugin in plugins:
         # Apply allowlist if provided
-        if enabled_plugins and plugin.name not in enabled_plugins:
+        if not is_enabled(plugin.name):
             logger.debug(f"Skipping plugin {plugin.name}: not in allowlist")
             continue
 
@@ -391,11 +426,12 @@ def register_plugin_hooks(
         enabled_plugins: Optional allowlist of plugin names (None = all)
     """
     plugins = discover_plugins(plugin_paths)
+    is_enabled = _enabled_matcher(enabled_plugins)
 
     hooks_registered = 0
     for plugin in plugins:
         # Apply allowlist if provided
-        if enabled_plugins and plugin.name not in enabled_plugins:
+        if not is_enabled(plugin.name):
             logger.debug(f"Skipping plugin {plugin.name}: not in allowlist")
             continue
 
@@ -441,11 +477,12 @@ def register_plugin_commands(
         enabled_plugins: Optional allowlist of plugin names (None = all)
     """
     plugins = discover_plugins(plugin_paths)
+    is_enabled = _enabled_matcher(enabled_plugins)
 
     commands_registered = 0
     for plugin in plugins:
         # Apply allowlist if provided
-        if enabled_plugins and plugin.name not in enabled_plugins:
+        if not is_enabled(plugin.name):
             logger.debug(f"Skipping plugin {plugin.name}: not in allowlist")
             continue
 

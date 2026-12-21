@@ -226,13 +226,13 @@ describe('MenuBar keyboard shortcuts and embedded menu', () => {
   });
 
   it('adds macOS traffic-light inset and drag region only in Tauri on macOS', () => {
-    render(<MenuBar />);
+    render(<MenuBar showSidebarToggle />);
     const webBar = screen.getByTestId('menubar');
     expect(webBar).not.toHaveAttribute('data-tauri-drag-region');
     expect(webBar.className).not.toContain('pl-[76px]');
 
     mockIsTauriMacOS = true;
-    render(<MenuBar />);
+    render(<MenuBar showSidebarToggle />);
     const bars = screen.getAllByTestId('menubar');
     const macBar = bars[1];
     expect(macBar).toHaveAttribute('data-tauri-drag-region');
@@ -241,16 +241,22 @@ describe('MenuBar keyboard shortcuts and embedded menu', () => {
     expect(toggle).not.toHaveAttribute('data-tauri-drag-region');
   });
 
+  it('hides the desktop sidebar toggle by default on pages without a sidebar', () => {
+    render(<MenuBar />);
+    expect(screen.queryByTestId('desktop-sidebar-toggle')).not.toBeInTheDocument();
+  });
+
   it('toggles desktop sidebar collapsed state from the top bar', async () => {
     const user = userEvent.setup();
-    render(<MenuBar />);
+    render(<MenuBar showSidebarToggle />);
     const toggle = screen.getByTestId('desktop-sidebar-toggle');
     expect(toggle).toHaveAttribute('aria-label', 'Collapse sidebar');
-    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(toggle).not.toHaveAttribute('aria-pressed');
 
     await user.click(toggle);
     expect(leftSidebarCollapsed$.get()).toBe(true);
     expect(toggle).toHaveAttribute('aria-label', 'Expand sidebar');
-    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
   });
 });

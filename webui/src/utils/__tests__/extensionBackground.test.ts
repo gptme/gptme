@@ -1,0 +1,251 @@
+/** @jest-environment node */
+
+// The extension service worker against a fake server: what it sends, and what
+// it forwards to the side panel.
+
+type Listener = (...args: unknown[]) => unknown;
+
+function hook() {
+  const listeners: Listener[] = [];
+  return { listeners, addListener: (fn: Listener) => listeners.push(fn) };
+}
+
+const onConnect = hook();
+const onMessage = hook();
+const area = { get: async () => ({}), set: async () => {}, remove: async () => {} };
+
+const requests: { url: string; body?: unknown }[] = [];
+let events: ReadableStreamDefaultController<Uint8Array>;
+
+const emit = (event: Record<string, unknown>) =>
+  events.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+beforeAll(async () => {
+  Object.assign(globalThis, {
+    chrome: {
+      runtime: { onConnect, onMessage },
+      storage: { sync: area, local: area, session: area },
+      action: { onClicked: hook() },
+    },
+    fetch: jest.fn(async (url: string, init?: RequestInit) => {
+      requests.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (!url.endsWith('/events')) return new Response('{}');
+      return new Response(new ReadableStream({ start: (c) => void (events = c) }));
+    }),
+  });
+  await import('../../../extension/background');
+});
+
+it('steps with the stream session and keeps streaming past a tool request', async () => {
+  const fromPanel = hook();
+  const posted: Record<string, unknown>[] = [];
+  onConnect.listeners[0]({
+    name: 'gptme-stream',
+    onDisconnect: hook(),
+    onMessage: fromPanel,
+    postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+  });
+
+  fromPanel.listeners[0]({ type: 'SEND_AND_STEP', convId: 'c1', content: 'hi' });
+  await tick();
+  expect(requests.some((r) => r.url.endsWith('/step'))).toBe(false);
+
+  emit({ type: 'connected', session_id: 's1' });
+  await tick();
+  expect(requests.find((r) => r.url.endsWith('/step'))?.body).toEqual({ session_id: 's1' });
+
+  emit({ type: 'generation_complete' });
+  emit({
+    type: 'tool_pending',
+    tool_id: 't1',
+    auto_confirm: false,
+    tooluse: { tool: 'save', args: ['save a.txt'], content: 'body' },
+  });
+  emit({ type: 'step_complete' });
+  emit({ type: 'tool_output', output: 'Saved to a.txt' });
+  await tick();
+
+  expect(posted.map((m) => m.type)).toEqual([
+    'STARTED',
+    'REPLY',
+    'TOOL_PENDING',
+    'STEP_COMPLETE',
+    'TOOL_OUTPUT',
+  ]);
+  expect(posted[2].tool).toEqual({ toolId: 't1', title: 'save a.txt', body: 'body' });
+
+  const response = await new Promise((resolve) =>
+    onMessage.listeners[0](
+      { type: 'CONFIRM_TOOL', convId: 'c1', toolId: 't1', action: 'skip' },
+      {},
+      resolve
+    )
+  );
+  expect(response).toEqual({ ok: true, alreadyHandled: false });
+  expect(requests.at(-1)).toEqual({
+    url: 'http://localhost:5700/api/v2/conversations/c1/tool/confirm',
+    body: { tool_id: 't1', action: 'skip' },
+  });
+});
+
+async function attachAndEmit(
+  fromPanel: ReturnType<typeof hook>,
+  posted: Record<string, unknown>[],
+  connected: Record<string, unknown>
+) {
+  posted.length = 0;
+  fromPanel.listeners[0]({ type: 'ATTACH', convId: 'c1' });
+  await tick();
+  emit(connected);
+  await tick();
+}
+
+it('keeps the attach stream while the server is generating or executing a tool', async () => {
+  const fromPanel = hook();
+  const posted: Record<string, unknown>[] = [];
+  onConnect.listeners[0]({
+    name: 'gptme-stream',
+    onDisconnect: hook(),
+    onMessage: fromPanel,
+    postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+  });
+
+  await attachAndEmit(fromPanel, posted, {
+    type: 'connected',
+    session_id: 's1',
+    generating: true,
+    pending_tools: [],
+    executing_tools: [],
+  });
+  expect(posted).toEqual([
+    expect.objectContaining({ type: 'SNAPSHOT', generating: true, pendingTools: [] }),
+  ]);
+
+  emit({ type: 'generation_progress', token: 'hi' });
+  await tick();
+  expect(posted.map((m) => m.type)).toEqual(['SNAPSHOT', 'TOKEN']);
+  expect(posted.at(-1)).toMatchObject({ token: 'hi' });
+
+  await attachAndEmit(fromPanel, posted, {
+    type: 'connected',
+    session_id: 's1',
+    generating: false,
+    pending_tools: [],
+    executing_tools: ['t-run'],
+  });
+  // The server is not generating; the running tool is reported on its own.
+  expect(posted).toEqual([
+    expect.objectContaining({
+      type: 'SNAPSHOT',
+      generating: false,
+      runningTools: ['t-run'],
+      pendingTools: [],
+    }),
+  ]);
+  emit({ type: 'tool_output', output: 'done' });
+  await tick();
+  expect(posted.map((m) => m.type)).toEqual(['SNAPSHOT', 'TOOL_OUTPUT']);
+});
+
+it('closes an idle attach stream so later tokens are dropped', async () => {
+  const fromPanel = hook();
+  const posted: Record<string, unknown>[] = [];
+  onConnect.listeners[0]({
+    name: 'gptme-stream',
+    onDisconnect: hook(),
+    onMessage: fromPanel,
+    postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+  });
+
+  await attachAndEmit(fromPanel, posted, {
+    type: 'connected',
+    session_id: 's1',
+    generating: false,
+    pending_tools: [],
+    executing_tools: [],
+  });
+  expect(posted).toEqual([
+    expect.objectContaining({ type: 'SNAPSHOT', generating: false, pendingTools: [] }),
+  ]);
+  emit({ type: 'generation_progress', token: 'late' });
+  await tick();
+  expect(posted.map((m) => m.type)).toEqual(['SNAPSHOT']);
+});
+
+it('posts the attach snapshot before events that arrive in the same read', async () => {
+  const fromPanel = hook();
+  const posted: Record<string, unknown>[] = [];
+  onConnect.listeners[0]({
+    name: 'gptme-stream',
+    onDisconnect: hook(),
+    onMessage: fromPanel,
+    postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+  });
+
+  posted.length = 0;
+  fromPanel.listeners[0]({ type: 'ATTACH', convId: 'c1' });
+  await tick();
+  // One network read: `connected` followed by the completion that ends the turn.
+  const frame = (e: Record<string, unknown>) => `data: ${JSON.stringify(e)}\n\n`;
+  events.enqueue(
+    new TextEncoder().encode(
+      frame({ type: 'connected', session_id: 's1', generating: true }) +
+        frame({ type: 'generation_complete', message: { content: 'done' } }) +
+        frame({ type: 'step_complete' })
+    )
+  );
+  await tick();
+  expect(posted.map((m) => m.type)).toEqual(['SNAPSHOT', 'REPLY', 'STEP_COMPLETE']);
+});
+
+it('forwards tool state, running calls and their completion', async () => {
+  const fromPanel = hook();
+  const posted: Record<string, unknown>[] = [];
+  onConnect.listeners[0]({
+    name: 'gptme-stream',
+    onDisconnect: hook(),
+    onMessage: fromPanel,
+    postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+  });
+
+  await attachAndEmit(fromPanel, posted, {
+    type: 'connected',
+    session_id: 's1',
+    generating: true,
+  });
+  emit({ type: 'tool_pending', tool_id: 'auto', auto_confirm: true });
+  emit({ type: 'tool_state', generating: true, pending_tools: [], executing_tools: ['auto'] });
+  emit({ type: 'tool_complete', tool_id: 'auto' });
+  await tick();
+  expect(posted.slice(1)).toEqual([
+    { type: 'TOOL_RUNNING', toolId: 'auto', convId: 'c1' },
+    {
+      type: 'TOOL_STATE',
+      pendingTools: [],
+      runningTools: ['auto'],
+      generating: true,
+      convId: 'c1',
+    },
+    { type: 'TOOL_COMPLETE', toolId: 'auto', convId: 'c1' },
+  ]);
+});
+
+it('does not open a stream for an attach whose panel port already closed', async () => {
+  const fromPanel = hook();
+  const closePanel = hook();
+  onConnect.listeners[0]({
+    name: 'gptme-stream',
+    onDisconnect: closePanel,
+    onMessage: fromPanel,
+    postMessage: () => {},
+  });
+  const before = requests.filter((r) => r.url.endsWith('/events')).length;
+
+  // The panel replaced this port (a send) before the worker finished starting the attach.
+  fromPanel.listeners[0]({ type: 'ATTACH', convId: 'c-closed' });
+  closePanel.listeners[0]();
+  await tick();
+
+  expect(requests.filter((r) => r.url.endsWith('/events')).length).toBe(before);
+});

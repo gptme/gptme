@@ -1,16 +1,19 @@
 import type { FC } from 'react';
 import { useRef, useEffect, useCallback, useMemo, useState } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { measureElement, useVirtualizer } from '@tanstack/react-virtual';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChatMessage, isSystemErrorContent } from './ChatMessage';
+import { followingToolCallIdsKey } from '@/utils/nativeToolCalls';
 import { MergedUserMessage } from './MergedUserMessage';
 import { mergeUserRuns } from '@/utils/messageUtils';
 import { deriveTurnTicks, turnPreview, type TurnTick } from '@/utils/turnMinimap';
 import { ConversationMinimap } from './ConversationMinimap';
 import { ChatInput, type ChatOptions } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
+import { ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { useConversation } from '@/hooks/useConversation';
+import { useReadingAnchor } from '@/hooks/useReadingAnchor';
 import { BranchIndicator } from './BranchIndicator';
 import { computeForkPoints } from '@/utils/branchUtils';
 import { buildStepRoles, groupMemberIndices, type StepRole } from '@/utils/stepGrouping';
@@ -18,6 +21,7 @@ import {
   openStepInPanel,
   selectedStep$,
   stepGroupMembers$,
+  stepGroupResponses$,
   retainStepGroupView,
   rightSidebarActiveTab$,
   rightSidebarVisible$,
@@ -325,6 +329,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     if (!messageCount) {
       stepRoles$.set({});
       stepGroupMembers$[conversationId].set({});
+      stepGroupResponses$[conversationId].set({});
       return;
     }
 
@@ -333,6 +338,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     if (!messages?.length) {
       stepRoles$.set({});
       stepGroupMembers$[conversationId].set({});
+      stepGroupResponses$[conversationId].set({});
       return;
     }
 
@@ -352,11 +358,21 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     if (!doGroupTurns) {
       stepRoles$.set({});
       stepGroupMembers$[conversationId].set({});
+      stepGroupResponses$[conversationId].set({});
       return;
     }
     const roles = buildStepRoles(messages as Message[], isHidden, logOffset);
     stepRoles$.set(Object.fromEntries(roles) as Record<number, StepRole>);
     stepGroupMembers$[conversationId].set(groupMemberIndices(roles));
+    stepGroupResponses$[conversationId].set(
+      Object.fromEntries(
+        [...roles].flatMap(([index, role]) =>
+          role.type === 'group-start' && role.responseIndex !== undefined
+            ? [[index, role.responseIndex]]
+            : []
+        )
+      )
+    );
   });
 
   // Split panes share membership; only the last view may remove it.
@@ -450,6 +466,13 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     getScrollElement: () => scrollContainerRef.current,
     estimateSize: () => 150,
     overscan: 5,
+    // A cached summary height puts the following result on top of the
+    // expanded reply until ResizeObserver runs. Read the actual height on
+    // group ref attachment. Keep the normal cache for all other messages.
+    measureElement: (element, entry, instance) =>
+      !entry && element instanceof HTMLElement && element.hasAttribute('data-step-group')
+        ? element.offsetHeight
+        : measureElement(element, entry, instance),
     getItemKey: (virtualIndex) => {
       const index = visibleMessageIndices[virtualIndex];
       const off = conversation$?.logOffset?.peek() ?? 0;
@@ -462,6 +485,13 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     },
   });
 
+  // Switch ref identity on disclosure to remeasure without remounting
+  // the summary button (which would drop keyboard focus).
+  const measureCollapsedStep = useCallback(
+    (element: HTMLDivElement | null) => virtualizer.measureElement(element),
+    [virtualizer]
+  );
+
   // Mutable refs so effects/callbacks always hold the latest virtualizer and
   // visible index mapping without stale-closure issues.
   const virtualizerRef = useRef(virtualizer);
@@ -470,6 +500,11 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   virtualizerRef.current = virtualizer;
   visibleMessageIndicesRef.current = visibleMessageIndices;
   userRunsRef.current = userRuns;
+  const readingAnchorRef = useReadingAnchor(
+    virtualizerRef,
+    conversationId,
+    () => conversation$?.isGenerating.peek() ?? false
+  );
 
   // Pending rAF handle for scroll-to-bottom — cancelled before re-scheduling so
   // a burst of log updates queues at most one scroll per animation frame.
@@ -809,6 +844,31 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     },
     [clearSearchHighlights, conversation$]
   );
+
+  // The target may be virtualized out of the DOM. Reuse the search jump's
+  // absolute-index handling and bounded wait for the row to mount.
+  useEffect(() => {
+    const jump = (event: Event) => {
+      const { detail } = event as CustomEvent<{ conversationId: string; messageIndex: number }>;
+      if (detail?.conversationId !== conversationId) return;
+      if (scrollRAFRef.current !== null) {
+        cancelAnimationFrame(scrollRAFRef.current);
+        scrollRAFRef.current = null;
+      }
+      jumpGenRef.current++;
+      autoScrollAborted$.set(true);
+      highlightSearchMatch(detail.messageIndex);
+      requestAnimationFrame(() => {
+        const el = scrollContainerRef.current;
+        if (!el) return;
+        const atBottom = Math.abs(el.scrollHeight - (el.scrollTop + el.clientHeight)) <= 1;
+        autoScrollAborted$.set(!atBottom);
+        isScrolledUp$.set(!atBottom);
+      });
+    };
+    window.addEventListener('gptme:jump-to-message', jump);
+    return () => window.removeEventListener('gptme:jump-to-message', jump);
+  }, [conversationId, highlightSearchMatch, autoScrollAborted$, isScrolledUp$]);
 
   const computeSearchMatches = useCallback(
     (query: string): number[] => {
@@ -1192,6 +1252,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             The outer div establishes the total scroll height; each item is
             absolutely positioned via transform so the container never reflows. */}
         <div
+          ref={readingAnchorRef}
           style={{
             height: `${virtualizer.getTotalSize()}px`,
             width: '100%',
@@ -1298,7 +1359,15 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                     selectedStepValue?.conversationId === conversationId &&
                     selectedStepValue.groupId === stepRole.groupId
                   }
-                />
+                >
+                  {stepRole.viewed && (
+                    <ViewedImageThumbnails
+                      images={stepRole.viewed}
+                      conversationId={conversationId}
+                      serverId={serverId}
+                    />
+                  )}
+                </CollapsedStepGroup>
               ) : null;
 
             if (stepRole?.type === 'group-start' && !expandedGroups.has(stepRole.groupId)) {
@@ -1306,10 +1375,11 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                 <div
                   key={virtualItem.key}
                   data-index={virtualItem.index}
-                  ref={virtualizer.measureElement}
+                  data-step-group=""
+                  ref={measureCollapsedStep}
                   style={wrapperStyle}
                 >
-                  {groupSummary}
+                  <div>{groupSummary}</div>
                 </div>
               );
             }
@@ -1320,11 +1390,21 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               : undefined;
             const agentName = conversation$.data.agent?.name?.peek();
             const agentColor = conversation$.data.agent?.color?.peek();
+            // Bare plugin tool names are recognized by matching a following
+            // tool-result `call_id`. Peek (not get) so this stays a structural
+            // read; the parent re-renders when the log grows. Pass the
+            // serialized key, not a Set, so `memo(ChatMessage)` keeps skipping
+            // unchanged rows.
+            const knownCallIdsKey = followingToolCallIdsKey(
+              (conversation$.data.log.peek() ?? []) as Message[],
+              index + 1
+            );
             const messageProps = {
               previousMessage$,
               nextMessage$,
               nextLogMessage$,
               messagesAfterNextLog$,
+              knownCallIdsKey,
               conversationId,
               serverId,
               agentAvatarUrl,
@@ -1351,6 +1431,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               <div
                 key={virtualItem.key}
                 data-index={virtualItem.index}
+                data-step-group={groupSummary ? '' : undefined}
                 ref={virtualizer.measureElement}
                 style={wrapperStyle}
               >
