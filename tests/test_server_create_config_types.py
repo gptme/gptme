@@ -41,6 +41,9 @@ def test_workspace_component_length_uses_host_name_unit(monkeypatch):
     from gptme.server import api_v2
 
     name = "\u00e9" * 128
+    # Pin the POSIX branch: on Windows os.name is already "nt" here, and the
+    # first assertion would then expect the wrong unit and fail.
+    monkeypatch.setattr(api_v2.os, "name", "posix")
     assert api_v2._path_component_len(name) == 256
     monkeypatch.setattr(api_v2.os, "name", "nt")
     assert api_v2._path_component_len(name) == 128
