@@ -24,7 +24,7 @@ from concurrent.futures import wait as futures_wait
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from itertools import islice
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Literal, cast, get_args
 
 import flask
@@ -2671,6 +2671,21 @@ def api_conversation(conversation_id: str):
     return resp
 
 
+def _path_component_len(part: str) -> int:
+    """Length of a path component in the unit the host's NAME_MAX limits.
+
+    NTFS limits names to 255 UTF-16 code units; POSIX filesystems to 255 bytes.
+    Count POSIX names with the filesystem codec, including surrogateescaped
+    bytes. Other lone surrogates still reach the later 400 rather than raising.
+    """
+    if os.name == "nt":
+        return len(part.encode("utf-16-le", errors="surrogatepass")) // 2
+    try:
+        return len(os.fsencode(part))
+    except UnicodeEncodeError:
+        return len(part.encode(errors="surrogatepass"))
+
+
 def _validate_chat_config_types(chat: dict) -> str | None:
     """Reject wrongly typed config.chat fields that would otherwise 500.
 
@@ -2685,11 +2700,22 @@ def _validate_chat_config_types(chat: dict) -> str | None:
         isinstance(tools, list) and all(isinstance(t, str) for t in tools)
     ):
         return "'config.chat.tools' must be a list of strings"
-    workspace = chat.get("workspace")
-    if workspace is not None and (
-        not isinstance(workspace, str) or "\x00" in workspace or len(workspace) > 4096
+    return _validate_chat_workspace(chat.get("workspace"))
+
+
+def _validate_chat_workspace(workspace: object) -> str | None:
+    """Reject a workspace value that would break every later path operation."""
+    if workspace is None:
+        return None
+    if (
+        not isinstance(workspace, str)
+        or "\x00" in workspace
+        or len(workspace) > 4096
+        # A component over NAME_MAX makes every later stat() raise ENAMETOOLONG,
+        # which Path.exists() does not swallow, so prompt building 500s.
+        or any(_path_component_len(part) > 255 for part in PurePath(workspace).parts)
     ):
-        return "'config.chat.workspace' must be a path string (max 4096 chars)"
+        return "'config.chat.workspace' must be a path string (max 4096 chars, 255 bytes per component)"
     return None
 
 
@@ -4317,6 +4343,17 @@ def api_conversation_config_patch(conversation_id: str):
         if isinstance(chat_patch.get("model"), str):
             # Save the same trimmed value that is validated under the lock.
             chat_patch["model"] = patch_model = chat_patch["model"].strip()
+        # The workspace guard must run before any side effects: containment
+        # alone passes for an over-long component nested inside the logdir,
+        # and persisting one breaks prompt building on every later request.
+        if chat_patch.get("workspace") is not None and not isinstance(
+            chat_patch["workspace"], str
+        ):
+            return flask.jsonify({"error": "chat.workspace must be a string path"}), 400
+        if (
+            workspace_error := _validate_chat_workspace(chat_patch.get("workspace"))
+        ) is not None:
+            return flask.jsonify({"error": workspace_error}), 400
 
     normalized_tools, forbidden = _resolve_requested_tools(tool_allowlist)
     if forbidden:
