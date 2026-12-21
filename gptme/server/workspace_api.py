@@ -206,7 +206,19 @@ def safe_workspace_path(workspace: Path, path: str | None = None) -> Path:
         raise ValueError(f"Path too long ({len(path.encode())} bytes)")
 
     # Resolve the full path
-    full_path = (workspace / path).resolve()
+    # Strict resolution detects symlink loops on every Python version (RuntimeError
+    # before 3.13, OSError(ELOOP) after; lax resolve() stops raising on 3.13+).
+    # Any other OSError (missing, dangling, unreadable) keeps the lax behaviour.
+    target = workspace / path
+    try:
+        try:
+            full_path = target.resolve(strict=True)
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                raise
+            full_path = target.resolve()
+    except (OSError, RuntimeError) as e:
+        raise ValueError(f"Path cannot be resolved: '{path}' ({e})") from e
 
     # Check if path is within workspace
     if not full_path.is_relative_to(workspace):
@@ -289,7 +301,9 @@ def list_directory(
             continue
         try:
             files.append(wfile.to_dict())
-        except FileNotFoundError:
+        except OSError:
+            # Dangling (ENOENT), looping (ELOOP) or unreadable (EACCES) symlinks:
+            # skip the entry instead of failing the whole listing.
             continue
 
     return sorted(files, key=lambda f: (f["type"] == "file", f["name"].lower()))
