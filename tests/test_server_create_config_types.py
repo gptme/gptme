@@ -38,13 +38,15 @@ def test_create_conversation_rejects_wrong_chat_types(client: FlaskClient, chat)
 
 def test_workspace_component_length_uses_host_name_unit(monkeypatch):
     """NTFS counts UTF-16 units: 128 'é' is 256 UTF-8 bytes but a valid Windows name."""
+    import types
+
     from gptme.server import api_v2
 
     name = "\u00e9" * 128
-    # Pin the POSIX branch: on Windows os.name is already "nt" here, and the
-    # first assertion would then expect the wrong unit and fail.
-    monkeypatch.setattr(api_v2.os, "name", "posix")
+    # Swap in a stand-in rather than mutating the process-wide os.name: setting
+    # that to "nt" makes pathlib.Path raise for every concurrent thread.
+    monkeypatch.setattr(api_v2, "os", types.SimpleNamespace(name="posix"))
     assert api_v2._path_component_len(name) == 256
-    monkeypatch.setattr(api_v2.os, "name", "nt")
+    monkeypatch.setattr(api_v2, "os", types.SimpleNamespace(name="nt"))
     assert api_v2._path_component_len(name) == 128
     assert api_v2._path_component_len("\U0001f600" * 128) == 256

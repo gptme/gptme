@@ -2697,8 +2697,14 @@ def _validate_chat_config_types(chat: dict) -> str | None:
         isinstance(tools, list) and all(isinstance(t, str) for t in tools)
     ):
         return "'config.chat.tools' must be a list of strings"
-    workspace = chat.get("workspace")
-    if workspace is not None and (
+    return _validate_chat_workspace(chat.get("workspace"))
+
+
+def _validate_chat_workspace(workspace: object) -> str | None:
+    """Reject a workspace value that would break every later path operation."""
+    if workspace is None:
+        return None
+    if (
         not isinstance(workspace, str)
         or "\x00" in workspace
         or len(workspace) > 4096
@@ -4334,6 +4340,13 @@ def api_conversation_config_patch(conversation_id: str):
         if isinstance(chat_patch.get("model"), str):
             # Save the same trimmed value that is validated under the lock.
             chat_patch["model"] = patch_model = chat_patch["model"].strip()
+        # The workspace guard must run before any side effects: containment
+        # alone passes for an over-long component nested inside the logdir,
+        # and persisting one breaks prompt building on every later request.
+        if (
+            workspace_error := _validate_chat_workspace(chat_patch.get("workspace"))
+        ) is not None:
+            return flask.jsonify({"error": workspace_error}), 400
 
     normalized_tools, forbidden = _resolve_requested_tools(tool_allowlist)
     if forbidden:
