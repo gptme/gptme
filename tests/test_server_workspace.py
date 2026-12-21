@@ -1201,6 +1201,29 @@ class TestUploadFilesEndpoint:
             names.append(resp.get_json()["files"][0]["name"])
         assert names == ["photo.png", "photo-1.png", "photo-2.png"]
 
+    def test_upload_long_suffix_falls_back_when_counter_widens(
+        self, client: FlaskClient
+    ):
+        """A 252-byte suffix fits with one-digit counters but not with two.
+
+        The suffix must be dropped for the wider counter instead of returning
+        409, and every name must stay within the 255-byte basename limit.
+        """
+        conv_id = self._create_conv(client)
+        filename = "a." + "b" * 251
+        names = []
+        for _ in range(11):
+            resp = client.post(
+                f"/api/v2/conversations/{conv_id}/workspace/upload",
+                data={"file": (io.BytesIO(b"content"), filename)},
+                content_type="multipart/form-data",
+            )
+            assert resp.status_code == 200, resp.get_json()
+            name = resp.get_json()["files"][0]["name"]
+            assert len(name.encode()) <= 255
+            names.append(name)
+        assert names[10] == "a-10"
+
     def test_upload_write_pass_name_exhaustion_returns_409(
         self, client: FlaskClient, monkeypatch
     ):

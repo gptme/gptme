@@ -233,22 +233,30 @@ def allocate_attachment_path(
     path = Path(filename)
     suffix = "".join(path.suffixes)
     stem = path.name[: -len(suffix)] if suffix else path.name
-    # A name like "a" + ".b"*127 is a legal 255-byte basename whose whole suffix
-    # block is 254 bytes, so trimming only the stem leaves no room for "-N".
-    # Fall back to the final suffix, then to no suffix -- but only when the
-    # longer suffix cannot fit the byte limit at all. Choosing a shorter suffix
-    # because a candidate is already taken would drop the extension (e.g.
-    # "photo.png" -> "photo-1") and skip the numbered candidates.
-    candidate_suffix = suffix
-    if _NAME_MAX - len(f"-1{candidate_suffix}".encode()) < 1:
-        candidate_suffix = path.suffix
-    if _NAME_MAX - len(f"-1{candidate_suffix}".encode()) < 1:
-        candidate_suffix = ""
+    # Prefer the full suffix, then the final suffix, then no suffix. A shorter
+    # suffix is used only when the longer one cannot fit next to the counter:
+    # "a" + ".b"*127 is a legal 255-byte basename whose suffix block is 254
+    # bytes, and "a." + "b"*251 leaves no room for a two-digit counter. Dropping
+    # the extension merely because a candidate is taken would skip the numbered
+    # candidates (e.g. "photo.png" -> "photo-1"), so a taken name advances the
+    # counter instead of shortening the suffix.
+    suffix_options: list[str] = []
+    for option in (suffix, path.suffix, ""):
+        if option not in suffix_options:
+            suffix_options.append(option)
     for counter in range(1, 10001):
+        candidate_suffix = next(
+            (
+                option
+                for option in suffix_options
+                if _NAME_MAX - len(f"-{counter}{option}".encode()) >= 1
+            ),
+            None,
+        )
+        if candidate_suffix is None:
+            break
         tail = f"-{counter}{candidate_suffix}"
         room = _NAME_MAX - len(tail.encode())
-        if room < 1:
-            break
         trimmed = stem.encode()[:room].decode(errors="ignore")
         candidate = f"{trimmed}{tail}"
         candidate_path = attachments_dir / candidate
