@@ -645,3 +645,120 @@ it('keeps Send disabled when the last snapshot said the server is still answerin
   expect(screen.getByRole('textbox')).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
 });
+
+it.each(['generating', 'approval', 'running tool'])(
+  'does not reconnect after takeover while %s',
+  async (phase) => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('hello');
+    if (phase === 'approval') {
+      await worker({ type: 'TOOL_PENDING', tool: { toolId: 't1', title: 'save a', body: '' } });
+      await worker({ type: 'STEP_COMPLETE' });
+    } else if (phase === 'running tool') {
+      await worker({ type: 'TOOL_RUNNING', toolId: 'auto1' });
+      await worker({ type: 'STEP_COMPLETE' });
+    }
+    portPosted.length = 0;
+    await worker({
+      type: 'ERROR',
+      error: 'Another panel took over this conversation stream',
+      terminal: true,
+    });
+    await act(async () => fromDisconnect());
+    expect(portPosted).toEqual([]);
+    expect(
+      screen.getByText('Error: Another panel took over this conversation stream')
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('group')).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toBeDisabled();
+    await send('next turn');
+    expect(portPosted).toEqual([]);
+    // Losing ownership must not trap navigation or let us submit into ongoing work.
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: 'New conversation' }))
+    );
+    expect(screen.getByRole('textbox')).toBeEnabled();
+    await send('new conversation');
+    expect(portPosted).toEqual([
+      expect.objectContaining({ type: 'SEND_AND_STEP', content: 'new conversation' }),
+    ]);
+  }
+);
+
+it.each(['new', 'history'])(
+  'does not send an unowned runtime CANCEL when opening %s after takeover',
+  async (navigation) => {
+    Object.assign(chrome.runtime, {
+      sendMessage: async (msg: Record<string, unknown>) => {
+        sent.push(msg);
+        if (msg.type === 'LIST_CONVS')
+          return { ok: true, conversations: [{ id: 'other', name: 'Other conversation' }] };
+        if (msg.type === 'LOAD_CONV') return { ok: true, conversation: { id: 'other', log: [] } };
+        return { ok: true };
+      },
+    });
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('hello');
+    await worker({
+      type: 'ERROR',
+      terminal: true,
+      error: 'Another panel took over this conversation stream',
+    });
+    sent.length = 0;
+    if (navigation === 'new') {
+      await act(async () =>
+        fireEvent.click(screen.getByRole('button', { name: 'New conversation' }))
+      );
+      expect(sent).toContainEqual(expect.objectContaining({ type: 'CREATE_CONV' }));
+    } else {
+      await act(async () =>
+        fireEvent.change(screen.getByRole('combobox'), { target: { value: 'other' } })
+      );
+      expect(sent).toContainEqual({ type: 'LOAD_CONV', convId: 'other' });
+    }
+    expect(sent.filter((m) => m.type === 'CANCEL')).toEqual([]);
+  }
+);
+
+it('keeps Send locked after a rejected restore until the panel is reopened', async () => {
+  Object.assign(chrome.runtime, {
+    sendMessage: async (msg: Record<string, unknown>) => {
+      sent.push(msg);
+      if (msg.type === 'GET_SELECTION') return { lastConversationId: 'c1' };
+      if (msg.type === 'LOAD_CONV') return { ok: true, conversation: { id: 'c1', log: [] } };
+      if (msg.type === 'LIST_CONVS')
+        return { ok: true, conversations: [{ id: 'c1', name: 'Saved' }] };
+      return { ok: true };
+    },
+  });
+  const view = render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  expect(portPosted.at(-1)).toMatchObject({ type: 'ATTACH', convId: 'c1' });
+  await worker({
+    type: 'ERROR',
+    convId: 'c1',
+    terminal: true,
+    error: 'Another panel already owns this conversation stream',
+  });
+  expect(screen.getByRole('textbox')).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+  portPosted.length = 0;
+  await send('must not interleave');
+  expect(portPosted).toEqual([]);
+  // The history list cannot re-select the current conversation, so reopen.
+  view.unmount();
+  portPosted.length = 0;
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  expect(portPosted.at(-1)).toMatchObject({ type: 'ATTACH', convId: 'c1' });
+  await worker({
+    type: 'SNAPSHOT',
+    convId: 'c1',
+    generating: false,
+    pendingTools: [],
+    runningTools: [],
+  });
+  expect(screen.getByRole('textbox')).toBeEnabled();
+});

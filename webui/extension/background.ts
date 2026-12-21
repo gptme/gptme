@@ -222,8 +222,28 @@ interface ActiveStream {
 // Active SSE subscriptions keyed by conversationId
 const activeStreams = new Map<string, ActiveStream>();
 
-function stopActiveStream(convId: string) {
-  activeStreams.get(convId)?.cancel();
+/**
+ * Stop the active stream for `convId`.
+ *
+ * When `displacedBy` is passed and the current owner is a *different* port, the
+ * owner is told it lost the stream before being cancelled. Without that notice
+ * the displaced panel never sees `DONE` or `ERROR` (the abort is swallowed by
+ * `read().catch`) and hangs with the spinner and the composer held. The notice
+ * also acts as the takeover guard: a panel that receives it shows the error and
+ * stops rather than re-attaching, so two busy panels cannot ping-pong.
+ */
+function stopActiveStream(convId: string, displacedBy?: chrome.runtime.Port) {
+  const existing = activeStreams.get(convId);
+  if (!existing) return;
+  if (displacedBy && existing.port !== displacedBy) {
+    postToPort(existing.port, {
+      type: 'ERROR',
+      convId,
+      error: 'Another panel took over this conversation stream',
+      terminal: true,
+    });
+  }
+  existing.cancel();
   activeStreams.delete(convId);
 }
 
@@ -285,7 +305,7 @@ chrome.runtime.onConnect.addListener((port) => {
 
   port.onMessage.addListener((msg: Record<string, unknown>) => {
     if (msg.type === 'CANCEL') {
-      if (convId) stopActiveStream(convId);
+      if (convId && activeStreams.get(convId)?.port === port) stopActiveStream(convId);
       return;
     }
 
@@ -321,16 +341,70 @@ chrome.runtime.onConnect.addListener((port) => {
           } satisfies StorageSession);
         }
 
-        // Cancel any existing stream, then subscribe BEFORE step so early tokens aren't missed.
-        stopActiveStream(currentConvId);
+        // A passive ATTACH must not displace a live owner: another panel may be
+        // mid-generation or waiting on a tool approval. Only a send takes over.
+        const owner = activeStreams.get(currentConvId);
+        if (attach && owner && owner.port !== port) {
+          postToPort(port, {
+            type: 'ERROR',
+            convId: currentConvId,
+            terminal: true,
+            error: 'Another panel already owns this conversation stream',
+          });
+          return;
+        }
 
+        // Cancel any existing stream (telling a different owner it was displaced),
+        // then subscribe BEFORE step so early tokens aren't missed.
+        stopActiveStream(currentConvId, port);
+
+        let stepComplete = false;
+        let generating = !attach;
+        let pendingTools = new Set<string>();
+        let executingTools = new Set<string>();
+        const stopIfIdle = () => {
+          if (
+            stepComplete &&
+            !generating &&
+            pendingTools.size === 0 &&
+            executingTools.size === 0 &&
+            activeStreams.get(currentConvId)?.port === port
+          ) {
+            stopActiveStream(currentConvId);
+          }
+        };
         const stream = cl.subscribeEvents(
           currentConvId,
           (event) => {
+            // A completed step can still be waiting on tools. Release ownership
+            // only once the turn is idle, including tool-state updates after it.
+            if (event.type === 'started') {
+              generating = true;
+              stepComplete = false;
+              // The server starts a reply only once no call awaits a decision.
+              // A skipped call gets no other event, so drop it here.
+              pendingTools.clear();
+            } else if (event.type === 'step_complete') {
+              generating = false;
+              stepComplete = true;
+            } else if (event.type === 'tool_pending') {
+              pendingTools.add(event.tool.toolId);
+            } else if (event.type === 'tool_running') {
+              pendingTools.delete(event.toolId);
+              executingTools.add(event.toolId);
+            } else if (event.type === 'tool_complete') {
+              executingTools.delete(event.toolId);
+            } else if (event.type === 'tool_state') {
+              generating = event.generating;
+              pendingTools = new Set(event.pendingTools.map((tool) => tool.toolId));
+              executingTools = new Set(event.executingTools);
+            }
             if (!postToPort(port, { ...toPortMessage(event), convId: currentConvId })) {
               stopActiveStream(currentConvId);
             } else if (event.type === 'error') {
               stopActiveStream(currentConvId);
+            } else if (event.type === 'step_complete' || event.type === 'tool_state') {
+              stopIfIdle();
             }
           },
           (error) => {
@@ -339,19 +413,24 @@ chrome.runtime.onConnect.addListener((port) => {
             postToPort(port, { type: 'ERROR', convId: currentConvId, error });
           },
           (connectedEvent) => {
+            pendingTools = new Set(connectedEvent.pendingTools.map((tool) => tool.toolId));
+            executingTools = new Set(connectedEvent.executingTools);
             if (!attach) return;
-            const { pendingTools, generating, executingTools } = connectedEvent;
-            const working = generating || executingTools.length > 0;
+            generating = connectedEvent.generating;
+            // A restored generation still owes its completion events; an idle
+            // tool snapshot must not cut off the reply before step_complete.
+            stepComplete = !generating;
+            const working = generating || executingTools.size > 0;
             // One snapshot so a re-attach can drop stale cards if the server is idle,
             // and keep the stream when a generation or tool is still running.
             postToPort(port, {
               type: 'SNAPSHOT',
               convId: currentConvId,
-              pendingTools,
-              runningTools: executingTools,
+              pendingTools: connectedEvent.pendingTools,
+              runningTools: connectedEvent.executingTools,
               generating,
             });
-            if (!(working || pendingTools.length > 0)) {
+            if (!(working || pendingTools.size > 0)) {
               if (activeStreams.get(currentConvId)?.port === port) stopActiveStream(currentConvId);
             }
           }

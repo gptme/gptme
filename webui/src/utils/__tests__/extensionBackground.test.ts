@@ -12,6 +12,12 @@ function hook() {
 
 const onConnect = hook();
 const onMessage = hook();
+const disconnects: Listener[] = [];
+
+afterEach(() => {
+  disconnects.splice(0).forEach((disconnect) => disconnect());
+  requests.length = 0;
+});
 const area = { get: async () => ({}), set: async () => {}, remove: async () => {} };
 
 const requests: { url: string; body?: unknown }[] = [];
@@ -35,6 +41,12 @@ beforeAll(async () => {
     }),
   });
   await import('../../../extension/background');
+  const connect = onConnect.listeners[0];
+  onConnect.listeners[0] = (port: unknown) => {
+    const typed = port as { onDisconnect: ReturnType<typeof hook> };
+    connect(port);
+    disconnects.push(...typed.onDisconnect.listeners);
+  };
 });
 
 it('steps with the stream session and keeps streaming past a tool request', async () => {
@@ -199,6 +211,59 @@ it('posts the attach snapshot before events that arrive in the same read', async
   expect(posted.map((m) => m.type)).toEqual(['SNAPSHOT', 'REPLY', 'STEP_COMPLETE']);
 });
 
+it('keeps a generating attach through an idle snapshot until its completion events', async () => {
+  const a = panel();
+  a.send({ type: 'ATTACH', convId: 'c1' });
+  await tick();
+  emit({ type: 'connected', session_id: 's1', generating: true });
+  emit({ type: 'generation_progress', token: 'partial' });
+  // An authoritative refresh can report idle before the completion frames arrive.
+  emit({ type: 'tool_state', generating: false, pending_tools: [], executing_tools: [] });
+  emit({ type: 'generation_complete', message: { content: 'complete reply' } });
+  emit({ type: 'step_complete' });
+  await tick();
+  expect(a.posted.map((m) => m.type)).toEqual([
+    'SNAPSHOT',
+    'TOKEN',
+    'TOOL_STATE',
+    'REPLY',
+    'STEP_COMPLETE',
+  ]);
+  expect(a.posted.at(-2)).toMatchObject({ content: 'complete reply' });
+
+  const b = panel();
+  b.send({ type: 'ATTACH', convId: 'c1' });
+  await tick();
+  expect(b.posted).toEqual([]);
+  expect(requests.filter((r) => r.url.endsWith('/events'))).toHaveLength(2);
+});
+
+it('keeps ownership through tool completion until the server continuation finishes', async () => {
+  const a = panel();
+  a.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'run it' });
+  await tick();
+  emit({ type: 'connected', session_id: 's1' });
+  emit({ type: 'tool_pending', tool_id: 'auto1', auto_confirm: true });
+  emit({ type: 'step_complete' });
+  emit({ type: 'tool_complete', tool_id: 'auto1' });
+  await tick();
+  // session_step.py emits tool_complete before electing and starting the reply.
+  const b = panel();
+  b.send({ type: 'ATTACH', convId: 'c1' });
+  await tick();
+  expect(b.posted).toEqual([expect.objectContaining({ type: 'ERROR', terminal: true })]);
+  emit({ type: 'generation_started' });
+  emit({ type: 'generation_progress', token: 'follow-up' });
+  emit({ type: 'generation_complete', message: { content: 'follow-up reply' } });
+  emit({ type: 'step_complete' });
+  await tick();
+  expect(a.posted).toContainEqual({ type: 'TOKEN', convId: 'c1', token: 'follow-up' });
+  expect(a.posted.at(-1)).toMatchObject({ type: 'STEP_COMPLETE' });
+  b.send({ type: 'ATTACH', convId: 'c1' });
+  await tick();
+  expect(requests.filter((r) => r.url.endsWith('/events'))).toHaveLength(2);
+});
+
 it('forwards tool state, running calls and their completion', async () => {
   const fromPanel = hook();
   const posted: Record<string, unknown>[] = [];
@@ -248,4 +313,182 @@ it('does not open a stream for an attach whose panel port already closed', async
   await tick();
 
   expect(requests.filter((r) => r.url.endsWith('/events')).length).toBe(before);
+});
+
+function panel() {
+  const fromPanel = hook();
+  const closePanel = hook();
+  const posted: Record<string, unknown>[] = [];
+  onConnect.listeners[0]({
+    name: 'gptme-stream',
+    onDisconnect: closePanel,
+    onMessage: fromPanel,
+    postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+  });
+  return { posted, send: fromPanel.listeners[0], close: closePanel.listeners[0] };
+}
+
+it('sends a terminal notice on send takeover and keeps the new stream after the old owner disconnects', async () => {
+  const a = panel();
+  a.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'first' });
+  await tick();
+  emit({ type: 'connected', session_id: 's1' });
+  await tick();
+  const b = panel();
+  b.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'second' });
+  await tick();
+  expect(a.posted.at(-1)).toEqual({
+    type: 'ERROR',
+    convId: 'c1',
+    terminal: true,
+    error: 'Another panel took over this conversation stream',
+  });
+  a.close();
+  emit({ type: 'connected', session_id: 's2' });
+  emit({ type: 'generation_progress', token: 'second reply' });
+  await tick();
+  expect(b.posted).toContainEqual({ type: 'TOKEN', convId: 'c1', token: 'second reply' });
+  expect(requests.filter((r) => r.url.endsWith('/step')).map((r) => r.body)).toEqual([
+    { session_id: 's1' },
+    { session_id: 's2' },
+  ]);
+});
+
+it('does not let a passive attach take over another panel, including before connected', async () => {
+  const a = panel();
+  a.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'first' });
+  await tick();
+  const b = panel();
+  b.send({ type: 'ATTACH', convId: 'c1' });
+  await tick();
+  expect(requests.filter((r) => r.url.endsWith('/events'))).toHaveLength(1);
+  expect(a.posted).toEqual([]);
+  emit({ type: 'connected', session_id: 's1' });
+  emit({ type: 'generation_progress', token: 'still here' });
+  await tick();
+  expect(a.posted).toContainEqual({ type: 'TOKEN', convId: 'c1', token: 'still here' });
+  expect(b.posted).toEqual([
+    {
+      type: 'ERROR',
+      convId: 'c1',
+      terminal: true,
+      error: 'Another panel already owns this conversation stream',
+    },
+  ]);
+});
+
+it('does not notify the owner when its own send replaces the stream or it cancels', async () => {
+  const a = panel();
+  a.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'first' });
+  await tick();
+  a.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'second' });
+  await tick();
+  a.send({ type: 'CANCEL' });
+  await tick();
+  expect(a.posted).toEqual([]);
+});
+
+it.each(['displaced', 'passive attach'])('ignores CANCEL from a %s non-owner', async (kind) => {
+  const a = panel();
+  const b = panel();
+  if (kind === 'displaced') {
+    a.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'first' });
+    await tick();
+  }
+  b.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'second' });
+  await tick();
+  if (kind === 'passive attach') {
+    a.send({ type: 'ATTACH', convId: 'c1' });
+    await tick();
+  }
+  a.send({ type: 'CANCEL' });
+  await tick();
+  emit({ type: 'connected', session_id: 's2' });
+  emit({ type: 'generation_progress', token: 'new owner' });
+  await tick();
+  expect(b.posted).toContainEqual({ type: 'TOKEN', convId: 'c1', token: 'new owner' });
+  expect(requests).toContainEqual(
+    expect.objectContaining({ url: expect.stringMatching(/\/step$/), body: { session_id: 's2' } })
+  );
+});
+
+it('lets another panel attach after a send finishes idle', async () => {
+  const a = panel();
+  a.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'first' });
+  await tick();
+  emit({ type: 'connected', session_id: 's1' });
+  emit({ type: 'generation_complete', message: { content: 'done' } });
+  emit({ type: 'step_complete' });
+  await tick();
+  const b = panel();
+  b.send({ type: 'ATTACH', convId: 'c1' });
+  await tick();
+  expect(requests.filter((r) => r.url.endsWith('/events'))).toHaveLength(2);
+  emit({ type: 'connected', session_id: 's2', generating: false, pending_tools: [] });
+  await tick();
+  expect(b.posted).toEqual([
+    expect.objectContaining({ type: 'SNAPSHOT', generating: false, pendingTools: [] }),
+  ]);
+  expect(a.posted.some((m) => m.type === 'ERROR')).toBe(false);
+  expect(requests.filter((r) => r.url.endsWith('/step'))).toHaveLength(1);
+});
+
+it.each(['pending', 'executing'])(
+  'keeps the owner across step_complete with a %s tool',
+  async (kind) => {
+    const a = panel();
+    a.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'run it' });
+    await tick();
+    emit({ type: 'connected', session_id: 's1' });
+    emit({ type: 'tool_pending', tool_id: 't1', auto_confirm: kind === 'executing' });
+    emit({ type: 'step_complete' });
+    await tick();
+    const b = panel();
+    b.send({ type: 'ATTACH', convId: 'c1' });
+    await tick();
+    expect(b.posted).toEqual([expect.objectContaining({ type: 'ERROR', terminal: true })]);
+    emit({ type: 'tool_state', generating: false, pending_tools: [], executing_tools: [] });
+    await tick();
+    b.send({ type: 'ATTACH', convId: 'c1' });
+    await tick();
+    expect(requests.filter((r) => r.url.endsWith('/events'))).toHaveLength(2);
+    emit({
+      type: 'connected',
+      session_id: 's2',
+      pending_tools: [{ tool_id: 'left', tooluse: { tool: 'save' } }],
+    });
+    await tick();
+    expect(b.posted.at(-1)).toMatchObject({
+      type: 'SNAPSHOT',
+      pendingTools: [{ toolId: 'left', title: 'save', body: '' }],
+    });
+  }
+);
+
+it('releases ownership after the last pending call is skipped and the reply finishes', async () => {
+  const a = panel();
+  a.send({ type: 'SEND_AND_STEP', convId: 'c1', content: 'run it' });
+  await tick();
+  emit({ type: 'connected', session_id: 's1' });
+  emit({ type: 'generation_started' });
+  emit({ type: 'tool_pending', tool_id: 't1', auto_confirm: false });
+  emit({ type: 'step_complete' });
+  await tick();
+  await new Promise((resolve) =>
+    onMessage.listeners[0](
+      { type: 'CONFIRM_TOOL', convId: 'c1', toolId: 't1', action: 'skip' },
+      {},
+      resolve
+    )
+  );
+  // Skipping the last call starts the next reply with no tool_running or tool_state.
+  emit({ type: 'generation_started' });
+  emit({ type: 'generation_complete', message: { content: 'ok, skipped' } });
+  emit({ type: 'step_complete' });
+  await tick();
+  const b = panel();
+  b.send({ type: 'ATTACH', convId: 'c1' });
+  await tick();
+  expect(b.posted).toEqual([]);
+  expect(requests.filter((r) => r.url.endsWith('/events'))).toHaveLength(2);
 });
