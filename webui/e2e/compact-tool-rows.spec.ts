@@ -82,8 +82,9 @@ for (const width of [1280, 390]) {
     const panel = page.getByTestId('step-panel');
     await expect(panel).toBeVisible();
 
+    // A message with prose or several calls keeps a result row per call.
     const rows = panel.locator('[data-tool-result-row]');
-    await expect(rows).toHaveCount(5);
+    await expect(rows).toHaveCount(2);
     await expect(rows.nth(0)).toContainText('ls -la');
     await expect(rows.nth(0)).toContainText('6 lines');
     await expect(rows.nth(1)).toContainText('ls | wc -l');
@@ -94,21 +95,33 @@ for (const width of [1280, 390]) {
     await rows.nth(0).locator('summary').first().click();
     await expect(rows.nth(0).getByText('Ran command')).toBeVisible();
 
-    // A failed call stays open, and says so.
-    await expect(rows.nth(4)).toHaveAttribute('open', '');
-    await expect(rows.nth(4)).toContainText('failed');
+    // A lone call with its result is one row; a failed one stays open, and says so.
+    const failed = panel.locator('[data-tool-unit="read"]');
+    await expect(failed).toHaveCount(1);
+    await expect(failed).toContainText('missing.txt');
+    await expect(failed).toContainText('failed');
+    await expect(failed).toHaveAttribute('aria-expanded', 'true');
+    await expect(
+      panel.getByText('Ran command').filter({ hasText: 'read missing.txt' })
+    ).toBeVisible();
 
-    // Two consecutive shell calls with nothing between them fold into one run.
-    // The call that has prose around it, and the failed read, stay outside it.
+    // Two consecutive shell calls with nothing between them fold into one run,
+    // each still one row. The call that has prose around it stays outside.
     const run = panel.locator('[data-tool-run="shell"]');
     await expect(run).toHaveCount(1);
     await expect(run).toContainText('×2');
     await expect(run).toHaveAttribute('aria-expanded', 'false');
-    const members = panel.locator('[data-tool-result-row]:has-text("echo")');
+    const members = panel.locator('[data-tool-unit="shell"]');
+    await expect(members).toHaveCount(2);
     await expect(members.first()).toBeHidden();
     await run.click();
     await expect(run).toHaveAttribute('aria-expanded', 'true');
     await expect(members.first()).toBeVisible();
+    await expect(members.first()).toContainText('echo d');
+    await expect(members.first()).toContainText('1 line');
+    await expect(members.first()).toHaveAttribute('aria-expanded', 'false');
+    await members.first().click();
+    await expect(panel.getByText('Ran command').filter({ hasText: 'echo d' })).toBeVisible();
 
     // The result nothing can pair with is not hidden or relabelled.
     await expect(panel.getByText('LEGACY-UNPAIRED-RESULT')).toBeVisible();
@@ -178,9 +191,11 @@ test('a second same-tool call joining a run does not close an opened result', as
     .first()
     .click();
   const panel = page.getByTestId('step-panel');
-  const first = panel.locator('[data-tool-result-row]').first();
-  await first.locator('summary').first().click();
-  await expect(first.getByText('Ran command')).toBeVisible();
+  const first = panel.locator('[data-tool-unit="shell"]').first();
+  await expect(first).toContainText('echo a');
+  await first.click();
+  const output = panel.getByText('Ran command').filter({ hasText: 'echo a' });
+  await expect(output).toBeVisible();
 
   // Appended like a live stream (no log replacement), so mounted rows persist.
   await page.evaluate(
@@ -194,9 +209,9 @@ test('a second same-tool call joining a run does not close an opened result', as
   await expect(run).toContainText('×2');
   // The run forms around output being read: it stays open, with that output in view.
   await expect(run).toHaveAttribute('aria-expanded', 'true');
-  await expect(first.getByText('Ran command')).toBeVisible();
+  await expect(output).toBeVisible();
   await run.click();
-  await expect(first.getByText('Ran command')).toBeHidden();
+  await expect(output).toBeHidden();
 });
 
 // Unlike LEGACY above, these messages take ResultRow's stable, unpaired path.

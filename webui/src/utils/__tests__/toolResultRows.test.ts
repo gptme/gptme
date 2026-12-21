@@ -252,11 +252,42 @@ describe('segmentToolRuns', () => {
         calls: 3,
         failed: false,
         denied: false,
+        units: [
+          expect.objectContaining({ indices: [1, 2], calls: 1 }),
+          expect.objectContaining({ indices: [3, 4], calls: 1 }),
+          expect.objectContaining({ indices: [5, 6], calls: 1 }),
+        ],
       },
     ]);
   });
 
-  it('leaves a lone unit, a tool change and prose outside the run', () => {
+  it('turns a lone call and its paired result into one unit with a summary', () => {
+    const log = [
+      user,
+      call('shell', 'a', 'ls -la'),
+      result('Ran command: `ls -la`\n\n```stdout\na\nb\n```', {
+        call_id: 'a',
+        metadata: { tool: 'shell' },
+      }),
+    ];
+    expect(segmentToolRuns(log, all(log))).toEqual([
+      expect.objectContaining({
+        type: 'unit',
+        tool: 'shell',
+        summary: 'ls -la',
+        lines: 2,
+        indices: [1, 2],
+        calls: 1,
+      }),
+    ]);
+  });
+
+  it('keeps a call whose result has not arrived as a plain message', () => {
+    const log = [user, call('shell', 'a')];
+    expect(segmentToolRuns(log, all(log))).toEqual([{ type: 'message', index: 1 }]);
+  });
+
+  it('makes a unit of each lone call, and leaves prose and a tool change outside any run', () => {
     const log = [
       user,
       call('shell', 'a'),
@@ -266,7 +297,12 @@ describe('segmentToolRuns', () => {
       assistant('Thinking.\n\n@shell(c): {"command": "x"}'),
       done('c', 'shell'),
     ];
-    expect(segmentToolRuns(log, all(log)).every((s) => s.type === 'message')).toBe(true);
+    expect(segmentToolRuns(log, all(log)).map((s) => s.type)).toEqual([
+      'unit',
+      'unit',
+      'message',
+      'message',
+    ]);
   });
 
   it('keeps a unit with an unpaired result out of the run', () => {
@@ -277,7 +313,11 @@ describe('segmentToolRuns', () => {
       call('shell', 'b'),
       result('legacy, nothing to pair on'),
     ];
-    expect(segmentToolRuns(log, all(log)).every((s) => s.type === 'message')).toBe(true);
+    expect(segmentToolRuns(log, all(log)).map((s) => s.type)).toEqual([
+      'unit',
+      'message',
+      'message',
+    ]);
   });
 
   it('counts calls per message and flags a failure', () => {
@@ -297,6 +337,10 @@ describe('segmentToolRuns', () => {
         calls: 3,
         failed: true,
         denied: false,
+        units: [
+          expect.objectContaining({ indices: [1, 2, 3], calls: 2 }),
+          expect.objectContaining({ indices: [4, 5], calls: 1 }),
+        ],
       },
     ]);
   });

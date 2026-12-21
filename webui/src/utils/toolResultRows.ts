@@ -112,8 +112,22 @@ export function describeToolResult(
   return call ? row(call) : null;
 }
 
+export interface ToolUnit {
+  tool: string;
+  /** The call message, then one paired result per call. */
+  indices: number[];
+  calls: number;
+  failed: boolean;
+  denied: boolean;
+  /** The first call's one-line summary and the output lines of all its results. */
+  summary: string;
+  lines: number;
+}
+
 export type TurnSegment =
   | { type: 'message'; index: number }
+  /** One call and its paired result, folded behind a single summary row. */
+  | ({ type: 'unit' } & ToolUnit)
   | {
       type: 'run';
       tool: string;
@@ -123,15 +137,9 @@ export type TurnSegment =
       calls: number;
       failed: boolean;
       denied: boolean;
+      /** The run's units; a one-call unit gets its own summary row inside the run. */
+      units: ToolUnit[];
     };
-
-interface ToolUnit {
-  tool: string;
-  indices: number[];
-  calls: number;
-  failed: boolean;
-  denied: boolean;
-}
 
 /**
  * An assistant message that is nothing but complete native calls to one tool,
@@ -160,6 +168,8 @@ function toolUnit(
   const indices = [index];
   let failed = false;
   let denied = false;
+  let lines = 0;
+  let summary = '';
   for (let k = 0; k < spans.length; k++) {
     const next = visible[at + 1 + k];
     if (next !== index + 1 + k) return null;
@@ -167,16 +177,19 @@ function toolUnit(
     if (!row || row.tool.toLowerCase() !== tool) return null;
     failed ||= row.failed;
     denied ||= row.denied ?? false;
+    lines += row.lines;
+    summary ||= row.summary;
     indices.push(next);
   }
-  return { tool, indices, calls: spans.length, failed, denied };
+  return { tool, indices, calls: spans.length, failed, denied, summary, lines };
 }
 
 /**
- * Fold consecutive same-tool call/result units into runs ("shell ×4") for a
- * turn's messages. `visible` are local log indices in order. A lone unit stays
- * a plain message sequence; messages between runs (prose, other tools,
- * unpaired results) stay in place and break a run.
+ * Fold a turn's messages for the panel. `visible` are local log indices in
+ * order. A call with its paired result becomes one `unit`; consecutive
+ * same-tool units totalling two or more calls become a `run` ("shell ×4").
+ * Messages between them (prose, mixed tools, unpaired results) stay in place
+ * and break a run.
  */
 export function segmentToolRuns(
   messages: readonly Message[],
@@ -193,15 +206,20 @@ export function segmentToolRuns(
       run.push(unit);
       cursor += unit.indices.length;
     }
-    if (run.length >= 2) {
+    const calls = run.reduce((sum, unit) => sum + unit.calls, 0);
+    if (calls >= 2) {
       segments.push({
         type: 'run',
         tool: run[0].tool,
         indices: run.flatMap((unit) => unit.indices),
-        calls: run.reduce((sum, unit) => sum + unit.calls, 0),
+        calls,
         failed: run.some((unit) => unit.failed),
         denied: run.some((unit) => unit.denied),
+        units: run,
       });
+      at = cursor;
+    } else if (run.length === 1) {
+      segments.push({ type: 'unit', ...run[0] });
       at = cursor;
     } else {
       segments.push({ type: 'message', index: visible[at] });

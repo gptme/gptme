@@ -15,7 +15,7 @@ import { CodeDisplay } from './CodeDisplay';
 import { PreviewTabs, previewKindFor } from './PreviewTabs';
 import { ToolPreview } from './ToolPreview';
 import { followingToolCallIdsKey } from '@/utils/nativeToolCalls';
-import { describeToolResult, segmentToolRuns } from '@/utils/toolResultRows';
+import { describeToolResult, segmentToolRuns, type ToolUnit } from '@/utils/toolResultRows';
 import type { Message } from '@/types/conversation';
 
 /**
@@ -175,10 +175,11 @@ export const StepPanel: FC<Props> = () => {
   // Every message sits in a wrapper keyed by its index, whether plain or in a
   // run: folding a run only hides wrappers, so nothing remounts (and no opened
   // result closes) when a new call joins the run.
-  const renderMessage = (absIdx: number, hidden = false) => {
+  const renderMessage = (absIdx: number, hidden = false, inUnit = false) => {
     const message$ = conversation.data.log[absIdx - logOffset];
     if (!message$) return null;
-    const result = describeToolResult(logMessages, absIdx - logOffset);
+    // A unit's summary row already names the call, so its result renders in full.
+    const result = inUnit ? null : describeToolResult(logMessages, absIdx - logOffset);
     return (
       <div key={`${conversationId}:${logRevision}:${absIdx}`} hidden={hidden} className="min-w-0">
         <ChatMessage
@@ -201,6 +202,51 @@ export const StepPanel: FC<Props> = () => {
     );
   };
 
+  const rowClass =
+    'my-1 flex w-full min-w-0 cursor-pointer select-none items-center gap-1 rounded border border-border/40 px-2 py-1 text-left text-xs text-muted-foreground';
+  const toggle = (choiceKey: string, open: boolean) =>
+    setRunChoice((prev) => new Map(prev).set(choiceKey, !open));
+  // A fold the reader has not touched is open when it failed or did not run, or
+  // when it formed around messages already on screen, so output being read
+  // doesn't fold away.
+  const isOpen = (
+    choiceKey: string,
+    plainKey: string,
+    segment: { failed: boolean; denied: boolean }
+  ) =>
+    runChoice.get(choiceKey) ??
+    (segment.failed || segment.denied || shownPlain.current.has(plainKey));
+
+  // One call and its paired result behind a single row naming the command. The
+  // messages stay mounted (hidden), so opening one shows the call and its full
+  // output unchanged. `hiddenByRun` hides the row itself inside a folded run.
+  const renderUnit = (unit: ToolUnit, hiddenByRun = false) => {
+    const plainKey = `${conversationId}:${logRevision}:${unit.indices[0] + logOffset}`;
+    const choiceKey = `unit:${plainKey}`;
+    const open = isOpen(choiceKey, plainKey, unit);
+    // An open unit is output being read: a run forming around it starts open.
+    if (open) shownPlain.current.add(plainKey);
+    return [
+      <button
+        key={choiceKey}
+        type="button"
+        aria-expanded={open}
+        data-tool-unit={unit.tool}
+        // `hidden` loses to the row's `flex` display, so hide it by class.
+        className={hiddenByRun ? `${rowClass} hidden` : rowClass}
+        onClick={() => toggle(choiceKey, open)}
+      >
+        <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-medium">{unit.tool}</code>
+        <span className="min-w-0 truncate">{unit.summary}</span>
+        <span className={`shrink-0 ${unit.failed ? 'text-destructive' : ''}`}>
+          {unit.failed ? 'failed · ' : unit.denied ? 'not run · ' : '→ '}
+          {unit.lines} line{unit.lines === 1 ? '' : 's'}
+        </span>
+      </button>,
+      ...unit.indices.map((i) => renderMessage(i + logOffset, hiddenByRun || !open, true)),
+    ];
+  };
+
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col" data-testid="step-panel">
       {header(`Turn details (${indices.length} message${indices.length !== 1 ? 's' : ''})`)}
@@ -216,25 +262,28 @@ export const StepPanel: FC<Props> = () => {
               );
               return [renderMessage(segment.index + logOffset)];
             }
+            if (segment.type === 'unit') return renderUnit(segment);
             const runKey = `${conversationId}:${logRevision}:${segment.indices[0] + logOffset}`;
-            const open =
-              runChoice.get(runKey) ??
-              (segment.failed || segment.denied || shownPlain.current.has(runKey));
+            const open = isOpen(`run:${runKey}`, runKey, segment);
             return [
               <button
                 key={`run:${runKey}`}
                 type="button"
                 aria-expanded={open}
                 data-tool-run={segment.tool}
-                className="my-1 flex w-full min-w-0 cursor-pointer select-none items-center gap-1 rounded border border-border/40 px-2 py-1 text-left text-xs text-muted-foreground"
-                onClick={() => setRunChoice((prev) => new Map(prev).set(runKey, !open))}
+                className={rowClass}
+                onClick={() => toggle(`run:${runKey}`, open)}
               >
                 <code className="rounded bg-muted px-1.5 py-0.5 font-medium">{segment.tool}</code>
                 <span>×{segment.calls}</span>
                 {segment.failed && <span>· includes a failure</span>}
                 {segment.denied && <span>· includes a call that did not run</span>}
               </button>,
-              ...segment.indices.map((i) => renderMessage(i + logOffset, !open)),
+              ...segment.units.flatMap((unit) =>
+                unit.calls === 1
+                  ? renderUnit(unit, !open)
+                  : unit.indices.map((i) => renderMessage(i + logOffset, !open))
+              ),
             ];
           })}
           {responseIndex !== undefined && (
