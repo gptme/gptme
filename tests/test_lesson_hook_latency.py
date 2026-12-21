@@ -1010,3 +1010,23 @@ def test_workspace_fast_path_defers_to_git_for_foreign_git_dir(tmp_path, monkeyp
 
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
     assert not dirs._is_own_plain_git_dir(tmp_path, tmp_path)
+
+
+@pytest.mark.parametrize("cache", ["0", "1"])
+def test_memory_name_shadowing_does_not_depend_on_cache(tmp_path, monkeypatch, cache):
+    """A keyword-less entry shadows a later same-name entry, cache on or off."""
+    from gptme.memory import store as store_mod
+    from gptme.memory.match import match_memories
+    from gptme.memory.roots import MemoryRoot
+
+    _fresh_memory_cache(store_mod, monkeypatch, tmp_path)
+    monkeypatch.setenv("GPTME_MEMORY_CACHE", cache)
+    mem_dir = tmp_path / "memory"
+    mem_dir.mkdir()
+    (mem_dir / "a.md").write_text("---\nname: rule\ndescription: d\n---\nA.\n")
+    (mem_dir / "b.md").write_text(
+        "---\nname: rule\ndescription: d\nkeywords: [alpha]\n---\nB.\n"
+    )
+    _backdate(mem_dir)
+    store = store_mod.MemoryStore([MemoryRoot("project", mem_dir)])
+    assert match_memories(store, "alpha") == []

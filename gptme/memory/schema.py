@@ -170,12 +170,6 @@ def split_frontmatter(text: str) -> tuple[str, str] | None:
     return m.group(1), text[m.end() :]
 
 
-def has_keywords_in_frontmatter(text: str) -> bool:
-    """Cheap raw-text prefilter: True if frontmatter may declare ``keywords``."""
-    parts = split_frontmatter(text)
-    return parts is not None and "keywords" in parts[0]
-
-
 def _lenient_load(raw: str) -> dict[str, Any]:
     """Line-based fallback for frontmatter that PyYAML rejects (unquoted colons etc.).
 

@@ -28,7 +28,6 @@ from .schema import (
     MemoryFrontmatterError,
     MemoryParseError,
     entry_from_text,
-    has_keywords_in_frontmatter,
     is_index_file,
     parse_entry,
     slugify,
@@ -607,12 +606,7 @@ class MemoryStore:
         use_cache = not include_body and _memory_cache_path() is not None
         if use_cache:
             _load_memory_cache()
-        # Raw-text prefilter is safe when cache is disabled and no cross-root
-        # shadowing can occur (single existing root).
         existing_roots = [r for r in root_list if r.path.is_dir()]
-        raw_kw_prefilter = (
-            keywords_only and not use_cache and deduplicate and len(existing_roots) == 1
-        )
         cache_misses = 0
 
         for r in existing_roots:
@@ -695,22 +689,6 @@ class MemoryStore:
                         continue
                     key = entry.name if deduplicate else path_str
                     seen.setdefault(key, entry)
-                    continue
-
-                if raw_kw_prefilter:
-                    try:
-                        text = path.read_text(encoding="utf-8")
-                    except (OSError, UnicodeDecodeError) as e:
-                        self.errors.append((path, str(e)))
-                        continue
-                    if not has_keywords_in_frontmatter(text):
-                        continue
-                    try:
-                        entry = entry_from_text(text, path=path, scope=r.scope)
-                    except MemoryParseError as e:
-                        self.errors.append((path, str(e)))
-                        continue
-                    seen.setdefault(entry.name, entry)
                     continue
 
                 try:
