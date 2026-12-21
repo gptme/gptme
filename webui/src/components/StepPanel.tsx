@@ -206,26 +206,19 @@ export const StepPanel: FC<Props> = () => {
     'my-1 flex w-full min-w-0 cursor-pointer select-none items-center gap-1 rounded border border-border/40 px-2 py-1 text-left text-xs text-muted-foreground';
   const toggle = (choiceKey: string, open: boolean) =>
     setRunChoice((prev) => new Map(prev).set(choiceKey, !open));
-  // A fold the reader has not touched is open when it failed or did not run, or
-  // when it formed around messages already on screen, so output being read
-  // doesn't fold away.
-  const isOpen = (
-    choiceKey: string,
-    plainKey: string,
-    segment: { failed: boolean; denied: boolean }
-  ) =>
-    runChoice.get(choiceKey) ??
-    (segment.failed || segment.denied || shownPlain.current.has(plainKey));
+  const unitKey = (unit: ToolUnit) =>
+    `${conversationId}:${logRevision}:${unit.indices[0] + logOffset}`;
+  // A completed call folds to its row, whether or not it was watched live; it
+  // starts open only when it failed or did not run, or when the reader opened it.
+  const unitOpen = (unit: ToolUnit) =>
+    runChoice.get(`unit:${unitKey(unit)}`) ?? (unit.failed || unit.denied);
 
   // One call and its paired result behind a single row naming the command. The
   // messages stay mounted (hidden), so opening one shows the call and its full
   // output unchanged. `hiddenByRun` hides the row itself inside a folded run.
   const renderUnit = (unit: ToolUnit, hiddenByRun = false) => {
-    const plainKey = `${conversationId}:${logRevision}:${unit.indices[0] + logOffset}`;
-    const choiceKey = `unit:${plainKey}`;
-    const open = isOpen(choiceKey, plainKey, unit);
-    // An open unit is output being read: a run forming around it starts open.
-    if (open) shownPlain.current.add(plainKey);
+    const choiceKey = `unit:${unitKey(unit)}`;
+    const open = unitOpen(unit);
     return [
       <button
         key={choiceKey}
@@ -264,7 +257,13 @@ export const StepPanel: FC<Props> = () => {
             }
             if (segment.type === 'unit') return renderUnit(segment);
             const runKey = `${conversationId}:${logRevision}:${segment.indices[0] + logOffset}`;
-            const open = isOpen(`run:${runKey}`, runKey, segment);
+            // A run that forms around something on screen (a call shown plain, or a unit
+            // the reader opened) starts open, so what they are reading doesn't fold away.
+            const open =
+              runChoice.get(`run:${runKey}`) ??
+              (segment.failed ||
+                segment.denied ||
+                segment.units.some((u) => unitOpen(u) || shownPlain.current.has(unitKey(u))));
             return [
               <button
                 key={`run:${runKey}`}

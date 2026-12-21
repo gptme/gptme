@@ -214,6 +214,64 @@ test('a second same-tool call joining a run does not close an opened result', as
   await expect(output).toBeHidden();
 });
 
+test('a call watched live folds to its row when its result arrives', async ({ page }) => {
+  const call = (id: string, cmd: string, n: number) => ({
+    role: 'assistant',
+    content: `@shell(${id}): {"command": "${cmd}"}`,
+    timestamp: ts(n),
+  });
+  const done = (id: string, cmd: string, n: number) => ({
+    role: 'system',
+    content: `Ran command: \`${cmd}\`\n\n\`\`\`stdout\nout\n\`\`\``,
+    call_id: id,
+    metadata: { tool: 'shell' },
+    timestamp: ts(n),
+  });
+  const append = (messages: unknown[]) =>
+    page.evaluate(async (ms) => {
+      const { addMessage } = await import('/src/stores/conversations.ts');
+      for (const message of ms) addMessage('introduction', message);
+    }, messages);
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/?demo=1');
+  await page.getByText('Introduction to gptme').first().click();
+  await expect(page.locator('[data-message-index]').first()).toBeVisible();
+  await page.evaluate(
+    async (f) => {
+      const { replaceLog } = await import('/src/stores/conversations.ts');
+      replaceLog('introduction', f);
+    },
+    [
+      { role: 'user', content: 'Run two things.', timestamp: ts(0) },
+      call('call_a', 'echo a', 1),
+      done('call_a', 'echo a', 2),
+      call('call_b', 'echo b', 3),
+    ]
+  );
+  await page
+    .getByRole('button', { name: /steps?/ })
+    .first()
+    .click();
+  const panel = page.getByTestId('step-panel');
+  const units = panel.locator('[data-tool-unit="shell"]');
+  await expect(units).toHaveCount(1);
+  await expect(units.first()).toHaveAttribute('aria-expanded', 'false');
+
+  // B was on screen as a running call; its result arrives. The unit folds, and the
+  // run it forms with A is open because B was shown, with both units closed.
+  await append([done('call_b', 'echo b', 4)]);
+  const run = panel.locator('[data-tool-run="shell"]');
+  await expect(run).toContainText('×2');
+  await expect(run).toHaveAttribute('aria-expanded', 'true');
+  await expect(units).toHaveCount(2);
+  await expect(units.nth(0)).toHaveAttribute('aria-expanded', 'false');
+  await expect(units.nth(1)).toHaveAttribute('aria-expanded', 'false');
+  await expect(panel.getByText('Ran command')).toHaveCount(2);
+  await expect(panel.getByText('Ran command').first()).toBeHidden();
+  await expect(panel.getByText('Ran command').nth(1)).toBeHidden();
+});
+
 // Unlike LEGACY above, these messages take ResultRow's stable, unpaired path.
 test('tagged unpaired results have no extra disclosure control', async ({ page }) => {
   await page.goto('/chat/introduction?demo=1');
