@@ -203,6 +203,24 @@ describe('useReadingAnchor', () => {
     expect(layout.scrollTop).toBe(1150);
   });
 
+  it('keeps following the stream across repeated layout notifications', () => {
+    const { layout, scrollTo, resize } = setup();
+    scrollTo(900);
+
+    // The reply grows the list, then the observers fire again with the height
+    // unchanged, both before the rAF auto-scroll lands.
+    layout.grow = 50;
+    resize(800, 0);
+    resize(800, 0);
+
+    // The side panel opens before that auto-scroll lands.
+    resize(600, 200);
+    runFrames();
+
+    // Still following the stream: the new bottom, not a mid-transcript line.
+    expect(layout.scrollTop).toBe(1150);
+  });
+
   it('does not jump to the bottom when content fills in from empty at the top', () => {
     // A conversation loads empty and fills in while the reader stays at
     // scrollTop 0. That is not a reader at the bottom: opening the side panel

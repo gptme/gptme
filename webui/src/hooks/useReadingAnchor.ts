@@ -114,7 +114,9 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
       let width = container.clientWidth;
       let scrollTop = container.scrollTop;
       let scrollHeight = container.scrollHeight;
-      let atBottom = true;
+      // Start from the real position, not an assumed bottom: a list can mount
+      // scrolled to a restored position.
+      let atBottom = container.scrollHeight - container.scrollTop - container.clientHeight <= 1;
       let anchor: Anchor | null = null;
       let holdFrame: number | null = null;
       let stableFrames = 0;
@@ -131,18 +133,15 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
         const scrolled = container.scrollTop !== scrollTop;
         scrollTop = container.scrollTop;
         const height = container.scrollHeight;
-        // A streaming reply grows the list before its auto-scroll lands. Growth
-        // alone must not end the bottom state, or a reader following the stream
-        // would be anchored to mid-transcript text for that window. Only a list
-        // that was already scrollable and at its bottom can follow that growth:
-        // content filling in from empty at scrollTop 0 is not a reader at the
-        // bottom (gptme/gptme#6663).
-        const grew = height > scrollHeight;
-        const followedBottom =
-          grew &&
-          !scrolled &&
-          scrollHeight - container.clientHeight > 1 &&
-          scrollHeight - scrollTop - container.clientHeight <= 1;
+        // A streaming reply grows the list before its auto-scroll lands, and the
+        // observers can fire again with the height unchanged. Growth alone must
+        // not end the bottom state, or a reader following the stream would be
+        // anchored to mid-transcript text for that window. Carry the state
+        // forward while the reader has not scrolled and the list was scrollable:
+        // inferring it from one growth step drops it on the next notification.
+        // Content filling in from empty at scrollTop 0 is not a reader at the
+        // bottom, because the list was not scrollable yet (gptme/gptme#6663).
+        const followedBottom = !scrolled && atBottom && scrollHeight - container.clientHeight > 1;
         scrollHeight = height;
         atBottom = height - scrollTop - container.clientHeight <= 1 || followedBottom;
         if (atBottom) {
