@@ -21,6 +21,78 @@ def _png() -> bytes:
     return buf.getvalue()
 
 
+@pytest.fixture(params=["agent", "conversation"])
+def avatar_request(
+    request, client: FlaskClient, agent_dir: Path, tmp_path: Path, monkeypatch
+):
+    if request.param == "agent":
+        return lambda: _get(client, agent_dir)
+
+    from gptme.config import ChatConfig
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+
+    logs_dir = tmp_path / "logs"
+    logdir = logs_dir / "conv"
+    LogManager.load(
+        logdir=logdir, initial_msgs=[Message("user", "hi")], create=True
+    ).write()
+    chat_config = ChatConfig.load_or_create(logdir)
+    chat_config.agent = agent_dir
+    chat_config.save()
+    monkeypatch.setattr("gptme.server.api_v2.get_logs_dir", lambda: logs_dir)
+    return lambda: client.get("/api/v2/conversations/conv/agent/avatar")
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "O_NOFOLLOW") or os.open not in os.supports_dir_fd,
+    reason="requires directory-relative no-follow opens",
+)
+def test_avatar_root_open_requires_nofollow(
+    avatar_request, agent_dir: Path, monkeypatch
+):
+    """The real avatar caller must protect its initial directory open too."""
+    real_open = os.open
+    root_opens = []
+
+    def checked_open(path, flags, *args, **kwargs):
+        if Path(path) == agent_dir.resolve():
+            root_opens.append(flags)
+            assert flags & os.O_NOFOLLOW
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", checked_open)
+    monkeypatch.setattr(os, "supports_dir_fd", {*os.supports_dir_fd, checked_open})
+    assert avatar_request().status_code == 200
+    assert root_opens
+
+
+@pytest.mark.parametrize("case", ["missing", "invalid", "oversized", "unexpected"])
+def test_avatar_read_errors(avatar_request, agent_dir: Path, monkeypatch, case: str):
+    from gptme.server import api_v2
+
+    avatar = agent_dir / "avatar.png"
+    if case == "missing":
+        avatar.unlink()
+        expected = (404, "Avatar file not found")
+    elif case == "invalid":
+        avatar.write_bytes(b"not an image")
+        expected = (400, "Avatar must be a valid image file")
+    elif case == "oversized":
+        monkeypatch.setattr(api_v2, "_MAX_AVATAR_BYTES", len(_png()) - 1)
+        expected = (400, "Avatar file too large")
+    else:
+
+        def fail_image_open(*args, **kwargs):
+            raise RuntimeError("image decoder failed")
+
+        monkeypatch.setattr(Image, "open", fail_image_open)
+        expected = (400, "Avatar must be a valid image file")
+    resp = avatar_request()
+    assert resp.status_code == expected[0]
+    assert resp.json == {"error": expected[1]}
+
+
 @pytest.fixture
 def agent_dir(tmp_path: Path) -> Path:
     agent = tmp_path / "agent"

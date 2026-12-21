@@ -31,7 +31,7 @@ def open_beneath(root: Path, path: Path) -> BinaryIO:
         if not path.resolve().is_relative_to(root):
             raise FileNotFoundError(path)
         return open(path, "rb")
-    dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         for name in parts[:-1]:
             try:
