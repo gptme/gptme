@@ -289,13 +289,13 @@ class _Heredoc:
 
 @dataclass
 class _CmdSub:
-    """A ``$(...)`` opened while a double quote was active.
+    """A ``$(...)`` opened outside single quotes.
 
-    ``depth`` counts parentheses still open in that substitution. ``quote`` is
-    restored when the depth returns to 0. ``continues_word`` records, for each
-    parenthesis opened inside the substitution, whether closing it continues
-    the current word (the ``(`` of a nested ``$(``) or starts a new one (a
-    grouping subshell).
+    ``depth`` counts parentheses still open in that substitution. ``quote``
+    (``"`` or ``""``) is restored when the depth returns to 0.
+    ``continues_word`` records, for each parenthesis opened inside the
+    substitution, whether closing it continues the current word (the ``(`` of
+    a nested ``$(``) or starts a new one (a grouping subshell).
     """
 
     depth: int
@@ -316,8 +316,10 @@ class _ShellFenceState:
     # An unclosed multiline ``${...}``/``$[...]``: (opener, depth). Its ``<<``
     # is a pattern or a shift, never a heredoc operator.
     expansion: tuple[str, int] | None = None
-    # ``$(...)`` opened inside double quotes. The body is shell, so a heredoc
-    # there is real and a ``"`` in that body does not close the outer string.
+    # ``$(...)`` opened unquoted or in double quotes. The body is shell, so
+    # a heredoc there is real and a ``"`` in that body does not close the
+    # outer string. Tracking the unquoted form also keeps ``#`` glued to its
+    # closing ``)`` in the word, as a grouping ``)`` does not.
     cmdsubs: list[_CmdSub] = field(default_factory=list)
     # posix: backslash escapes except inside single quotes.
     # powershell: backtick escapes except inside single quotes; backslash is literal.
@@ -386,12 +388,14 @@ class _ShellFenceState:
                     self.expansion = (line[i + 1], depth)
                     self.in_word = True
                     return
-            # ``$(...)`` inside double quotes is a command substitution, not
-            # quoted text. Scan it as shell so ``<<`` is a heredoc and a ``"``
-            # in its body cannot close the outer string (gptme/gptme#6021).
-            # ``$((`` stays quoted: ``<<`` there is an arithmetic shift.
+            # ``$(...)`` is a command substitution, not quoted text (in
+            # double quotes) or a word boundary (unquoted). Scan it as shell
+            # so ``<<`` is a heredoc and a ``"`` in its body cannot close
+            # the outer string (gptme/gptme#6021). ``$((`` stays quoted:
+            # ``<<`` there is an arithmetic shift.
             if (
-                self.quote == '"'
+                self.quote in ("", '"')
+                and not self.arithmetic_depth
                 and char == "$"
                 and line.startswith("$(", i)
                 and not line.startswith("$((", i)
@@ -458,8 +462,8 @@ class _ShellFenceState:
                 else:
                     frame.depth -= 1
                     if frame.depth == 0:
-                        # Back in the double-quoted word that opened this
-                        # substitution. ``"$(date)"#tag`` is still one word.
+                        # Back in the word that opened this substitution
+                        # (``"$(date)"#tag`` / ``$(date)#tag``): still one word.
                         self.quote = self.cmdsubs.pop().quote
                         self.in_word = True
                     else:
