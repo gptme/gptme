@@ -469,6 +469,12 @@ def upload_files(conversation_id: str):
             if not filename or filename.startswith("."):
                 continue
 
+            # A NUL byte cannot be opened, and os.path.lexists reports it as
+            # absent, so it would only fail later in the write pass. Reject it
+            # as the malformed request it is (400) instead of a 409 conflict.
+            if "\x00" in filename:
+                return flask.jsonify({"error": "Filename contains a NUL byte"}), 400
+
             if len(filename.encode()) > _NAME_MAX:
                 return flask.jsonify(
                     {"error": f"Filename too long (max {_NAME_MAX} bytes)"}
@@ -520,6 +526,25 @@ def upload_files(conversation_id: str):
                         )
                         reserved_names.add(file_path.name)
                         validated[index] = (filename, file_path, content)
+            # Collect the response metadata inside the try: a stat failure after
+            # the writes would otherwise leave the batch half-created, which is
+            # the partial-upload state the rollback below exists to prevent.
+            for _, file_path, _ in validated:
+                stat = file_path.stat()
+                uploaded.append(
+                    {
+                        "name": file_path.name,
+                        "path": str(
+                            file_path.relative_to(manager.logdir)
+                        ),  # logdir-relative: "attachments/filename"
+                        "type": "file",
+                        "size": stat.st_size,
+                        "modified": datetime.fromtimestamp(
+                            stat.st_mtime, tz=timezone.utc
+                        ).isoformat(),
+                        "mime_type": mimetypes.guess_type(file_path)[0],
+                    }
+                )
         except ValueError as e:
             # Name exhaustion in the write pass is a conflict, same as in the
             # validation pass; report it as 409 rather than the route's generic 400.
@@ -532,22 +557,6 @@ def upload_files(conversation_id: str):
             for created_path in created:
                 created_path.unlink(missing_ok=True)
             raise
-        for _, file_path, _ in validated:
-            stat = file_path.stat()
-            uploaded.append(
-                {
-                    "name": file_path.name,
-                    "path": str(
-                        file_path.relative_to(manager.logdir)
-                    ),  # logdir-relative: "attachments/filename"
-                    "type": "file",
-                    "size": stat.st_size,
-                    "modified": datetime.fromtimestamp(
-                        stat.st_mtime, tz=timezone.utc
-                    ).isoformat(),
-                    "mime_type": mimetypes.guess_type(file_path)[0],
-                }
-            )
 
         return flask.jsonify({"files": uploaded})
 

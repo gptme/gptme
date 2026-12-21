@@ -1154,6 +1154,45 @@ class TestUploadFilesEndpoint:
         assert resp.status_code == 500
         assert list(attachments.iterdir()) == []
 
+    def test_upload_stat_failure_rolls_back_earlier_files(
+        self, client: FlaskClient, monkeypatch
+    ):
+        """A stat failure while building the response rolls back the whole batch."""
+        from gptme.logmanager import LogManager
+
+        conv_id = self._create_conv(client)
+        attachments = LogManager.load(conv_id, lock=False).logdir / "attachments"
+        original_stat = Path.stat
+
+        def failing_stat(path, *args, **kwargs):
+            if path.name == "b.txt":
+                raise FileNotFoundError("vanished between creation and stat")
+            return original_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", failing_stat)
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data={
+                "file": [
+                    (io.BytesIO(b"A"), "a.txt"),
+                    (io.BytesIO(b"B"), "b.txt"),
+                ]
+            },
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 404
+        assert list(attachments.iterdir()) == []
+
+    def test_upload_nul_byte_filename_returns_400(self, client: FlaskClient):
+        """A NUL byte in the filename is a malformed request, not a 409 conflict."""
+        conv_id = self._create_conv(client)
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data={"file": (io.BytesIO(b"content"), "bad\x00name.txt")},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 400
+
     def test_upload_over_dangling_symlink_gets_new_name(self, client: FlaskClient):
         from gptme.logmanager import LogManager
 
