@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -6,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from gptme.logmanager import LogManager
+from gptme.logmanager.locking import unowned_conversation
 
 
 def _probe_other_process(logdir: Path) -> subprocess.CompletedProcess[str]:
@@ -42,6 +44,53 @@ def test_same_process_conversation_lock_lifetime(
     finally:
         second._release_lock()
         first._release_lock()
+
+    available = _probe_other_process(logdir)
+    assert available.returncode == 0, available.stderr
+
+
+def test_probe_does_not_let_same_process_load_skip_ownership(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transient .lock probe must not make a same-process load run unowned.
+
+    gptme/gptme#5975: ``.lock`` keeps the released manager's PID. While
+    ``unowned_conversation`` holds the flock, a same-process load saw its own
+    PID, closed its fd, and returned without registering ownership. Once the
+    probe released, another process could acquire the same conversation.
+    """
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    logdir = tmp_path / "conversation"
+    logdir.mkdir()
+    (logdir / "conversation.jsonl").write_text(
+        json.dumps({"role": "user", "content": "hello"}) + "\n"
+    )
+
+    released = LogManager(logdir=logdir)
+    released._release_lock()
+    assert (logdir / ".lock").read_text() == str(os.getpid())
+
+    manager: LogManager | None = None
+    with unowned_conversation(logdir):
+        try:
+            manager = LogManager.load(logdir)
+        except RuntimeError:
+            pass
+
+    if manager is not None:
+        try:
+            blocked = _probe_other_process(logdir)
+            assert blocked.returncode != 0, (
+                "same-process load returned without holding .lock; another "
+                "gptme process acquired the conversation once the probe released"
+            )
+        finally:
+            manager._release_lock()
+    else:
+        # Startup must be refused while the probe owns the lifetime lock, then
+        # succeed normally after it releases.
+        with LogManager.load(logdir):
+            pass
 
     available = _probe_other_process(logdir)
     assert available.returncode == 0, available.stderr
