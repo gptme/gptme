@@ -15,7 +15,7 @@ import {
   setRightSidebarSheetOpen,
 } from '@/stores/sidebar';
 import { SettingsProvider } from '@/contexts/SettingsContext';
-import { conversations$, initConversation } from '@/stores/conversations';
+import { conversations$, initConversation, updateConversation } from '@/stores/conversations';
 
 const mockStep = jest.fn().mockResolvedValue(undefined);
 const mockApi = { step: mockStep };
@@ -381,6 +381,31 @@ describe('MainLayout right sidebar owner threading', () => {
     renderLayout(`/chat/conv-1?server=${SECONDARY_SERVER_ID}`);
 
     expect(screen.getByTestId('conversation-title-bar-name')).not.toHaveTextContent('Same ID chat');
+  });
+
+  it('does not reuse a cached summary for another empty chat on the same server', async () => {
+    // Two store-only chats with identical (empty) content, as two fresh chats are.
+    localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+    for (const id of ['empty-a', 'empty-b']) {
+      initConversation(id);
+      updateConversation(id, { serverId: SERVER_ID });
+    }
+    const layout = (id: string) => (
+      <SettingsProvider>
+        <MemoryRouter initialEntries={[`/chat/empty-a?server=${SERVER_ID}`]}>
+          <MainLayout conversationId={id} />
+        </MemoryRouter>
+      </SettingsProvider>
+    );
+    const view = render(layout('empty-a'));
+    await waitFor(() => expect(document.title).toContain('id=empty-a '));
+
+    view.rerender(layout('empty-b'));
+
+    await waitFor(() => expect(document.title).toContain('id=empty-b '));
+    expect(screen.getByTestId('settings-panel')).toHaveTextContent(`empty-b:${SERVER_ID}`);
+    view.unmount();
+    localStorage.clear();
   });
 
   it('lets the explicit server URL parameter override the summary owner', async () => {

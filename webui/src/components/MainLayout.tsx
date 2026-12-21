@@ -414,11 +414,20 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         storeConversation?.data && (!serverParam || storeConversation.serverId === serverParam)
           ? storeConversation
           : undefined;
-      const cacheKey = storeData
-        ? `store:${storeData.serverId ?? ''}:${storeData.data.name ?? ''}:${
-            storeData.lastMessage?.timestamp ?? ''
-          }:${storeData.data.log?.length ?? 0}:${storeData.data.workspace ?? ''}`
-        : `loading:${serverParam ?? ''}:${selectedConversation}`;
+      // The id must be part of the key: two empty chats have identical content.
+      const cacheKey = JSON.stringify(
+        storeData
+          ? [
+              'store',
+              selectedConversation,
+              storeData.serverId,
+              storeData.data.name,
+              storeData.lastMessage?.timestamp,
+              storeData.data.log?.length,
+              storeData.data.workspace,
+            ]
+          : ['loading', selectedConversation, serverParam]
+      );
       const cached = fallbackSummaries.current.get(cacheKey);
       if (cached) return cached;
 
