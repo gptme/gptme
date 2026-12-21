@@ -6,6 +6,7 @@ requests (~25 ms with urllib3/charset_normalizer) only to fetch a URL, so
 neither may be imported as a side effect of tool discovery.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -82,50 +83,53 @@ def test_view_image_still_works(tmp_path: Path) -> None:
     assert "Image size: 8x8" in msg.content
 
 
-def test_builtin_tool_manifest_matches_full_discovery() -> None:
-    """Keep gptme/_tool_manifest.py strictly in sync with gptme/tools/."""
-    import importlib
-    import pkgutil
+def test_builtin_tool_manifest_matches_full_discovery(tmp_path: Path) -> None:
+    """Keep gptme/_tool_manifest.py strictly in sync with gptme/tools/.
 
-    import gptme.tools
-    from gptme._tool_manifest import BUILTIN_TOOLS, NON_TOOL_MODULES
-    from gptme.tools.base import _iter_tool_specs
+    Discovery runs in a fresh interpreter: conftest's autouse ``exclude_gh_tool``
+    swaps the gh spec for a disabled-by-default copy in this process, and the
+    manifest must match the shipped specs, not the test-patched ones.
+    """
+    code = """
+import importlib, json, pkgutil
+import gptme.tools
+from gptme._tool_manifest import BUILTIN_TOOLS, NON_TOOL_MODULES
+from gptme.tools.base import _iter_tool_specs
 
-    discovered: dict[str, tuple[str, bool, bool, tuple[str, ...]]] = {}
-    for _, name, _ in pkgutil.iter_modules(gptme.tools.__path__):
-        if name.startswith("_"):
-            continue
-        full = f"gptme.tools.{name}"
-        mod = importlib.import_module(full)
-        specs = list(_iter_tool_specs(mod))
-        if not specs:
-            assert name in NON_TOOL_MODULES, (
-                f"{full} exports no ToolSpec; add {name!r} to NON_TOOL_MODULES "
-                "in gptme/_tool_manifest.py"
-            )
-            continue
-        assert name not in NON_TOOL_MODULES, (
-            f"{full} exports ToolSpecs; remove {name!r} from NON_TOOL_MODULES"
-        )
-        for spec in specs:
-            discovered[spec.name] = (
-                full,
-                bool(spec.disabled_by_default),
-                not callable(spec.available) and bool(spec.available),
-                tuple(spec.requires_tools),
-            )
-
-    actual = {
-        name: (
-            entry.module,
-            entry.disabled_by_default,
-            entry.always_available,
-            entry.requires_tools,
-        )
-        for name, entry in BUILTIN_TOOLS.items()
-    }
-    assert actual == discovered, (
-        "gptme/_tool_manifest.py BUILTIN_TOOLS drifted from gptme/tools/"
+errors = []
+discovered = {}
+for _, name, _ in pkgutil.iter_modules(gptme.tools.__path__):
+    if name.startswith("_"):
+        continue
+    full = f"gptme.tools.{name}"
+    specs = list(_iter_tool_specs(importlib.import_module(full)))
+    if not specs:
+        if name not in NON_TOOL_MODULES:
+            errors.append(f"{full} exports no ToolSpec; add {name!r} to NON_TOOL_MODULES")
+        continue
+    if name in NON_TOOL_MODULES:
+        errors.append(f"{full} exports ToolSpecs; remove {name!r} from NON_TOOL_MODULES")
+    for spec in specs:
+        discovered[spec.name] = [
+            full,
+            bool(spec.disabled_by_default),
+            not callable(spec.available) and bool(spec.available),
+            list(spec.requires_tools),
+        ]
+actual = {
+    name: [e.module, e.disabled_by_default, e.always_available, list(e.requires_tools)]
+    for name, e in BUILTIN_TOOLS.items()
+}
+for name in sorted(set(actual) | set(discovered)):
+    if actual.get(name) != discovered.get(name):
+        errors.append(f"{name}: manifest={actual.get(name)} discovered={discovered.get(name)}")
+print(json.dumps(errors))
+"""
+    result = _run(code, tmp_path)
+    assert result.returncode == 0, result.stderr
+    errors = json.loads(result.stdout.strip().splitlines()[-1])
+    assert not errors, (
+        "gptme/_tool_manifest.py drifted from gptme/tools/:\n" + "\n".join(errors)
     )
 
 

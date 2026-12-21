@@ -19,6 +19,7 @@ _CURATED_COMMANDS: tuple[tuple[str, str], ...] = (
     ("fork", "Create a copy of the conversation"),
     ("delete", "Delete a conversation by ID (alias: /rm)"),
     ("summarize", "Summarize the conversation"),
+    ("btw", "Ask a side question without saving it: /btw <question>"),
     ("replay", "Replay tool operations"),
     ("export", "Export conversation as HTML"),
     ("model", "Show or switch the current model"),

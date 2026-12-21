@@ -42,6 +42,9 @@ NON_TOOL_MODULES: frozenset[str] = frozenset(
         "shell_flags",
         "shell_heredoc",
         "shell_memory",
+        "shell_process",
+        "shell_selfkill",
+        "shell_syntax",
         "shell_validation",
     }
 )
@@ -77,6 +80,7 @@ BUILTIN_TOOLS: dict[str, BuiltinToolEntry] = {
         requires_tools=("read",),
     ),
     "ipython": BuiltinToolEntry("gptme.tools.python"),
+    "jobs": BuiltinToolEntry("gptme.tools.jobs"),
     "lessons": BuiltinToolEntry("gptme.tools.lessons"),
     "mcp": BuiltinToolEntry("gptme.tools.mcp"),
     "memory": BuiltinToolEntry("gptme.tools.memory"),
