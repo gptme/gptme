@@ -392,7 +392,14 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
 
   const getSelectedConversationSummary = useCallback(
     (selectedConversation: string): ConversationSummary => {
-      const conversation = allConversations.find((conv) => conv.id === selectedConversation);
+      // IDs are only unique per server: prefer the copy the route selects, so the
+      // title menu does not show another server's metadata (star, name).
+      const conversation =
+        (serverParam
+          ? allConversations.find(
+              (conv) => conv.id === selectedConversation && conv.serverId === serverParam
+            )
+          : undefined) ?? allConversations.find((conv) => conv.id === selectedConversation);
       if (conversation) return conversation;
 
       const storeConversation = conversations$.get(selectedConversation)?.get();
@@ -420,7 +427,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         readonly: false,
       };
     },
-    [allConversations]
+    [allConversations, serverParam]
   );
 
   // Immediately clear conversation state when no conversationId is provided

@@ -1,9 +1,9 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { act } from 'react';
 import { ConversationTitleBar } from '../ConversationTitleBar';
 import { setMenuBarTitleSlot } from '@/stores/menuBarTitleSlot';
-import { updateConversation } from '@/stores/conversations';
+import { conversations$, updateConversation } from '@/stores/conversations';
 import type { ConversationSummary } from '@/types/conversation';
 
 const mockGetChatConfig = jest.fn();
@@ -100,6 +100,51 @@ describe('ConversationTitleBar', () => {
       })
     );
     expect(mockUpdateChatConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not submit on an Enter that accepts an IME candidate', async () => {
+    const user = userEvent.setup();
+    render(<ConversationTitleBar conversation={conv()} onOpenInSplitView={jest.fn()} />);
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    const input = await screen.findByRole('textbox', { name: 'Conversation name' });
+    fireEvent.change(input, { target: { value: 'ロードマップ' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(input).toBeInTheDocument();
+    expect(mockGetChatConfig).not.toHaveBeenCalled();
+  });
+
+  it('shows the new name of an open chat on a secondary server', async () => {
+    const user = userEvent.setup();
+    const secondary = { ...mockApi, baseUrl: 'http://secondary' };
+    mockOwner = secondary;
+    mockGetChatConfig.mockResolvedValue({ chat: { name: 'Planning chat', model: 'm' } });
+    mockUpdateChatConfig.mockResolvedValue(undefined);
+    updateConversation('2026-12-17-chat', {
+      serverId: 'secondary',
+      data: {
+        id: '2026-12-17-chat',
+        name: 'Planning chat',
+        log: [],
+        logfile: '2026-12-17-chat',
+        branches: {},
+        workspace: '.',
+      },
+    });
+    render(
+      <ConversationTitleBar
+        conversation={conv({ serverId: 'secondary' })}
+        onOpenInSplitView={jest.fn()}
+      />
+    );
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    const input = await screen.findByRole('textbox', { name: 'Conversation name' });
+    await user.clear(input);
+    await user.type(input, 'Roadmap{Enter}');
+    await waitFor(() =>
+      expect(conversations$.get('2026-12-17-chat')?.data.name.peek()).toBe('Roadmap')
+    );
   });
 
   it('Escape cancels a rename without saving', async () => {

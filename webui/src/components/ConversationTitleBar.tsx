@@ -20,6 +20,7 @@ import { conversationsQueryKey } from '@/hooks/useConversationsInfiniteQuery';
 import { getClientForServer } from '@/stores/serverClients';
 import { conversations$, toAbsoluteIndex } from '@/stores/conversations';
 import { useMenuBarTitleSlot } from '@/stores/menuBarTitleSlot';
+import { serverRegistry$ } from '@/stores/servers';
 import { chatRoute } from '@/utils/routes';
 import type { ConversationSummary } from '@/types/conversation';
 
@@ -93,8 +94,15 @@ export const ConversationTitleBar: FC<Props> = ({ conversation, serverId, onOpen
         ...config,
         chat: { ...config.chat, name: trimmed },
       });
+      // The store is keyed by bare ID, so update the loaded name only when the
+      // entry was loaded from the owning server. A secondary server's open chat
+      // must show its new name too: the loaded name outranks the refreshed list.
       const entry = conversations$.get(conversation.id);
-      if (owner === api && entry?.data?.peek()) entry.data.name.set(trimmed);
+      const activeId = serverRegistry$.activeServerId.peek();
+      const entryOwner = entry?.serverId?.peek() ?? activeId;
+      if (entry?.data?.peek() && entryOwner === (owned.serverId ?? activeId)) {
+        entry.data.name.set(trimmed);
+      }
       await invalidateList();
       toast.success('Conversation renamed');
     } catch {
@@ -151,7 +159,8 @@ export const ConversationTitleBar: FC<Props> = ({ conversation, serverId, onOpen
           onChange={(e) => setRenameValue(e.target.value)}
           onBlur={() => void submitRename()}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') void submitRename();
+            // Enter that accepts an IME candidate is not a submit.
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) void submitRename();
             if (e.key === 'Escape') {
               committedRef.current = true;
               setRenaming(false);
