@@ -14,6 +14,9 @@ const SETTLED_FRAMES = 8;
 const MAX_FRAMES = 120;
 // Input that means the reader is moving the view themselves.
 const USER_INPUT_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+// The app moving the view on purpose (e.g. "Back to conversation"). The target
+// is unknown until the jump lands, so the held place must not be put back over it.
+const JUMP_EVENT = 'gptme:jump-to-message';
 
 /** The box of the first rendered character at or after `offset`, if any. */
 function charRect(node: Text, offset: number): DOMRect | undefined {
@@ -169,6 +172,14 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
         scrollTop = container.scrollTop;
       };
 
+      // The app is about to move the view itself, and may change the width in the
+      // same breath. Forget the held place so the move lands where it is aimed.
+      const onJump = () => {
+        release();
+        anchor = null;
+        atBottom = false;
+      };
+
       const settle = () => {
         if (anchorLost()) {
           release();
@@ -229,6 +240,7 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
       USER_INPUT_EVENTS.forEach((type) =>
         pane.addEventListener(type, release, { capture: true, passive: true })
       );
+      window.addEventListener(JUMP_EVENT, onJump);
       resizeObserver.observe(container);
       heightObserver.observe(list, { attributeFilter: ['style'] });
 
@@ -237,6 +249,7 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
         resizeObserver.disconnect();
         heightObserver.disconnect();
         container.removeEventListener('scroll', onScroll);
+        window.removeEventListener(JUMP_EVENT, onJump);
         USER_INPUT_EVENTS.forEach((type) =>
           pane.removeEventListener(type, release, { capture: true })
         );

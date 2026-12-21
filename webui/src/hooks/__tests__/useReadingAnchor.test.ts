@@ -142,6 +142,24 @@ describe('useReadingAnchor', () => {
     expect(layout.scrollTop).toBe(1100);
   });
 
+  it('lets the app jump away from the bottom while the width changes', () => {
+    // "Back to conversation" closes the side panel and asks the list to jump.
+    // The reader was at the bottom; the held place must not pull the jump back.
+    const { layout, scrollTo, resize } = setup();
+    scrollTo(900);
+
+    window.dispatchEvent(
+      new CustomEvent('gptme:jump-to-message', {
+        detail: { conversationId: 'c', messageIndex: 3 },
+      })
+    );
+    resize(600, 200);
+    scrollTo(0);
+    runFrames();
+
+    expect(layout.scrollTop).toBe(0);
+  });
+
   it('lets the reader take over while the layout is settling', () => {
     const { layout, container, scrollTo, resize } = setup();
     scrollTo(300);
