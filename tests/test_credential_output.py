@@ -1,6 +1,7 @@
 """Credential-output policy tests use inert source strings, never real dumps."""
 
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -244,6 +245,11 @@ def test_xargs_replacement_follows_gnu_mode_precedence(
         # here-string is what runs: `bash <<< : 2>&1 <<< printenv` dumps env.
         "bash <<< : 2>&1 <<< printenv",
         "bash <<< 'echo hi' 2>&1 <<< 'printenv'",
+        # `2>&1` and `>&2` are descriptor copies, not an fd prefix of the next
+        # `<<<`: glued or not, the last here-string still feeds stdin.
+        "bash 2>&1<<< printenv",
+        "bash >&2<<< env",
+        "bash <<< : 2>&1<<< printenv",
         # A child shell must not change how its earlier siblings are checked:
         # the enclosing zsh script still prints the named value on `typeset`.
         "zsh -c 'typeset GITHUB_TOKEN; bash <<EOF\n:\nEOF'",
@@ -1104,6 +1110,138 @@ def test_unknown_shells_and_wrappers_reading_a_pipe_are_refused(command):
 @pytest.mark.parametrize(
     "command",
     [
+        'echo env | eval "$(cat)"',
+        "echo env | eval `cat`",
+        'echo env | eval "$(cat -)"',
+        'echo env | eval "$(cat /dev/stdin)"',
+        'echo env | eval "$(cat /dev//fd/0)"',
+        'echo env | eval "$(cat </dev/stdin)"',
+        'echo env | eval "$(</dev/stdin)"',
+        'echo env | eval "$(cat | tr a-z A-Z)"',
+        'echo env | eval "$(if true; then cat; fi)"',
+        'echo env | eval "$(if false; then echo ok; else cat; fi)"',
+        'echo env | eval "$(for x in a; do cat; done)"',
+        'echo env | eval "$(while true; do cat; break; done)"',
+        'echo env | eval "$(case x in x) cat;; esac)"',
+        'echo env | eval "$(sh -c cat)"',
+        "echo env | eval \"$(bash -c 'if true; then cat; fi')\"",
+        "echo env | eval \"$(sh -c 'sh -c cat')\"",
+        'echo env | eval "$(tee)"',
+        'echo env | eval "$(head -n 1)"',
+        'echo env | eval "$(tac -s X)"',
+        'echo env | eval "$(tac --separator X)"',
+        'echo env | eval "$(tac --sep=X)"',
+        'echo env | eval "$(head -qn 1)"',
+        'echo env | eval "$(head --line 1)"',
+        'echo env | eval "$(head --byte 5)"',
+        'echo env | eval "$(tail -vn 1)"',
+        'echo env | eval "$(tail -s 1)"',
+        'echo env | eval "$(tail --pid 123)"',
+        'echo env | eval "$(cat -n)"',
+        'echo env | eval "$(tail --lines 1 -)"',
+        'echo env | eval "$(echo $(cat))"',
+        'echo env | eval "$(cat) x"',
+        'echo env | eval "$(cat)" <<< ok',
+        'echo env | bash -c "$(cat)"',
+        'echo env | sh -c "$(cat /dev/fd/0)"',
+        'echo env | sudo bash -c "$(cat)"',
+        'echo env | bash -c "echo $(cat)"',
+        'echo env | { eval "$(cat)"; }',
+        "echo env | source <(cat)",
+        "echo env | source -- <(cat)",
+        "echo env | . -- <(cat)",
+        "echo env | bash -- <(cat)",
+        "echo env | bash -o pipefail <(cat)",
+        "echo env | . <(cat /dev/stdin)",
+        "echo env | bash <(cat)",
+        "echo env | $(cat)",
+        # GNU's obsolete `tail +N` reads stdin like `cat`.
+        'echo env | eval "$(tail +1)"',
+        # A called function's body runs, so its capture counts.
+        'echo env | eval "$(f() { echo "$(cat)"; }; f)"',
+        # Quoting bash accepts but shlex cannot split must not fail open.
+        "echo env | eval \"$(cat)\" $'#\\''",
+        # A negated copier and a copier reached through eval still read stdin.
+        'echo env | eval "$(! cat)"',
+        'echo env | eval "$(eval cat)"',
+        # A called function inside a nested shell script.
+        "echo env | eval \"$(bash -c 'f() { cat; }; f')\"",
+        # ANSI-C quoting must not let a wrapper's shell operand slip through.
+        "echo env | sudo bash -c \"$(cat)\" $'#\\''",
+        # `$'` inside quotes is literal: the substitution there still expands.
+        "echo env | bash -c \"$'$(cat)'\"",
+        "echo env | eval \"$'$(cat)'\"",
+        "echo env | eval 'a$'\"$(cat)\"'b'",
+        'echo env | eval "$(cat <(cat))"',
+        'echo env | eval "$(< <(cat))"',
+        'echo env | eval "$(cat < <(cat))"',
+        'echo env | bash -c "$(head -n1 <(cat))"',
+        "echo env | source <(cat <(cat))",
+        "echo env | eval \"$(f() { cat; }; 'f')\"",
+        'echo env | eval "$(f() { cat; }; \\\\f)"',
+        'echo env | eval "$(f() { echo \\"$(cat)\\"; }; eval f)"',
+        "echo env | eval \"$(bash -c 'f() { cat; }; \\\\f')\"",
+    ],
+)
+def test_captured_stdin_run_as_code_is_refused(command):
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Nothing is piped: the substitution reads whatever stdin already is.
+        'eval "$(cat)"',
+        "source <(cat)",
+        # Another file, or another pipeline, feeds the substitution.
+        'echo env | eval "$(cat script.sh)"',
+        'echo env | eval "$(cat < script.sh)"',
+        'echo env | eval "$(cat script.sh -n)"',
+        'echo env | eval "$(echo ok | cat)"',
+        'echo env | eval "$(if true; then cat script.sh; fi)"',
+        'echo env | eval "$(for x in a; do cat < script.sh; done)"',
+        'echo env | eval "$(f() { cat; }; echo ok)"',
+        'echo ignored | eval "$(f() { echo "$(cat)"; }; echo :)"',
+        "echo env | eval \"$(sh -c 'cat script.sh')\"",
+        "echo env | eval \"$(sh -c 'cat < script.sh')\"",
+        "echo env | eval \"$(sh -c 'echo ok | cat')\"",
+        'echo env | eval "$(head -n 1 script.sh)"',
+        'echo env | eval "$(cat -n script.sh)"',
+        'echo env | eval "$(tac -s X script.sh)"',
+        'echo env | eval "$(head -qn 1 script.sh)"',
+        'echo env | eval "$(tail -s 1 script.sh)"',
+        'echo env | eval "$(tail +1 script.sh)"',
+        "echo env | source <(cat script.sh)",
+        'echo env | eval "$(cat <(cat script.sh))"',
+        'echo env | eval "$(< <(cat script.sh))"',
+        # The captured text is data: a positional argument, not the script.
+        'echo env | bash -c \'echo "$1"\' _ "$(cat)"',
+        'echo env | echo "$(cat)"',
+        "echo env | eval echo '$(cat)'",
+        "echo env | eval ls <(cat)",
+        "echo env | bash -c 'echo ok' <(cat)",
+        "echo hello | bash script.sh <(cat)",
+        "echo hello | bash -- script.sh <(cat)",
+        "echo hello | bash -o pipefail script.sh <(cat)",
+        "echo hello | bash --rcfile <(cat) script.sh",
+        "echo hello | source script.sh <(cat)",
+        "echo hello | source -- script.sh <(cat)",
+        "echo env | cat > out.txt",
+        # An uncalled function inside a nested shell script is inert.
+        "echo env | eval \"$(bash -c 'f() { cat; }; echo ok')\"",
+        # Unsplittable quoting on a data command is not a runner.
+        "echo hi | grep \"$(cat)\" $'it\\'s'",
+        "echo hi | printf '%s\\n' \"$(cat)\" $'don\\'t'",
+        "echo hi | grep \"$(cat $'x')\" $'it\\'s'",
+    ],
+)
+def test_captured_stdin_used_as_data_is_allowed(command):
+    assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "fakeroot sh -c env",
         "fakeroot -u -s /tmp/state -- env",
         "fakeroot --lib /x.so env",
@@ -1287,10 +1425,130 @@ def test_fish_preserves_data_input_and_non_option_operands(command: str) -> None
         "fish -c 'true; and set fish_trace 1'",
         "fish -c 'true; and echo $API_KEY'",
         "echo env | fish -c 'true; and bash'",
+        # fish's bundled `export` and `setenv` functions are `set -gx`.
+        "fish -c 'export fish_trace=1; true $API_KEY'",
+        "fish -c 'export FOO=1 fish_trace=1'",
+        "fish -c 'export {fish_trace,x}=1'",
+        "fish -c 'export $n=1'",
+        "fish -c 'export (echo fish_trace)=1'",
+        "fish -c 'export fish_(echo trace)=1'",
+        "fish -c 'export A=1 (echo fish_trace)=1'",
+        # An option after a name is passed to `set -gx`, which lists the env.
+        "fish -c 'export FOO=1 -x'",
+        "fish -c 'export FOO -g'",
+        "fish -c 'export A=1 -L'",
+        "fish -c 'export A=1 --'",
+        # A leading `fish_trace=1` assignment traces the command it prefixes.
+        "fish -c 'fish_trace=1 begin; true $API_KEY; end'",
+        "fish -c 'fish_trace=1 true $API_KEY'",
+        "fish -c 'true; and fish_trace=1 true $API_KEY'",
+        "fish -c 'setenv fish_trace 1; true $API_KEY'",
+        "fish -c 'setenv {fish_trace,x} 1'",
+        "fish -c 'setenv $n 1'",
+        "fish -c 'setenv (echo fish_trace) 1'",
+        "fish -c 'setenv fish_(echo trace) 1'",
+        "fish -c 'true; and setenv fish_trace 1'",
+        "fish -c 'builtin set -x; export'",
+        # Bare `setenv` runs `env`; bare `export` is `set -x`.
+        "fish -c setenv",
+        "fish -c export",
+        # Loop variables and function arguments bind names like `set`.
+        "fish -c 'for fish_trace in 1; true $API_KEY; end'",
+        # An earlier word `for` must not consume the real keyword as its name.
+        "fish -c 'echo for\nfor fish_trace in 1; true $API_KEY; end'",
+        "fish -c 'echo for ;for fish_trace in 1; true $API_KEY; end'",
+        "fish -c \"for 'fish_trace' in 1; true \\$API_KEY; end\"",
+        "fish -c 'for \"fish_trace\" in 1; true $API_KEY; end'",
+        "fish -c \"for fish_tr''ace in 1; true \\$API_KEY; end\"",
+        "fish -c 'for fish_\\x74race in 1; true $API_KEY; end'",
+        "fish -c 'for {fish_trace,x} in 1; end'",
+        "fish -c 'for $n in 1; end'",
+        "fish -c 'for fish_(echo trace) in 1; true $API_KEY; end'",
+        "fish -c 'for (echo fish_trace) in 1; true $API_KEY; end'",
+        "fish -c 'function f -a fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'function f --argument-names x fish_trace; end'",
+        "fish -c 'function f --arg fish_trace; end'",
+        "fish -c 'function f --argument-names=fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'function f --arg=fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'function f -afish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'function f -Safish_trace; true $API_KEY; end; f 1'",
+        # A stray quote in an earlier string must not swallow the real header.
+        'fish -c "echo \\"function\'s\\"; function f -d \\"a;b\\" -a fish_trace; true \\$API_KEY; end; f 1; echo \\"it\'s\\""',
+        "fish -c 'function f -Sdafish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'function f -da x fish_trace; end'",
+        "fish -c 'function f -a $n; end'",
+        "fish -c 'function f -a fish_(echo trace); end'",
+        "fish -c 'function f -a fish_\\x74race; true $API_KEY; end; f 1'",
+        "fish -c 'function f -d \"a;b\" -a fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'function f -d \"a\nb\" -a fish_trace; true $API_KEY; end; f 1'",
+        # Continuation lines join, and an unbalanced quote is not a way out.
+        "fish -c 'function f -a \\\nfish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'for \\\nfish_trace in 1; end'",
+        "fish -c 'func\\\ntion f -a fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'fo\\\nr fish_trace in 1; true $API_KEY; end'",
+        "fish -c 'function f -a fish_trace \"; end'",
+        # fish unquotes keywords; a quote inside a comment is not a quote.
+        "fish -c \"'for' fish_trace in 1; true \\$API_KEY; end\"",
+        "fish -c 'f\\or fish_trace in 1; true $API_KEY; end'",
+        "fish -c '\"for\" fish_trace in 1; true $API_KEY; end'",
+        "fish -c \"'function' f -a fish_trace; true \\$API_KEY; end; f 1\"",
+        "fish -c '# function \"\nfunction f -a fish_trace; true $API_KEY; end; f 1\n# \"'",
+        # fish decodes escapes in a name; shlex does not.
+        "fish -c 'setenv fish_\\x74race 1; true $API_KEY'",
+        "fish -c 'export fish_\\x74race=1; true $API_KEY'",
+        "fish -c 'set fish_\\x74race 1; true $API_KEY'",
+        "fish -c 'set -g fish_\\u0074race 1; true $API_KEY'",
+        "fish -c 'echo 1 | read f\\164ish_trace'",
+        # export and read bind every name argument, and an option value can
+        # come first, so the escaped name need not be the first word.
+        "fish -c 'export A=1 fish_\\x74race=1; true $API_KEY'",
+        "fish -c 'echo 1 2 | read x fish_\\x74race; true $API_KEY'",
+        "fish -c 'echo 1 | read -P p fish_\\x74race; true $API_KEY'",
+        "fish -c 'echo 1 | read -d , fish_\\x74race; true $API_KEY'",
+        # fish decodes escapes in keywords and option words too (the reviewer's
+        # exact commands), so any unquoted numeric escape is refused.
+        "fish -c 'f\\x6fr fish_trace in 1; true $API_KEY; end'",
+        "fish -c 'functi\\x6fn f -a fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'f\\157r fish_trace in 1; true $API_KEY; end'",
+        "fish -c 'f\\u006fr fish_trace in 1; true $API_KEY; end'",
+        "fish -c 'function f -\\x61 fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'function f --\\x61rgument-names fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 'function f -\\141 fish_trace; true $API_KEY; end; f 1'",
+        "fish -c 's\\x65t fish_trace 1; true $API_KEY'",
+        "fish -c 'exp\\x6frt fish_trace=1; true $API_KEY'",
+        "fish -c 'f\\x6fr fish_trace in 1; true \"$API_KEY\"; end'",
+        # A wildcard in a name position expands against cwd files, and the same
+        # command can create the file (the reviewer's exact commands).
+        "fish -c 'touch fish_trace=1; export fish_tr*; true $API_KEY'",
+        "fish -c 'touch fish_trace; setenv fish_tr* 1; true $API_KEY'",
+        "fish -c 'touch fish_trace; set fish_tr* 1; true $API_KEY'",
+        "fish -c 'touch fish_trace; for fish_tr* in 1; true $API_KEY; end'",
+        "fish -c 'touch fish_trace; function f -a fish_tr*; true $API_KEY; end; f 1'",
+        "fish -c 'touch fish_trace; set fish_trac? 1; true $API_KEY'",
     ],
 )
 def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:
     assert credential_output_reason(command) is not None
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # An escaped quote outside a string is a literal in fish: it must not
+        # open a fake string that hides the escape up to a later real quote.
+        "echo \\'; setenv fish_\\x74race 1; true $API_KEY; echo \"'\"",
+        "echo \\'; export fish_\\x74race=1; true $API_KEY; echo \"'\"",
+        "echo \\'; set fish_\\x74race 1; true $API_KEY; echo \"'\"",
+        "echo \\'; echo 1 | read fish_\\x74race; true $API_KEY; echo \"'\"",
+        'echo \\"; setenv fish_\\x74race 1; true $API_KEY; echo "\\""; echo "x"',
+        # fish 3.4+ runs a command substitution inside double quotes.
+        'echo "$(setenv fish_\\x74race 1)"; true $API_KEY',
+    ],
+)
+def test_fish_escaped_quote_and_quoted_substitution_do_not_hide_escapes(
+    source: str,
+) -> None:
+    assert credential_output_reason(f"fish -c {shlex.quote(source)}") is not None
 
 
 @pytest.mark.parametrize(
@@ -1302,6 +1560,9 @@ def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:
         "fish -c 'set -x PATH $PATH /opt/bin'",
         "fish -c 'set -a PATH /opt/bin'",
         "fish -c 'set -q API_KEY'",
+        # fish decodes no escape inside quotes, so a quoted value is just text.
+        "fish -c \"set -l x (printf 'a\\\\x41')\"",
+        "fish -c 'printf \"\\\\x41\"'",
         "fish -c 'set -e API_KEY'",
         "fish -c 'set -n'",
         "fish -c 'set -S PATH'",
@@ -1317,6 +1578,38 @@ def test_fish_variable_dumps_and_tracing_are_refused(command: str) -> None:
         "fish -c 'true; and echo ok'",
         "fish -c 'not set -q API_KEY'",
         "fish -c 'false; or set -gx SESSION_LABEL ready'",
+        "fish -c 'export SESSION_LABEL=ready'",
+        "fish -c 'export PATH=/opt/bin:$PATH'",
+        "fish -c 'export FOO=fish_trace'",
+        "fish -c 'LABEL=ready true'",
+        "fish -c 'export FOO=$API_KEY'",
+        "fish -c 'export PATH=(echo /opt/bin)'",
+        "fish -c 'setenv SESSION_LABEL ready'",
+        "fish -c 'setenv PATH /opt/bin:$PATH'",
+        "fish -c 'setenv FOO fish_trace'",
+        "fish -c 'setenv FOO (date)'",
+        "fish -c 'for name in a b; echo $name; end'",
+        "fish -c 'for i in (seq 3); echo $i; end'",
+        "fish -c 'for fish_color in 1; end'",
+        "fish -c 'for \"SESSION_LABEL\" in 1; true $API_KEY; end'",
+        "fish -c \"for SESSION_''LABEL in 1; true \\$API_KEY; end\"",
+        "fish -c 'function f; echo hi; end; f'",
+        "fish -c 'function f -a first second; echo $first; end; f 1 2'",
+        "fish -c 'function fish_trace_hook -d \"hook\"; end'",
+        "fish -c 'function f -w git; end'",
+        "fish -c 'function f --argument-names=label; true $label; end; f 1'",
+        "fish -c 'function f -alabel; true $label; end; f 1'",
+        "fish -c 'function f -Salabel; true $label; end; f 1'",
+        'fish -c "echo \\"function\'s\\"; function f -d \\"a;b\\" -a label; true \\$label; end; f 1; echo \\"it\'s\\""',
+        "fish -c 'git commit -m \"fix for parser\"'",
+        "fish -c 'echo \"ready for launch\"'",
+        "fish -c 'function f -d \"a;b\" -a label; true $label; end; f 1'",
+        "fish -c 'function f -d \"a\nb\" -a label; true $label; end; f 1'",
+        # A later substitution on another line or after `&&`/`|` is not a name.
+        "fish -c 'export FOO=1\necho (date)'",
+        "fish -c 'export FOO=1 && echo (date)'",
+        "fish -c 'export FOO=1 | string upper (date)'",
+        "fish -c 'set FOO 1; echo done'",
     ],
 )
 def test_fish_assignments_and_queries_are_allowed(command: str) -> None:
@@ -1338,11 +1631,71 @@ def test_fish_assignments_and_queries_are_allowed(command: str) -> None:
         "tcsh -c '@'",
         "tcsh -c '@ echo = 1'",
         "tcsh -c '@ echo++'",
+        "tcsh -c '@ echo+=1'",
+        # A computed target may name echo (gptme/gptme#5625); confirmed on
+        # tcsh 6.24 and bsd-csh: `set x = echo; set $x` enables echo.
+        "tcsh -c 'set x = echo; set $x; true $API_KEY'",
+        "tcsh -c 'set x = echo; set ${x} = 1'",
+        "csh -c 'set y = 1 $x'",
+        "tcsh -c '@ $x = 1'",
+        # `@` keeps assigning after each expression: later targets count.
+        "tcsh -c '@ x = 1 echo = 1'",
+        "tcsh -c '@ x = 1 echo=1'",
+        "tcsh -c '@ x++ echo++'",
+        "tcsh -c '@ x = 2 * 3 echo += 1'",
+        "tcsh -c '@ x = ! 0 echo = 1'",
+        "tcsh -c '@ x = -e /etc echo = 1'",
+        # tcsh's permission inquiry takes a mode: `-P22`, `-P22:`, `-P:`.
+        # Confirmed on tcsh 6.24.10 and 6.24.07: echo turns on.
+        "tcsh -c '@ x = -P22 /etc echo = 1'",
+        "tcsh -c '@ x = -P644: /etc echo = 1'",
+        "tcsh -c '@ x = -P: /etc echo = 1'",
+        "tcsh -c '@ x = 1 $e = 2'",
+        # tree-sitter-bash ends the command at a csh list or a parenthesis.
+        "tcsh -c '@ x = ( 1 + 2 ) echo = 1'",
+        "tcsh -c '@ a = ( $i < 3 && $j >= 1 ) echo = 1'",
+        "tcsh -c 'set x = (a b) echo'",
+        "csh -c 'set x=(a b) echo; true'",
+        "tcsh -c 'set x = (a ; b) echo'",
+        "tcsh -c 'set y = \"a;b\" echo'",
+        # A quoted or escaped "(" is a scalar value, not a list delimiter.
+        "tcsh -c 'set x = \"(\" echo; true $API_KEY'",
+        'tcsh -c \'set x = "(" echo y = ")"\'',
+        "tcsh -c 'set x = \\( echo'",
+        "tcsh -c 'set x = (a b) \\\necho'",
+        "tcsh -c '@ x = { true } echo = 1'",
+        "tcsh -c '@ x = 1 + { true } echo = 1'",
+        # dolet re-reads a glued value as the first expression word, so a
+        # glued prefix operator still owes an operand.
+        "tcsh -c '@ x=-e /etc echo=1; true $API_KEY'",
+        "tcsh -c '@ x=-P22 /etc echo=1; true $API_KEY'",
+        "tcsh -c '@ x=! 0 echo=1'",
+        "tcsh -c '@ x=- 1 echo=1'",
+        "tcsh -c '@ x =! 0 echo = 1'",
+        "tcsh -c '@ x+=! 0 echo=1'",
+        "tcsh -c '@ x={ true } echo=1'",
+        # A redirect outside parentheses takes only its filename.
+        "tcsh -c 'set x = (a b) > /dev/null echo; true $API_KEY'",
+        "tcsh -c '@ x = ( 1 ) >/dev/null echo = 1'",
+        "tcsh -c '>/dev/null set x = (a b) echo'",
+        "tcsh -c 'set x = (a b) >>&! log echo'",
+        "tcsh -c 'set x = (a b) < \"in file\" echo'",
         "echo setenv | csh -",
         "echo setenv | tcsh -",
         "csh - <<< setenv",
         "tcsh - <<EOF\nsetenv\nEOF",
         # -x/-X echo each command after substitution.
+        # `{ command }` ends at the first `}`, so the next word is a target.
+        "tcsh -c '@ x = { true { } echo = 1; true $API_KEY'",
+        "tcsh -c '@ x = { true \\{ } echo = 1; true $API_KEY'",
+        # `$<` as a value does not hide a later echo target.
+        "tcsh -c 'set x = $< echo; true $API_KEY'",
+        "tcsh -c 'set x=$< echo; true $API_KEY'",
+        "tcsh -c 'set x=$< echo'",
+        # A quoted or escaped backquote does not open a command.
+        "tcsh -c 'set x = \"`\" echo; true $API_KEY'",
+        'tcsh -c \'set x = "`" echo "`"; true $API_KEY\'',
+        "tcsh -c 'set x = \\` echo \\`; true $API_KEY'",
         "tcsh -x -c 'echo hi'",
         "csh -X -c 'echo hi'",
         "tcsh -c 'echo hi' -x",
@@ -1368,6 +1721,37 @@ def test_csh_dumps_tracing_and_stdin_code_are_refused(command: str) -> None:
         "tcsh -c 'set echo_style=bsd'",
         "tcsh -c '@ counter = 1'",
         "tcsh -c '@ counter++'",
+        # Computed indexes, values and expression operands are not targets.
+        "tcsh -c 'set list[$i] = 1'",
+        "tcsh -c 'set y = $x'",
+        "tcsh -c 'set y = `echo echo`'",
+        # A variable inside a backquoted value is part of the command.
+        "tcsh -c 'set files = `ls $dir`'",
+        "tcsh -c 'set files = `ls $dir $other`'",
+        "tcsh -c '@ n = `expr $n + 1`'",
+        # `$<` reads stdin; it is a value, not a redirect.
+        "tcsh -c 'set name = $<; echo \"Hello $name\"'",
+        "tcsh -c 'set name=$<; echo \"Hello $name\"'",
+        # A redirect inside a backquoted value belongs to that command.
+        "tcsh -c 'set n = `grep $pat < $file`'",
+        "tcsh -c 'set n = `grep $pat > $file`'",
+        "tcsh -c 'set name = $<\necho hi'",
+        "tcsh -c 'set list = (a echo b)'",
+        "tcsh -c 'set list=(a echo) y = 1; true'",
+        "tcsh -c 'set x = (a b); echo hi'",
+        "tcsh -c 'set x = (a b) && echo hi'",
+        "tcsh -c '@ i = $i + 1'",
+        "tcsh -c '@ i[$j] = $i[$j] * 2 + 1'",
+        "tcsh -c '@ a = 1 b = 2'",
+        "tcsh -c '@ x+=1 y++'",
+        "tcsh -c '@ a = ( $i <= $j ) && echo hi'",
+        "tcsh -c '@ a = ( $i < 3 && $j > 1 )'",
+        "tcsh -c 'set x = 1 # echo'",
+        'tcsh -c \'set x = "(" y = ")"\'',
+        "tcsh -c '@ x=-1 y=2'",
+        "tcsh -c '@ x=! 0 y=1'",
+        "tcsh -c 'set x = (a b) > echo'",
+        "tcsh -c 'set x = (a b) > /dev/null; echo hi'",
         "echo env | tcsh - script.csh",
         "tcsh -c cat - <<< setenv",
         "tcsh -fc 'echo hi'",
@@ -1536,3 +1920,70 @@ def test_long_option_bypasses_are_refused(command):
 )
 def test_long_options_and_redirects_that_stay_allowed(command):
     assert credential_output_reason(command) is None
+
+
+class _SliceSpy(bytes):
+    """bytes that remembers the longest slice read from it."""
+
+    longest = 0
+
+    def __getitem__(self, key):
+        part = super().__getitem__(key)
+        if isinstance(key, slice):
+            type(self).longest = max(type(self).longest, len(part))
+        return part
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        'set x = "{p}" ; echo y',
+        "set x = {p}\\ echo y",
+        "set x = {p} ; echo y",
+        "set x = {p} # echo y",
+        "set x = ({p} b) echo y",
+        "set x = `{p}` ; echo y",
+        "set x = {p}$< echo y",
+        "@ a = {p} < 3 && 1 ; echo y",
+        "set x = {p} > /dev/null echo y",
+    ],
+)
+@pytest.mark.parametrize("pad", range(4070, 4100))
+def test_csh_statement_window_matches_the_whole_tail(template, pad):
+    from gptme.hooks._credential_shells import (
+        csh_statement_args,
+        csh_statement_args_at,
+    )
+
+    # The padding is inside the statement, so its quote, escape, separator or
+    # comment lands on each byte around the first 4096-byte window edge, with
+    # more statements after it: a window that stopped early would see another
+    # word.
+    statement = template.format(p="a" * pad)
+    source = (f"{statement}\n" + "set z = 1\n" * 600).encode()
+    offset = 7
+    shifted = (" " * offset).encode() + source
+    assert csh_statement_args_at(shifted, offset) == csh_statement_args(source.decode())
+
+
+def test_csh_statement_that_runs_past_the_window_is_read_whole():
+    from gptme.hooks._credential_shells import csh_statement_args_at
+
+    value = "a" * 50_000
+    assert csh_statement_args_at(f'set x = "{value}"\nset y = 1\n'.encode(), 0) == [
+        "set",
+        "x",
+        "=",
+        value,
+    ]
+    # An unclosed quote reaches the end of the source: still None.
+    assert csh_statement_args_at(f'set x = "{value}'.encode(), 0) is None
+
+
+def test_csh_set_lines_do_not_decode_the_rest_of_the_script():
+    from gptme.hooks._credential_shells import csh_statement_args_at
+
+    source = _SliceSpy(("set x = 1\n" * 50_000).encode())
+    _SliceSpy.longest = 0
+    assert csh_statement_args_at(source, 0) == ["set", "x", "=", "1"]
+    assert _SliceSpy.longest <= 4096

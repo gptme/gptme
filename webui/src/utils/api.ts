@@ -23,6 +23,11 @@ import type { ConversationSummary, Message, ToolUse } from '@/types/conversation
 import type { PendingElicitation } from '@/stores/conversations';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
 import { isLocalUrl, withLocalAddressSpace } from '@/utils/addressSpace';
+import {
+  displayNameFromId,
+  generateConversationId,
+  rememberConversationIds,
+} from '@/utils/conversationId';
 import { emitServerApprovedTool } from '@/lib/hostAnalytics';
 import { type Observable } from '@legendapp/state';
 import { batch, observable } from '@legendapp/state';
@@ -460,6 +465,19 @@ export function getApiErrorPresentation(
   }
 
   return { title, description };
+}
+
+// Parse an error response body as JSON, returning null for non-JSON bodies
+// while propagating cancellation (AbortError) and other non-parse rejections.
+async function parseErrorJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch (error) {
+    if (error instanceof SyntaxError || (error instanceof Error && error.name === 'SyntaxError')) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 // Type guard for API error responses
@@ -1169,17 +1187,18 @@ export class ApiClient {
       })
     );
 
-    const data = await response.json();
-
     if (!response.ok) {
-      // Try to extract error message from response body
-      if (isApiErrorResponse(data)) {
-        const apiError = normalizeApiError(data, response.status);
+      // Try to extract error message from response body (may be non-JSON, e.g. proxy HTML)
+      const errorData = await parseErrorJson(response);
+      if (isApiErrorResponse(errorData)) {
+        const apiError = normalizeApiError(errorData, response.status);
         throw new ApiClientError(apiError.message, apiError.status, apiError);
       } else {
         throw new ApiClientError(`HTTP error! status: ${response.status}`, response.status);
       }
     }
+
+    const data = await response.json();
 
     // Check if the response is an error (for successful HTTP status but API error)
     if (isApiErrorResponse(data)) {
@@ -1995,9 +2014,11 @@ export class ApiClient {
       throw new ApiClientError('Not connected to API');
     }
     try {
-      return await this.fetchJson<ConversationSummary[]>(
+      const conversations = await this.fetchJson<ConversationSummary[]>(
         `${this.baseUrl}/api/v2/conversations?limit=${limit}&detail=${detail}`
       );
+      rememberConversationIds(conversations.map((conv) => conv.id));
+      return conversations;
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
         throw new ApiClientError('Request aborted', 499);
@@ -2015,9 +2036,11 @@ export class ApiClient {
       throw new ApiClientError('Not connected to API');
     }
     try {
-      return await this.fetchJson<ConversationSummary[]>(
+      const conversations = await this.fetchJson<ConversationSummary[]>(
         `${this.baseUrl}/api/v2/conversations?q=${encodeURIComponent(query)}&limit=${limit}&detail=${detail}`
       );
+      rememberConversationIds(conversations.map((conv) => conv.id));
+      return conversations;
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
         throw new ApiClientError('Request aborted', 499);
@@ -2059,6 +2082,7 @@ export class ApiClient {
           : [];
       const nextCursor = Array.isArray(response) ? undefined : (response.next_cursor ?? undefined);
 
+      rememberConversationIds(conversations.map((conv) => conv.id));
       return { conversations, nextCursor };
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
@@ -2415,8 +2439,7 @@ export class ApiClient {
     }
   ): Promise<string> {
     // Generate conversation ID immediately
-    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const conversationId = `chat-${timestamp}`;
+    const conversationId = generateConversationId();
 
     // Create user message (files will be added after upload)
     const message: Message = {
@@ -2433,7 +2456,7 @@ export class ApiClient {
       conversationId,
       {
         id: conversationId,
-        name: 'New conversation',
+        name: displayNameFromId(conversationId),
         log: [message],
         logfile: conversationId,
         branches: {},
@@ -2764,14 +2787,15 @@ export class ApiClient {
       withLocalAddressSpace(uploadUrl, { method: 'POST', headers, body: formData })
     );
 
-    const data = await response.json();
     if (!response.ok) {
-      if (isApiErrorResponse(data)) {
-        const apiError = normalizeApiError(data, response.status);
+      const errorData = await parseErrorJson(response);
+      if (isApiErrorResponse(errorData)) {
+        const apiError = normalizeApiError(errorData, response.status);
         throw new ApiClientError(apiError.message, apiError.status, apiError);
       }
       throw new ApiClientError(`Upload failed: ${response.status}`, response.status);
     }
+    const data = await response.json();
     return data;
   }
 
@@ -2809,15 +2833,16 @@ export class ApiClient {
         signal: options?.signal,
       })
     );
-    const data = await response.json();
     if (!response.ok) {
-      if (isApiErrorResponse(data)) {
-        const apiError = normalizeApiError(data, response.status);
+      const errorData = await parseErrorJson(response);
+      if (isApiErrorResponse(errorData)) {
+        const apiError = normalizeApiError(errorData, response.status);
         throw new ApiClientError(apiError.message, apiError.status, apiError);
       }
       throw new ApiClientError(`Transcription failed: ${response.status}`, response.status);
     }
 
+    const data = await response.json();
     return data as AudioTranscriptionResponse;
   }
 

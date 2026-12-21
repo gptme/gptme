@@ -1,7 +1,9 @@
 import '@testing-library/jest-dom';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { StepPanel, countLines } from '../StepPanel';
+import { StepPanel, countLines, previewLanguageForToolBlock } from '../StepPanel';
+import { buildStepRoles, groupMemberIndices } from '@/utils/stepGrouping';
+import type { Message } from '@/types/conversation';
 import { conversations$ } from '@/stores/conversations';
 import {
   openStepInPanel,
@@ -10,6 +12,7 @@ import {
   selectedStep$,
   selectedToolBlock$,
   stepGroupMembers$,
+  stepGroupResponses$,
 } from '@/stores/sidebar';
 
 jest.mock('../ChatMessage', () => ({
@@ -18,16 +21,19 @@ jest.mock('../ChatMessage', () => ({
     messageIndex,
     conversationId,
     serverId,
+    compact,
   }: {
     message$: { content: { get: () => string } };
     messageIndex: number;
     conversationId: string;
     serverId?: string;
+    compact?: boolean;
   }) => (
     <div
       data-testid={`msg-${messageIndex}`}
       data-conversation={conversationId}
       data-server={serverId}
+      data-compact={compact}
     >
       {message$.content.get()}
     </div>
@@ -39,6 +45,7 @@ describe('StepPanel', () => {
     selectedStep$.set(null);
     selectedToolBlock$.set(null);
     stepGroupMembers$.set({});
+    stepGroupResponses$.set({});
     conversations$.set(new Map());
   });
 
@@ -95,12 +102,72 @@ describe('StepPanel', () => {
     expect(writeText).toHaveBeenCalledWith(text);
   });
 
-  it('shows an empty state when nothing is selected', () => {
+  it('previews a saved HTML file instead of showing only its source (gptme/gptme#6581)', () => {
+    selectedToolBlock$.set({
+      conversationId: 'c1',
+      blockIndex: 0,
+      lang: 'save game_of_life.html',
+      text: '<h1>Life</h1>',
+    });
     render(<StepPanel conversationId="c1" />);
-    expect(screen.getByText(/Select a step/)).toBeInTheDocument();
+
+    expect(screen.getByRole('tab', { name: /preview/i })).toHaveAttribute('aria-selected', 'true');
+    const frame = screen.getByTitle('HTML Preview');
+    expect(frame.getAttribute('sandbox')).toBe('');
+    expect(frame.getAttribute('srcdoc')).toContain('<h1>Life</h1>');
   });
 
-  it('renders the selected group members at their window-relative log positions', () => {
+  it('resets to the Preview tab when switching to another previewable tool block', async () => {
+    const user = userEvent.setup({ skipHover: true });
+    selectedToolBlock$.set({
+      conversationId: 'c1',
+      messageIndex: 1,
+      blockIndex: -1,
+      lang: 'markdown',
+      text: '# First doc',
+    });
+    render(<StepPanel conversationId="c1" />);
+
+    await user.click(screen.getByRole('tab', { name: /code/i }));
+    expect(screen.getByRole('tab', { name: /code/i })).toHaveAttribute('aria-selected', 'true');
+
+    act(() => {
+      selectedToolBlock$.set({
+        conversationId: 'c1',
+        messageIndex: 1,
+        blockIndex: -1,
+        lang: 'markdown',
+        text: '# Second doc',
+      });
+    });
+
+    expect(screen.getByRole('tab', { name: /preview/i })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: /code/i })).toHaveAttribute('aria-selected', 'false');
+  });
+
+  it.each([
+    ['save report.md', 'md'],
+    ['save page.HTML', 'HTML'],
+    ['markdown', 'markdown'],
+    ['html', 'html'],
+    ['patch page.html', null],
+    ['append notes.md', null],
+    ['save script.py', null],
+    ['result', null],
+    ['tool-call read', null],
+  ])('previewLanguageForToolBlock(%j) is %j', (lang, expected) => {
+    expect(previewLanguageForToolBlock(lang)).toBe(expected);
+  });
+
+  it('shows an empty state when nothing is selected', () => {
+    render(<StepPanel conversationId="c1" />);
+    expect(screen.getByText(/Select a turn/)).toBeInTheDocument();
+  });
+
+  it('includes the final reply and jumps back with an absolute index', async () => {
+    const user = userEvent.setup();
+    const jump = jest.fn();
+    window.addEventListener('gptme:jump-to-message', jump);
     conversations$.set('c1', {
       data: {
         id: 'c1',
@@ -114,11 +181,53 @@ describe('StepPanel', () => {
       logOffset: 10,
     } as never);
     stepGroupMembers$['c1'].set({ 11: [11, 12] });
+    stepGroupResponses$['c1'].set({ 11: 13 });
     selectedStep$.set({ conversationId: 'c1', groupId: 11 });
     render(<StepPanel conversationId="c1" />);
     expect(screen.getByTestId('msg-11')).toHaveTextContent('step A');
     expect(screen.getByTestId('msg-12')).toHaveTextContent('result A');
-    expect(screen.queryByTestId('msg-13')).not.toBeInTheDocument();
+    expect(screen.getByTestId('msg-13')).toHaveTextContent('final');
+    expect(screen.getByTestId('msg-11')).toHaveAttribute('data-compact', 'true');
+    expect(screen.getByTestId('turn-details-scroll')).toHaveClass('min-h-0', 'overflow-y-auto');
+    await user.click(screen.getByRole('button', { name: 'Back to conversation' }));
+    expect((jump.mock.calls[0][0] as CustomEvent).detail).toEqual({
+      conversationId: 'c1',
+      messageIndex: 13,
+    });
+    window.removeEventListener('gptme:jump-to-message', jump);
+  });
+
+  it.each([
+    [
+      { role: 'user', content: 'how do I init a git repo?' },
+      { role: 'assistant', content: 'Run:\n\n```shell\ngit init\n```\n\nThen add a README.' },
+      { role: 'system', content: '# Relevant Lessons\n## Git Workflow' },
+    ],
+    [
+      { role: 'user', content: 'write a fibonacci function' },
+      { role: 'assistant', content: 'Here is a fibonacci function:\n```python\ndef fib(n)...```' },
+      { role: 'system', content: 'Executed code block.\nfib(10) = 55' },
+      { role: 'system', content: '# Relevant Lessons\n## Git Workflow' },
+    ],
+  ])('keeps replies before their trailing hooks in transcript order (%j)', (...log) => {
+    // Feed the real grouping output to the panel, including absolute indices.
+    const offset = 10;
+    const roles = buildStepRoles(log as Message[], () => false, offset);
+    const groups = groupMemberIndices(roles);
+    const responses: Record<number, number> = {};
+    for (const role of roles.values()) {
+      if (role.type === 'group-start' && role.responseIndex !== undefined) {
+        responses[role.groupId] = role.responseIndex;
+      }
+    }
+    conversations$.set('c1', { data: { id: 'c1', log }, logOffset: offset } as never);
+    stepGroupMembers$['c1'].set(groups);
+    stepGroupResponses$['c1'].set(responses);
+    openStepInPanel('c1', Number(Object.keys(groups)[0]));
+    render(<StepPanel conversationId="c1" />);
+    const messages = screen.getAllByTestId(/^msg-/);
+    expect(messages.map((node) => node.textContent)).toEqual(log.slice(1).map((m) => m.content));
+    expect(stepGroupMembers$['c1'].peek()).toEqual(groups);
   });
 
   it('follows the clicked split-pane conversation and its server, not the layout conversation', () => {

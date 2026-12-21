@@ -8,6 +8,7 @@ import pytest
 from gptme.cli.onboard import (
     _detect_providers,
     _get_default_model,
+    _select_provider,
     _show_provider_status,
     _test_provider,
 )
@@ -100,7 +101,7 @@ class TestDetectProviders:
                 assert "model:" in preview
 
     @patch(
-        "gptme.cli.onboard.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("openai-subscription", "oauth")],
     )
     def test_detect_with_oauth(self, _mock_providers):
@@ -111,7 +112,7 @@ class TestDetectProviders:
         assert providers["openai-subscription"] == (True, "oauth")
 
     @patch(
-        "gptme.cli.onboard.list_available_providers",
+        "gptme.llm.list_available_providers",
         side_effect=ValueError("malformed credentials"),
     )
     def test_detect_preserves_env_fallback_when_oauth_lookup_fails(
@@ -131,7 +132,7 @@ class TestDetectProviders:
         assert providers["openai"][0]
 
     @patch(
-        "gptme.cli.onboard.list_available_providers",
+        "gptme.llm.list_available_providers",
         side_effect=OSError("permission denied"),
     )
     def test_oauth_lookup_failure_logs_warning(self, _mock_providers, caplog):
@@ -149,7 +150,7 @@ class TestDetectProviders:
         assert "gptme auth" in messages
 
     @patch(
-        "gptme.cli.onboard.list_available_providers",
+        "gptme.llm.list_available_providers",
         side_effect=RuntimeError("token file corrupted"),
     )
     def test_unexpected_oauth_lookup_error_propagates(self, _mock_providers):
@@ -181,7 +182,7 @@ class TestTestProvider:
                 assert "No API key found" in error
 
     @patch(
-        "gptme.cli.onboard.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("openai-subscription", "oauth")],
     )
     def test_oauth_credentials_found(self, _mock_providers):
@@ -191,7 +192,7 @@ class TestTestProvider:
         assert is_valid
         assert "OAuth credentials found" in message
 
-    @patch("gptme.cli.onboard.list_available_providers", return_value=[])
+    @patch("gptme.llm.list_available_providers", return_value=[])
     def test_oauth_credentials_missing(self, _mock_providers):
         """Missing subscription credentials give the provider-specific auth command."""
         is_valid, message = _test_provider("openai-subscription")
@@ -200,7 +201,7 @@ class TestTestProvider:
         assert message == "Not authenticated (run gptme auth openai-subscription)"
 
     @patch(
-        "gptme.cli.onboard.list_available_providers",
+        "gptme.llm.list_available_providers",
         side_effect=ValueError("malformed credentials"),
     )
     def test_oauth_lookup_failure_in_test_provider(self, _mock_providers, caplog):
@@ -219,7 +220,7 @@ class TestTestProvider:
         assert "gptme auth openai-subscription" in messages
 
     @patch(
-        "gptme.cli.onboard.list_available_providers",
+        "gptme.llm.list_available_providers",
         side_effect=RuntimeError("token file corrupted"),
     )
     def test_unexpected_oauth_error_in_test_provider_propagates(self, _mock_providers):
@@ -335,3 +336,20 @@ class TestModelValidation:
     def test_leading_slash_rejected(self):
         """/gpt-4o (no provider) must be rejected."""
         assert not self._is_valid_model("/gpt-4o")
+
+
+class TestSelectProvider:
+    """Test _select_provider's prompt handling and recommended-model display."""
+
+    def test_no_available_providers_returns_none(self):
+        """Nothing has a key: no prompt, no selection."""
+        assert _select_provider({}) is None
+
+    def test_number_choice_returns_provider(self, capsys):
+        """A numeric answer maps back to the listed provider name."""
+        with patch("gptme.cli.onboard.Prompt.ask", return_value="1"):
+            result = _select_provider({"openai": (True, "OPENAI_API_KEY")})
+
+        assert result == "openai"
+        out = capsys.readouterr().out
+        assert "recommended:" in out

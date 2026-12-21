@@ -164,6 +164,8 @@
       color: var(--text-muted);
     }
   </style>
+<!-- Cloudflare Web Analytics: cookieless page views for gptme.org -->
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "eda0bf4f83cc4d48817a028cdede9a51"}'></script>
 </head>
 <body>
 <div class="content-wrapper">
@@ -208,8 +210,9 @@ const RELEASES_JSON = 'releases.json';
 
 // Desktop installers are uploaded hours after the release itself (one platform
 // at a time), while the snapshot is taken as soon as the version-bump commit
-// triggers a build. A snapshot whose newest stable lacks any platform's
-// installer is stale; use the live API.
+// triggers a build. The upload workflows rebuild the site when they finish
+// (refresh-downloads in tauri.yml/build.yml); until then, a snapshot whose
+// newest stable lacks any platform's installer is stale: use the live API.
 const INSTALLER_RES = [/\.dmg$/i, /\.(exe|msi)$/i, /\.(appimage|deb|rpm)$/i];
 function snapshotIsFresh(releases) {
   const stable = releases.find(r => !r.prerelease && !r.draft);

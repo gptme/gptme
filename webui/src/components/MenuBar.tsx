@@ -23,6 +23,7 @@ import { settingsModal$ } from '@/stores/settingsModal';
 import { setMenuBarTitleSlot } from '@/stores/menuBarTitleSlot';
 
 import { Fragment, type FC } from 'react';
+import { mountUrl } from '@/utils/basePath';
 
 function groupEmbeddedMenuItems(menuItems: EmbeddedMenuItem[]) {
   return menuItems.reduce<{ section?: string; items: EmbeddedMenuItem[] }[]>((groups, item) => {
@@ -74,7 +75,7 @@ export const MenuBar: FC = () => {
           to={chatReturnPath}
           className="flex items-center space-x-1 transition-opacity hover:opacity-80 sm:space-x-2"
         >
-          <img src="/logo.png" alt="gptme logo" className="w-4" />
+          <img src={mountUrl('/logo.png')} alt="gptme logo" className="w-4" />
           <span className="font-mono text-sm font-semibold sm:text-base">gptme</span>
         </Link>
         <div

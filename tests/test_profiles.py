@@ -265,6 +265,7 @@ class TestValidateTools:
             "complete",
             "choice",
             "form",
+            "jobs",
         }
         for name, profile in BUILTIN_PROFILES.items():
             unknown = profile.validate_tools(known_tools)

@@ -1,0 +1,374 @@
+"""The typed ``jobs`` tool, the shell's legacy-control pointer and the self-kill guard (#6410)."""
+
+from unittest.mock import patch
+
+import pytest
+
+from gptme.hooks.confirm import ConfirmationResult
+from gptme.tools.jobs import (
+    _timeout_text,
+    job_output,
+    job_stop,
+    job_wait,
+    jobs_list,
+    tool,
+)
+from gptme.tools.shell import (
+    _legacy_job_control_pointer,
+    _legacy_pointer_shown,
+    execute_shell,
+    reset_background_jobs,
+    start_background_job,
+)
+
+
+@pytest.fixture(autouse=True)
+def _clean_jobs():
+    reset_background_jobs()
+    _legacy_pointer_shown.clear()
+    yield
+    reset_background_jobs()
+    _legacy_pointer_shown.clear()
+
+
+def _run_shell(command: str):
+    """Run through the public entry point; return (messages, bash executions)."""
+    with (
+        patch(
+            "gptme.hooks.get_confirmation", return_value=ConfirmationResult.confirm()
+        ),
+        patch("gptme.tools.shell.execute_shell_impl", return_value=iter([])) as bash,
+    ):
+        messages = list(execute_shell(command, [], None))
+    return messages, bash
+
+
+def test_jobs_tool_exposes_typed_functions():
+    names = {f.fn.__name__ for f in tool.functions or []}
+    assert names == {"jobs_list", "job_output", "job_wait", "job_stop"}
+
+
+def test_jobs_tool_controls_a_job_without_parsing_shell_text():
+    assert "No background jobs" in jobs_list().content
+    job = start_background_job("printf hello; sleep 30")
+    assert f"#{job.id}" in jobs_list().content
+
+    assert "Running" in job_output(job.id).content
+    assert "still running" in job_wait(job.id, timeout=0.05).content
+    assert f"Terminated job #{job.id}" in job_stop(job.id).content
+    job.process.wait(timeout=5)
+    assert "already finished" in job_stop(job.id).content
+    assert "Finished" in job_wait(job.id, timeout="5s").content
+
+
+@pytest.mark.parametrize("timeout", [1e-05, 5e-07])
+def test_job_wait_accepts_floats_that_repr_in_scientific_notation(timeout):
+    # str(1e-05) == '1e-05' is rejected by the wait grammar; the typed API
+    # advertises float seconds, so any float must reach the wait itself.
+    job = start_background_job("sleep 30")
+    try:
+        text = job_wait(job.id, timeout=timeout).content
+        assert "Invalid timeout" not in text
+        assert "still running" in text
+    finally:
+        job_stop(job.id)
+        job.process.wait(timeout=5)
+
+
+@pytest.mark.parametrize(
+    ("timeout", "text"),
+    [
+        (1e-05, "0.00001"),
+        (5e-07, "0.0000005"),
+        (1e16, "10000000000000000"),
+        (0.5, "0.5"),
+    ],
+)
+def test_float_timeouts_keep_every_digit_in_fixed_point(timeout, text):
+    assert _timeout_text(timeout) == text
+    assert _timeout_text("30s") == "30s"
+
+
+def test_unknown_job_is_reported():
+    assert "No job with ID #999" in job_stop(999).content
+
+
+@pytest.mark.parametrize("command", ["job-kill 1", "job-kill 999"])
+def test_job_kill_text_is_never_run_as_bash(command):
+    messages, bash = _run_shell(command)
+    assert "`jobs` tool" in messages[-1].content
+    bash.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("command", "use"),
+    [
+        ("kill 1", "job_stop(1)"),
+        ("wait 1", "job_wait(1)"),
+        ("wait 1 20m", "job_wait(1, timeout='20m')"),
+        ("output 1", "job_output(1)"),
+        ("output 1 --new", "job_output(1, new=True)"),
+        ("jobs", "jobs_list()"),
+    ],
+)
+def test_legacy_control_naming_a_managed_job_gets_one_pointer_then_runs(
+    monkeypatch, command, use
+):
+    # PID 1 is guarded by the self-kill check; this test is about the pointer.
+    monkeypatch.setattr("gptme.tools.shell_selfkill.protected_pids", lambda: {999999})
+    start_background_job("sleep 30")
+
+    messages, bash = _run_shell(command)
+    assert use in messages[-1].content
+    bash.assert_not_called()
+
+    # The same command again is Bash's, not a silent state-dependent switch.
+    _, bash = _run_shell(command)
+    bash.assert_called_once()
+    assert bash.call_args.args[0] == command
+
+
+@pytest.mark.parametrize("command", ["kill 7", "wait 7", "output 7", "jobs"])
+def test_legacy_control_without_a_matching_job_is_plain_bash(command):
+    messages, bash = _run_shell(command)
+    bash.assert_called_once()
+    assert messages == []
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "kill 2 2>/dev/null || true; true",  # the incident command
+        "kill 2",
+        "kill -9 2",
+        "kill -s KILL -- 2",
+        "kill -TERM 2 99999",
+        "touch ran; kill 2",
+        "touch ran\nkill 2",
+        "if true; then kill 2; fi",
+        "echo $(kill 2)",
+        "f() { kill 2; }; f",
+        "kill -- -2",
+        "kill '2'",
+        "kill $'2'",  # bob-ai-review on gptme/gptme#6413: ANSI-C quoting
+        'kill $"2"',
+        "kill -9 $'2'",
+        "kill 1",
+        "kill -9 -1",
+        "/bin/kill 2",  # greptile-apps on gptme/gptme#6413: path spellings
+        "/usr/bin/kill -9 2",
+        "command kill 2",
+        "builtin kill 2",
+        "sudo -n kill 2",
+        "env FOO=1 kill 2",
+        "sudo -u root kill 2",  # wrapper options that take a separate value
+        "sudo -g wheel kill 2",
+        "sudo -a passwd kill 2",
+        "sudo -c staff kill 2",
+        "sudo -r sysadm_r kill 2",
+        "sudo -t sysadm_t kill 2",
+        "sudo --login-class staff kill 2",
+        "sudo --auth-type passwd kill 2",
+        "env -u FOO kill 2",
+        "exec -a name kill 2",
+        "timeout 5 kill 2",
+        "timeout -s KILL 5 kill 2",
+        "nice -n 5 kill 2",
+        "timeout --signal KILL 5 kill 2",  # bob-ai-review on gptme/gptme#6413: long options with a separate value
+        "timeout --kill-after 3 5 kill 2",
+        "sudo --user root kill 2",
+        "env --unset FOO kill 2",
+        "nice --adjustment 5 kill 2",
+        "kill -s $(printf TERM) 2",  # greptile-apps on gptme/gptme#6413: computed signal keeps its slot
+        "kill -s $SIG 2",
+        "kill -s ${SIG} 2",
+        "kill -$(echo 9) 2",
+        "kill -- -0 2",  # after `--`, `-0` is a group target, not signal zero
+        "kill -s KILL -- -0 2",
+        "kill -9 -0 2",  # bob-ai-review on gptme/gptme#6413: signal is -9, so -0 is a group target
+        "kill -TERM -0 2",
+        "kill -KILL -0 2",
+    ],
+)
+def test_bash_kill_of_gptme_itself_is_refused(script):
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        messages, bash = _run_shell(script)
+    assert "would signal" in messages[-1].content
+    assert "`job_stop(N)`" in messages[-1].content
+    bash.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "kill 3",
+        "kill -9 424242",
+        "kill -2",  # signal 2, no target
+        "kill %1",
+        "echo kill 2",
+        "echo 'kill 2'",
+        "cat <<EOF\nkill 2\nEOF",
+        "echo hi # kill 2",
+        "kill -l 2",
+        "kill -l 9 2",  # greptile-apps on gptme/gptme#6413: listing takes many numbers
+        "kill -L 2 15",
+        "kill --list 1 2",
+        "kill -l 2; echo done",
+        "kill -0 2",  # signal 0 only tests that the process exists
+        "kill -s 0 2",
+        "/bin/kill -0 2",
+        "echo /bin/kill 2",
+        "kill --signal 1 12345",  # long-form signal option takes the `1` as its value
+    ],
+)
+def test_other_kill_commands_run(script):
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        messages, bash = _run_shell(script)
+    assert messages == []
+    bash.assert_called_once()
+
+
+def test_protected_pids_cover_self_ancestors_and_init():
+    import os
+
+    from gptme.tools.shell_selfkill import protected_pids
+
+    pids = protected_pids()
+    assert {1, os.getpid(), os.getppid()} <= pids
+
+
+def test_edited_command_is_checked_for_self_kill():
+    """The user edits a harmless command into `kill 2` at the confirmation prompt."""
+    with (
+        patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}),
+        patch(
+            "gptme.hooks.get_confirmation",
+            side_effect=[
+                ConfirmationResult.edit("kill 2 2>/dev/null || true; true"),
+                ConfirmationResult.confirm(),
+            ],
+        ),
+        patch("gptme.tools.shell.execute_shell_impl", return_value=iter([])) as bash,
+    ):
+        messages = list(execute_shell("sleep 1", [], None))
+    assert any("would signal" in m.content for m in messages)
+    bash.assert_not_called()
+
+
+def test_edited_command_is_checked_before_a_background_job_starts():
+    with (
+        patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}),
+        patch(
+            "gptme.hooks.get_confirmation",
+            side_effect=[
+                ConfirmationResult.edit("kill 2"),
+                ConfirmationResult.confirm(),
+            ],
+        ),
+        patch("gptme.tools.shell.start_background_job") as start,
+    ):
+        messages = list(execute_shell("sleep 1", [], {"background": "true"}))
+    assert any("would signal" in m.content for m in messages)
+    start.assert_not_called()
+
+
+def test_no_pointer_when_the_jobs_tool_is_not_loaded(monkeypatch):
+    """With nothing to point at (an allowlist without `jobs`), `kill N` is Bash's."""
+    monkeypatch.setattr("gptme.tools.shell_selfkill.protected_pids", lambda: {999999})
+    start_background_job("sleep 30")
+    with patch("gptme.tools.has_tool", return_value=False):
+        messages, bash = _run_shell("kill 1")
+    assert messages == []
+    bash.assert_called_once()
+
+
+def test_promotion_and_background_messages_do_not_name_a_missing_jobs_tool(
+    monkeypatch,
+):
+    """With `jobs` outside the allowlist, `job_stop` would be a NameError."""
+    from gptme.tools.shell_background import control_commands_help
+
+    with patch("gptme.tools.has_tool", return_value=False):
+        text = control_commands_help(3)
+    assert "job_stop" not in text
+    assert "No job controls are reachable" in text
+    with patch("gptme.tools.has_tool", return_value=True):
+        assert "job_stop(3)" in control_commands_help(3)
+
+
+@pytest.mark.parametrize("sandbox", ["docker", "wasmtime"])
+def test_jobs_calls_are_not_named_when_the_python_sandbox_cannot_reach_them(
+    monkeypatch, sandbox
+):
+    """Greptile P1 on gptme/gptme#6413: ipython under docker/wasmtime has no `jobs`."""
+    from gptme.tools.shell_background import control_commands_help
+
+    monkeypatch.setattr("gptme.tools.shell_selfkill.protected_pids", lambda: {999999})
+    start_background_job("sleep 30")
+    # Set after the job starts: the backend itself is not installed here.
+    monkeypatch.setenv("GPTME_SANDBOX", sandbox)
+    with patch("gptme.tools.has_tool", return_value=True):  # jobs and ipython loaded
+        text = control_commands_help(1)
+        pointer = _legacy_job_control_pointer("kill 1")
+    assert "job_stop" not in text
+    assert "No job controls are reachable" in text
+    assert pointer is None  # no pointer at an unreachable call
+
+    # Without ipython the direct-call path works even when GPTME_SANDBOX is set.
+    with patch("gptme.tools.has_tool", side_effect=lambda name: name == "jobs"):
+        assert "job_stop(1)" in control_commands_help(1)
+
+
+def test_pointer_memory_is_dropped_with_the_conversation(monkeypatch):
+    monkeypatch.setattr("gptme.tools.shell_selfkill.protected_pids", lambda: {999999})
+    start_background_job("sleep 30")
+    _run_shell("wait 1")
+    assert _legacy_pointer_shown
+    ((conversation_id, _),) = _legacy_pointer_shown  # the id the shell tool keyed on
+    reset_background_jobs(conversation_id, all_conversations=False)
+    assert not _legacy_pointer_shown
+
+
+@pytest.mark.parametrize("name", ["computer-use", "browser-use"])
+def test_profiles_with_shell_also_load_jobs(name):
+    """Profiles allowlist their tools, so `shell` without `jobs` loses job control."""
+    from gptme.profiles import BUILTIN_PROFILES
+
+    tools = BUILTIN_PROFILES[name].tools or []
+    assert "shell" in tools
+    assert "jobs" in tools
+
+
+def test_legacy_pointer_bookkeeping_takes_the_job_lock():
+    """reset_background_jobs iterates the shown-set under _job_lock (SESSION_END)."""
+    import threading
+
+    from gptme.tools.shell import _legacy_job_control_pointer
+    from gptme.tools.shell_background import _job_lock
+
+    held, release, done = threading.Event(), threading.Event(), threading.Event()
+
+    def holder():
+        with _job_lock:
+            held.set()
+            release.wait(5)
+
+    def caller():
+        with patch("gptme.tools.has_tool", return_value=True):
+            assert (
+                _legacy_job_control_pointer("job-kill 7") is not None
+            )  # always answered
+        done.set()
+
+    t = threading.Thread(target=holder)
+    t.start()
+    assert held.wait(5)
+    c = threading.Thread(target=caller)
+    c.start()
+    try:
+        assert not done.wait(0.3), "pointer bookkeeping ran without the job lock"
+    finally:
+        release.set()
+        t.join()
+        c.join()
+    assert done.is_set()

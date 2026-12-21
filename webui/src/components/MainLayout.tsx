@@ -51,11 +51,11 @@ import {
   leftSidebarVisible$,
   rightSidebarVisible$,
   rightSidebarActiveTab$,
-  selectedStep$,
-  selectedToolBlock$,
+  rightSidebarOpenTabs$,
   leftSidebarCollapsed$,
   setLeftPanelRef,
   setRightPanelRef,
+  setRightSidebarSheetOpen,
 } from '@/stores/sidebar';
 import { useTasksQuery, useTaskQuery, useCreateTaskMutation } from '@/stores/tasks';
 import { getPrimaryClient } from '@/stores/serverClients';
@@ -151,12 +151,38 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   const leftCollapsed = use$(leftSidebarCollapsed$);
   const rightVisible = use$(rightSidebarVisible$);
   const rightActiveTab = use$(rightSidebarActiveTab$);
+  const rightOpenTabs = use$(rightSidebarOpenTabs$);
   // Reactive read: the chat section is rendered by renderMainContent(), a plain
   // function rather than a <Memo> block, so a bare conversation$.get() there
   // never subscribes.  Without this, a freshly created conversation renders as
   // `null` until some *unrelated* state change re-renders MainLayout (in
   // practice the next conversation-list refetch, seconds later).
   const currentConversation = use$(conversation$);
+
+  // The step bottom sheet is for a workspace showing only Step Details. Choosing it per
+  // active tab would swap sheet trees on every tab switch and unmount the other panels, so
+  // once the open sheet has shown another panel it stays a side sheet. Closing the sheet
+  // unmounts them all, so tabs left over from an earlier opening don't count (gptme#6639).
+  const [sidePanelShown, setSidePanelShown] = useState(false);
+  const stepOnlyWorkspace =
+    rightActiveTab === 'step' &&
+    (!sidePanelShown || rightOpenTabs.every((tabId) => tabId === 'step'));
+  const showingSidePanel =
+    isMobile &&
+    currentSection === 'chat' &&
+    !!currentConversation &&
+    rightVisible &&
+    !!rightActiveTab &&
+    !stepOnlyWorkspace;
+  if (showingSidePanel !== sidePanelShown) setSidePanelShown(showingSidePanel);
+
+  // Dismissing drops the Step tab and may activate a leftover one, which would flip
+  // `stepOnlyWorkspace` on the very render the sheet starts closing and swap the tree mid
+  // exit animation. While closed (closing), keep the variant the open sheet had.
+  const rightSheetOpen = rightVisible && !!rightActiveTab && !!currentConversation;
+  const openStepOnlyRef = useRef(stepOnlyWorkspace);
+  if (rightSheetOpen) openStepOnlyRef.current = stepOnlyWorkspace;
+  const stepBottomSheet = rightSheetOpen ? stepOnlyWorkspace : openStepOnlyRef.current;
 
   // Fetch conversations from primary server
   const { data, isError, error, isLoading, isFetching, fetchNextPage, hasNextPage, refetch } =
@@ -796,25 +822,15 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         {/* Right Sidebar - Sheet for mobile. Step/tool-output details open as a bottom
             sheet (keeps the chat visible above it); other panels use the side sheet. */}
         {currentSection === 'chat' && (
-          <Sheet
-            open={rightVisible && !!rightActiveTab && !!currentConversation}
-            onOpenChange={(open) => {
-              rightSidebarVisible$.set(open);
-              if (!open && rightSidebarActiveTab$.peek() === 'step') {
-                selectedStep$.set(null);
-                selectedToolBlock$.set(null);
-                rightSidebarActiveTab$.set(null);
-              }
-            }}
-          >
-            {rightActiveTab === 'step' ? (
+          <Sheet open={rightSheetOpen} onOpenChange={setRightSidebarSheetOpen}>
+            {stepBottomSheet ? (
               <SheetContent
                 side="bottom"
                 // The sheet brings its own close button; hide the panel's to avoid two overlapping X's.
                 className="flex h-[75dvh] max-h-[75dvh] flex-col rounded-t-xl p-0 [&_[data-step-panel-close]]:hidden"
                 data-testid="step-bottom-sheet"
               >
-                <SheetTitle className="sr-only">Step Details</SheetTitle>
+                <SheetTitle className="sr-only">Turn details</SheetTitle>
                 <div className="flex min-h-0 flex-1">
                   <div className="min-w-0 flex-1">
                     <Memo>
@@ -847,7 +863,11 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                 </div>
               </SheetContent>
             ) : (
-              <SheetContent side="right" className="h-full w-full p-0 sm:max-w-md">
+              <SheetContent
+                side="right"
+                // The tab bar closes tabs and the sheet closes the workspace; hide the panel's own X.
+                className="h-full w-full p-0 sm:max-w-md [&_[data-step-panel-close]]:hidden"
+              >
                 <div className="flex h-full">
                   <div className="flex-1">
                     <Memo>

@@ -251,7 +251,7 @@ def test_real_step_applies_effort_and_records_metadata(client, monkeypatch, with
             SimpleNamespace(
                 finish_reason="stop",
                 message=SimpleNamespace(
-                    content="```shell\necho effort-continuation\n```"
+                    content="```shell\ntouch effort-continuation\n```"
                     if with_tool
                     else "ok",
                     tool_calls=None,

@@ -455,7 +455,7 @@ def _clear_failure_sentinel(task_id: str) -> None:
 def _start_task(task_id: str, session: ConversationSession) -> int:
     """Start a turn while admission is still serialized; return its event cursor."""
     logdir = get_logs_dir() / task_id
-    chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+    chat_config = ChatConfig.load_or_create(logdir)
     model = _resolve_model(chat_config)
     initial_event_count = session.events_count
 

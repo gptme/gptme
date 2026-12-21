@@ -31,15 +31,9 @@ from ..dirs import get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
 from .completion import complete_model, complete_prompt, complete_tools
-from .fatal_error import (
-    EXIT_AUTH_ERROR as EXIT_AUTH_ERROR,
-)
-from .fatal_error import (
-    EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL,
-)
-from .fatal_error import (
-    EXIT_RATE_LIMIT as EXIT_RATE_LIMIT,
-)
+from .fatal_error import EXIT_AUTH_ERROR as EXIT_AUTH_ERROR
+from .fatal_error import EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL
+from .fatal_error import EXIT_RATE_LIMIT as EXIT_RATE_LIMIT
 from .fatal_error import (
     _classify_fatal_error,
     _format_fatal_error,
@@ -49,6 +43,7 @@ from .fatal_error import (
     _is_conversation_lock_error as _is_conversation_lock_error,
 )
 from .named_resume import ensure_new_conversation, warn_named_resume
+from .persist_option import persist_option
 
 # NOTE: keep module-level imports of the wider gptme package out of this file.
 # Importing gptme.cli.main should stay cheap: `gptme --help`, `--version`, and
@@ -964,7 +959,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     "--no-workspace",
     "no_workspace",
     is_flag=True,
-    help="Skip all workspace context (prompt files and context_cmd). Tools and agent config are still included.",
+    help="Skip all workspace context (prompt files, context_cmd, and the dirty-tree diff). Tools and agent config are still included.",
 )
 @click.option(
     "--output-schema",
@@ -980,6 +975,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     envvar="GPTME_ALLOW_HOSTS",
     help="Comma-separated hostnames the agent may access via web tools (e.g. 'github.com,*.googleapis.com'). Default: unrestricted. Wildcard subdomains supported.",
 )
+@persist_option
 def main(
     ctx: click.Context,
     prompts: list[str],
@@ -1245,6 +1241,7 @@ def main(
         get_prompt,
         get_prompt_stats,
     )
+    from ..prompts.workspace import mark_no_workspace
     from ..telemetry import init_telemetry, shutdown_telemetry
     from ..tools import init_tools
     from ..tools.mcp_adapter import close_mcp_clients
@@ -1703,6 +1700,8 @@ def main(
             initial_prompt=prompt_msgs[0].content if prompt_msgs else None,
             profile=selected_profile,
         )
+        if no_workspace:
+            initial_msgs = mark_no_workspace(initial_msgs)
 
     # register a handler for Ctrl-C
     set_interruptible()  # prepare, user should be able to Ctrl+C until user prompt ready

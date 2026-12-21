@@ -50,10 +50,11 @@ marked.use(
  * This function widens outer fences (e.g. ``` → ````) so inner fences
  * are treated as content, not fence boundaries.
  *
- * Used in TWO rendering paths:
+ * Used in these rendering paths:
  * - `parseMarkdownContent()` below (marked-based, used for non-chat rendering)
  * - `ChatMessage.tsx` (smd-based, the main chat message renderer)
- * Both must call this before feeding content to their parser.
+ * - `PreviewTabs.tsx` (smd-based Preview tabs, inline and side panel)
+ * Each must call this before feeding content to its parser.
  */
 export function processNestedCodeBlocks(content: string) {
   const lines = content.split('\n');
@@ -74,9 +75,12 @@ export function processNestedCodeBlocks(content: string) {
       needed,
       block.closerWidth ?? 0
     );
-    if (needed > block.marker.length && block.closerLine !== null) {
+    if (needed > block.marker.length) {
+      // A still-open block (streaming, or never closed) widens its opener too:
+      // otherwise the first inner fence closes it in smd before the outer
+      // closer arrives.
       adjustments.set(block.openerLine, needed);
-      adjustments.set(block.closerLine, needed);
+      if (block.closerLine !== null) adjustments.set(block.closerLine, needed);
     }
   }
 

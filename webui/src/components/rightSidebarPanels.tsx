@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import {
+  Bot,
   Cpu,
   GitBranch,
   Globe,
@@ -21,6 +22,7 @@ import { ConversationSettings } from './ConversationSettings';
 import { FunctionBrowserPanel } from './FunctionBrowserPanel';
 import { PanelsPanel } from './PanelsPanel';
 import { StepPanel } from './StepPanel';
+import { SubagentsPanel } from './SubagentsPanel';
 import { ToolActivityPanel } from './ToolActivityPanel';
 import { WorkspaceExplorer } from './workspace/WorkspaceExplorer';
 
@@ -51,7 +53,9 @@ export const rightSidebarPanels: RightSidebarPanelDefinition[] = [
     id: 'workspace',
     label: 'Workspace',
     icon: FolderOpen,
-    render: ({ conversationId }) => <WorkspaceExplorer conversationId={conversationId} />,
+    render: ({ conversationId, serverId }) => (
+      <WorkspaceExplorer conversationId={conversationId} serverId={serverId} />
+    ),
   },
   {
     id: 'artifacts',
@@ -59,6 +63,14 @@ export const rightSidebarPanels: RightSidebarPanelDefinition[] = [
     icon: Package,
     render: ({ conversationId, serverId }) => (
       <ArtifactsPanel conversationId={conversationId} serverId={serverId} />
+    ),
+  },
+  {
+    id: 'subagents',
+    label: 'Subagents',
+    icon: Bot,
+    render: ({ conversationId, serverId }) => (
+      <SubagentsPanel conversationId={conversationId} serverId={serverId} />
     ),
   },
   {
@@ -101,7 +113,7 @@ export const rightSidebarPanels: RightSidebarPanelDefinition[] = [
   },
   {
     id: 'step',
-    label: 'Step Details',
+    label: 'Turn details',
     icon: ListTree,
     hidden: true,
     render: ({ conversationId, serverId }) => (

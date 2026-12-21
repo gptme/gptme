@@ -11,6 +11,11 @@
 
 import { useCallback, useEffect, useReducer, useRef } from 'react';
 import { Plus, RefreshCw } from 'lucide-react';
+import { displayNameFromId } from '@/utils/conversationId';
+import type { PendingToolCall } from '@/utils/extensionStreamEvents';
+
+/** Bounded re-attaches after a drop while the server still reports a running tool. */
+const MAX_RUNNING_TOOL_RECOVERIES = 3;
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -20,6 +25,8 @@ interface Message {
   role: 'user' | 'assistant' | 'system' | 'tool';
   content: string;
   hide?: boolean;
+  /** Retract this notice if the matching tool decision fails. */
+  fromToolId?: string;
 }
 
 interface ConversationSummary {
@@ -42,6 +49,8 @@ interface StreamState {
   buffer: string;
 }
 
+type PendingTool = PendingToolCall & { submitted?: boolean };
+
 type Action =
   | { type: 'CONNECTED' }
   | { type: 'DISCONNECTED'; reason: string }
@@ -53,13 +62,39 @@ type Action =
   | { type: 'HISTORY_ERROR'; error: string }
   | { type: 'STREAM_START' }
   | { type: 'STREAM_TOKEN'; token: string }
-  | { type: 'STREAM_DONE' }
+  | { type: 'STREAM_REPLY'; content: string }
+  | { type: 'STEP_COMPLETE' }
   | { type: 'STREAM_ERROR'; error: string }
+  | { type: 'STREAM_LOST'; error: string; final: boolean }
+  | { type: 'TOOL_PENDING'; tool: PendingToolCall }
+  | { type: 'TOOL_RUNNING'; toolId: string }
+  | { type: 'TOOL_COMPLETE'; toolId: string }
+  | {
+      type: 'TOOL_STATE';
+      pendingTools: PendingToolCall[];
+      runningTools: string[];
+      generating: boolean;
+    }
+  | {
+      type: 'SNAPSHOT';
+      pendingTools: PendingToolCall[];
+      runningTools: string[];
+      generating: boolean;
+    }
+  /** The saved log, after a reconnect that may have missed the end of a reply. */
+  | { type: 'RELOAD_LOG'; convId: string; msgs: Message[] }
+  | { type: 'TOOL_SUBMITTED'; toolId: string; note: string }
+  | { type: 'TOOL_FAILED'; toolId: string; error: string }
+  | { type: 'TOOL_RESOLVED'; toolId: string }
+  | { type: 'TOOL_STALE'; toolId: string }
   | { type: 'SET_SELECTION'; text: string | null };
 
 interface State {
   msgs: Message[];
   stream: StreamState;
+  pendingTools: PendingTool[];
+  /** Approved or auto-approved calls that have not finished. */
+  runningTools: string[];
   online: boolean;
   status: string;
   convId: string;
@@ -79,6 +114,8 @@ function makeConvId(): string {
 const INIT: State = {
   msgs: [],
   stream: { generating: false, buffer: '' },
+  pendingTools: [],
+  runningTools: [],
   online: false,
   status: '● Connecting…',
   convId: makeConvId(),
@@ -87,6 +124,16 @@ const INIT: State = {
   historyError: null,
   selection: null,
 };
+
+// Stop the spinner unless a reply is arriving; STEP_COMPLETE will end that one.
+function idleUnlessStreaming(stream: StreamState): StreamState {
+  return stream.buffer ? stream : { generating: false, buffer: '' };
+}
+
+// The server's list replaces ours; a card we already submitted stays submitted.
+function mergePending(prev: PendingTool[], next: PendingToolCall[]): PendingTool[] {
+  return next.map((t) => ({ ...t, submitted: prev.find((p) => p.toolId === t.toolId)?.submitted }));
+}
 
 function reducer(state: State, action: Action): State {
   switch (action.type) {
@@ -102,6 +149,8 @@ function reducer(state: State, action: Action): State {
         convId: action.convId,
         msgs: action.msgs,
         stream: { generating: false, buffer: '' },
+        pendingTools: [],
+        runningTools: [],
         online: true,
         status: '● Connected',
       };
@@ -111,6 +160,8 @@ function reducer(state: State, action: Action): State {
         convId: action.convId,
         msgs: [],
         stream: { generating: false, buffer: '' },
+        pendingTools: [],
+        runningTools: [],
         online: true,
         status: '● Connected',
       };
@@ -132,22 +183,132 @@ function reducer(state: State, action: Action): State {
         ...state,
         stream: { ...state.stream, generating: true, buffer: state.stream.buffer + action.token },
       };
-    case 'STREAM_DONE':
+    case 'STREAM_REPLY': {
+      const content = action.content || state.stream.buffer;
       return {
         ...state,
-        msgs: [
-          ...state.msgs,
-          state.stream.buffer
-            ? { role: 'assistant' as const, content: state.stream.buffer }
-            : { role: 'system' as const, content: 'No response received.' },
-        ],
-        stream: { generating: false, buffer: '' },
+        msgs: content ? [...state.msgs, { role: 'assistant', content }] : state.msgs,
+        stream: { ...state.stream, buffer: '' },
+      };
+    }
+    case 'STEP_COMPLETE':
+      return { ...state, stream: { generating: false, buffer: '' } };
+    case 'STREAM_LOST':
+      // An idle stream closing is not worth reporting.
+      if (
+        !state.stream.generating &&
+        state.pendingTools.length === 0 &&
+        state.runningTools.length === 0
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        msgs: [...state.msgs, { role: 'system', content: `Error: ${action.error}` }],
+        // Hold the composer until SNAPSHOT says the server is idle, unless there is
+        // no snapshot to wait for. Keep any partial reply so a drop does not blank it.
+        stream:
+          state.pendingTools.length > 0 || action.final
+            ? { generating: false, buffer: '' }
+            : { generating: true, buffer: state.stream.buffer },
+        // Keep running tools: the server may still be executing an approved call,
+        // and only an authoritative snapshot may release the composer.
+        runningTools: state.runningTools,
+        // With no re-attach left the cards stay usable: deciding does not need the stream.
+        pendingTools: state.pendingTools.map((t) => ({ ...t, submitted: !action.final })),
       };
     case 'STREAM_ERROR':
       return {
         ...state,
         msgs: [...state.msgs, { role: 'system', content: `Error: ${action.error}` }],
         stream: { generating: false, buffer: '' },
+        pendingTools: [],
+        runningTools: [],
+      };
+    case 'TOOL_PENDING':
+      return {
+        ...state,
+        pendingTools: [
+          ...state.pendingTools.filter((t) => t.toolId !== action.tool.toolId),
+          action.tool,
+        ],
+      };
+    case 'RELOAD_LOG':
+      // Live events or a conversation switch may have moved on while the log was
+      // loading; only an idle panel still showing that conversation takes it.
+      return state.stream.generating || state.convId !== action.convId
+        ? state
+        : { ...state, msgs: action.msgs };
+    case 'TOOL_RUNNING':
+      return {
+        ...state,
+        pendingTools: state.pendingTools.filter((t) => t.toolId !== action.toolId),
+        runningTools: state.runningTools.includes(action.toolId)
+          ? state.runningTools
+          : [...state.runningTools, action.toolId],
+      };
+    case 'TOOL_COMPLETE':
+      return { ...state, runningTools: state.runningTools.filter((id) => id !== action.toolId) };
+    case 'TOOL_STATE':
+      return {
+        ...state,
+        pendingTools: mergePending(state.pendingTools, action.pendingTools),
+        runningTools: action.runningTools,
+        // The server's flag is authoritative, except while a reply is arriving:
+        // STEP_COMPLETE ends that one.
+        stream: state.stream.buffer
+          ? state.stream
+          : { ...state.stream, generating: action.generating },
+      };
+    case 'SNAPSHOT': {
+      const committed =
+        !action.generating && state.stream.buffer
+          ? [...state.msgs, { role: 'assistant' as const, content: state.stream.buffer }]
+          : state.msgs;
+      return {
+        ...state,
+        msgs: committed,
+        runningTools: action.runningTools,
+        stream: action.generating
+          ? { generating: true, buffer: state.stream.buffer }
+          : { generating: false, buffer: '' },
+        // A fresh attach is authoritative: cards held by a dropped connection re-enable.
+        pendingTools: action.pendingTools,
+      };
+    }
+    case 'TOOL_SUBMITTED':
+      return {
+        ...state,
+        stream: { ...state.stream, generating: true },
+        pendingTools: state.pendingTools.map((t) =>
+          t.toolId === action.toolId ? { ...t, submitted: true } : t
+        ),
+        msgs: [...state.msgs, { role: 'system', content: action.note, fromToolId: action.toolId }],
+      };
+    case 'TOOL_FAILED':
+      return {
+        ...state,
+        msgs: [
+          ...state.msgs.filter((m) => m.fromToolId !== action.toolId),
+          { role: 'system', content: `Error: ${action.error}` },
+        ],
+        stream: idleUnlessStreaming(state.stream),
+        pendingTools: state.pendingTools.map((t) =>
+          t.toolId === action.toolId ? { ...t, submitted: false } : t
+        ),
+      };
+    case 'TOOL_STALE':
+      // Decided elsewhere: drop our speculative notice; no further events are owed.
+      return {
+        ...state,
+        msgs: state.msgs.filter((m) => m.fromToolId !== action.toolId),
+        stream: idleUnlessStreaming(state.stream),
+        pendingTools: state.pendingTools.filter((t) => t.toolId !== action.toolId),
+      };
+    case 'TOOL_RESOLVED':
+      return {
+        ...state,
+        pendingTools: state.pendingTools.filter((t) => t.toolId !== action.toolId),
       };
     case 'SET_SELECTION':
       return { ...state, selection: action.text };
@@ -175,7 +336,7 @@ function normalizeMessages(log: Message[] | undefined): Message[] {
 }
 
 function formatConversationLabel(conv: ConversationSummary): string {
-  const name = conv.name || conv.id;
+  const name = conv.name || displayNameFromId(conv.id);
   if (!Number.isFinite(conv.modified)) return name;
   const date = new Date(conv.modified * 1000).toLocaleDateString([], {
     month: 'short',
@@ -196,6 +357,19 @@ export default function ExtensionChat() {
   // Guards against double-send during the window between ADD_MESSAGE dispatch
   // and the first STREAM_TOKEN (when state.stream.generating becomes true).
   const pendingRef = useRef(false);
+  // One reconnect after a dropped port; reset once a live event arrives.
+  const reattachRef = useRef(0);
+  // Extra bounded re-attaches while the server still reports a running tool: the
+  // composer must not unlock before a snapshot proves the server is idle.
+  const recoverAttemptsRef = useRef(0);
+  // Set when a dropped connection may have missed the end of a reply.
+  const recoveringRef = useRef(false);
+  // Mirrors `busy`, for callbacks that outlive a render.
+  const busyRef = useRef(false);
+  const runningToolsRef = useRef<string[]>([]);
+  const convIdRef = useRef('');
+  // Bumped by every live event and send, so a slow log reload can tell the panel moved on.
+  const epochRef = useRef(0);
 
   const refreshHistory = useCallback(async () => {
     dispatch({ type: 'HISTORY_LOADING' });
@@ -216,10 +390,192 @@ export default function ExtensionChat() {
     }
   }, []);
 
+  // Drop the current port, optionally telling the worker to stop its stream first.
+  // The ref is cleared so a later switch never posts to a disconnected port.
+  const dropStream = useCallback((cancelConvId?: string) => {
+    const port = streamPortRef.current;
+    streamPortRef.current = null;
+    if (!port) return;
+    try {
+      if (cancelConvId) port.postMessage({ type: 'CANCEL', convId: cancelConvId });
+      port.disconnect();
+    } catch {
+      // the port was already closed
+    }
+  }, []);
+
+  const openStream = useCallback(
+    (convId: string, request: { type: 'SEND_AND_STEP' | 'ATTACH'; content?: string }) => {
+      dropStream();
+      const port = chrome.runtime.connect({ name: 'gptme-stream' });
+      streamPortRef.current = port;
+      let finished = false;
+      // Only a send expects a reply of its own.
+      let replied = request.type !== 'SEND_AND_STEP';
+
+      const cleanup = () => {
+        if (streamPortRef.current === port) streamPortRef.current = null;
+        pendingRef.current = false;
+        port.onMessage.removeListener(handleMessage);
+        port.onDisconnect.removeListener(handleDisconnect);
+      };
+
+      const finish = () => {
+        finished = true;
+        cleanup();
+        try {
+          port.disconnect();
+        } catch {
+          // ignore disconnect races during panel teardown
+        }
+      };
+
+      const loseStream = (error: string) => {
+        if (finished) return;
+        // An idle panel has nothing to recover: a worker the browser put to sleep
+        // would otherwise be re-attached (and its log reloaded) forever.
+        const retry = reattachRef.current < 1 && (busyRef.current || recoveringRef.current);
+        // A tool the server is still executing keeps the composer locked, so it needs
+        // a bounded re-attach even after the one-reconnect budget is spent. Only a
+        // snapshot that reports no running tools may release the composer.
+        const recoverForRunningTools =
+          runningToolsRef.current.length > 0 &&
+          recoverAttemptsRef.current < MAX_RUNNING_TOOL_RECOVERIES;
+        // With no re-attach left, no snapshot will ever release the composer.
+        dispatch({ type: 'STREAM_LOST', error, final: !retry && !recoverForRunningTools });
+        finish();
+        if (recoverForRunningTools) {
+          recoverAttemptsRef.current += 1;
+          recoveringRef.current = true;
+          openStream(convId, { type: 'ATTACH' });
+        } else if (retry) {
+          reattachRef.current += 1;
+          recoveringRef.current = true;
+          openStream(convId, { type: 'ATTACH' });
+        }
+      };
+
+      // The port outlives a step so that approving a tool can stream the follow-up.
+      // It is dropped by the next send, a conversation switch, or an error.
+      function handleMessage(msg: Record<string, unknown>) {
+        if (msg.convId && msg.convId !== convId) return;
+        // Keepalives are liveness pings, not progress: counting them would make a
+        // recovered log reload look stale and discard the messages it fetched.
+        if (msg.type !== 'SNAPSHOT' && msg.type !== 'KEEPALIVE') epochRef.current += 1;
+        // Only real progress refreshes the reconnect budget. A SNAPSHOT does not:
+        // a connection that keeps reporting ongoing work and dropping would
+        // otherwise re-attach forever despite the one-reconnect limit.
+        if (
+          msg.type === 'STARTED' ||
+          msg.type === 'GENERATING' ||
+          msg.type === 'TOKEN' ||
+          msg.type === 'TOOL_PENDING'
+        ) {
+          reattachRef.current = 0;
+        }
+        if (msg.type === 'STARTED') {
+          pendingRef.current = false;
+        } else if (msg.type === 'GENERATING') {
+          dispatch({ type: 'STREAM_START' });
+        } else if (msg.type === 'SNAPSHOT') {
+          const snapshot = {
+            type: 'SNAPSHOT' as const,
+            pendingTools: Array.isArray(msg.pendingTools)
+              ? (msg.pendingTools as PendingToolCall[])
+              : [],
+            runningTools: Array.isArray(msg.runningTools) ? (msg.runningTools as string[]) : [],
+            generating: Boolean(msg.generating),
+          };
+          dispatch(snapshot);
+          // Only an idle snapshot proves the server finished the tool.
+          if (snapshot.runningTools.length === 0) recoverAttemptsRef.current = 0;
+          if (recoveringRef.current && !snapshot.generating) {
+            const epoch = epochRef.current;
+            // The reply may have finished while we were disconnected, and the
+            // server does not replay missed events: the saved log is the truth.
+            sendToBg({ type: 'LOAD_CONV', convId })
+              .then((resp) => {
+                // A send or live event since the request would be overwritten.
+                if (resp.ok && resp.conversation && epochRef.current === epoch) {
+                  const log = (resp.conversation as ConversationResponse).log;
+                  dispatch({ type: 'RELOAD_LOG', convId, msgs: normalizeMessages(log) });
+                }
+              })
+              .catch(() => {});
+          }
+          recoveringRef.current = false;
+        } else if (msg.type === 'TOOL_RUNNING') {
+          dispatch({ type: 'TOOL_RUNNING', toolId: String(msg.toolId ?? '') });
+        } else if (msg.type === 'TOOL_COMPLETE') {
+          dispatch({ type: 'TOOL_COMPLETE', toolId: String(msg.toolId ?? '') });
+        } else if (msg.type === 'TOOL_STATE') {
+          dispatch({
+            type: 'TOOL_STATE',
+            pendingTools: Array.isArray(msg.pendingTools)
+              ? (msg.pendingTools as PendingToolCall[])
+              : [],
+            runningTools: Array.isArray(msg.runningTools) ? (msg.runningTools as string[]) : [],
+            generating: Boolean(msg.generating),
+          });
+        } else if (msg.type === 'TOKEN') {
+          pendingRef.current = false;
+          dispatch({ type: 'STREAM_TOKEN', token: String(msg.token ?? '') });
+        } else if (msg.type === 'REPLY') {
+          replied = true;
+          dispatch({ type: 'STREAM_REPLY', content: String(msg.content ?? '') });
+        } else if (msg.type === 'TOOL_PENDING') {
+          dispatch({ type: 'TOOL_PENDING', tool: msg.tool as PendingToolCall });
+        } else if (msg.type === 'TOOL_RESOLVED') {
+          dispatch({ type: 'TOOL_RESOLVED', toolId: String(msg.toolId ?? '') });
+        } else if (msg.type === 'TOOL_OUTPUT') {
+          dispatch({
+            type: 'ADD_MESSAGE',
+            msg: { role: 'system', content: String(msg.output ?? '') },
+          });
+        } else if (msg.type === 'STEP_COMPLETE') {
+          pendingRef.current = false;
+          if (!replied) {
+            replied = true;
+            dispatch({
+              type: 'ADD_MESSAGE',
+              msg: { role: 'system', content: 'No response received.' },
+            });
+          }
+          dispatch({ type: 'STEP_COMPLETE' });
+          void refreshHistory();
+        } else if (msg.type === 'ERROR') {
+          // The server carries on without us, so a blind retry can repeat work.
+          loseStream(String(msg.error ?? 'send failed'));
+        }
+      }
+
+      function handleDisconnect() {
+        if (finished) {
+          cleanup();
+          return;
+        }
+        loseStream(
+          'Lost the extension connection. The server may still be working: reopen the panel before retrying.'
+        );
+      }
+
+      port.onMessage.addListener(handleMessage);
+      port.onDisconnect.addListener(handleDisconnect);
+
+      try {
+        port.postMessage({ ...request, convId });
+      } catch (e) {
+        dispatch({ type: 'STREAM_ERROR', error: e instanceof Error ? e.message : 'send failed' });
+        finish();
+      }
+    },
+    [refreshHistory, dropStream]
+  );
+
   // Auto-scroll on new content
   useEffect(() => {
     msgsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [state.msgs, state.stream.buffer]);
+  }, [state.msgs, state.stream.buffer, state.pendingTools]);
 
   // Listen for selection updates from the content script.
   useEffect(() => {
@@ -262,6 +618,7 @@ export default function ExtensionChat() {
               convId: conversation.id || savedConvId,
               msgs: normalizeMessages(conversation.log),
             });
+            openStream(conversation.id || savedConvId, { type: 'ATTACH' });
             return;
           }
         }
@@ -286,14 +643,16 @@ export default function ExtensionChat() {
         });
       }
     })();
-  }, [refreshHistory]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [refreshHistory, openStream]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadConversation = useCallback(
     async (convId: string) => {
-      if (!state.online || state.stream.generating || convId === state.convId) return;
-      streamPortRef.current?.postMessage({ type: 'CANCEL', convId: state.convId });
-      streamPortRef.current?.disconnect();
-      sendToBg({ type: 'CANCEL', convId: state.convId }).catch(() => {});
+      if (!state.online || state.stream.generating) return;
+      const sameConv = convId === state.convId;
+      // Same id with a live port is a no-op; a dropped port must re-attach.
+      if (sameConv && streamPortRef.current) return;
+      if (!sameConv) sendToBg({ type: 'CANCEL', convId: state.convId }).catch(() => {});
+      dropStream(sameConv ? undefined : state.convId);
 
       const loadResp = await sendToBg({ type: 'LOAD_CONV', convId });
       if (!loadResp.ok || !loadResp.conversation) {
@@ -310,15 +669,15 @@ export default function ExtensionChat() {
         convId: conversation.id || convId,
         msgs: normalizeMessages(conversation.log),
       });
+      openStream(conversation.id || convId, { type: 'ATTACH' });
       inputRef.current?.focus();
     },
-    [state.online, state.stream.generating, state.convId]
+    [openStream, dropStream, state.online, state.stream.generating, state.convId]
   );
 
   const newConversation = useCallback(async () => {
     if (!state.online || state.stream.generating) return;
-    streamPortRef.current?.postMessage({ type: 'CANCEL', convId: state.convId });
-    streamPortRef.current?.disconnect();
+    dropStream(state.convId);
     sendToBg({ type: 'CANCEL', convId: state.convId }).catch(() => {});
 
     const convId = makeConvId();
@@ -338,15 +697,70 @@ export default function ExtensionChat() {
     dispatch({ type: 'RESET_CONVERSATION', convId });
     await refreshHistory();
     inputRef.current?.focus();
-  }, [refreshHistory, state.online, state.stream.generating, state.convId]);
+  }, [refreshHistory, dropStream, state.online, state.stream.generating, state.convId]);
+
+  const awaitingApproval = state.pendingTools.length > 0;
+  const busy = state.stream.generating || awaitingApproval || state.runningTools.length > 0;
+  useEffect(() => {
+    busyRef.current = busy;
+    runningToolsRef.current = state.runningTools;
+    convIdRef.current = state.convId;
+  }, [busy, state.convId, state.runningTools]);
+
+  const decideTool = useCallback(
+    async (tool: PendingTool, action: 'confirm' | 'skip') => {
+      const convId = state.convId;
+      // Before the request: the server's events can beat its response.
+      dispatch({
+        type: 'TOOL_SUBMITTED',
+        toolId: tool.toolId,
+        note: `${action === 'confirm' ? 'Approved' : 'Skipped'}: ${tool.title}`,
+      });
+      try {
+        const resp = await sendToBg({
+          type: 'CONFIRM_TOOL',
+          convId,
+          toolId: tool.toolId,
+          action,
+        });
+        if (!resp.ok) throw new Error(String(resp.error ?? 'tool decision failed'));
+        if (resp.alreadyHandled) {
+          dispatch({ type: 'TOOL_STALE', toolId: tool.toolId });
+        } else {
+          dispatch({ type: 'TOOL_RESOLVED', toolId: tool.toolId });
+        }
+        // The decision may outlive the conversation: the user can switch once the
+        // server's tool_state has released the panel.
+        if (!streamPortRef.current && convIdRef.current === convId) {
+          // The stream was lost for good, so nothing would deliver the outcome or clear
+          // the busy flag the decision set. Attach once more; if that fails it is final.
+          reattachRef.current = 1;
+          recoveringRef.current = true;
+          openStream(convId, { type: 'ATTACH' });
+        }
+      } catch (e) {
+        dispatch({
+          type: 'TOOL_FAILED',
+          toolId: tool.toolId,
+          error: e instanceof Error ? e.message : 'tool decision failed',
+        });
+      }
+    },
+    [openStream, state.convId]
+  );
 
   const send = useCallback(() => {
     const input = inputRef.current;
-    if (!input || !state.online || state.stream.generating || pendingRef.current) return;
+    if (!input || !state.online || busy || pendingRef.current) return;
     const text = input.value.trim();
     if (!text) return;
 
     pendingRef.current = true;
+    busyRef.current = true;
+    epochRef.current += 1;
+    // A new turn deserves a fresh reconnect budget.
+    reattachRef.current = 0;
+    recoverAttemptsRef.current = 0;
     input.value = '';
     let content = text;
     if (state.selection) {
@@ -355,62 +769,8 @@ export default function ExtensionChat() {
     dispatch({ type: 'ADD_MESSAGE', msg: { role: 'user', content: text } });
     dispatch({ type: 'STREAM_START' });
 
-    streamPortRef.current?.disconnect();
-    const port = chrome.runtime.connect({ name: 'gptme-stream' });
-    streamPortRef.current = port;
-    let finished = false;
-
-    const cleanup = () => {
-      if (streamPortRef.current === port) streamPortRef.current = null;
-      pendingRef.current = false;
-      port.onMessage.removeListener(handleMessage);
-      port.onDisconnect.removeListener(handleDisconnect);
-    };
-
-    const finish = () => {
-      finished = true;
-      cleanup();
-      try {
-        port.disconnect();
-      } catch {
-        // ignore disconnect races during panel teardown
-      }
-    };
-
-    function handleMessage(msg: Record<string, unknown>) {
-      if (msg.convId && msg.convId !== state.convId) return;
-      if (msg.type === 'STARTED') {
-        pendingRef.current = false;
-      } else if (msg.type === 'TOKEN') {
-        pendingRef.current = false;
-        dispatch({ type: 'STREAM_TOKEN', token: String(msg.token ?? '') });
-      } else if (msg.type === 'DONE') {
-        dispatch({ type: 'STREAM_DONE' });
-        void refreshHistory();
-        finish();
-      } else if (msg.type === 'ERROR') {
-        dispatch({ type: 'STREAM_ERROR', error: String(msg.error ?? 'send failed') });
-        finish();
-      }
-    }
-
-    function handleDisconnect() {
-      cleanup();
-      if (!finished) {
-        dispatch({ type: 'STREAM_ERROR', error: 'Extension stream disconnected — retry message' });
-      }
-    }
-
-    port.onMessage.addListener(handleMessage);
-    port.onDisconnect.addListener(handleDisconnect);
-
-    try {
-      port.postMessage({ type: 'SEND_AND_STEP', convId: state.convId, content });
-    } catch (e) {
-      dispatch({ type: 'STREAM_ERROR', error: e instanceof Error ? e.message : 'send failed' });
-      finish();
-    }
-  }, [refreshHistory, state.online, state.stream.generating, state.selection, state.convId]);
+    openStream(state.convId, { type: 'SEND_AND_STEP', content });
+  }, [openStream, state.online, busy, state.selection, state.convId]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -443,8 +803,7 @@ export default function ExtensionChat() {
             onChange={(e) => {
               if (e.target.value) void loadConversation(e.target.value);
             }}
-            className="h-7 max-w-[165px] truncate rounded-md border border-input bg-background px-2 text-xs
-                       text-foreground disabled:opacity-50"
+            className="h-7 max-w-[165px] truncate rounded-md border border-input bg-background px-2 text-xs text-foreground disabled:opacity-50"
           >
             <option value="">{state.historyLoading ? 'Loading history' : 'History'}</option>
             {state.history.map((conv) => (
@@ -456,8 +815,7 @@ export default function ExtensionChat() {
           <button
             onClick={() => void refreshHistory()}
             disabled={!state.online || state.stream.generating || state.historyLoading}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground
-                       transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
             title="Refresh history"
             aria-label="Refresh history"
           >
@@ -466,8 +824,7 @@ export default function ExtensionChat() {
           <button
             onClick={() => void newConversation()}
             disabled={!state.online || state.stream.generating}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground
-                       transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
             title="New conversation"
             aria-label="New conversation"
           >
@@ -527,6 +884,37 @@ export default function ExtensionChat() {
             </span>
           </div>
         )}
+        {state.pendingTools.map((tool) => (
+          <div
+            key={tool.toolId}
+            role="group"
+            aria-label={`Approve ${tool.title}`}
+            className="space-y-2 rounded-lg border border-border p-2 text-sm"
+          >
+            <p className="break-all font-medium">Run {tool.title}?</p>
+            {tool.body && (
+              <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">
+                {tool.body}
+              </pre>
+            )}
+            <div className="flex gap-2">
+              <button
+                onClick={() => void decideTool(tool, 'confirm')}
+                disabled={tool.submitted}
+                className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
+              >
+                Run
+              </button>
+              <button
+                onClick={() => void decideTool(tool, 'skip')}
+                disabled={tool.submitted}
+                className="rounded-md border border-input px-3 py-1 text-xs disabled:opacity-50"
+              >
+                Skip
+              </button>
+            </div>
+          </div>
+        ))}
         <div ref={msgsEndRef} />
       </div>
 
@@ -536,18 +924,21 @@ export default function ExtensionChat() {
           <textarea
             ref={inputRef}
             onKeyDown={handleKeyDown}
-            placeholder={state.online ? 'Ask gptme…' : 'Connect to server to chat…'}
-            disabled={!state.online || state.stream.generating}
-            className="flex-1 resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm
-                       placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring
-                       disabled:opacity-50"
+            placeholder={
+              !state.online
+                ? 'Connect to server to chat…'
+                : awaitingApproval
+                  ? 'Run or skip the tool first…'
+                  : 'Ask gptme…'
+            }
+            disabled={!state.online || busy}
+            className="flex-1 resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
             rows={2}
           />
           <button
             onClick={() => void send()}
-            disabled={!state.online || state.stream.generating}
-            className="self-end rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground
-                       transition-colors hover:bg-primary/90 disabled:opacity-50"
+            disabled={!state.online || busy}
+            className="self-end rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
           >
             Send
           </button>

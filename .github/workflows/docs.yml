@@ -11,14 +11,26 @@ on:
   pull_request:
     branches:
       - master
-    # the web UI and desktop app aren't part of the docs build
-    paths-ignore:
-      - 'webui/**'
-      - 'tauri/**'
+    # The web UI, desktop app, tests (except the two fixtures docs
+    # literalinclude) and other workflows aren't part of the docs build.
+    # Order matters: the last matching pattern wins.
+    paths:
+      - '**'
+      - '!webui/**'
+      - '!tauri/**'
+      - '!tests/**'
+      - 'tests/fixtures/**'
+      - '!.github/**'
+      - '.github/workflows/docs.yml'
+      - '.github/actions/apt-install/**'
+      - '!.pre-commit-config.yaml'
   # Daily rebuild so gptme.org/stats/ (and the stars count in the header) picks
   # up the numbers gptme/stats collects at 04:17 UTC, without committing data here.
   schedule:
     - cron: '7 5 * * *'
+  # Also dispatched on master by the refresh-downloads jobs in tauri.yml and
+  # build.yml after a release's assets are uploaded, so the releases.json
+  # snapshot behind gptme.org/downloads/ includes them.
   workflow_dispatch:
 
 # Cancel a PR's older runs when it gets a new push (they're superseded).
