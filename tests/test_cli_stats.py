@@ -354,9 +354,9 @@ def test_gather_global_stats_days_stops_at_cutoff(
     scanned: list[str] = []
     orig_meta = convs_mod._meta_from_file
 
-    def counting_meta(conv_fn: Path, *, detail: bool = True):
+    def counting_meta(conv_fn: Path, *, detail: bool = True, **kwargs: Any):
         scanned.append(conv_fn.parent.name)
-        return orig_meta(conv_fn, detail=detail)
+        return orig_meta(conv_fn, detail=detail, **kwargs)
 
     monkeypatch.setattr(convs_mod, "_meta_from_file", counting_meta)
 
