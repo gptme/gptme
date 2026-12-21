@@ -272,7 +272,8 @@ async function mockEditableConversation(
   {
     extraSteps = false,
     withSubagentRuns = false,
-  }: { extraSteps?: boolean; withSubagentRuns?: boolean } = {}
+    expansionTail = false,
+  }: { extraSteps?: boolean; withSubagentRuns?: boolean; expansionTail?: boolean } = {}
 ) {
   await page.route('**/api/**', async (route) => {
     const request = route.request();
@@ -362,7 +363,11 @@ async function mockEditableConversation(
           },
           {
             role: 'assistant',
-            content: [filler(6), filler(7), filler(8), filler(9), filler(10)].join('\n\n'),
+            content: expansionTail
+              ? `Inspect this command.\n@shell(call_tail): ${JSON.stringify({
+                  command: Array.from({ length: 60 }, (_, i) => `echo line_${i}`).join('\n'),
+                })}`
+              : [filler(6), filler(7), filler(8), filler(9), filler(10)].join('\n\n'),
             timestamp: '2026-01-01T00:00:05Z',
           },
         ],
@@ -540,6 +545,50 @@ for (const pauseMs of [0, 500] as const) {
     expect(Math.abs(metrics.closeDeltaPx!)).toBeLessThanOrEqual(2);
   });
 }
+
+test('opening a panel after expanding the last disclosure does not jump to the bottom', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await mockEditableConversation(page, { expansionTail: true });
+  await page.goto('/chat/editable-scroll-test');
+  const viewport = page.getByTestId('message-scroll-viewport');
+  const disclosure = page.locator('[data-message-index="5"] details').first();
+  await expect(disclosure).toBeAttached();
+  await settleViewport(page);
+  await viewport.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await settleViewport(page);
+  expect(
+    await viewport.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
+  ).toBeLessThanOrEqual(1);
+
+  // Shift-click is the real caller's inline-disclosure action; ordinary click
+  // opens the source panel instead. Avoid Playwright scrolling the summary.
+  await disclosure
+    .locator('summary')
+    .evaluate((el) => el.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })));
+  await expect(disclosure).toHaveAttribute('open', '');
+  await settleViewport(page);
+  const before = await viewport.evaluate((el) => ({
+    top: el.scrollTop,
+    bottomGap: el.scrollHeight - el.scrollTop - el.clientHeight,
+  }));
+  expect(before.bottomGap).toBeGreaterThan(100);
+
+  await openFromSummary(page, 'conversation-summary-source');
+  await page
+    .getByRole('button', { name: 'Close', exact: true })
+    .and(page.locator(':visible'))
+    .click();
+  await settleViewport(page);
+  const after = await viewport.evaluate((el) => el.scrollTop);
+  await testInfo.attach('expanded-tail-panel-metrics.json', {
+    body: JSON.stringify({ before, after, drift: after - before.top }, null, 2),
+    contentType: 'application/json',
+  });
+  await page.screenshot({ path: testInfo.outputPath('expanded-tail-panel.png') });
+  expect(Math.abs(after - before.top)).toBeLessThanOrEqual(2);
+});
 
 async function openFromSummary(page: Page, testId: string) {
   await page.getByTestId('conversation-summary-trigger').click();

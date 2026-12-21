@@ -98,9 +98,12 @@ function findAnchorChar(list: Element, top: number): Line | null {
  */
 export function useReadingAnchor<TScroll extends Element, TItem extends Element>(
   virtualizerRef: MutableRefObject<Virtualizer<TScroll, TItem>>,
-  conversationId: string
+  conversationId: string,
+  isStreaming: () => boolean
 ): (list: HTMLElement | null) => void {
   const cleanupRef = useRef<(() => void) | null>(null);
+  const isStreamingRef = useRef(isStreaming);
+  isStreamingRef.current = isStreaming;
 
   return useCallback(
     (list: HTMLElement | null) => {
@@ -141,7 +144,13 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
         // inferring it from one growth step drops it on the next notification.
         // Content filling in from empty at scrollTop 0 is not a reader at the
         // bottom, because the list was not scrollable yet (gptme/gptme#6663).
-        const followedBottom = !scrolled && atBottom && scrollHeight - container.clientHeight > 1;
+        // Static disclosure expansion is not stream growth: once it leaves the
+        // reader above the bottom, keep that text rather than jumping past it.
+        const followedBottom =
+          isStreamingRef.current() &&
+          !scrolled &&
+          atBottom &&
+          scrollHeight - container.clientHeight > 1;
         scrollHeight = height;
         atBottom = height - scrollTop - container.clientHeight <= 1 || followedBottom;
         if (atBottom) {

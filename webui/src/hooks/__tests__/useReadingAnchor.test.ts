@@ -7,7 +7,7 @@ import { useReadingAnchor } from '../useReadingAnchor';
 const LINE = 10;
 const VIEWPORT = 100;
 
-function setup(options: { height?: number } = {}) {
+function setup(options: { height?: number; streaming?: boolean } = {}) {
   const layout = {
     width: 800,
     scrollTop: 0,
@@ -68,7 +68,9 @@ function setup(options: { height?: number } = {}) {
   });
 
   const virtualizer = {} as Virtualizer<Element, Element>;
-  const { result } = renderHook(() => useReadingAnchor({ current: virtualizer }, 'c'));
+  const { result } = renderHook(() =>
+    useReadingAnchor({ current: virtualizer }, 'c', () => options.streaming ?? true)
+  );
   result.current(list);
 
   const scrollTo = (top: number) => {
@@ -221,6 +223,24 @@ describe('useReadingAnchor', () => {
     expect(layout.scrollTop).toBe(1150);
   });
 
+  it('holds expanded content rather than jumping to the new bottom', () => {
+    const { layout, scrollTo, resize } = setup({ streaming: false });
+    scrollTo(900);
+
+    // A disclosure grows below the reader without scrolling. Layout observers
+    // notify repeatedly before the reader opens the side panel.
+    layout.grow = 400;
+    resize(800, 0);
+    resize(800, 0);
+    resize(600, 200);
+    runFrames();
+    expect(layout.scrollTop).toBe(1100);
+
+    resize(800, 0);
+    runFrames();
+    expect(layout.scrollTop).toBe(900);
+  });
+
   it('does not jump to the bottom when content fills in from empty at the top', () => {
     // A conversation loads empty and fills in while the reader stays at
     // scrollTop 0. That is not a reader at the bottom: opening the side panel
@@ -259,7 +279,7 @@ describe('useReadingAnchor', () => {
     pane.append(container, button);
     // Reattach so the hook sees the pane.
     const { result } = renderHook(() =>
-      useReadingAnchor({ current: {} as Virtualizer<Element, Element> }, 'c')
+      useReadingAnchor({ current: {} as Virtualizer<Element, Element> }, 'c', () => false)
     );
     result.current(container.firstElementChild as HTMLElement);
     scrollTo(300);
