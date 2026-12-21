@@ -583,11 +583,46 @@ def _get_optional_string_list_field(
     return value
 
 
+def _is_unchanged_message_file_list(
+    files: list[str], stored_files: list[FilePath], workspace: Path, logdir: Path
+) -> bool:
+    """Recognize exact echoes without resolving any request paths."""
+    if len(files) != len(stored_files):
+        return False
+    if files == [str(f) for f in stored_files]:
+        return True
+
+    # GET can render distinct workspace and upload files as the same string.
+    # An exact echo must keep the stored identities rather than pick a root again.
+    try:
+        return files == [
+            _abs_to_rel_workspace(f, workspace, logdir) for f in stored_files
+        ]
+    except (OSError, RuntimeError):
+        # An unreadable stored path isn't a match. User edits can still replace it.
+        return False
+
+
 def _validate_message_file_references(
-    files: list[str], workspace: Path
+    files: list[str],
+    workspace: Path,
+    logdir: Path,
+    *,
+    stored_files: list[FilePath] | None = None,
 ) -> list[FilePath] | tuple[flask.Response, int]:
-    """Validate local message attachments stay within the conversation workspace."""
+    """Validate local message attachments stay within the conversation workspace.
+
+    The upload endpoint stores files under ``<logdir>/attachments`` and returns
+    logdir-relative paths (e.g. ``attachments/note.txt``), so resolve that
+    namespace against the upload directory when the uploaded file exists.
+    Other paths, including ordinary workspace attachments, use the workspace.
+    Edits preserve an existing workspace attachment when its display path also
+    names an upload. A changed list cannot resolve a collision between two
+    already attached files, so reject it instead of choosing one silently.
+    """
     file_paths: list[FilePath] = []
+    workspace = workspace.resolve()
+    upload_dir = logdir.resolve() / "attachments"
     for f_str in files:
         if is_uri(f_str):
             uri = parse_file_reference(f_str)
@@ -611,6 +646,32 @@ def _validate_message_file_references(
                 flask.jsonify({"error": f"Absolute file paths are not supported: {f}"}),
                 400,
             )
+
+        if f.parts and f.parts[0] == "attachments":
+            uploaded = (upload_dir / Path(*f.parts[1:])).resolve()
+            if not uploaded.is_relative_to(upload_dir):
+                return flask.jsonify({"error": "File path escapes attachments"}), 400
+            if uploaded.is_file():
+                if stored_files:
+                    try:
+                        local = (workspace / f).resolve()
+                    except (OSError, RuntimeError):
+                        # An unreadable workspace candidate cannot be a retained file.
+                        local = None
+                    retained = (
+                        local is not None
+                        and local.is_relative_to(workspace)
+                        and local in stored_files
+                    )
+                    if retained and local is not None and local != uploaded:
+                        if uploaded in stored_files:
+                            return flask.jsonify(
+                                {"error": "Ambiguous retained attachment"}
+                            ), 400
+                        file_paths.append(local)
+                        continue
+                file_paths.append(uploaded)
+                continue
 
         full = (workspace / f).resolve()
         if not full.is_relative_to(workspace):
@@ -2956,7 +3017,7 @@ def api_conversation_put(conversation_id: str):
         file_paths: list[FilePath] = []
         if files_raw:
             validated_files = _validate_message_file_references(
-                files_raw, chat_config.workspace
+                files_raw, chat_config.workspace, logdir
             )
             if isinstance(validated_files, tuple):
                 shutil.rmtree(logdir, ignore_errors=True)
@@ -3101,7 +3162,7 @@ def api_conversation_post(conversation_id: str):
         file_paths: list[FilePath] = []
         if files_result is not None:
             validated_files = _validate_message_file_references(
-                files_result, log.workspace
+                files_result, log.workspace, log.logdir
             )
             if isinstance(validated_files, tuple):
                 return validated_files
@@ -3349,26 +3410,43 @@ def api_conversation_edit_message(conversation_id: str, index: int):
         # Content/file changes are only allowed on user messages.
         # Truncation (without content change) is allowed on any message.
         content_changed = content is not None and content != msgs[index].content
-        files_changed = (
-            files is not None and [str(f) for f in msgs[index].files] != files
-        )
+        stored_files = msgs[index].files
         # Bound the references this request asks the server to resolve. A
         # message written before the limit existed (or under a higher one)
         # keeps its allowance, so editing its text does not force the client to
         # strip attachments; only growth past that allowance is refused.
         if files is not None:
-            allowance = max(_max_attachments(), len(msgs[index].files))
+            allowance = max(_max_attachments(), len(stored_files))
             if error := _too_many_attachments(len(files), limit=allowance):
                 return error
 
-        if (content_changed or files_changed) and msgs[index].role != "user":
+        files_requested_change = (
+            files is not None
+            and not _is_unchanged_message_file_list(
+                files, stored_files, manager.workspace, manager.logdir
+            )
+        )
+        if (content_changed or files_requested_change) and msgs[index].role != "user":
             return flask.jsonify({"error": "Can only edit user messages"}), 400
+
+        # Only actual file edits go through the attachment resolver.
+        validated_files: list[FilePath] | None = None
+        if files is not None and files_requested_change:
+            validated_files_result = _validate_message_file_references(
+                files, manager.workspace, manager.logdir, stored_files=stored_files
+            )
+            if isinstance(validated_files_result, tuple):
+                return validated_files_result
+            validated_files = validated_files_result
+        files_changed = validated_files is not None and validated_files != stored_files
 
         # Reject edits that would leave a message with neither text nor attachments.
         # Attachment-only edits (e.g. content="" with non-empty files) remain valid.
         if content is not None or files is not None:
             resulting_content = content if content is not None else msgs[index].content
-            resulting_files = files if files is not None else msgs[index].files
+            resulting_files = (
+                validated_files if validated_files is not None else stored_files
+            )
             if not resulting_content.strip() and not resulting_files:
                 return flask.jsonify({"error": "content must not be empty"}), 400
 
@@ -3376,12 +3454,7 @@ def api_conversation_edit_message(conversation_id: str, index: int):
             replacements: dict = {}
             if content_changed:
                 replacements["content"] = content
-            if files_changed and files is not None:
-                validated_files = _validate_message_file_references(
-                    files, manager.workspace
-                )
-                if isinstance(validated_files, tuple):
-                    return validated_files
+            if files_changed and validated_files is not None:
                 replacements["files"] = validated_files
             edited_msg = replace(msgs[index], **replacements)
             new_msgs = (
