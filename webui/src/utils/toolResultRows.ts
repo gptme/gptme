@@ -89,6 +89,10 @@ export function describeToolResult(
   const tool = result.metadata?.tool?.toLowerCase();
   if (!tool) return null;
   const calls = parseToolCalls(assistant.content, known);
+  // An earlier untagged result may belong to this same tool (markdown read
+  // output, for example). Filtering it out would shift the per-tool rank and
+  // name the wrong call. Keep ambiguous results in full rather than guess.
+  if (messages.slice(start, index).some((m) => !m.metadata?.tool)) return null;
   // Legacy results carry only a tool tag, and `tool_call` (the call's position
   // among everything the server executed) can run ahead of the calls this
   // parser recognizes, so it is never an index into `calls`. It only tells

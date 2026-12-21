@@ -89,6 +89,28 @@ describe('describeToolResult', () => {
     expect(describeToolResult(log, 4)?.summary).toBe('echo b');
   });
 
+  it.each([false, true])(
+    'leaves a denied read unpaired after untagged output (plugin: %s)',
+    (plugin) => {
+      // Markdown read output gets tool_call from ToolUse.execute, but no tool
+      // tag. A pre-execution denial does carry tool and tool_status.
+      const offset = plugin ? 1 : 0;
+      const log = [
+        user,
+        assistant(
+          (plugin ? '```plugintool\nx\n```\n\n' : '') +
+            '```read first.txt\n```\n\n```read second.txt\n```'
+        ),
+        ...(plugin ? [result('ok', { metadata: { tool: 'plugintool', tool_call: 0 } })] : []),
+        result('```first.txt\ncontents\n```', { metadata: { tool_call: offset } }),
+        result('[tool denied] second.txt', {
+          metadata: { tool: 'read', tool_call: offset + 1, tool_status: 'denied' },
+        }),
+      ];
+      expect(describeToolResult(log, log.length - 1)).toBeNull();
+    }
+  );
+
   it('leaves a result unpaired when tool_call names a different tool', () => {
     const log = [
       user,

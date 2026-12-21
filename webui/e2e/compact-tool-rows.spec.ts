@@ -198,3 +198,38 @@ test('a second same-tool call joining a run does not close an opened result', as
   await run.click();
   await expect(first.getByText('Ran command')).toBeHidden();
 });
+
+// Unlike LEGACY above, these messages take ResultRow's stable, unpaired path.
+test('tagged unpaired results have no extra disclosure control', async ({ page }) => {
+  await page.goto('/chat/introduction?demo=1');
+  await expect(page.locator('[data-message-index]').first()).toBeVisible();
+  await page.evaluate(async () => {
+    const { replaceLog } = await import('/src/stores/conversations.ts');
+    replaceLog('introduction', [
+      { role: 'user', content: 'Inspect unpaired output.' },
+      { role: 'assistant', content: '@read(call_a): {"path":"first.txt"}' },
+      {
+        role: 'system',
+        content: 'UNMATCHED-TAGGED-OUTPUT',
+        call_id: 'call_missing',
+        metadata: { tool: 'read' },
+      },
+      { role: 'assistant', content: 'Done.' },
+    ]);
+  });
+  await page
+    .getByRole('button', { name: /steps?/ })
+    .first()
+    .click();
+  const panel = page.getByTestId('step-panel');
+  const output = panel.getByText('UNMATCHED-TAGGED-OUTPUT', { exact: true });
+  await expect(output).toBeVisible();
+  const wrapper = output.locator('xpath=ancestor::details').last();
+  await expect(wrapper).toHaveAttribute('class', 'contents');
+  await expect(wrapper).toHaveAttribute('open', '');
+  await expect(panel.getByRole('button', { name: 'Details', exact: true })).toHaveCount(0);
+  await expect(panel.getByText('Details', { exact: true })).toHaveCount(0);
+  // UA-generated summary boxes are absent from layout too, not just DOM text.
+  expect(await wrapper.evaluate((el) => el.getBoundingClientRect().height)).toBe(0);
+  await expect(panel.locator('[data-tool-result-row]')).toHaveCount(0);
+});
