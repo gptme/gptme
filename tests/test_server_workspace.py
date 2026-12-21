@@ -9,6 +9,7 @@ Tests browse_workspace and preview_file endpoints, including:
 """
 
 import io
+import os
 import shutil
 from pathlib import Path
 from uuid import uuid4
@@ -1492,3 +1493,109 @@ class TestRawFileIsolation:
         assert response.headers.get("X-Content-Type-Options") == "nosniff"
         disposition = response.headers.get("Content-Disposition", "inline")
         assert disposition.split(";")[0].strip() == "inline", disposition
+
+
+class TestServeSymlinkSwapRace:
+    """A symlink swapped in after safe_workspace_path() resolved the path must not
+    make the file routes serve a file outside the workspace."""
+
+    def _setup(self, client: FlaskClient, tmp_path: Path):
+        convname = f"test-swap-{uuid4().hex[:8]}"
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        (ws / "sub").mkdir()
+        (ws / "sub" / "f.txt").write_text("SAFE")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "f.txt").write_text("SECRET")
+        resp = client.put(
+            f"/api/v2/conversations/{convname}",
+            json={"prompt": "Test.", "config": {"chat": {"workspace": str(ws)}}},
+        )
+        assert resp.status_code == 200
+        return convname, ws, outside
+
+    @pytest.mark.parametrize("swap", ["file", "dir"])
+    @pytest.mark.parametrize(
+        "route",
+        [
+            "files/workspace/sub/f.txt",
+            "workspace/sub/f.txt/download",
+            "workspace/sub/f.txt/preview",
+        ],
+    )
+    def test_swap_after_check_is_not_followed(
+        self, client: FlaskClient, tmp_path: Path, monkeypatch, swap: str, route: str
+    ):
+        from gptme.server import workspace_api
+
+        conv, ws, outside = self._setup(client, tmp_path)
+        real = workspace_api.safe_workspace_path
+
+        def check_then_swap(workspace, path=None):
+            resolved = real(workspace, path)
+            if path and path.endswith("f.txt") and resolved.is_file():
+                if swap == "file":
+                    resolved.unlink()
+                    resolved.symlink_to(outside / "f.txt")
+                else:
+                    sub = ws / "sub"
+                    (ws / "sub").rename(ws / "sub-moved")
+                    sub.symlink_to(outside, target_is_directory=True)
+            return resolved
+
+        monkeypatch.setattr(workspace_api, "safe_workspace_path", check_then_swap)
+        resp = client.get(f"/api/v2/conversations/{conv}/{route}")
+        assert b"SECRET" not in resp.data
+        assert resp.status_code == 404
+
+    def test_unswapped_file_still_served_with_headers(
+        self, client: FlaskClient, tmp_path: Path
+    ):
+        conv, ws, _ = self._setup(client, tmp_path)
+        resp = client.get(f"/api/v2/conversations/{conv}/files/workspace/sub/f.txt")
+        assert resp.status_code == 200 and resp.data == b"SAFE"
+        assert resp.headers["X-Content-Type-Options"] == "nosniff"
+        assert resp.headers["Content-Security-Policy"] == "sandbox"
+        assert resp.headers.get("ETag") and resp.headers.get("Last-Modified")
+        again = client.get(
+            f"/api/v2/conversations/{conv}/files/workspace/sub/f.txt",
+            headers={"If-None-Match": resp.headers["ETag"]},
+        )
+        assert again.status_code == 304
+
+    def test_internal_symlink_to_workspace_file_still_served(
+        self, client: FlaskClient, tmp_path: Path
+    ):
+        conv, ws, _ = self._setup(client, tmp_path)
+        (ws / "alias.txt").symlink_to(ws / "sub" / "f.txt")
+        resp = client.get(f"/api/v2/conversations/{conv}/files/workspace/alias.txt")
+        assert resp.status_code == 200 and resp.data == b"SAFE"
+
+    def test_fd_served_file_keeps_length_range_and_filename(
+        self, client: FlaskClient, tmp_path: Path
+    ):
+        conv, ws, _ = self._setup(client, tmp_path)
+        (ws / "sub" / "f.txt").write_text("0123456789")
+        url = f"/api/v2/conversations/{conv}/files/workspace/sub/f.txt"
+        resp = client.get(url)
+        assert resp.status_code == 200
+        assert resp.headers["Content-Length"] == "10"
+        assert resp.headers["Accept-Ranges"] == "bytes"
+        part = client.get(url, headers={"Range": "bytes=2-4"})
+        assert part.status_code == 206 and part.data == b"234"
+        assert part.headers["Content-Range"] == "bytes 2-4/10"
+        dl = client.get(f"/api/v2/conversations/{conv}/workspace/sub/f.txt/download")
+        assert dl.status_code == 200 and dl.data == b"0123456789"
+        assert dl.headers["Content-Disposition"].startswith("attachment;")
+        assert "f.txt" in dl.headers["Content-Disposition"]
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs mkfifo")
+    def test_open_beneath_refuses_fifo_without_blocking(self, tmp_path: Path):
+        """A FIFO swapped in after the routes' is_file() check must not be
+        opened: a blocking open() waits for a writer and hangs the worker."""
+        from gptme.server.workspace_api import _open_beneath
+
+        os.mkfifo(tmp_path / "f.txt")
+        with pytest.raises(FileNotFoundError):
+            _open_beneath(tmp_path, tmp_path / "f.txt")
