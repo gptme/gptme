@@ -185,6 +185,13 @@ it.each(['Run', 'Skip'])(
     await act(async () => fireEvent.click(screen.getByRole('button', { name: button })));
     const note = `${button === 'Run' ? 'Approved' : 'Skipped'}: save a.txt`;
 
+    await worker({
+      type: 'TOOL_PENDING',
+      tool: { toolId: 't1', title: 'save a.txt', body: 'the body' },
+    });
+    expect(screen.getByRole('button', { name: 'Run' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeDisabled();
+
     await act(async () => fromDisconnect());
     await worker({
       type: 'SNAPSHOT',

@@ -238,7 +238,7 @@ function reducer(state: State, action: Action): State {
         ...state,
         pendingTools: [
           ...state.pendingTools.filter((t) => t.toolId !== action.tool.toolId),
-          action.tool,
+          ...mergePending(state.pendingTools, [action.tool]),
         ],
       };
     case 'RELOAD_LOG':
