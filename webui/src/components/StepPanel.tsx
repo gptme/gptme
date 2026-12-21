@@ -76,6 +76,13 @@ export const StepPanel: FC<Props> = () => {
   // read doesn't fold away; a failed run is open too.
   const [runChoice, setRunChoice] = useState<ReadonlyMap<string, boolean>>(new Map());
   const shownPlain = useRef<Set<string>>(new Set());
+  // Indices are reused after an edit, regenerate or branch switch, which also
+  // remounts the rows (their keys carry `logRevision`): drop what was seen.
+  const shownRevision = useRef(logRevision);
+  if (shownRevision.current !== logRevision) {
+    shownRevision.current = logRevision;
+    shownPlain.current.clear();
+  }
 
   const close = () => {
     closeRightSidebarTab('step');
@@ -203,10 +210,12 @@ export const StepPanel: FC<Props> = () => {
             indices.map((absIdx) => absIdx - logOffset)
           ).flatMap((segment) => {
             if (segment.type === 'message') {
-              shownPlain.current.add(`${conversationId}:${segment.index + logOffset}`);
+              shownPlain.current.add(
+                `${conversationId}:${logRevision}:${segment.index + logOffset}`
+              );
               return [renderMessage(segment.index + logOffset)];
             }
-            const runKey = `${conversationId}:${segment.indices[0] + logOffset}`;
+            const runKey = `${conversationId}:${logRevision}:${segment.indices[0] + logOffset}`;
             const open =
               runChoice.get(runKey) ?? (segment.failed || shownPlain.current.has(runKey));
             return [

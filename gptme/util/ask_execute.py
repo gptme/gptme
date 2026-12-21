@@ -153,7 +153,9 @@ def execute_with_confirmation(
 
         if result.action == ConfirmAction.SKIP:
             msg = result.message or "Operation aborted: user chose not to run."
-            yield Message("system", msg)
+            # Declined or blocked by a confirmation hook (e.g. a guardrail): the
+            # call did not run, which clients read from the structured status.
+            yield Message("system", msg, metadata={"tool_status": "denied"})
             return
 
         # Handle edited content from confirmation result.  An edit is a new
