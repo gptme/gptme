@@ -9,6 +9,7 @@
   workspace that escapes the conversation's logdir is rejected with 400.
 """
 
+import os
 import shutil
 from pathlib import Path
 from uuid import uuid4
@@ -231,6 +232,22 @@ class TestPatchWorkspaceComponentLength:
 
         after = client.get(f"/api/v2/conversations/{cid}/config").get_json()
         assert after["chat"]["workspace"] == before["chat"]["workspace"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX filesystem bytes")
+@pytest.mark.parametrize(("size", "status"), [(100, 404), (255, 404), (256, 400)])
+def test_patch_workspace_counts_filesystem_bytes(
+    client: FlaskClient, tmp_path: Path, size: int, status: int
+):
+    """Valid non-UTF-8 names pass validation; an oversized name still fails."""
+    workspace = tmp_path / os.fsdecode(b"\xe9" * size)
+    if size <= 255:
+        workspace.mkdir()
+    response = client.patch(
+        f"/api/v2/conversations/{_conv_id()}/config",
+        json={"chat": {"workspace": str(workspace)}},
+    )
+    assert response.status_code == status, response.get_json()
 
 
 class TestPatchWithoutWorkspaceKey:

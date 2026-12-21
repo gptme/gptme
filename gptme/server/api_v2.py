@@ -2675,12 +2675,15 @@ def _path_component_len(part: str) -> int:
     """Length of a path component in the unit the host's NAME_MAX limits.
 
     NTFS limits names to 255 UTF-16 code units; POSIX filesystems to 255 bytes.
-    ``surrogatepass`` keeps a lone surrogate from raising here, so it still
-    reaches the later 400 instead of becoming a 500.
+    Count POSIX names with the filesystem codec, including surrogateescaped
+    bytes. Other lone surrogates still reach the later 400 rather than raising.
     """
     if os.name == "nt":
         return len(part.encode("utf-16-le", errors="surrogatepass")) // 2
-    return len(part.encode(errors="surrogatepass"))
+    try:
+        return len(os.fsencode(part))
+    except UnicodeEncodeError:
+        return len(part.encode(errors="surrogatepass"))
 
 
 def _validate_chat_config_types(chat: dict) -> str | None:
@@ -4343,6 +4346,10 @@ def api_conversation_config_patch(conversation_id: str):
         # The workspace guard must run before any side effects: containment
         # alone passes for an over-long component nested inside the logdir,
         # and persisting one breaks prompt building on every later request.
+        if chat_patch.get("workspace") is not None and not isinstance(
+            chat_patch["workspace"], str
+        ):
+            return flask.jsonify({"error": "chat.workspace must be a string path"}), 400
         if (
             workspace_error := _validate_chat_workspace(chat_patch.get("workspace"))
         ) is not None:
