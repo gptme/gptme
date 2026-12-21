@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { act } from 'react';
 import { ConversationTitleBar } from '../ConversationTitleBar';
 import { setMenuBarTitleSlot } from '@/stores/menuBarTitleSlot';
+import { updateConversation } from '@/stores/conversations';
 import type { ConversationSummary } from '@/types/conversation';
 
 const mockGetChatConfig = jest.fn();
@@ -152,5 +153,28 @@ describe('ConversationTitleBar', () => {
     act(() => setMenuBarTitleSlot(null));
     expect(container).toContainElement(screen.getByTestId('conversation-title-bar-name'));
     slot.remove();
+  });
+  it('forks at the absolute index of the last message, not the window length', async () => {
+    const user = userEvent.setup();
+    // A windowed load: 50 messages loaded, starting at absolute index 150.
+    updateConversation('2026-12-17-chat', {
+      logOffset: 150,
+      currentBranch: 'feat/branch-x',
+      data: {
+        id: '2026-12-17-chat',
+        name: 'Planning chat',
+        log: Array.from({ length: 50 }, (_, i) => ({ role: 'user' as const, content: `m${i}` })),
+        logfile: '2026-12-17-chat',
+        branches: {},
+        workspace: '.',
+      },
+    });
+    mockFork.mockResolvedValue('2026-12-17-chat-fork');
+    render(<ConversationTitleBar conversation={conv()} onOpenInSplitView={jest.fn()} />);
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Fork' }));
+    await waitFor(() =>
+      expect(mockFork).toHaveBeenCalledWith('2026-12-17-chat', 199, 'feat/branch-x')
+    );
   });
 });

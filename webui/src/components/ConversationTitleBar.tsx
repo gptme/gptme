@@ -18,7 +18,7 @@ import { useApi } from '@/contexts/ApiContext';
 import { useConversationMetadata } from '@/hooks/useConversationMetadata';
 import { conversationsQueryKey } from '@/hooks/useConversationsInfiniteQuery';
 import { getClientForServer } from '@/stores/serverClients';
-import { conversations$ } from '@/stores/conversations';
+import { conversations$, toAbsoluteIndex } from '@/stores/conversations';
 import { useMenuBarTitleSlot } from '@/stores/menuBarTitleSlot';
 import { chatRoute } from '@/utils/routes';
 import type { ConversationSummary } from '@/types/conversation';
@@ -109,13 +109,19 @@ export const ConversationTitleBar: FC<Props> = ({ conversation, serverId, onOpen
 
   const handleFork = async () => {
     if (!owner) return;
-    const log = conversations$.get(conversation.id)?.data?.log?.peek() ?? [];
+    const state = conversations$.get(conversation.id);
+    const log = state?.data?.log?.peek() ?? [];
     if (log.length === 0) {
       toast.error('Nothing to fork yet');
       return;
     }
+    // The loaded log can be a window into a longer conversation, so fork at the
+    // absolute index of the last message rather than at the window's length.
+    // Forking from a non-main branch must also keep that branch.
+    const index = toAbsoluteIndex(state?.logOffset.peek() ?? 0, log.length - 1);
+    const branch = state?.currentBranch.peek() ?? 'main';
     try {
-      const forkedId = await owner.forkConversation(conversation.id, log.length - 1);
+      const forkedId = await owner.forkConversation(conversation.id, index, branch);
       await invalidateList();
       const params = new URLSearchParams(window.location.search);
       params.delete('split');
