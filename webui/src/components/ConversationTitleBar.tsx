@@ -146,7 +146,7 @@ export const ConversationTitleBar: FC<Props> = ({ conversation, serverId, onOpen
         <input
           ref={inputRef}
           aria-label="Conversation name"
-          className="h-7 min-w-0 max-w-md flex-1 rounded border bg-background px-2 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-ring"
+          className="h-7 min-w-0 max-w-md flex-1 rounded border bg-background px-2 text-[13px] font-medium focus:outline-none focus:ring-2 focus:ring-ring"
           value={renameValue}
           onChange={(e) => setRenameValue(e.target.value)}
           onBlur={() => void submitRename()}
@@ -164,7 +164,7 @@ export const ConversationTitleBar: FC<Props> = ({ conversation, serverId, onOpen
             <Button
               variant="ghost"
               size="sm"
-              className="h-7 min-w-0 max-w-full gap-1 px-2 text-sm font-medium"
+              className="h-7 min-w-0 max-w-full gap-1 px-2 text-[13px] font-medium"
               aria-label={`Conversation actions for ${name}`}
             >
               <span className="truncate" data-testid="conversation-title-bar-name">
