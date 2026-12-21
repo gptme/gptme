@@ -1,6 +1,9 @@
 // background.ts — service worker: GptmeClient + message bus
 
-import { parseExtensionStreamLine } from '../src/utils/extensionStreamEvents';
+import {
+  parseExtensionStreamLine,
+  type ParsedExtensionStreamEvent,
+} from '../src/utils/extensionStreamEvents';
 
 const DEFAULT_SERVER_URL = 'http://localhost:5700';
 
@@ -40,6 +43,8 @@ interface ConversationResponse {
   log: ExtensionMessage[];
   logfile: string;
 }
+
+type Connected = Extract<ParsedExtensionStreamEvent, { type: 'connected' }>;
 
 class GptmeClient {
   constructor(
@@ -101,94 +106,85 @@ class GptmeClient {
     if (!resp.ok) throw new Error(`postMessage failed: ${resp.status}`);
   }
 
-  async step(convId: string): Promise<void> {
+  async step(convId: string, sessionId: string): Promise<void> {
     const resp = await fetch(`${this.baseUrl}/api/v2/conversations/${convId}/step`, {
       method: 'POST',
       headers: this.headers(),
+      body: JSON.stringify({ session_id: sessionId }),
     });
     if (!resp.ok) throw new Error(`step failed: ${resp.status}`);
+  }
+
+  /** Returns true if the call had already been decided, e.g. from another client. */
+  async confirmTool(convId: string, toolId: string, action: 'confirm' | 'skip'): Promise<boolean> {
+    const resp = await fetch(`${this.baseUrl}/api/v2/conversations/${convId}/tool/confirm`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify({ tool_id: toolId, action }),
+    });
+    if (!resp.ok) throw new Error(`tool ${action} failed: ${resp.status}`);
+    const body = (await resp.json()) as { message?: string };
+    return body.message === 'Tool already handled';
   }
 
   // Uses fetch instead of EventSource so the Authorization header can be sent
   // (EventSource does not support custom headers, which would force the API key
   // into the URL query string where it appears in server logs).
+  // The stream stays open across steps: a turn that uses tools ends one step,
+  // waits for approval, then generates again. `connected` resolves with the
+  // session id that /step requires and any calls already waiting.
   subscribeEvents(
     convId: string,
-    onToken: (text: string) => void,
-    onComplete: () => void,
-    onError: (msg: string) => void
-  ): () => void {
+    onEvent: (event: ParsedExtensionStreamEvent) => void,
+    onLost: (msg: string) => void,
+    // Runs before any later event is handled, so a snapshot built from
+    // `connected` cannot land after the events that followed it.
+    onConnected?: (event: Connected) => void
+  ): { connected: Promise<Connected>; cancel: () => void } {
     const controller = new AbortController();
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-    let closed = false;
+    const cancel = () => controller.abort();
+    let isConnected = false;
 
-    const closeStream = async () => {
-      if (closed) return;
-      closed = true;
-      if (reader) {
-        try {
-          await reader.cancel();
-        } catch {
-          // ignore stream-close errors during teardown
-        }
-      }
-      controller.abort();
-    };
-
-    fetch(`${this.baseUrl}/api/v2/conversations/${convId}/events`, {
-      headers: { ...this.headers(), Accept: 'text/event-stream' },
-      signal: controller.signal,
-    })
-      .then(async (resp) => {
-        if (!resp.ok || !resp.body) {
-          onError(`SSE request failed: ${resp.status}`);
-          return;
-        }
-        reader = resp.body.getReader();
+    const connected = new Promise<Connected>((resolve, reject) => {
+      const read = async () => {
+        const resp = await fetch(`${this.baseUrl}/api/v2/conversations/${convId}/events`, {
+          headers: { ...this.headers(), Accept: 'text/event-stream' },
+          signal: controller.signal,
+        });
+        if (!resp.ok || !resp.body) throw new Error(`SSE request failed: ${resp.status}`);
+        const reader = resp.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
 
         while (true) {
           const { done, value } = await reader.read();
-          if (done) {
-            if (!closed) {
-              await closeStream();
-              onComplete();
-            }
-            return;
-          }
+          if (done) throw new Error('SSE connection lost');
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split('\n');
           buffer = lines.pop() ?? '';
 
           for (const line of lines) {
             const event = parseExtensionStreamLine(line);
-            if (!event) continue;
-
-            if (event.type === 'token') {
-              onToken(event.token);
-              continue;
-            }
-
-            await closeStream();
-            if (event.type === 'complete') {
-              onComplete();
+            if (!event || controller.signal.aborted) continue;
+            if (event.type === 'connected') {
+              isConnected = true;
+              onConnected?.(event);
+              resolve(event);
             } else {
-              onError(event.error);
+              onEvent(event);
             }
-            return;
           }
         }
-      })
-      .catch((err: Error) => {
-        if (!closed && err.name !== 'AbortError') {
-          onError('SSE connection lost');
-        }
-      });
+      };
 
-    return () => {
-      void closeStream();
-    };
+      read().catch((err: Error) => {
+        const reason = err.message.startsWith('SSE') ? err.message : 'SSE connection lost';
+        if (!isConnected) reject(new Error(reason));
+        else if (!controller.signal.aborted) onLost(reason);
+      });
+    });
+
+    return { connected, cancel };
   }
 }
 
@@ -231,6 +227,40 @@ function stopActiveStream(convId: string) {
   activeStreams.delete(convId);
 }
 
+function toPortMessage(event: ParsedExtensionStreamEvent): Record<string, unknown> {
+  switch (event.type) {
+    case 'token':
+      return { type: 'TOKEN', token: event.token };
+    case 'started':
+      return { type: 'GENERATING' };
+    case 'complete':
+      return { type: 'REPLY', content: event.content };
+    case 'tool_pending':
+      return { type: 'TOOL_PENDING', tool: event.tool };
+    case 'tool_running':
+      return { type: 'TOOL_RUNNING', toolId: event.toolId };
+    case 'tool_complete':
+      return { type: 'TOOL_COMPLETE', toolId: event.toolId };
+    case 'tool_state':
+      return {
+        type: 'TOOL_STATE',
+        pendingTools: event.pendingTools,
+        runningTools: event.executingTools,
+        generating: event.generating,
+      };
+    case 'tool_output':
+      return { type: 'TOOL_OUTPUT', output: event.output };
+    case 'step_complete':
+      return { type: 'STEP_COMPLETE' };
+    case 'error':
+      return { type: 'ERROR', error: event.error };
+    default:
+      // Server pings become port traffic, which keeps the worker alive while a
+      // tool waits for approval.
+      return { type: 'KEEPALIVE' };
+  }
+}
+
 function postToPort(port: chrome.runtime.Port, msg: Record<string, unknown>): boolean {
   try {
     port.postMessage(msg);
@@ -244,8 +274,10 @@ chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'gptme-stream') return;
 
   let convId: string | null = null;
+  let closed = false;
 
   port.onDisconnect.addListener(() => {
+    closed = true;
     if (convId && activeStreams.get(convId)?.port === port) {
       stopActiveStream(convId);
     }
@@ -257,7 +289,9 @@ chrome.runtime.onConnect.addListener((port) => {
       return;
     }
 
-    if (msg.type !== 'SEND_AND_STEP') {
+    // ATTACH restores approvals left waiting when a conversation is reopened.
+    const attach = msg.type === 'ATTACH';
+    if (msg.type !== 'SEND_AND_STEP' && !attach) {
       postToPort(port, { type: 'ERROR', error: `Unknown type: ${String(msg.type)}` });
       return;
     }
@@ -266,7 +300,7 @@ chrome.runtime.onConnect.addListener((port) => {
       const currentConvId = String(msg.convId ?? '');
       convId = currentConvId;
       const content = typeof msg.content === 'string' ? msg.content : '';
-      if (!currentConvId || !content) {
+      if (!currentConvId || (!content && !attach)) {
         postToPort(port, {
           type: 'ERROR',
           convId: currentConvId,
@@ -277,38 +311,60 @@ chrome.runtime.onConnect.addListener((port) => {
 
       try {
         const cl = await getClient();
-        await cl.postMessage(currentConvId, content);
-        await chrome.storage.session.set({
-          lastConversationId: currentConvId,
-        } satisfies StorageSession);
+        // A send may already have taken over this conversation while we waited, and
+        // its stream is not ours to cancel.
+        if (attach && closed) return;
+        if (!attach) {
+          await cl.postMessage(currentConvId, content);
+          await chrome.storage.session.set({
+            lastConversationId: currentConvId,
+          } satisfies StorageSession);
+        }
 
         // Cancel any existing stream, then subscribe BEFORE step so early tokens aren't missed.
         stopActiveStream(currentConvId);
 
-        const unsub = cl.subscribeEvents(
+        const stream = cl.subscribeEvents(
           currentConvId,
-          (token) => {
-            if (!postToPort(port, { type: 'TOKEN', convId: currentConvId, token })) {
+          (event) => {
+            if (!postToPort(port, { ...toPortMessage(event), convId: currentConvId })) {
+              stopActiveStream(currentConvId);
+            } else if (event.type === 'error') {
               stopActiveStream(currentConvId);
             }
-          },
-          () => {
-            if (activeStreams.get(currentConvId)?.port === port)
-              activeStreams.delete(currentConvId);
-            postToPort(port, { type: 'DONE', convId: currentConvId });
           },
           (error) => {
             if (activeStreams.get(currentConvId)?.port === port)
               activeStreams.delete(currentConvId);
             postToPort(port, { type: 'ERROR', convId: currentConvId, error });
+          },
+          (connectedEvent) => {
+            if (!attach) return;
+            const { pendingTools, generating, executingTools } = connectedEvent;
+            const working = generating || executingTools.length > 0;
+            // One snapshot so a re-attach can drop stale cards if the server is idle,
+            // and keep the stream when a generation or tool is still running.
+            postToPort(port, {
+              type: 'SNAPSHOT',
+              convId: currentConvId,
+              pendingTools,
+              runningTools: executingTools,
+              generating,
+            });
+            if (!(working || pendingTools.length > 0)) {
+              if (activeStreams.get(currentConvId)?.port === port) stopActiveStream(currentConvId);
+            }
           }
         );
-        activeStreams.set(currentConvId, { cancel: unsub, port });
+        activeStreams.set(currentConvId, { cancel: stream.cancel, port });
 
-        await cl.step(currentConvId);
+        const { sessionId } = await stream.connected;
+        if (attach) return;
+        await cl.step(currentConvId, sessionId);
         postToPort(port, { type: 'STARTED', convId: currentConvId });
       } catch (e) {
-        stopActiveStream(currentConvId);
+        // A newer send may already own this conversation's stream.
+        if (activeStreams.get(currentConvId)?.port === port) stopActiveStream(currentConvId);
         postToPort(port, {
           type: 'ERROR',
           convId: currentConvId,
@@ -367,6 +423,23 @@ chrome.runtime.onMessage.addListener(
           const conversation = await cl.getConversation(convId);
           await chrome.storage.session.set({ lastConversationId: convId } satisfies StorageSession);
           sendResponse({ ok: true, conversation });
+        } catch (e) {
+          sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) });
+        }
+        return;
+      }
+
+      if (msg.type === 'CONFIRM_TOOL') {
+        try {
+          const convId = String(msg.convId ?? '');
+          const toolId = String(msg.toolId ?? '');
+          if (!convId || !toolId) throw new Error('Missing conversation or tool id');
+          if (msg.action !== 'confirm' && msg.action !== 'skip') {
+            throw new Error(`Unknown tool action: ${String(msg.action)}`);
+          }
+          const cl = await getClient();
+          const alreadyHandled = await cl.confirmTool(convId, toolId, msg.action);
+          sendResponse({ ok: true, alreadyHandled });
         } catch (e) {
           sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) });
         }
