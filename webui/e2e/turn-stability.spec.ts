@@ -1198,6 +1198,11 @@ interface NativeFixture {
   json: string;
   /** Argument marker that only the raw transcript would show. */
   argMarker: string;
+  /**
+   * Text the expanded call shows. Shell previews its command and omits Raw
+   * arguments that would only repeat it, so its JSON key is not shown there.
+   */
+  expandedMarker: string;
 }
 
 const NATIVE_FIXTURES: NativeFixture[] = [
@@ -1208,6 +1213,7 @@ const NATIVE_FIXTURES: NativeFixture[] = [
     // Escaped quotes and backslashes inside JSON strings.
     json: '{"command":"printf \'%s\\\\n\' \\"a \\\\\\"quoted\\\\\\" word\\" && echo done"}',
     argMarker: '{"command"',
+    expandedMarker: 'printf \'%s\\n\' "a \\"quoted\\" word" && echo done',
   },
   {
     name: 'mcp',
@@ -1215,6 +1221,7 @@ const NATIVE_FIXTURES: NativeFixture[] = [
     callId: 'toolu_01HzVq8PkW3mN5bR7tY2cX9dLfJ4gA6s',
     json: '{"query":"release notes","limit":5,"filter":{"tag":"a \\"b\\" c"}}',
     argMarker: '{"query"',
+    expandedMarker: 'query',
   },
 ];
 
@@ -1461,7 +1468,7 @@ for (const viewport of [
       // Expanding the call reveals the payload without displacing the tail.
       const message = page.locator('[data-message-index="1"]');
       await message.locator('details summary').click({ modifiers: ['Shift'] });
-      await expect(message.locator('details')).toContainText(fixture.argMarker.slice(2, -1));
+      await expect(message.locator('details')).toContainText(fixture.expandedMarker);
       await expect(message).toContainText(NATIVE_TAIL);
       await page.screenshot({ path: testInfo.outputPath(`native-${fixture.name}-expanded.png`) });
     });
