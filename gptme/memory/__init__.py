@@ -57,6 +57,11 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+def __dir__() -> list[str]:
+    # List lazy exports too, so dir()-based tools (autodoc, completion) see them.
+    return sorted({*globals(), *_LAZY})
+
+
 __all__ = [
     "AuditIssue",
     "MemoryEntry",
