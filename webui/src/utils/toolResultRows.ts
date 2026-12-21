@@ -62,10 +62,13 @@ export function describeToolResult(
       const [call] = parseToolCalls(assistant.content.slice(span.start, span.end), known);
       return call ? row(call) : null;
     }
+    // A call_id naming no call here is a mismatch, not an untagged result: keep
+    // it in full rather than guess a call by tool order.
+    return null;
   }
 
   const tool = result.metadata?.tool?.toLowerCase();
-  if (!tool) return null; // a call_id with no matching call: keep the full result
+  if (!tool) return null;
   const results = messages.slice(start, index + 1);
   const rank = results.filter((m) => m.metadata?.tool?.toLowerCase() === tool).length - 1;
   const call = parseToolCalls(assistant.content, known).filter(

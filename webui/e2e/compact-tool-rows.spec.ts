@@ -116,13 +116,13 @@ for (const width of [1280, 390]) {
     // The call that has prose around it, and the failed read, stay outside it.
     const run = panel.locator('[data-tool-run="shell"]');
     await expect(run).toHaveCount(1);
-    await expect(run.locator('summary').first()).toContainText('×2');
-    await expect(run).not.toHaveAttribute('open', '');
-    await expect(run.locator('[data-tool-result-row]')).toHaveCount(2);
-    await expect(run.locator('[data-tool-result-row]').first()).toBeHidden();
-    await run.locator('summary').first().click();
-    await expect(run.locator('[data-tool-result-row]').first()).toBeVisible();
-    await expect(run.locator('[data-tool-result-row]').nth(1)).toContainText('echo e');
+    await expect(run).toContainText('×2');
+    await expect(run).toHaveAttribute('aria-expanded', 'false');
+    const members = panel.locator('[data-tool-result-row]:has-text("echo")');
+    await expect(members.first()).toBeHidden();
+    await run.click();
+    await expect(run).toHaveAttribute('aria-expanded', 'true');
+    await expect(members.first()).toBeVisible();
 
     // The result nothing can pair with is not hidden or relabelled.
     await expect(panel.getByText('LEGACY-UNPAIRED-RESULT')).toBeVisible();
@@ -154,4 +154,58 @@ test('an expanded turn in the transcript uses the same result rows', async ({ pa
   await expect(rows.nth(0)).toContainText('ls -la');
   await expect(rows.nth(0)).toContainText('6 lines');
   await expect(page.getByText('LEGACY-UNPAIRED-RESULT')).toBeVisible();
+});
+
+test('a second same-tool call joining a run does not close an opened result', async ({ page }) => {
+  const unit = (id: string, cmd: string, n: number) => [
+    {
+      role: 'assistant',
+      content: `@shell(${id}): {"command": "${cmd}"}`,
+      timestamp: ts(n),
+    },
+    {
+      role: 'system',
+      content: `Ran command: \`${cmd}\`\n\n\`\`\`stdout\nout\n\`\`\``,
+      call_id: id,
+      metadata: { tool: 'shell' },
+      timestamp: ts(n + 1),
+    },
+  ];
+  const head = { role: 'user', content: 'Run two things.', timestamp: ts(0) };
+  const tail = { role: 'assistant', content: 'FINAL REPLY: done.', timestamp: ts(9) };
+  const install = (fixture: unknown[]) =>
+    page.evaluate(async (f) => {
+      const { replaceLog } = await import('/src/stores/conversations.ts');
+      replaceLog('introduction', f);
+    }, fixture);
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/?demo=1');
+  await page.getByText('Introduction to gptme').first().click();
+  await expect(page.locator('[data-message-index]').first()).toBeVisible();
+  await install([head, ...unit('call_a', 'echo a', 1)]);
+  await page
+    .getByRole('button', { name: /steps?/ })
+    .first()
+    .click();
+  const panel = page.getByTestId('step-panel');
+  const first = panel.locator('[data-tool-result-row]').first();
+  await first.locator('summary').first().click();
+  await expect(first.getByText('Ran command')).toBeVisible();
+
+  // Appended like a live stream (no log replacement), so mounted rows persist.
+  await page.evaluate(
+    async (messages) => {
+      const { addMessage } = await import('/src/stores/conversations.ts');
+      for (const message of messages) addMessage('introduction', message);
+    },
+    unit('call_b', 'echo b', 3)
+  );
+  const run = panel.locator('[data-tool-run="shell"]');
+  await expect(run).toContainText('×2');
+  // The run forms around output being read: it stays open, with that output in view.
+  await expect(run).toHaveAttribute('aria-expanded', 'true');
+  await expect(first.getByText('Ran command')).toBeVisible();
+  await run.click();
+  await expect(first.getByText('Ran command')).toBeHidden();
 });

@@ -1,4 +1,4 @@
-import type { FC } from 'react';
+import { useRef, useState, type FC } from 'react';
 import { use$ } from '@legendapp/state/react';
 import { ListTree, X } from 'lucide-react';
 import { conversations$ } from '@/stores/conversations';
@@ -70,6 +70,12 @@ export const StepPanel: FC<Props> = () => {
   const indices = members ? [...members] : [];
   if (responseIndex !== undefined && !indices.includes(responseIndex)) indices.push(responseIndex);
   indices.sort((a, b) => a - b);
+
+  // The user's choice per run (by first message) overrides the default. A run
+  // that forms around messages already on screen defaults open, so output being
+  // read doesn't fold away; a failed run is open too.
+  const [runChoice, setRunChoice] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const shownPlain = useRef<Set<string>>(new Set());
 
   const close = () => {
     closeRightSidebarTab('step');
@@ -159,27 +165,31 @@ export const StepPanel: FC<Props> = () => {
     );
   }
 
-  const renderMessage = (absIdx: number) => {
+  // Every message sits in a wrapper keyed by its index, whether plain or in a
+  // run: folding a run only hides wrappers, so nothing remounts (and no opened
+  // result closes) when a new call joins the run.
+  const renderMessage = (absIdx: number, hidden = false) => {
     const message$ = conversation.data.log[absIdx - logOffset];
     if (!message$) return null;
     const result = describeToolResult(logMessages, absIdx - logOffset);
     return (
-      <ChatMessage
-        key={`${conversationId}:${logRevision}:${absIdx}`}
-        message$={message$}
-        knownCallIdsKey={followingToolCallIdsKey(logMessages, absIdx - logOffset + 1)}
-        conversationId={conversationId}
-        serverId={serverId}
-        messageIndex={absIdx}
-        hideAvatar
-        compact
-        inlineToolBlocks
-        isToolResult={message$.role.peek() === 'system'}
-        resultTool={result?.tool}
-        resultSummary={result?.summary}
-        resultLines={result?.lines}
-        resultFailed={result?.failed}
-      />
+      <div key={`${conversationId}:${logRevision}:${absIdx}`} hidden={hidden} className="min-w-0">
+        <ChatMessage
+          message$={message$}
+          knownCallIdsKey={followingToolCallIdsKey(logMessages, absIdx - logOffset + 1)}
+          conversationId={conversationId}
+          serverId={serverId}
+          messageIndex={absIdx}
+          hideAvatar
+          compact
+          inlineToolBlocks
+          isToolResult={message$.role.peek() === 'system'}
+          resultTool={result?.tool}
+          resultSummary={result?.summary}
+          resultLines={result?.lines}
+          resultFailed={result?.failed}
+        />
+      </div>
     );
   };
 
@@ -191,23 +201,29 @@ export const StepPanel: FC<Props> = () => {
           {segmentToolRuns(
             logMessages,
             indices.map((absIdx) => absIdx - logOffset)
-          ).map((segment) => {
-            if (segment.type === 'message') return renderMessage(segment.index + logOffset);
-            return (
-              <details
-                key={`run:${conversationId}:${logRevision}:${segment.indices[0]}`}
-                className="my-1 min-w-0 rounded border border-border/40 px-2 py-1"
+          ).flatMap((segment) => {
+            if (segment.type === 'message') {
+              shownPlain.current.add(`${conversationId}:${segment.index + logOffset}`);
+              return [renderMessage(segment.index + logOffset)];
+            }
+            const runKey = `${conversationId}:${segment.indices[0] + logOffset}`;
+            const open =
+              runChoice.get(runKey) ?? (segment.failed || shownPlain.current.has(runKey));
+            return [
+              <button
+                key={`run:${runKey}`}
+                type="button"
+                aria-expanded={open}
                 data-tool-run={segment.tool}
-                open={segment.failed || undefined}
+                className="my-1 flex w-full min-w-0 cursor-pointer select-none items-center gap-1 rounded border border-border/40 px-2 py-1 text-left text-xs text-muted-foreground"
+                onClick={() => setRunChoice((prev) => new Map(prev).set(runKey, !open))}
               >
-                <summary className="cursor-pointer select-none text-xs text-muted-foreground">
-                  <code className="rounded bg-muted px-1.5 py-0.5 font-medium">{segment.tool}</code>{' '}
-                  ×{segment.calls}
-                  {segment.failed ? ' · includes a failure' : ''}
-                </summary>
-                {segment.indices.map((i) => renderMessage(i + logOffset))}
-              </details>
-            );
+                <code className="rounded bg-muted px-1.5 py-0.5 font-medium">{segment.tool}</code>
+                <span>×{segment.calls}</span>
+                {segment.failed && <span>· includes a failure</span>}
+              </button>,
+              ...segment.indices.map((i) => renderMessage(i + logOffset, !open)),
+            ];
           })}
           {responseIndex !== undefined && (
             <Button

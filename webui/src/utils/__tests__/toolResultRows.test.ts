@@ -51,12 +51,33 @@ describe('describeToolResult', () => {
     });
   });
 
+  it('marks a policy block as failed so it stays open', () => {
+    const native = assistant('@shell(call_a): {"command": "rm -rf /"}');
+    const blocked = result('[policy-block] Command denied: `rm -rf /`', {
+      call_id: 'call_a',
+      metadata: { tool: 'shell', tool_status: 'denied' },
+    });
+    expect(describeToolResult([user, native, blocked], 2)).toMatchObject({
+      tool: 'shell',
+      summary: 'rm -rf /',
+      failed: true,
+    });
+  });
+
   it('keeps unpaired results as they are', () => {
     const native = assistant('@shell(call_a): {"command": "ls"}');
     // Legacy result: no call_id or tool metadata to pair on.
     expect(describeToolResult([user, native, result('Ran command: ls')], 2)).toBeNull();
     // A call_id that matches no call in the preceding assistant message.
     expect(describeToolResult([user, native, result('x', { call_id: 'call_zzz' })], 2)).toBeNull();
+    // A call_id naming no call stays unpaired even when the result carries a tool
+    // name: tool order must not relabel it with another call's command.
+    expect(
+      describeToolResult(
+        [user, native, result('x', { call_id: 'call_missing', metadata: { tool: 'shell' } })],
+        2
+      )
+    ).toBeNull();
     // No assistant message before the result.
     expect(describeToolResult([user, result('x', { call_id: 'call_a' })], 1)).toBeNull();
     // Not a system message.

@@ -7,6 +7,7 @@ import {
   useSyncExternalStore,
   memo,
   type FC,
+  type ReactNode,
 } from 'react';
 import type { Message, MessageMetadata, StreamingMessage } from '@/types/conversation';
 import { MessageAvatar } from './MessageAvatar';
@@ -299,6 +300,39 @@ interface Props {
   resultLines?: number;
   resultFailed?: boolean;
 }
+
+/**
+ * One summary row over a tool result paired with its call. It wraps the content
+ * `<Memo>` from outside: `Memo` ignores prop changes, so pairing that arrives
+ * after mount (step roles, a later call) must be read out here. The children
+ * stay mounted inside the closed `<details>`, so the result renders as before.
+ */
+const ResultRow: FC<{
+  tool?: string;
+  summary?: string;
+  lines?: number;
+  failed?: boolean;
+  children: ReactNode;
+}> = ({ tool, summary, lines, failed, children }) => {
+  if (tool === undefined) return <>{children}</>;
+  return (
+    <details
+      className="group/result min-w-0"
+      data-tool-result-row={tool}
+      open={failed || undefined}
+    >
+      <summary className="flex min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground">
+        <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-medium">{tool}</code>
+        <span className="truncate">{summary}</span>
+        <span className={`shrink-0 ${failed ? 'text-destructive' : ''}`}>
+          {failed ? 'failed · ' : '→ '}
+          {lines} line{lines === 1 ? '' : 's'}
+        </span>
+      </summary>
+      <div className="pt-2">{children}</div>
+    </details>
+  );
+};
 
 const ChatMessageComponent: FC<Props> = ({
   message$,
@@ -1052,73 +1086,56 @@ const ChatMessageComponent: FC<Props> = ({
                         />
                       ) : (
                         <>
-                          <Memo>
-                            {() => {
-                              const role = message$.role.get();
-                              const content = message$.content.get() ?? '';
-                              // Tool results may embed a third-party 402 body;
-                              // only a step-level error is a provider refusal.
-                              if (
-                                role === 'system' &&
-                                !hasToolProvenance(message$.get()) &&
-                                isSystemErrorContent(content)
-                              ) {
-                                const presentation = getApiErrorPresentation(content);
-                                if (presentation.details) {
-                                  return (
-                                    <div className="space-y-2 text-sm">
-                                      <p>{presentation.description}</p>
-                                      <details className="rounded border border-black/10 dark:border-white/20">
-                                        <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium">
-                                          Technical details
-                                        </summary>
-                                        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-black/10 bg-black/5 p-2 font-mono text-[11px] leading-relaxed dark:border-white/20 dark:bg-white/10">
-                                          {presentation.details}
-                                        </pre>
-                                      </details>
-                                    </div>
-                                  );
+                          <ResultRow
+                            tool={resultTool}
+                            summary={resultSummary}
+                            lines={resultLines}
+                            failed={resultFailed}
+                          >
+                            <Memo>
+                              {() => {
+                                const role = message$.role.get();
+                                const content = message$.content.get() ?? '';
+                                // Tool results may embed a third-party 402 body;
+                                // only a step-level error is a provider refusal.
+                                if (
+                                  role === 'system' &&
+                                  !hasToolProvenance(message$.get()) &&
+                                  isSystemErrorContent(content)
+                                ) {
+                                  const presentation = getApiErrorPresentation(content);
+                                  if (presentation.details) {
+                                    return (
+                                      <div className="space-y-2 text-sm">
+                                        <p>{presentation.description}</p>
+                                        <details className="rounded border border-black/10 dark:border-white/20">
+                                          <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium">
+                                            Technical details
+                                          </summary>
+                                          <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-black/10 bg-black/5 p-2 font-mono text-[11px] leading-relaxed dark:border-white/20 dark:bg-white/10">
+                                            {presentation.details}
+                                          </pre>
+                                        </details>
+                                      </div>
+                                    );
+                                  }
                                 }
-                              }
 
-                              const isEmptyAssistantMessage = role === 'assistant' && !content;
+                                const isEmptyAssistantMessage = role === 'assistant' && !content;
 
-                              const body = (
-                                <div
-                                  ref={contentCallbackRef}
-                                  className="chat-message prose prose-sm dark:prose-invert prose-pre:overflow-x-auto prose-pre:max-w-[calc(100vw-16rem)]"
-                                >
-                                  {isEmptyAssistantMessage && (
-                                    <span className="text-muted-foreground">Thinking...</span>
-                                  )}
-                                </div>
-                              );
-                              if (resultTool === undefined) return body;
-                              // The body stays mounted inside the closed <details>, so
-                              // the full result (and its own blocks) renders as before.
-                              return (
-                                <details
-                                  className="group/result min-w-0"
-                                  data-tool-result-row={resultTool}
-                                  open={resultFailed || undefined}
-                                >
-                                  <summary className="flex min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground">
-                                    <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-medium">
-                                      {resultTool}
-                                    </code>
-                                    <span className="truncate">{resultSummary}</span>
-                                    <span
-                                      className={`shrink-0 ${resultFailed ? 'text-destructive' : ''}`}
-                                    >
-                                      {resultFailed ? 'failed · ' : '→ '}
-                                      {resultLines} line{resultLines === 1 ? '' : 's'}
-                                    </span>
-                                  </summary>
-                                  <div className="pt-2">{body}</div>
-                                </details>
-                              );
-                            }}
-                          </Memo>
+                                return (
+                                  <div
+                                    ref={contentCallbackRef}
+                                    className="chat-message prose prose-sm dark:prose-invert prose-pre:overflow-x-auto prose-pre:max-w-[calc(100vw-16rem)]"
+                                  >
+                                    {isEmptyAssistantMessage && (
+                                      <span className="text-muted-foreground">Thinking...</span>
+                                    )}
+                                  </div>
+                                );
+                              }}
+                            </Memo>
+                          </ResultRow>
                           {renderFiles()}
                         </>
                       )}
