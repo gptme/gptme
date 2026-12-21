@@ -40,6 +40,7 @@ try:
 except ImportError:  # pragma: no cover - POSIX
     msvcrt = None  # type: ignore[assignment]
 
+from .._providers import PROVIDERS
 from ..context.config import parse_context_budget as _parse_context_budget
 from ..util import path_with_tilde
 from ._plugins_migration import warn_legacy_empty_enabled
@@ -649,7 +650,14 @@ def _parse_providers(providers_config: Any, *, strict: bool) -> list[ProviderCon
             logger.warning(f"{msg} (skipped)")
             continue
         try:
-            providers.append(ProviderConfig(**provider))
+            parsed = ProviderConfig(**provider)
+            if parsed.name in PROVIDERS:
+                logger.warning(
+                    f"[[providers]] entry {parsed.name!r} has the name of a built-in "
+                    "provider; the built-in takes precedence and this entry's "
+                    "base_url is not used. Use a different name for the custom provider."
+                )
+            providers.append(parsed)
         except TypeError as e:
             name = provider.get("name", "<unnamed>")
             if strict:
