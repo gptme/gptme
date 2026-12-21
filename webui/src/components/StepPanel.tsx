@@ -1,4 +1,4 @@
-import type { FC } from 'react';
+import { useRef, useState, type FC } from 'react';
 import { use$ } from '@legendapp/state/react';
 import { ListTree, X } from 'lucide-react';
 import { conversations$ } from '@/stores/conversations';
@@ -15,6 +15,7 @@ import { CodeDisplay } from './CodeDisplay';
 import { PreviewTabs, previewKindFor } from './PreviewTabs';
 import { ToolPreview } from './ToolPreview';
 import { followingToolCallIdsKey } from '@/utils/nativeToolCalls';
+import { describeToolResult, segmentToolRuns } from '@/utils/toolResultRows';
 import type { Message } from '@/types/conversation';
 
 /**
@@ -69,6 +70,19 @@ export const StepPanel: FC<Props> = () => {
   const indices = members ? [...members] : [];
   if (responseIndex !== undefined && !indices.includes(responseIndex)) indices.push(responseIndex);
   indices.sort((a, b) => a - b);
+
+  // The user's choice per run (by first message) overrides the default. A run
+  // that forms around messages already on screen defaults open, so output being
+  // read doesn't fold away; a failed run is open too.
+  const [runChoice, setRunChoice] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const shownPlain = useRef<Set<string>>(new Set());
+  // Indices are reused after an edit, regenerate or branch switch, which also
+  // remounts the rows (their keys carry `logRevision`): drop what was seen.
+  const shownRevision = useRef(logRevision);
+  if (shownRevision.current !== logRevision) {
+    shownRevision.current = logRevision;
+    shownPlain.current.clear();
+  }
 
   const close = () => {
     closeRightSidebarTab('step');
@@ -158,28 +172,70 @@ export const StepPanel: FC<Props> = () => {
     );
   }
 
+  // Every message sits in a wrapper keyed by its index, whether plain or in a
+  // run: folding a run only hides wrappers, so nothing remounts (and no opened
+  // result closes) when a new call joins the run.
+  const renderMessage = (absIdx: number, hidden = false) => {
+    const message$ = conversation.data.log[absIdx - logOffset];
+    if (!message$) return null;
+    const result = describeToolResult(logMessages, absIdx - logOffset);
+    return (
+      <div key={`${conversationId}:${logRevision}:${absIdx}`} hidden={hidden} className="min-w-0">
+        <ChatMessage
+          message$={message$}
+          knownCallIdsKey={followingToolCallIdsKey(logMessages, absIdx - logOffset + 1)}
+          conversationId={conversationId}
+          serverId={serverId}
+          messageIndex={absIdx}
+          hideAvatar
+          compact
+          inlineToolBlocks
+          isToolResult={message$.role.peek() === 'system'}
+          resultTool={result?.tool}
+          resultSummary={result?.summary}
+          resultLines={result?.lines}
+          resultFailed={result?.failed}
+          resultDenied={result?.denied}
+        />
+      </div>
+    );
+  };
+
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col" data-testid="step-panel">
       {header(`Turn details (${indices.length} message${indices.length !== 1 ? 's' : ''})`)}
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto" data-testid="turn-details-scroll">
         <div className="min-w-0 px-3 py-2">
-          {indices.map((absIdx) => {
-            const message$ = conversation.data.log[absIdx - logOffset];
-            if (!message$) return null;
-            return (
-              <ChatMessage
-                key={`${conversationId}:${logRevision}:${absIdx}`}
-                message$={message$}
-                knownCallIdsKey={followingToolCallIdsKey(logMessages, absIdx - logOffset + 1)}
-                conversationId={conversationId}
-                serverId={serverId}
-                messageIndex={absIdx}
-                hideAvatar
-                compact
-                inlineToolBlocks
-                isToolResult={message$.role.peek() === 'system'}
-              />
-            );
+          {segmentToolRuns(
+            logMessages,
+            indices.map((absIdx) => absIdx - logOffset)
+          ).flatMap((segment) => {
+            if (segment.type === 'message') {
+              shownPlain.current.add(
+                `${conversationId}:${logRevision}:${segment.index + logOffset}`
+              );
+              return [renderMessage(segment.index + logOffset)];
+            }
+            const runKey = `${conversationId}:${logRevision}:${segment.indices[0] + logOffset}`;
+            const open =
+              runChoice.get(runKey) ??
+              (segment.failed || segment.denied || shownPlain.current.has(runKey));
+            return [
+              <button
+                key={`run:${runKey}`}
+                type="button"
+                aria-expanded={open}
+                data-tool-run={segment.tool}
+                className="my-1 flex w-full min-w-0 cursor-pointer select-none items-center gap-1 rounded border border-border/40 px-2 py-1 text-left text-xs text-muted-foreground"
+                onClick={() => setRunChoice((prev) => new Map(prev).set(runKey, !open))}
+              >
+                <code className="rounded bg-muted px-1.5 py-0.5 font-medium">{segment.tool}</code>
+                <span>×{segment.calls}</span>
+                {segment.failed && <span>· includes a failure</span>}
+                {segment.denied && <span>· includes a call that did not run</span>}
+              </button>,
+              ...segment.indices.map((i) => renderMessage(i + logOffset, !open)),
+            ];
           })}
           {responseIndex !== undefined && (
             <Button

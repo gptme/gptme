@@ -1198,7 +1198,8 @@ describe('isSystemSuccessContent', () => {
       );
 
       expect(screen.queryByText(description)).not.toBeInTheDocument();
-      expect(view.container.querySelector('details')).toBeNull();
+      expect(view.container.querySelector('[data-tool-result-row]')).toBeNull();
+      expect(view.container.querySelector('summary')).toBeNull();
       expect(view.container).toHaveTextContent(/previous_errors/);
       // Direct tool commands can follow a user row, not just an assistant.
       expect(persistedPromptError({ role: 'user', content: '/shell' }, toolError)).toBeUndefined();
@@ -1216,10 +1217,76 @@ describe('isSystemSuccessContent', () => {
 
       expect(screen.getByText(description)).toBeInTheDocument();
       expect(screen.getByText('Technical details')).toBeInTheDocument();
-      const details = view.container.querySelector('details');
+      const details = [...view.container.querySelectorAll('details')].find(
+        (el) => el.querySelector(':scope > summary')?.textContent === 'Technical details'
+      );
       expect(details).not.toHaveAttribute('open');
       expect(details).toHaveTextContent(/previous_errors/);
       expect(details).toHaveTextContent(/can only afford 9/);
     });
+  });
+});
+
+describe('tool result rows', () => {
+  const toolResult: Message = {
+    role: 'system',
+    content: 'Ran command: `pwd`\n\n```stdout\n/tmp\n```',
+    metadata: { tool: 'shell', tool_call: 0 },
+  };
+
+  const row = (resultTool?: string) => {
+    const message$ = observable<Message>(toolResult);
+    return (
+      <SettingsProvider>
+        <ChatMessage
+          message$={message$}
+          conversationId="test-conversation"
+          resultTool={resultTool}
+          resultSummary="pwd"
+          resultLines={1}
+        />
+      </SettingsProvider>
+    );
+  };
+
+  it('renders an unpaired result open, with no row summary', () => {
+    const view = render(row());
+    expect(view.container.querySelector('[data-tool-result-row]')).toBeNull();
+    const outer = view.container.querySelector('details')!;
+    expect(outer.hasAttribute('open')).toBe(true);
+    expect([...outer.children].some((child) => child.tagName === 'SUMMARY')).toBe(false);
+    expect(view.container).toHaveTextContent('/tmp');
+  });
+
+  it('keeps the content mounted when pairing arrives after mount', () => {
+    // stepRole (and so resultTool) can resolve after the row first renders.
+    // Remounting here would rebuild the markdown parser and collapse any
+    // block the user had expanded.
+    const message$ = observable<Message>(toolResult);
+    const view = render(
+      <SettingsProvider>
+        <ChatMessage
+          message$={message$}
+          conversationId="test-conversation"
+          resultSummary="pwd"
+          resultLines={1}
+        />
+      </SettingsProvider>
+    );
+    const content = view.container.querySelector('.chat-message');
+    expect(content).not.toBeNull();
+    view.rerender(
+      <SettingsProvider>
+        <ChatMessage
+          message$={message$}
+          conversationId="test-conversation"
+          resultTool="shell"
+          resultSummary="pwd"
+          resultLines={1}
+        />
+      </SettingsProvider>
+    );
+    expect(view.container.querySelector('.chat-message')).toBe(content);
+    expect(view.container.querySelector('[data-tool-result-row="shell"]')).toHaveTextContent('pwd');
   });
 });

@@ -1,0 +1,235 @@
+import { test, expect } from '@playwright/test';
+
+const ts = (n: number) => `2026-01-01T00:00:${String(n).padStart(2, '0')}Z`;
+const out = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`).join('\n');
+
+const log = [
+  { role: 'user', content: 'Inspect this turn.', timestamp: ts(0) },
+  {
+    role: 'assistant',
+    content:
+      'First I will list files.\n\n@shell(call_a): {"command": "ls -la"}\n\nand count them\n\n@shell(call_b): {"command": "ls | wc -l"}',
+    timestamp: ts(1),
+  },
+  {
+    role: 'system',
+    content: `Ran command: \`ls -la\`\n\n\`\`\`stdout\n${out(6)}\n\`\`\``,
+    call_id: 'call_a',
+    timestamp: ts(2),
+  },
+  {
+    role: 'system',
+    content: 'Ran command: `ls | wc -l`\n\n```stdout\n6\n```',
+    call_id: 'call_b',
+    timestamp: ts(3),
+  },
+  {
+    role: 'assistant',
+    content: '@shell(call_d): {"command": "echo d"}',
+    timestamp: ts(4),
+  },
+  {
+    role: 'system',
+    content: 'Ran command: `echo d`\n\n```stdout\nd\n```',
+    call_id: 'call_d',
+    timestamp: ts(5),
+  },
+  {
+    role: 'assistant',
+    content: '@shell(call_e): {"command": "echo e"}',
+    timestamp: ts(6),
+  },
+  {
+    role: 'system',
+    content: 'Ran command: `echo e`\n\n```stdout\ne\n```',
+    call_id: 'call_e',
+    timestamp: ts(7),
+  },
+  {
+    role: 'assistant',
+    content: '@read(call_c): {"path": "missing.txt"}',
+    timestamp: ts(4),
+  },
+  {
+    role: 'system',
+    content: 'Ran command: `read missing.txt`\n\n```stderr\ncat: missing.txt: No such file\n```',
+    call_id: 'call_c',
+    metadata: { tool: 'read', tool_status: 'failed' },
+    timestamp: ts(5),
+  },
+  // A legacy result with nothing to pair on keeps its full card.
+  { role: 'assistant', content: '```shell\npwd\n```', timestamp: ts(6) },
+  { role: 'system', content: 'Ran command: LEGACY-UNPAIRED-RESULT', timestamp: ts(7) },
+  { role: 'assistant', content: 'FINAL REPLY: done.', timestamp: ts(8) },
+];
+
+for (const width of [1280, 390]) {
+  test(`tool results pair with their call behind one row (${width}px)`, async ({ page }) => {
+    // Size first: resizing after load crosses the mobile breakpoint and remounts the
+    // demo loader, which can overwrite the fixture at any later moment.
+    await page.setViewportSize({ width, height: 900 });
+    // By URL: the conversation list is behind the drawer at phone width.
+    await page.goto('/chat/introduction?demo=1');
+    await expect(page.locator('[data-message-index]').first()).toBeVisible();
+    await page.evaluate(async (fixture) => {
+      const { replaceLog } = await import('/src/stores/conversations.ts');
+      replaceLog('introduction', fixture);
+    }, log);
+    await page
+      .getByRole('button', { name: /steps?/ })
+      .first()
+      .click();
+    const panel = page.getByTestId('step-panel');
+    await expect(panel).toBeVisible();
+
+    const rows = panel.locator('[data-tool-result-row]');
+    await expect(rows).toHaveCount(5);
+    await expect(rows.nth(0)).toContainText('ls -la');
+    await expect(rows.nth(0)).toContainText('6 lines');
+    await expect(rows.nth(1)).toContainText('ls | wc -l');
+    await expect(rows.nth(1)).toContainText('1 line');
+
+    // Output stays behind the row until asked for; the row is the only trace.
+    await expect(rows.nth(0).getByText('Ran command')).toBeHidden();
+    await rows.nth(0).locator('summary').first().click();
+    await expect(rows.nth(0).getByText('Ran command')).toBeVisible();
+
+    // A failed call stays open, and says so.
+    await expect(rows.nth(4)).toHaveAttribute('open', '');
+    await expect(rows.nth(4)).toContainText('failed');
+
+    // Two consecutive shell calls with nothing between them fold into one run.
+    // The call that has prose around it, and the failed read, stay outside it.
+    const run = panel.locator('[data-tool-run="shell"]');
+    await expect(run).toHaveCount(1);
+    await expect(run).toContainText('×2');
+    await expect(run).toHaveAttribute('aria-expanded', 'false');
+    const members = panel.locator('[data-tool-result-row]:has-text("echo")');
+    await expect(members.first()).toBeHidden();
+    await run.click();
+    await expect(run).toHaveAttribute('aria-expanded', 'true');
+    await expect(members.first()).toBeVisible();
+
+    // The result nothing can pair with is not hidden or relabelled.
+    await expect(panel.getByText('LEGACY-UNPAIRED-RESULT')).toBeVisible();
+    await expect(panel.getByText('FINAL REPLY: done.')).toBeVisible();
+
+    const overflow = await panel
+      .getByTestId('turn-details-scroll')
+      .evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(1);
+  });
+}
+
+test('an expanded turn in the transcript uses the same result rows', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/?demo=1');
+  await page.getByText('Introduction to gptme').first().click();
+  await expect(page.locator('[data-message-index]').first()).toBeVisible();
+  await page.evaluate(async (fixture) => {
+    const { replaceLog } = await import('/src/stores/conversations.ts');
+    replaceLog('introduction', fixture);
+  }, log);
+  // Shift keeps the turn inline instead of sending it to the side panel.
+  await page
+    .getByRole('button', { name: /steps?/ })
+    .first()
+    .click({ modifiers: ['Shift'] });
+  const rows = page.locator('[data-message-index] [data-tool-result-row]');
+  await expect(rows).toHaveCount(5);
+  await expect(rows.nth(0)).toContainText('ls -la');
+  await expect(rows.nth(0)).toContainText('6 lines');
+  await expect(page.getByText('LEGACY-UNPAIRED-RESULT')).toBeVisible();
+  // The closed call rows name their command, not just the tool.
+  const callSummaries = page.locator('[data-tool-call-summary]');
+  await expect(callSummaries.first()).toHaveText('ls -la');
+  await expect(callSummaries.nth(1)).toHaveText('ls | wc -l');
+});
+
+test('a second same-tool call joining a run does not close an opened result', async ({ page }) => {
+  const unit = (id: string, cmd: string, n: number) => [
+    {
+      role: 'assistant',
+      content: `@shell(${id}): {"command": "${cmd}"}`,
+      timestamp: ts(n),
+    },
+    {
+      role: 'system',
+      content: `Ran command: \`${cmd}\`\n\n\`\`\`stdout\nout\n\`\`\``,
+      call_id: id,
+      metadata: { tool: 'shell' },
+      timestamp: ts(n + 1),
+    },
+  ];
+  const head = { role: 'user', content: 'Run two things.', timestamp: ts(0) };
+  const install = (fixture: unknown[]) =>
+    page.evaluate(async (f) => {
+      const { replaceLog } = await import('/src/stores/conversations.ts');
+      replaceLog('introduction', f);
+    }, fixture);
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/?demo=1');
+  await page.getByText('Introduction to gptme').first().click();
+  await expect(page.locator('[data-message-index]').first()).toBeVisible();
+  await install([head, ...unit('call_a', 'echo a', 1)]);
+  await page
+    .getByRole('button', { name: /steps?/ })
+    .first()
+    .click();
+  const panel = page.getByTestId('step-panel');
+  const first = panel.locator('[data-tool-result-row]').first();
+  await first.locator('summary').first().click();
+  await expect(first.getByText('Ran command')).toBeVisible();
+
+  // Appended like a live stream (no log replacement), so mounted rows persist.
+  await page.evaluate(
+    async (messages) => {
+      const { addMessage } = await import('/src/stores/conversations.ts');
+      for (const message of messages) addMessage('introduction', message);
+    },
+    unit('call_b', 'echo b', 3)
+  );
+  const run = panel.locator('[data-tool-run="shell"]');
+  await expect(run).toContainText('×2');
+  // The run forms around output being read: it stays open, with that output in view.
+  await expect(run).toHaveAttribute('aria-expanded', 'true');
+  await expect(first.getByText('Ran command')).toBeVisible();
+  await run.click();
+  await expect(first.getByText('Ran command')).toBeHidden();
+});
+
+// Unlike LEGACY above, these messages take ResultRow's stable, unpaired path.
+test('tagged unpaired results have no extra disclosure control', async ({ page }) => {
+  await page.goto('/chat/introduction?demo=1');
+  await expect(page.locator('[data-message-index]').first()).toBeVisible();
+  await page.evaluate(async () => {
+    const { replaceLog } = await import('/src/stores/conversations.ts');
+    replaceLog('introduction', [
+      { role: 'user', content: 'Inspect unpaired output.' },
+      { role: 'assistant', content: '@read(call_a): {"path":"first.txt"}' },
+      {
+        role: 'system',
+        content: 'UNMATCHED-TAGGED-OUTPUT',
+        call_id: 'call_missing',
+        metadata: { tool: 'read' },
+      },
+      { role: 'assistant', content: 'Done.' },
+    ]);
+  });
+  await page
+    .getByRole('button', { name: /steps?/ })
+    .first()
+    .click();
+  const panel = page.getByTestId('step-panel');
+  const output = panel.getByText('UNMATCHED-TAGGED-OUTPUT', { exact: true });
+  await expect(output).toBeVisible();
+  const wrapper = output.locator('xpath=ancestor::details').last();
+  await expect(wrapper).toHaveAttribute('class', 'contents');
+  await expect(wrapper).toHaveAttribute('open', '');
+  await expect(panel.getByRole('button', { name: 'Details', exact: true })).toHaveCount(0);
+  await expect(panel.getByText('Details', { exact: true })).toHaveCount(0);
+  // UA-generated summary boxes are absent from layout too, not just DOM text.
+  expect(await wrapper.evaluate((el) => el.getBoundingClientRect().height)).toBe(0);
+  await expect(panel.locator('[data-tool-result-row]')).toHaveCount(0);
+});

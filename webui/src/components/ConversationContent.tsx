@@ -11,6 +11,7 @@ import { deriveTurnTicks, turnPreview, type TurnTick } from '@/utils/turnMinimap
 import { ConversationMinimap } from './ConversationMinimap';
 import { ChatInput, type ChatOptions } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
+import { describeToolResult } from '@/utils/toolResultRows';
 import { ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { useConversation } from '@/hooks/useConversation';
 import { useReadingAnchor } from '@/hooks/useReadingAnchor';
@@ -1399,7 +1400,17 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               (conversation$.data.log.peek() ?? []) as Message[],
               index + 1
             );
+            // A tool result inside an expanded turn sits behind one row naming its call.
+            const toolResult =
+              stepRole?.type === 'tool-result'
+                ? describeToolResult((conversation$.data.log.peek() ?? []) as Message[], index)
+                : null;
             const messageProps = {
+              resultTool: toolResult?.tool,
+              resultSummary: toolResult?.summary,
+              resultLines: toolResult?.lines,
+              resultFailed: toolResult?.failed,
+              resultDenied: toolResult?.denied,
               previousMessage$,
               nextMessage$,
               nextLogMessage$,
