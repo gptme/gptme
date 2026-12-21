@@ -1187,6 +1187,64 @@ class TestUploadFilesEndpoint:
             names.append(resp.get_json()["files"][0]["name"])
         assert names[0] != names[1], "Duplicate filenames must be renamed"
 
+    def test_upload_repeated_uploads_keep_extension(self, client: FlaskClient):
+        """A third upload of the same name advances the counter, keeping the suffix."""
+        conv_id = self._create_conv(client)
+        names = []
+        for _ in range(3):
+            resp = client.post(
+                f"/api/v2/conversations/{conv_id}/workspace/upload",
+                data={"file": (io.BytesIO(b"content"), "photo.png")},
+                content_type="multipart/form-data",
+            )
+            assert resp.status_code == 200
+            names.append(resp.get_json()["files"][0]["name"])
+        assert names == ["photo.png", "photo-1.png", "photo-2.png"]
+
+    def test_upload_write_pass_name_exhaustion_returns_409(
+        self, client: FlaskClient, monkeypatch
+    ):
+        """A retry that cannot allocate a name is 409, not 400, and rolls back."""
+        from gptme.logmanager import LogManager
+        from gptme.server import workspace_api
+
+        conv_id = self._create_conv(client)
+        attachments = LogManager.load(conv_id, lock=False).logdir / "attachments"
+        original_open = Path.open
+        real_allocate = workspace_api.allocate_attachment_path
+        retries = 0
+
+        def conflict_open(path, mode="r", *args, **kwargs):
+            if mode == "xb" and path.name == "b.txt":
+                raise FileExistsError("Concurrent creation")
+            return original_open(path, mode, *args, **kwargs)
+
+        def exhausted_allocate(attachments_dir, filename, reserved_names=None):
+            nonlocal retries
+            if filename == "b.txt":
+                retries += 1
+                if retries > 1:
+                    raise ValueError(f"Could not allocate unique name for {filename}")
+            return real_allocate(attachments_dir, filename, reserved_names)
+
+        monkeypatch.setattr(Path, "open", conflict_open)
+        monkeypatch.setattr(
+            workspace_api, "allocate_attachment_path", exhausted_allocate
+        )
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data={
+                "file": [
+                    (io.BytesIO(b"A"), "a.txt"),
+                    (io.BytesIO(b"B"), "b.txt"),
+                ]
+            },
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 409
+        assert "Could not allocate unique name" in resp.get_json()["error"]
+        assert list(attachments.iterdir()) == []
+
     def test_upload_nonexistent_conversation_returns_404(self, client: FlaskClient):
         data = {"file": (io.BytesIO(b"x"), "x.txt")}
         resp = client.post(

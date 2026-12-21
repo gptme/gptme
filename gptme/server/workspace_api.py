@@ -235,18 +235,25 @@ def allocate_attachment_path(
     stem = path.name[: -len(suffix)] if suffix else path.name
     # A name like "a" + ".b"*127 is a legal 255-byte basename whose whole suffix
     # block is 254 bytes, so trimming only the stem leaves no room for "-N".
-    # Fall back to the final suffix, then to no suffix, so allocation succeeds.
+    # Fall back to the final suffix, then to no suffix -- but only when the
+    # longer suffix cannot fit the byte limit at all. Choosing a shorter suffix
+    # because a candidate is already taken would drop the extension (e.g.
+    # "photo.png" -> "photo-1") and skip the numbered candidates.
+    candidate_suffix = suffix
+    if _NAME_MAX - len(f"-1{candidate_suffix}".encode()) < 1:
+        candidate_suffix = path.suffix
+    if _NAME_MAX - len(f"-1{candidate_suffix}".encode()) < 1:
+        candidate_suffix = ""
     for counter in range(1, 10001):
-        for candidate_suffix in (suffix, path.suffix, ""):
-            tail = f"-{counter}{candidate_suffix}"
-            room = _NAME_MAX - len(tail.encode())
-            if room < 1:
-                continue
-            trimmed = stem.encode()[:room].decode(errors="ignore")
-            candidate = f"{trimmed}{tail}"
-            candidate_path = attachments_dir / candidate
-            if candidate not in reserved_names and not os.path.lexists(candidate_path):
-                return candidate_path
+        tail = f"-{counter}{candidate_suffix}"
+        room = _NAME_MAX - len(tail.encode())
+        if room < 1:
+            break
+        trimmed = stem.encode()[:room].decode(errors="ignore")
+        candidate = f"{trimmed}{tail}"
+        candidate_path = attachments_dir / candidate
+        if candidate not in reserved_names and not os.path.lexists(candidate_path):
+            return candidate_path
     raise ValueError(f"Could not allocate unique name for {filename}")
 
 
@@ -505,6 +512,12 @@ def upload_files(conversation_id: str):
                         )
                         reserved_names.add(file_path.name)
                         validated[index] = (filename, file_path, content)
+        except ValueError as e:
+            # Name exhaustion in the write pass is a conflict, same as in the
+            # validation pass; report it as 409 rather than the route's generic 400.
+            for created_path in created:
+                created_path.unlink(missing_ok=True)
+            return flask.jsonify({"error": str(e)}), 409
         except BaseException:
             # Best-effort rollback: remove only files this request created, so a
             # failed batch does not leave earlier files behind for a retry to duplicate.
@@ -536,8 +549,6 @@ def upload_files(conversation_id: str):
         return flask.jsonify({"error": str(e)}), 400
     except HTTPException:
         raise  # e.g. 413 from MAX_CONTENT_LENGTH, raised when request.files is read
-    except FileExistsError:
-        return flask.jsonify({"error": "File already exists"}), 409
     except Exception as e:
         logger.exception("Error uploading files")
         return server_error(e)
