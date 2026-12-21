@@ -61,6 +61,7 @@ PLANNED = "planned"
 KEPT = "kept"  # holds secrets, but none that this cleanup may remove
 APPLIED = "applied"
 SKIPPED = "skipped"
+FAILED = "failed"  # a planned write could not be made: secrets remain
 CHANGED = "changed-concurrently"
 
 
@@ -92,8 +93,9 @@ def find_conversation_configs(roots: Iterable[Path]) -> list[Path]:
     """``config.toml`` files of conversations under each root.
 
     A root is either a conversation directory (holds ``config.toml``) or a
-    directory of them. Nothing is searched deeper than one level, and symlinked
-    ``config.toml`` files are skipped so a link cannot redirect a write.
+    directory of them. Nothing is searched deeper than one level. Symlinked
+    ``config.toml`` files *and* symlinked child directories are skipped, so a
+    link cannot redirect a write outside the selected roots.
     """
     found: list[Path] = []
     seen: set[Path] = set()
@@ -111,7 +113,12 @@ def find_conversation_configs(roots: Iterable[Path]) -> list[Path]:
             add(direct)
             continue
         try:
-            children = sorted(p for p in root.iterdir() if p.is_dir())
+            # `is_dir()` follows links, so a child that is a symlink to another
+            # directory would let a regular config.toml there pass the
+            # file-only symlink check and be rewritten outside the root.
+            children = sorted(
+                p for p in root.iterdir() if p.is_dir() and not p.is_symlink()
+            )
         except OSError as error:
             logger.warning("Cannot list %s: %s", root, error)
             continue
@@ -122,20 +129,30 @@ def find_conversation_configs(roots: Iterable[Path]) -> list[Path]:
     return found
 
 
-def _project_workspace(raw: dict[str, Any]) -> tuple[Path | None, str]:
-    """Workspace whose ``gptme.toml`` ``ChatConfig.save()`` would also consult.
+def _project_workspace(
+    raw: dict[str, Any], conversation_dir: Path
+) -> tuple[Path | None, str]:
+    """Workspace whose ``gptme.toml`` conversation loading would also consult.
 
-    Returns ``(path, "")``, ``(None, "")`` when the conversation names none, or
-    ``(None, reason)`` when one is named but cannot be resolved safely.
+    Mirrors ``ChatConfig.from_dict``: an explicit absolute ``chat.workspace`` is
+    used as-is, ``@log`` resolves to ``<conversation_dir>/workspace``, and a
+    conversation without a ``workspace`` uses ``<conversation_dir>/workspace``
+    when it exists, else the conversation directory itself. Returning ``None``
+    for these would ignore a project layer that overrides a user server and make
+    the cleanup strip a row the project still supplies.
+
+    Returns ``(path, "")`` or ``(None, reason)`` when a named workspace cannot
+    be resolved safely.
     """
     chat = raw.get("chat")
     value = chat.get("workspace") if isinstance(chat, dict) else None
     if value is None:
-        return None, ""
+        nested = conversation_dir / "workspace"
+        return (nested if nested.exists() else conversation_dir), ""
     if not isinstance(value, str):
         return None, "chat.workspace is not a string"
     if value == "@log":
-        return None, ""
+        return (conversation_dir / "workspace"), ""
     path = Path(value).expanduser()
     if not path.is_absolute():
         return None, "chat.workspace is relative; cannot resolve its project config"
@@ -207,7 +224,7 @@ def plan_file(
     if not isinstance(mcp_dict, dict) or not mcp_dict_has_secret_values(mcp_dict):
         return FileReport(path, CLEAN)
 
-    workspace, reason = _project_workspace(raw)
+    workspace, reason = _project_workspace(raw, path.parent)
     if reason:
         return FileReport(path, SKIPPED, reason=reason)
     project_mcp = None
@@ -256,7 +273,7 @@ def plan_file(
     ):
         return FileReport(
             path,
-            SKIPPED,
+            FAILED,
             findings,
             reason="could not edit this file's TOML layout safely",
         )
@@ -292,7 +309,7 @@ def apply_file(report: FileReport) -> FileReport:
             if os.path.exists(tmp_name):
                 os.unlink(tmp_name)
     except OSError as error:
-        report.status = SKIPPED
+        report.status = FAILED
         report.reason = f"write failed: {type(error).__name__}"
         return report
     report.status = APPLIED

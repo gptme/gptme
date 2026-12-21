@@ -924,7 +924,10 @@ def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
         APPLIED,
         CHANGED,
         CLEAN,
+        FAILED,
         KEPT,
+        KEPT_DESTINATION_CHANGED,
+        KEPT_NO_GLOBAL,
         PLANNED,
         SKIPPED,
         apply_file,
@@ -938,7 +941,8 @@ def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
             f"User config {path_with_tilde(user_path)} not found; "
             "there are no global MCP servers to match against."
         )
-    user_mcp = user_config.load_user_config().mcp
+    # Read-only: a preview must not create the config or strip unknown keys.
+    user_mcp = user_config.load_user_config(read_only=True).mcp
 
     def load_project_mcp(workspace: Path):
         project = get_project_config(workspace, quiet=True)
@@ -950,7 +954,16 @@ def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
         "kept-no-global": "kept: no current global server of this name",
         "kept-destination-changed": "kept: global server differs (changed since?)",
     }
-    totals = {CLEAN: 0, KEPT: 0, PLANNED: 0, APPLIED: 0, SKIPPED: 0, CHANGED: 0}
+    totals = {
+        CLEAN: 0,
+        KEPT: 0,
+        PLANNED: 0,
+        APPLIED: 0,
+        SKIPPED: 0,
+        FAILED: 0,
+        CHANGED: 0,
+    }
+    kept_rows = 0
     for path in find_conversation_configs(roots):
         report = plan_file(path, user_mcp, load_project_mcp)
         if apply:
@@ -961,16 +974,19 @@ def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
         suffix = f": {report.reason}" if report.reason else ""
         click.echo(f"{path_with_tilde(path)} [{report.status}]{suffix}")
         for finding in report.findings:
+            if finding.action in (KEPT_NO_GLOBAL, KEPT_DESTINATION_CHANGED):
+                kept_rows += 1
             keys = ", ".join(finding.keys) or "no secret keys"
             click.echo(f"  {finding.server}: {labels[finding.action]} ({keys})")
 
     click.echo(
         f"\n{totals[APPLIED]} written, {totals[PLANNED]} to change, "
-        f"{totals[KEPT]} with secrets left in place, "
-        f"{totals[CHANGED]} changed during run, {totals[SKIPPED]} skipped, "
-        f"{totals[CLEAN]} without secrets."
+        f"{kept_rows} secret-bearing row(s) left in place in "
+        f"{totals[KEPT]} file(s), "
+        f"{totals[CHANGED]} changed during run, {totals[FAILED]} failed, "
+        f"{totals[SKIPPED]} skipped, {totals[CLEAN]} without secrets."
     )
     if not apply and totals[PLANNED]:
         click.echo("Dry run. Re-run with --apply to write these changes.")
-    if totals[CHANGED]:
+    if totals[CHANGED] or totals[FAILED]:
         sys.exit(1)

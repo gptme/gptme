@@ -250,6 +250,101 @@ API_KEY = "{OTHER_SECRET}"
     assert OTHER_SECRET not in path.read_text()
 
 
+def test_symlinked_child_directory_is_not_followed(tmp_path, user_config):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "config.toml"
+    target.write_text(INHERITED)
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    os.symlink(outside, logs / "link")
+
+    result = _run("--apply", str(logs))
+
+    assert result.exit_code == 0, result.output
+    assert target.read_text() == INHERITED
+    assert str(outside) not in result.output
+
+
+def test_preview_does_not_strip_unknown_user_keys(
+    tmp_path, user_config, monkeypatch: pytest.MonkeyPatch
+):
+    user_config.write_text(USER_CONFIG + "\n[unknown_section]\nfoo = 1\n")
+    before = user_config.read_bytes()
+    _conv(tmp_path / "logs", "a", INHERITED)
+
+    result = _run(str(tmp_path / "logs"))
+
+    assert result.exit_code == 0, result.output
+    assert user_config.read_bytes() == before
+
+
+def test_log_workspace_uses_conversation_project(tmp_path, user_config):
+    body = INHERITED.replace("[chat]", '[chat]\nworkspace = "@log"')
+    path = _conv(tmp_path / "logs", "a", body)
+    workspace = path.parent / "workspace"
+    workspace.mkdir()
+    # The project overrides "search": the saved row is not an inherited copy of
+    # the user server, so it must be kept.
+    (workspace / "gptme.toml").write_text(
+        f"""\
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "search"
+command = "search-server@2"
+args = ["--region", "eu"]
+[mcp.servers.env]
+API_KEY = "{SECRET}"
+"""
+    )
+    result = _run("--apply", str(tmp_path / "logs"))
+
+    assert result.exit_code == 0, result.output
+    text = path.read_text()
+    # "search" is overridden by the project, so it is not an inherited copy and
+    # its secret stays; "remote" still matches the user config and is removed.
+    assert "kept: global server differs" in result.output
+    assert 'command = "search-server"' in text
+    assert SECRET in text
+    assert "remote" not in text
+
+
+def test_summary_counts_rows_left_in_place_in_mixed_file(tmp_path, user_config):
+    body = (
+        INHERITED
+        + f"""
+[[mcp.servers]]
+name = "private"
+command = "private-server"
+[mcp.servers.env]
+API_KEY = "{OTHER_SECRET}"
+"""
+    )
+    _conv(tmp_path / "logs", "a", body)
+
+    result = _run("--apply", str(tmp_path / "logs"))
+
+    assert result.exit_code == 0, result.output
+    assert "1 secret-bearing row(s) left in place" in result.output
+
+
+def test_apply_write_failure_exits_nonzero(tmp_path, user_config, monkeypatch):
+    path = _conv(tmp_path / "logs", "a", INHERITED)
+
+    def fail_replace(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("gptme.mcp.snapshot_cleanup.os.replace", fail_replace)
+
+    result = _run("--apply", str(tmp_path / "logs"))
+
+    assert result.exit_code == 1
+    assert "write failed: OSError" in result.output
+    assert SECRET in path.read_text()
+
+
 def test_requires_explicit_root():
     result = CliRunner().invoke(main, ["mcp", "strip-secrets"])
     assert result.exit_code != 0

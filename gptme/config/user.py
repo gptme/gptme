@@ -566,7 +566,7 @@ def get_user_config_runtime_info(path: str | None = None) -> dict[str, str | boo
     }
 
 
-def load_user_config(path: str | None = None) -> UserConfig:
+def load_user_config(path: str | None = None, *, read_only: bool = False) -> UserConfig:
     """Load the user configuration from the config file.
 
     Loads optional read-only config.runtime.toml defaults, then config.toml,
@@ -575,10 +575,14 @@ def load_user_config(path: str | None = None) -> UserConfig:
     layer. Without it, retain the existing first-run initialization and dataclass
     fallbacks for existing files.
     This allows committing preferences to dotfiles while keeping secrets separate.
+
+    With ``read_only=True`` no file is created or rewritten: a missing config
+    yields built-in defaults, and unknown keys are reported but not stripped.
+    Use it from commands that promise not to modify user settings (a preview).
     """
     runtime_doc = _load_runtime_config_doc(path)
     try:
-        return _load_user_config(path, runtime_doc)
+        return _load_user_config(path, runtime_doc, read_only=read_only)
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         # An InvalidConfigError already names its file; re-wrapping it would
         # blame the runtime defaults for a broken config.toml.
@@ -684,10 +688,12 @@ def _validate_mcp_server_flags(config: dict, source: str | Path) -> None:
                 raise InvalidConfigError(f"Invalid config {source}: {exc}") from exc
 
 
-def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> UserConfig:
+def _load_user_config(
+    path: str | None, runtime_doc: TOMLDocument | None, *, read_only: bool = False
+) -> UserConfig:
     config_file_path = path or config_path
     config_file, local_path = get_user_config_paths(config_file_path)
-    main_config = _load_config_doc(path).unwrap()
+    main_config = _load_config_doc(path, read_only=read_only).unwrap()
     _drop_malformed_config_env(main_config, path_with_tilde(config_file))
     _validate_mcp_server_flags(main_config, path_with_tilde(config_file))
     # Validate operator-managed providers before merging: a user/local overlay
@@ -708,7 +714,7 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     # Look for local config file in the same directory
     has_local = local_path.exists()
     if has_local:
-        local_config = _load_config_doc(str(local_path)).unwrap()
+        local_config = _load_config_doc(str(local_path), read_only=read_only).unwrap()
         _drop_malformed_config_env(local_config, path_with_tilde(local_path))
         _validate_mcp_server_flags(local_config, path_with_tilde(local_path))
         writable_keys.update(local_config)
@@ -1031,7 +1037,12 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
             f" {sorted(runtime_unknown)} (ignored; file is read-only)"
         )
     unknown &= writable_keys
-    if unknown:
+    if unknown and read_only:
+        logger.warning(
+            f"Unknown keys in config: {sorted(unknown)} (ignored; read-only load,"
+            " not stripped)"
+        )
+    elif unknown:
         strip_targets = str(path_with_tilde(config_file))
         if has_local:
             strip_targets += f" and {path_with_tilde(local_path)}"
@@ -1548,7 +1559,9 @@ def _initial_config_data(path: str) -> dict[str, Any]:
     return starter
 
 
-def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
+def _load_config_doc(
+    path: str | None = None, *, read_only: bool = False
+) -> tomlkit.TOMLDocument:
     if path is None:
         path = config_path
     # Do not mistake an inaccessible existing config for a missing one.
@@ -1562,6 +1575,9 @@ def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
             if parent.is_symlink():
                 parent.stat()
     if missing:
+        if read_only:
+            # A read-only load must not create the file (or its directory).
+            return tomlkit.document()
         # If not, create it and write some default settings
         # A pre-existing runtime layer makes the built-in defaults its business,
         # not this file's: writing them here would turn runtime defaults into
