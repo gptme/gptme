@@ -168,6 +168,54 @@ it('keeps the approval card and re-attaches after the worker drops', async () =>
   expect(screen.getByRole('button', { name: 'Run' })).toBeEnabled();
 });
 
+it.each(['Run', 'Skip'])(
+  'keeps an in-flight %s decision locked across stream recovery',
+  async (button) => {
+    let releaseConfirm: (value: Record<string, unknown>) => void = () => {};
+    confirmResp = new Promise((resolve) => {
+      releaseConfirm = resolve;
+    });
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('write it');
+    await worker({
+      type: 'TOOL_PENDING',
+      tool: { toolId: 't1', title: 'save a.txt', body: 'the body' },
+    });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: button })));
+    const note = `${button === 'Run' ? 'Approved' : 'Skipped'}: save a.txt`;
+
+    await worker({
+      type: 'TOOL_PENDING',
+      tool: { toolId: 't1', title: 'save a.txt', body: 'the body' },
+    });
+    expect(screen.getByRole('button', { name: 'Run' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeDisabled();
+
+    await act(async () => fromDisconnect());
+    await worker({
+      type: 'SNAPSHOT',
+      pendingTools: [{ toolId: 't1', title: 'save a.txt', body: 'the body' }],
+      generating: false,
+    });
+    expect(screen.getByRole('button', { name: 'Run' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeDisabled();
+
+    // The next drop exhausts re-attachment; only the outstanding request may unlock it.
+    await act(async () => fromDisconnect());
+    expect(screen.getByRole('button', { name: 'Run' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: button }));
+    expect(sent.filter((m) => m.type === 'CONFIRM_TOOL')).toHaveLength(1);
+    expect(screen.getByText(note)).toBeInTheDocument();
+
+    await act(async () => releaseConfirm({ ok: false, error: 'try again' }));
+    expect(screen.getByRole('button', { name: 'Run' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeEnabled();
+    expect(screen.queryByText(note)).not.toBeInTheDocument();
+  }
+);
+
 it('drops a stale card when re-attach finds the server idle', async () => {
   render(<ExtensionChat />);
   await screen.findByText('● Connected');

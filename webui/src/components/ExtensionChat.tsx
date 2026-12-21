@@ -49,7 +49,7 @@ interface StreamState {
   buffer: string;
 }
 
-type PendingTool = PendingToolCall & { submitted?: boolean };
+type PendingTool = PendingToolCall & { submitted?: boolean; reconnectLocked?: boolean };
 
 type Action =
   | { type: 'CONNECTED' }
@@ -221,8 +221,8 @@ function reducer(state: State, action: Action): State {
         // Keep running tools: the server may still be executing an approved call,
         // and only an authoritative snapshot may release the composer.
         runningTools: state.runningTools,
-        // With no re-attach left the cards stay usable: deciding does not need the stream.
-        pendingTools: state.pendingTools.map((t) => ({ ...t, submitted: !action.final })),
+        // A final drop releases only the reconnect lock, never an in-flight decision.
+        pendingTools: state.pendingTools.map((t) => ({ ...t, reconnectLocked: !action.final })),
       };
     case 'STREAM_ERROR':
       return {
@@ -238,7 +238,7 @@ function reducer(state: State, action: Action): State {
         ...state,
         pendingTools: [
           ...state.pendingTools.filter((t) => t.toolId !== action.tool.toolId),
-          action.tool,
+          ...mergePending(state.pendingTools, [action.tool]),
         ],
       };
     case 'RELOAD_LOG':
@@ -282,8 +282,8 @@ function reducer(state: State, action: Action): State {
         stream: action.generating
           ? { generating: true, buffer: state.stream.buffer }
           : { generating: false, buffer: '' },
-        // A fresh attach is authoritative: cards held by a dropped connection re-enable.
-        pendingTools: action.pendingTools,
+        // Release reconnect locks, preserving decisions still awaiting their response.
+        pendingTools: mergePending(state.pendingTools, action.pendingTools),
       };
     }
     case 'TOOL_SUBMITTED':
@@ -914,14 +914,14 @@ export default function ExtensionChat() {
             <div className="flex gap-2">
               <button
                 onClick={() => void decideTool(tool, 'confirm')}
-                disabled={tool.submitted}
+                disabled={tool.submitted || tool.reconnectLocked}
                 className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
               >
                 Run
               </button>
               <button
                 onClick={() => void decideTool(tool, 'skip')}
-                disabled={tool.submitted}
+                disabled={tool.submitted || tool.reconnectLocked}
                 className="rounded-md border border-input px-3 py-1 text-xs disabled:opacity-50"
               >
                 Skip
