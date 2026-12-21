@@ -154,6 +154,10 @@ test('an expanded turn in the transcript uses the same result rows', async ({ pa
   await expect(rows.nth(0)).toContainText('ls -la');
   await expect(rows.nth(0)).toContainText('6 lines');
   await expect(page.getByText('LEGACY-UNPAIRED-RESULT')).toBeVisible();
+  // The closed call rows name their command, not just the tool.
+  const callSummaries = page.locator('[data-tool-call-summary]');
+  await expect(callSummaries.first()).toHaveText('ls -la');
+  await expect(callSummaries.nth(1)).toHaveText('ls | wc -l');
 });
 
 test('a second same-tool call joining a run does not close an opened result', async ({ page }) => {
