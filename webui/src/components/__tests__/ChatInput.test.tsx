@@ -61,6 +61,10 @@ jest.mock('@/contexts/SettingsContext', () => ({
   }),
 }));
 
+jest.mock('@/hooks/useServerDefaultWorkspace', () => ({
+  useServerDefaultWorkspaceLabel: () => undefined,
+}));
+
 jest.mock('@/contexts/ApiContext', () => {
   return {
     useApi: () => ({

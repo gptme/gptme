@@ -1998,11 +1998,15 @@ export class ApiClient {
     return info;
   }
 
+  /** Server --default-workspace from the last getServerInfo(), if any. */
+  private serverDefaultWorkspace: string | undefined;
+
   async getServerInfo(): Promise<ServerInfo> {
     if (!this.isConnected) {
       throw new ApiClientError('Not connected to API');
     }
     const data = await this.fetchJson<ServerInfo>(`${this.baseUrl}/api/v2`);
+    this.serverDefaultWorkspace = data.default_workspace?.path;
     return data;
   }
 
@@ -2460,7 +2464,8 @@ export class ApiClient {
         log: [message],
         logfile: conversationId,
         branches: {},
-        workspace: requestWorkspace(options?.workspace) ?? '@log',
+        // Unset workspace: the server applies its --default-workspace, else @log.
+        workspace: requestWorkspace(options?.workspace) ?? this.serverDefaultWorkspace ?? '@log',
       },
       {
         needsInitialStep: true,

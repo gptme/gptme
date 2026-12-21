@@ -61,7 +61,7 @@ import {
 import { selectedAgent$, rightSidebarVisible$, rightSidebarActiveTab$ } from '@/stores/sidebar';
 import { useWorkspaces } from '@/hooks/useWorkspaces';
 import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
-import { WorkspaceSelector } from '@/components/WorkspaceSelector';
+import { ServerDefaultWorkspaceSelector } from '@/components/WorkspaceSelector';
 import type { WorkspaceProject, Agent } from '@/utils/workspaceUtils';
 import { useModels } from '@/hooks/useModels';
 import { useToast } from '@/components/ui/use-toast';
@@ -249,7 +249,7 @@ const ChatOptionsPanel: FC<ChatOptionsProps> = ({
     )}
 
     {showWorkspaceSelector && (
-      <WorkspaceSelector
+      <ServerDefaultWorkspaceSelector
         selectedWorkspace={selectedWorkspace}
         onWorkspaceChange={setSelectedWorkspace}
         workspaces={availableWorkspaces}
