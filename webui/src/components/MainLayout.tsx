@@ -10,6 +10,7 @@ import {
   useExternalSessionDetail,
 } from '@/components/ExternalSessionDetail';
 import { SplitConversationView } from '@/components/SplitConversationView';
+import { ConversationTitleBar } from '@/components/ConversationTitleBar';
 import { TaskDetails } from '@/components/TaskDetails';
 import { GptodoTasksView } from '@/components/GptodoTasksView';
 import { RightSidebar } from '@/components/RightSidebar';
@@ -41,7 +42,7 @@ import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversati
 import { shouldShowDemoContent } from '@/utils/connectionConfig';
 import { Link, useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import { Memo, use$, useObservable, useObserveEffect } from '@legendapp/state/react';
-import { Loader2, Columns2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { ConversationSummary } from '@/types/conversation';
 import type { Task, CreateTaskRequest } from '@/types/task';
@@ -391,7 +392,14 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
 
   const getSelectedConversationSummary = useCallback(
     (selectedConversation: string): ConversationSummary => {
-      const conversation = allConversations.find((conv) => conv.id === selectedConversation);
+      // IDs are only unique per server: prefer the copy the route selects, so the
+      // title menu does not show another server's metadata (star, name).
+      const conversation =
+        (serverParam
+          ? allConversations.find(
+              (conv) => conv.id === selectedConversation && conv.serverId === serverParam
+            )
+          : undefined) ?? allConversations.find((conv) => conv.id === selectedConversation);
       if (conversation) return conversation;
 
       const storeConversation = conversations$.get(selectedConversation)?.get();
@@ -419,7 +427,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         readonly: false,
       };
     },
-    [allConversations]
+    [allConversations, serverParam]
   );
 
   // Immediately clear conversation state when no conversationId is provided
@@ -697,22 +705,16 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     if (conversation) {
       return (
         <div className="flex h-full flex-col overflow-hidden">
-          <div className="flex flex-shrink-0 items-center justify-end border-b px-2 py-0.5">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-              onClick={() => {
-                const params = new URLSearchParams(searchParams);
-                params.set('split', `${conversation.id},${conversation.id}`);
-                navigate(`?${params.toString()}`);
-              }}
-              title="Open in split view"
-            >
-              <Columns2 className="h-3 w-3" />
-              Split
-            </Button>
-          </div>
+          <ConversationTitleBar
+            key={`title-${conversation.id}`}
+            conversation={conversation}
+            serverId={serverParam || conversation.serverId}
+            onOpenInSplitView={() => {
+              const params = new URLSearchParams(searchParams);
+              params.set('split', `${conversation.id},${conversation.id}`);
+              navigate(`?${params.toString()}`);
+            }}
+          />
           <div className="min-h-0 flex-1">
             <ConversationContent
               key={conversation.id}
