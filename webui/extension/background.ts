@@ -340,6 +340,11 @@ chrome.runtime.onConnect.addListener((port) => {
           } satisfies StorageSession);
         }
 
+        // A passive ATTACH must not displace a live owner: another panel may be
+        // mid-generation or waiting on a tool approval. Only a send takes over.
+        const owner = activeStreams.get(currentConvId);
+        if (attach && owner && owner.port !== port) return;
+
         // Cancel any existing stream (telling a different owner it was displaced),
         // then subscribe BEFORE step so early tokens aren't missed.
         stopActiveStream(currentConvId, port);
