@@ -762,3 +762,50 @@ it('keeps Send locked after a rejected restore until the panel is reopened', asy
   });
   expect(screen.getByRole('textbox')).toBeEnabled();
 });
+
+it('offers Reconnect on the same conversation after a final drop while the server was answering', async () => {
+  const base = chrome.runtime.sendMessage as (m: Record<string, unknown>) => Promise<unknown>;
+  Object.assign(chrome.runtime, {
+    sendMessage: async (msg: Record<string, unknown>) => {
+      if (msg.type === 'LOAD_CONV') {
+        sent.push(msg);
+        return { ok: true, conversation: { id: msg.convId, log: [] } };
+      }
+      return base(msg);
+    },
+  });
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('hi');
+  await worker({ type: 'TOKEN', token: 'Par' });
+  expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
+  await act(async () => fromDisconnect());
+  await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: true });
+  expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
+  portPosted.length = 0;
+  sent.length = 0;
+  await act(async () => fromDisconnect());
+
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Reconnect' })));
+  const attach = portPosted.find((m) => m.type === 'ATTACH');
+  expect(attach).toBeDefined();
+
+  // Reconnect must not unlock the composer before the server confirms the answer
+  // or tool finished. It re-attaches only: a LOAD_CONV would dispatch
+  // LOAD_CONVERSATION, clearing every busy flag while the server is still working.
+  expect(screen.getByRole('textbox')).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+  expect(sent).not.toContainEqual(expect.objectContaining({ type: 'LOAD_CONV' }));
+
+  // A still-busy snapshot keeps the composer locked.
+  await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: true });
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+  expect(screen.getByRole('textbox')).toBeDisabled();
+
+  // Only the server finishing the step unlocks the composer.
+  await worker({ type: 'STEP_COMPLETE' });
+  expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
+  expect(screen.getByRole('textbox')).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+});
