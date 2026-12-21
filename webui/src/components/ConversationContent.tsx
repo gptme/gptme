@@ -500,7 +500,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   virtualizerRef.current = virtualizer;
   visibleMessageIndicesRef.current = visibleMessageIndices;
   userRunsRef.current = userRuns;
-  const readingAnchorRef = useReadingAnchor(virtualizerRef);
+  const readingAnchorRef = useReadingAnchor(virtualizerRef, conversationId);
 
   // Pending rAF handle for scroll-to-bottom — cancelled before re-scheduling so
   // a burst of log updates queues at most one scroll per animation frame.

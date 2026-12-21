@@ -8,7 +8,7 @@ const LINE = 10;
 const VIEWPORT = 100;
 
 function setup() {
-  const layout = { width: 800, scrollTop: 0, shift: 0 };
+  const layout = { width: 800, scrollTop: 0, shift: 0, grow: 0 };
 
   const container = document.createElement('div');
   const list = document.createElement('div');
@@ -26,7 +26,7 @@ function setup() {
   Object.defineProperties(container, {
     clientWidth: { get: () => layout.width },
     clientHeight: { get: () => VIEWPORT },
-    scrollHeight: { get: () => 1000 + layout.shift },
+    scrollHeight: { get: () => 1000 + layout.shift + layout.grow },
     scrollTop: {
       get: () => layout.scrollTop,
       set: (value: number) => {
@@ -60,7 +60,7 @@ function setup() {
   });
 
   const virtualizer = {} as Virtualizer<Element, Element>;
-  const { result } = renderHook(() => useReadingAnchor({ current: virtualizer }));
+  const { result } = renderHook(() => useReadingAnchor({ current: virtualizer }, 'c'));
   result.current(list);
 
   const scrollTo = (top: number) => {
@@ -160,6 +160,41 @@ describe('useReadingAnchor', () => {
     expect(layout.scrollTop).toBe(0);
   });
 
+  it("ignores a jump aimed at another conversation's pane", () => {
+    // Split view: each pane has its own hook instance. A jump in one pane must
+    // not clear the other pane's held place.
+    const { layout, container, scrollTo, resize } = setup();
+    scrollTo(300);
+
+    window.dispatchEvent(
+      new CustomEvent('gptme:jump-to-message', {
+        detail: { conversationId: 'other', messageIndex: 3 },
+      })
+    );
+    resize(600, 70);
+
+    expect(container.style.overflowAnchor).toBe('none');
+    runFrames();
+    expect(layout.scrollTop).toBe(370);
+  });
+
+  it('stays at the bottom while a streaming reply grows the list', () => {
+    const { layout, scrollTo, resize } = setup();
+    scrollTo(900);
+
+    // The reply appends before the rAF auto-scroll catches up, so the layout
+    // callback sees a taller list at the old scrollTop.
+    layout.grow = 50;
+    resize(800, 0);
+
+    // The side panel opens before that auto-scroll lands.
+    resize(600, 200);
+    runFrames();
+
+    // Still following the stream: the new bottom, not the old top line.
+    expect(layout.scrollTop).toBe(1150);
+  });
+
   it('lets the reader take over while the layout is settling', () => {
     const { layout, container, scrollTo, resize } = setup();
     scrollTo(300);
@@ -181,7 +216,7 @@ describe('useReadingAnchor', () => {
     pane.append(container, button);
     // Reattach so the hook sees the pane.
     const { result } = renderHook(() =>
-      useReadingAnchor({ current: {} as Virtualizer<Element, Element> })
+      useReadingAnchor({ current: {} as Virtualizer<Element, Element> }, 'c')
     );
     result.current(container.firstElementChild as HTMLElement);
     scrollTo(300);

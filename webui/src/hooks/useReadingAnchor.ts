@@ -93,10 +93,12 @@ function findAnchorChar(list: Element, top: number): Line | null {
  * exactly where it started. A reader at the bottom stays at the bottom.
  *
  * Returns a ref for the virtual list element, a direct child of the scroll
- * container.
+ * container. Jumps aimed at another conversation's pane are ignored, so split
+ * panes keep their own held place.
  */
 export function useReadingAnchor<TScroll extends Element, TItem extends Element>(
-  virtualizerRef: MutableRefObject<Virtualizer<TScroll, TItem>>
+  virtualizerRef: MutableRefObject<Virtualizer<TScroll, TItem>>,
+  conversationId: string
 ): (list: HTMLElement | null) => void {
   const cleanupRef = useRef<(() => void) | null>(null);
 
@@ -111,6 +113,7 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
 
       let width = container.clientWidth;
       let scrollTop = container.scrollTop;
+      let scrollHeight = container.scrollHeight;
       let atBottom = true;
       let anchor: Anchor | null = null;
       let holdFrame: number | null = null;
@@ -127,7 +130,14 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
       const remember = () => {
         const scrolled = container.scrollTop !== scrollTop;
         scrollTop = container.scrollTop;
-        atBottom = container.scrollHeight - scrollTop - container.clientHeight <= 1;
+        const height = container.scrollHeight;
+        // A streaming reply grows the list before its auto-scroll lands. Growth
+        // alone must not end the bottom state, or a reader following the stream
+        // would be anchored to mid-transcript text for that window.
+        const grew = height > scrollHeight;
+        scrollHeight = height;
+        atBottom =
+          height - scrollTop - container.clientHeight <= 1 || (atBottom && !scrolled && grew);
         if (atBottom) {
           anchor = null;
           return;
@@ -170,11 +180,15 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
         container.style.overflowAnchor = '';
         virtualizerRef.current.shouldAdjustScrollPositionOnItemSizeChange = undefined;
         scrollTop = container.scrollTop;
+        scrollHeight = container.scrollHeight;
       };
 
       // The app is about to move the view itself, and may change the width in the
       // same breath. Forget the held place so the move lands where it is aimed.
-      const onJump = () => {
+      // Jumps name their conversation: another pane's jump must not clear this one.
+      const onJump = (event: Event) => {
+        const detail = (event as CustomEvent<{ conversationId?: string }>).detail;
+        if (detail?.conversationId !== conversationId) return;
         release();
         anchor = null;
         atBottom = false;
@@ -255,6 +269,6 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
         );
       };
     },
-    [virtualizerRef]
+    [virtualizerRef, conversationId]
   );
 }
