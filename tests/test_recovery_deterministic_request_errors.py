@@ -2,6 +2,7 @@
 
 import anthropic
 import httpx
+import httpx2
 import openai
 import pytest
 
@@ -10,7 +11,7 @@ from gptme.llm import mark_llm_reply_origin, recovery
 
 def _connection_error(cause: Exception) -> openai.APIConnectionError:
     error = openai.APIConnectionError(
-        request=httpx.Request("POST", "https://offline.invalid/v1")
+        request=httpx2.Request("POST", "https://offline.invalid/v1")
     )
     error.__cause__ = cause
     mark_llm_reply_origin(error)
@@ -63,13 +64,11 @@ def test_anthropic_sdk_bad_base_url_offline() -> None:
 
 
 def _sdk_case(sdk: str):
-    """Each provider's own SDK error and transport library (anthropic uses httpx2)."""
+    """Each provider's own SDK error; both SDKs send requests over httpx2."""
     if sdk == "openai":
         from gptme.llm import llm_openai
 
-        return llm_openai._handle_openai_transient_error, openai, httpx, llm_openai
-    import httpx2
-
+        return llm_openai._handle_openai_transient_error, openai, httpx2, llm_openai
     from gptme.llm import llm_anthropic
 
     return (
@@ -109,7 +108,12 @@ def test_provider_retry_layers_still_retry_connect_errors(
 ) -> None:
     handler, sdk_mod, transport, mod = _sdk_case(sdk)
     waits: list[object] = []
-    monkeypatch.setattr(mod, "backoff_wait", lambda *a, **k: waits.append(a) or False)
+
+    def record_wait(*args: object, **kwargs: object) -> bool:
+        waits.append(args)
+        return False
+
+    monkeypatch.setattr(mod, "backoff_wait", record_wait)
     wrapped = sdk_mod.APIConnectionError(
         request=transport.Request("POST", "https://offline.invalid/v1")
     )
