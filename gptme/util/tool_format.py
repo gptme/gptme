@@ -27,6 +27,11 @@ These formatters are used by both:
 - /tools command (in-session)
 - gptme-util tools (CLI utility)
 
+Tool metadata can come from MCP servers, so the human-readable formatters
+escape invisible and terminal-control characters in it the same way
+``gptme-util mcp test`` does: ``visible(sanitize_for_prompt(...))``. Only the
+displayed copy is escaped; the ToolSpec the model sees is not modified.
+
 The unified format ensures consistency across:
 - CLI help output
 - In-session commands
@@ -37,6 +42,31 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from ..tools.base import ToolSpec
+
+
+def escape_for_display(text: str, *, allow_newlines: bool = False) -> str:
+    """Escape invisible/control characters in tool metadata shown to the user.
+
+    Like ``gptme-util mcp test`` (``visible(sanitize_for_prompt(...))``):
+    terminal control characters, bidi overrides and zero-width characters
+    become ``\\xNN`` escapes, and other invisible format characters become
+    ``\\uXXXX``/``\\UXXXXXXXX``. ``allow_newlines`` keeps line breaks in
+    multi-line sections.
+
+    Tabs are the exception: they are ordinary layout whitespace in tool
+    examples, so multi-line sections keep them as literal tabs and single-line
+    contexts show a space instead. Splitting on the tab character first keeps
+    a literal ``\\x09`` in the input untouched.
+    """
+    from ..config.trust import sanitize_for_prompt  # fmt: skip
+    from ..mcp.description_lint import visible  # fmt: skip
+
+    def escape(part: str) -> str:
+        return visible(sanitize_for_prompt(part, allow_newlines=allow_newlines))
+
+    if allow_newlines:
+        return "\t".join(escape(part) for part in text.split("\t"))
+    return escape(text.replace("\t", " "))
 
 
 def tool_to_dict(tool: "ToolSpec") -> dict[str, Any]:
@@ -84,10 +114,12 @@ def format_tool_summary(
             icon = click.style("✗", fg="red") if use_color else "✗"
         status = f"{icon} "
 
-    # Truncate description to keep it scannable
+    # Truncate description to keep it scannable. Escape after truncating so a
+    # cut never splits an escape sequence.
     desc = tool.desc.rstrip(".")
     if len(desc) > 50:
         desc = desc[:47] + "..."
+    desc = escape_for_display(desc)
 
     # Mark non-default tools
     suffix = ""
@@ -98,7 +130,7 @@ def format_tool_summary(
     ):
         suffix = click.style(" [+]", fg="yellow", dim=True) if use_color else " [+]"
 
-    return f"{status}{tool.name:<12} {desc}{suffix}"
+    return f"{status}{escape_for_display(tool.name):<12} {desc}{suffix}"
 
 
 def format_tools_list(
@@ -187,7 +219,9 @@ def format_tools_list(
 
         # Hint about unavailable tools
         if unavailable and not show_all:
-            unavail_names = ", ".join(sorted(t.name for t in unavailable))
+            unavail_names = ", ".join(
+                escape_for_display(n) for n in sorted(t.name for t in unavailable)
+            )
             lines.append("")
             lines.append(f"Unavailable ({len(unavailable)}): {unavail_names}")
             lines.append("Use --all to see details, or install missing dependencies")
@@ -226,9 +260,9 @@ def format_tool_info(
     lines: list[str] = []
 
     # Header
-    lines.append(f"# {tool.name}")
+    lines.append(f"# {escape_for_display(tool.name)}")
     lines.append("")
-    lines.append(tool.desc)
+    lines.append(escape_for_display(tool.desc, allow_newlines=True))
     lines.append("")
 
     # Status line
@@ -255,7 +289,11 @@ def format_tool_info(
     if tool.instructions:
         lines.append("## Instructions")
         lines.append("")
-        instr_lines = tool.instructions.strip().split("\n")
+        instr_lines = (
+            escape_for_display(tool.instructions, allow_newlines=True)
+            .strip()
+            .split("\n")
+        )
         if truncate and len(instr_lines) > max_lines:
             lines.extend(instr_lines[:max_lines])
             lines.append(f"... ({len(instr_lines) - max_lines} more lines, use -v)")
@@ -267,7 +305,11 @@ def format_tool_info(
     if include_examples and tool.get_examples():
         lines.append("## Examples")
         lines.append("")
-        example_lines = tool.get_examples().strip().split("\n")
+        example_lines = (
+            escape_for_display(tool.get_examples(), allow_newlines=True)
+            .strip()
+            .split("\n")
+        )
         if truncate and len(example_lines) > max_lines:
             lines.extend(example_lines[:max_lines])
             lines.append(f"... ({len(example_lines) - max_lines} more lines, use -v)")
@@ -289,5 +331,7 @@ def format_langtags(tools: list["ToolSpec"]) -> str:
             primary = tool.block_types[0]
             aliases = tool.block_types[1:]
             alias_str = f"  (aliases: {', '.join(aliases)})" if aliases else ""
-            lines.append(f"  - {primary}{alias_str}")
+            lines.append(
+                f"  - {escape_for_display(primary)}{escape_for_display(alias_str)}"
+            )
     return "\n".join(lines)
