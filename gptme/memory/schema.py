@@ -15,8 +15,22 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from pathlib import Path
 
-# yaml is imported inside the two functions that use it: it costs ~11 ms and
-# ``gptme-util memory <x> --help`` / ``gptme.memory`` consumers rarely parse YAML.
+_yaml_mod: Any = None
+_yaml_loader: Any = None
+_yaml_dumper: Any = None
+
+
+def _get_yaml() -> tuple[Any, Any, Any]:
+    """Lazily import PyYAML and select libyaml-backed C loader/dumper when available."""
+    global _yaml_mod, _yaml_loader, _yaml_dumper
+    if _yaml_mod is None:
+        import yaml
+
+        _yaml_mod = yaml
+        _yaml_loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+        _yaml_dumper = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
+    return _yaml_mod, _yaml_loader, _yaml_dumper
+
 
 DEFAULT_TYPE = "general"
 DEFAULT_STATUS = "living"
@@ -140,9 +154,10 @@ def _quote(value: str) -> str:
 
 
 def _dump_block(data: dict[str, Any], indent: int) -> str:
-    import yaml  # fmt: skip
-
-    dumped = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=10_000)
+    yaml_mod, _, dumper = _get_yaml()
+    dumped = yaml_mod.dump(
+        data, Dumper=dumper, sort_keys=False, allow_unicode=True, width=10_000
+    )
     pad = " " * indent
     return "\n".join(pad + line for line in dumped.rstrip("\n").splitlines())
 
@@ -153,6 +168,12 @@ def split_frontmatter(text: str) -> tuple[str, str] | None:
     if not m:
         return None
     return m.group(1), text[m.end() :]
+
+
+def has_keywords_in_frontmatter(text: str) -> bool:
+    """Cheap raw-text prefilter: True if frontmatter may declare ``keywords``."""
+    parts = split_frontmatter(text)
+    return parts is not None and "keywords" in parts[0]
 
 
 def _lenient_load(raw: str) -> dict[str, Any]:
@@ -182,14 +203,16 @@ def _lenient_load(raw: str) -> dict[str, Any]:
 
 
 def parse_frontmatter(raw: str, *, strict: bool = False) -> dict[str, Any]:
-    import yaml  # fmt: skip
-
-    from ..util.frontmatter_yaml import load_frontmatter_yaml  # fmt: skip
-
+    yaml_mod, loader, _ = _get_yaml()
     try:
-        # PyYAML raises ValueError for impossible dates such as 2026-02-30
-        loaded = yaml.safe_load(raw) if strict else load_frontmatter_yaml(raw)
-    except (yaml.YAMLError, ValueError) as exc:
+        if strict:
+            # PyYAML raises ValueError for impossible dates such as 2026-02-30
+            loaded = yaml_mod.load(raw, Loader=loader)
+        else:
+            from ..util.frontmatter_yaml import load_frontmatter_yaml  # fmt: skip
+
+            loaded = load_frontmatter_yaml(raw)
+    except (yaml_mod.YAMLError, ValueError) as exc:
         if strict:
             raise MemoryFrontmatterError(f"invalid YAML: {exc}") from exc
         return _lenient_load(raw)
@@ -334,6 +357,15 @@ def entry_from_text(
         path=path,
         scope=scope,
     )
+
+
+def read_entry_body(path: Path) -> str:
+    """Read only the markdown body of a memory file without YAML parsing."""
+    text = path.read_text(encoding="utf-8")
+    parts = split_frontmatter(text)
+    if parts is None:
+        return ""
+    return parts[1].strip("\n")
 
 
 def parse_entry(

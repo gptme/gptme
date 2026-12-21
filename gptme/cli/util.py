@@ -46,10 +46,8 @@ from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 
 import click
 
-from ..util.git_cmd import GIT_CMD
 from ..util.stdio import allow_unencodable_stdout
 from ..util.terminal import set_env_hint
-
 if TYPE_CHECKING:
     from click.shell_completion import CompletionItem
     from rich.tree import Tree as RichTree
@@ -710,6 +708,8 @@ def context_search_conversations(query: str, top_k: int):
 
 def _git_run(cmd: list[str], check: bool = True, timeout: int = 10) -> tuple[str, bool]:
     """Run a git command and return (stdout, success)."""
+    from ..util.git_cmd import GIT_CMD
+
     try:
         env = os.environ.copy()
         env.update({"PAGER": "cat", "GIT_PAGER": "cat", "GIT_TERMINAL_PROMPT": "0"})
