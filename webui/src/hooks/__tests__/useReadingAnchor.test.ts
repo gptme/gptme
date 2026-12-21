@@ -7,8 +7,14 @@ import { useReadingAnchor } from '../useReadingAnchor';
 const LINE = 10;
 const VIEWPORT = 100;
 
-function setup() {
-  const layout = { width: 800, scrollTop: 0, shift: 0, grow: 0 };
+function setup(options: { height?: number } = {}) {
+  const layout = {
+    width: 800,
+    scrollTop: 0,
+    shift: 0,
+    grow: 0,
+    forcedHeight: options.height ?? null,
+  };
 
   const container = document.createElement('div');
   const list = document.createElement('div');
@@ -26,7 +32,9 @@ function setup() {
   Object.defineProperties(container, {
     clientWidth: { get: () => layout.width },
     clientHeight: { get: () => VIEWPORT },
-    scrollHeight: { get: () => 1000 + layout.shift + layout.grow },
+    scrollHeight: {
+      get: () => layout.forcedHeight ?? 1000 + layout.shift + layout.grow,
+    },
     scrollTop: {
       get: () => layout.scrollTop,
       set: (value: number) => {
@@ -193,6 +201,23 @@ describe('useReadingAnchor', () => {
 
     // Still following the stream: the new bottom, not the old top line.
     expect(layout.scrollTop).toBe(1150);
+  });
+
+  it('does not jump to the bottom when content fills in from empty at the top', () => {
+    // A conversation loads empty and fills in while the reader stays at
+    // scrollTop 0. That is not a reader at the bottom: opening the side panel
+    // must not scroll to the new bottom (gptme/gptme#6663).
+    const { layout, resize } = setup({ height: 100 });
+
+    // The transcript grows past the viewport without a scroll event.
+    layout.forcedHeight = 900;
+    resize(800, 0);
+    expect(layout.scrollTop).toBe(0);
+
+    resize(600, 0);
+    runFrames();
+
+    expect(layout.scrollTop).toBe(0);
   });
 
   it('lets the reader take over while the layout is settling', () => {

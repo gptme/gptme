@@ -133,11 +133,18 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
         const height = container.scrollHeight;
         // A streaming reply grows the list before its auto-scroll lands. Growth
         // alone must not end the bottom state, or a reader following the stream
-        // would be anchored to mid-transcript text for that window.
+        // would be anchored to mid-transcript text for that window. Only a list
+        // that was already scrollable and at its bottom can follow that growth:
+        // content filling in from empty at scrollTop 0 is not a reader at the
+        // bottom (gptme/gptme#6663).
         const grew = height > scrollHeight;
+        const followedBottom =
+          grew &&
+          !scrolled &&
+          scrollHeight - container.clientHeight > 1 &&
+          scrollHeight - scrollTop - container.clientHeight <= 1;
         scrollHeight = height;
-        atBottom =
-          height - scrollTop - container.clientHeight <= 1 || (atBottom && !scrolled && grew);
+        atBottom = height - scrollTop - container.clientHeight <= 1 || followedBottom;
         if (atBottom) {
           anchor = null;
           return;
