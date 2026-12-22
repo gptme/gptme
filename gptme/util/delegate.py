@@ -79,13 +79,19 @@ def configured_delegate() -> int | None:
 
 
 def _project_max_concurrent() -> int | None:
-    """``[subagent] max_concurrent`` from project config, or None."""
+    """``[subagent] max_concurrent`` from project config, or None.
+
+    Only an integer >= 1 counts, as in the concurrency limiter (which warns
+    about anything else): the config dataclass does not type-check the field.
+    """
     try:
         from ..config import get_config
 
         project = get_config().project
         if project is not None:
-            return project.subagent.max_concurrent
+            mc = project.subagent.max_concurrent
+            if isinstance(mc, int) and not isinstance(mc, bool) and mc >= 1:
+                return mc
     except Exception:
         pass
     return None

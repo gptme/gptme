@@ -51,11 +51,16 @@ def normalize_delegate_args(
     gets its default attached explicitly, leaving the next token a prompt.
 
     A token that another option consumes is left alone: in ``gptme --system
-    --delegate hello`` the literal ``--delegate`` is the system prompt.
+    --delegate hello`` the literal ``--delegate`` is the system prompt. So is
+    everything from a first positional that dispatches to gptme-util or a
+    ``gptme-<cmd>`` plugin, which receive their arguments verbatim.
     """
+    from .util import is_dispatch_target
+
     value_opts = _value_taking_opts(command)
     out: list[str] = []
     consumed = False
+    seen_positional = False
     for i, arg in enumerate(args):
         if consumed:
             consumed = False
@@ -63,6 +68,10 @@ def normalize_delegate_args(
             continue
         if arg == "--":
             return out + args[i:]
+        if not arg.startswith("-") and not seen_positional:
+            seen_positional = True
+            if is_dispatch_target(arg):
+                return out + args[i:]
         nxt = args[i + 1] if i + 1 < len(args) else None
         if arg in value_opts:
             consumed = True

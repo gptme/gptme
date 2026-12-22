@@ -16,6 +16,9 @@ GIB = 1024**3
 _ENV_KEYS = (d.DELEGATE_ENV, d.MAX_CONCURRENT_ENV, "GPTME_SUBAGENT_AGENT_ID")
 
 
+_REAL_PROJECT_MAX_CONCURRENT = d._project_max_concurrent
+
+
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
     """Start every test with the delegation env vars unset, and restore after.
@@ -152,6 +155,27 @@ def test_project_config_wins_over_delegate(monkeypatch):
     assert d.effective_cap(3) == 1
     monkeypatch.setenv(d.DELEGATE_ENV, "3")
     assert "max_concurrent=1" in (d.delegation_prompt({"subagent"}) or "")
+
+
+@pytest.mark.parametrize("bad", ["3", 1.5, True, 0, [2]])
+def test_invalid_project_config_is_ignored(monkeypatch, bad):
+    """A malformed project cap must not crash the prompt or be named in it.
+
+    The limiter ignores it (with a warning) and enforces the delegation cap,
+    so the prompt must name that cap too.
+    """
+    from unittest.mock import MagicMock, patch
+
+    monkeypatch.delenv(d.MAX_CONCURRENT_ENV, raising=False)
+    monkeypatch.setenv(d.DELEGATE_ENV, "3")
+    # The autouse fixture stubs the reader out; restore the real one here.
+    monkeypatch.setattr(d, "_project_max_concurrent", _REAL_PROJECT_MAX_CONCURRENT)
+    config = MagicMock()
+    config.project.subagent.max_concurrent = bad
+    with patch("gptme.config.get_config", return_value=config):
+        assert d._project_max_concurrent() is None
+        assert d.effective_cap(3) == 3
+        assert "max_concurrent=3" in (d.delegation_prompt({"subagent"}) or "")
 
 
 def test_fork_drops_parent_delegation_section():
@@ -369,3 +393,37 @@ def test_other_options_value_is_not_rewritten(monkeypatch):
     assert ctx.params["prompt_system"] == "--delegate"
     assert list(ctx.params["prompts"]) == ["hello"]
     assert d.configured_delegate() is None
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["tools", "--delegate", "bar"],
+        ["foo", "--delegate", "bar"],
+        ["--model", "x", "foo", "--delegate", "bar"],
+    ],
+)
+def test_dispatch_target_args_are_forwarded_verbatim(monkeypatch, argv):
+    """gptme-util subcommands and gptme-<cmd> plugins get the user's tokens."""
+    import shutil
+
+    from gptme.cli.delegate_option import normalize_delegate_args
+    from gptme.cli.main import main
+
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name, *a, **k: "/bin/gptme-foo" if name == "gptme-foo" else None,
+    )
+    assert normalize_delegate_args(argv, main) == argv
+
+
+def test_prompt_positional_still_normalized():
+    from gptme.cli.delegate_option import normalize_delegate_args
+    from gptme.cli.main import main
+
+    assert normalize_delegate_args(["fix it", "--delegate", "more"], main) == [
+        "fix it",
+        f"--delegate={d.DEFAULT_DELEGATE}",
+        "more",
+    ]

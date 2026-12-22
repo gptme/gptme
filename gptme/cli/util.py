@@ -126,6 +126,20 @@ _INLINE_COMMANDS = frozenset(
 UTIL_SUBCOMMANDS: list[str] = sorted(set(_LAZY_COMMANDS) | _INLINE_COMMANDS)
 
 
+def is_dispatch_target(token: str) -> bool:
+    """Whether ``gptme TOKEN ...`` forwards the rest of argv to another command.
+
+    True for a gptme-util subcommand or an installed ``gptme-<cmd>`` plugin;
+    ``search`` is dispatched inline by main() even when a plugin of that name
+    exists. The forwarded tokens must reach that command unchanged.
+    """
+    import shutil
+
+    return token in UTIL_SUBCOMMANDS or (
+        token != "search" and shutil.which(f"gptme-{token}") is not None
+    )
+
+
 def get_model_list(*args, **kwargs):
     """Lazy proxy so tests can still patch ``gptme.cli.util.get_model_list``."""
     from ..llm.models import get_model_list as _get_model_list  # fmt: skip
