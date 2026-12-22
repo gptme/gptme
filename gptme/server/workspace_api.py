@@ -177,14 +177,24 @@ class WorkspaceFile:
 # Errnos that mean "the file changed under us" rather than a server fault.
 # Anything else (EACCES, EMFILE, EIO, ...) is a real error and must not be
 # reported as a missing file.
-_SWAP_ERRNOS = frozenset({errno.ELOOP, errno.ENOTDIR, errno.ENOENT})
+# ``O_NOFOLLOW`` on a symlink reports ELOOP on Linux/macOS, EMLINK on FreeBSD
+# and EFTYPE on NetBSD.
+_SWAP_ERRNOS = frozenset(
+    {errno.ELOOP, errno.ENOTDIR, errno.ENOENT, errno.EMLINK}
+    | ({errno.EFTYPE} if hasattr(errno, "EFTYPE") else set())
+)
 
 
-# Directory handles only need to be walked through, not listed. O_PATH (Linux)
-# keeps that working for search-only (``--x``) directories; plain O_RDONLY would
-# need read permission on every component and break files that used to open.
+# Directory handles only need to be walked through, not listed. O_PATH (Linux),
+# O_SEARCH or O_EXEC (where Python exposes them) keep that working for
+# search-only (``--x``) directories; plain O_RDONLY would need read permission
+# on every component and break files that used to open. Where none exists
+# (macOS) the walk falls back to O_RDONLY and such directories are not served.
+_SEARCH_ONLY_DIR_FLAG = (
+    getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0) or getattr(os, "O_EXEC", 0)
+)
 _DIR_OPEN_FLAGS = (
-    getattr(os, "O_PATH", os.O_RDONLY)
+    (_SEARCH_ONLY_DIR_FLAG or os.O_RDONLY)
     | getattr(os, "O_DIRECTORY", 0)
     | getattr(os, "O_NOFOLLOW", 0)
 )

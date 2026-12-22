@@ -1614,6 +1614,19 @@ class TestServeSymlinkSwapRace:
 class TestProtectedOpenHelpers:
     """Unit tests for the safe-open helpers used by the file routes."""
 
+    @pytest.mark.parametrize("name", ["ELOOP", "EMLINK", "EFTYPE", "ENOTDIR", "ENOENT"])
+    def test_symlink_swap_errnos_map_to_missing_file(self, name: str, tmp_path: Path):
+        """O_NOFOLLOW on a symlink is EMLINK on FreeBSD and EFTYPE on NetBSD."""
+        import errno as errno_mod
+
+        from gptme.server.workspace_api import _raise_swapped
+
+        code = getattr(errno_mod, name, None)
+        if code is None:
+            pytest.skip(f"{name} not defined on this platform")
+        with pytest.raises(FileNotFoundError):
+            _raise_swapped(tmp_path / "f.txt", OSError(code, os.strerror(code)))
+
     @pytest.mark.skipif(
         os.name == "nt" or os.geteuid() == 0,
         reason="requires POSIX non-root permissions",
@@ -1642,6 +1655,10 @@ class TestProtectedOpenHelpers:
     @pytest.mark.skipif(
         os.name == "nt" or os.geteuid() == 0,
         reason="requires POSIX non-root permissions",
+    )
+    @pytest.mark.skipif(
+        not any(hasattr(os, f) for f in ("O_PATH", "O_SEARCH", "O_EXEC")),
+        reason="platform has no search-only directory open (macOS)",
     )
     def test_search_only_directory_still_opens(self, tmp_path: Path):
         """A directory the server may enter but not list must not block its files.
