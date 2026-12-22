@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from click.testing import CliRunner
 
 from gptme.cli.cmd_chats import chats_rename
@@ -209,3 +210,29 @@ def test_chats_rename_cli_collapses_whitespace_to_single_line():
     assert result.exit_code == 0
     rename.assert_called_once_with("some-conv", "line1 line2 x")
     assert "Renamed 'some-conv' to 'line1 line2 x'" in result.output
+
+
+@pytest.mark.parametrize(
+    "bad_toml",
+    [
+        "this is = = not toml\n",
+        '[chat]\nname = "abc\n',
+        '[chat]\nmodel = "a"\nmodel = "b"\n',
+    ],
+)
+def test_cli_rename_invalid_toml_is_clean_error(tmp_path: Path, bad_toml: str):
+    """A syntactically broken config.toml gives a one-line error, not a traceback."""
+    conv_dir = _make_conv_dir(tmp_path, "my-chat")
+    (conv_dir / "config.toml").write_text(bad_toml)
+    conv = _make_conv("my-chat", path=str(conv_dir / "conversation.jsonl"))
+
+    with patch(
+        "gptme.logmanager.conversations.get_conversation_by_id", return_value=conv
+    ):
+        result = CliRunner().invoke(chats_rename, ["my-chat", "New"])
+
+    assert result.exit_code == 1
+    assert "not valid TOML" in result.output
+    assert isinstance(result.exception, SystemExit)
+    # the broken file is left untouched
+    assert (conv_dir / "config.toml").read_text() == bad_toml
