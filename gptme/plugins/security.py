@@ -69,6 +69,9 @@ class _Pattern:
     stop: str = "\n"
     # Each ``repeat`` character inside the span restarts a second unbounded scan.
     repeat: str | None = None
+    # The span cannot cross the anchor's own matching ``)`` (Python string
+    # literals are opaque), so a closed call is charged only up to it.
+    closed_call: bool = False
 
 
 def _pattern(
@@ -80,6 +83,7 @@ def _pattern(
     anchor: str | None = None,
     stop: str = "\n",
     repeat: str | None = None,
+    closed_call: bool = False,
 ) -> _Pattern:
     # No re.DOTALL: matches are confined to one logical statement (see
     # ``_logical_statements``), so a pattern cannot start in one statement and
@@ -92,6 +96,7 @@ def _pattern(
         re.compile(anchor, re.IGNORECASE) if anchor else None,
         stop,
         repeat,
+        closed_call,
     )
 
 
@@ -339,9 +344,11 @@ _PYTHON_CREDENTIAL_READ = _pattern(
     "reads SSH or credential files",
     {".py"},
     # No alternative crosses a newline, so the scan from each call prefix ends
-    # at the statement boundary. The baseline span is charged separately.
+    # at the statement boundary, or earlier at the call's own closing ``)``
+    # (gptme/gptme#6792). The baseline span is charged separately.
     anchor=_READ_CALL,
     stop="\n",
+    closed_call=True,
 )
 _PYTHON_BASELINE_CREDENTIAL_READ = _pattern(
     _BASELINE_CREDENTIAL_READ,
@@ -549,6 +556,36 @@ class _ScanBudget:
         return True
 
 
+# Tokens that decide where a Python call closes, as ``_PY_LITERAL`` sees them.
+# A quote that does not start a complete literal is a token of its own.
+_PY_CALL_TOKENS = re.compile(rf"""[()\n]|{_PY_LITERAL}|["']""")
+
+
+def _python_call_closings(haystack: str) -> dict[int, int]:
+    """Map each ``(`` to its matching ``)`` within one Python statement.
+
+    Literals are skipped whole, exactly as ``_PY_LITERAL`` delimits them, so
+    from any ``(`` outside a literal this agrees with what the credential
+    matcher can cross: no alternative consumes an unmatched ``)``, a newline,
+    or a quote that starts no complete literal. Such a newline or quote ends
+    every call still open; those calls, and any ``(`` inside a literal, are
+    absent from the map. One linear pass over the tokens.
+    """
+    closings: dict[int, int] = {}
+    stack: list[int] = []
+    for token in _PY_CALL_TOKENS.finditer(haystack):
+        text = token.group()
+        if text == "(":
+            stack.append(token.start())
+        elif text == ")":
+            if stack:
+                closings[stack.pop()] = token.start()
+        elif len(text) == 1:
+            # A newline or an unterminated quote: nothing open can close.
+            stack.clear()
+    return closings
+
+
 def _estimated_work(
     pattern: _Pattern, haystack: str, limit: int
 ) -> tuple[int, int | None]:
@@ -560,6 +597,10 @@ def _estimated_work(
     it quadratic. The cost is the summed distance from each anchor to the next
     stop character, computed in one linear pass. Stops early once the cost
     exceeds ``limit``, so the estimate itself stays cheap.
+
+    For a ``closed_call`` pattern, a call that closes before the stop is charged
+    only up to its matching ``)``: many short reads in one multi-line literal
+    must not each be charged for the rest of the statement.
     """
     if pattern.anchor is None:
         return 0, None
@@ -567,6 +608,7 @@ def _estimated_work(
     first: int | None = None
     stop_at = -1
     repeats: list[int] | None = None
+    closings: dict[int, int] | None = None
     for match in pattern.anchor.finditer(haystack):
         if first is None:
             first = match.start()
@@ -575,6 +617,13 @@ def _estimated_work(
             found = haystack.find(pattern.stop, position)
             stop_at = len(haystack) if found < 0 else found
         span = stop_at - position
+        if pattern.closed_call:
+            if closings is None:
+                closings = _python_call_closings(haystack)
+            # The anchor ends with the call's ``(``.
+            closing = closings.get(position - 1)
+            if closing is not None and closing < stop_at:
+                span = closing - position
         if pattern.repeat:
             if repeats is None:
                 repeat = re.escape(pattern.repeat)
