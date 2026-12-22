@@ -1915,7 +1915,9 @@ def _start_acp_step_thread(
     # Propagate request-scoped ContextVars (model, config, tools) into the ACP
     # worker thread; hook/session vars are then set explicitly in that thread.
     ctx = contextvars.copy_context()
-    t = threading.Thread(target=ctx.run, args=(_run,), daemon=True)
+    t = threading.Thread(
+        target=ctx.run, args=(_run_with_fresh_loaded_files, _run), daemon=True
+    )
     t.start()
     return True
 
@@ -3773,7 +3775,9 @@ def start_tool_execution(
 
     worker, release_writer = _pin_writer_worker(session, execute_with_private_shell)
     try:
-        thread = threading.Thread(target=ctx.run, args=(worker,))
+        thread = threading.Thread(
+            target=ctx.run, args=(_run_with_fresh_loaded_files, worker)
+        )
         thread.daemon = True
         thread.start()
     except Exception:

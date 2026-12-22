@@ -1660,16 +1660,54 @@ class TestLoadedFilesIsolatedBetweenConversations:
         pytest.importorskip("flask")  # session_step imports the server stack
         from gptme.server.session_step import _run_with_fresh_loaded_files
 
-        _loaded_agent_files_var.set({"/leftover/from/another/conversation/AGENTS.md"})
-        seen: list[set[str] | None] = []
-
-        contextvars.copy_context().run(
-            _run_with_fresh_loaded_files,
-            lambda: seen.append(_loaded_agent_files_var.get()),
+        token = _loaded_agent_files_var.set(
+            {"/leftover/from/another/conversation/AGENTS.md"}
         )
+        try:
+            seen: list[set[str] | None] = []
 
-        assert seen == [None]
-        # The request-thread binding itself is untouched.
-        assert _loaded_agent_files_var.get() == {
-            "/leftover/from/another/conversation/AGENTS.md"
-        }
+            contextvars.copy_context().run(
+                _run_with_fresh_loaded_files,
+                lambda: seen.append(_loaded_agent_files_var.get()),
+            )
+
+            assert seen == [None]
+            # The request-thread binding itself is untouched.
+            assert _loaded_agent_files_var.get() == {
+                "/leftover/from/another/conversation/AGENTS.md"
+            }
+        finally:
+            _loaded_agent_files_var.reset(token)
+
+    def test_log_derivation_hashes_file_text_not_injected_heading(self, tmp_path: Path):
+        """A worktree copy of an already-injected file is recognised after the set
+        is rebuilt from the log (the injected block adds a heading to the text)."""
+        from gptme.hooks.agents_md_inject import (
+            _HASH_PREFIX,
+            _derive_loaded_files_from_log,
+            inject_agent_instruction_files,
+        )
+        from gptme.logmanager import Log
+        from gptme.util.context_dedup import _content_hash
+
+        text = "# Rules\nDo good things."
+        first = tmp_path / "a"
+        first.mkdir()
+        (first / "AGENTS.md").write_text(text)
+        copy = tmp_path / "b"
+        copy.mkdir()
+        (copy / "AGENTS.md").write_text(text)
+
+        token = _loaded_agent_files_var.set(set())
+        try:
+            injected = list(
+                inject_agent_instruction_files(
+                    Log(messages=[]), [first / "AGENTS.md"], workspace=first
+                )
+            )
+        finally:
+            _loaded_agent_files_var.reset(token)
+        block = next(m for m in injected if "<agent-instructions" in m.content)
+
+        derived = _derive_loaded_files_from_log(Log(messages=[block]))
+        assert f"{_HASH_PREFIX}{_content_hash(text)}" in derived

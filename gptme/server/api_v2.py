@@ -4701,6 +4701,10 @@ def api_conversation_config_patch(conversation_id: str):
                 )
                 if supplied and new is not None and new == requested and new != old
             )
+            # The thread may still carry another conversation's dedup set, and
+            # get_prompt reuses a bound one. Start from None so it allocates
+            # this conversation's own.
+            _loaded_agent_files_var.set(None)
             new_system_msgs = list(
                 get_prompt(
                     tools=tools,

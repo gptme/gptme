@@ -8059,6 +8059,61 @@ def test_v2_config_patch_rebuild_uses_model_default_tool_format(
     assert prompt.call_args.kwargs["tool_format"] == "tool"
 
 
+def test_v2_patch_rebuild_does_not_reuse_another_conversations_loaded_set(
+    client: FlaskClient, monkeypatch
+):
+    """gptme/gptme#5982: the PATCH system-prompt rebuild runs on a pooled request
+    thread that may still be bound to another conversation's dedup set."""
+    import unittest.mock
+
+    from gptme.prompts import _loaded_agent_files_var, get_prompt
+
+    meta = ModelMeta(
+        provider="openai", model="gpt-4o", context=128_000, default_tool_format="tool"
+    )
+    monkeypatch.setattr("gptme.server.api_v2.get_default_model", lambda: meta)
+    seen: list[set[str] | None] = []
+
+    def spy(*args, **kwargs):
+        seen.append(_loaded_agent_files_var.get())
+        return get_prompt(*args, **kwargs)
+
+    with (
+        unittest.mock.patch("gptme.server.api_v2.get_model", return_value=meta),
+        unittest.mock.patch("gptme.server.api_v2.get_prompt", side_effect=spy),
+    ):
+        create_response = client.put(
+            f"/api/v2/conversations/test-server-v2-patch-set-{random.randint(0, 1000000)}",
+            json={
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "loaded set patch",
+                        "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+                    }
+                ],
+                "config": {"chat": {"model": "openai/gpt-4o"}},
+            },
+        )
+        assert create_response.status_code == 200
+        conversation_id = create_response.get_json()["conversation_id"]
+        payload = client.get(
+            f"/api/v2/conversations/{conversation_id}/config"
+        ).get_json()
+        payload["chat"]["name"] = "renamed"
+        seen.clear()
+        token = _loaded_agent_files_var.set({"/conversation-a/AGENTS.md"})
+        try:
+            patch_response = client.patch(
+                f"/api/v2/conversations/{conversation_id}/config", json=payload
+            )
+        finally:
+            _loaded_agent_files_var.reset(token)
+
+    assert patch_response.status_code == 200
+    assert seen == [None]
+
+
 _MCP_CONV_CONFIG_TOML = (
     _MCP_CONFIG_TOML
     + """
