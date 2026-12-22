@@ -1651,8 +1651,18 @@ class TestProtectedOpenHelpers:
             return resolved
 
         monkeypatch.setattr(Path, "resolve", resolve_then_swap)
-        with pytest.raises(FileNotFoundError):
-            _open_beneath(root, root / "f.txt")
+        try:
+            fobj = _open_beneath(root, root / "f.txt")
+        except FileNotFoundError:
+            pass
+        else:
+            # A returned handle here would be outside/f.txt, i.e. the swapped
+            # root was followed. Read it so the failure names the escape.
+            try:
+                assert fobj.read() != b"SECRET"
+            finally:
+                fobj.close()
+            pytest.fail("swapped root was followed and the outside file opened")
 
     def test_swapped_component_is_a_missing_file(self, tmp_path: Path):
         """A symlink where a component is expected (ELOOP) reads as 404."""

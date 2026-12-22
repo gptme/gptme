@@ -5,7 +5,6 @@ reject path traversal attempts (CWE-22) before any file system operations occur.
 """
 
 import base64
-import os
 
 import pytest
 
@@ -427,21 +426,27 @@ class TestAvatarPathSecurity:
         assert response.data == _VALID_PNG
         assert b"SECRET" not in response.data
 
-    @pytest.mark.skipif(
-        os.name == "nt" or os.geteuid() == 0,
-        reason="requires POSIX non-root permissions",
-    )
     def test_agent_avatar_unreadable_file_is_400_not_500(
         self, client: FlaskClient, tmp_path, monkeypatch, auth_headers
     ):
-        """EACCES on the avatar is a client-visible 400, not an unhandled 500."""
+        """EACCES on the avatar is a client-visible 400, not an unhandled 500.
+
+        ``_open_beneath`` is stubbed to raise ``PermissionError`` so the test
+        is hermetic: chmod-based setups pass as root and on filesystems that
+        ignore mode bits, where the branch under test would never run.
+        """
         from unittest.mock import MagicMock
+
+        import gptme.server.api_v2 as api_v2
 
         agent_dir = tmp_path / "agent"
         agent_dir.mkdir()
-        avatar = agent_dir / "avatar.png"
-        avatar.write_bytes(_VALID_PNG)
-        avatar.chmod(0o000)
+        (agent_dir / "avatar.png").write_bytes(_VALID_PNG)
+
+        def deny(*args, **kwargs):
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(api_v2, "_open_beneath", deny)
 
         mock_config = MagicMock()
         mock_config.agent.avatar = "avatar.png"
@@ -449,13 +454,10 @@ class TestAvatarPathSecurity:
             "gptme.server.api_v2.get_project_config",
             lambda path, quiet=True: mock_config,
         )
-        try:
-            response = client.get(
-                f"/api/v2/agents/avatar?path={agent_dir}",
-                headers=auth_headers,
-            )
-        finally:
-            avatar.chmod(0o644)
+        response = client.get(
+            f"/api/v2/agents/avatar?path={agent_dir}",
+            headers=auth_headers,
+        )
         assert response.status_code == 400
         assert "image" in response.get_json()["error"].lower()
 

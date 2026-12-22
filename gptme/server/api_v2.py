@@ -386,13 +386,20 @@ def _is_valid_image_content(path: "Path", fobj: "BinaryIO | None" = None) -> boo
     runtime dependency (needed for vision support), so no extra install cost.
 
     Pass ``fobj`` to validate an already-open handle instead of reopening the
-    path by name (which follows symlinks and blocks on a FIFO).
+    path by name (which follows symlinks and blocks on a FIFO). The caller's
+    handle is never closed here, and is rewound for the caller to serve.
     """
     try:
         from PIL import Image, UnidentifiedImageError
 
-        with Image.open(fobj if fobj is not None else path) as img:
+        img = Image.open(fobj if fobj is not None else path)
+        try:
             _ = img.format  # triggers format detection from file content
+        finally:
+            if fobj is None:  # never close the caller's handle
+                img.close()
+        if fobj is not None:
+            fobj.seek(0)
         return True
     except (UnidentifiedImageError, FileNotFoundError, IsADirectoryError, OSError):
         return False
