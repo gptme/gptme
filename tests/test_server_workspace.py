@@ -1735,10 +1735,9 @@ class TestPreviewOpensSafely:
         inside = workspace / "NOTES"  # no extension: forces a content sniff
         inside.write_text("INSIDE")
 
-        real_cls = workspace_api.WorkspaceFile
         swapped = False
 
-        class SwappingWorkspaceFile(real_cls):
+        class SwappingWorkspaceFile(workspace_api.WorkspaceFile):
             def __init__(self, path, workspace):
                 nonlocal swapped
                 super().__init__(path, workspace)
