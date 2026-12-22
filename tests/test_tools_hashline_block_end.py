@@ -74,6 +74,11 @@ from gptme.tools.hashline_edit import _resolve_block_end
         ),
         # A trailing `//` comment on the header must not hide its `{`.
         ("fn f<'a>(x: &'a str) { // entry\n    use_x(x);\n}\nfn main() {}\n", 3),
+        # `//` inside a single-quoted string in the header must not hide its `{`.
+        (
+            "if (url.startsWith('https://')) {\n  // done }\n  a();\n}\nafter();\n",
+            4,
+        ),
         # A bare `)` line from a Rust multi-line header lowers the count to 0 but
         # closes no brace: the `impl`'s own `}` is still part of the block.
         (

@@ -460,6 +460,10 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
     header_indent = len(header) - len(header.lstrip())
     python_compound = bool(_RE_PYTHON_COMPOUND_HEADER.match(header.lstrip()))
     bracket_depth, open_quote = _scan_line(header)
+    # Raw text first: a `//` inside a single-quoted string would cut the stripped one.
+    header_opens_brace = header.rstrip().endswith("{") or _strip_c_noise(
+        header
+    ).rstrip().endswith("{")
 
     end = start
     i = start  # file_lines[start] is the line AFTER the header (0-indexed)
@@ -510,7 +514,7 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
         elif (
             not scan_closed_header
             and indent == header_indent
-            and _strip_c_noise(header).rstrip().endswith("{")
+            and header_opens_brace
             and line.lstrip().startswith("}")
         ):
             # The closing brace of a brace header whose bracket count the
