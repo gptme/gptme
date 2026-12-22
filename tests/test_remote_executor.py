@@ -340,7 +340,8 @@ def test_handler_serves_one_request(tmp_path):
     ex = _Executor(tmp_path)
     a, b = socket.socketpair()
     try:
-        send_frame(a, {"op": "ping"})
+        # The client writes on one end; the handler serves the other.
+        send_frame(b, {"op": "ping"})
         handler = _Handler.__new__(_Handler)
         handler.request = a
         handler.server = SimpleNamespace(executor=ex)  # type: ignore[assignment]
@@ -358,10 +359,12 @@ def test_handler_swallows_an_oversized_response(tmp_path, monkeypatch):
     import gptme.tools.remote_executor as remote_executor
 
     ex = remote_executor._Executor(tmp_path)
-    monkeypatch.setattr(remote_executor, "MAX_FRAME_BYTES", 8)
+    # The request fits under the cap; only the response exceeds it.
+    monkeypatch.setattr(ex, "handle", lambda conn, req: {"ok": True, "out": "x" * 256})
+    monkeypatch.setattr(remote_executor, "MAX_FRAME_BYTES", 64)
     a, b = socket.socketpair()
     try:
-        send_frame(a, {"op": "ping"})
+        send_frame(b, {"op": "ping"})
         handler = remote_executor._Handler.__new__(remote_executor._Handler)
         handler.request = a
         handler.server = SimpleNamespace(executor=ex)  # type: ignore[assignment]
