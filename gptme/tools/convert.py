@@ -1336,6 +1336,24 @@ def _execute_convert(
         "yes",
     )
 
+    if not dry_run:
+        # convert writes `dest`, so ask first, like `save` does. A dry run
+        # writes nothing and needs no confirmation.
+        from ..hooks import ConfirmAction, get_confirmation
+
+        action = "Overwrite" if dest.exists() else "Write"
+        confirm = get_confirmation(
+            preview=f"Convert {src}\n{action} {dest}",
+            workspace=current_workspace(),
+            default_confirm=True,
+        )
+        if confirm.action != ConfirmAction.CONFIRM:
+            return Message(
+                "system",
+                confirm.message or "Conversion aborted: user chose not to run.",
+                metadata={"tool_status": "denied"},
+            )
+
     try:
         result = convert_file(src, dest, quality=quality, dry_run=dry_run)
     except OSError as exc:
