@@ -118,7 +118,9 @@ def test_run_evals_interrupt_keeps_finished_results(tmp_path):
 
 def test_eval_cli_writes_finished_results_on_interrupt():
     """An interrupted run still writes the finished results, then exits 130."""
-    partial = {ModelConfig(model="fake/model", tool_format="markdown"): []}
+    partial: dict[ModelConfig, list[EvalResult]] = {
+        ModelConfig(model="fake/model", tool_format="markdown"): []
+    }
     written: list[object] = []
 
     def interrupted_run_evals(*args, **kwargs):
