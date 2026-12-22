@@ -70,7 +70,7 @@ def is_quota_exhausted(error: BaseException) -> bool:
     if not isinstance(body, dict):
         return False
     return any(
-        payload.get(key) in _QUOTA_EXHAUSTED_CODES
+        isinstance(value := payload.get(key), str) and value in _QUOTA_EXHAUSTED_CODES
         for payload in (body, body.get("error"))
         if isinstance(payload, dict)
         for key in ("code", "type")

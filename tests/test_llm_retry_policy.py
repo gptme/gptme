@@ -400,6 +400,8 @@ def test_is_quota_exhausted_reads_requests_response_body():
         http_error('{"error": {"type": "rate_limit_exceeded"}}')
     )
     assert not is_quota_exhausted(http_error("usage_limit_reached"))  # not JSON
+    # Unhashable fields must not raise while classifying a provider failure.
+    assert not is_quota_exhausted(http_error('{"error": {"type": ["x"], "code": {}}}'))
 
 
 def test_is_quota_exhausted_tolerates_unread_httpx_stream():
