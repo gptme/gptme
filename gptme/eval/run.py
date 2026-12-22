@@ -3,6 +3,7 @@ import hashlib
 import importlib
 import io
 import logging
+import logging.handlers
 import multiprocessing
 import os
 import signal
@@ -19,7 +20,7 @@ from concurrent.futures import (
 )
 from multiprocessing import Manager, Process
 from pathlib import Path
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict
 
 from tqdm import tqdm
 
@@ -45,12 +46,38 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _configure_worker_logging(cli_logging: bool) -> None:
+class LogForwarding(NamedTuple):
+    """Where eval workers send their log records, and at which level.
+
+    ``queue`` must be a ``multiprocessing.Manager().Queue()`` proxy: unlike a
+    plain ``multiprocessing.Queue`` it can be pickled as an argument to
+    ``ProcessPoolExecutor.submit()``, so it works under every start method.
+    """
+
+    # Any: the manager proxy type is not exposed (typeshed: _QueueLike)
+    queue: Any
+    level: int
+
+
+def _configure_worker_logging(
+    cli_logging: bool, log_forwarding: LogForwarding | None = None
+) -> None:
     """Restore CLI-owned logging in spawn/forkserver workers, never library calls.
 
     The explicit opt-in travels through both process boundaries, since being a
     multiprocessing child alone does not mean the caller owns logging policy.
+
+    With ``log_forwarding`` the worker's root handlers are replaced by a
+    ``QueueHandler``, so the parent's own handlers format and emit every record
+    regardless of start method (fork would otherwise duplicate the inherited
+    handlers, spawn/forkserver would start with none).
     """
+    if log_forwarding is not None:
+        root = logging.getLogger()
+        root.handlers[:] = [logging.handlers.QueueHandler(log_forwarding.queue)]
+        root.setLevel(log_forwarding.level)
+        return
+
     if not cli_logging:
         return
 
@@ -189,6 +216,7 @@ def run_evals(
     no_lessons: bool = False,
     system_prompt: str | None = None,
     cli_logging: bool = False,
+    log_forwarding: LogForwarding | None = None,
 ) -> dict[ModelConfig, list[EvalResult]]:
     """
     Run evals for a list of tests.
@@ -208,6 +236,8 @@ def run_evals(
             Claude Code agents, which own their system prompt.
         cli_logging: Restore gptme-eval's logging in workers. Leave False for
             library callers and when an embedding application owns logging.
+        log_forwarding: Forward worker log records to the caller's root
+            handlers through this queue (see ``LogForwarding``).
     """
     # For coverage to work with multiprocessing
     # https://pytest-cov.readthedocs.io/en/latest/subprocess-support.html
@@ -304,6 +334,7 @@ def run_evals(
                     adversarial=adversarial,
                     no_lessons=eval_no_lessons,
                     cli_logging=cli_logging,
+                    log_forwarding=log_forwarding,
                 )
                 futures.append(future)
                 future_to_model_test[future] = (config, test, agent)
@@ -405,11 +436,12 @@ def execute(
     adversarial: bool = False,
     no_lessons: bool = False,
     cli_logging: bool = False,
+    log_forwarding: LogForwarding | None = None,
 ) -> EvalResult:
     """
     Executes the code for a specific model with a timeout.
     """
-    _configure_worker_logging(cli_logging and not suppress_output)
+    _configure_worker_logging(cli_logging and not suppress_output, log_forwarding)
     logger.info(f'Running "{test["name"]}" for {agent.model}')
     time_gen = 0.0
     time_run = 0.0
@@ -446,6 +478,7 @@ def execute(
                 parallel,
                 suppress_output,
                 cli_logging,
+                log_forwarding,
             ),
         )
 
@@ -734,9 +767,10 @@ def act_process(
     parallel: bool,
     suppress_output: bool = False,
     cli_logging: bool = False,
+    log_forwarding: LogForwarding | None = None,
 ):
     # Only the CLI may opt in; library children must not acquire root handlers.
-    _configure_worker_logging(cli_logging and not suppress_output)
+    _configure_worker_logging(cli_logging and not suppress_output, log_forwarding)
     subprocess_logger = logging.getLogger(f"gptme.eval:{agent.model}@{test_name}")
     subprocess_logger.setLevel(logging.INFO)
 
