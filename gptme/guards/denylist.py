@@ -107,10 +107,6 @@ _HINT_UNPARSED = (
     "that spans several lines: only a one-line inline program is accepted. Write "
     "a longer program to a file and pipe into that (`... | python3 script.py`)."
 )
-_HINT_REPL = (
-    "The option `{}` opens a REPL that reads and runs the piped text after the "
-    "inline program. Drop the option."
-)
 _HINT_UNKNOWN_OPTION = (
     "The option `{}` is not one this check recognises, so it cannot rule out "
     "that the pipe is the program. Drop the option if it is not needed."
@@ -140,11 +136,10 @@ class _InterpreterArgs:
     inline_long: frozenset[str] = frozenset()
     value_long: frozenset[str] = frozenset()
     flags_long: frozenset[str] = frozenset({"--help", "--version"})
-    # Options that read and run stdin even after the inline program, and that
-    # the interpreter still parses after it (node's REPL flag). Python's `-i`
-    # is only an option before `-c`/`-m`, so it is unknown there instead.
-    repl: str = ""
-    repl_long: frozenset[str] = frozenset()
+    # The interpreter still parses options after the inline program (node), so
+    # a later unknown one (`-i`, which opens a REPL on stdin) can still make the
+    # pipe a program. After python's `-c`/`-m` everything is the program's argv.
+    options_after_inline: bool = False
 
 
 _INTERPRETER_ARGS = {
@@ -180,8 +175,7 @@ _INTERPRETER_ARGS = {
         digits="",
         # no `i`: `-i` (REPL) reads and runs stdin after `-e`
         flags="hvc",
-        repl="i",
-        repl_long=frozenset({"--interactive"}),
+        options_after_inline=True,
         inline_long=frozenset({"--eval", "--print"}),
         value_long=frozenset(
             {"--require", "--import", "--input-type", "--loader", "--conditions"}
@@ -246,28 +240,6 @@ def _interpreter_args(rest: str) -> list[str] | None:
     return args
 
 
-def _inline_program_problem(
-    spec: _InterpreterArgs, rest: list[str], skip: int
-) -> str | None:
-    """The inline program is the program, unless a later option (still parsed
-    after it) makes the interpreter read stdin as well. *skip* is how many of
-    *rest* are the program text itself; options end at the first positional
-    argument after it, where the program's own arguments begin."""
-    for arg in rest[skip:]:
-        if arg == "--" or not arg.startswith("-"):
-            break
-        name = arg.partition("=")[0]
-        if name in spec.repl_long:
-            return _HINT_REPL.format(name)
-        if (
-            spec.repl
-            and re.fullmatch(r"-[A-Za-z]+", arg)
-            and set(arg[1:]) & set(spec.repl)
-        ):
-            return _HINT_REPL.format(arg)
-    return None
-
-
 def _is_plain_path(arg: str) -> bool:
     """Not stdin and not something the shell expands (an empty variable or a
     glob matching nothing would leave the interpreter reading stdin)."""
@@ -288,17 +260,24 @@ def _interpreter_pipe_problem(interp: str, rest: str) -> str | None:
     if args is None:
         return _HINT_UNPARSED
     i = 0
+    inline_seen = False
     while i < len(args):
         arg = args[i]
         i += 1
         if arg == "--":
+            if inline_seen:
+                return None
             if i >= len(args):
                 return _HINT_NO_PROGRAM
             return _script_path_problem(args[i])
         if arg.startswith("--"):
             name, eq, _ = arg.partition("=")
             if name in spec.inline_long:
-                return _inline_program_problem(spec, args[i:], 0 if eq else 1)
+                if not spec.options_after_inline:
+                    return None
+                inline_seen = True
+                i += 0 if eq else 1
+                continue
             if name in spec.value_long:
                 i += 0 if eq else 1
             elif name not in spec.flags_long:
@@ -311,7 +290,11 @@ def _interpreter_pipe_problem(interp: str, rest: str) -> str | None:
                 flag = cluster[j]
                 j += 1
                 if flag in spec.inline:
-                    return _inline_program_problem(spec, args[i:], 1)
+                    if not spec.options_after_inline:
+                        return None
+                    inline_seen = True
+                    i += 0 if j < len(cluster) else 1
+                    break
                 if flag in spec.value:
                     i += 0 if j < len(cluster) else 1
                     break
@@ -323,8 +306,10 @@ def _interpreter_pipe_problem(interp: str, rest: str) -> str | None:
                 elif flag not in spec.flags:
                     return _HINT_UNKNOWN_OPTION.format(f"-{flag}")
             continue
+        if inline_seen:
+            return None  # the program's own arguments start here
         return _script_path_problem(arg)  # the script file
-    return _HINT_NO_PROGRAM
+    return None if inline_seen else _HINT_NO_PROGRAM
 
 
 def _script_path_problem(arg: str) -> str | None:

