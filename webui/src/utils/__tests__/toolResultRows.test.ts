@@ -366,6 +366,28 @@ describe('segmentToolRuns', () => {
     ]);
   });
 
+  it('does not fold a call that emits a second tagged result when both calls share a summary', () => {
+    // Both calls run `echo x`, so the summaries cannot tell them apart and the
+    // notice would pass as `b`. Its repeated `tool_call` must be what decides.
+    const log = [
+      user,
+      assistant('@shell(a): {"command":"echo x"}\n\n@shell(b): {"command":"echo x"}'),
+      result('Ran command: `echo x`\n\n```stdout\nx\n```', {
+        metadata: { tool: 'shell', tool_call: 0 },
+      }),
+      result('(content was edited by user)', { metadata: { tool: 'shell', tool_call: 0 } }),
+      result('Ran command: `echo x`\n\n```stdout\nx\n```', {
+        metadata: { tool: 'shell', tool_call: 1 },
+      }),
+    ];
+    expect(segmentToolRuns(log, all(log)).map((s) => s.type)).toEqual([
+      'message',
+      'message',
+      'message',
+      'message',
+    ]);
+  });
+
   it('counts calls per message and flags a failure', () => {
     const log = [
       user,

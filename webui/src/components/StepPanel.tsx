@@ -1,4 +1,4 @@
-import { useRef, useState, type FC } from 'react';
+import { useCallback, useRef, useState, type FC } from 'react';
 import { use$ } from '@legendapp/state/react';
 import { ListTree, X } from 'lucide-react';
 import { conversations$ } from '@/stores/conversations';
@@ -76,13 +76,21 @@ export const StepPanel: FC<Props> = () => {
   // read doesn't fold away; a failed run is open too.
   const [runChoice, setRunChoice] = useState<ReadonlyMap<string, boolean>>(new Map());
   const shownPlain = useRef<Set<string>>(new Set());
+  // The reader's open/closed choice on a result rendered as its own row. A
+  // result being on screen is not the same as being read: opening its folded
+  // unit on that alone would expand output nobody asked for.
+  const resultOpen = useRef<Map<string, boolean>>(new Map());
   // Indices are reused after an edit, regenerate or branch switch, which also
   // remounts the rows (their keys carry `logRevision`): drop what was seen.
   const shownRevision = useRef(logRevision);
   if (shownRevision.current !== logRevision) {
     shownRevision.current = logRevision;
     shownPlain.current.clear();
+    resultOpen.current.clear();
   }
+  const onResultOpenChange = useCallback((key: string, open: boolean) => {
+    resultOpen.current.set(key, open);
+  }, []);
   // A run's default open state is fixed when it first renders: recomputing it from
   // its members would fold the whole run — every member row, including calls the
   // reader never saw — the moment they close the one member that made it open. A
@@ -208,6 +216,8 @@ export const StepPanel: FC<Props> = () => {
           resultLines={result?.lines}
           resultFailed={result?.failed}
           resultDenied={result?.denied}
+          resultOpenKey={`${conversationId}:${logRevision}:${absIdx}`}
+          onResultOpenChange={onResultOpenChange}
         />
       </div>
     );
@@ -219,11 +229,11 @@ export const StepPanel: FC<Props> = () => {
     setRunChoice((prev) => new Map(prev).set(choiceKey, !open));
   const unitKey = (unit: ToolUnit) =>
     `${conversationId}:${logRevision}:${unit.indices[0] + logOffset}`;
-  // A result that was already on screen as its own row must not close when the
-  // last result of a multi-call message arrives and the plain rows become units.
+  // A result the reader opened as its own row must not close when the last
+  // result of a multi-call message arrives and the plain rows become units.
   // Only results count: a call watched live still folds to its row.
-  const resultWasShownPlain = (absIdx: number) =>
-    shownPlain.current.has(`${conversationId}:${logRevision}:${absIdx}`);
+  const resultWasOpen = (absIdx: number) =>
+    resultOpen.current.get(`${conversationId}:${logRevision}:${absIdx}`) === true;
   // A completed call folds to its row, whether or not it was watched live; it
   // starts open only when it failed or did not run, or when the reader opened it.
   const unitOpen = (unit: ToolUnit, wasPlainResult = false) =>
@@ -233,12 +243,12 @@ export const StepPanel: FC<Props> = () => {
             runChoice.get(
               `unit:${conversationId}:${logRevision}:${entry.resultIndex + logOffset}`
             ) ??
-            (entry.failed || entry.denied || resultWasShownPlain(entry.resultIndex + logOffset))
+            (entry.failed || entry.denied || resultWasOpen(entry.resultIndex + logOffset))
         )
       : (runChoice.get(`unit:${unitKey(unit)}`) ??
         (unit.failed ||
           unit.denied ||
-          (wasPlainResult && resultWasShownPlain(unit.indices[0] + logOffset))));
+          (wasPlainResult && resultWasOpen(unit.indices[0] + logOffset))));
   const runDefaultOpen = (runKey: string, members: number, compute: () => boolean): boolean => {
     const cached = runDefaults.current.get(runKey);
     if (cached?.members === members) return cached.open;

@@ -149,6 +149,37 @@ export type TurnSegment =
     };
 
 /**
+ * Which call of the preceding assistant message a result belongs to, counted
+ * among the calls of one tool. Null when it cannot be told.
+ *
+ * A native `call_id` names the call outright. Legacy results carry only a tool
+ * tag and `tool_call`; a call that emits several tagged messages (its output
+ * plus an edit notice) repeats the same `tool_call`, so the distinct positions
+ * before this one count the calls that finished earlier.
+ */
+function pairedRank(messages: readonly Message[], index: number, tool: string): number | null {
+  const result = messages[index];
+  let start = index;
+  while (start > 0 && messages[start - 1]?.role === 'system') start--;
+  const assistant = messages[start - 1];
+  if (assistant?.role !== 'assistant' || !assistant.content) return null;
+  if (result.call_id) {
+    const at = nativeToolCalls(assistant.content, followingToolCallIds(messages, start)).findIndex(
+      (span) => span.callId === result.call_id
+    );
+    return at === -1 ? null : at;
+  }
+  const results = messages
+    .slice(start, index + 1)
+    .filter((m) => m.metadata?.tool?.toLowerCase() === tool);
+  const position = result.metadata?.tool_call;
+  return position != null
+    ? new Set(results.map((m) => m.metadata?.tool_call).filter((p) => p != null && p < position))
+        .size
+    : results.length - 1;
+}
+
+/**
  * An assistant message that is nothing but complete native calls to one tool,
  * followed by one paired result per call. Prose, mixed tools and unpaired
  * results are not units, so they are never folded into a run.
@@ -178,7 +209,7 @@ function toolUnit(
   let lines = 0;
   let summary = '';
   const entries: NonNullable<ToolUnit['entries']> = [];
-  const seen = new Set<string>();
+  const seen = new Set<number>();
   for (let k = 0; k < spans.length; k++) {
     const next = visible[at + 1 + k];
     if (next !== index + 1 + k) return null;
@@ -190,27 +221,19 @@ function toolUnit(
     summary ||= row.summary;
     indices.push(next);
     if (spans.length > 1) {
-      const span = messages[next].call_id
-        ? spans.find((s) => s.callId === messages[next].call_id)
-        : spans[k];
-      if (!span) return null;
+      // Take the call from the rank this result pairs at, never from its
+      // position: a call that emits a second tagged result (an output plus an
+      // edit notice) repeats its `tool_call`, and two calls may share a summary,
+      // so folding by position would present the notice as the next call and
+      // leave that call's real output outside the unit.
+      const rank = pairedRank(messages, next, tool);
+      if (rank === null || rank >= spans.length || seen.has(rank)) return null;
+      seen.add(rank);
+      const span = spans[rank];
       const [call] = parseToolCalls(message.content.slice(span.start, span.end), known);
-      // The row's summary and the preview must name the same call. A call that
-      // emits a second tagged result (an output plus an edit notice) pairs both
-      // messages with itself, so folding positionally would show a row naming
-      // one call while previewing the next — and leave the real output outside.
-      const paired = pairedToolCall(messages, next);
-      if (
-        !call ||
-        !paired ||
-        paired.tool.toLowerCase() !== call.tool.toLowerCase() ||
-        getToolSummary(paired) !== getToolSummary(call)
-      )
-        return null;
-      const id = span.callId ?? `${paired.tool.toLowerCase()}\u0000${getToolSummary(paired)}`;
-      if (seen.has(id)) return null;
-      seen.add(id);
-      entries.push({ ...row, call: paired, resultIndex: next });
+      // The row's summary and the preview must name the same call.
+      if (!call || getToolSummary(call) !== row.summary) return null;
+      entries.push({ ...row, call, resultIndex: next });
     }
   }
   return {

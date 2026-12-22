@@ -300,6 +300,13 @@ interface Props {
   resultLines?: number;
   resultFailed?: boolean;
   resultDenied?: boolean;
+  /**
+   * Set on a result row so the side panel can carry the reader's open/closed
+   * choice across the plain-row → folded-unit transition. The key is a flat
+   * primitive, so `memo` stays effective.
+   */
+  resultOpenKey?: string;
+  onResultOpenChange?: (key: string, open: boolean) => void;
 }
 
 /**
@@ -321,8 +328,21 @@ const ResultRow: FC<{
   lines?: number;
   failed?: boolean;
   denied?: boolean;
+  /** Report the reader's disclosure choice, so a later fold can keep it. */
+  openKey?: string;
+  onOpenChange?: (key: string, open: boolean) => void;
   children: ReactNode;
-}> = ({ stable = false, tool, summary, lines, failed, denied, children }) => {
+}> = ({
+  stable = false,
+  tool,
+  summary,
+  lines,
+  failed,
+  denied,
+  openKey,
+  onOpenChange,
+  children,
+}) => {
   if (!stable && tool === undefined) return <>{children}</>;
   const paired = tool !== undefined;
   return (
@@ -330,6 +350,11 @@ const ResultRow: FC<{
       className={paired ? 'group/result min-w-0' : 'contents'}
       data-tool-result-row={tool}
       open={paired ? failed || denied || undefined : true}
+      onToggle={
+        paired && openKey !== undefined && onOpenChange
+          ? (event) => onOpenChange(openKey, event.currentTarget.open)
+          : undefined
+      }
     >
       {/* Unpaired, the summary stays as an empty hidden element: a `<details>` with
           none makes Chromium paint its default "Details" label even under
@@ -385,6 +410,8 @@ const ChatMessageComponent: FC<Props> = ({
   resultLines,
   resultFailed,
   resultDenied,
+  resultOpenKey,
+  onResultOpenChange,
 }) => {
   const { getClient, connectionConfig } = useApi();
   const { getCreditPurchaseUrl } = useEmbeddedContext();
@@ -1117,6 +1144,8 @@ const ChatMessageComponent: FC<Props> = ({
                             lines={resultLines}
                             failed={resultFailed}
                             denied={resultDenied}
+                            openKey={resultOpenKey}
+                            onOpenChange={onResultOpenChange}
                           >
                             <Memo>
                               {() => {

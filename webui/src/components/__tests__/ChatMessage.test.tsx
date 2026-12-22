@@ -1269,6 +1269,28 @@ describe('tool result rows', () => {
     expect(view.container).toHaveTextContent('/tmp');
   });
 
+  it('reports the reader opening a paired result, so a later fold can keep it', () => {
+    const onResultOpenChange = jest.fn();
+    const view = render(
+      <SettingsProvider>
+        <ChatMessage
+          message$={observable<Message>(toolResult)}
+          conversationId="test-conversation"
+          resultTool="shell"
+          resultSummary="pwd"
+          resultLines={1}
+          resultOpenKey="c:0:2"
+          onResultOpenChange={onResultOpenChange}
+        />
+      </SettingsProvider>
+    );
+    const details = view.container.querySelector('details')!;
+    expect(details).not.toHaveAttribute('open');
+    details.open = true;
+    fireEvent(details, new Event('toggle'));
+    expect(onResultOpenChange).toHaveBeenCalledWith('c:0:2', true);
+  });
+
   it('keeps the content mounted when pairing arrives after mount', () => {
     // stepRole (and so resultTool) can resolve after the row first renders.
     // Remounting here would rebuild the markdown parser and collapse any
