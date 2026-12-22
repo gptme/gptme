@@ -76,6 +76,11 @@ export function InlineToolConfirmation({
   // Track which tool was being confirmed so reconnect restoring the same tool doesn't
   // prematurely clear the lock (Greptile: "Reconnect releases confirmation lock").
   const confirmedToolId = React.useRef<string | null>(null);
+  // The tool whose content the editor was last reset to. Reconnect and
+  // tool_state snapshots re-deliver the same pending tool (often after a
+  // transient null); comparing against this, not only confirmedToolId, keeps
+  // an in-progress edit instead of silently reverting to the original (#6167).
+  const shownToolId = React.useRef<string | null>(null);
   // Safety timeout ref — releases the lock if tool_executing SSE is missed after a
   // successful POST (Greptile: "Missed SSE leaves controls locked").
   const lockTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -106,13 +111,12 @@ export function InlineToolConfirmation({
   // Reset state when the pending tool changes (including when it becomes null after confirmation)
   React.useEffect(() => {
     if (pendingTool) {
-      // Only release the lock when a genuinely new tool arrives (different ID).
-      // If reconnect restores the same pending tool with a fresh object reference,
-      // pendingTool.id matches confirmedToolId — retain the lock to prevent a
-      // duplicate submission on that already-confirmed tool.
-      const isNewTool =
-        confirmedToolId.current === null || pendingTool.id !== confirmedToolId.current;
+      // Only reset when a genuinely new tool arrives (different ID). If reconnect
+      // restores the same pending tool with a fresh object reference, keep both the
+      // lock (no duplicate submission of a confirmed tool) and any in-progress edit.
+      const isNewTool = pendingTool.id !== shownToolId.current;
       if (isNewTool) {
+        shownToolId.current = pendingTool.id;
         setEditedContent(pendingTool.tooluse.content ?? '');
         setIsEditing(false);
         setShowCustomInput(false);

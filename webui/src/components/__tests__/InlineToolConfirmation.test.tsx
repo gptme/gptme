@@ -472,3 +472,54 @@ it('Enter approves only the tool in the active pane', async () => {
   expect(confirmActive).toHaveBeenCalledTimes(1);
   expect(confirmOther).not.toHaveBeenCalled();
 });
+
+describe('InlineToolConfirmation — re-delivery of the same tool (gptme#6167)', () => {
+  const original = 'rm -rf /tmp/project/*';
+  const edited = 'rm -rf /tmp/project/build';
+  const placeholder = 'Edit the code to be executed...';
+
+  function startEditing() {
+    const ctx = renderConfirmation({ pendingTool: makePendingTool({ content: original }) });
+    fireEvent.click(screen.getByRole('button', { name: /^Edit$/ }));
+    fireEvent.change(screen.getByPlaceholderText(placeholder), { target: { value: edited } });
+    return ctx;
+  }
+
+  async function expectEditSubmitted(onConfirm: jest.Mock, onEdit: jest.Mock) {
+    expect(screen.getByPlaceholderText(placeholder)).toHaveValue(edited);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Execute/ }));
+    });
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(onEdit).toHaveBeenCalledWith(edited);
+  }
+
+  it('keeps the user edit when reconnect restores the same pending tool', async () => {
+    const { pendingTool$, onConfirm, onEdit } = startEditing();
+    // onReconnectState / onToolState: setPendingTool(null) then the same tool again.
+    act(() => {
+      pendingTool$.set(null);
+      pendingTool$.set(makePendingTool({ content: original }));
+    });
+    await expectEditSubmitted(onConfirm, onEdit);
+  });
+
+  it('keeps the user edit when the transient null renders before the same tool', async () => {
+    const { pendingTool$, onConfirm, onEdit } = startEditing();
+    act(() => {
+      pendingTool$.set(null);
+    });
+    act(() => {
+      pendingTool$.set(makePendingTool({ content: original }));
+    });
+    await expectEditSubmitted(onConfirm, onEdit);
+  });
+
+  it('still resets the editor when a different tool arrives', () => {
+    const { pendingTool$ } = startEditing();
+    act(() => {
+      pendingTool$.set({ id: 'tool-2', tooluse: { tool: 'shell', args: [], content: 'pwd' } });
+    });
+    expect(screen.queryByPlaceholderText(placeholder)).toBeNull();
+  });
+});
