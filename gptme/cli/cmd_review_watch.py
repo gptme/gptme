@@ -246,6 +246,12 @@ def get_new_reviews(
 # ---------------------------------------------------------------------------
 
 
+def _quote_block(body: str) -> str:
+    """Prefix every line of ``body`` with ``> `` so the whole text sits inside the
+    prompt's trust boundary (only ``>``-prefixed text is an instruction)."""
+    return "\n".join(f"> {ln}" for ln in body.splitlines()) or "> "
+
+
 def _build_review_prompt(
     *,
     owner: str,
@@ -295,7 +301,7 @@ def _build_review_prompt(
             state = r.get("state", "")
             body = r.get("body", "").strip()
             lines.append(f"**{user}** ({state}):")
-            lines.append("\n".join(f"> {ln}" for ln in body.splitlines()))
+            lines.append(_quote_block(body))
             lines.append("")
 
     if inline_comments:
@@ -307,7 +313,7 @@ def _build_review_prompt(
             user = (c.get("user") or {}).get("login") or "reviewer"
             body = c.get("body", "").strip()
             lines.append(f"**{user}** on `{path}` line {line}:")
-            lines.append(f"> {body}")
+            lines.append(_quote_block(body))
             lines.append("")
 
     if conversation_comments:
@@ -317,7 +323,7 @@ def _build_review_prompt(
             user = (c.get("user") or {}).get("login") or "reviewer"
             body = c.get("body", "").strip()
             lines.append(f"**{user}:**")
-            lines.append(f"> {body}")
+            lines.append(_quote_block(body))
             lines.append("")
 
     lines.append("After committing and pushing the fixes, report what you changed.")

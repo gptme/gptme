@@ -209,3 +209,26 @@ def test_review_fetch_failure_fails_once_mode(monkeypatch):
     assert result.exit_code != 0
     assert "review summary" in result.output
     assert prompts == []
+
+
+def test_build_review_prompt_quotes_every_line_of_multiline_comments():
+    prompt = cmd_review_watch._build_review_prompt(
+        owner="o",
+        repo="r",
+        pr_num=7,
+        pr_branch="feat/x",
+        inline_comments=[
+            {
+                "path": "a.py",
+                "line": 3,
+                "user": {"login": "erik"},
+                "body": "Rename foo\n\nAlso add a test for bar",
+            }
+        ],
+        conversation_comments=[
+            {"user": {"login": "erik"}, "body": "Fix X\n- and Y"},
+        ],
+        reviews=[],
+    )
+    assert "> Rename foo\n> \n> Also add a test for bar" in prompt
+    assert "> Fix X\n> - and Y" in prompt
