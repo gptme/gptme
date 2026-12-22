@@ -160,6 +160,38 @@ export async function fetchReleases(headers: Record<string, string> = {}): Promi
   return data as Release[];
 }
 
+/**
+ * Replace the prerendered links with live ones, then call onUpdate. If GitHub
+ * can't be reached or has no releases, what is on the page stays.
+ */
+export async function refreshReleases(container: { innerHTML: string }, onUpdate: () => void): Promise<void> {
+  let html = "";
+  try {
+    html = renderReleases(await fetchReleases());
+  } catch {
+    return;
+  }
+  if (!html) return;
+  container.innerHTML = html;
+  onUpdate();
+}
+
+/** Mark the visitor's platform card and point the main button at its recommended file. */
+export function highlightPlatform(
+  container: Pick<ParentNode, "querySelector">,
+  primary: HTMLAnchorElement | null,
+  platform: Platform | null,
+): void {
+  const card = platform && container.querySelector<HTMLElement>(`[data-stable] [data-platform="${platform}"]`);
+  const file = card ? card.querySelector<HTMLAnchorElement>("[data-recommended]") : null;
+  if (!card || !file || !primary) return;
+  card.dataset.current = "true";
+  primary.href = file.href;
+  // Browsers report every Mac as Intel, so say which Macs this build is for.
+  primary.textContent = platform === "macOS" ? "Download for macOS (Apple silicon)" : `Download for ${platform}`;
+  primary.hidden = false;
+}
+
 /** Platform of the visitor's device, if gptme has an app for it. */
 export function detectPlatform(userAgent: string): Platform | null {
   if (/android/i.test(userAgent)) return "Android";

@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
-import { classifyAsset, detectPlatform, isComplete, pickReleases, renderReleases, type Release } from "./downloads.ts";
+import test, { type TestContext } from "node:test";
+import {
+  RELEASES_API,
+  classifyAsset,
+  detectPlatform,
+  highlightPlatform,
+  isComplete,
+  pickReleases,
+  refreshReleases,
+  renderReleases,
+  type Release,
+} from "./downloads.ts";
 
 // A saved GitHub API response: draft v0.40.0, a prerelease without desktop
 // assets, then the real picks (v0.39.0 and v0.39.1.dev20261215).
@@ -97,4 +107,51 @@ test("detects the platforms gptme has an app for", () => {
   for (const [name, value] of Object.entries(ua)) assert.equal(detectPlatform(value), name);
   assert.equal(detectPlatform("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"), null);
   assert.equal(detectPlatform("Mozilla/5.0 (X11; CrOS x86_64 14541.0.0)"), null);
+});
+
+// The browser refresh, used when the build couldn't list every installer.
+async function refresh(t: TestContext, respond: () => Response | Promise<Response>) {
+  const fetched = t.mock.method(globalThis, "fetch", async () => respond());
+  const page = { innerHTML: "prerendered" };
+  let updates = 0;
+  await refreshReleases(page, () => updates++);
+  assert.deepEqual(fetched.mock.calls.map((c) => (c.arguments as unknown[])[0]), [RELEASES_API]);
+  return { html: page.innerHTML, updates };
+}
+
+test("a successful refresh replaces the links and updates the main button", async (t) => {
+  const { html, updates } = await refresh(t, () => Response.json(fixture()));
+  assert.equal(html, renderReleases(fixture()));
+  assert.ok(links(html).some((u) => u.endsWith("/v0.39.0/gptme_0.39.0_aarch64.dmg")));
+  assert.equal(updates, 1);
+});
+
+for (const [name, respond] of Object.entries({
+  "rate-limited": () => Response.json({ message: "API rate limit exceeded" }, { status: 403 }),
+  unreachable: () => Promise.reject(new TypeError("fetch failed")),
+  "not JSON": () => new Response("<html>"),
+  "not a list": () => Response.json({}),
+  empty: () => Response.json([]),
+})) {
+  test(`a refresh that is ${name} keeps the prerendered links`, async (t) => {
+    assert.deepEqual(await refresh(t, respond), { html: "prerendered", updates: 0 });
+  });
+}
+
+test("the main button points at the visitor's platform, and stays hidden without a build for it", () => {
+  const file = { href: "https://example.invalid/gptme.dmg" };
+  const card = { dataset: {} as Record<string, string>, querySelector: () => file };
+  const page = (found: unknown) => ({ querySelector: () => found }) as unknown as ParentNode;
+  const button = () => ({ href: "", textContent: "", hidden: true }) as unknown as HTMLAnchorElement;
+
+  const shown = button();
+  highlightPlatform(page(card), shown, "macOS");
+  assert.deepEqual({ ...shown }, { href: file.href, textContent: "Download for macOS (Apple silicon)", hidden: false });
+  assert.equal(card.dataset.current, "true");
+
+  for (const [found, platform] of [[null, "macOS"], [card, null]] as const) {
+    const hidden = button();
+    highlightPlatform(page(found), hidden, platform);
+    assert.equal(hidden.hidden, true);
+  }
 });

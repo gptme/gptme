@@ -1,7 +1,7 @@
 // Client entry. Pages are prerendered to static HTML, so there is no React
 // hydration: this file only loads the styles and adds small enhancements.
 import "./styles/index.css";
-import { detectPlatform, fetchReleases, renderReleases } from "./lib/downloads.ts";
+import { detectPlatform, highlightPlatform, refreshReleases } from "./lib/downloads.ts";
 import { readmeHashRedirect } from "./lib/readme-hash.ts";
 
 const redirectReadmeHash = () => {
@@ -64,28 +64,9 @@ const releases = document.getElementById("releases");
 if (releases) {
   const platform = detectPlatform(navigator.userAgent);
   const primary = document.querySelector<HTMLAnchorElement>("[data-download-primary]");
-  const highlight = () => {
-    const card = platform && releases.querySelector<HTMLElement>(`[data-stable] [data-platform="${platform}"]`);
-    const file = card ? card.querySelector<HTMLAnchorElement>("[data-recommended]") : null;
-    if (!card || !file || !primary) return;
-    card.dataset.current = "true";
-    primary.href = file.href;
-    // Browsers report every Mac as Intel, so say which Macs this build is for.
-    primary.textContent = platform === "macOS" ? "Download for macOS (Apple silicon)" : `Download for ${platform}`;
-    primary.hidden = false;
-  };
+  const highlight = () => highlightPlatform(releases, primary, platform);
   highlight();
-  if (releases.dataset.refresh) {
-    fetchReleases()
-      .then((live) => {
-        const html = renderReleases(live);
-        if (!html) return;
-        releases.innerHTML = html;
-        highlight();
-      })
-      // The prerendered links (or the link to GitHub) stay in place.
-      .catch(() => {});
-  }
+  if (releases.dataset.refresh) void refreshReleases(releases, highlight);
 }
 
 // Keep the poster a normal MP4 link until the native dialog is ready.
