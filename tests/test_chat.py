@@ -2176,7 +2176,11 @@ def test_get_user_input_cancels_on_include_paths_interrupt(monkeypatch):
     monkeypatch.setattr(_chat_mod, "prompt_user", fake_prompt_user)
     clear_interruptible()
 
-    result = _get_user_input(Log(messages=[Message("assistant", "ok")]), None)
+    token = _chat_mod._idle_autowake_blocked.set(False)  # the cancel sets it
+    try:
+        result = _get_user_input(Log(messages=[Message("assistant", "ok")]), None)
+    finally:
+        _chat_mod._idle_autowake_blocked.reset(token)
     assert result is None
     assert len(prompts) == 2
     assert _interruptible_var.get() is False
