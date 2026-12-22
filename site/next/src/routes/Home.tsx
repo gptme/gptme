@@ -402,24 +402,21 @@ function Agents() {
     ["It learns in writing", "Lessons it writes for itself get matched back into later sessions, so it repeats fewer mistakes."],
     ["More than one", "File leases, a message bus and work claims let several agents share a workspace without collisions."],
   ];
-  const kit: Array<{ role: string; name: string; href: string; desc: string }> = [
+  const kit: Array<{ name: string; href: string; desc: string }> = [
     {
-      role: "The engine, and the essential parts",
       name: "gptme",
       href: links.github,
-      desc: "Runs the agent, with the shell, Python, files, a browser and subagents built in.",
+      desc: "The engine, with the essential tools built in.",
     },
     {
-      role: "More parts, and blueprints",
       name: "gptme-contrib",
       href: links.contrib,
-      desc: "Shared tools like gptodo (tasks) and gptmail (email), plus best practices as skills and lessons.",
+      desc: "More parts: tasks, email, voice, best practices.",
     },
     {
-      role: "A starting point, assembled",
       name: "gptme-agent-template",
       href: links.agentTemplate,
-      desc: "The parts put together into a working agent. Make it your own from there.",
+      desc: "A working agent, already assembled. Start here.",
     },
   ];
   return (
@@ -459,10 +456,9 @@ function Agents() {
           aria-label="What an agent is built from"
           className="m-0 mt-14 grid list-none grid-cols-3 gap-x-10 gap-y-6 border-t border-border p-0 pt-10 max-md:mt-10 max-md:grid-cols-1 max-md:pt-8 max-sm:mt-8 max-sm:gap-y-[18px] max-sm:pt-7"
         >
-          {kit.map(({ role, name, href, desc }) => (
+          {kit.map(({ name, href, desc }) => (
             <li key={name} className="flex min-w-0 flex-col gap-1.5 max-sm:gap-1">
-              <span className="text-[17px] font-semibold leading-[1.35] text-heading max-sm:text-base">{role}</span>
-              <a href={href} className="font-mono text-[15px] font-medium text-accent hover:text-accent-2-text">
+              <a href={href} className="font-mono text-[17px] font-medium text-accent hover:text-accent-2-text max-sm:text-base">
                 {name}
               </a>
               <p className="m-0 text-[15px] leading-[1.55] text-ink-2 max-sm:text-[14.5px]">{desc}</p>
