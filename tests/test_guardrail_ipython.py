@@ -144,7 +144,12 @@ def test_ipython_escape_is_checked_in_the_workspace_not_the_shell_cwd(
     seen: list[Path | None] = []
     real = guardrails._shell_text_block_reason
 
-    def spy(cmd, subject, workspace=None, cwd=None):  # type: ignore[no-untyped-def]
+    def spy(
+        cmd: str,
+        subject: str,
+        workspace: Path | None = None,
+        cwd: Path | None = None,
+    ) -> str | None:
         seen.append(cwd)
         return real(cmd, subject, workspace, cwd)
 
