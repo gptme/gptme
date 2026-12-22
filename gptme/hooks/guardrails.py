@@ -769,6 +769,53 @@ def _rag_index_secret_path_reason(
     return None
 
 
+def _ipython_secret_path_reason(code: str, workspace: Path | None = None) -> str | None:
+    """Return the block reason if an ``ipython`` cell names a secret path.
+
+    Like the other rules here this is a literal-input policy, not a sandbox:
+    it catches a string literal that is a secret path (``open("~/.ssh/id_rsa")``)
+    and IPython ``!`` shell escapes, which get the ``shell`` tool's rules. A
+    path built at runtime is out of reach, as it is for shell text.
+    """
+    python_lines: list[str] = []
+    for line in code.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("!"):
+            reason = _shell_text_block_reason(
+                stripped.lstrip("!"),
+                "ipython shell escape",
+                workspace,
+                _shell_cwd(workspace),
+            )
+            if reason is not None:
+                return reason
+            python_lines.append("")
+        elif stripped.startswith("%"):
+            python_lines.append("")  # IPython magic, not Python
+        else:
+            python_lines.append(line)
+    try:
+        tree = ast.parse("\n".join(python_lines))
+    except SyntaxError:
+        return None  # the cell fails before it can read anything
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and node.value.strip()
+            and "\n" not in node.value
+            # Prose such as "copy .env.example" is not a path; a path with
+            # spaces still has a separator.
+            and ("/" in node.value or not any(c.isspace() for c in node.value))
+            and _is_secret_path(node.value, workspace)
+        ):
+            return (
+                f"Secret path access blocked: ipython code references {node.value!r}. "
+                "Use a dedicated secrets manager or explicit user approval."
+            )
+    return None
+
+
 def _shell_cwd(workspace: Path | None) -> Path | None:
     """Where the ``shell`` tool will run: its persistent shell may have moved."""
     from ..tools.shell import _shell_var
@@ -986,6 +1033,11 @@ def _tool_block_reason(
 
     elif tool_use.tool == "watch":
         block_reason = _watch_block_reason(tool_use, preview)
+
+    elif tool_use.tool == "ipython":
+        code = (preview or tool_use.content or "").strip()
+        if code:
+            block_reason = _ipython_secret_path_reason(code, workspace)
 
     elif tool_use.tool in _FILE_PATH_TOOLS:
         block_reason = _file_tool_secret_path_reason(tool_use)
