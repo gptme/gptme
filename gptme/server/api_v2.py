@@ -107,6 +107,7 @@ from ..message import Message
 from ..prompt_queue import (
     PromptQueueError,
     append_steer_prompts,
+    discard_stranded_steers,
     drain_prompt_queue,
     queue_prompt,
 )
@@ -3855,6 +3856,7 @@ def api_conversation_delete(conversation_id: str):
             logger.error(f"Error deleting conversation {conversation_id}: {e}")
             return flask.jsonify({"error": f"Could not delete conversation: {e}"}), 500
         clear_approval_policy(conversation_id)
+        discard_stranded_steers(logdir)
 
         # Evict before releasing the lock. If this runs after the lock
         # drops, a recreate of the same id can bind a new window that this

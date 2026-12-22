@@ -35,7 +35,11 @@ from ..hooks.confirm import ConfirmationResult
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..logmanager import LogManager, prepare_messages
 from ..message import Message, MessageMetadata
-from ..prompt_queue import append_steer_prompts, get_prompt_queue_path
+from ..prompt_queue import (
+    append_steer_prompts,
+    get_prompt_queue_path,
+    has_stranded_steers,
+)
 from ..telemetry import trace_function
 from ..tools import ToolUse, get_native_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
@@ -574,7 +578,10 @@ def _keep_steer_prompts(
     callers still have a reservation to release.
     """
     try:
-        if not get_prompt_queue_path(get_logs_dir() / conversation_id).exists():
+        logdir = get_logs_dir() / conversation_id
+        if not get_prompt_queue_path(logdir).exists() and not has_stranded_steers(
+            logdir, branch
+        ):
             return False
         manager = LogManager.load(conversation_id, branch=branch, lock=False)
         before = len(manager.log.messages)

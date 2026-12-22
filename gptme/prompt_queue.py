@@ -295,6 +295,19 @@ def _take_stranded_steers(logdir: Path, branch: str) -> list[Message]:
         return _stranded_steers.pop((str(logdir), branch), [])
 
 
+def has_stranded_steers(logdir: Path, branch: str) -> bool:
+    """Whether steers held in memory (a failed requeue) await delivery."""
+    with _stranded_steers_lock:
+        return bool(_stranded_steers.get((str(logdir), branch)))
+
+
+def discard_stranded_steers(logdir: Path) -> None:
+    """Forget in-memory steers for a deleted conversation (every branch)."""
+    with _stranded_steers_lock:
+        for key in [k for k in _stranded_steers if k[0] == str(logdir)]:
+            del _stranded_steers[key]
+
+
 def message_in_transcript(logdir: Path, branch: str, message: Message) -> bool:
     """Whether ``message`` is already persisted in the branch transcript.
 

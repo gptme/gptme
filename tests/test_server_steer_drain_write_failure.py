@@ -128,3 +128,44 @@ def test_steer_kept_in_memory_when_requeue_also_fails(client, monkeypatch):
     assert append_steer_prompts(logdir, delivered.append) == 1
     assert [m.content for m in delivered] == [STEER]
     assert append_steer_prompts(logdir, delivered.append) == 0
+
+
+def test_stranded_steer_reaches_turn_end_delivery_and_dies_with_conversation(
+    client, monkeypatch
+):
+    """No queue file exists after a failed requeue; delete must not leak it."""
+    import gptme.prompt_queue as pq
+    from gptme.prompt_queue import (
+        append_steer_prompts,
+        discard_stranded_steers,
+        has_stranded_steers,
+    )
+    from gptme.server.session_models import SessionManager
+    from gptme.server.session_step import _keep_steer_prompts
+
+    conversation_id = "hunt2a11-steer-stranded-turn-end"
+    logdir = _create(client, conversation_id)
+    session = SessionManager.get_sessions_for_conversation(conversation_id)[0]
+    queue_prompt(logdir, STEER, steer=True)
+
+    def fail(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as m:
+        m.setattr(pq, "requeue_prompts", fail)
+        try:
+            append_steer_prompts(logdir, fail)
+        except OSError:
+            pass
+    assert not get_prompt_queue_path(logdir).exists()
+    assert has_stranded_steers(logdir, "main")
+
+    # The turn-end path must still deliver it despite there being no queue file.
+    assert _keep_steer_prompts(conversation_id, session, "main") is True
+    assert _steer_survives(conversation_id)
+
+    # A deleted conversation forgets its stranded steers.
+    pq._stranded_steers[(str(logdir), "main")] = []
+    pq._stranded_steers[(str(logdir), "main")].append(object())  # type: ignore[arg-type]
+    discard_stranded_steers(logdir)
+    assert not has_stranded_steers(logdir, "main")
