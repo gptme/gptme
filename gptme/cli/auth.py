@@ -130,6 +130,8 @@ def _poll_device_authorization(
     failures. Network errors are retried until the deadline: the device code
     stays valid, so a blip during browser approval shouldn't abort the login.
     """
+    import requests  # lazy: ~40 ms, only needed once a flow actually starts
+
     console.print("  Waiting for authorization", end="")
     deadline = time.monotonic() + expires_in
     current_interval = interval
