@@ -1643,9 +1643,17 @@ def _server_default_workspace_info() -> dict | None:
     if not path:
         return None
     agent_name = None
-    project = get_project_config(Path(path), quiet=True)
-    if project is not None and project.agent is not None:
-        agent_name = project.agent.name
+    try:
+        project = get_project_config(Path(path), quiet=True)
+    except (OSError, ValueError) as error:
+        # A malformed or unreadable workspace gptme.toml must not take down
+        # /api/v2: clients use it for version and capability detection, and a
+        # 500 here reads as "server unreachable" and blocks the whole WebUI.
+        # The advertised path stays useful; only the cosmetic name is lost.
+        logger.warning("Could not read default workspace config: %s", error)
+    else:
+        if project is not None and project.agent is not None:
+            agent_name = project.agent.name
     return {"path": path, "agent_name": agent_name}
 
 

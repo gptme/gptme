@@ -411,3 +411,16 @@ class TestDefaultWorkspace:
     def test_rejects_missing_directory(self, tmp_path):
         with pytest.raises(ValueError, match="not a directory"):
             _workspace_client(tmp_path / "missing")
+
+    def test_invalid_workspace_config_keeps_api_root_alive(self, tmp_path):
+        # An operator editing the agent workspace's gptme.toml into invalid
+        # TOML while the server runs must not turn /api/v2 into a 500: clients
+        # treat that as an unreachable server and lose the whole connection.
+        (tmp_path / "gptme.toml").write_text("[agent\nname = 'Bob'\n")
+        client = _workspace_client(tmp_path)
+        resp = client.get("/api/v2")
+        assert resp.status_code == 200, resp.get_data(as_text=True)
+        assert resp.get_json()["default_workspace"] == {
+            "path": str(tmp_path.resolve()),
+            "agent_name": None,
+        }
