@@ -63,6 +63,10 @@ POSITIONAL_REFUSED = [
     # A variable nested in a default is still passed in.
     """sh -c 'echo "$1"' _ "${UNSET:-$API_KEY}\"""",
     """sh -c 'echo "$1"' _ "${UNSET:+$API_KEY}\"""",
+    # A positional nested in another positional's modifier is substituted too.
+    """sh -c 'echo "${1:+$1}"' _ "$API_KEY\"""",
+    """sh -c 'echo "${1:-$2}"' _ "" "$API_KEY\"""",
+    """sh -c 'echo "${1:-${2}}"' _ "" "$API_KEY\"""",
 ]
 
 POSITIONAL_ALLOWED = [

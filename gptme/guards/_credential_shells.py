@@ -791,15 +791,48 @@ def _csh_split(text: str) -> tuple[list[str] | None, bool]:
     return words, closed
 
 
-# `${1:-x}`, `${API_KEY:-}`, `${1#p}`: a modifier after the name still expands it.
-_POSITIONAL = re.compile(r"\$(?:\{([0-9]+|[@*])[^}]*\}|([0-9@*]))")
+# `$1`, `${1}`, and the head of `${1:-x}`; the modifier is read by `_substitute`.
+_POSITIONAL = re.compile(r"\$(?:\{([0-9]+|[@*])|([0-9@*]))")
 # Every variable an operand names, including one nested in a default:
 # `${UNSET:-$API_KEY}` yields both names. `${NAME:+word}` is a presence check
 # that prints `word`, not the value, so the braced form skips it (as
 # `_prints_secret_expansion` does); a name nested in `word` still matches.
 _VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)(?!\w|:?\+)|([A-Za-z_]\w*))")
-# `${1:+x}` / `${1+x}`: the alternate form of a positional reference.
-_ALTERNATE = re.compile(r"\$\{[0-9@*]+:?\+")
+
+
+def _substitute(script: str, operands: list[str]) -> str:
+    """Put the operands in for every positional reference in `script`.
+
+    `${1:-x}` keeps reading through its modifier: the modifier text is
+    substituted too, so `${1:-$2}` and `${1:+$1}` see the operands nested in it.
+    `${1:+word}` only prints `word`, so the value itself is left out.
+    """
+    out: list[str] = []
+    pos = 0
+    while match := _POSITIONAL.search(script, pos):
+        out.append(script[pos : match.start()])
+        ref = match.group(1) or match.group(2)
+        end, rest = match.end(), ""
+        if match.group(1):  # braced: the modifier runs to the matching `}`
+            depth = 1
+            for end in range(match.end(), len(script)):
+                depth += (script[end] == "{") - (script[end] == "}")
+                if not depth:
+                    break
+            else:
+                end = len(script)
+            rest = script[match.end() : end]
+            end += 1
+        if ref in {"@", "*"}:
+            value = " ".join(operands[1:])
+        else:
+            value = operands[int(ref)] if int(ref) < len(operands) else ""
+        if rest.startswith((":+", "+")):
+            value = ""
+        out.append(f"{value} {_substitute(rest, operands)}" if rest else value)
+        pos = end
+    out.append(script[pos:])
+    return "".join(out)
 
 
 def positional_scripts(
@@ -833,12 +866,4 @@ def positional_scripts(
     if not any("$" in operand for operand in operands):
         return []
 
-    def value(match: re.Match[str]) -> str:
-        if _ALTERNATE.match(match.group(0)):
-            return match.group(0)
-        ref = match.group(1) or match.group(2)
-        if ref in {"@", "*"}:
-            return " ".join(operands[1:])
-        return operands[int(ref)] if int(ref) < len(operands) else ""
-
-    return [_POSITIONAL.sub(value, script)]
+    return [_substitute(script, operands)]
