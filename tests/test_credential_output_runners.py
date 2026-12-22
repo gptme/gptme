@@ -48,6 +48,9 @@ from gptme.guards._credential_output import credential_output_reason
         "echo env | bash dev/./stdin",
         "echo env | bash ../../proc/self/fd/0",
         "echo env | bash < ../dev/stdin",
+        # A glob in a relative spelling can expand to stdin as well.
+        "echo env | bash ../dev/std?n",
+        "echo env | bash ../../proc/self/fd/?",
     ],
 )
 def test_runners_feeding_a_shell_or_printing_env_are_refused(command):

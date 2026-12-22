@@ -1001,8 +1001,12 @@ def _enables_xtrace(option: str, sign: str) -> bool:
 
 def _is_stdin_operand(word: str) -> bool:
     """True when a script operand is, or could expand to, stdin."""
-    if word.startswith(("/dev/", "/proc/")) and _DYNAMIC_PATH.search(word):
-        return True
+    if (
+        not word.startswith("$")
+        and _DYNAMIC_PATH.search(word)
+        and posixpath.normpath("/" + word.lstrip("/")).startswith(("/dev/", "/proc/"))
+    ):
+        return True  # `/dev/std?n`, and its relative spelling `../dev/std?n`
     # shlex preserves the `$` in ANSI-C quoted operands (`$'/dev/stdin'`).
     # Conservatively recognize that spelling too; do not evaluate expansions.
     if word.startswith("$") and "\\" in word:
