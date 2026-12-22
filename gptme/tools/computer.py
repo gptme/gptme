@@ -300,25 +300,48 @@ def _get_api_resolution() -> tuple[int, int]:
             default_resolution = res
     if default_resolution is None:
         default_resolution = MAX_SCALING_TARGETS["XGA"]
-    return (
-        _env_positive_int("WIDTH", default_resolution["width"]),
-        _env_positive_int("HEIGHT", default_resolution["height"]),
+    return _get_env_resolution(
+        default_resolution["width"], default_resolution["height"]
     )
 
 
-def _env_positive_int(name: str, default: int) -> int:
-    """WIDTH/HEIGHT are generic names other tools export; ignore unusable values."""
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    try:
-        value = int(raw)
-    except ValueError:
-        value = 0
-    if value <= 0:
-        logger.warning("Ignoring invalid %s=%r, using %d", name, raw, default)
-        return default
-    return value
+# Invalid values already warned about. computer() and the native screenshot
+# transport poll every 50-500 ms, so warning each time would flood the output
+# (cf. the cached GPTME_AGENT_COLOR warning in gptme.constants).
+_WARNED_ENV_VALUES: set[tuple[str, str]] = set()
+
+
+def _get_env_resolution(default_width: int, default_height: int) -> tuple[int, int]:
+    """WIDTH/HEIGHT from the env, or the default pair if either is unusable.
+
+    WIDTH/HEIGHT are generic names other tools export, so a non-numeric or
+    non-positive value must not crash. Both dimensions fall back together:
+    pairing one user value with one default would distort the aspect ratio
+    (and scale x and y differently when clicking).
+    """
+    values: dict[str, int] = {}
+    for name, default in (("WIDTH", default_width), ("HEIGHT", default_height)):
+        raw = os.getenv(name)
+        if raw is None:
+            values[name] = default
+            continue
+        try:
+            value = int(raw)
+        except ValueError:
+            value = 0
+        if value <= 0:
+            if (name, raw) not in _WARNED_ENV_VALUES:
+                _WARNED_ENV_VALUES.add((name, raw))
+                logger.warning(
+                    "Ignoring invalid %s=%r, using %dx%d",
+                    name,
+                    raw,
+                    default_width,
+                    default_height,
+                )
+            return default_width, default_height
+        values[name] = value
+    return values["WIDTH"], values["HEIGHT"]
 
 
 def _chunks(s: str, chunk_size: int) -> list[str]:
@@ -1588,8 +1611,9 @@ def computer(
         default_resolution = MAX_SCALING_TARGETS["XGA"]
         logger.info("Fallback to XGA resolution")
 
-    width = _env_positive_int("WIDTH", default_resolution["width"])
-    height = _env_positive_int("HEIGHT", default_resolution["height"])
+    width, height = _get_env_resolution(
+        default_resolution["width"], default_resolution["height"]
+    )
     logger.info(f"Using API space resolution: {width}x{height}")
 
     if action in ("mouse_move", "left_click_drag"):
