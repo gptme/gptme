@@ -801,12 +801,15 @@ _VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)(?!\w|:?\+)|([A-Za-z_]\w*))")
 
 
 # A script that renumbers or rebinds its positionals: `shift; echo "$1"`,
-# `set -- "$2"; echo "$1"`, zsh `$argv`. A loop that iterates them
-# (`for a; do echo "$a"; done`) has no reference to rewrite and stays unchecked.
-# Only a command counts: `echo shift` prints a word, it rebinds nothing.
+# `set -- "$2"; echo "$1"`, `set "$2"` (any non-option word), zsh `$argv`, or a
+# function whose body reads the positionals of its own call (`f() { echo "$1"; }`).
+# A loop that iterates them (`for a; do echo "$a"; done`) has no reference to
+# rewrite and stays unchecked. Only a command counts: `echo shift` prints a
+# word, it rebinds nothing, and `set -e` only changes an option.
 _REBINDS = re.compile(
-    r"(?:^|[;&|({\n]|\b(?:then|do|else)\s)\s*(?:shift\b|set\s+--?(?=\s|$|;))"
-    r"|\$\{?argv\b|\bargv\s*="
+    r"(?:^|[;&|({!\n]|\b(?:then|do|else|if|elif|while|until)\s)\s*"
+    r"(?:shift\b|set(?:\s+[-+][A-Za-z]+)*\s+(?:--?(?=\s|$|;)|[^\s;&|+-]))"
+    r"|\$\{?argv\b|\bargv\s*=|\(\)\s*[{(]|\bfunction\s+\w"
 )
 
 

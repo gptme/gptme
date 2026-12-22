@@ -66,6 +66,12 @@ POSITIONAL_REFUSED = [
     # A script that renumbers or rebinds its positionals reads any operand.
     """sh -c 'shift; echo "$1"' _ ok "$API_KEY\"""",
     """sh -c 'set -- "$2"; echo "$1"' _ x "$API_KEY\"""",
+    # `set` with a plain word rebinds too, also behind `if`/`!`; so does a function.
+    """sh -c 'set "$2"; echo "$1"' _ ok "$API_KEY\"""",
+    """sh -c 'set -e "$2"; echo "$1"' _ ok "$API_KEY\"""",
+    """sh -c 'if true; then set "$2"; fi; echo "$1"' _ ok "$API_KEY\"""",
+    """sh -c 'f() { echo "$1"; }; f "$2"' _ ok "$API_KEY\"""",
+    """bash -c 'function f { echo "$1"; }; f "$2"' _ ok "$API_KEY\"""",
     # Modifier text must not turn into a comment that hides a later expansion.
     """sh -c 'echo ${1#prefix} "$2"' _ "$HOME" "$API_KEY\"""",
     """sh -c 'echo ${1%suffix} "$2"' _ "$HOME" "$API_KEY\"""",
@@ -85,6 +91,7 @@ POSITIONAL_ALLOWED = [
     # Rebinding with no secret operand, and `set -e`, stay allowed.
     """sh -c 'shift; echo "$1"' _ ok ready""",
     """sh -c 'set -e; echo "$1"' _ ready""",
+    """sh -c 'set -e; echo "$2"' _ "$API_KEY" ready""",
     # A word spelled `shift`/`set` that is not a command rebinds nothing.
     """sh -c 'echo shift; echo "$2"' _ "$API_KEY" ready""",
     """sh -c 'echo set -- argv; echo "$2"' _ "$API_KEY" ready""",
