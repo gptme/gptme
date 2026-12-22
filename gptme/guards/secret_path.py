@@ -169,8 +169,10 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
         # ``/proc/self/environ`` readable in enforce mode. The enumerated
         # credential directories above still apply either way.
         home = _normalize_path_token("~")
+        # A filesystem-root workspace would "contain" every path: no exemption.
         if (
             exempt_under
+            and exempt_under.strip("/")
             and _path_has_prefix(expanded, exempt_under)
             and normalized.rstrip("/").casefold() == home.rstrip("/").casefold()
         ):

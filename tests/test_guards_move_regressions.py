@@ -134,6 +134,20 @@ def test_check_workspace_is_the_exemption_root_not_cwd(
     assert check(command, cwd=elsewhere, workspace=workspace).action == "deny"
 
 
+def test_check_from_filesystem_root_exempts_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``cwd="/"`` (a harness started there, or a removed cwd) is not a workspace."""
+    home = tmp_path / "home"
+    (home / "notes").mkdir(parents=True)
+    (home / "notes" / "token").write_text("synthetic\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(secret_path, "_SECRET_ABS_PREFIXES", (str(home) + "/",))
+    command = f"cat {home / 'notes' / 'token'}"
+    assert check(command, cwd=Path("/")).action == "deny"
+    assert check(command, cwd=home / "notes").action == "allow"
+
+
 @pytest.mark.parametrize(
     "name",
     [
