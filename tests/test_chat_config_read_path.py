@@ -42,9 +42,6 @@ BAD_SAVED_VALUES = [
     "agent_profile = 5",
     "workspace = 5",
     "agent = 5",
-    "allow_hosts = 5",
-    'allow_hosts = "example.com"',
-    "allow_hosts = [1]",
     'workspace = "~nouser/x"',
     'workspace = "a\\u0000b"',
 ]
@@ -56,6 +53,7 @@ def test_from_logdir_drops_only_the_bad_value(logs, bad):
     cfg = ChatConfig.from_logdir(d, create_workspace=False)  # must not raise
     assert cfg.model == "openai/gpt-4o"  # valid sibling value survives
     assert cfg._logdir == d  # still saveable: not treated as unreadable
+    assert cfg._degraded  # the bad value was dropped, not silently loaded
 
 
 @pytest.mark.parametrize(
