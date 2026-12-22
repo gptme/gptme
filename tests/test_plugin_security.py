@@ -743,6 +743,13 @@ def test_javascript_credential_pattern_retains_baseline(
 # Python literal matcher cannot delimit, and JS/TS regex literals that only the
 # baseline span handles. Each must stay flagged.
 _REVIEWED_CREDENTIAL_READS = [
+    # An identifier marker before the real literal: the baseline prefix ends at
+    # ``credentials_dir``/``env_root``/``env_dir``, so the ambiguity check has to
+    # read the whole call.
+    (".py", "open(config.credentials_dir + '''/it's/.ssh/id_rsa''')"),
+    (".py", "open(cfg.env_root and '''it's ~/.ssh/id_rsa''')"),
+    (".py", 'open(os.path.join(cfg.env_dir, """x"/.ssh/id_rsa"""))'),
+    (".py", "open(os.environ.get('X') or f'{'~/.ssh/id_rsa'}')"),
     (".py", "open('''it's ~/.ssh/id_rsa''')"),
     (".py", 'open("""x"/.ssh/id_rsa""")'),
     (".py", "open(f'''{'~/.ssh/id_rsa'}''')"),
