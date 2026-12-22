@@ -83,3 +83,30 @@ def test_patch_without_env_keeps_env(client: FlaskClient) -> None:
     _patch(client, cid, {"env": {"FOO": "1"}})
     _patch(client, cid, {"chat": {"temperature": 0.3}})
     assert _get(client, cid)["env"] == {"FOO": "1"}
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"chat": {"temperature": true}}',
+        '{"chat": {"temperature": NaN}}',
+        '{"chat": {"top_p": Infinity}}',
+        '{"chat": {"top_p": false}}',
+    ],
+)
+def test_patch_rejects_bool_and_non_finite_sampling(
+    client: FlaskClient, raw: str
+) -> None:
+    # bool passes isinstance(int) and NaN/inf pass isinstance(float); both used
+    # to save with 200 and fail only in the provider call (gptme/gptme#6192).
+    cid = _create(client)
+    _patch(client, cid, {"chat": {"temperature": 0.7, "top_p": 0.5}})
+    r = client.patch(
+        f"/api/v2/conversations/{cid}/config",
+        data=raw,
+        content_type="application/json",
+    )
+    assert r.status_code == 400, r.get_json()
+    chat = _get(client, cid)["chat"]
+    assert chat["temperature"] == 0.7
+    assert chat["top_p"] == 0.5
