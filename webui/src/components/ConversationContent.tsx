@@ -848,7 +848,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   }, [scrollContainerRef]);
 
   const isMessageHidden = useCallback(
-    (idx: number) => {
+    // `ignoreFolds`: search still matches output behind a closed fold row (the
+    // jump lands on that row).
+    (idx: number, ignoreFolds = false) => {
       // idx is a LOCAL index (array position in the current log window).
       const messages = conversation$.data.log.get();
       const msg = messages?.[idx];
@@ -872,7 +874,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         return true;
       }
 
-      return toolFoldView.dropped.has(idx);
+      return !ignoreFolds && toolFoldView.dropped.has(idx);
     },
     [
       toolFoldView,
@@ -963,7 +965,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         .map((msg, i) => {
           const content = typeof msg.content === 'string' ? msg.content.toLowerCase() : '';
           // Return ABSOLUTE index so highlightSearchMatch finds the right data-message-index.
-          return !isMessageHidden(i) && content.includes(q) ? logOffset + i : -1;
+          return !isMessageHidden(i, true) && content.includes(q) ? logOffset + i : -1;
         })
         .filter((i) => i >= 0);
     },

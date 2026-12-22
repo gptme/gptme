@@ -147,4 +147,14 @@ describe('inline tool folds', () => {
     );
     expect(foldStandIn(folds, opened, 4)).toBe(4);
   });
+
+  it('never folds a message holding several native calls', () => {
+    const multi = [
+      user,
+      assistant('@shell(a): {"command":"echo FIRST"}\n\n@shell(b): {"command":"echo SECOND"}'),
+      done('a', 'shell', { content: 'FIRST' }),
+      done('b', 'shell', { content: 'SECOND' }),
+    ];
+    expect(buildInlineToolFolds(multi, [members(multi)], 0)).toEqual([]);
+  });
 });

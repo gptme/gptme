@@ -27,7 +27,8 @@ export interface ToolFold {
  * consecutive same-tool units totalling two or more calls a `run` fold that
  * also holds one `unit` fold per call message. Prose, mixed tools and unpaired
  * results are never folded, so no output is hidden that has no row naming it.
- * A fold covering a fork point is skipped: the branch switch renders with its
+ * A message holding several native calls is never folded (its per-call rows
+ * already exist in the panel). A fold covering a fork point is skipped: the branch switch renders with its
  * message, which a closed fold would not show.
  */
 export function buildInlineToolFolds(
@@ -42,7 +43,7 @@ export function buildInlineToolFolds(
     for (const segment of segmentToolRuns(messages, members)) {
       if (segment.type === 'message') continue;
       const units = (segment.type === 'run' ? segment.units : [segment]).filter(
-        (unit) => !unit.indices.some(isForkPoint)
+        (unit) => unit.calls === 1 && !unit.indices.some(isForkPoint)
       );
       if (segment.type === 'run' && units.length === segment.units.length) {
         folds.push({
