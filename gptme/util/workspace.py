@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 
 _shell_var: ContextVar[ShellSession | None] = ContextVar("shell", default=None)
+_remote_cwd: ContextVar[str | None] = ContextVar("remote_cwd", default=None)
 _workspace_cwd: ContextVar[str | None] = ContextVar("workspace_cwd", default=None)
 # Explicit lookup scope takes precedence without changing the shell's cwd/seed.
 _workspace_override: ContextVar[str | None] = ContextVar(
@@ -47,6 +48,7 @@ def set_workspace_cwd(cwd: str) -> None:
     ``pin_sandbox_root`` instead and cannot widen an existing root.
     """
     _workspace_cwd.set(cwd)
+    _remote_cwd.set(None)
     _sandbox_root.set(str(Path(cwd).resolve()))
 
 
@@ -60,6 +62,7 @@ def start_workspace_context(workspace: Path, cwd: Path) -> None:
     _workspace_cwd.set(str(cwd))
     _workspace_override.set(None)
     _shell_var.set(None)
+    _remote_cwd.set(None)
     _promoted_next_cwd.set(None)
     _promoted_next_state.set(None)
 
@@ -86,10 +89,18 @@ def get_sandbox_root() -> Path:
     return Path(workspace).resolve() if workspace else Path.cwd().resolve()
 
 
+def set_remote_cwd(cwd: str) -> None:
+    """Adopt a completed remote shell's cwd without widening its workspace root."""
+    pin_sandbox_root(get_sandbox_root())
+    _remote_cwd.set(cwd)
+
+
 def get_workspace_cwd() -> str | None:
     """Return the session cwd, following its shell; None means CLI fallback."""
     if override := _workspace_override.get():
         return override
+    if remote := _remote_cwd.get():
+        return remote
     workspace = _workspace_cwd.get()
     shell = _shell_var.get()
     if workspace is not None:

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from pathlib import Path
 
-from ..util.workspace import _shell_var, start_workspace_context
+from ..util.workspace import _remote_cwd, _shell_var, start_workspace_context
 from .session_models import ConversationSession, SessionManager
 
 
@@ -57,14 +57,20 @@ def publish_cwd(
     or any later background cd. A no-shell/file-only worker publishes nothing.
     """
     shell = _shell_var.get()
-    if shell is None:
+    remote_cwd = _remote_cwd.get()
+    if shell is None and remote_cwd is None:
         # Promotion's local replacement seed is a live prefix, not a completed
         # foreground cd. Chained calls must not inherit/publish that prefix.
         start_workspace_context(snapshot[0].workspace, snapshot[2])
         return snapshot
-    if not shell._cwd:
+    if remote_cwd is not None:
+        from pathlib import Path
+
+        cwd = Path(remote_cwd)
+    elif shell is not None and shell._cwd:
+        cwd = shell.get_cwd()
+    else:
         return snapshot
-    cwd = shell.get_cwd()
     state, revision, initial = snapshot
     if cwd == initial.resolve() or not cwd.is_dir():
         return snapshot

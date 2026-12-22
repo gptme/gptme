@@ -501,9 +501,9 @@ def test_shell_tool_sends_the_workspace_cwd_not_the_live_cwd(monkeypatch, tmp_pa
 
         def run_shell(self, session, cwd, cmd, timeout):
             captured.append(cwd)
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="", cwd=None)
 
-    monkeypatch.setattr(workspace_mod, "current_workspace", lambda: tmp_path)
+    monkeypatch.setattr(workspace_mod, "get_sandbox_root", lambda: tmp_path)
     monkeypatch.setattr(remote_executor, "current_session_id", lambda: "s")
     monkeypatch.setattr(shell_mod, "is_allowlisted", lambda cmd, cwd=None: False)
 

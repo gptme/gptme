@@ -3478,11 +3478,11 @@ def _execute_shell_remote(
     boundary; only the command crosses. A KeyboardInterrupt closes the
     connection, which cancels the command in the executor.
     """
-    from ..util.workspace import current_workspace
+    from ..util.workspace import get_sandbox_root, set_remote_cwd
     from .remote_executor import RemoteExecutorError, current_session_id
 
     session = current_session_id()
-    workspace = Path(current_workspace())
+    workspace = get_sandbox_root()
     # The persistent shell lives in the executor, so the last cwd it reported
     # is where this command will run (it follows the model's `cd`s).
     cwd = Path(remote.session_cwd(session, str(workspace)))
@@ -3518,6 +3518,8 @@ def _execute_shell_remote(
             metadata={"tool_status": "failed"},
         )
         raise
+    if res.cwd:
+        set_remote_cwd(res.cwd)
     returncode = res.returncode
     timed_out = returncode == -124
     byte_cap_exceeded = returncode == -125
