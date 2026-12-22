@@ -307,6 +307,8 @@ def _interpreter_pipe_problem(interp: str, rest: str) -> str | None:
                     return _HINT_UNKNOWN_OPTION.format(f"-{flag}")
             continue
         if inline_seen:
+            if not _is_plain_path(arg):
+                continue  # an expansion may vanish, leaving a later option
             return None  # the program's own arguments start here
         return _script_path_problem(arg)  # the script file
     return None if inline_seen else _HINT_NO_PROGRAM
