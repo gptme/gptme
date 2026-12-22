@@ -117,6 +117,13 @@ def _require_str_list(key: str, value):
     return value
 
 
+def _require_str(key: str, value):
+    """Require a config value to be a string (None passes through)."""
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{key} must be a string, got {type(value).__name__}")
+    return value
+
+
 def _require_bool(key: str, value):
     """Require a config value to be a TOML boolean (None passes through).
 
@@ -255,6 +262,17 @@ class ProviderConfig:
     api_key: str | None = None
     api_key_env: str | None = None
     default_model: str | None = None
+
+    def __post_init__(self) -> None:
+        # Callers already turn TypeError into "skip this provider" (or a
+        # strict ValueError); an int name used to crash `providers list`.
+        for key in ("name", "base_url"):
+            if not isinstance(getattr(self, key), str):
+                raise TypeError(f"provider {key} must be a string")
+        for key in ("api_key", "api_key_env", "default_model"):
+            val = getattr(self, key)
+            if val is not None and not isinstance(val, str):
+                raise TypeError(f"provider {key} must be a string")
 
     def get_api_key(self, config: "Config") -> str:
         """Get the API key from direct value or environment variable."""
@@ -957,7 +975,9 @@ class ProjectConfig:
             ):
                 valid = ", ".join(sorted(VALID_PROJECT_SYSTEM_PROMPTS))
                 raise ValueError(f"prompt.system must be one of: {valid}")
-            base_prompt = prompt_data.pop("base_prompt", None)
+            base_prompt = _require_str(
+                "prompt.base_prompt", prompt_data.pop("base_prompt", None)
+            )
             files = _require_str_list("prompt.files", prompt_data.pop("files", None))
             exclude = _require_str_list(
                 "prompt.exclude", prompt_data.pop("exclude", [])
@@ -966,7 +986,9 @@ class ProjectConfig:
         else:
             # Old format: flat structure, prompt_data contains the prompt string
             prompt = prompt_data
-            base_prompt = config_data.pop("base_prompt", None)
+            base_prompt = _require_str(
+                "base_prompt", config_data.pop("base_prompt", None)
+            )
             files = _require_str_list("files", config_data.pop("files", None))
             # to_dict() writes exclude at the top level, so read it back here
             exclude = _require_str_list("exclude", config_data.pop("exclude", []))
