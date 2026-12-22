@@ -145,3 +145,25 @@ def test_user_context_selector_malformed_flags_rejected(
     cfg.write_text(toml_text, encoding="utf-8")
     with pytest.raises(InvalidConfigError, match=match):
         load_user_config(str(cfg))
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        '[context.selector]\nenabled = "false"\n',
+        '[context]\nselector = "bad"\n',
+    ],
+)
+def test_user_context_selector_error_names_the_layer_with_the_bad_value(
+    tmp_path: Path, base: str
+):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(base, encoding="utf-8")
+    (tmp_path / "config.local.toml").write_text(
+        "[context]\nenabled = true\n", encoding="utf-8"
+    )
+    with pytest.raises(InvalidConfigError) as exc_info:
+        load_user_config(str(cfg))
+    message = str(exc_info.value)
+    assert "config.toml" in message
+    assert "config.local.toml" not in message

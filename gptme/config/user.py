@@ -745,8 +745,8 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         """Name the layer that supplies ``section`` (or ``section.key...``)."""
         if keys:
             for layer_path, layer_doc in reversed(layers):
-                node: Any = layer_doc.get(section)
-                for k in keys:
+                node: Any = layer_doc
+                for k in (*section.split("."), *keys):
                     node = node.get(k) if isinstance(node, dict) else None
                 if node is not None:
                     return layer_path
@@ -1011,6 +1011,8 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         )
         context_data = {}
     _bools("context", context_data, ("enabled",))
+    _check(selector := context_data.get("selector"), "table", "context", "selector")
+    _bools("context.selector", selector, ("enabled", "lesson_use_yaml_metadata"))
     try:
         context = ContextConfig.from_dict(context_data)
     except ValueError as exc:
