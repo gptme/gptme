@@ -432,7 +432,7 @@ def chats_send(
     "-f",
     "--format",
     "fmt",
-    type=click.Choice(["html", "markdown"]),
+    type=click.Choice(["html", "markdown", "jsonl"]),
     default="markdown",
     help="Export format (default: markdown).",
 )
@@ -470,10 +470,11 @@ def chats_export(
     safety_json: bool,
     judge: bool,
 ):
-    """Export a conversation to HTML or markdown.
+    """Export a conversation to HTML, Markdown or JSONL.
 
     Exports the conversation with the given ID to a file.
-    Use --format to choose between HTML and markdown. HTML includes conversation
+    JSONL writes one visible message per line (role, ISO timestamp, content),
+    without attachments or internal metadata. HTML includes conversation
     text and display assets for offline viewing; attachments are not embedded
     and are shown as omitted rather than linked to the original server.
     Active conversations are exported from the persisted messages loaded for
@@ -493,6 +494,8 @@ def chats_export(
 
         gptme-util chats export my-conversation -f html -o chat.html
 
+        gptme-util chats export my-conversation -f jsonl
+
         gptme-util chats export my-conversation --safety-check
 
         gptme-util chats export my-conversation --safety-json
@@ -500,7 +503,11 @@ def chats_export(
         gptme-util chats export my-conversation --judge
     """
     _ensure_tools()
-    from ..util.export import export_chat_to_html, export_chat_to_markdown  # fmt: skip
+    from ..util.export import (
+        export_chat_to_html,
+        export_chat_to_jsonl,
+        export_chat_to_markdown,
+    )
 
     logdir = get_logs_dir() / id
     if not _is_valid_id(id) or not logdir.exists():
@@ -531,10 +538,16 @@ def chats_export(
         if report.flags:
             click.echo(f"⚠  Safety flags: {', '.join(report.flags)}")
 
-    ext = "html" if fmt == "html" else "md"
+    ext = "md" if fmt == "markdown" else fmt
     output_path = Path(output) if output else Path(f"{id}.{ext}")
 
-    if fmt == "html":
+    # The default JSONL filename can coincide with conversation.jsonl.
+    if output_path.exists() and output_path.samefile(log.logfile):
+        raise click.ClickException("Cannot overwrite the source conversation log")
+
+    if fmt == "jsonl":
+        export_chat_to_jsonl(log.log, output_path)
+    elif fmt == "html":
         export_chat_to_html(id, log.log, output_path)
     else:
         export_chat_to_markdown(id, log.log, output_path)
