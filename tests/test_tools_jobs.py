@@ -229,6 +229,13 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill $'\\062'",
         "kill -9 $'\\x2d\\x32'",
         "kill \\2",
+        # bash's legal_number() accepts a `+` sign and surrounding whitespace.
+        "kill +2",
+        "kill ' 2'",
+        "kill '2 '",
+        "kill $'\\t1'",
+        "kill $'\\x202'",
+        "kill -9 -- ' 2'",
         # Reviewer inputs from gptme/gptme#6712: scripts the word decoder must
         # not hide. Multiline continuation splicing stays deferred to #6421.
         "cat <<EOF\n$(kill 2)\nEOF",

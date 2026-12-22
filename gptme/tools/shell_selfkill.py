@@ -275,7 +275,12 @@ def find_self_kill(cmd: str) -> str | None:
             if words and _is_kill_word(words[0]):
                 args = words[1:]
                 for target in [] if _signal_zero(args) else _kill_targets(args):
-                    if re.fullmatch(r"-?\d+", target) and abs(int(target)) in protected:
+                    # bash's kill uses legal_number(): surrounding whitespace and a
+                    # leading `+` are accepted, so `kill +2` and `kill ' 2'` signal PID 2.
+                    if (
+                        re.fullmatch(r"\s*[-+]?\d+\s*", target)
+                        and abs(int(target)) in protected
+                    ):
                         pid = abs(int(target))
                         what = (
                             "PID 1"
