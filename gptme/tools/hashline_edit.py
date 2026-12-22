@@ -449,6 +449,18 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             # Carry their lexical state into the same scan/EOF guard above.
             bracket_depth, open_quote = _scan_line(line)
             i += 1
+        elif (
+            indent == header_indent
+            and header.rstrip().endswith("{")
+            and line.lstrip().startswith("}")
+        ):
+            # The closing brace of a brace header whose bracket count the
+            # Python-oriented scan got wrong, e.g. Rust lifetimes or a `}` in
+            # a `//` comment (gptme#6160). Leaving it out strands an orphan `}`.
+            end = i + 1
+            if not line.rstrip().endswith("{"):
+                break
+            i += 1  # `} else {`: the next clause's body follows
         else:
             break  # same or lower indent, not a continuation clause: block is complete
 
