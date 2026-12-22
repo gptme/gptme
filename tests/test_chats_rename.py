@@ -139,6 +139,25 @@ def test_rename_conversation_no_workspace_symlink(tmp_path: Path):
     )
 
 
+def test_rename_conversation_without_config_keeps_workspace(tmp_path: Path):
+    """gptme#5993: a first config must not move the workspace onto the logdir."""
+    from gptme.config import ChatConfig
+
+    conv_dir = _make_conv_dir(tmp_path, "test-conv")
+    conv = _make_conv("test-conv", path=str(conv_dir / "conversation.jsonl"))
+    before = ChatConfig.from_logdir(conv_dir, create_workspace=False).workspace
+    assert before == (conv_dir / "workspace").resolve()
+
+    with patch(
+        "gptme.logmanager.conversations.get_conversation_by_id", return_value=conv
+    ):
+        assert rename_conversation("test-conv", "NicerName") is True
+
+    after = ChatConfig.from_logdir(conv_dir, create_workspace=False)
+    assert after.name == "NicerName"
+    assert after.workspace == before
+
+
 # --- CLI tests ---
 
 
