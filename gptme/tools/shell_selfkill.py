@@ -243,7 +243,18 @@ def _decode_word(node: Node) -> str:
                     (n.start_byte, n.end_byte, quoted.encode(errors="surrogateescape"))
                 )
             else:
-                stack.extend(n.children)
+                kids = n.children
+                for i, c in enumerate(kids[:-1]):
+                    nxt = kids[i + 1]
+                    # `k$"i"ll`: a `$"..."` locale string inside a word is the plain
+                    # string; drop the `$` so shlex does not keep it as a character.
+                    if (
+                        c.type == "$"
+                        and nxt.type == "string"
+                        and c.end_byte == nxt.start_byte
+                    ):
+                        edits.append((c.start_byte, c.end_byte, b""))
+                stack.extend(kids)
         for start, end, replacement in sorted(edits, reverse=True):
             offset = node.start_byte
             raw = raw[: start - offset] + replacement + raw[end - offset :]
@@ -257,7 +268,7 @@ def find_self_kill(cmd: str) -> str | None:
     """Return a refusal message if ``cmd`` runs a ``kill`` that hits gptme."""
     # Cheap prefilter. Quotes and backslashes can split the word (`k'i'll`), and
     # an ANSI-C string can spell it (`$'\\x6b'ill`).
-    if "kill" not in re.sub(r"[\\'\"]", "", cmd) and "$'" not in cmd:
+    if "kill" not in re.sub(r"[\\'\"$]", "", cmd) and "$'" not in cmd:
         return None
     from .shell import _parse_bash
 

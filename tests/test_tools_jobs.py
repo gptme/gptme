@@ -236,6 +236,9 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill $'\\t1'",
         "kill $'\\x202'",
         "kill -9 -- ' 2'",
+        'kill 2$""',  # locale strings inside a word: bash drops the `$`
+        'k$"i"ll 2',
+        'kill -9 -- $"-"1',
         "kill -9 '-2 '",  # padded group target after a signal: still a target, not an option
         # Reviewer inputs from gptme/gptme#6712: scripts the word decoder must
         # not hide. Multiline continuation splicing stays deferred to #6421.
