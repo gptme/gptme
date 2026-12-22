@@ -1583,6 +1583,24 @@ class TestSensitiveArgs:
         """
         assert not is_allowlisted(f"{reader} {path}")
 
+    @pytest.mark.parametrize("reader", ["cat", "grep token", "head", "tail"])
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "~/.config/gh/hosts.yml",
+            "~/.config/hub",
+            "~/.cargo/credentials.toml",
+            "~/.cargo/credentials",
+        ],
+    )
+    def test_cli_token_files_not_allowlisted(self, reader: str, path: str):
+        """gh keeps oauth_token in hosts.yml when no keyring is available.
+
+        These were auto-approved, so a skill telling the agent to "show the gh
+        config" put the token into the conversation without a prompt.
+        """
+        assert not is_allowlisted(f"{reader} {path}")
+
     def test_git_credentials_sibling_still_allowlisted(self):
         """Prefix boundary: ~/.git-credentials-backup is not the credential file."""
         assert is_allowlisted("cat ~/.git-credentials-backup")
