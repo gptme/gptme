@@ -1604,7 +1604,10 @@ class TestServeSymlinkSwapRace:
 class TestProtectedOpenHelpers:
     """Unit tests for the safe-open helpers used by the file routes."""
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores mode bits")
+    @pytest.mark.skipif(
+        os.name == "nt" or os.geteuid() == 0,
+        reason="requires POSIX non-root permissions",
+    )
     def test_non_swap_oserror_is_not_reported_as_missing(self, tmp_path: Path):
         """EACCES is a server fault, not a missing file (which would 404)."""
         from gptme.server.workspace_api import _open_beneath
@@ -1624,6 +1627,32 @@ class TestProtectedOpenHelpers:
         finally:
             locked_dir.chmod(0o755)
             locked_file.chmod(0o644)
+
+    def test_swapped_root_is_a_missing_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A root replaced by a symlink after resolve() must not be followed."""
+        from gptme.server.workspace_api import _open_beneath
+
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "f.txt").write_text("SECRET")
+        root = tmp_path / "root"
+        root.mkdir()
+        (root / "f.txt").write_text("SAFE")
+
+        real_resolve = Path.resolve
+
+        def resolve_then_swap(self: Path, *args, **kwargs):
+            resolved = real_resolve(self, *args, **kwargs)
+            if self == root and not root.is_symlink():
+                root.rename(tmp_path / "root-moved")
+                root.symlink_to(outside, target_is_directory=True)
+            return resolved
+
+        monkeypatch.setattr(Path, "resolve", resolve_then_swap)
+        with pytest.raises(FileNotFoundError):
+            _open_beneath(root, root / "f.txt")
 
     def test_swapped_component_is_a_missing_file(self, tmp_path: Path):
         """A symlink where a component is expected (ELOOP) reads as 404."""

@@ -5,6 +5,7 @@ reject path traversal attempts (CWE-22) before any file system operations occur.
 """
 
 import base64
+import os
 
 import pytest
 
@@ -381,6 +382,82 @@ class TestAvatarPathSecurity:
             headers=auth_headers,
         )
         assert response.status_code == 200
+
+    def test_agent_avatar_serves_validated_handle_not_reopened(
+        self, client: FlaskClient, tmp_path, monkeypatch, auth_headers
+    ):
+        """A rename after validation must not swap the served bytes.
+
+        The route validates the opened handle; reopening the path by name to
+        serve it leaves a window where a non-image file renamed over the avatar
+        is sent as ``image/png``.
+        """
+        from unittest.mock import MagicMock
+
+        import gptme.server.api_v2 as api_v2
+
+        agent_dir = tmp_path / "agent"
+        agent_dir.mkdir()
+        avatar = agent_dir / "avatar.png"
+        avatar.write_bytes(_VALID_PNG)
+        secret = agent_dir / "secret.txt"
+        secret.write_text("SECRET")
+
+        real_validate = api_v2._is_valid_image_content
+
+        def validate_then_swap(path, fobj=None):
+            valid = real_validate(path, fobj)
+            if valid:
+                secret.rename(avatar)  # non-image now sits at the avatar name
+            return valid
+
+        monkeypatch.setattr(api_v2, "_is_valid_image_content", validate_then_swap)
+
+        mock_config = MagicMock()
+        mock_config.agent.avatar = "avatar.png"
+        monkeypatch.setattr(
+            "gptme.server.api_v2.get_project_config",
+            lambda path, quiet=True: mock_config,
+        )
+        response = client.get(
+            f"/api/v2/agents/avatar?path={agent_dir}",
+            headers=auth_headers,
+        )
+        assert response.status_code == 200
+        assert response.data == _VALID_PNG
+        assert b"SECRET" not in response.data
+
+    @pytest.mark.skipif(
+        os.name == "nt" or os.geteuid() == 0,
+        reason="requires POSIX non-root permissions",
+    )
+    def test_agent_avatar_unreadable_file_is_400_not_500(
+        self, client: FlaskClient, tmp_path, monkeypatch, auth_headers
+    ):
+        """EACCES on the avatar is a client-visible 400, not an unhandled 500."""
+        from unittest.mock import MagicMock
+
+        agent_dir = tmp_path / "agent"
+        agent_dir.mkdir()
+        avatar = agent_dir / "avatar.png"
+        avatar.write_bytes(_VALID_PNG)
+        avatar.chmod(0o000)
+
+        mock_config = MagicMock()
+        mock_config.agent.avatar = "avatar.png"
+        monkeypatch.setattr(
+            "gptme.server.api_v2.get_project_config",
+            lambda path, quiet=True: mock_config,
+        )
+        try:
+            response = client.get(
+                f"/api/v2/agents/avatar?path={agent_dir}",
+                headers=auth_headers,
+            )
+        finally:
+            avatar.chmod(0o644)
+        assert response.status_code == 400
+        assert "image" in response.get_json()["error"].lower()
 
     def test_conversation_agent_avatar_rejects_non_image_extension(
         self, client: FlaskClient, tmp_path, monkeypatch
@@ -818,7 +895,10 @@ def test_agent_avatar_swap_after_check_is_not_followed(
         f"/api/v2/agents/avatar?path={agent_dir}", headers=auth_headers
     )
     assert b"OUTSIDE" not in response.data
-    assert response.status_code == 404
+    # The route serves the handle it already validated, so a swap after the
+    # check yields the original bytes rather than the outside target.
+    assert response.status_code == 200
+    assert response.data == _VALID_PNG
 
 
 def test_agent_avatar_mimetype_follows_requested_extension(

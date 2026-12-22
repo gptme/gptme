@@ -4708,21 +4708,21 @@ def api_conversation_agent_avatar(conversation_id: str):
         fobj = _open_beneath(chat_config.agent, resolved)
     except FileNotFoundError:  # swapped or removed since the checks above
         return flask.jsonify({"error": "Avatar file not found"}), 404
+    except OSError:  # e.g. EACCES on the avatar or its parent directory
+        logger.warning("Could not open avatar %s", full_path, exc_info=True)
+        return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
     if fobj is None:  # platform without dir_fd/O_NOFOLLOW
         fobj = open(full_path, "rb")
-    try:
-        if not _is_valid_image_content(full_path, fobj):
-            return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
-    finally:
+    if not _is_valid_image_content(full_path, fobj):
         fobj.close()
+        return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
+    fobj.seek(0)
 
-    # Name the response from the requested path, so the MIME type and filename
-    # match the extension that passed the allow-list rather than the symlink
-    # target's name.
-    try:
-        return _send_raw(resolved, chat_config.agent, download_name=full_path.name)
-    except FileNotFoundError:  # removed or swapped since the checks above
-        return flask.jsonify({"error": "Avatar file not found"}), 404
+    # Serve the handle that was validated, not a fresh open by name: a rename
+    # between validation and the reopen could swap in a non-image file. Name
+    # the response from the requested path so the MIME type matches the
+    # extension that passed the allow-list, not the symlink target's name.
+    return _send_raw(resolved, fobj=fobj, download_name=full_path.name)
 
 
 def _serve_agent_avatar(agent_path_str: str):
@@ -4761,18 +4761,18 @@ def _serve_agent_avatar(agent_path_str: str):
         fobj = _open_beneath(agent_path, resolved)
     except FileNotFoundError:  # swapped or removed since the checks above
         return flask.jsonify({"error": "Avatar file not found"}), 404
+    except OSError:  # e.g. EACCES on the avatar or its parent directory
+        logger.warning("Could not open avatar %s", full_path, exc_info=True)
+        return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
     if fobj is None:  # platform without dir_fd/O_NOFOLLOW
         fobj = open(full_path, "rb")
-    try:
-        if not _is_valid_image_content(full_path, fobj):
-            return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
-    finally:
+    if not _is_valid_image_content(full_path, fobj):
         fobj.close()
+        return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
+    fobj.seek(0)
 
-    try:
-        return _send_raw(resolved, agent_path, download_name=full_path.name)
-    except FileNotFoundError:  # removed or swapped since the checks above
-        return flask.jsonify({"error": "Avatar file not found"}), 404
+    # Serve the validated handle (see api_conversation_agent_avatar).
+    return _send_raw(resolved, fobj=fobj, download_name=full_path.name)
 
 
 @v2_api.route("/api/v2/agents", methods=["GET"])

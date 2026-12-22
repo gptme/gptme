@@ -204,7 +204,14 @@ def _open_beneath(root: Path, path: Path) -> BinaryIO | None:
         raise FileNotFoundError(path) from None  # never fall back outside root
     if not parts:
         raise FileNotFoundError(path)
-    dir_fd = os.open(real_root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        # ``real_root`` is fully resolved, so no component is a symlink. Open
+        # the final component with O_NOFOLLOW: if the root itself was swapped
+        # for a symlink after ``resolve()``, this is the swap, not the checked
+        # directory, and must not become the base for the walk below.
+        dir_fd = os.open(real_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as e:
+        _raise_swapped(path, e)
     try:
         for name in parts[:-1]:
             try:
@@ -262,7 +269,12 @@ def _is_text_stream(fobj: BinaryIO, mime_type: str | None) -> bool:
         fobj.seek(0)
 
 
-def _send_raw(path: Path, root: Path | None = None, **kwargs) -> flask.Response:
+def _send_raw(
+    path: Path,
+    root: Path | None = None,
+    fobj: BinaryIO | None = None,
+    **kwargs,
+) -> flask.Response:
     """Serve a workspace or conversation file as raw bytes, isolated from the API origin.
 
     These files are written by the agent (or by whatever a tool call fetched),
@@ -273,9 +285,13 @@ def _send_raw(path: Path, root: Path | None = None, **kwargs) -> flask.Response:
     document, and that viewer does not run script on the page origin.
 
     With ``root``, the file is opened through ``_open_beneath`` so a symlink
-    swapped in after the containment check is not followed.
+    swapped in after the containment check is not followed. Pass ``fobj`` to
+    serve an already-open handle (e.g. one whose content was just validated)
+    instead of reopening the path by name; ownership of the handle moves to
+    the response.
     """
-    fobj = _open_beneath(root, path) if root is not None else None
+    if fobj is None and root is not None:
+        fobj = _open_beneath(root, path)
     if fobj is None:
         response = flask.send_file(path, **kwargs)
     else:
