@@ -247,7 +247,7 @@ class ApiRootResponse(BaseModel):
     )
     default_workspace: DefaultWorkspaceInfo | None = Field(
         None,
-        description="Workspace applied to new conversations that name none (server --default-workspace). Null means they get an isolated per-conversation workspace (@log).",
+        description="Workspace applied to new conversations that name none (server --default-workspace). Null means either they get an isolated per-conversation workspace (@log), or the caller is unauthenticated: the path is deployment detail, so it is only advertised to authenticated requests.",
     )
 
 

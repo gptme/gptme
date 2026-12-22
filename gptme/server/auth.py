@@ -450,6 +450,27 @@ def require_auth(f):
     return decorated_function
 
 
+def is_authenticated() -> bool:
+    """Whether the current request would pass :func:`require_auth`.
+
+    For endpoints that stay reachable without a token, so clients can probe a
+    server before they authenticate, but that return deployment detail only to
+    authenticated callers.
+
+    Runs the real decorator over a no-op so the accepted credentials (bearer
+    header, cookie, deprecated query parameter, and the Latin-1 header-byte
+    handling) can never drift from :func:`require_auth`.
+    """
+    granted: list[bool] = []
+
+    @require_auth
+    def _probe() -> None:
+        granted.append(True)
+
+    _probe()
+    return bool(granted)
+
+
 def init_auth(host: str = "127.0.0.1", display: bool = True) -> str | None:
     """Initialize authentication system.
 

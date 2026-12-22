@@ -424,3 +424,44 @@ class TestDefaultWorkspace:
             "path": str(tmp_path.resolve()),
             "agent_name": None,
         }
+
+
+class TestDefaultWorkspaceOnlyAdvertisedToAuthenticatedCallers:
+    """/api/v2 answers unauthenticated probes, but the workspace path is not public.
+
+    The WebUI probes /api/v2 before it has a token, so the route cannot require
+    auth; the absolute path of the deployment's workspace (and the agent name
+    read from its gptme.toml) is still deployment detail, and the WebUI's
+    server-info query is authenticated.
+    """
+
+    TOKEN = "test-default-workspace-token"
+
+    @pytest.fixture
+    def client(self, monkeypatch, tmp_path):
+        from gptme.server import auth as auth_mod  # fmt: skip
+
+        monkeypatch.delenv("GPTME_DISABLE_AUTH", raising=False)
+        monkeypatch.setenv("GPTME_SERVER_TOKEN", self.TOKEN)
+        monkeypatch.setattr(auth_mod, "_auth_enabled", True)
+        monkeypatch.setattr(auth_mod, "_server_token", None)
+        (tmp_path / "gptme.toml").write_text('[agent]\nname = "Bob"\n')
+        return _workspace_client(tmp_path)
+
+    def test_anonymous_caller_does_not_learn_the_path(self, client):
+        resp = client.get("/api/v2")
+        assert resp.status_code == 200, resp.get_data(as_text=True)
+        body = resp.get_json()
+        assert body["default_workspace"] is None
+        # Discovery data clients need before authenticating still works.
+        version = client.get("/api/v2/version").get_json()
+        assert body["api_version"] == version["api_version"]
+        assert body["contract_revision"] == version["contract_revision"]
+
+    def test_authenticated_caller_sees_the_path(self, client, tmp_path):
+        resp = client.get("/api/v2", headers={"Authorization": f"Bearer {self.TOKEN}"})
+        assert resp.status_code == 200, resp.get_data(as_text=True)
+        assert resp.get_json()["default_workspace"] == {
+            "path": str(tmp_path.resolve()),
+            "agent_name": "Bob",
+        }

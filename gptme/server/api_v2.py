@@ -140,7 +140,7 @@ from .api_v2_sessions import (
     sessions_api,
 )
 from .approval_policy import clear_approval_policy
-from .auth import require_auth
+from .auth import is_authenticated, require_auth
 from .external_sessions import (
     CLIExternalSessionProvider,
     ExternalSessionProviderStatus,
@@ -1674,6 +1674,12 @@ def api_root():
 
     provider_configured = get_default_model() is not None
 
+    # /api/v2 stays reachable without a token so clients can probe a server
+    # before they authenticate, but the default workspace's absolute path is
+    # deployment detail: anonymous callers get None, authenticated ones (the
+    # WebUI fetches this with credentials) get the advertised workspace.
+    default_workspace = _server_default_workspace_info() if is_authenticated() else None
+
     body = {
         "message": "gptme v2 API",
         "documentation": "https://gptme.org/docs/server.html",
@@ -1682,7 +1688,7 @@ def api_root():
         "contract_revision": CONTRACT_REVISION,
         "capabilities": capabilities,
         "provider_configured": provider_configured,
-        "default_workspace": _server_default_workspace_info(),
+        "default_workspace": default_workspace,
     }
     response = flask.jsonify(body)
     response.headers["X-API-Version"] = str(API_VERSION)
