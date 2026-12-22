@@ -787,9 +787,11 @@ def stream(
             os.environ.get("GPTME_SUBSCRIPTION_STREAM_RETRIES", "3")
         )
     except ValueError:
-        logger.warning(
-            "Ignoring invalid GPTME_SUBSCRIPTION_STREAM_RETRIES=%r; using 3",
-            os.environ.get("GPTME_SUBSCRIPTION_STREAM_RETRIES"),
+        from .models.resolution import log_warn_once  # fmt: skip
+
+        log_warn_once(
+            f"Ignoring invalid GPTME_SUBSCRIPTION_STREAM_RETRIES="
+            f"{os.environ.get('GPTME_SUBSCRIPTION_STREAM_RETRIES')!r}; using 3"
         )
         max_stream_retries = 3
     max_stream_retries = max(0, min(max_stream_retries, 100))

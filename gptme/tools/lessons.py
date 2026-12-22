@@ -546,9 +546,11 @@ def _auto_include_lessons(
     try:
         max_lessons = int(config.get_env("GPTME_LESSONS_MAX_SESSION") or "20")
     except (ValueError, TypeError):
-        logger.warning(
-            "Ignoring invalid GPTME_LESSONS_MAX_SESSION=%r; using 20",
-            config.get_env("GPTME_LESSONS_MAX_SESSION"),
+        from ..llm.models.resolution import log_warn_once  # fmt: skip
+
+        log_warn_once(
+            f"Ignoring invalid GPTME_LESSONS_MAX_SESSION="
+            f"{config.get_env('GPTME_LESSONS_MAX_SESSION')!r}; using 20"
         )
         max_lessons = 20
 
@@ -558,9 +560,11 @@ def _auto_include_lessons(
     try:
         max_per_turn = int(config.get_env("GPTME_LESSONS_MAX_PER_TURN") or "0")
     except (ValueError, TypeError):
-        logger.warning(
-            "Ignoring invalid GPTME_LESSONS_MAX_PER_TURN=%r; no per-turn limit",
-            config.get_env("GPTME_LESSONS_MAX_PER_TURN"),
+        from ..llm.models.resolution import log_warn_once  # fmt: skip
+
+        log_warn_once(
+            f"Ignoring invalid GPTME_LESSONS_MAX_PER_TURN="
+            f"{config.get_env('GPTME_LESSONS_MAX_PER_TURN')!r}; no per-turn limit"
         )
         max_per_turn = 0
 

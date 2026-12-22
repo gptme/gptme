@@ -362,6 +362,7 @@ def test_stream_read_timeout_invalid_env_falls_back_to_default(monkeypatch, bad_
 def test_stream_invalid_stream_retries_env_warns_and_uses_default(monkeypatch, caplog):
     """A non-integer GPTME_SUBSCRIPTION_STREAM_RETRIES warns instead of silently
     falling back to 3 retries."""
+    monkeypatch.setattr("gptme.llm.models.resolution._logged_warnings", set())
     monkeypatch.setenv("GPTME_SUBSCRIPTION_STREAM_RETRIES", "three")
     auth = _make_auth()
     response = _FakeSSEStreamResponse([{"type": "response.done"}])

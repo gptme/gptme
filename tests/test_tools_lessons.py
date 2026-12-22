@@ -667,9 +667,10 @@ class TestAutoIncludeLessonsHook:
     @patch("gptme.tools.lessons._get_lesson_index")
     @patch("gptme.tools.lessons.get_config")
     def test_invalid_session_limit_warns_and_uses_default(
-        self, mock_config, mock_index, caplog
+        self, mock_config, mock_index, caplog, monkeypatch
     ):
         """A non-integer GPTME_LESSONS_MAX_SESSION warns and falls back to 20."""
+        monkeypatch.setattr("gptme.llm.models.resolution._logged_warnings", set())
         config = MagicMock()
         config.get_env_bool.side_effect = lambda key, default: default
         config.get_env.side_effect = lambda key: {
