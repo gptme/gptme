@@ -18,6 +18,8 @@ flask = pytest.importorskip(
     "flask", reason="flask not installed, install server extras (-E server)"
 )
 
+from server_upload_streams import record_server_stream_reads  # fmt: skip
+
 from gptme.server import api_v2
 
 
@@ -105,24 +107,19 @@ class TestAudioTranscriptionOversize:
 
     def test_oversize_audio_rejected_without_reading(self, client, monkeypatch):
         """The size check must not load the part: the request cap is 256 MiB."""
-        import sys
+        with record_server_stream_reads(monkeypatch) as streams:
+            monkeypatch.setattr(api_v2, "_MAX_TRANSCRIPTION_AUDIO_BYTES", 16)
+            data = {"file": (io.BytesIO(b"\x00" * 64), "test.wav")}
+            resp = client.post(
+                "/api/v2/audio/transcriptions",
+                data=data,
+                content_type="multipart/form-data",
+            )
+            assert resp.status_code == 413
+            assert "limit" in resp.get_json()["error"]
 
-        from werkzeug.datastructures import FileStorage
-
-        def _no_read(self, *a, **kw):
-            # The test client reads FileStorage while encoding the body; only
-            # reads from the route are forbidden.
-            if sys._getframe(1).f_code.co_filename.endswith("api_v2.py"):
-                raise AssertionError("oversize audio must be rejected before read()")
-            return self.stream.read(*a, **kw)
-
-        monkeypatch.setattr(FileStorage, "read", _no_read, raising=False)
-        monkeypatch.setattr(api_v2, "_MAX_TRANSCRIPTION_AUDIO_BYTES", 16)
-        data = {"file": (io.BytesIO(b"\x00" * 64), "test.wav")}
-        resp = client.post(
-            "/api/v2/audio/transcriptions",
-            data=data,
-            content_type="multipart/form-data",
+        # The stream wrapper catches a read from any module, not just api_v2.py.
+        assert streams, "server did not parse the uploaded part"
+        assert all(not stream.read_sizes for stream in streams), (
+            "oversize audio was read before rejection"
         )
-        assert resp.status_code == 413
-        assert "limit" in resp.get_json()["error"]
