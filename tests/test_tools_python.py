@@ -14,6 +14,7 @@ from gptme.tools.python import (
     _new_ipython,
     _setup_venv_paths,
     _snapshot_images,
+    close_conversation_ipython,
     execute_python,
 )
 
@@ -224,11 +225,17 @@ def test_new_ipython_keeps_gptme_deps_ahead_of_virtual_env(
     monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path))
     monkeypatch.setattr(sys, "path", sys.path.copy())
 
-    _new_ipython()
+    shell = None
+    try:
+        shell = _new_ipython()
 
-    selected = PathFinder.find_spec("packaging")
-    assert selected is not None and selected.origin == own.origin
-    assert PathFinder.find_spec("project_only") is not None
+        selected = PathFinder.find_spec("packaging")
+        assert selected is not None and selected.origin == own.origin
+        assert PathFinder.find_spec("project_only") is not None
+    finally:
+        # A built shell registers an atexit callback and history writer, which
+        # would otherwise keep it alive past the test (Greptile P2).
+        close_conversation_ipython(shell)
 
 
 def test_setup_venv_paths_skips_own_venv():
