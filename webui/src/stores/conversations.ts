@@ -545,6 +545,14 @@ export function setCurrentBranch(id: string, branch: string) {
   });
 }
 
+/** User-initiated branch pick: re-selecting the shown branch is a no-op.
+ *  setCurrentBranch replaces data.log with the stored snapshot, which would drop
+ *  messages added since load when the shown branch is main. */
+export function selectBranch(id: string, branch: string) {
+  if (conversations$.get(id)?.currentBranch.get() === branch) return;
+  setCurrentBranch(id, branch);
+}
+
 /** Replace the entire log (used after server-side edit).
  *  Server mutations (edit/delete/rerun) return the full log, so window metadata
  *  is reset to a full-log state (offset=0, no older messages). */

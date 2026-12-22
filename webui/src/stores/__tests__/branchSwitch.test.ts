@@ -3,6 +3,7 @@ import {
   conversations$,
   initConversation,
   setCurrentBranch,
+  selectBranch,
   addMessage,
 } from '@/stores/conversations';
 import type { Message } from '@/types/conversation';
@@ -61,5 +62,12 @@ describe('branch switching keeps messages added after load (gptme#6148)', () => 
     setCurrentBranch('c4', 'backup');
     setCurrentBranch('c4', 'main');
     expect(contents(conv.data.log.get())).toEqual(['A', 'B', 'new prompt']);
+  });
+
+  it('re-selecting the shown main branch keeps messages added after load', () => {
+    load('c5');
+    addMessage('c5', m('user', 'new prompt', '2026-01-01T00:01:00Z'));
+    selectBranch('c5', 'main');
+    expect(contents(conversations$.get('c5')!.data.log.get())).toEqual(['A', 'B', 'new prompt']);
   });
 });
