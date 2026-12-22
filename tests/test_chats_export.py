@@ -358,3 +358,86 @@ with LogManager.load(Path(sys.argv[1])) as manager:
         assert custom_output.exists()
         content = custom_output.read_text()
         assert "Test" in content
+
+
+class TestExportJsonl:
+    def test_visible_transcript(self, tmp_path: Path) -> None:
+        from gptme.util.export import export_chat_to_jsonl
+
+        text = 'Café\n## Assistant\r\n"quoted" 🐍'
+        log = _make_log(
+            _make_msg("system", "private context", hide=True),
+            _make_msg("user", text),
+            _make_msg("assistant", "hidden reply", hide=True),
+            _make_msg("assistant", "visible reply"),
+        )
+        output = tmp_path / "transcript.jsonl"
+        export_chat_to_jsonl(log, output)
+
+        raw = output.read_bytes()
+        assert raw.endswith(b"\n")
+        assert "Café".encode() in raw
+        assert raw.count(b"\n") == 2
+        assert [json.loads(line) for line in raw.splitlines()] == [
+            {"role": "user", "timestamp": _TS.isoformat(), "content": text},
+            {
+                "role": "assistant",
+                "timestamp": _TS.isoformat(),
+                "content": "visible reply",
+            },
+        ]
+
+    def test_no_visible_messages(self, tmp_path: Path) -> None:
+        from gptme.util.export import export_chat_to_jsonl
+
+        output = tmp_path / "transcript.jsonl"
+        output.write_text("stale data")
+        log = _make_log(_make_msg("system", "private", hide=True))
+        export_chat_to_jsonl(log, output)
+        assert output.read_bytes() == b""
+
+    @pytest.fixture
+    def conversation(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        logdir = tmp_path / "logs" / "conversation"
+        logdir.mkdir(parents=True)
+        _create_test_log(logdir, [_make_msg("user", "Hello")])
+        monkeypatch.setattr("gptme.cli.cmd_chats.get_logs_dir", lambda: logdir.parent)
+        monkeypatch.setattr("gptme.cli.cmd_chats.get_tools", lambda: ["fake"])
+        monkeypatch.chdir(tmp_path)
+        return logdir / "conversation.jsonl"
+
+    @pytest.mark.parametrize("custom", [False, True])
+    def test_cli_output(self, conversation: Path, custom: bool) -> None:
+        from click.testing import CliRunner
+
+        from gptme.cli.util import main
+
+        original = conversation.read_bytes()
+        args = ["chats", "export", "conversation", "-f", "jsonl"]
+        output = Path("custom.txt" if custom else "conversation.jsonl")
+        if custom:
+            args.extend(["-o", str(output)])
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        assert json.loads(output.read_text())["content"] == "Hello"
+        assert conversation.read_bytes() == original
+
+    @pytest.mark.parametrize("alias", [False, True])
+    def test_source_collision(
+        self, conversation: Path, monkeypatch: pytest.MonkeyPatch, alias: bool
+    ) -> None:
+        from click.testing import CliRunner
+
+        from gptme.cli.util import main
+
+        original = conversation.read_bytes()
+        args = ["chats", "export", "conversation", "-f", "jsonl"]
+        if alias:
+            Path("alias.jsonl").hardlink_to(conversation)
+            args.extend(["-o", "alias.jsonl"])
+        else:
+            monkeypatch.chdir(conversation.parent)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 1
+        assert "Cannot overwrite the source conversation log" in result.output
+        assert conversation.read_bytes() == original
