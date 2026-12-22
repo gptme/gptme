@@ -791,8 +791,9 @@ def _csh_split(text: str) -> tuple[list[str] | None, bool]:
     return words, closed
 
 
-_POSITIONAL = re.compile(r"\$(?:\{([0-9]+|[@*])\}|([0-9@*]))")
-_VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+# `${1:-x}`, `${API_KEY:-}`, `${1#p}`: a modifier after the name still expands it.
+_POSITIONAL = re.compile(r"\$(?:\{([0-9]+|[@*])[^}]*\}|([0-9@*]))")
+_VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)[^}]*\}|([A-Za-z_]\w*))")
 
 
 def positional_scripts(

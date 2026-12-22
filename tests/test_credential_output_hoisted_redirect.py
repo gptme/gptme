@@ -54,6 +54,12 @@ POSITIONAL_REFUSED = [
     """sh -c 'echo "$1suffix"' _ "$API_KEY\"""",
     # An option value equal to the script text must not shift the operands.
     """bash --rcfile 'echo "$1"' -c 'echo "$1"' _ "$API_KEY\"""",
+    # A modifier on either side still expands the variable.
+    """sh -c 'echo "$1"' _ "${API_KEY:-}\"""",
+    """sh -c 'echo "$1"' _ "${API_KEY%%x}\"""",
+    """sh -c 'echo "${1:-}"' _ "$API_KEY\"""",
+    """sh -c 'echo "${1:0:8}"' _ "$API_KEY\"""",
+    """sh -c 'echo "${1#p}"' _ "$API_KEY\"""",
 ]
 
 POSITIONAL_ALLOWED = [
@@ -62,6 +68,9 @@ POSITIONAL_ALLOWED = [
     """sh -c 'test -n "$1"' _ "$API_KEY\"""",
     """sh -c 'echo "$2"' _ "$API_KEY" ok""",
     """sh -c 'echo $1' _ 'a; env' """,
+    # A length expansion prints a number, not the value.
+    """sh -c 'echo "${#1}"' _ "$API_KEY\"""",
+    """sh -c 'echo "$1"' _ "${#API_KEY}\"""",
 ]
 
 
