@@ -16,6 +16,7 @@ import {
   buildInlineToolFolds,
   foldStandIn,
   resolveToolFolds,
+  runsWatchedLive,
   toggleToolFold,
   type ToolFold,
   type ToolFoldView,
@@ -469,9 +470,37 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     messageCount,
     stepRolesValue,
   ]);
+  // A call that was on screen while it ran folds to its row when its result
+  // arrives; the run it forms stays open (as in Turn details) so the output
+  // being read doesn't collapse. Only a recompute with the same expanded turns
+  // counts: expanding a turn must not open every run it already holds.
+  const watched = useRef({
+    scope: '',
+    seen: null as Set<string> | null,
+    groups: new Set<number>(),
+    open: new Set<string>(),
+  });
+  const watchedRuns = useMemo(() => {
+    const state = watched.current;
+    const scope = `${conversationId}:${logRevisionValue}:${logOffsetValue}`;
+    if (state.scope !== scope) {
+      state.scope = scope;
+      state.seen = null;
+      state.open = new Set();
+    }
+    const sameGroups =
+      state.groups.size === expandedGroups.size &&
+      [...expandedGroups].every((g) => state.groups.has(g));
+    if (state.seen && sameGroups) {
+      for (const key of runsWatchedLive(toolFolds, state.seen)) state.open.add(key);
+    }
+    state.seen = new Set(toolFolds.filter((fold) => fold.kind === 'unit').map((fold) => fold.key));
+    state.groups = new Set(expandedGroups);
+    return new Set(state.open);
+  }, [toolFolds, expandedGroups, conversationId, logRevisionValue, logOffsetValue]);
   const toolFoldView = useMemo(
-    () => resolveToolFolds(toolFolds, foldChoice),
-    [toolFolds, foldChoice]
+    () => resolveToolFolds(toolFolds, foldChoice, watchedRuns),
+    [toolFolds, foldChoice, watchedRuns]
   );
   toolFoldsRef.current = { folds: toolFolds, view: toolFoldView };
 

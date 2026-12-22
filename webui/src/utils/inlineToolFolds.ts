@@ -89,9 +89,30 @@ export interface ToolFoldView {
   unitResults: ReadonlySet<number>;
 }
 
+/**
+ * Keys of the runs that gained a call whose unit fold is not in `seenUnits`: a
+ * call that was on screen while it ran and folds to its row only when its result
+ * arrives. Its run starts open (as in Turn details) so the output the reader was
+ * following doesn't collapse into a `shell ×2` row.
+ */
+export function runsWatchedLive(
+  folds: readonly ToolFold[],
+  seenUnits: ReadonlySet<string>
+): string[] {
+  const units = folds.filter((fold) => fold.kind === 'unit');
+  return folds
+    .filter(
+      (fold) =>
+        fold.kind === 'run' &&
+        units.some((unit) => fold.indices.includes(unit.indices[0]) && !seenUnits.has(unit.key))
+    )
+    .map((fold) => fold.key);
+}
+
 export function resolveToolFolds(
   folds: readonly ToolFold[],
-  choice: ReadonlyMap<string, boolean>
+  choice: ReadonlyMap<string, boolean>,
+  watchedRuns: ReadonlySet<string> = new Set()
 ): ToolFoldView {
   const dropped = new Set<number>();
   const replaced = new Set<number>();
@@ -105,6 +126,7 @@ export function resolveToolFolds(
     const chosen = choice.get(fold.key);
     if (chosen !== undefined) open.set(fold.key, chosen);
     else if (fold.failed || fold.denied) open.set(fold.key, true);
+    else if (fold.kind === 'run' && watchedRuns.has(fold.key)) open.set(fold.key, true);
     else if (fold.kind === 'run') {
       const covered = new Set(fold.indices);
       open.set(

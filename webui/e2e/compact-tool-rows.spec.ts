@@ -313,6 +313,59 @@ test('a call watched live folds to its row when its result arrives', async ({ pa
   await expect(panel.getByText('Ran command').nth(1)).toBeHidden();
 });
 
+test('a call watched live in an expanded transcript turn keeps its run open when its result arrives', async ({
+  page,
+}) => {
+  const call = (id: string, cmd: string, n: number) => ({
+    role: 'assistant',
+    content: `@shell(${id}): {"command": "${cmd}"}`,
+    timestamp: ts(n),
+  });
+  const done = (id: string, cmd: string, n: number) => ({
+    role: 'system',
+    content: `Ran command: \`${cmd}\`\n\n\`\`\`stdout\nout\n\`\`\``,
+    call_id: id,
+    metadata: { tool: 'shell' },
+    timestamp: ts(n),
+  });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/chat/introduction?demo=1');
+  await expect(page.locator('[data-message-index]').first()).toBeVisible();
+  await page.evaluate(
+    async (f) => {
+      const { replaceLog } = await import('/src/stores/conversations.ts');
+      replaceLog('introduction', f);
+    },
+    [
+      { role: 'user', content: 'Run two things.', timestamp: ts(0) },
+      call('call_a', 'echo a', 1),
+      done('call_a', 'echo a', 2),
+      call('call_b', 'echo b', 3),
+    ]
+  );
+  await page
+    .getByRole('button', { name: /steps?/ })
+    .first()
+    .click({ modifiers: ['Shift'] });
+  const unitRows = page.locator('[data-tool-fold="unit"][data-tool-fold-tool="shell"]');
+  await expect(unitRows).toHaveCount(1);
+  // B is on screen as a running call; its result arrives. The run it forms with A
+  // stays open because B was shown, with both calls folded to their rows.
+  await page.evaluate(
+    async (m) => {
+      const { addMessage } = await import('/src/stores/conversations.ts');
+      addMessage('introduction', m);
+    },
+    done('call_b', 'echo b', 4)
+  );
+  const run = page.locator('[data-tool-fold="run"][data-tool-fold-tool="shell"]');
+  await expect(run).toContainText('×2');
+  await expect(run).toHaveAttribute('aria-expanded', 'true');
+  await expect(unitRows).toHaveCount(2);
+  await expect(unitRows.nth(0)).toHaveAttribute('aria-expanded', 'false');
+  await expect(unitRows.nth(1)).toHaveAttribute('aria-expanded', 'false');
+});
+
 for (const width of [1280, 390]) {
   test(`multi-call messages have independent call rows in a mixed run (${width}px)`, async ({
     page,

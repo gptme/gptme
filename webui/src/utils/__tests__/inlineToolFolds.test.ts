@@ -3,6 +3,7 @@ import {
   buildInlineToolFolds,
   foldStandIn,
   resolveToolFolds,
+  runsWatchedLive,
   toggleToolFold,
 } from '../inlineToolFolds';
 
@@ -110,6 +111,21 @@ describe('inline tool folds', () => {
     // The fork sits on the first call's result: that unit and the run are not folded.
     expect(atResult.map((f) => f.key)).toEqual(['unit:3', 'unit:6']);
     expect(buildInlineToolFolds(log, [members(log)], 0, () => true)).toEqual([]);
+  });
+
+  it('a call watched live keeps the run it joins open; an already-folded run stays closed', () => {
+    const two = log.slice(0, 5);
+    const twoFolds = buildInlineToolFolds(two, [members(two)], 0);
+    // unit:1 was folded earlier; unit:3 completed just now, having been on screen while it ran.
+    const watched = new Set(runsWatchedLive(twoFolds, new Set(['unit:1'])));
+    expect([...watched]).toEqual(['run:1']);
+    const view = resolveToolFolds(twoFolds, none, watched);
+    expect(view.open.get('run:1')).toBe(true);
+    expect(view.open.get('unit:1')).toBe(false);
+    expect(view.open.get('unit:3')).toBe(false);
+    // Nothing new since the last recompute: the run is not watched and folds closed.
+    expect(runsWatchedLive(twoFolds, new Set(['unit:1', 'unit:3']))).toEqual([]);
+    expect(resolveToolFolds(twoFolds, none).open.get('run:1')).toBe(false);
   });
 
   it('closing one call of an inherited-open run leaves the other call open', () => {
