@@ -406,12 +406,12 @@ function Agents() {
     {
       name: "gptme",
       href: links.github,
-      desc: "The engine, with the essential tools built in.",
+      desc: "The engine and the essential parts.",
     },
     {
       name: "gptme-contrib",
       href: links.contrib,
-      desc: "More parts: tasks, email, voice, best practices.",
+      desc: "Tools, accessories and best practices.",
     },
     {
       name: "gptme-agent-template",
