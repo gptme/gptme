@@ -345,7 +345,10 @@ def test_get_prompt_dedup_preserves_explicit_context_roots(
     finally:
         _loaded_agent_files_var.reset(token)
 
-    assert sum(len(msg.files) for msg in msgs) == 1
+    # The workspace's own AGENTS.md now loads as an instruction even with
+    # include_user_context=False (gptme/gptme#5980): delivered once, either way.
+    inline = sum(msg.content.count("explicitly selected shared rules") for msg in msgs)
+    assert inline + sum(len(msg.files) for msg in msgs) == 1
     roots = {
         root
         for msg in msgs

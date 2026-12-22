@@ -978,6 +978,11 @@ def test_prompt_workspace_skip_home_agents_md(tmp_path, monkeypatch):
     assert str(home_agents.resolve()) not in files_without_user, (
         "~/AGENTS.md must not appear in eval runs (include_user_context=False)"
     )
+    # The workspace's own AGENTS.md is the task's instructions, not user context
+    # (gptme/gptme#5980).
+    content_without_user = "\n".join(msg.content for msg in msgs_without_user)
+    assert "Project-level agent rules" in content_without_user
+    assert "Home user agent rules" not in content_without_user
 
 
 def test_prompt_workspace_skips_context_cmd_by_default(tmp_path, monkeypatch):
