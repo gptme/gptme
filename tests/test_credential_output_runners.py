@@ -32,6 +32,11 @@ from gptme.guards._credential_output import credential_output_reason
         "strace -Efish_trace=1 fish -c true",
         "strace -fEfish_trace=1 fish -c true",
         "strace --env=BASH_XTRACEFD=2 bash -c true",
+        # getopt_long abbreviations: strace accepts `--en=` / `--e=` for `--env=`
+        # and `--out=` for `--output=`.
+        "strace --en=fish_trace=1 fish -c true",
+        "strace --e=BASH_XTRACEFD=2 bash -c true",
+        "strace --out='|env' true",
         "echo env | setpriv --reuid 1000 --regid 1000 --init-groups bash",
         "echo env | setpriv --nnp --inh-caps=-all sh",
         "setpriv --reset-env env",

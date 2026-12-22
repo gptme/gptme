@@ -74,11 +74,26 @@ BWRAP_OPTION_WORDS = {
 }
 
 
+def strace_long_name(word: str) -> str | None:
+    """The full name of strace's `--opt[=value]`, resolved as getopt_long does.
+
+    `--en=x` and `--e=x` are `--env=x`; None for an unknown or ambiguous option.
+    """
+    name = word.partition("=")[0]
+    known = RUNNER_LONG["strace"][0] | RUNNER_LONG["strace"][1]
+    if name in known:
+        return name
+    matches = [option for option in known if option.startswith(name)]
+    return matches[0] if len(matches) == 1 else None
+
+
 def strace_env_value(word: str) -> str:
     """The `VAR=x` of strace's `-E VAR=x`, `-EVAR=x`, `-fEVAR=x`, `--env=VAR=x`."""
     word = word.lstrip("$")  # shlex leaves the `$` of `$'...'` quoting
-    if attached := re.match(r"(?:-[A-Za-z]*?E|--env=)(.*)", word):
+    if attached := re.match(r"-[A-Za-z]*?E(.*)", word):
         word = attached.group(1).lstrip("$")
+    elif word.startswith("--") and "=" in word and strace_long_name(word) == "--env":
+        word = word.partition("=")[2].lstrip("$")
     return word
 
 
@@ -105,8 +120,8 @@ def strace_output_commands(
             following = options[i + 1] if i + 1 < len(options) else ""
             value = ""
             if option.startswith("--"):
-                name, equals, attached = option.partition("=")
-                if name == "--output":
+                _, equals, attached = option.partition("=")
+                if strace_long_name(option) == "--output":
                     value = attached if equals else following
             elif option.startswith("-"):
                 for pos, letter in enumerate(option[1:], start=1):
