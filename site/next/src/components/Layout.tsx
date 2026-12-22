@@ -130,6 +130,11 @@ function Header({ stats }: { stats: SiteStats }) {
               </a>
             </li>
             <li>
+              <a className={navLink} href="/#agents">
+                Agents
+              </a>
+            </li>
+            <li>
               <a className={navLink} href={links.docs}>
                 Docs
               </a>
