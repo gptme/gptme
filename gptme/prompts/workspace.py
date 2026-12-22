@@ -925,8 +925,10 @@ def prompt_workspace(
         checkout=checkout,
         discovery_aliases=instruction_aliases,
     ):
-        if not include_user_context and not agent_file.resolve().is_relative_to(
-            workspace_resolved
+        if not include_user_context and (
+            not agent_file.resolve().is_relative_to(workspace_resolved)
+            # a workspace that is the home dir: ~/AGENTS.md is the user's file
+            or agent_file.parent.resolve() == Path.home().resolve()
         ):
             continue  # an ancestor's file, such as ~/AGENTS.md
         try:
