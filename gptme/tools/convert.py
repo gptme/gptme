@@ -1341,9 +1341,16 @@ def _execute_convert(
         # writes nothing and needs no confirmation.
         from ..hooks import ConfirmAction, get_confirmation
 
-        action = "Overwrite" if dest.exists() else "Write"
+        # The write lands on the resolved target (Converter.convert resolves
+        # `dest`), so name that, not a symlink that points elsewhere.
+        try:
+            target = dest.resolve()
+        except (OSError, RuntimeError):  # symlink loop; convert will report it
+            target = dest
+        action = "Overwrite" if target.exists() else "Write"
+        where = f"{dest} -> {target}" if target != dest else f"{dest}"
         confirm = get_confirmation(
-            preview=f"Convert {src}\n{action} {dest}",
+            preview=f"Convert {src}\n{action} {where}",
             workspace=current_workspace(),
             default_confirm=True,
         )

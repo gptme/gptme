@@ -90,3 +90,47 @@ def test_dry_run_skips_confirmation(tmp_path):
 
     mock_confirm.assert_not_called()
     assert mock_convert.call_args.kwargs.get("dry_run") is True
+
+
+def _confirm_preview(src, dest) -> str:
+    with (
+        patch(
+            "gptme.hooks.get_confirmation",
+            return_value=ConfirmationResult(action=ConfirmAction.SKIP),
+        ) as mock_confirm,
+        patch("gptme.tools.convert.convert_file"),
+    ):
+        convert._execute_convert(
+            None, None, {"input_path": str(src), "output_path": str(dest)}
+        )
+    return mock_confirm.call_args.kwargs["preview"]
+
+
+def test_preview_names_symlink_target(tmp_path):
+    """The write lands on the symlink's target, so the preview must name it."""
+    src = _png(tmp_path)
+    real = tmp_path / "elsewhere" / "important.jpg"
+    real.parent.mkdir()
+    real.write_bytes(b"old")
+    link = tmp_path / "out.jpg"
+    link.symlink_to(real)
+
+    preview = _confirm_preview(src, link)
+
+    assert "Overwrite" in preview
+    assert str(real.resolve()) in preview
+
+
+def test_preview_names_dangling_symlink_target(tmp_path):
+    """A dangling link is a new file at its target, not at the link's name."""
+    src = _png(tmp_path)
+    real = tmp_path / "elsewhere" / "new.jpg"
+    real.parent.mkdir()
+    link = tmp_path / "out.jpg"
+    link.symlink_to(real)
+
+    preview = _confirm_preview(src, link)
+
+    assert "Write" in preview
+    assert "Overwrite" not in preview
+    assert str(real.resolve()) in preview
