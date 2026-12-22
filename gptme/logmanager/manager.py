@@ -60,6 +60,7 @@ from ..tools import ToolUse
 from ..util.content import is_message_command
 from ..util.context import enrich_messages_with_context
 from ..util.conversation_ids import conversation_id_error, validate_conversation_id
+from ..util.env_flag import env_flag
 from ..util.generate_name import display_name_from_id
 from ..util.reduce import (
     _drop_orphaned_tool_pairs,
@@ -3519,7 +3520,7 @@ def prepare_messages(
 
     # Evidence replay: re-inject relevant earlier messages lost to compaction.
     # Enabled with GPTME_EVIDENCE_REPLAY=1. Only activates when logdir is known.
-    if os.environ.get("GPTME_EVIDENCE_REPLAY") and logdir is not None:
+    if env_flag("GPTME_EVIDENCE_REPLAY") and logdir is not None:
         master_logfile = logdir / "conversation.jsonl"
         if master_logfile.exists():
             from ..util.replay import inject_relevant_evidence  # fmt: skip

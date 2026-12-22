@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 from ...llm.retry_abort import bind_thread_generation, release_thread
 from ...message import Message
 from ...prompt_queue import drain_steer_prompts
+from ...util.env_flag import env_flag
 from ...util.workspace import current_workspace
 from .. import (
     clear_tools,
@@ -818,7 +819,7 @@ def _create_subagent_thread(
                 "only agent identity and tools will be included",
                 context_include,
             )
-        include_examples = not bool(os.environ.get("GPTME_NO_EXAMPLES"))
+        include_examples = not env_flag("GPTME_NO_EXAMPLES")
         initial_msgs = list(
             prompt_gptme(False, None, agent_name=None, tools=available_tools)
         ) + list(
@@ -850,7 +851,7 @@ def _create_subagent_thread(
                 "context_mode='fork' but no parent messages were provided; "
                 "falling back to a fresh 'full' context"
             )
-            include_examples = not bool(os.environ.get("GPTME_NO_EXAMPLES"))
+            include_examples = not env_flag("GPTME_NO_EXAMPLES")
             initial_msgs = get_prompt(
                 available_tools,
                 interactive=False,
@@ -863,7 +864,7 @@ def _create_subagent_thread(
         # controls the context set explicitly via context_include instead.
         from ...prompts import prompt_gptme, prompt_tools
 
-        include_examples = not bool(os.environ.get("GPTME_NO_EXAMPLES"))
+        include_examples = not env_flag("GPTME_NO_EXAMPLES")
         initial_msgs = []
 
         # Type narrowing: context_include validated as not None by caller
@@ -886,7 +887,7 @@ def _create_subagent_thread(
             )
     else:  # "full" mode (default)
         # Full context (using profile-filtered tools)
-        include_examples = not bool(os.environ.get("GPTME_NO_EXAMPLES"))
+        include_examples = not env_flag("GPTME_NO_EXAMPLES")
         initial_msgs = get_prompt(
             available_tools,
             tool_format=tool_format,
