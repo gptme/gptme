@@ -124,6 +124,29 @@ class _SkippedAfterInterrupt(Exception):
     """A prefetched eval was not started because the run was interrupted."""
 
 
+class _KeepResultsOnExitInterrupt:
+    """Wrap an executor so Ctrl-C while ``__exit__`` waits for workers is recorded.
+
+    A second Ctrl-C (the cancel banner invites one) lands in the executor's
+    ``shutdown(wait=True)``, outside ``run_evals``' handler. Without this it would
+    skip the collection step and discard every finished result (gptme/gptme#5902).
+    """
+
+    def __init__(self, executor: ProcessPoolExecutor) -> None:
+        self.executor = executor
+        self.interrupted = False
+
+    def __enter__(self) -> ProcessPoolExecutor:
+        return self.executor.__enter__()
+
+    def __exit__(self, *exc_info) -> bool | None:
+        try:
+            return self.executor.__exit__(*exc_info)
+        except KeyboardInterrupt:
+            self.interrupted = True
+            return False
+
+
 # Set in ``run_evals`` and in every worker (via the pool initializer). Workers
 # raise it when their eval is hit by Ctrl-C, and check it before starting one.
 _interrupt_event: "MpEvent | None" = None
@@ -283,9 +306,12 @@ def run_evals(
     model_results: dict[ModelConfig, dict[str, EvalResult]] = defaultdict(dict)
     parallel = min(n_runs, parallel)
     interrupt_event = multiprocessing.Event()
-    with ProcessPoolExecutor(
-        parallel, initializer=_init_worker, initargs=(interrupt_event,)
-    ) as executor:
+    pool_guard = _KeepResultsOnExitInterrupt(
+        ProcessPoolExecutor(
+            parallel, initializer=_init_worker, initargs=(interrupt_event,)
+        )
+    )
+    with pool_guard as executor:
         futures = []
         future_to_model_test: dict[Future, tuple[ModelConfig, EvalSpec, Agent]] = {}
         for config in model_configs:
@@ -428,6 +454,19 @@ def run_evals(
             for future in futures:
                 if future not in completed:
                     future.cancel()
+
+    interrupted = interrupted or pool_guard.interrupted
+    if interrupted:
+        # Ctrl-C reaches every pool worker. An idle one dies, the executor fails
+        # all pending evals with BrokenProcessPool, and ``as_completed`` may have
+        # handed some of them over before the parent saw KeyboardInterrupt. Those
+        # evals never ran, so drop the "error" rows recorded for them.
+        for future in completed:
+            if not future.cancelled() and isinstance(
+                future.exception(), BrokenProcessPool
+            ):
+                config, test, _ = future_to_model_test[future]
+                model_results[config].pop(test["name"], None)
 
     # Record futures left over from a drain timeout now that executor shutdown
     # has waited for running work to finish (or cancelled the queued work).

@@ -17,7 +17,19 @@ from gptme.eval.types import CaseResult, EvalResult, EvalSpec, ModelConfig
 _eval_main_module = importlib.import_module("gptme.eval.main")
 
 
-def test_run_evals_interrupt_keeps_finished_results(tmp_path):
+@pytest.mark.parametrize(
+    ("second_ctrl_c", "broken_consumed"),
+    [
+        (False, False),
+        # A second Ctrl-C lands in the executor's shutdown, outside the handler.
+        (True, False),
+        # as_completed handed over a BrokenProcessPool future before the interrupt.
+        (False, True),
+    ],
+)
+def test_run_evals_interrupt_keeps_finished_results(
+    tmp_path, second_ctrl_c, broken_consumed
+):
     """Ctrl-C mid-run returns the evals that finished (gptme/gptme#5902).
 
     One eval finished, one was running (its worker got the same SIGINT), one
@@ -68,6 +80,8 @@ def test_run_evals_interrupt_keeps_finished_results(tmp_path):
             return self
 
         def __exit__(self, exc_type, exc, tb):
+            if second_ctrl_c:
+                raise KeyboardInterrupt
             return False
 
         def submit(self, fn, test, agent, *args, **kwargs) -> FakeFuture:
@@ -90,6 +104,8 @@ def test_run_evals_interrupt_keeps_finished_results(tmp_path):
 
     def fake_as_completed(futures, timeout):
         yield futures[0]
+        if broken_consumed:
+            yield futures[3]
         raise KeyboardInterrupt
 
     evals: list[EvalSpec] = [
