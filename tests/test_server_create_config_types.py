@@ -74,3 +74,29 @@ def test_create_conversation_rejects_unknown_tool(client: FlaskClient):
         json={"config": {"chat": {"tools": ["shell"]}}},
     )
     assert resp.status_code == 200, resp.get_data(as_text=True)
+
+
+def test_unknown_tool_check_uses_workspace_config(tmp_path, monkeypatch):
+    """Project [plugins] tools must count, and the request's config is restored."""
+    from gptme import tools as tools_mod
+    from gptme.config import ChatConfig, get_config
+    from gptme.server.api_v2_common import _unknown_tool_error
+
+    seen: dict[str, object] = {}
+
+    def fake_toolchain(names, include_mcp=True):
+        chat = get_config().chat
+        assert chat is not None
+        seen.update(names=names, include_mcp=include_mcp, workspace=chat.workspace)
+        return []
+
+    monkeypatch.setattr(tools_mod, "get_toolchain", fake_toolchain)
+    before = get_config()
+    chat_config = ChatConfig(workspace=tmp_path, tools=["plugin_tool", "x/tool.py"])
+    assert _unknown_tool_error(chat_config) is None
+    assert seen == {
+        "names": ["plugin_tool"],
+        "include_mcp": False,
+        "workspace": tmp_path,
+    }
+    assert get_config() is before
