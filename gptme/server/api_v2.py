@@ -124,6 +124,7 @@ from .api_v2_common import (
     _redact_mcp_secret_values,
     _resolve_requested_tools,
     _tools_unset,
+    _unknown_tool_error,
     _validate_branch,
     _validate_conversation_id,
     client_file_hashes,
@@ -2901,6 +2902,9 @@ def api_conversation_put(conversation_id: str):
     request_config.tools = normalized_tools
 
     chat_config = ChatConfig.load_or_create(logdir, request_config)
+    if error := _unknown_tool_error(chat_config):
+        shutil.rmtree(logdir, ignore_errors=True)
+        return error
 
     # Honor the TOOL_FORMAT env/config setting like the CLI does when the
     # request leaves it unset; persisted below so steps use the same format.
@@ -4563,15 +4567,25 @@ def api_conversation_config_patch(conversation_id: str):
                 validate_reasoning_effort(
                     get_model(effective_model), chat_config.reasoning_effort
                 )
-            chat_config.save()
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
         config = Config.from_workspace(workspace=chat_config.workspace)
         config.chat = chat_config
         set_config(config)
 
-        # Initialize tools in this thread
-        init_tools(chat_config.tools)
+        # Initialize tools in this thread before saving: a saved tool that
+        # cannot load (the patch left `tools` alone) refuses the request
+        # without changing it. Sending valid `tools` repairs the conversation.
+        try:
+            init_tools(chat_config.tools)
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
+        except Exception as exc:
+            return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
+        try:
+            chat_config.save()
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
 
         tools = get_tools()
 
