@@ -332,7 +332,9 @@ def _strip_line_continuations(cmd: str) -> str:
     prev = ""  # last character emitted, to spot the start of a comment
     pending: list[tuple[str, bool]] = []  # here-documents awaiting their body
     arith = 0  # open parens inside `$((..))` / `((..))`: `<<` there is a shift
+    escaped = False  # the last emitted char came from a `\x` escape
     while i < n:
+        was_escaped, escaped = escaped, False
         c = cmd[i]
         if arith:
             # Bash reads arithmetic as an expression, not as words: quotes do
@@ -358,6 +360,7 @@ def _strip_line_continuations(cmd: str) -> str:
             if c == "\\" and i + 1 < n:
                 out.append(cmd[i : i + 2])
                 prev = cmd[i + 1]
+                escaped = True
                 i += 2
                 continue
             out.append(c)
@@ -365,7 +368,11 @@ def _strip_line_continuations(cmd: str) -> str:
                 quote = None
             prev = c
             i += 1
-        elif quote is None and c == "#" and (i == 0 or prev in _WORD_BREAK):
+        elif (
+            quote is None
+            and c == "#"
+            and (i == 0 or (prev in _WORD_BREAK and not was_escaped))
+        ):
             # A comment runs to the end of the line; bash does not splice it.
             end = cmd.find("\n", i)
             if end == -1:
@@ -422,6 +429,7 @@ def _strip_line_continuations(cmd: str) -> str:
                 continue
             out.append(cmd[i : i + 2])
             prev = cmd[i + 1]
+            escaped = True
             i += 2
         elif c == "$" and quote is None and cmd[i + 1 : i + 2] == "'":
             out.append("$'")

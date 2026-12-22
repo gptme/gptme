@@ -306,6 +306,9 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         # `<<` inside an arithmetic expansion is a shift, not a here-document
         "echo $((1 << 2)); kill 3",
         "((1 << 2))\nkill 3",
+        # an escaped space keeps `#` mid-word, so it is not a comment and the
+        # spliced line stays part of the same command
+        "echo foo\\ # bar \\\nkill 2",
     ],
 )
 def test_other_kill_commands_run(script):
