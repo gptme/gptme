@@ -107,6 +107,10 @@ _HINT_UNPARSED = (
     "that spans several lines: only a one-line inline program is accepted. Write "
     "a longer program to a file and pipe into that (`... | python3 script.py`)."
 )
+_HINT_REPL = (
+    "The option `{}` opens a REPL that reads and runs the piped text after the "
+    "inline program. Drop the option."
+)
 _HINT_UNKNOWN_OPTION = (
     "The option `{}` is not one this check recognises, so it cannot rule out "
     "that the pipe is the program. Drop the option if it is not needed."
@@ -136,6 +140,11 @@ class _InterpreterArgs:
     inline_long: frozenset[str] = frozenset()
     value_long: frozenset[str] = frozenset()
     flags_long: frozenset[str] = frozenset({"--help", "--version"})
+    # Options that read and run stdin even after the inline program, and that
+    # the interpreter still parses after it (node's REPL flag). Python's `-i`
+    # is only an option before `-c`/`-m`, so it is unknown there instead.
+    repl: str = ""
+    repl_long: frozenset[str] = frozenset()
 
 
 _INTERPRETER_ARGS = {
@@ -171,6 +180,8 @@ _INTERPRETER_ARGS = {
         digits="",
         # no `i`: `-i` (REPL) reads and runs stdin after `-e`
         flags="hvc",
+        repl="i",
+        repl_long=frozenset({"--interactive"}),
         inline_long=frozenset({"--eval", "--print"}),
         value_long=frozenset(
             {"--require", "--import", "--input-type", "--loader", "--conditions"}
@@ -235,6 +246,24 @@ def _interpreter_args(rest: str) -> list[str] | None:
     return args
 
 
+def _inline_program_problem(spec: _InterpreterArgs, rest: list[str]) -> str | None:
+    """The inline program is the program, unless a later option (still parsed
+    after it) makes the interpreter read stdin as well."""
+    for arg in rest:
+        if arg == "--":
+            break
+        name = arg.partition("=")[0]
+        if name in spec.repl_long:
+            return _HINT_REPL.format(name)
+        if (
+            spec.repl
+            and re.fullmatch(r"-[A-Za-z]+", arg)
+            and set(arg[1:]) & set(spec.repl)
+        ):
+            return _HINT_REPL.format(arg)
+    return None
+
+
 def _is_plain_path(arg: str) -> bool:
     """Not stdin and not something the shell expands (an empty variable or a
     glob matching nothing would leave the interpreter reading stdin)."""
@@ -265,7 +294,7 @@ def _interpreter_pipe_problem(interp: str, rest: str) -> str | None:
         if arg.startswith("--"):
             name, eq, _ = arg.partition("=")
             if name in spec.inline_long:
-                return None
+                return _inline_program_problem(spec, args[i:])
             if name in spec.value_long:
                 i += 0 if eq else 1
             elif name not in spec.flags_long:
@@ -278,7 +307,7 @@ def _interpreter_pipe_problem(interp: str, rest: str) -> str | None:
                 flag = cluster[j]
                 j += 1
                 if flag in spec.inline:
-                    return None
+                    return _inline_program_problem(spec, args[i:])
                 if flag in spec.value:
                     i += 0 if j < len(cluster) else 1
                     break
