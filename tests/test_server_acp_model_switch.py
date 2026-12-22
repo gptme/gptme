@@ -70,6 +70,7 @@ def test_acp_step_model_switch_reaches_the_agent(monkeypatch, client):
     conv = _make_v2_conversation(client)
     cid, sid = conv["conversation_id"], conv["session_id"]
     session = SessionManager.get_session(sid)
+    assert session is not None
 
     def step(content: str, model: str) -> None:
         before = len([e for e in session.events if e["type"] == "step_complete"])
@@ -104,6 +105,7 @@ def test_acp_step_model_switch_reaches_the_agent(monkeypatch, client):
     # The switch was accepted and saved: config says gpt-4o, runtime says gpt-4o.
     cfg = client.get(f"/api/v2/conversations/{cid}/config").get_json()
     assert cfg["chat"]["model"] == "openai/gpt-4o"
+    assert session.acp_runtime is not None
     assert session.acp_runtime.model == "openai/gpt-4o"
 
     # ...but the ACP agent only ever heard about the first model.
