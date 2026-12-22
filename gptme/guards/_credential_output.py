@@ -5,6 +5,7 @@ arbitrary programs and expansion obfuscation can bypass it. Parse command
 positions so quoted documentation and ordinary heredoc data are not commands.
 """
 
+import fnmatch
 import posixpath
 import re
 import shlex
@@ -1001,12 +1002,15 @@ def _enables_xtrace(option: str, sign: str) -> bool:
 
 def _is_stdin_operand(word: str) -> bool:
     """True when a script operand is, or could expand to, stdin."""
-    if (
-        not word.startswith("$")
-        and _DYNAMIC_PATH.search(word)
-        and posixpath.normpath("/" + word.lstrip("/")).startswith(("/dev/", "/proc/"))
-    ):
-        return True  # `/dev/std?n`, and its relative spelling `../dev/std?n`
+    if word.startswith(("/dev/", "/proc/")) and _DYNAMIC_PATH.search(word):
+        return True
+    if not word.startswith("$") and _DYNAMIC_PATH.search(word):
+        # A glob may expand to stdin from the real cwd: `../dev/std?n`,
+        # `../d?v/stdin`, `../{dev,x}/stdin`. A glob that cannot match a stdin
+        # path (`dev/*.sh`) stays a script file.
+        pattern = re.sub(r"\{[^}]*\}", "*", posixpath.normpath("/" + word.lstrip("/")))
+        if any(fnmatch.fnmatchcase(path, pattern) for path in _STDIN_PATHS):
+            return True
     # shlex preserves the `$` in ANSI-C quoted operands (`$'/dev/stdin'`).
     # Conservatively recognize that spelling too; do not evaluate expansions.
     if word.startswith("$") and "\\" in word:

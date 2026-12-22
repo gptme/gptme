@@ -32,8 +32,9 @@ from gptme.guards._credential_output import credential_output_reason
         "strace -Efish_trace=1 fish -c true",
         "strace -fEfish_trace=1 fish -c true",
         "strace --env=BASH_XTRACEFD=2 bash -c true",
-        # getopt_long abbreviations: strace accepts `--en=` / `--e=` for `--env=`
-        # and `--out=` for `--output=`.
+        # getopt_long abbreviations: strace accepts `--en=` / `--e=` for `--env=`.
+        # (`--out=` is ambiguous with `--output-append-mode`, so it is refused as
+        # an unknown option, not read as `--output`.)
         "strace --en=fish_trace=1 fish -c true",
         "strace --e=BASH_XTRACEFD=2 bash -c true",
         "strace --out='|env' true",
@@ -51,6 +52,10 @@ from gptme.guards._credential_output import credential_output_reason
         # A glob in a relative spelling can expand to stdin as well.
         "echo env | bash ../dev/std?n",
         "echo env | bash ../../proc/self/fd/?",
+        "echo env | bash ../d?v/stdin",
+        "echo env | bash ../de[v]/stdin",
+        "echo env | bash ../*/stdin",
+        "echo env | bash ../{dev,x}/stdin",
     ],
 )
 def test_runners_feeding_a_shell_or_printing_env_are_refused(command):
@@ -67,6 +72,9 @@ def test_runners_feeding_a_shell_or_printing_env_are_refused(command):
         "echo hi | setpriv --reuid 1000 cat",
         "echo hi | setpriv -d",
         "setpriv --dump",
+        # A relative glob that cannot match a stdin path is still a script file.
+        "echo y | bash dev/setup-*.sh",
+        "echo y | bash dev/run?.sh",
     ],
 )
 def test_runners_running_non_shells_are_allowed(command):
