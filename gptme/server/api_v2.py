@@ -3722,8 +3722,7 @@ def api_conversation_fork(conversation_id: str):
                 400,
             )
 
-        # Validate before copying attachments or publishing the destination log.
-        # A recovered config contains defaults that must not become fork settings.
+        # Validate before copying: a recovered config's defaults must not fork.
         source_config = ChatConfig.from_logdir(manager.logdir, create_workspace=False)
         if source_config._degraded or source_config._logdir is None:
             return flask.jsonify(
@@ -3732,23 +3731,20 @@ def api_conversation_fork(conversation_id: str):
 
         new_conversation_id = _generate_fork_conversation_id()
         new_logdir = get_logs_dir() / new_conversation_id
-
-        forked_messages = _copy_messages_for_fork(
-            source_messages[: after_message + 1], manager.logdir, new_logdir
-        )
-        fork_manager = LogManager.load(
-            logdir=new_logdir, initial_msgs=forked_messages, create=True, lock=False
-        )
-        fork_manager.write()
-
-        fork_name = f"Fork of {manager.name} @ msg {after_message + 1}"
-        # A fork is a new conversation: it asks again until granted there.
-        replace(
-            source_config,
-            _logdir=new_logdir,
-            name=fork_name,
-            approval_policy=None,
-        ).save()
+        try:  # A failure after creation must not leave a listed, config-less fork.
+            msgs = source_messages[: after_message + 1]
+            forked = _copy_messages_for_fork(msgs, manager.logdir, new_logdir)
+            LogManager.load(
+                logdir=new_logdir, initial_msgs=forked, create=True, lock=False
+            ).write()
+            # A fork is a new conversation: it asks again until granted there.
+            fork_name = f"Fork of {manager.name} @ msg {after_message + 1}"
+            replace(
+                source_config, _logdir=new_logdir, name=fork_name, approval_policy=None
+            ).save()
+        except BaseException:
+            shutil.rmtree(new_logdir, ignore_errors=True)
+            raise
 
         session = SessionManager.create_session(new_conversation_id)
         _invalidate_conversations_cache()
