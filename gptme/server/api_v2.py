@@ -3856,11 +3856,12 @@ def api_conversation_delete(conversation_id: str):
 
         # Evict before releasing the lock. If this runs after the lock
         # drops, a recreate of the same id can bind a new window that this
-        # delayed end_session then deletes.
+        # delayed end_session then deletes. Session removal looks sessions up
+        # by id at call time, so it would also take the recreated session.
+        # Lock order is conversation_lock then step_lock, as elsewhere.
         SessionManager.clear_pending_continuations(conversation_id)
         CostTracker.end_session(cost_session_id)
-
-    SessionManager.remove_all_sessions_for_conversation(conversation_id)
+        SessionManager.remove_all_sessions_for_conversation(conversation_id)
 
     _invalidate_conversations_cache()
     return flask.jsonify({"status": "ok"})
