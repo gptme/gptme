@@ -674,6 +674,19 @@ def test_pushd_popd_return_to_the_previous_directory():
     )
 
 
+def test_popd_that_may_be_skipped_keeps_the_current_directory():
+    # `false && popd` skips the popd, so the shell stays in the pushd target.
+    assert (
+        detect(f"pushd {SHARED} && true; false && popd; git reset --hard", cwd=OTHER)
+        is not None
+    )
+    assert (
+        detect(f"pushd {SHARED} && true; false || popd; git reset --hard", cwd=OTHER)
+        is not None
+    )
+    assert detect(f"pushd {SHARED}; popd; git reset --hard", cwd=OTHER) is None
+
+
 def test_commit_dash_s_does_not_swallow_the_next_option():
     assert detect("git commit -S -a -m wip", cwd=SHARED) is not None
     assert detect("git commit -S --all -m x", cwd=SHARED) is not None
@@ -1031,6 +1044,8 @@ def test_wrapper_chdir_value_ending_in_git_is_followed():
         "unset GIT_DIR; git reset --hard",
         "unset -v GIT_DIR && git reset --hard",
         "export -n GIT_DIR; git reset --hard",
+        'unset "$name"; git reset --hard',
+        'unset -v "$a" "$b" && git reset --hard',
     ],
 )
 def test_removed_repo_variables_no_longer_select_the_repository(command):
@@ -1046,6 +1061,15 @@ def test_removed_repo_variables_no_longer_select_the_repository(command):
         broad_staging=lambda p: False,
     )
     assert found, command
+
+
+def test_unset_of_a_variable_name_after_a_literal_export_fails_closed():
+    # "$a"/"$b" may hold GIT_DIR/GIT_WORK_TREE: bash would drop the export and
+    # reset the shared checkout the command started in.
+    exported = f"export GIT_DIR={OTHER}/.git GIT_WORK_TREE={OTHER}; "
+    assert detect(exported + 'unset "$a" "$b"; git reset --hard') is not None
+    assert detect(exported + "unset GIT_DIR GIT_WORK_TREE; git reset --hard")
+    assert detect(exported + "git reset --hard") is None
 
 
 def test_inherited_repo_variable_still_applies_when_not_removed():
@@ -1189,7 +1213,17 @@ def test_partial_wildcard_pathspec_is_not_whole_tree():
 
 
 @pytest.mark.parametrize(
-    "ref", ["stash", "refs/stash", "refs/stash@{0}", "stash@{1}", "2"]
+    "ref",
+    [
+        "stash",
+        "refs/stash",
+        "refs/stash@{0}",
+        "stash@{1}",
+        "2",
+        "stash^0",
+        "refs/stash~0",
+        "'stash@{1}^{commit}'",
+    ],
 )
 def test_symbolic_stash_stack_refs_are_stack_writes(ref):
     assert detect(f"git stash apply {ref}", OTHER, worktrees=True) is not None

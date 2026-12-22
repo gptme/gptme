@@ -686,13 +686,10 @@ def _classify(
             # A specific object is fine; no ref, stash@{n} or n is an index
             # into the stack a sibling worktree can shift.
             ref = refs[0] if refs else ""
-            stack_ref = ref.removeprefix("refs/")
-            if (
-                ref
-                and stack_ref != "stash"
-                and not stack_ref.startswith("stash@")
-                and not ref.isdigit()
-            ):
+            # `stash^0`, `refs/stash~0`, `stash@{1}^{commit}` still resolve
+            # through the shared refs/stash: judge the ref before any suffix.
+            stack_ref = re.split(r"[~^@:]", ref.removeprefix("refs/"), maxsplit=1)[0]
+            if ref and stack_ref != "stash" and not ref.isdigit():
                 return None, False
         return "git stash", True
     if sub == "reset":
@@ -850,9 +847,9 @@ def _export_repo_unverifiable(argv: list[str]) -> bool:
 
     Name-only ``export GIT_DIR`` would need prior shell assignments.
     Unresolvable values (``$VAR``, backticks) cannot be followed.
-    ``export "$X"`` could be exporting GIT_DIR.
+    ``export "$X"`` / ``unset "$X"`` could name GIT_DIR.
     """
-    remove = "-n" in argv[1:]
+    remove = argv[0] == "unset" or "-n" in argv[1:]
     for word in argv[1:]:
         if word.startswith("-"):
             continue
@@ -1018,7 +1015,7 @@ def detect(
                 conditional
                 or in_pipeline
                 or backgrounded
-                or (argv[0] == "export" and _export_repo_unverifiable(argv))
+                or _export_repo_unverifiable(argv)
             ):
                 unverifiable = True
             else:
@@ -1048,7 +1045,15 @@ def detect(
                 else:
                     dirs = list(dict.fromkeys(new + dirs))
             elif word == "popd":
-                dirs = dir_stack.pop() if dir_stack else dirs + [UNKNOWN_DIR]
+                popped = dir_stack.pop() if dir_stack else dirs + [UNKNOWN_DIR]
+                # Like cd: a popd that may be skipped keeps the current dirs.
+                if not conditional:
+                    dirs = popped
+                elif separator == "&&" and not skipped_cd:
+                    fallback = list(dict.fromkeys(fallback + dirs))
+                    dirs = popped
+                else:
+                    dirs = list(dict.fromkeys(popped + dirs))
             elif os.path.basename(word) == "git":
                 here = dirs
                 for chdir in chdirs:
