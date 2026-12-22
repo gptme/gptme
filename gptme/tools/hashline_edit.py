@@ -382,10 +382,24 @@ def _scan_line(line: str, open_quote: str | None = None) -> tuple[int, str | Non
 
 _RE_C_NOISE = re.compile(
     r"\"(?:\\.|[^\"\\])*\""  # double-quoted string
-    r"|'(?:\\.|[^'\\])'"  # char literal (not a Rust lifetime)
     r"|//.*"  # line comment
     r"|/\*.*?\*/"  # single-line block comment
 )
+_RE_C_SINGLE_QUOTED = re.compile(r"'(?:\\.|[^'\\])*'")
+
+
+def _strip_c_noise(line: str) -> str:
+    """Drop strings and comments from *line*, read as C-style code.
+
+    Single-quoted spans are dropped only when the line has an even number of
+    unescaped ``'``: a JS string such as ``'done)'`` pairs up, while Rust
+    lifetimes (``fn f<'a>(x: &'a str)``) usually leave an odd count or sit in a
+    header that never reaches this helper.
+    """
+    text = _RE_C_NOISE.sub("", line)
+    if len(re.findall(r"(?<!\\)'", text)) % 2 == 0:
+        text = _RE_C_SINGLE_QUOTED.sub("", text)
+    return text
 
 
 def _c_bracket_delta(line: str) -> int:
@@ -396,8 +410,17 @@ def _c_bracket_delta(line: str) -> int:
     Unlike :func:`_scan_line` this never carries state across lines; it is only
     used to tell a genuine closing brace from a miscounted one.
     """
-    text = _RE_C_NOISE.sub("", line)
+    text = _strip_c_noise(line)
     return sum(text.count(c) for c in "([{") - sum(text.count(c) for c in ")]}")
+
+
+def _closes_brace(line: str) -> bool:
+    """True when *line* has a real ``}`` and closes more brackets than it opens.
+
+    A bare ``)`` line (a Rust ``) -> &'a str`` header continuation) lowers the
+    count too, but it closes no brace and must not end the header.
+    """
+    return "}" in _strip_c_noise(line) and _c_bracket_delta(line) < 0
 
 
 def _resolve_block_end(file_lines: list[str], start: int) -> int:
@@ -450,7 +473,7 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             # verbatim, indentation carries no meaning here.
             delta, open_quote = _scan_line(line, open_quote)
             bracket_depth += delta
-            if bracket_depth <= 0 and open_quote is None and _c_bracket_delta(line) < 0:
+            if bracket_depth <= 0 and open_quote is None and _closes_brace(line):
                 scan_closed_header = True
             end = i + 1
             i += 1
