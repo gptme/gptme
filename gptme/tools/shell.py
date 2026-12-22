@@ -2988,9 +2988,13 @@ def _session_end_shell_cleanup(
         reset_background_jobs(conversation_id, all_conversations=False)
         # The remote executor is long-lived: without this, every conversation
         # that ran shell or Python leaves a bash and a Jupyter kernel behind.
-        from .remote_executor import release_remote_session
+        # Server cleanup is serialized with reconnects by SessionManager
+        # (_evict_idle_conversation_state); a delayed SESSION_END hook must not
+        # close a replacement session's shell.
+        if not kwargs.get("server_managed"):
+            from .remote_executor import release_remote_session
 
-        release_remote_session(conversation_id)
+            release_remote_session(conversation_id)
 
     yield from ()
 
@@ -3478,12 +3482,16 @@ def _execute_shell_remote(
     from .remote_executor import RemoteExecutorError, current_session_id
 
     session = current_session_id()
+    workspace = Path(current_workspace())
     # The persistent shell lives in the executor, so the last cwd it reported
     # is where this command will run (it follows the model's `cd`s).
-    cwd = Path(remote.session_cwd(session, str(current_workspace())))
+    cwd = Path(remote.session_cwd(session, str(workspace)))
     allowlisted = is_allowlisted(cmd, cwd=cwd)
     try:
-        res = remote.run_shell(session, str(cwd), cmd, timeout)
+        # The request cwd only seeds a *new* executor shell. It must stay the
+        # workspace: sending the live cwd made any `cd` outside the executor's
+        # workspace root fail every later request, with no way back.
+        res = remote.run_shell(session, str(workspace), cmd, timeout)
     except RemoteExecutorError as exc:
         yield Message(
             "system",
@@ -3491,6 +3499,25 @@ def _execute_shell_remote(
             metadata={"tool_status": "failed"},
         )
         return
+    except KeyboardInterrupt:
+        # Closing the connection cancels the command in the executor. Report
+        # the interrupt like the local path, then let it abort the turn.
+        yield Message(
+            "system",
+            _format_shell_output(
+                cmd,
+                "",
+                "",
+                None,
+                True,
+                allowlisted,
+                False,
+                timeout_value=timeout,
+                logdir=logdir,
+            ),
+            metadata={"tool_status": "failed"},
+        )
+        raise
     returncode = res.returncode
     timed_out = returncode == -124
     byte_cap_exceeded = returncode == -125

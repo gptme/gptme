@@ -756,10 +756,12 @@ def _session_end_ipython_cleanup(
     # SESSION_END hook must not clear a replacement session's live namespace.
     if manager.logdir and not kwargs.get("server_managed"):
         reset_conversation_ipython(manager.logdir.name)
-    if manager.logdir:
+    if manager.logdir and not kwargs.get("server_managed"):
         # SESSION_END only fires for a conversation's last session, so this
         # never drops state a live session still needs. The executor keeps a
-        # kernel per conversation otherwise.
+        # kernel per conversation otherwise. Server-managed cleanup runs in
+        # SessionManager._evict_idle_conversation_state instead, after its
+        # liveness re-check, so a delayed hook cannot close a replacement.
         from .remote_executor import release_remote_session
 
         release_remote_session(manager.logdir.name)

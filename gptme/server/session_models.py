@@ -1410,6 +1410,13 @@ class SessionManager:
             backend = detach_backend(conversation_id)
             shell = detach_conversation_ipython(conversation_id)
 
+        # Release the remote executor's shell and kernel for this conversation.
+        # This is the guarded path: the liveness re-check above already ran, so
+        # a replacement session cannot lose its state to a delayed hook.
+        from ..tools.remote_executor import release_remote_session
+
+        release_remote_session(conversation_id)
+
         # Closing IPython can join a history writer. Keep that outside _lock,
         # and close only the detached object, never a reconnect's replacement.
         if shell is not None:

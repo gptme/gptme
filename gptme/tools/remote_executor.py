@@ -26,6 +26,7 @@ injection that uses the tools legitimately, and it does not help if the server
 process itself is compromised. See ``docs/remote-tool-executor.rst``.
 """
 
+import atexit
 import base64
 import json
 import logging
@@ -36,6 +37,7 @@ import socketserver
 import struct
 import sys
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,6 +51,10 @@ MAX_FRAME_BYTES = 64 * 1024 * 1024
 # executor, so the executor's timeout normally reports first.
 CLIENT_GRACE_SECONDS = 30.0
 _CONNECT_TIMEOUT = 10.0
+# Socket reads poll in short slices so a thread blocked on a silent remote
+# command returns to Python bytecode regularly; an interrupt raised into that
+# thread from another (the TUI's Ctrl+C) only lands between slices.
+_POLL_SECONDS = 0.25
 
 
 class RemoteExecutorError(RuntimeError):
@@ -60,10 +66,18 @@ class RemoteExecutorError(RuntimeError):
 # ---------------------------------------------------------------------------
 
 
-def _recv_exact(sock: socket.socket, n: int) -> bytes:
+def _recv_exact(sock: socket.socket, n: int, deadline: float | None = None) -> bytes:
     buf = bytearray()
     while len(buf) < n:
-        chunk = sock.recv(n - len(buf))
+        try:
+            chunk = sock.recv(n - len(buf))
+        except TimeoutError:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise
+            # A poll slice expired with no data: keep looping so this thread
+            # executes bytecode and can be interrupted while the remote command
+            # is still silent.
+            continue
         if not chunk:
             raise ConnectionError("connection closed mid-frame")
         buf.extend(chunk)
@@ -77,11 +91,11 @@ def send_frame(sock: socket.socket, obj: dict[str, Any]) -> None:
     sock.sendall(struct.pack(">I", len(data)) + data)
 
 
-def recv_frame(sock: socket.socket) -> dict[str, Any]:
-    (length,) = struct.unpack(">I", _recv_exact(sock, 4))
+def recv_frame(sock: socket.socket, deadline: float | None = None) -> dict[str, Any]:
+    (length,) = struct.unpack(">I", _recv_exact(sock, 4, deadline))
     if length > MAX_FRAME_BYTES:
         raise RemoteExecutorError(f"frame too large ({length} bytes)")
-    obj = json.loads(_recv_exact(sock, length).decode("utf-8"))
+    obj = json.loads(_recv_exact(sock, length, deadline).decode("utf-8"))
     if not isinstance(obj, dict):
         raise RemoteExecutorError("frame is not a JSON object")
     return obj
@@ -153,10 +167,17 @@ class RemoteExecutor:
                 raise RemoteExecutorError(
                     f"cannot reach tool executor at {self.socket_path}: {exc}"
                 ) from exc
-            sock.settimeout(None if timeout is None else timeout + CLIENT_GRACE_SECONDS)
+            deadline = (
+                None
+                if timeout is None
+                else time.monotonic() + timeout + CLIENT_GRACE_SECONDS
+            )
+            # Poll in slices rather than one blocking recv: a Ctrl+C raised into
+            # this thread only lands while it is executing Python.
+            sock.settimeout(_POLL_SECONDS)
             try:
                 send_frame(sock, request)
-                response = recv_frame(sock)
+                response = recv_frame(sock, deadline=deadline)
             except TimeoutError as exc:
                 raise RemoteExecutorError(
                     "tool executor did not respond in time"
@@ -252,10 +273,38 @@ def get_remote_executor() -> RemoteExecutor | None:
         return client
 
 
+_fallback_session_id: str | None = None
+_fallback_session_lock = threading.Lock()
+
+
+def _process_session_id() -> str:
+    """Per-process executor session key for a session with no conversation.
+
+    Two CLI processes must never share one executor shell: sharing the old
+    ``"default"`` key meant the second process ran its commands in the first
+    process's shell and ``cd``s, and neither could release it safely.
+    """
+    global _fallback_session_id
+    with _fallback_session_lock:
+        if _fallback_session_id is None:
+            _fallback_session_id = f"cli-{os.getpid()}"
+            atexit.register(release_remote_session, _fallback_session_id)
+        return _fallback_session_id
+
+
 def current_session_id() -> str:
     from .shell_background import _current_conversation_id
 
-    return _current_conversation_id() or "default"
+    if conversation_id := _current_conversation_id():
+        return conversation_id
+    from ..logmanager import LogManager
+
+    manager = LogManager.get_current_log()
+    logdir = getattr(manager, "logdir", None)
+    if logdir is not None:
+        # The same name the SESSION_END hooks release, so the state is freed.
+        return Path(logdir).name
+    return _process_session_id()
 
 
 def release_remote_session(session: str) -> None:
@@ -307,6 +356,17 @@ class _Sessions:
                 shell = ShellSession(cwd=cwd, skip_os_chdir=True)
                 self._shells[session] = shell
             return shell
+
+    def shell_cwd(self, session: str) -> str | None:
+        """The live cwd of *session*'s shell, or None if it has none yet."""
+        with self._lock:
+            shell = self._shells.get(session)
+        if shell is None or getattr(shell, "_closed", False):
+            return None
+        try:
+            return str(shell.get_cwd())
+        except Exception:
+            return None
 
     def kernel(self, session: str) -> Any:
         from .python_kernel import KernelBackend
@@ -361,7 +421,8 @@ def _client_gone(conn: socket.socket) -> bool:
         if not readable:
             return False
         return conn.recv(1, socket.MSG_PEEK) == b""
-    except OSError:
+    except (OSError, ValueError):
+        # A socket closed under us reports OSError or ValueError (closed fd).
         return True
 
 
@@ -414,6 +475,19 @@ class _Executor:
                 raise ValueError(f"cwd {cwd} is outside executor workspace root")
         return cwd
 
+    def _request_cwd(self, session: str, op: Any, cwd: str) -> str:
+        """Validate the cwd this request will really use.
+
+        A ``cd`` inside the executor shell is not confined to the workspace
+        root (it is a seed check, not a sandbox). For an existing shell the
+        request cwd is only that seed and the shell's live directory wins, so
+        validating it here would lock the session out of every later call after
+        ``cd /tmp``. Python runs in the request cwd, so it is always checked.
+        """
+        if op == "shell" and (live := self.sessions.shell_cwd(session)) is not None:
+            return live
+        return self._check_cwd(cwd)
+
     def handle(self, conn: socket.socket, req: dict[str, Any]) -> dict[str, Any] | None:
         op = req.get("op")
         if op == "ping":
@@ -421,14 +495,25 @@ class _Executor:
         session = str(req.get("session") or "default")
         if op == "close_session":
             # No cwd: releasing a session must work even from a directory the
-            # workspace root no longer accepts.
-            self.sessions.close_session(session)
+            # workspace root no longer accepts. Take the session lock so an old
+            # close request cannot tear down a replacement that is running work.
+            lock = self.sessions.session_lock(session)
+            if not lock.acquire(blocking=False):
+                return {"ok": False, "error": "session is busy; not closed"}
+            try:
+                self.sessions.close_session(session)
+            finally:
+                lock.release()
             return {"ok": True}
-        cwd = self._check_cwd(str(req.get("cwd", "")))
+        cwd = self._request_cwd(session, op, str(req.get("cwd", "")))
         timeout = req.get("timeout")
         timeout = float(timeout) if timeout is not None else None
         # One call at a time per session, like a local conversation.
         with self.sessions.session_lock(session):
+            if _client_gone(conn):
+                # The client interrupted while this request waited for the
+                # lock; running it now would execute a cancelled command.
+                return None
             if op == "shell":
                 return self._shell(conn, session, cwd, str(req["command"]), timeout)
             if op == "python":
@@ -530,10 +615,18 @@ class _Handler(socketserver.BaseRequestHandler):
             return
         try:
             send_frame(conn, response)
-        except (OSError, RemoteExecutorError):
-            # The client is gone, or the response exceeded MAX_FRAME_BYTES.
-            # Nothing can be reported on this connection either way.
-            pass
+        except RemoteExecutorError as exc:
+            # The response exceeded MAX_FRAME_BYTES. Report the truncation in a
+            # small frame rather than dropping the connection: a silent close
+            # lost the result with no explanation on the client side.
+            try:
+                send_frame(
+                    conn, {"ok": False, "error": f"executor response too large: {exc}"}
+                )
+            except (OSError, RemoteExecutorError):
+                pass
+        except OSError:
+            pass  # The client is gone.
 
 
 class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):

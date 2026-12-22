@@ -5,6 +5,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -352,16 +353,17 @@ def test_handler_serves_one_request(tmp_path):
         b.close()
 
 
-def test_handler_swallows_an_oversized_response(tmp_path, monkeypatch):
-    """A response over MAX_FRAME_BYTES must not escape the handler."""
+def test_handler_reports_an_oversized_response(tmp_path, monkeypatch):
+    """A response over MAX_FRAME_BYTES is reported, not silently dropped."""
     from types import SimpleNamespace
 
     import gptme.tools.remote_executor as remote_executor
 
     ex = remote_executor._Executor(tmp_path)
-    # The request fits under the cap; only the response exceeds it.
-    monkeypatch.setattr(ex, "handle", lambda conn, req: {"ok": True, "out": "x" * 256})
-    monkeypatch.setattr(remote_executor, "MAX_FRAME_BYTES", 64)
+    # The request and the truncation report fit under the cap; only the real
+    # response exceeds it.
+    monkeypatch.setattr(ex, "handle", lambda conn, req: {"ok": True, "out": "x" * 4096})
+    monkeypatch.setattr(remote_executor, "MAX_FRAME_BYTES", 256)
     a, b = socket.socketpair()
     try:
         send_frame(b, {"op": "ping"})
@@ -370,11 +372,174 @@ def test_handler_swallows_an_oversized_response(tmp_path, monkeypatch):
         handler.server = SimpleNamespace(executor=ex)  # type: ignore[assignment]
         handler.handle()  # must not raise
         b.settimeout(0.5)
-        with pytest.raises(socket.timeout):
-            b.recv(4)
+        response = recv_frame(b)
+        assert response["ok"] is False
+        assert "too large" in response["error"]
     finally:
         a.close()
         b.close()
+
+
+def test_shell_request_cwd_outside_root_does_not_lock_the_session(tmp_path):
+    """After a `cd` outside the root, later requests still run in the shell."""
+    from gptme.tools.remote_executor import _Executor
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    ex = _Executor(ws)
+    a, b = socket.socketpair()
+    try:
+        first = ex.handle(
+            a,
+            {
+                "op": "shell",
+                "session": "s",
+                "cwd": str(ws),
+                "command": "cd /tmp && pwd",
+            },
+        )
+        assert first is not None and first["ok"] is True
+        # A request whose cwd is outside the configured root: the shell's live
+        # cwd wins, so the call must not be rejected.
+        second = ex.handle(
+            a, {"op": "shell", "session": "s", "cwd": "/", "command": "pwd"}
+        )
+        assert second is not None and second["ok"] is True
+        assert second["stdout"].strip() == "/tmp"
+    finally:
+        ex.sessions.close_all()
+        a.close()
+        b.close()
+
+
+def test_close_session_skips_a_busy_session(tmp_path):
+    from gptme.tools.remote_executor import _Executor
+
+    ex = _Executor(tmp_path)
+    a, b = socket.socketpair()
+    try:
+        lock = ex.sessions.session_lock("s")
+        assert lock.acquire(blocking=False)
+        try:
+            result = ex.handle(a, {"op": "close_session", "session": "s"})
+        finally:
+            lock.release()
+        assert result == {"ok": False, "error": "session is busy; not closed"}
+    finally:
+        a.close()
+        b.close()
+
+
+def test_handle_drops_a_request_whose_client_disconnected(tmp_path):
+    from gptme.tools.remote_executor import _Executor
+
+    ex = _Executor(tmp_path)
+    a, b = socket.socketpair()
+    try:
+        b.close()
+        # The client interrupted while the request waited for the session lock.
+        assert (
+            ex.handle(
+                a,
+                {
+                    "op": "shell",
+                    "session": "s",
+                    "cwd": str(tmp_path),
+                    "command": "true",
+                },
+            )
+            is None
+        )
+    finally:
+        ex.sessions.close_all()
+        a.close()
+        b.close()
+
+
+def test_current_session_id_is_per_process_without_a_conversation(monkeypatch):
+    import gptme.tools.remote_executor as remote_executor
+    from gptme.logmanager import LogManager
+    from gptme.tools import shell_background
+
+    monkeypatch.setattr(remote_executor, "_fallback_session_id", None)
+    monkeypatch.setattr(shell_background, "_current_conversation_id", lambda: None)
+    monkeypatch.setattr(LogManager, "get_current_log", classmethod(lambda cls: None))
+
+    session_id = remote_executor.current_session_id()
+    assert session_id == f"cli-{os.getpid()}"
+    # Stable for the process, so its shell is reused, and never the shared
+    # "default" key two CLI processes used to collide on.
+    assert remote_executor.current_session_id() == session_id
+
+
+def test_recv_frame_deadline_while_the_socket_is_silent():
+    a, b = socket.socketpair()
+    try:
+        a.settimeout(0.05)
+        start = time.monotonic()
+        with pytest.raises(TimeoutError):
+            recv_frame(a, deadline=start + 0.3)
+        assert time.monotonic() - start < 5
+    finally:
+        a.close()
+        b.close()
+
+
+def test_shell_tool_sends_the_workspace_cwd_not_the_live_cwd(monkeypatch, tmp_path):
+    """The request cwd only seeds a new shell; a remote `cd` must not be sent."""
+    from types import SimpleNamespace
+
+    import gptme.tools.remote_executor as remote_executor
+    from gptme.tools import shell as shell_mod
+    from gptme.util import workspace as workspace_mod
+
+    captured: list[str] = []
+
+    class FakeRemote:
+        def session_cwd(self, session: str, default: str) -> str:
+            return "/tmp/somewhere-else"
+
+        def run_shell(self, session, cwd, cmd, timeout):  # type: ignore[no-untyped-def]
+            captured.append(cwd)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(workspace_mod, "current_workspace", lambda: tmp_path)
+    monkeypatch.setattr(remote_executor, "current_session_id", lambda: "s")
+    monkeypatch.setattr(shell_mod, "is_allowlisted", lambda cmd, cwd=None: False)
+
+    messages = list(
+        shell_mod._execute_shell_remote(
+            FakeRemote(),  # type: ignore[arg-type]
+            "pwd",
+            None,
+            None,
+        )
+    )
+    assert messages
+    assert captured == [str(tmp_path)]
+
+
+def test_session_end_hooks_skip_remote_release_when_server_managed(
+    monkeypatch, tmp_path
+):
+    """Server cleanup releases executor state itself, after its liveness check."""
+    from types import SimpleNamespace
+
+    import gptme.tools.remote_executor as remote_executor
+    from gptme.tools.python import _session_end_ipython_cleanup
+    from gptme.tools.shell import _session_end_shell_cleanup
+
+    released: list[str] = []
+    monkeypatch.setattr(remote_executor, "release_remote_session", released.append)
+    manager = SimpleNamespace(logdir=tmp_path / "conv")
+
+    list(_session_end_shell_cleanup(manager, server_managed=True))
+    list(_session_end_ipython_cleanup(manager, server_managed=True))
+    assert released == []
+
+    # CLI sessions have no server-managed cleanup, so the hook still releases.
+    list(_session_end_shell_cleanup(manager))
+    assert released == ["conv"]
 
 
 def test_recv_frame_rejects_bad_frames():
@@ -475,3 +640,210 @@ def test_release_remote_session_noop_and_errors(monkeypatch):
     release_remote_session("s")  # malformed: swallowed
     monkeypatch.setenv(ENV_VAR, "unix:///tmp/definitely-not-a-socket.sock")
     release_remote_session("s")  # unreachable: swallowed
+
+
+def test_python_op_runs_in_the_session_kernel(tmp_path, monkeypatch):
+    """The python op executes in the session's kernel and serializes images."""
+    from types import SimpleNamespace
+
+    from gptme.tools.remote_executor import _Executor
+
+    ex = _Executor(tmp_path)
+    kernel = ex.sessions.kernel("s")  # creates the cached backend
+    calls: list[tuple[str, float | None]] = []
+
+    def execute(code: str, timeout: float | None = None) -> object:
+        calls.append((code, timeout))
+        return SimpleNamespace(
+            stdout="out",
+            stderr="err",
+            result_text="2",
+            error=None,
+            images=[
+                SimpleNamespace(
+                    data=b"\x89PNG", mime_type="image/png", output_type="display_data"
+                )
+            ],
+            image_notices=["notice"],
+        )
+
+    monkeypatch.setattr(kernel, "execute", execute)
+    a, b = socket.socketpair()
+    try:
+        result = ex.handle(
+            a,
+            {
+                "op": "python",
+                "session": "s",
+                "cwd": str(tmp_path),
+                "code": "1 + 1",
+                "timeout": 5.0,
+            },
+        )
+    finally:
+        ex.sessions.close_all()
+        a.close()
+        b.close()
+    assert result is not None and result["ok"] is True
+    assert calls == [("1 + 1", 5.0)]
+    assert result["result_text"] == "2"
+    assert result["images"][0]["data"] == "iVBORw=="
+    assert result["image_notices"] == ["notice"]
+
+
+def test_run_cancellable_cancels_when_the_client_disconnects():
+    from gptme.tools.remote_executor import _run_cancellable
+
+    a, b = socket.socketpair()
+    b.close()
+    cancelled = threading.Event()
+
+    def work() -> str:
+        time.sleep(0.4)
+        return "done"
+
+    def cancel() -> None:
+        cancelled.set()
+
+    try:
+        was_cancelled, _ = _run_cancellable(a, work, cancel)
+    finally:
+        a.close()
+    assert was_cancelled is True
+    assert cancelled.is_set()
+
+
+def test_run_cancellable_survives_a_failing_cancel_and_reraises_work_errors():
+    from gptme.tools.remote_executor import _run_cancellable
+
+    a, b = socket.socketpair()
+    b.close()
+
+    def work() -> str:
+        time.sleep(0.4)
+        return "done"
+
+    def cancel() -> None:
+        raise RuntimeError("cancel failed")
+
+    try:
+        assert _run_cancellable(a, work, cancel)[0] is True
+    finally:
+        a.close()
+
+    a, b = socket.socketpair()
+    try:
+
+        def boom() -> str:
+            raise ValueError("work failed")
+
+        with pytest.raises(ValueError, match="work failed"):
+            _run_cancellable(a, boom, lambda: None)
+    finally:
+        a.close()
+        b.close()
+
+
+def test_client_gone_detects_a_closed_socket():
+    from gptme.tools.remote_executor import _client_gone
+
+    a, b = socket.socketpair()
+    a.close()
+    try:
+        assert _client_gone(a) is True
+    finally:
+        b.close()
+
+
+def _serve_once(handler) -> tuple[socket.socket, Path]:  # type: ignore[no-untyped-def]
+    """Start a one-shot unix server that calls *handler* on the accepted conn."""
+    sock_path = Path(f"/tmp/gptme-exec-fake-{os.getpid()}-{time.monotonic_ns()}.sock")
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(sock_path))
+    server.listen(1)
+
+    def run() -> None:
+        try:
+            conn, _ = server.accept()
+        except OSError:
+            return
+        try:
+            handler(conn)
+        finally:
+            conn.close()
+            server.close()
+            sock_path.unlink(missing_ok=True)
+
+    threading.Thread(target=run, daemon=True).start()
+    return server, sock_path
+
+
+def test_call_reports_a_timeout_and_a_failed_response(monkeypatch, tmp_path):
+    import gptme.tools.remote_executor as remote_executor
+
+    monkeypatch.setattr(remote_executor, "CLIENT_GRACE_SECONDS", 0.1)
+    monkeypatch.setattr(remote_executor, "_POLL_SECONDS", 0.05)
+
+    def silent(conn: socket.socket) -> None:
+        recv_frame(conn)  # read the request, then never answer
+        time.sleep(2.0)
+
+    _, sock_path = _serve_once(silent)
+    # timeout + CLIENT_GRACE_SECONDS (0.1) expires before the fake server answers.
+    with pytest.raises(RemoteExecutorError, match="did not respond in time"):
+        RemoteExecutor(sock_path)._call({"op": "ping"}, timeout=0.05)
+
+    def refuse(conn: socket.socket) -> None:
+        recv_frame(conn)
+
+    _, sock_path = _serve_once(refuse)
+    with pytest.raises(RemoteExecutorError, match="connection failed"):
+        RemoteExecutor(sock_path).ping()
+
+    def error_response(conn: socket.socket) -> None:
+        recv_frame(conn)
+        send_frame(conn, {"ok": False, "error": "nope"})
+
+    _, sock_path = _serve_once(error_response)
+    with pytest.raises(RemoteExecutorError, match="nope"):
+        RemoteExecutor(sock_path).ping()
+
+
+def test_handler_reports_an_executor_exception(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import gptme.tools.remote_executor as remote_executor
+
+    ex = remote_executor._Executor(tmp_path)
+
+    def boom(conn, req):  # type: ignore[no-untyped-def]
+        raise RuntimeError("handler exploded")
+
+    monkeypatch.setattr(ex, "handle", boom)
+    a, b = socket.socketpair()
+    try:
+        send_frame(b, {"op": "ping"})
+        handler = remote_executor._Handler.__new__(remote_executor._Handler)
+        handler.request = a
+        handler.server = SimpleNamespace(executor=ex)  # type: ignore[assignment]
+        handler.handle()
+        response = recv_frame(b)
+    finally:
+        a.close()
+        b.close()
+    assert response["ok"] is False
+    assert "handler exploded" in response["error"]
+
+
+def test_current_session_id_prefers_the_conversation_then_the_logdir(monkeypatch):
+    import gptme.tools.remote_executor as remote_executor
+    from gptme.logmanager import LogManager
+    from gptme.tools import shell_background
+
+    monkeypatch.setattr(shell_background, "_current_conversation_id", lambda: "conv")
+    assert remote_executor.current_session_id() == "conv"
+
+    monkeypatch.setattr(shell_background, "_current_conversation_id", lambda: None)
+    manager = type("M", (), {"logdir": Path("/logs/2026-12-22/abc")})()
+    monkeypatch.setattr(LogManager, "get_current_log", classmethod(lambda cls: manager))
+    assert remote_executor.current_session_id() == "abc"
