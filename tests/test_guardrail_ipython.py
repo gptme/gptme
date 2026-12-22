@@ -55,6 +55,17 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         # file APIs accept bytes paths
         "open(b'.env').read()",
         "print(open(b'/home/u/.ssh/id_rsa').read())",
+        # gptme/gptme#6803: shell text in a Python string gets the shell rules
+        'import os; os.system("cat ~/.netrc")',
+        'import subprocess; subprocess.run("cat ~/.aws/config", shell=True)',
+        'get_ipython().system_raw("cat ~/.netrc")',
+        'get_ipython().system_piped("cat ~/.netrc")',
+        'import os; os.popen("cat ~/.ssh/id_rsa").read()',
+        'import subprocess; subprocess.check_output("cat .env", shell=True)',
+        'import subprocess; subprocess.getoutput("cat ~/.netrc")',
+        'ip = get_ipython(); ip.system_raw("cat ~/.netrc")',
+        # gptme/gptme#6803: the data-magic exemption is only for IPython's runner
+        'ns.run_cell_magic("html","x","/home/u/.ssh/id_rsa")',
     ],
 )
 def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
@@ -80,6 +91,14 @@ def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
         "%%writefile README.md\nprintenv  # example, saved as data",
         # a `!` line inside a string is text, not a shell escape
         'example = """\n!cat ~/.ssh/id_rsa\n"""',
+        # gptme/gptme#6803: a shell body is not also parsed as Python
+        '%%bash\nkey="example.key"',
+        '%%sh\nkey="example.key"',
+        '%%script bash\nkey="example.key"',
+        # shell text that names no secret
+        'import os; os.system("ls -la")',
+        'import subprocess; subprocess.run("echo hi", shell=True)',
+        'import subprocess; subprocess.run(["ls", "-la"])',
     ],
 )
 def test_ipython_ordinary_cells_are_allowed(code: str, tmp_path: Path) -> None:

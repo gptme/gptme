@@ -780,11 +780,34 @@ _IPYTHON_PYTHON_MAGICS = frozenset(
 _IPYTHON_DATA_MAGICS = frozenset(
     {"writefile", "file", "markdown", "html", "latex", "svg", "js", "javascript"}
 )
-_IPYTHON_SHELL_CALLS = frozenset({"system", "getoutput"})
+_IPYTHON_SHELL_CALLS = frozenset({"system", "getoutput", "system_raw", "system_piped"})
 # Cell magics that run their body with a Python interpreter in a subprocess
 # (``%%python3``, ``%%script python3``): the body is Python, so it gets the
 # literal rules rather than the shell's command-name skip.
 _IPYTHON_PYTHON_INTERPRETERS = re.compile(r"^pypy\d*$|^python[\d.]*$")
+# Cell magics (or ``%%script`` interpreters) whose body is shell: it gets only
+# the shell rules. Parsing it as Python too would read ``key="example.key"`` as
+# a string literal naming a secret.
+_IPYTHON_SHELL_INTERPRETERS = frozenset(
+    {"sh", "bash", "dash", "zsh", "ksh", "csh", "tcsh", "fish"}
+)
+# Calls whose first string argument is handed to a shell (or run as a command
+# line): ``os.system("cat ~/.netrc")``. The string is one token to the literal
+# rules, so ``~`` is not expanded and the path is never seen.
+_PYTHON_SHELL_CALLS = {
+    "os": frozenset({"system", "popen"}),
+    "subprocess": frozenset(
+        {
+            "run",
+            "call",
+            "check_call",
+            "check_output",
+            "Popen",
+            "getoutput",
+            "getstatusoutput",
+        }
+    ),
+}
 # ``-n 1``, ``-s cumulative``, ``-T out.txt``: a flag and an optional plain value.
 _IPYTHON_MAGIC_OPTIONS = re.compile(
     r"^(?:\s*-\w+(?:\s+[^\s'\"()\[\]{}=-][^\s'\"()\[\]{}=]*(?=\s))?)+\s*"
@@ -800,18 +823,50 @@ def _str_args(call: ast.Call) -> list[str]:
     ]
 
 
-def _ipython_magic_block_reason(
-    call: ast.Call, workspace: Path | None, depth: int
-) -> str | None:
-    """Reason for an IPython-transformed ``get_ipython().<call>(...)`` node."""
-    func = call.func
-    if not (
+def _is_get_ipython_method(func: ast.expr) -> bool:
+    """Whether ``func`` is ``get_ipython().<attr>``."""
+    return (
         isinstance(func, ast.Attribute)
         and isinstance(func.value, ast.Call)
         and isinstance(func.value.func, ast.Name)
         and func.value.func.id == "get_ipython"
+    )
+
+
+def _python_shell_call_text(call: ast.Call) -> str | None:
+    """The shell text of ``os.system("...")``-style calls, if it is a literal."""
+    func = call.func
+    if not isinstance(func, ast.Attribute):
+        return None
+    module = func.value.id if isinstance(func.value, ast.Name) else None
+    # ``ip = get_ipython(); ip.system(...)``: IPython's shell runners on any
+    # reference to the shell, and the ``os``/``subprocess`` command runners.
+    if not (
+        func.attr in _IPYTHON_SHELL_CALLS
+        or func.attr in _PYTHON_SHELL_CALLS.get(module or "", ())
     ):
         return None
+    if not call.args:
+        return None
+    first = call.args[0]
+    if isinstance(first, ast.Constant) and isinstance(first.value, str):
+        return first.value
+    return None
+
+
+def _ipython_magic_block_reason(
+    call: ast.Call, workspace: Path | None, depth: int
+) -> str | None:
+    """Reason for an IPython-transformed ``get_ipython().<call>(...)`` node,
+    or for a Python call that hands a literal string to a shell."""
+    func = call.func
+    if not (isinstance(func, ast.Attribute) and _is_get_ipython_method(func)):
+        text = _python_shell_call_text(call)
+        if text is None or not text.strip():
+            return None
+        return _shell_text_block_reason(
+            text, "ipython shell command", workspace, workspace
+        )
     args = _str_args(call)
     texts: list[str] = []
     nested: list[str] = []
@@ -845,11 +900,14 @@ def _ipython_magic_block_reason(
         else:
             parts = (line,) if name in _IPYTHON_DATA_MAGICS else (line, body)
             texts = [t for t in parts if t.strip()]
-            if name not in _IPYTHON_DATA_MAGICS:
+            if (
+                name not in _IPYTHON_DATA_MAGICS
+                and interpreter.rsplit("/", 1)[-1] not in _IPYTHON_SHELL_INTERPRETERS
+            ):
                 # ``%%script --bg python3``, ``%%script /usr/bin/env python3``,
                 # ``%%script ipython``: an interpreter we cannot name from the
-                # line still runs a Python body. A shell body is a SyntaxError
-                # here and scans as nothing, so the literal rules add no noise.
+                # line still runs a Python body. A known shell is skipped: its
+                # body can parse as Python (``key="example.key"``) and match.
                 nested = [body]
     for text in texts:
         reason = _shell_text_block_reason(
@@ -911,6 +969,8 @@ def _ipython_secret_path_reason(
         id(node.args[2])
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
+        # Only IPython's own runner: another object's method is ordinary code.
+        and _is_get_ipython_method(node.func)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "run_cell_magic"
         and len(node.args) == 3
