@@ -91,6 +91,26 @@ def test_a_crlf_following_hunk_with_a_near_miss_opener_is_rejected():
         apply(LF_HUNK + near_miss, FILE)
 
 
+@pytest.mark.parametrize(
+    "opener",
+    [
+        "<<<<<<< ORIGINAL ",
+        "<<<<<<< original",
+        "<<<<<<<  ORIGINAL",
+        "<<<<<<<ORIGINAL",
+    ],
+    ids=["trailing-space", "lowercase", "double-space", "no-space"],
+)
+def test_a_near_miss_hunk_before_a_valid_crlf_hunk_is_rejected(opener):
+    # The valid CRLF opener is found after the near-miss hunk, so the parser
+    # used to skip everything before it: the near-miss hunk was dropped in
+    # silence while the patch reported success.
+    near_miss = LATER_LF_HUNK.replace("<<<<<<< ORIGINAL", opener)
+
+    with pytest.raises(ValueError, match=UNPARSED_ERROR):
+        apply(LF_HUNK + near_miss + CRLF_HUNK, FILE)
+
+
 def test_a_rejected_trailing_hunk_writes_nothing(tmp_path):
     target = tmp_path / "target.txt"
     target.write_bytes(b'def hello():\n    print("Hello world")\n\nx = 1\n')

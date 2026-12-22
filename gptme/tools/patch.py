@@ -306,6 +306,12 @@ class Patch:
                         "invalid patch format: a hunk after `>>>>>>> UPDATED` "
                         "could not be parsed. Use the same LF markers for every hunk."
                     )
+                prefix = rest[: first_trailing.start()]
+                if re.search(r"(?m)^(?:<<<<<<<|=======|>>>>>>>)", prefix):
+                    raise ValueError(
+                        "invalid patch format: a hunk after `>>>>>>> UPDATED` "
+                        "could not be parsed. Use the same LF markers for every hunk."
+                    )
                 trailing_rest = rest[first_trailing.start() :]
                 for block in re.split(
                     r"(?=<<<<<<< ORIGINAL(?:\r\n|\n))", trailing_rest
