@@ -291,4 +291,11 @@ def export_chat_to_jsonl(chat_data: Log, output_path: Path) -> None:
                 "timestamp": msg.timestamp.isoformat(),
                 "content": msg.content,
             }
-            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+            line = json.dumps(record, ensure_ascii=False)
+            try:
+                line.encode("utf-8")
+            except UnicodeEncodeError:
+                # Unpaired surrogates (e.g. a truncated emoji) can't be UTF-8;
+                # \uXXXX escapes keep the line valid and the content exact.
+                line = json.dumps(record)
+            stream.write(line + "\n")

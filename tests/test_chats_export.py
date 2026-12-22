@@ -387,6 +387,17 @@ class TestExportJsonl:
             },
         ]
 
+    def test_unpaired_surrogate(self, tmp_path: Path) -> None:
+        from gptme.util.export import export_chat_to_jsonl
+
+        text = "cut \ud83d emoji"
+        log = _make_log(_make_msg("user", "Café"), _make_msg("assistant", text))
+        output = tmp_path / "transcript.jsonl"
+        export_chat_to_jsonl(log, output)
+
+        lines = output.read_text(encoding="utf-8").splitlines()
+        assert [json.loads(line)["content"] for line in lines] == ["Café", text]
+
     def test_no_visible_messages(self, tmp_path: Path) -> None:
         from gptme.util.export import export_chat_to_jsonl
 
