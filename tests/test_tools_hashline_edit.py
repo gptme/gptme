@@ -1314,6 +1314,8 @@ class TestResolveBlockEnd:
             ("void f() {\n  x();\n}\n}\n", 3),
             # ... also when the closing brace follows a statement on its line.
             ("void f() {\n  work(); }\n}\n", 2),
+            # ... or is followed by punctuation (`};`).
+            ("struct S {\n  int x;\n};\n}\n", 3),
             # A `//` comment on the closing line must not open a phantom bracket.
             ("fn f<'a>(x: &'a str) {\n    use_x(x);\n} // (\nfn main() {}\n", 3),
         ],
