@@ -1658,6 +1658,7 @@ class TestProtectedOpenHelpers:
         else:
             # A returned handle here would be outside/f.txt, i.e. the swapped
             # root was followed. Read it so the failure names the escape.
+            assert fobj is not None  # dir_fd/O_NOFOLLOW exist on CI platforms
             try:
                 assert fobj.read() != b"SECRET"
             finally:
