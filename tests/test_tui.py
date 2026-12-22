@@ -3694,6 +3694,61 @@ async def test_approved_url_fetch_keeps_event_loop_responsive(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_approved_url_fetch_error_keeps_the_prompt(tmp_path, monkeypatch):
+    """A failing URL fetch keeps the typed prompt and reports the error."""
+
+    def failing_include_paths(msg, workspace, pre_confirmed_urls=None):
+        if pre_confirmed_urls:
+            raise RuntimeError("boom")
+        return msg
+
+    monkeypatch.setattr("gptme.tui.app.include_paths", failing_include_paths)
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    turns: list[str] = []
+    monkeypatch.setattr(app, "_generation_body", lambda: turns.append("ran"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.query_one("#input", ChatInput).text = "look at https://example.com"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.press("y")
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert not app.generating
+    assert turns == []  # the turn is abandoned, not run without the content
+    assert app.manager.log[-1].content == "look at https://example.com"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["interrupt", "quit"])
+async def test_approved_url_fetch_stopped_keeps_prompt_without_a_turn(
+    tmp_path, monkeypatch, stop
+):
+    """Ctrl+C or quit during the fetch persists the prompt and skips the turn."""
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+
+    def stopping_include_paths(msg, workspace, pre_confirmed_urls=None):
+        if stop == "interrupt":
+            app._interrupt_event.set()
+        else:
+            app._quitting = True
+        return msg.replace(content=msg.content + "\n\n[fetched]")
+
+    monkeypatch.setattr("gptme.tui.app.include_paths", stopping_include_paths)
+    turns: list[str] = []
+    monkeypatch.setattr(app, "_generation_body", lambda: turns.append("ran"))
+    msg = Message("user", "look at https://example.com", quiet=True)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._send(msg, ["https://example.com"])
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+    assert turns == []
+    assert app.manager.log[-1].content == "look at https://example.com\n\n[fetched]"
+
+
+@pytest.mark.asyncio
 async def test_click_on_just_removed_widget_does_not_crash(tmp_path, monkeypatch):
     """A click can hit a widget removed since the last frame (e.g. the
     "Generating…" placeholder dropped on interrupt): Textual then starts a
