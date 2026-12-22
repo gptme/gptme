@@ -402,6 +402,26 @@ function Agents() {
     ["It learns in writing", "Lessons it writes for itself get matched back into later sessions, so it repeats fewer mistakes."],
     ["More than one", "File leases, a message bus and work claims let several agents share a workspace without collisions."],
   ];
+  const kit: Array<{ role: string; name: string; href: string; desc: string }> = [
+    {
+      role: "The engine, and the essential parts",
+      name: "gptme",
+      href: links.github,
+      desc: "Runs the agent, with the shell, Python, files, a browser and subagents built in.",
+    },
+    {
+      role: "More parts, and blueprints",
+      name: "gptme-contrib",
+      href: links.contrib,
+      desc: "Memory, tasks, email, voice and run loops to add, plus skills and lessons to adapt.",
+    },
+    {
+      role: "A starting point, assembled",
+      name: "gptme-agent-template",
+      href: links.agentTemplate,
+      desc: "The parts put together into a working agent. Make it your own from there.",
+    },
+  ];
   return (
     <section id="agents" className="border-y border-border bg-surface" aria-labelledby="agents-title">
       <div className={cn(wrap, "py-22 max-md:py-16 max-sm:py-12")}>
@@ -431,15 +451,24 @@ function Agents() {
                 </div>
               ))}
             </dl>
-            <a
-              href={links.agentTemplate}
-              className="text-base font-medium text-accent hover:text-accent-2-text max-sm:text-[15px]"
-            >
-              gptme-agent-template →
-            </a>
           </div>
           <AgentShell />
         </div>
+
+        <ul
+          aria-label="What an agent is built from"
+          className="m-0 mt-14 grid list-none grid-cols-3 gap-x-10 gap-y-6 border-t border-border p-0 pt-10 max-md:mt-10 max-md:grid-cols-1 max-md:pt-8 max-sm:mt-8 max-sm:gap-y-[18px] max-sm:pt-7"
+        >
+          {kit.map(({ role, name, href, desc }) => (
+            <li key={name} className="flex min-w-0 flex-col gap-1.5 max-sm:gap-1">
+              <span className="text-[17px] font-semibold leading-[1.35] text-heading max-sm:text-base">{role}</span>
+              <a href={href} className="font-mono text-[15px] font-medium text-accent hover:text-accent-2-text">
+                {name}
+              </a>
+              <p className="m-0 text-[15px] leading-[1.55] text-ink-2 max-sm:text-[14.5px]">{desc}</p>
+            </li>
+          ))}
+        </ul>
 
         <div className="mt-14 grid grid-cols-[7fr_5fr] gap-16 border-t border-border pt-10 max-md:mt-10 max-md:grid-cols-1 max-md:gap-8 max-sm:mt-8 max-sm:gap-5 max-sm:pt-7">
           <div className="flex min-w-0 flex-col gap-[14px] max-sm:gap-[10px]">
