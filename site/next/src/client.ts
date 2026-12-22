@@ -3,6 +3,7 @@
 import "./styles/index.css";
 import { detectPlatform, highlightPlatform, refreshReleases } from "./lib/downloads.ts";
 import { readmeHashRedirect } from "./lib/readme-hash.ts";
+import { startScrollback } from "./lib/scrollback.ts";
 
 const redirectReadmeHash = () => {
   const readmeTarget = readmeHashRedirect(
@@ -58,6 +59,9 @@ document.querySelectorAll<HTMLButtonElement>("[data-copy]").forEach((btn) => {
     }, 1800);
   });
 });
+
+const scrollback = document.querySelector<HTMLElement>("[data-scrollback]");
+if (scrollback) startScrollback(scrollback);
 
 // /downloads/: point the main button at the visitor's platform.
 const releases = document.getElementById("releases");

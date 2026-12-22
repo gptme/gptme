@@ -1,6 +1,6 @@
 import { HistoryFilm } from "../components/HistoryFilm";
 import { CheckIcon, CopyIcon } from "../components/icons";
-import { PromptScroller } from "../components/PromptScroller";
+import { Scrollback } from "../components/Scrollback";
 import { cn, eyebrow, wrap } from "../lib/cn";
 import { links } from "../lib/links";
 import type { SiteStats } from "../lib/stats";
@@ -205,20 +205,19 @@ function Hero() {
   );
 }
 
-/** Ported from the gptme.ai landing hero — see PromptScroller. */
-function PromptSamples() {
+function Examples() {
   return (
-    <section className={cn(wrap, "pb-22 max-md:pb-16 max-sm:pb-12")} aria-labelledby="prompts-title">
+    <section className={cn(wrap, "py-22 max-md:py-16 max-sm:py-12")} aria-labelledby="examples-title">
       <div className="mb-7 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2 max-sm:mb-5 max-sm:flex-col max-sm:items-start max-sm:gap-3">
         <h2
-          id="prompts-title"
+          id="examples-title"
           className="m-0 text-[26px] font-semibold leading-[1.25] tracking-heading text-heading max-sm:text-[21px]"
         >
-          Anything a terminal can do, in one line.
+          Ask for a fix, or hand it a goal.
         </h2>
-        <p className="m-0 text-base text-muted-text max-sm:text-[15px]">Illustrative prompts, not a fixed menu</p>
+        <p className="m-0 text-base text-muted-text max-sm:text-[15px]">Examples, with made-up replies</p>
       </div>
-      <PromptScroller />
+      <Scrollback />
     </section>
   );
 }
@@ -715,8 +714,8 @@ export function Home({ stats }: { stats: SiteStats }) {
   return (
     <>
       <Hero />
-      <PromptSamples />
       <Agents />
+      <Examples />
       <SeeItWork />
       <Surfaces />
       <Models />
