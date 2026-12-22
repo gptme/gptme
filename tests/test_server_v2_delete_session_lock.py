@@ -1,4 +1,4 @@
-"""DELETE must remove a conversation's sessions while it holds the conversation lock.
+"""DELETE removes, and PUT creates, sessions under the conversation lock.
 
 Regression for gptme/gptme#5913: the removal ran after the lock was released, so
 a PUT recreating the same id in that gap got a session that the DELETE then
@@ -53,3 +53,32 @@ def test_delete_removes_sessions_under_conversation_lock(client: FlaskClient):
     assert resp.status_code == 200, resp.get_json()
     assert held == [True]
     assert SessionManager.get_session(session_id) is None
+
+
+def test_put_creates_session_under_conversation_lock(client: FlaskClient):
+    # DELETE evicts sessions under the lock, but that only excludes a PUT that
+    # takes the same lock. Without it, a PUT recreating the id after DELETE
+    # removed the directory gets a session DELETE's eviction then removes.
+    conversation_id = f"test-put-lock-{random.randint(0, 10**9)}"
+    lock = SessionManager.conversation_lock(conversation_id)
+    original = SessionManager.create_session
+    held: list[bool] = []
+
+    def probe_lock(conv_id: str, *args, **kwargs):
+        got: list[bool] = []
+        other = threading.Thread(target=lambda: got.append(lock.acquire(False)))
+        other.start()
+        other.join()
+        if got[0]:
+            lock.release()
+        held.append(not got[0])
+        return original(conv_id, *args, **kwargs)
+
+    with unittest.mock.patch.object(SessionManager, "create_session", probe_lock):
+        resp = client.put(
+            f"/api/v2/conversations/{conversation_id}",
+            json={"prompt": "You are an AI assistant for testing."},
+        )
+
+    assert resp.status_code == 200, resp.get_json()
+    assert held == [True]

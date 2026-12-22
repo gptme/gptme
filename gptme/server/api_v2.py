@@ -2744,6 +2744,15 @@ def api_conversation_put(conversation_id: str):
     if error := _validate_conversation_id(conversation_id):
         return error
 
+    # Create under the conversation lock, as DELETE removes under it. Otherwise
+    # a PUT that recreates the id while a DELETE is between removing the
+    # directory and evicting sessions gets a session the DELETE then removes.
+    with SessionManager.conversation_lock(conversation_id):
+        return _create_conversation(conversation_id)
+
+
+def _create_conversation(conversation_id: str):
+    """Create a conversation; the caller holds its conversation lock."""
     logdir = get_logs_dir() / conversation_id
 
     req_json = request.get_json(silent=True)
