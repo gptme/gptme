@@ -800,12 +800,20 @@ _POSITIONAL = re.compile(r"\$(?:\{([0-9]+|[@*])|([0-9@*]))")
 _VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)(?!\w|:?\+)|([A-Za-z_]\w*))")
 
 
-def _substitute(script: str, operands: list[str]) -> str:
+# A script that renumbers or rebinds its positionals: `shift; echo "$1"`,
+# `set -- "$2"; echo "$1"`, zsh `$argv`. A loop that iterates them
+# (`for a; do echo "$a"; done`) has no reference to rewrite and stays unchecked.
+_REBINDS = re.compile(r"\b(?:shift|argv)\b|\bset\s+--?(?=\s|$|;)")
+
+
+def _substitute(script: str, operands: list[str], any_operand: bool = False) -> str:
     """Put the operands in for every positional reference in `script`.
 
     `${1:-x}` keeps reading through its modifier: the modifier text is
     substituted too, so `${1:-$2}` and `${1:+$1}` see the operands nested in it.
-    `${1:+word}` only prints `word`, so the value itself is left out.
+    `${1:+word}` only prints `word`, so the value itself is left out. With
+    `any_operand`, every reference but `$0` stands for all the operands: a
+    script that renumbers its positionals no longer reads them by position.
     """
     out: list[str] = []
     pos = 0
@@ -823,13 +831,15 @@ def _substitute(script: str, operands: list[str]) -> str:
                 end = len(script)
             rest = script[match.end() : end]
             end += 1
-        if ref in {"@", "*"}:
+        if any_operand and ref != "0" or ref in {"@", "*"}:
             value = " ".join(operands[1:])
         else:
             value = operands[int(ref)] if int(ref) < len(operands) else ""
         if rest.startswith((":+", "+")):
             value = ""
-        out.append(f"{value} {_substitute(rest, operands)}" if rest else value)
+        out.append(
+            f"{value} {_substitute(rest, operands, any_operand)}" if rest else value
+        )
         pos = end
     out.append(script[pos:])
     return "".join(out)
@@ -866,4 +876,7 @@ def positional_scripts(
     if not any("$" in operand for operand in operands):
         return []
 
-    return [_substitute(script, operands)]
+    scripts = [_substitute(script, operands)]
+    if _REBINDS.search(script):
+        scripts.append(_substitute(script, operands, any_operand=True))
+    return scripts

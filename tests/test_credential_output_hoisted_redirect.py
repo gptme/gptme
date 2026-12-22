@@ -63,6 +63,9 @@ POSITIONAL_REFUSED = [
     # A variable nested in a default is still passed in.
     """sh -c 'echo "$1"' _ "${UNSET:-$API_KEY}\"""",
     """sh -c 'echo "$1"' _ "${UNSET:+$API_KEY}\"""",
+    # A script that renumbers or rebinds its positionals reads any operand.
+    """sh -c 'shift; echo "$1"' _ ok "$API_KEY\"""",
+    """sh -c 'set -- "$2"; echo "$1"' _ x "$API_KEY\"""",
     # A positional nested in another positional's modifier is substituted too.
     """sh -c 'echo "${1:+$1}"' _ "$API_KEY\"""",
     """sh -c 'echo "${1:-$2}"' _ "" "$API_KEY\"""",
@@ -74,7 +77,10 @@ POSITIONAL_ALLOWED = [
     """sh -c 'echo "$1"' _ "$HOME\"""",
     """sh -c 'test -n "$1"' _ "$API_KEY\"""",
     """sh -c 'echo "$2"' _ "$API_KEY" ok""",
-    """sh -c 'echo $1' _ 'a; env' """,
+    """sh -c 'echo $2' _ "$HOME" 'a; env' """,
+    # Rebinding with no secret operand, and `set -e`, stay allowed.
+    """sh -c 'shift; echo "$1"' _ ok ready""",
+    """sh -c 'set -e; echo "$1"' _ ready""",
     # A length expansion prints a number, not the value.
     """sh -c 'echo "${#1}"' _ "$API_KEY\"""",
     # A presence check prints its alternate word, on either side.
