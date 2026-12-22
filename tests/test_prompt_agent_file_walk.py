@@ -1,5 +1,6 @@
 """Agent-file descriptor walk on platforms without O_PATH (gptme/gptme#5538)."""
 
+import errno
 import os
 
 import pytest
@@ -60,5 +61,21 @@ def test_search_only_ancestor_still_refuses_a_directory_swap(
         return accepted
 
     monkeypatch.setattr(module, "_is_loadable_agent_file", check_and_replace)
-    with pytest.raises(OSError, match="symlink|symbolic|directory|changed"):
-        module.read_agent_file(rules, repo)
+    # The swap must be refused by a validation check, not merely fail to open
+    # the path. "No such file or directory" also contains "directory", so match
+    # on errno and on the identity-check message instead of on substrings: a
+    # regression that drops ``remainder`` and opens the wrong path raises
+    # ENOENT, which no branch here is allowed to produce.
+    try:
+        content = module.read_agent_file(rules, repo)
+    except OSError as err:
+        if err.errno is None:
+            assert "changed during validation" in str(err), (
+                f"expected the identity check to reject the swap, got {err!r}"
+            )
+        else:
+            assert err.errno in (errno.ELOOP, errno.ENOTDIR), (
+                f"expected the swapped symlink to be refused, got {err!r}"
+            )
+    else:
+        pytest.fail(f"read_agent_file returned {content!r} for a swapped directory")
