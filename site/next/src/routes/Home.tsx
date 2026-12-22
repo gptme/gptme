@@ -152,7 +152,9 @@ function Hero() {
               Read the docs
             </a>
           </div>
-          <span className="font-mono text-[13px] text-muted-text max-sm:text-xs">or: uv tool install gptme</span>
+          <span className="font-mono text-[13px] text-muted-text max-sm:text-xs">
+            or: uv tool install gptme · <a href={links.downloads}>get the desktop app</a>
+          </span>
           <span className="sr-only" id="copy-status" role="status" aria-live="polite" />
         </div>
       </div>

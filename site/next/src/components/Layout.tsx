@@ -125,6 +125,11 @@ function Header({ stats }: { stats: SiteStats }) {
             )}
           >
             <li>
+              <a className={navLink} href={links.downloads}>
+                Download
+              </a>
+            </li>
+            <li>
               <a className={navLink} href={links.docs}>
                 Docs
               </a>
@@ -170,6 +175,7 @@ const docsColumns: Array<[string, Array<[string, string]>]> = [
   [
     "Start",
     [
+      ["Download", links.downloads],
       ["Getting started", links.gettingStarted],
       ["Usage", links.usage],
       ["Examples", links.examples],
@@ -291,6 +297,7 @@ function SuperuserBand() {
 }
 
 const footerLinks: Array<[string, string]> = [
+  ["Download", links.downloads],
   ["Docs", links.docs],
   ["README", "/readme/"],
   ["Stats", "/stats/"],

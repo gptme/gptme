@@ -1055,10 +1055,10 @@ jobs:
             gh release upload "$TAG" "$(dirname "$f")/$new" --clobber
           done
 
-  # gptme.org/downloads/ serves a releases.json snapshot taken at docs build
+  # gptme.org/downloads/ is prerendered with the releases known at docs build
   # time. Installers land here long after the release commit triggered that
   # build, so rebuild the docs once this run's uploads are done (succeeded or
-  # not: a partial upload is still newer than the snapshot). The deploy always
+  # not: a partial upload is still newer than the built page). The deploy always
   # runs from master, whatever ref dispatched this run. A GITHUB_TOKEN
   # workflow_dispatch is one of the events that may start another workflow.
   refresh-downloads:
