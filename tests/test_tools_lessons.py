@@ -9,6 +9,7 @@ Tests cover:
 - Session end hook
 """
 
+import logging
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -662,6 +663,35 @@ class TestAutoIncludeLessonsHook:
         }
         for lesson in lessons:
             assert f"*Path: {lesson.path}*" in results[0].content
+
+    @patch("gptme.tools.lessons._get_lesson_index")
+    @patch("gptme.tools.lessons.get_config")
+    def test_invalid_session_limit_warns_and_uses_default(
+        self, mock_config, mock_index, caplog
+    ):
+        """A non-integer GPTME_LESSONS_MAX_SESSION warns and falls back to 20."""
+        config = MagicMock()
+        config.get_env_bool.side_effect = lambda key, default: default
+        config.get_env.side_effect = lambda key: {
+            "GPTME_LESSONS_MAX_SESSION": "many",
+        }.get(key)
+        mock_config.return_value = config
+        lesson = _lesson(path="/lessons/l0.md")
+        mock_index.return_value.lessons = [lesson]
+        manager = self._make_manager([_msg("user", "trigger content")])
+
+        with (
+            patch("gptme.tools.lessons.LessonMatcher") as MockMatcher,
+            caplog.at_level(logging.WARNING),
+        ):
+            MockMatcher.return_value.match.return_value = [_match_result(lesson)]
+            results = list(auto_include_lessons_hook(manager))
+
+        assert len(results) == 1
+        assert any(
+            "GPTME_LESSONS_MAX_SESSION" in r.getMessage() and "'many'" in r.getMessage()
+            for r in caplog.records
+        )
 
     @patch("gptme.tools.lessons._get_lesson_index")
     @patch("gptme.tools.lessons.get_config")

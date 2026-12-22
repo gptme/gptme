@@ -359,6 +359,34 @@ def test_stream_read_timeout_invalid_env_falls_back_to_default(monkeypatch, bad_
     assert mock_post.call_args.kwargs["timeout"] == (30, 600.0)
 
 
+def test_stream_invalid_stream_retries_env_warns_and_uses_default(monkeypatch, caplog):
+    """A non-integer GPTME_SUBSCRIPTION_STREAM_RETRIES warns instead of silently
+    falling back to 3 retries."""
+    monkeypatch.setenv("GPTME_SUBSCRIPTION_STREAM_RETRIES", "three")
+    auth = _make_auth()
+    response = _FakeSSEStreamResponse([{"type": "response.done"}])
+
+    with (
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=auth),
+        patch(
+            "gptme.llm.llm_openai_subscription._http_session.post",
+            return_value=response,
+        ),
+        caplog.at_level(logging.WARNING),
+    ):
+        list(
+            llm_openai_subscription.stream(
+                [Message(role="user", content="hello")], "gpt-5.6-sol"
+            )
+        )
+
+    assert any(
+        "GPTME_SUBSCRIPTION_STREAM_RETRIES" in r.getMessage()
+        and "'three'" in r.getMessage()
+        for r in caplog.records
+    )
+
+
 @pytest.fixture
 def _backoff_delays(monkeypatch) -> list[float]:
     """Record stream-retry backoff delays instead of sleeping."""
