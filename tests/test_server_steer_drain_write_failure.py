@@ -75,3 +75,56 @@ def test_post_message_steer_drain_failure_loses_steer(client, monkeypatch):
     state["fail"] = False
     assert r.status_code == 500
     assert _steer_survives(conversation_id), "steer neither queued nor in log"
+
+
+def test_steer_persisted_before_append_raised_is_not_requeued(client, monkeypatch):
+    """The transcript write succeeded, then the notify step failed: no duplicate."""
+    from gptme.server.session_models import SessionManager
+    from gptme.server.session_step import _append_steer_prompts
+
+    conversation_id = "hunt2a11-steer-no-dup"
+    logdir = _create(client, conversation_id)
+    session = SessionManager.get_sessions_for_conversation(conversation_id)[0]
+    queue_prompt(logdir, STEER, steer=True)
+
+    def failing_add_event(*args, **kwargs):
+        raise RuntimeError("event bus down")
+
+    monkeypatch.setattr(SessionManager, "add_event", failing_add_event)
+    manager = LogManager.load(conversation_id, lock=False)
+    try:
+        _append_steer_prompts(manager, session)
+    except RuntimeError:
+        pass
+    queue = get_prompt_queue_path(logdir)
+    assert not (queue.exists() and STEER in queue.read_text())
+    on_disk = LogManager.load(conversation_id, lock=False).log.messages
+    assert sum(STEER in m.content for m in on_disk) == 1
+
+
+def test_steer_kept_in_memory_when_requeue_also_fails(client, monkeypatch):
+    """Transcript write and requeue both fail: the next drain still delivers it."""
+    import gptme.prompt_queue as pq
+    from gptme.prompt_queue import append_steer_prompts
+
+    conversation_id = "hunt2a11-steer-stranded"
+    logdir = _create(client, conversation_id)
+    queue_prompt(logdir, STEER, steer=True)
+
+    def failing_requeue(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def failing_append(message):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(pq, "requeue_prompts", failing_requeue)
+    try:
+        append_steer_prompts(logdir, failing_append)
+    except OSError:
+        pass
+    monkeypatch.undo()
+
+    delivered: list = []
+    assert append_steer_prompts(logdir, delivered.append) == 1
+    assert [m.content for m in delivered] == [STEER]
+    assert append_steer_prompts(logdir, delivered.append) == 0
