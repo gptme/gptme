@@ -789,3 +789,46 @@ def _csh_split(text: str) -> tuple[list[str] | None, bool]:
         return None, False
     flush()
     return words, closed
+
+
+_POSITIONAL = re.compile(r"\$(?:\{([0-9]+|[@*])\}|([0-9@*]))")
+_VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+
+
+def positional_scripts(
+    name: str,
+    args: list[str],
+    shell_options: Callable[[str, list[str]], tuple[bool, list[str], bool | None]],
+) -> list[str]:
+    """`sh -c 'echo "$1"' _ "$API_KEY"`: the -c script with its operands put in.
+
+    The script is the first word `shell_options` reads as one, so an option
+    value spelled like the script (`--rcfile S -c S`) cannot shift the operands.
+    Each operand is reduced to the variable expansions it contains, so only a
+    variable the outer shell passes in reaches the script, and literal operand
+    text cannot add commands. Names go in as `${NAME}` so a suffix in the script
+    (`"$1suffix"`) cannot turn the name into a different variable. The result is
+    checked as well as the script, so this only adds refusals.
+    """
+    if name == "fish" or name in CSH_SHELLS:
+        return []
+    for start in range(len(args)):
+        if shell_options(name, args[: start + 1])[1]:
+            break
+    else:
+        return []
+    script, words = args[start], args[start + 1 :]
+    operands = [
+        " ".join("${%s}" % (m[0] or m[1]) for m in _VARIABLE.findall(word)) or "x"
+        for word in words
+    ]
+    if not any("$" in operand for operand in operands):
+        return []
+
+    def value(match: re.Match[str]) -> str:
+        ref = match.group(1) or match.group(2)
+        if ref in {"@", "*"}:
+            return " ".join(operands[1:])
+        return operands[int(ref)] if int(ref) < len(operands) else ""
+
+    return [_POSITIONAL.sub(value, script)]

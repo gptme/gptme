@@ -1,0 +1,98 @@
+"""Words after a mid-command redirect, and BSD `find` value primaries (#5547).
+
+tree-sitter-bash folds every word after `2>/dev/null` into the redirect, so the
+echo/printf and `find` print checks used to miss them. Everything here is
+classified as source text; nothing is executed.
+"""
+
+import pytest
+
+from gptme.hooks._credential_output import credential_output_reason
+
+REFUSED = [
+    r'find . 2>/dev/null -exec echo "$API_KEY" \;',
+    r'find . >/dev/null -exec echo "$API_KEY" \;',
+    r'find . 2>/dev/null -name "$API_KEY" -print',
+    'echo 2>/dev/null "$API_KEY"',
+    'printf 2>/dev/null %s "$API_KEY"',
+    # macOS/BSD primaries that take an operand: it is data, not an action.
+    r'find . -Bnewer -exec -exec echo "$API_KEY" \;',
+    r'find . -flags -exec -exec echo "$API_KEY" \;',
+    r'find . -Btime -exec -exec echo "$API_KEY" \;',
+    r'find . -Bmin -exec -exec echo "$API_KEY" \;',
+]
+
+ALLOWED = [
+    r"find . 2>/dev/null -exec echo ready \;",
+    "find . 2>/dev/null -print",
+    "echo 2>/dev/null ready",
+    'ls 2>/dev/null "$API_KEY"',
+    r"find . -Bnewer -exec -exec echo ready \;",
+    r"find . -flags -exec -exec echo ready \;",
+]
+
+
+@pytest.mark.parametrize("command", REFUSED)
+def test_refused(command: str) -> None:
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize("command", ALLOWED)
+def test_allowed(command: str) -> None:
+    assert credential_output_reason(command) is None
+
+
+# The secret reaches a `-c` script as a positional parameter.
+POSITIONAL_REFUSED = [
+    """sh -c 'echo "$1"' _ "$API_KEY\"""",
+    """bash -c 'printf %s "$0"' "$API_KEY\"""",
+    """sh -c 'echo "${1}"' _ "$API_KEY\"""",
+    """bash -c 'echo "$@"' _ ok "$API_KEY\"""",
+    """sh -c 'echo "$2"' _ ok "prefix-$API_KEY\"""",
+    r"""find . -exec sh -c 'echo "$1"' _ "$API_KEY" \;""",
+    # A suffix must not turn the name into another variable ($API_KEYsuffix).
+    """sh -c 'echo "$1suffix"' _ "$API_KEY\"""",
+    # An option value equal to the script text must not shift the operands.
+    """bash --rcfile 'echo "$1"' -c 'echo "$1"' _ "$API_KEY\"""",
+]
+
+POSITIONAL_ALLOWED = [
+    """sh -c 'echo "$1"' _ ready""",
+    """sh -c 'echo "$1"' _ "$HOME\"""",
+    """sh -c 'test -n "$1"' _ "$API_KEY\"""",
+    """sh -c 'echo "$2"' _ "$API_KEY" ok""",
+    """sh -c 'echo $1' _ 'a; env' """,
+]
+
+
+@pytest.mark.parametrize("command", POSITIONAL_REFUSED)
+def test_positional_refused(command: str) -> None:
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize("command", POSITIONAL_ALLOWED)
+def test_positional_allowed(command: str) -> None:
+    assert credential_output_reason(command) is None
+
+
+# A child handed `{}` prints which paths matched, so the pattern leaks.
+PATTERN_REFUSED = [
+    r'find . -name "$API_KEY" -exec ls -d {} \;',
+    r'find . -name "$API_KEY" -exec cat {} +',
+]
+
+PATTERN_ALLOWED = [
+    r"find . -name foo -exec ls -d {} \;",
+    r'find . -exec ls -d {} \; -name "$API_KEY"',
+    r'find . -name "*.py" -exec test -n "$API_KEY" \;',
+]
+
+
+@pytest.mark.parametrize("command", PATTERN_REFUSED)
+def test_pattern_refused(command: str) -> None:
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize("command", PATTERN_ALLOWED)
+def test_pattern_allowed(command: str) -> None:
+    assert credential_output_reason(command) is None
