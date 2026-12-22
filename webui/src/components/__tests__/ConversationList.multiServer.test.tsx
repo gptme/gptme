@@ -313,6 +313,25 @@ describe('ConversationList sidebar mutation ownership (two servers, same id)', (
     );
   });
 
+  it('writes a sidebar rename into the loaded entry of an open secondary chat', async () => {
+    // The loaded name outranks the refreshed list in getConversationName, so a
+    // rename that skips this write leaves the row and title on the old name.
+    const name$ = observable('Secondary Chat');
+    (conversations$.set as (value: Map<string, unknown>) => void)(
+      new Map([[sharedId, { serverId: 'secondary', data: { name: name$ } }]])
+    );
+    renderList();
+    fireEvent.contextMenu(screen.getByText('Secondary Chat'));
+    fireEvent.click(screen.getByText('Rename'));
+
+    const input = screen.getByTestId('conversation-rename-input') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'Renamed Secondary' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() => expect(mockSecondaryClient.updateChatConfig).toHaveBeenCalled());
+    expect(name$.peek()).toBe('Renamed Secondary');
+  });
+
   it('deletes through the owning client without clearing unrelated primary selection or cache', async () => {
     (conversations$.set as (value: Map<string, unknown>) => void)(
       new Map([[sharedId, { data: { name: 'Primary Chat' } }]])

@@ -4,7 +4,7 @@ import shlex
 
 import pytest
 
-from gptme.hooks._credential_output import (
+from gptme.guards._credential_output import (
     _BUDGET_REASON,
     _REASON,
     credential_output_reason,

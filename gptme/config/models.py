@@ -125,6 +125,13 @@ def _require_str_list(key: str, value):
     return value
 
 
+def _require_str(key: str, value):
+    """Require a config value to be a string (None passes through)."""
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{key} must be a string, got {type(value).__name__}")
+    return value
+
+
 def _require_bool(key: str, value):
     """Require a config value to be a TOML boolean (None passes through).
 
@@ -133,6 +140,25 @@ def _require_bool(key: str, value):
     if value is not None and not isinstance(value, bool):
         raise ValueError(f"{key} must be true or false, got {type(value).__name__}")
     return value
+
+
+def _disable_malformed_mcp_flags(mcp: Any, source: str | Path) -> None:
+    """Set non-boolean ``[mcp]`` activation flags from a config file to ``false``.
+
+    Dropping the key instead would inherit it from a lower layer, so a quoted
+    ``"false"`` could leave MCP enabled.
+    """
+    if not isinstance(mcp, dict):
+        return
+    for key in ("enabled", "auto_start"):
+        if key in mcp and not isinstance(mcp[key], bool):
+            logger.warning(
+                "mcp.%s in %s must be true or false, got %s (using false)",
+                key,
+                source,
+                type(mcp[key]).__name__,
+            )
+            mcp[key] = False
 
 
 def _build_section(section_name: str, section_cls, section_data: dict):
@@ -245,6 +271,17 @@ class ProviderConfig:
     api_key_env: str | None = None
     default_model: str | None = None
 
+    def __post_init__(self) -> None:
+        # Callers already turn TypeError into "skip this provider" (or a
+        # strict ValueError); an int name used to crash `providers list`.
+        for key in ("name", "base_url"):
+            if not isinstance(getattr(self, key), str):
+                raise TypeError(f"provider {key} must be a string")
+        for key in ("api_key", "api_key_env", "default_model"):
+            val = getattr(self, key)
+            if val is not None and not isinstance(val, str):
+                raise TypeError(f"provider {key} must be a string")
+
     def get_api_key(self, config: "Config") -> str:
         """Get the API key from direct value or environment variable."""
         if self.api_key:
@@ -289,13 +326,18 @@ class MCPConfig:
     @classmethod
     def from_dict(cls, doc: dict) -> Self:
         """Create a MCPConfig instance from a dictionary. Warns about unknown keys."""
-        # JSON null means omitted, just as it does for project section keys.
-        doc = {key: value for key, value in doc.items() if value is not None}
         enabled_declared = "enabled" in doc
         auto_start_declared = "auto_start" in doc
         servers_declared = "servers" in doc
         enabled = doc.pop("enabled", False)
         auto_start = doc.pop("auto_start", False)
+        # Not _require_bool: it passes None, and a JSON null here would override
+        # a lower layer and then fail to serialize to TOML.
+        for key, flag in (("enabled", enabled), ("auto_start", auto_start)):
+            if not isinstance(flag, bool):
+                raise ValueError(
+                    f"mcp.{key} must be true or false, got {type(flag).__name__}"
+                )
         raw_servers = doc.pop("servers", [])
         if not isinstance(raw_servers, list):
             raise ValueError("mcp.servers must be a list")
@@ -720,6 +762,25 @@ class RagConfig:
     workspace_only: bool = True
     paths: list[str] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        # TOML does not type-check hand-edited values: a quoted "false" is
+        # truthy (it would enable RAG), and paths = "src" would reach
+        # gptme-rag one character per argument.
+        for key in ("enabled", "post_process", "workspace_only"):
+            _require_bool(f"rag.{key}", getattr(self, key))
+        for key, types in (("max_tokens", int), ("min_relevance", (int, float))):
+            value = getattr(self, key)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, types)
+            ):
+                expected = "an integer" if types is int else "a number"
+                raise ValueError(
+                    f"rag.{key} must be {expected}, got {type(value).__name__}"
+                )
+        for key in ("post_process_model", "post_process_prompt"):
+            _require_str(f"rag.{key}", getattr(self, key))
+        _require_str_list("rag.paths", self.paths)
+
 
 @dataclass
 class AgentConfig:
@@ -740,6 +801,15 @@ class AgentConfig:
     """Display color for the agent's name (hex, ``rgb(...)`` or a color name)."""
 
     def __post_init__(self) -> None:
+        _require_str("agent.name", self.name)
+        _require_str("agent.avatar", self.avatar)
+        if self.urls is not None and not (
+            isinstance(self.urls, dict)
+            and all(
+                isinstance(k, str) and isinstance(v, str) for k, v in self.urls.items()
+            )
+        ):
+            raise ValueError("agent.urls must be a table of strings")
         self.color = valid_color(self.color, "agent")
 
 
@@ -1075,7 +1145,9 @@ class ProjectConfig:
             # New format: [prompt] section with nested values
             prompt = prompt_data.pop("prompt", None)
             system = prompt_data.pop("system", None)
-            base_prompt = prompt_data.pop("base_prompt", None)
+            base_prompt = _require_str(
+                "prompt.base_prompt", prompt_data.pop("base_prompt", None)
+            )
             files = _require_str_list("prompt.files", prompt_data.pop("files", None))
             exclude = _require_str_list(
                 "prompt.exclude", prompt_data.pop("exclude", [])
@@ -1090,7 +1162,9 @@ class ProjectConfig:
             prompt = prompt_data
             # to_dict() writes system and exclude at the top level, so read them back here
             system = config_data.pop("system", None)
-            base_prompt = config_data.pop("base_prompt", None)
+            base_prompt = _require_str(
+                "base_prompt", config_data.pop("base_prompt", None)
+            )
             files = _require_str_list("files", config_data.pop("files", None))
             exclude = _require_str_list("exclude", config_data.pop("exclude", []))
             context_cmd = config_data.pop("context_cmd", None)
@@ -1183,6 +1257,10 @@ class ProjectConfig:
         if mcp_data is not None and not isinstance(mcp_data, dict):
             raise ValueError("mcp must be an object")
         if mcp_data:
+            # JSON null in an agent-creation payload means omitted, as for the other
+            # project section keys: inherit it, don't treat it as a malformed flag.
+            mcp_data = {k: v for k, v in mcp_data.items() if v is not None}
+            _disable_malformed_mcp_flags(mcp_data, "the project config")
             mcp = MCPConfig.from_dict(mcp_data)
 
         # Extract plugin-prefixed keys (e.g., [plugin.retrieval] -> plugin["retrieval"])

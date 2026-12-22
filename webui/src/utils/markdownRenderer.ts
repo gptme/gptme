@@ -10,6 +10,7 @@ import { TabbedCodeBlock } from '@/components/TabbedCodeBlock';
 import { ToolPreview } from '@/components/ToolPreview';
 import type { ToolUse } from '@/types/conversation';
 import { registerToolPreviewBlock } from '@/utils/toolBlockPanel';
+import { getToolSummary } from '@/utils/toolCallParser';
 
 /**
  * Langtags whose blocks are collapsed by default: actual tool-use (executing
@@ -223,6 +224,16 @@ export function customRenderer(
                 : data.codeText,
             toolUse
           );
+          // A closed call row says what it runs, not only which tool: the same one-line
+          // summary the paired result row shows. textContent only, never markup.
+          const callSummary = getToolSummary(toolUse);
+          if (callSummary && callSummary !== toolUse.tool) {
+            const label = document.createElement('span');
+            label.className = 'ml-2 min-w-0 truncate font-normal text-muted-foreground';
+            label.dataset.toolCallSummary = '';
+            label.textContent = callSummary;
+            data.summary.append(label);
+          }
           // ToolPreview owns the bounded/expanded height, not the output-pane cap.
           data.summary.parentElement?.classList.remove('tool-block');
           data.code.parentElement?.replaceWith(preview);

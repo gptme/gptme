@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 import flask
 from flask import request
 
-from ..config import ChatConfig, Config, set_config
+from ..config import ChatConfig, Config
 from ..dirs import get_logs_dir
 from ..hooks.server_elicit import cancel_pending as cancel_pending_elicitations
 from ..hooks.server_elicit import list_pending_events as list_pending_elicitations
@@ -30,6 +30,7 @@ from .api_v2_common import (
     EventType,
     _conversation_config_response,
     _execution_config_error,
+    _init_request_tools,
     _validate_branch,
     _validate_conversation_id,
     msg2dict,
@@ -1371,7 +1372,7 @@ def api_conversation_rerun(conversation_id: str):
     """
     if error := _validate_conversation_id(conversation_id):
         return error
-    from ..tools import ToolUse, init_tools
+    from ..tools import ToolUse
 
     req_json = _get_request_json_object()
     if not isinstance(req_json, dict):
@@ -1409,10 +1410,8 @@ def api_conversation_rerun(conversation_id: str):
 
     # A fresh request thread needs its own tool registry to parse tool calls.
     # Initializing it can wait on MCP discovery, so neither lock is held here.
-    config = Config.from_workspace(workspace=chat_config.workspace)
-    config.chat = chat_config
-    set_config(config)
-    init_tools(chat_config.tools)
+    if error := _init_request_tools(chat_config):
+        return error
 
     # Hold the conversation lock from the guard through pending-tool
     # registration and execution scheduling, so a concurrent /step (or another

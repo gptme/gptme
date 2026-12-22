@@ -22,6 +22,9 @@ from .context_cmd import get_project_context_cmd_output
 
 _HASH_PREFIX = "ch:"
 _MEMORY_BUDGET_BYTES = 64 * 1024  # 64 KB cap to avoid consuming excessive prompt budget
+# Instruction files are loaded verbatim. Above this size, warn so a later
+# context-limit error can be traced to the file that caused it.
+_LARGE_INSTRUCTION_FILE_BYTES = 256 * 1024
 _MEMORY_PROMPT_BUDGET_ENV = "GPTME_MEMORY_PROMPT_BUDGET"
 
 if TYPE_CHECKING:
@@ -290,10 +293,10 @@ def resolve_prompt_file_paths(
             p = config_dir / entry
         try:
             resolved = p.resolve()
-        except OSError:
-            # If resolve fails (e.g., path doesn't exist yet), keep as-is
+        except (OSError, RuntimeError, ValueError):
+            # If resolve fails (e.g., symlink loop, over-long name, NUL byte), keep as-is
             resolved = p
-        if not resolved.exists():
+        if not os.path.exists(resolved):
             logger.debug(f"User-configured file not found: {resolved}")
             continue
         pairs.append((p, resolved))
@@ -488,6 +491,7 @@ def read_agent_file(
     workspace: Path | None = None,
     *,
     checkout: CheckoutTrust | None = None,
+    warn_large: bool = True,
 ) -> str:
     """Validate and read discovered instructions without reopening a mutable path.
 
@@ -495,6 +499,10 @@ def read_agent_file(
     component with no-follow descriptors. Compare the selected entries before
     and after validation/opening; changed links or files fail closed. Callers
     embed the returned text, never a pathname for a later attachment read.
+
+    ``warn_large`` logs the oversize warning at read time. Callers that may skip
+    the file afterwards (per-event budget) pass False and call
+    ``warn_if_large_instruction_file`` once they commit to including it.
     """
     entries = _agent_file_entries(agent_file)
     selected = [entry.lstat() for entry in entries]
@@ -515,20 +523,42 @@ def read_agent_file(
 
     if os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW"):
         # Search permission suffices for ancestors; do not require listing them.
+        has_o_path = hasattr(os, "O_PATH")
         directory_flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY
+        remainder: list[str] = []
         directory = os.open(target.anchor, directory_flags)
         try:
-            for part in target.parts[1:-1]:
-                child = os.open(
-                    part,
-                    directory_flags | os.O_NOFOLLOW,
-                    dir_fd=directory,
-                )
+            parts = target.parts[1:-1]
+            for index, part in enumerate(parts):
+                try:
+                    child = os.open(
+                        part,
+                        directory_flags | os.O_NOFOLLOW,
+                        dir_fd=directory,
+                    )
+                except PermissionError:
+                    if has_o_path:
+                        raise
+                    # Without O_PATH (macOS/BSD) a directory descriptor needs
+                    # read permission, so a search-only (0711) ancestor fails.
+                    # Open the rest relative to the last descriptor: macOS
+                    # O_NOFOLLOW_ANY rejects symlinks in every remaining
+                    # component. Where that flag is absent the join follows an
+                    # intermediate symlink, so the read may traverse it; a
+                    # substituted file is still refused, because the opened
+                    # descriptor's (dev, ino, uid) must match the validated
+                    # target and every selected entry must be unchanged.
+                    remainder = list(parts[index:])
+                    break
                 os.close(directory)
                 directory = child
+            # O_NOFOLLOW_ANY subsumes O_NOFOLLOW; macOS rejects the pair (EINVAL).
+            nofollow = os.O_NOFOLLOW
+            if remainder:
+                nofollow = getattr(os, "O_NOFOLLOW_ANY", nofollow)
             fd = os.open(
-                target.name,
-                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                os.path.join(*remainder, target.name),
+                os.O_RDONLY | nofollow | os.O_NONBLOCK,
                 dir_fd=directory,
             )
         finally:
@@ -547,7 +577,20 @@ def read_agent_file(
             or not unchanged()
         ):
             raise OSError(f"Instruction file changed during validation: {agent_file}")
-        return _decode_instruction_bytes(stream.read())
+        data = stream.read()
+        if warn_large:
+            warn_if_large_instruction_file(agent_file, len(data))
+        return _decode_instruction_bytes(data)
+
+
+def warn_if_large_instruction_file(path: Path, size: int) -> None:
+    if size > _LARGE_INSTRUCTION_FILE_BYTES:
+        logger.warning(
+            "Agent instruction file %s is %d KB; it is loaded verbatim into the "
+            "system prompt and may exceed the model's context window",
+            path,
+            size // 1024,
+        )
 
 
 def _decode_instruction_bytes(data: bytes, *, strict: bool = False) -> str:
@@ -633,6 +676,27 @@ def _recorded_checkout_trust(
         ):
             return msg.metadata["checkout_trust"]
     return None
+
+
+def mark_no_workspace(messages: list[Message]) -> list[Message]:
+    """Record that the conversation was started without workspace context.
+
+    Stored as metadata on the first startup message, so hooks that would add
+    workspace content can still tell after a resume (gptme/gptme#6641).
+    """
+    if not messages:
+        return messages
+    first = messages[0]
+    metadata: MessageMetadata = {**(first.metadata or {}), "no_workspace": True}
+    return [first.replace(metadata=metadata), *messages[1:]]
+
+
+def has_no_workspace(messages: Iterable[Message]) -> bool:
+    """Whether :func:`mark_no_workspace` marked this conversation."""
+    return any(
+        msg.role == "system" and bool(msg.metadata and msg.metadata.get("no_workspace"))
+        for msg in messages
+    )
 
 
 def _checkout_for_workspace(
@@ -822,6 +886,7 @@ def prompt_workspace(
                 data = user_file.read_bytes()
             except OSError:
                 continue
+            warn_if_large_instruction_file(user_file, len(data))
             try:
                 # Same order as the attachment reader: UTF-8, then locale.
                 user_hash = _content_hash(_decode_instruction_bytes(data, strict=True))
@@ -925,6 +990,8 @@ def prompt_workspace(
                     logger.warning(
                         f"Skipping file outside workspace: {f} (from glob '{fileglob}')"
                     )
+                except (OSError, RuntimeError) as e:
+                    logger.warning(f"Skipping unresolvable file {f}: {e}")
         else:
             # Only warn for explicitly configured files, not defaults
             if project and project.files is not None:

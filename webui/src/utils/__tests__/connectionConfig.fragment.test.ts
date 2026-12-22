@@ -91,6 +91,29 @@ describe('getConnectionConfigFromSources #baseUrl= fragment (#5223)', () => {
     expect(getActiveServer()?.id).toBe(server.id);
   });
 
+  it('binds a token-only link to the mounted server when discovery failed under a sub-path', () => {
+    setLocation('http://localhost/chat/');
+    const base = jest.replaceProperty(viteEnv, 'viteBase', '/chat/');
+    try {
+      const rootServer = addServer({
+        name: 'Root deployment',
+        baseUrl: 'http://localhost',
+        authToken: 'root-token',
+        useAuthToken: true,
+      });
+      setActiveServer(rootServer.id);
+      expect(getConnectionConfigFromSources('userToken=chat-token')).toMatchObject({
+        baseUrl: 'http://localhost/chat',
+        authToken: 'chat-token',
+      });
+      expect(serverRegistry$.peek().servers.find((s) => s.id === rootServer.id)?.authToken).toBe(
+        'root-token'
+      );
+    } finally {
+      base.restore();
+    }
+  });
+
   it('keeps a non-loopback Vite dev client on its selected API server', () => {
     setLocation('http://dev.example:5173/');
     const dev = jest.replaceProperty(viteEnv, 'isViteDev', true);

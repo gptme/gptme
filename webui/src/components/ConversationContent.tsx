@@ -11,8 +11,10 @@ import { deriveTurnTicks, turnPreview, type TurnTick } from '@/utils/turnMinimap
 import { ConversationMinimap } from './ConversationMinimap';
 import { ChatInput, type ChatOptions } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
+import { describeToolResult } from '@/utils/toolResultRows';
 import { ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { useConversation } from '@/hooks/useConversation';
+import { useReadingAnchor } from '@/hooks/useReadingAnchor';
 import { BranchIndicator } from './BranchIndicator';
 import { computeForkPoints } from '@/utils/branchUtils';
 import { buildStepRoles, groupMemberIndices, type StepRole } from '@/utils/stepGrouping';
@@ -20,6 +22,7 @@ import {
   openStepInPanel,
   selectedStep$,
   stepGroupMembers$,
+  stepGroupResponses$,
   retainStepGroupView,
   rightSidebarActiveTab$,
   rightSidebarVisible$,
@@ -327,6 +330,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     if (!messageCount) {
       stepRoles$.set({});
       stepGroupMembers$[conversationId].set({});
+      stepGroupResponses$[conversationId].set({});
       return;
     }
 
@@ -335,6 +339,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     if (!messages?.length) {
       stepRoles$.set({});
       stepGroupMembers$[conversationId].set({});
+      stepGroupResponses$[conversationId].set({});
       return;
     }
 
@@ -354,11 +359,21 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     if (!doGroupTurns) {
       stepRoles$.set({});
       stepGroupMembers$[conversationId].set({});
+      stepGroupResponses$[conversationId].set({});
       return;
     }
     const roles = buildStepRoles(messages as Message[], isHidden, logOffset);
     stepRoles$.set(Object.fromEntries(roles) as Record<number, StepRole>);
     stepGroupMembers$[conversationId].set(groupMemberIndices(roles));
+    stepGroupResponses$[conversationId].set(
+      Object.fromEntries(
+        [...roles].flatMap(([index, role]) =>
+          role.type === 'group-start' && role.responseIndex !== undefined
+            ? [[index, role.responseIndex]]
+            : []
+        )
+      )
+    );
   });
 
   // Split panes share membership; only the last view may remove it.
@@ -486,6 +501,11 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   virtualizerRef.current = virtualizer;
   visibleMessageIndicesRef.current = visibleMessageIndices;
   userRunsRef.current = userRuns;
+  const readingAnchorRef = useReadingAnchor(
+    virtualizerRef,
+    conversationId,
+    () => conversation$?.isGenerating.peek() ?? false
+  );
 
   // Pending rAF handle for scroll-to-bottom — cancelled before re-scheduling so
   // a burst of log updates queues at most one scroll per animation frame.
@@ -549,9 +569,17 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     [paneRef, scrollContainerRef]
   );
 
-  // Reset the autoScrollAborted flag when generation is complete or starts again
+  // Re-arm auto-scroll when a generation starts or ends, but only for a reader
+  // at the tail or one who just sent a message. Each agent step starts a new
+  // generation; re-arming unconditionally pulled a reader who had scrolled up
+  // (or jumped to an earlier turn) back to the bottom on every step. Measure
+  // the viewport rather than infer the reader's position from UI state.
   useObserveEffect(conversation$?.isGenerating, () => {
-    autoScrollAborted$.set(false);
+    const log = conversation$?.data.log.peek();
+    const justSent = log?.[log.length - 1]?.role === 'user';
+    const el = scrollContainerRef.current;
+    const atBottom = !el || Math.abs(el.scrollHeight - (el.scrollTop + el.clientHeight)) <= 1;
+    if (justSent || atBottom) autoScrollAborted$.set(false);
   });
 
   const scrollToBottom = useCallback(() => {
@@ -589,32 +617,40 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         return;
       }
       const container = scrollContainerRef.current;
+      const pinnedTop = container ? container.scrollHeight - container.clientHeight : 0;
       if (container) {
         // If scrollTop regressed below where we started, the user scrolled up
         // during the isAutoScrolling$ lock window.  Abort without snapping.
         const composerShift = composerScrollShiftRef.current - composerShiftAtSnapshot;
         if (container.scrollTop - composerShift < scrollTopSnapshot) {
           autoScrollAborted$.set(true);
+          isScrolledUp$.set(true);
           if (scrollGenRef.current === gen) isAutoScrolling$.set(false);
           return;
         }
-        container.scrollTop = container.scrollHeight - container.clientHeight;
+        container.scrollTop = pinnedTop;
       }
+      // Compare against the position we assigned, not the next frame's bottom:
+      // streamed content can grow the tail without the reader moving at all.
+      const composerShiftAtPin = composerScrollShiftRef.current;
       requestAnimationFrame(() => {
         if (scrollGenRef.current === gen) {
-          // If scrollTop drifted away from true bottom while isAutoScrolling$
-          // was true, the user scrolled during the lock (onScroll exits early
-          // and can't set autoScrollAborted$ itself).  Honour it here before
-          // releasing the lock so the viewport stays where the user put it.
+          // onScroll exits early during the lock. Detect backward movement here,
+          // discounting composer shifts and browser clamping if content shrank.
           const c = scrollContainerRef.current;
-          if (c && c.scrollHeight - c.scrollTop - c.clientHeight > 1) {
+          const composerShift = composerScrollShiftRef.current - composerShiftAtPin;
+          if (
+            c &&
+            c.scrollTop < Math.min(pinnedTop + composerShift, c.scrollHeight - c.clientHeight) - 1
+          ) {
             autoScrollAborted$.set(true);
+            isScrolledUp$.set(true);
           }
           isAutoScrolling$.set(false);
         }
       });
     });
-  }, [autoScrollAborted$, isAutoScrolling$, scrollContainerRef]);
+  }, [autoScrollAborted$, isAutoScrolling$, isScrolledUp$, scrollContainerRef]);
 
   // Turn minimap: one tick per user row. Roles of rendered rows do not change
   // while streaming, so ticks only recompute when the row list does.
@@ -825,6 +861,31 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     },
     [clearSearchHighlights, conversation$]
   );
+
+  // The target may be virtualized out of the DOM. Reuse the search jump's
+  // absolute-index handling and bounded wait for the row to mount.
+  useEffect(() => {
+    const jump = (event: Event) => {
+      const { detail } = event as CustomEvent<{ conversationId: string; messageIndex: number }>;
+      if (detail?.conversationId !== conversationId) return;
+      if (scrollRAFRef.current !== null) {
+        cancelAnimationFrame(scrollRAFRef.current);
+        scrollRAFRef.current = null;
+      }
+      jumpGenRef.current++;
+      autoScrollAborted$.set(true);
+      highlightSearchMatch(detail.messageIndex);
+      requestAnimationFrame(() => {
+        const el = scrollContainerRef.current;
+        if (!el) return;
+        const atBottom = Math.abs(el.scrollHeight - (el.scrollTop + el.clientHeight)) <= 1;
+        autoScrollAborted$.set(!atBottom);
+        isScrolledUp$.set(!atBottom);
+      });
+    };
+    window.addEventListener('gptme:jump-to-message', jump);
+    return () => window.removeEventListener('gptme:jump-to-message', jump);
+  }, [conversationId, highlightSearchMatch, autoScrollAborted$, isScrolledUp$]);
 
   const computeSearchMatches = useCallback(
     (query: string): number[] => {
@@ -1208,6 +1269,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             The outer div establishes the total scroll height; each item is
             absolutely positioned via transform so the container never reflows. */}
         <div
+          ref={readingAnchorRef}
           style={{
             height: `${virtualizer.getTotalSize()}px`,
             width: '100%',
@@ -1354,7 +1416,17 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               (conversation$.data.log.peek() ?? []) as Message[],
               index + 1
             );
+            // A tool result inside an expanded turn sits behind one row naming its call.
+            const toolResult =
+              stepRole?.type === 'tool-result'
+                ? describeToolResult((conversation$.data.log.peek() ?? []) as Message[], index)
+                : null;
             const messageProps = {
+              resultTool: toolResult?.tool,
+              resultSummary: toolResult?.summary,
+              resultLines: toolResult?.lines,
+              resultFailed: toolResult?.failed,
+              resultDenied: toolResult?.denied,
               previousMessage$,
               nextMessage$,
               nextLogMessage$,

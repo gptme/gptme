@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import gptme.logmanager.conversations as conversations_mod
+from gptme.logmanager import LogManager
 from gptme.logmanager.conversations import (
     ConversationMeta,
     get_conversations,
@@ -858,3 +859,27 @@ def test_fast_meta_cache_does_not_pin_failed_reads(
         assert healed.starred is True
     finally:
         conversations_mod._fast_meta_cached.cache_clear()
+
+
+@pytest.mark.parametrize("detail", [True, False])
+def test_unnamed_conversation_gets_readable_name(logs_dir, capsys, detail):
+    """Listings show a generated ID as words, and still print the ID itself."""
+    from gptme.tools.chats import list_chats
+
+    conv_id = "2026-12-19-dancing-blue-walrus"
+    conv_dir = _make_conversation(
+        logs_dir,
+        conv_id,
+        [{"role": "user", "content": "hi", "timestamp": "2026-12-19T00:00:00+00:00"}],
+    )
+
+    (conv,) = get_conversations(detail=detail)
+    assert (conv.id, conv.name) == (conv_id, "Dancing Blue Walrus")
+    assert LogManager.load(conv_dir, lock=False).name == "Dancing Blue Walrus"
+
+    list_chats()
+    assert f"Dancing Blue Walrus (id: {conv_id}) (1 msgs)" in capsys.readouterr().out
+
+    (conv_dir / "config.toml").write_text('[chat]\nname = "Fix login"\n')
+    (conv,) = get_conversations(detail=detail)
+    assert conv.name == "Fix login"

@@ -174,9 +174,16 @@ class Config:
         paths: list[Path] = []
         allowlists = [self.user.plugins.enabled]
 
+        def _resolve(path: Path) -> Path:
+            try:
+                return path.resolve()
+            except (OSError, RuntimeError, ValueError):
+                # Unresolvable configured path (symlink loop, over-long name,
+                # NUL byte): dedup on the raw path; discover_plugins skips it.
+                return path
+
         def _add_path(path: Path) -> None:
-            resolved = path.resolve()
-            if resolved not in {p.resolve() for p in paths}:
+            if _resolve(path) not in {_resolve(p) for p in paths}:
                 paths.append(path)
 
         # User-level plugins. Paths are expanduser-resolved; use absolute or

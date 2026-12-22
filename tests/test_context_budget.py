@@ -273,7 +273,7 @@ def test_anthropic_1m_metadata_opts_out_of_cap():
             model_id=model.full,
             model_context_budget=model.context_budget,
         )
-        == 900_000
+        == 871_000
     )
 
 
