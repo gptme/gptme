@@ -148,15 +148,41 @@ test('an expanded turn in the transcript uses the same result rows', async ({ pa
     .getByRole('button', { name: /steps?/ })
     .first()
     .click({ modifiers: ['Shift'] });
+  // The two consecutive single-call shell units fold into one run row; the
+  // failed read stays open under its own row; the call with prose around it and
+  // the unpaired result are not folded.
+  const run = page.locator('[data-tool-fold="run"][data-tool-fold-tool="shell"]');
+  await expect(run).toHaveCount(1);
+  await expect(run).toContainText('×2');
+  await expect(run).toHaveAttribute('aria-expanded', 'false');
+  // The folded calls leave no call row of their own behind.
+  await expect(page.locator('[data-tool-call-summary]').filter({ hasText: 'echo d' })).toHaveCount(
+    0
+  );
+
+  const failed = page.locator('[data-tool-fold="unit"][data-tool-fold-tool="read"]');
+  await expect(failed).toContainText('missing.txt');
+  await expect(failed).toContainText('failed');
+  await expect(failed).toHaveAttribute('aria-expanded', 'true');
+
   const rows = page.locator('[data-message-index] [data-tool-result-row]');
-  await expect(rows).toHaveCount(5);
   await expect(rows.nth(0)).toContainText('ls -la');
   await expect(rows.nth(0)).toContainText('6 lines');
   await expect(page.getByText('LEGACY-UNPAIRED-RESULT')).toBeVisible();
-  // The closed call rows name their command, not just the tool.
-  const callSummaries = page.locator('[data-tool-call-summary]');
-  await expect(callSummaries.first()).toHaveText('ls -la');
-  await expect(callSummaries.nth(1)).toHaveText('ls | wc -l');
+
+  // Opening the run shows one closed row per call; opening a call shows both
+  // its call block and its output.
+  await run.click();
+  await expect(run).toHaveAttribute('aria-expanded', 'true');
+  const units = page.locator('[data-tool-fold="unit"][data-tool-fold-tool="shell"]');
+  await expect(units).toHaveCount(2);
+  await expect(units.first()).toContainText('echo d');
+  await expect(units.first()).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByText('Ran command').filter({ hasText: 'echo d' })).toHaveCount(0);
+  await units.first().click();
+  await expect(page.getByText('Ran command').filter({ hasText: 'echo d' })).toBeVisible();
+  await run.click();
+  await expect(units).toHaveCount(0);
 });
 
 test('a second same-tool call joining a run does not close an opened result', async ({ page }) => {
