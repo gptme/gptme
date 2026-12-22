@@ -25,7 +25,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, Literal, cast, get_args
+from typing import TYPE_CHECKING, Literal, NamedTuple, cast, get_args
 
 import flask
 import tomlkit
@@ -2744,15 +2744,34 @@ def api_conversation_put(conversation_id: str):
     if error := _validate_conversation_id(conversation_id):
         return error
 
+    # Reject a bad request before taking the lock: conversation_lock allocates
+    # a persistent per-id entry, so an invalid PUT must not allocate one.
+    parsed = _parse_conversation_create(conversation_id)
+    if not isinstance(parsed, _ConversationCreate):
+        return parsed
+
     # Create under the conversation lock, as DELETE removes under it. Otherwise
     # a PUT that recreates the id while a DELETE is between removing the
     # directory and evicting sessions gets a session the DELETE then removes.
     with SessionManager.conversation_lock(conversation_id):
-        return _create_conversation(conversation_id)
+        return _create_conversation(conversation_id, parsed)
 
 
-def _create_conversation(conversation_id: str):
-    """Create a conversation; the caller holds its conversation lock."""
+class _ConversationCreate(NamedTuple):
+    """A validated conversation-create request (no side effects yet)."""
+
+    request_config: ChatConfig
+    auto_confirm: bool | int
+    messages: list[
+        tuple[Literal["system", "user", "assistant"], str, datetime, list[str]]
+    ]
+    prompt: str
+
+
+def _parse_conversation_create(
+    conversation_id: str,
+) -> tuple[flask.Response, int] | _ConversationCreate:
+    """Validate a conversation-create request; an error response, or the request."""
     logdir = get_logs_dir() / conversation_id
 
     req_json = request.get_json(silent=True)
@@ -2883,6 +2902,16 @@ def _create_conversation(conversation_id: str):
         )
         if mcp_override_error:
             return flask.jsonify({"error": mcp_override_error}), 400
+
+    return _ConversationCreate(request_config, auto_confirm, validated_msgs, prompt)
+
+
+def _create_conversation(
+    conversation_id: str, req: _ConversationCreate
+) -> flask.Response | tuple[flask.Response, int]:
+    """Create a conversation; the caller holds its conversation lock."""
+    logdir = get_logs_dir() / conversation_id
+    request_config, auto_confirm, validated_msgs, prompt = req
 
     # Create the log directory atomically to avoid TOCTOU race
     try:

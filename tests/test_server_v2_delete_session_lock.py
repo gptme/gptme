@@ -18,6 +18,27 @@ from flask.testing import FlaskClient
 from gptme.server.api_v2_sessions import SessionManager
 
 
+def _held_by_another_thread(lock) -> bool:
+    """Whether ``lock`` is held by this thread, probed from another thread.
+
+    An RLock can only be released by its owner, so a successful probe releases
+    in the probing thread; releasing from the caller would raise instead of
+    failing the assertion.
+    """
+    got: list[bool] = []
+
+    def probe() -> None:
+        acquired = lock.acquire(False)
+        if acquired:
+            lock.release()
+        got.append(acquired)
+
+    other = threading.Thread(target=probe)
+    other.start()
+    other.join()
+    return not got[0]
+
+
 def _create(client: FlaskClient) -> tuple[str, str]:
     conversation_id = f"test-delete-lock-{random.randint(0, 10**9)}"
     resp = client.put(
@@ -36,13 +57,7 @@ def test_delete_removes_sessions_under_conversation_lock(client: FlaskClient):
 
     def probe_lock(conv_id: str) -> None:
         # A recreating PUT runs on another thread; it must not get the lock here.
-        got: list[bool] = []
-        other = threading.Thread(target=lambda: got.append(lock.acquire(False)))
-        other.start()
-        other.join()
-        if got[0]:
-            lock.release()
-        held.append(not got[0])
+        held.append(_held_by_another_thread(lock))
         original(conv_id)
 
     with unittest.mock.patch.object(
@@ -65,13 +80,7 @@ def test_put_creates_session_under_conversation_lock(client: FlaskClient):
     held: list[bool] = []
 
     def probe_lock(conv_id: str, *args, **kwargs):
-        got: list[bool] = []
-        other = threading.Thread(target=lambda: got.append(lock.acquire(False)))
-        other.start()
-        other.join()
-        if got[0]:
-            lock.release()
-        held.append(not got[0])
+        held.append(_held_by_another_thread(lock))
         return original(conv_id, *args, **kwargs)
 
     with unittest.mock.patch.object(SessionManager, "create_session", probe_lock):
@@ -82,3 +91,25 @@ def test_put_creates_session_under_conversation_lock(client: FlaskClient):
 
     assert resp.status_code == 200, resp.get_json()
     assert held == [True]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"auto_confirm": "false"},
+        {"messages": "not-a-list"},
+        {"messages": [{"role": "bogus", "content": "x"}]},
+        {"config": []},
+        {"prompt": 5},
+    ],
+)
+def test_put_rejects_invalid_body_without_allocating_lock(
+    client: FlaskClient, body: dict
+):
+    # conversation_lock allocates a persistent per-id entry, so a rejected PUT
+    # must not reach it (a loop over random ids would grow the table unbounded).
+    conversation_id = f"test-put-invalid-{random.randint(0, 10**9)}"
+    resp = client.put(f"/api/v2/conversations/{conversation_id}", json=body)
+
+    assert resp.status_code == 400, resp.get_json()
+    assert conversation_id not in SessionManager._conversation_locks
