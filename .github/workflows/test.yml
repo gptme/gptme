@@ -52,6 +52,8 @@ jobs:
       api-related: ${{ steps.filter.outputs.api-related == 'true' || steps.api-tests.outputs.hit == 'true' }}
       # Files the Windows path/config slice runs or depends on
       windows: ${{ steps.filter.outputs.windows }}
+      # Files the macOS descriptor-walk slice runs or depends on
+      macos: ${{ steps.filter.outputs.macos }}
       # Dependency or interpreter setup changed (gates the Python 3.15 job on PRs)
       deps: ${{ steps.filter.outputs.deps }}
       # Server/shell code changed (runs their slow tests on the PR itself)
@@ -127,6 +129,13 @@ jobs:
             - 'uv.lock'
             - 'pyproject.toml'
             - 'Makefile'
+            - '.github/workflows/test.yml'
+          macos:
+            - 'gptme/prompts/**'
+            - 'tests/!(test_)*.py'
+            - 'tests/test_prompt_agent_file_walk.py'
+            - 'uv.lock'
+            - 'pyproject.toml'
             - '.github/workflows/test.yml'
           deps:
             - 'uv.lock'
@@ -584,6 +593,40 @@ jobs:
           tests/test_llm_openai.py::TestIsProxy `
           tests/test_cli.py::test_help `
           tests/test_cli.py::test_version
+
+  # macOS has no O_PATH, so instruction-file reads take a different descriptor
+  # walk than Linux (gptme/gptme#5538). A narrow slice, not a full matrix.
+  test-macos:
+    needs: changes
+    # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.macos == 'true')
+    name: Test macOS instruction-file slice
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      RELEASE: false
+      OPENAI_API_KEY: ''
+      ANTHROPIC_API_KEY: ''
+      DEEPSEEK_API_KEY: ''
+      OPENROUTER_API_KEY: ''
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: 'recursive'
+
+    - uses: astral-sh/setup-uv@v7
+      with:
+        python-version: '3.12'
+
+    - name: Install dependencies
+      run: uv sync --frozen
+
+    - name: Run macOS instruction-file tests
+      env:
+        TERM: xterm
+        MODEL: local/test
+      run: |
+        uv run pytest -v tests/test_prompt_agent_file_walk.py
 
   # Quick lockfile health check: verifies that [dependency-groups] resolves
   # and the installed env satisfies the two most basic CLI smoke tests.

@@ -523,20 +523,42 @@ def read_agent_file(
 
     if os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW"):
         # Search permission suffices for ancestors; do not require listing them.
+        has_o_path = hasattr(os, "O_PATH")
         directory_flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY
+        remainder: list[str] = []
         directory = os.open(target.anchor, directory_flags)
         try:
-            for part in target.parts[1:-1]:
-                child = os.open(
-                    part,
-                    directory_flags | os.O_NOFOLLOW,
-                    dir_fd=directory,
-                )
+            parts = target.parts[1:-1]
+            for index, part in enumerate(parts):
+                try:
+                    child = os.open(
+                        part,
+                        directory_flags | os.O_NOFOLLOW,
+                        dir_fd=directory,
+                    )
+                except PermissionError:
+                    if has_o_path:
+                        raise
+                    # Without O_PATH (macOS/BSD) a directory descriptor needs
+                    # read permission, so a search-only (0711) ancestor fails.
+                    # Open the rest relative to the last descriptor: macOS
+                    # O_NOFOLLOW_ANY rejects symlinks in every remaining
+                    # component. Where that flag is absent the join follows an
+                    # intermediate symlink, so the read may traverse it; a
+                    # substituted file is still refused, because the opened
+                    # descriptor's (dev, ino, uid) must match the validated
+                    # target and every selected entry must be unchanged.
+                    remainder = list(parts[index:])
+                    break
                 os.close(directory)
                 directory = child
+            # O_NOFOLLOW_ANY subsumes O_NOFOLLOW; macOS rejects the pair (EINVAL).
+            nofollow = os.O_NOFOLLOW
+            if remainder:
+                nofollow = getattr(os, "O_NOFOLLOW_ANY", nofollow)
             fd = os.open(
-                target.name,
-                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                os.path.join(*remainder, target.name),
+                os.O_RDONLY | nofollow | os.O_NONBLOCK,
                 dir_fd=directory,
             )
         finally:
