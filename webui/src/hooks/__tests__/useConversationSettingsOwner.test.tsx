@@ -144,6 +144,28 @@ describe('useConversationSettings owning server', () => {
     await waitFor(() => expect(result.current.chatConfig?.chat.name).toBe('secondary chat'));
   });
 
+  it("reports a failed load instead of retrying forever behind another server's cached config", async () => {
+    const foreign = config();
+    foreign.chat.name = 'from-server-A';
+    storeConversation('srv-primary-a', foreign);
+    const failing = makeClient('http://secondary');
+    mockedUseApi.mockReturnValue({
+      api: primary,
+      getClient: (id?: string) => (id === 'srv-secondary' ? failing : primary),
+      isConnected$: observable(true),
+    } as never);
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { result } = renderHook(() => useConversationSettings('c1', 'srv-secondary'));
+
+    await waitFor(() => expect(result.current.configError).toBe('404'));
+    expect(result.current.isLoadingConfig).toBe(false);
+    expect(result.current.chatConfig).toBeUndefined();
+    // One request, not a loop.
+    expect(failing.getChatConfig).toHaveBeenCalledTimes(1);
+    errorSpy.mockRestore();
+  });
+
   it('drops a pending load when the owning server changes', async () => {
     storeConversation(undefined, null);
     let resolveFirst!: (c: ChatConfig) => void;

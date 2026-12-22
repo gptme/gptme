@@ -261,7 +261,10 @@ export const useConversationSettings = (conversationId: string, serverId?: strin
           // while this request was in flight. A late failure must not hide
           // valid settings behind "Failed to Load Configuration". Read the live
           // value: the effect's `chatConfig` closure may predate that update.
-          if (conversation$?.chatConfig.peek()) return;
+          // A cached config that belongs to another server is not this owner's
+          // config: ignoring the error for it would leave neither a config nor
+          // an error, and the load would retry forever.
+          if (cacheBelongsToOwner && conversation$?.chatConfig.peek()) return;
           console.error('Failed to load chat config:', error);
           const errorMessage =
             error instanceof Error ? error.message : 'Failed to load configuration';
