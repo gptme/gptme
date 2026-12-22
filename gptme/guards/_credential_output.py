@@ -31,7 +31,6 @@ from ._credential_shells import (
     fish_builtin_traces,
     fish_command_words,
     fish_set_prints,
-    positional_scripts,
 )
 from ._credential_sudo import without_sudo_assignments
 from ._credential_words import _glued_descriptors, _hoisted_words, _split_words
@@ -1584,7 +1583,7 @@ def _command_reason(
         if stdin_code is None:
             return _SHELL_OPTION_REASON
         if name in _SHELLS:
-            for script in [*scripts, *positional_scripts(name, args, _shell_options)]:
+            for script in scripts:
                 if reason := credential_output_reason(
                     script, depth + 1, shell=name, piped=piped
                 ):
