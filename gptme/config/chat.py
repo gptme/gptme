@@ -350,6 +350,27 @@ class ChatConfig:
                 raise ValueError(
                     f"chat.{field_name} must be a number, got {type(val).__name__}"
                 )
+        # Same for non-numeric scalars: a hand-edited `tools = "shell"` or
+        # `model = 5` used to load as-is and then crash later (iterating the
+        # string as tool names "s", "h", ...; AttributeError on an int model).
+        tools_val = chat_data.get("tools")
+        if tools_val is not None and (
+            not isinstance(tools_val, list)
+            or not all(isinstance(t, str) for t in tools_val)
+        ):
+            raise ValueError("chat.tools must be a list of strings")
+        for field_name in ("name", "model"):
+            val = chat_data.get(field_name)
+            if val is not None and not isinstance(val, str):
+                raise ValueError(
+                    f"chat.{field_name} must be a string, got {type(val).__name__}"
+                )
+        for field_name in ("stream", "interactive", "no_confirm"):
+            val = chat_data.get(field_name)
+            if val is not None and not isinstance(val, bool):
+                raise ValueError(
+                    f"chat.{field_name} must be a boolean, got {type(val).__name__}"
+                )
         effort = chat_data.get("reasoning_effort")
         if effort is not None and (
             not isinstance(effort, str)
