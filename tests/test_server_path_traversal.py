@@ -807,8 +807,8 @@ def test_agent_avatar_swap_after_check_is_not_followed(
     )
     real_check = api_v2._is_valid_image_content
 
-    def check_then_swap(path):
-        ok = real_check(path)
+    def check_then_swap(path, fobj=None):
+        ok = real_check(path, fobj)
         avatar.unlink()
         avatar.symlink_to(outside)
         return ok
@@ -818,4 +818,209 @@ def test_agent_avatar_swap_after_check_is_not_followed(
         f"/api/v2/agents/avatar?path={agent_dir}", headers=auth_headers
     )
     assert b"OUTSIDE" not in response.data
+    assert response.status_code == 404
+
+
+def test_agent_avatar_mimetype_follows_requested_extension(
+    client: FlaskClient, tmp_path, monkeypatch, auth_headers
+):
+    """A symlinked avatar keeps the MIME type of the extension that passed the
+    allow-list, instead of the symlink target's extensionless name."""
+    from unittest.mock import MagicMock
+
+    agent_dir = tmp_path / "agent"
+    agent_dir.mkdir()
+    target = agent_dir / "avatar-data"  # no extension: guess_type() gives None
+    target.write_bytes(_VALID_PNG)
+    (agent_dir / "avatar.png").symlink_to(target)
+
+    mock_config = MagicMock()
+    mock_config.agent.avatar = "avatar.png"
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_project_config",
+        lambda path, quiet=True: mock_config,
+    )
+
+    response = client.get(
+        f"/api/v2/agents/avatar?path={agent_dir}", headers=auth_headers
+    )
+    assert response.status_code == 200
+    assert response.content_type.startswith("image/png")
+    assert response.data == _VALID_PNG
+
+
+def test_agent_avatar_rejects_non_image_content(
+    client: FlaskClient, tmp_path, monkeypatch, auth_headers
+):
+    """Content validation reads the same handle the route would serve."""
+    from unittest.mock import MagicMock
+
+    agent_dir = tmp_path / "agent"
+    agent_dir.mkdir()
+    (agent_dir / "avatar.png").write_bytes(b"not an image")
+
+    mock_config = MagicMock()
+    mock_config.agent.avatar = "avatar.png"
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_project_config",
+        lambda path, quiet=True: mock_config,
+    )
+
+    response = client.get(
+        f"/api/v2/agents/avatar?path={agent_dir}", headers=auth_headers
+    )
+    assert response.status_code == 400
+
+
+def test_agent_avatar_served_when_protected_open_unavailable(
+    client: FlaskClient, tmp_path, monkeypatch, auth_headers
+):
+    """Platforms without dir_fd/O_NOFOLLOW still serve the avatar."""
+    from unittest.mock import MagicMock
+
+    from gptme.server import api_v2
+
+    agent_dir = tmp_path / "agent"
+    agent_dir.mkdir()
+    (agent_dir / "avatar.png").write_bytes(_VALID_PNG)
+
+    mock_config = MagicMock()
+    mock_config.agent.avatar = "avatar.png"
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_project_config",
+        lambda path, quiet=True: mock_config,
+    )
+    monkeypatch.setattr(api_v2, "_open_beneath", lambda root, path: None)
+
+    response = client.get(
+        f"/api/v2/agents/avatar?path={agent_dir}", headers=auth_headers
+    )
+    assert response.status_code == 200
+    assert response.data == _VALID_PNG
+
+
+def test_conversation_agent_avatar_served(
+    client: FlaskClient, tmp_path, monkeypatch, auth_headers
+):
+    """The conversation avatar route serves the validated handle."""
+    import shutil
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from gptme.logmanager import LogManager
+    from gptme.server import api_v2
+
+    agent_dir = tmp_path / "agent"
+    agent_dir.mkdir()
+    (agent_dir / "avatar.png").write_bytes(_VALID_PNG)
+
+    convname = f"test-avatar-{uuid4().hex[:8]}"
+    assert (
+        client.put(
+            f"/api/v2/conversations/{convname}", json={"prompt": "avatar test"}
+        ).status_code
+        == 200
+    )
+    manager = LogManager.load(convname, lock=False)
+    try:
+        chat_config = SimpleNamespace(
+            agent=agent_dir,
+            agent_config=SimpleNamespace(avatar="avatar.png"),
+        )
+        monkeypatch.setattr(
+            api_v2.ChatConfig,
+            "load_or_create",
+            classmethod(lambda cls, logdir: chat_config),
+        )
+        response = client.get(
+            f"/api/v2/conversations/{convname}/agent/avatar", headers=auth_headers
+        )
+        assert response.status_code == 200
+        assert response.content_type.startswith("image/png")
+        assert response.data == _VALID_PNG
+    finally:
+        if manager.logdir.exists():
+            shutil.rmtree(manager.logdir)
+
+
+def test_conversation_agent_avatar_open_paths(
+    client: FlaskClient, tmp_path, monkeypatch, auth_headers
+):
+    """The conversation avatar route handles a swapped file, an unavailable
+    protected open, and invalid image content."""
+    import shutil
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from gptme.logmanager import LogManager
+    from gptme.server import api_v2
+
+    agent_dir = tmp_path / "agent"
+    agent_dir.mkdir()
+    avatar = agent_dir / "avatar.png"
+    avatar.write_bytes(_VALID_PNG)
+
+    convname = f"test-avatar-{uuid4().hex[:8]}"
+    assert (
+        client.put(
+            f"/api/v2/conversations/{convname}", json={"prompt": "avatar test"}
+        ).status_code
+        == 200
+    )
+    manager = LogManager.load(convname, lock=False)
+    url = f"/api/v2/conversations/{convname}/agent/avatar"
+    try:
+        chat_config = SimpleNamespace(
+            agent=agent_dir,
+            agent_config=SimpleNamespace(avatar="avatar.png"),
+        )
+        monkeypatch.setattr(
+            api_v2.ChatConfig,
+            "load_or_create",
+            classmethod(lambda cls, logdir: chat_config),
+        )
+
+        def raise_missing(root, path):
+            raise FileNotFoundError(path)
+
+        with monkeypatch.context() as m:
+            m.setattr(api_v2, "_open_beneath", raise_missing)
+            assert client.get(url, headers=auth_headers).status_code == 404
+
+        with monkeypatch.context() as m:
+            m.setattr(api_v2, "_open_beneath", lambda root, path: None)
+            assert client.get(url, headers=auth_headers).status_code == 200
+
+        avatar.write_bytes(b"not an image")
+        assert client.get(url, headers=auth_headers).status_code == 400
+    finally:
+        shutil.rmtree(manager.logdir, ignore_errors=True)
+
+
+def test_agent_avatar_swap_before_open_returns_404(
+    client: FlaskClient, tmp_path, monkeypatch, auth_headers
+):
+    """A file removed between the checks and the open is a 404, not a 500."""
+    from unittest.mock import MagicMock
+
+    from gptme.server import api_v2
+
+    agent_dir = tmp_path / "agent"
+    agent_dir.mkdir()
+    (agent_dir / "avatar.png").write_bytes(_VALID_PNG)
+
+    mock_config = MagicMock()
+    mock_config.agent.avatar = "avatar.png"
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_project_config",
+        lambda path, quiet=True: mock_config,
+    )
+
+    def raise_missing(root, path):
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(api_v2, "_open_beneath", raise_missing)
+    response = client.get(
+        f"/api/v2/agents/avatar?path={agent_dir}", headers=auth_headers
+    )
     assert response.status_code == 404

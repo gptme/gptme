@@ -25,7 +25,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, Literal, cast, get_args
+from typing import TYPE_CHECKING, BinaryIO, Literal, cast, get_args
 
 import flask
 import tomlkit
@@ -196,7 +196,7 @@ from .openapi_docs import (
     api_doc,
     api_doc_simple,
 )
-from .workspace_api import _send_raw
+from .workspace_api import _open_beneath, _send_raw
 
 if TYPE_CHECKING:
     from .session_catalog import ExternalScanCache, ExternalSessionInput, RuntimeState
@@ -378,17 +378,20 @@ def _get_webui_deploy_inputs() -> dict[str, object] | None:
     return inputs
 
 
-def _is_valid_image_content(path: "Path") -> bool:
+def _is_valid_image_content(path: "Path", fobj: "BinaryIO | None" = None) -> bool:
     """Validate file content is a recognised image format using Pillow.
 
     Extension checks can be bypassed by renaming a file; this validates the
     actual content via magic-byte / header parsing.  Pillow is already a hard
     runtime dependency (needed for vision support), so no extra install cost.
+
+    Pass ``fobj`` to validate an already-open handle instead of reopening the
+    path by name (which follows symlinks and blocks on a FIFO).
     """
     try:
         from PIL import Image, UnidentifiedImageError
 
-        with Image.open(path) as img:
+        with Image.open(fobj if fobj is not None else path) as img:
             _ = img.format  # triggers format detection from file content
         return True
     except (UnidentifiedImageError, FileNotFoundError, IsADirectoryError, OSError):
@@ -4698,13 +4701,26 @@ def api_conversation_agent_avatar(conversation_id: str):
     if not full_path.exists():
         return flask.jsonify({"error": "Avatar file not found"}), 404
 
-    if not _is_valid_image_content(full_path):
-        return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
-
-    # Opened without following symlinks: the agent can swap the file after
-    # the containment check above.
+    # Open once without following symlinks, then validate that handle: the
+    # agent can swap the file after the containment check, and Pillow opening
+    # the path by name would follow the new symlink (and block on a FIFO).
     try:
-        return _send_raw(resolved, chat_config.agent)
+        fobj = _open_beneath(chat_config.agent, resolved)
+    except FileNotFoundError:  # swapped or removed since the checks above
+        return flask.jsonify({"error": "Avatar file not found"}), 404
+    if fobj is None:  # platform without dir_fd/O_NOFOLLOW
+        fobj = open(full_path, "rb")
+    try:
+        if not _is_valid_image_content(full_path, fobj):
+            return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
+    finally:
+        fobj.close()
+
+    # Name the response from the requested path, so the MIME type and filename
+    # match the extension that passed the allow-list rather than the symlink
+    # target's name.
+    try:
+        return _send_raw(resolved, chat_config.agent, download_name=full_path.name)
     except FileNotFoundError:  # removed or swapped since the checks above
         return flask.jsonify({"error": "Avatar file not found"}), 404
 
@@ -4740,11 +4756,21 @@ def _serve_agent_avatar(agent_path_str: str):
     if not full_path.exists():
         return flask.jsonify({"error": "Avatar file not found"}), 404
 
-    if not _is_valid_image_content(full_path):
-        return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
+    # Validate the handle we will serve, not a fresh open by name.
+    try:
+        fobj = _open_beneath(agent_path, resolved)
+    except FileNotFoundError:  # swapped or removed since the checks above
+        return flask.jsonify({"error": "Avatar file not found"}), 404
+    if fobj is None:  # platform without dir_fd/O_NOFOLLOW
+        fobj = open(full_path, "rb")
+    try:
+        if not _is_valid_image_content(full_path, fobj):
+            return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
+    finally:
+        fobj.close()
 
     try:
-        return _send_raw(resolved, agent_path)
+        return _send_raw(resolved, agent_path, download_name=full_path.name)
     except FileNotFoundError:  # removed or swapped since the checks above
         return flask.jsonify({"error": "Avatar file not found"}), 404
 

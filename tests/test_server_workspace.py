@@ -1599,3 +1599,157 @@ class TestServeSymlinkSwapRace:
         os.mkfifo(tmp_path / "f.txt")
         with pytest.raises(FileNotFoundError):
             _open_beneath(tmp_path, tmp_path / "f.txt")
+
+
+class TestProtectedOpenHelpers:
+    """Unit tests for the safe-open helpers used by the file routes."""
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores mode bits")
+    def test_non_swap_oserror_is_not_reported_as_missing(self, tmp_path: Path):
+        """EACCES is a server fault, not a missing file (which would 404)."""
+        from gptme.server.workspace_api import _open_beneath
+
+        locked_dir = tmp_path / "locked"
+        locked_dir.mkdir()
+        (locked_dir / "f.txt").write_text("x")
+        locked_file = tmp_path / "locked.txt"
+        locked_file.write_text("x")
+        try:
+            locked_dir.chmod(0o000)
+            locked_file.chmod(0o000)
+            with pytest.raises(PermissionError):
+                _open_beneath(tmp_path, locked_dir / "f.txt")
+            with pytest.raises(PermissionError):
+                _open_beneath(tmp_path, locked_file)
+        finally:
+            locked_dir.chmod(0o755)
+            locked_file.chmod(0o644)
+
+    def test_swapped_component_is_a_missing_file(self, tmp_path: Path):
+        """A symlink where a component is expected (ELOOP) reads as 404."""
+        from gptme.server.workspace_api import _open_beneath
+
+        (tmp_path / "real").mkdir()
+        (tmp_path / "real" / "f.txt").write_text("SAFE")
+        (tmp_path / "dir").symlink_to(tmp_path / "real", target_is_directory=True)
+        with pytest.raises(FileNotFoundError):
+            _open_beneath(tmp_path, tmp_path / "dir" / "f.txt")
+
+    def test_open_preview_falls_back_when_protected_open_unavailable(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """Platforms without dir_fd/O_NOFOLLOW still preview regular files."""
+        from gptme.server import workspace_api
+
+        (tmp_path / "f.txt").write_text("hi")
+        monkeypatch.setattr(workspace_api, "_open_beneath", lambda root, path: None)
+        with workspace_api._open_preview(tmp_path, tmp_path / "f.txt") as fobj:
+            assert fobj.read() == b"hi"
+        with pytest.raises(FileNotFoundError):
+            workspace_api._open_preview(tmp_path, tmp_path / "missing.txt")
+
+    def test_is_text_stream_uses_mime_then_sniffs_handle(self, tmp_path: Path):
+        """Text detection reads the open handle and rewinds it for the caller."""
+        from gptme.server.workspace_api import _is_text_stream
+
+        with open(tmp_path / "empty", "w+b") as fobj:
+            assert _is_text_stream(fobj, "text/plain") is True
+            assert _is_text_stream(fobj, "application/json") is True
+        with open(tmp_path / "binary", "w+b") as fobj:
+            fobj.write(b"\xff\xfe\x00\x01")
+            fobj.seek(0)
+            assert _is_text_stream(fobj, None) is False
+            assert fobj.tell() == 0
+        with open(tmp_path / "text", "w+b") as fobj:
+            fobj.write(b"hej")
+            fobj.seek(0)
+            assert _is_text_stream(fobj, None) is True
+            assert fobj.tell() == 0
+
+
+class TestPreviewOpensSafely:
+    """The preview route must read the file it checked, not a name lookup."""
+
+    def test_preview_extensionless_text_file(self, client: FlaskClient, workspace_conv):
+        """Unknown extension falls back to sniffing the protected handle."""
+        conv_id = workspace_conv["conversation_id"]
+        (workspace_conv["workspace"] / "NOTES").write_text("plain notes")
+        response = client.get(
+            f"/api/v2/conversations/{conv_id}/workspace/NOTES/preview"
+        )
+        assert response.status_code == 200
+        data = response.get_json()
+        assert data["type"] == "text"
+        assert data["content"] == "plain notes"
+
+    def test_preview_extensionless_binary_file(
+        self, client: FlaskClient, workspace_conv
+    ):
+        conv_id = workspace_conv["conversation_id"]
+        (workspace_conv["workspace"] / "BLOB").write_bytes(b"\xff\xfe\x00\x01")
+        response = client.get(f"/api/v2/conversations/{conv_id}/workspace/BLOB/preview")
+        assert response.status_code == 200
+        assert response.get_json()["type"] == "binary"
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs mkfifo")
+    def test_preview_fifo_returns_404_without_blocking(
+        self, client: FlaskClient, workspace_conv
+    ):
+        """A FIFO must not be opened: a blocking open() waits for a writer."""
+        conv_id = workspace_conv["conversation_id"]
+        os.mkfifo(workspace_conv["workspace"] / "pipe")
+        response = client.get(f"/api/v2/conversations/{conv_id}/workspace/pipe/preview")
+        assert response.status_code == 404
+
+    def test_preview_large_text_is_truncated_from_handle(
+        self, client: FlaskClient, workspace_conv, monkeypatch
+    ):
+        from gptme.server import workspace_api
+
+        conv_id = workspace_conv["conversation_id"]
+        (workspace_conv["workspace"] / "big.txt").write_text("abcdefghij")
+        monkeypatch.setattr(workspace_api, "MAX_PREVIEW_BYTES", 4)
+        response = client.get(
+            f"/api/v2/conversations/{conv_id}/workspace/big.txt/preview"
+        )
+        data = response.get_json()
+        assert data["content"] == "abcd"
+        assert data["truncated"] is True
+        assert data["total_size"] == 10
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs mkfifo")
+    def test_preview_fifo_swap_after_check_returns_404(
+        self, client: FlaskClient, workspace_conv, monkeypatch
+    ):
+        """A FIFO swapped in after the containment check must not block a worker.
+
+        The old route sniffed the type with ``WorkspaceFile.is_text``, which
+        reopens the path by name; for an extensionless file that read blocks
+        forever on a FIFO. The route now sniffs the handle it opened safely, so
+        a non-regular file is a 404 (the test timeout catches a regression).
+        """
+        from gptme.server import workspace_api
+
+        conv_id = workspace_conv["conversation_id"]
+        workspace = workspace_conv["workspace"]
+        inside = workspace / "NOTES"  # no extension: forces a content sniff
+        inside.write_text("INSIDE")
+
+        real_cls = workspace_api.WorkspaceFile
+        swapped = False
+
+        class SwappingWorkspaceFile(real_cls):
+            def __init__(self, path, workspace):
+                nonlocal swapped
+                super().__init__(path, workspace)
+                # Swap after the route's pre-checks, before it opens the file.
+                if path.name == "NOTES" and not swapped:
+                    swapped = True
+                    inside.unlink()
+                    os.mkfifo(inside)
+
+        monkeypatch.setattr(workspace_api, "WorkspaceFile", SwappingWorkspaceFile)
+        response = client.get(
+            f"/api/v2/conversations/{conv_id}/workspace/NOTES/preview"
+        )
+        assert response.status_code == 404
