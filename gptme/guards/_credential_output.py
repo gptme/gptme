@@ -108,13 +108,13 @@ _STDIN_PATHS = frozenset(
 # An explicit stdin descriptor on a redirect (`0<<EOF`, `00<<<x`, `00< f`).
 _STDIN_DESCRIPTOR = re.compile(rb"(?<![^\s;|&()])0+(?=<)")
 # Assignments before a redirect that precedes its command (`X=1 <<EOF bash`,
-# `X=1 <&0 bash`, `X=1 2>&1 bash`): tree-sitter reads the command as the
-# redirect's operand.
+# `X=1 <&0 bash`, `X=1 2>&1 bash`, `X=1 &>f bash`): tree-sitter reads the
+# command as the redirect's operand.
 _ASSIGNMENTS_BEFORE_REDIRECT = re.compile(
     rb"((?:^|[;|&({\n]|\b(?:then|do|else)\b)[ \t]*)"
     rb"(?:[A-Za-z_]\w*\+?="
     rb"(?:'[^']*'|\"[^\"]*\"|\$\([^()]*\)|[^\s;|&()<>'\"])*[ \t]+)+"
-    rb"(?=[0-9]*[<>])"
+    rb"(?=(?:[0-9]*|&)[<>])"
 )
 
 

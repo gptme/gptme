@@ -74,6 +74,8 @@ def test_runners_running_non_shells_are_allowed(command):
         "echo env | X=1 </dev/stdin bash",
         "echo env | X=1 >/dev/null bash",
         "echo env | X=1 2>&1 bash",
+        "echo env | X=1 &>/dev/null bash",
+        "echo env | X=1 &>>/dev/null bash",
         "X=1 >/dev/null env",
     ],
 )
@@ -86,6 +88,7 @@ def test_assignment_before_a_redirect_before_the_command_is_refused(command):
     [
         "echo hi | X=1 <&0 cat",
         "X=1 >out.txt echo hi",
+        "echo hi | X=1 &>/dev/null cat",
         "echo hi | X=1 </dev/null bash -c true",
     ],
 )
