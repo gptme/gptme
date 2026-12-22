@@ -1,5 +1,7 @@
 """Credential-output policy: runners and redirect-first spellings (gptme#5595)."""
 
+import shlex
+
 import pytest
 
 from gptme.guards._credential_output import credential_output_reason
@@ -16,6 +18,17 @@ from gptme.guards._credential_output import credential_output_reason
         "echo env | strace --output=/dev/null -s 64 bash",
         "strace -f env",
         "echo env | setpriv bash",
+        # strace runs a `|cmd` / `!cmd` output name through `sh -c` (verified
+        # against strace 6.8), so that command is checked too.
+        "strace -o '|env' true",
+        "strace -o '!printenv' true",
+        "strace --output='|env' true",
+        "strace -fo'|env' true",
+        "strace -o '|sh' true",
+        # An attached trace assignment (`-E VAR=x` spaced was already caught).
+        "strace -Efish_trace=1 fish -c true",
+        "strace -fEfish_trace=1 fish -c true",
+        "strace --env=BASH_XTRACEFD=2 bash -c true",
         "echo env | setpriv --reuid 1000 --regid 1000 --init-groups bash",
         "echo env | setpriv --nnp --inh-caps=-all sh",
         "setpriv --reset-env env",
@@ -37,6 +50,8 @@ def test_runners_feeding_a_shell_or_printing_env_are_refused(command):
     "command",
     [
         "echo hi | strace -o /dev/null cat",
+        "strace -o '|cat' true",
+        "strace -o out.txt -Efoo=1 true",
         "strace -e trace=open ls",
         "echo hi | setpriv --reuid 1000 cat",
         "echo hi | setpriv -d",
@@ -72,4 +87,12 @@ def test_assignment_before_a_redirect_before_the_command_is_refused(command):
     ],
 )
 def test_assignment_before_a_redirect_running_a_non_shell_is_allowed(command):
+    assert credential_output_reason(command) is None
+
+
+def test_assignment_stripping_does_not_cost_nesting_depth():
+    """Greptile P2: `X=1 >/dev/null true` was refused at the nesting limit."""
+    command = "X=1 >/dev/null true"
+    for _ in range(8):  # eight `sh -c` is the deepest the guard reads
+        command = "sh -c " + shlex.quote(command)
     assert credential_output_reason(command) is None

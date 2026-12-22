@@ -22,7 +22,15 @@ from ._credential_captured_stdin import (
     hoisted_operands,
     last_command_piped,
 )
-from ._credential_runners import RUNNER_LONG, RUNNER_NO_RUN, RUNNER_VALUES, _long_table
+from ._credential_runners import (
+    BWRAP_OPTION_WORDS,
+    RUNNER_LONG,
+    RUNNER_NO_RUN,
+    RUNNER_VALUES,
+    _long_table,
+    strace_env_value,
+    strace_output_commands,
+)
 from ._credential_shells import (
     CSH_SHELLS,
     csh_options,
@@ -157,7 +165,7 @@ _WRAPPER_VALUE_OPTIONS: dict[str, set[str]] = {
     # coreutils `chroot [options] NEWROOT [command]`: long options only.
     "chroot": set(),
     # Fake-root and sandbox runners. firejail's long values are attached only,
-    # and bwrap's long options take up to three words (`_BWRAP_OPTION_WORDS`).
+    # and bwrap's long options take up to three words (`BWRAP_OPTION_WORDS`).
     "fakeroot": {"-l", "-f", "-i", "-s", "-b"},
     "fakechroot": {"-l", "-d", "-e", "-c", "-b"},
     "proot": {"-r", "-b", "-m", "-q", "-w", "-v", "-k", "-i", "-R", "-S"},
@@ -245,27 +253,6 @@ _WRAPPER_LONG_OPTIONS = {
 }
 # Wrappers whose long options never take the next word (`--rootfs=/x`).
 _ATTACHED_LONG_WRAPPERS = {"proot", "firejail"}
-# bubblewrap: the number of words each option consumes after itself. `--args`
-# is left out because it reads further options, and the command, from a file.
-_BWRAP_OPTION_WORDS = {
-    f"--{name}": count
-    for count, names in enumerate(
-        (
-            "help version unshare-all share-net unshare-user unshare-user-try "
-            "unshare-ipc unshare-pid unshare-net unshare-uts unshare-cgroup "
-            "unshare-cgroup-try disable-userns assert-userns-disabled clearenv "
-            "new-session die-with-parent as-pid-1",
-            "argv0 userns userns2 pidns uid gid hostname chdir unsetenv lock-file "
-            "sync-fd remount-ro exec-label file-label proc dev tmpfs mqueue dir "
-            "seccomp add-seccomp-fd block-fd userns-block-fd info-fd json-status-fd "
-            "cap-add cap-drop perms size overlay-src tmp-overlay ro-overlay",
-            "bind bind-try dev-bind dev-bind-try ro-bind ro-bind-try bind-fd "
-            "ro-bind-fd file bind-data ro-bind-data symlink setenv chmod",
-            "overlay",
-        )
-    )
-    for name in names.split()
-}
 
 
 def _long_option(name: str, word: str) -> tuple[str, bool] | None:
@@ -297,9 +284,9 @@ def _bwrap_command_index(args: list[str]) -> int:
             return i + 1
         if not arg.startswith("-") or arg == "-":
             break
-        if arg not in _BWRAP_OPTION_WORDS:
+        if arg not in BWRAP_OPTION_WORDS:
             return _UNKNOWN_OPTION
-        i += 1 + _BWRAP_OPTION_WORDS[arg]
+        i += 1 + BWRAP_OPTION_WORDS[arg]
     return i
 
 
@@ -964,7 +951,7 @@ def _trace_env_operand(words: list[str]) -> bool:
 
     def traced(operands: list[str]) -> bool:
         # shlex leaves a `$` ahead of ANSI-C / locale-quoted words (`$'fish_trace=1'`).
-        return any(w.lstrip("$").startswith(_TRACE_ENV) for w in operands)
+        return any(strace_env_value(w).startswith(_TRACE_ENV) for w in operands)
 
     if not words:
         return False
@@ -1848,10 +1835,13 @@ def credential_output_reason(
     # `X=1 00<<EOF bash`), so also check the script without the descriptor and
     # the assignments. Both are checked, so this can only add refusals.
     source = command.encode()
-    plain = _ASSIGNMENTS_BEFORE_REDIRECT.sub(rb"\1", _STDIN_DESCRIPTOR.sub(b"", source))
+    plain = _STDIN_DESCRIPTOR.sub(b"", source)
     plain = re.sub(rb"\bcase\b", b"_case", plain) if shell == "fish" else plain
-    if plain != source:
-        if reason := credential_output_reason(plain.decode(), depth + 1, shell, piped):
+    bare = _ASSIGNMENTS_BEFORE_REDIRECT.sub(rb"\1", plain)
+    if bare != source:
+        # Dropping a `VAR=value` operand adds no nesting (unlike a descriptor).
+        nested = depth + (plain != source)
+        if reason := credential_output_reason(bare.decode(), nested, shell, piped):
             return reason
     root = _parse_bash(source)
     plain = without_sudo_assignments(root, source, _wrapper_command_index)
@@ -1893,6 +1883,9 @@ def credential_output_reason(
             words = _unwrap(raw_words)
             if _trace_env_operand(raw_words):
                 return _REASON
+            for command in strace_output_commands(raw_words, _wrapper_command_index):
+                if reason := credential_output_reason(command, depth + 1, shell, True):
+                    return reason
             # A later statement-level here-string overrides this command's
             # captured operand; the raw recovery below judges that one.
             span = (node.start_byte, node.end_byte, node.type)
