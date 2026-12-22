@@ -1,0 +1,113 @@
+"""An ACP conversation must apply a model switch after its first turn.
+
+Regression test for gptme/gptme#6182.
+"""
+
+from __future__ import annotations
+
+import time
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+pytest.importorskip("flask")
+
+
+def _make_v2_conversation(client, name=None) -> dict:
+    import uuid
+
+    convname = name or f"test-acp-{uuid.uuid4().hex[:12]}"
+    resp = client.put(
+        f"/api/v2/conversations/{convname}",
+        json={"prompt": "You are a test assistant."},
+    )
+    assert resp.status_code == 200
+    return {"conversation_id": convname, "session_id": resp.get_json()["session_id"]}
+
+
+class _Client:
+    def __init__(self, workspace, **kwargs: Any) -> None:
+        self._on_update = kwargs.get("on_update")
+        self.set_model_calls: list[tuple[str, str]] = []
+        self.prompts: list[str] = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return None
+
+    async def new_session(self, cwd=None, **kwargs: Any) -> str:
+        return "sess-1"
+
+    async def set_session_model(self, session_id: str, model_id: str) -> None:
+        self.set_model_calls.append((session_id, model_id))
+
+    async def prompt(self, session_id, message, max_tokens=None):
+        self.prompts.append(message)
+        return SimpleNamespace(output=[SimpleNamespace(text=f"echo:{message}")])
+
+    def set_on_update(self, on_update):
+        self._on_update = on_update
+
+
+def test_acp_step_model_switch_reaches_the_agent(monkeypatch, client):
+    import gptme.server.acp_session_runtime as rt_mod
+    import gptme.server.session_step as step_mod
+    from gptme.server.api_v2_sessions import SessionManager
+
+    created: list[_Client] = []
+
+    def _factory(*a, **kw):
+        c = _Client(*a, **kw)
+        created.append(c)
+        return c
+
+    monkeypatch.setattr(rt_mod, "GptmeAcpClient", _factory)
+    monkeypatch.setattr(step_mod, "trigger_hook", lambda *a, **kw: [])
+
+    conv = _make_v2_conversation(client)
+    cid, sid = conv["conversation_id"], conv["session_id"]
+    session = SessionManager.get_session(sid)
+
+    def step(content: str, model: str) -> None:
+        before = len([e for e in session.events if e["type"] == "step_complete"])
+        assert (
+            client.post(
+                f"/api/v2/conversations/{cid}",
+                json={"role": "user", "content": content},
+            ).status_code
+            == 200
+        )
+        resp = client.post(
+            f"/api/v2/conversations/{cid}/step",
+            json={"session_id": sid, "use_acp": True, "model": model},
+        )
+        assert resp.status_code == 200, resp.get_json()
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            done = len([e for e in session.events if e["type"] == "step_complete"])
+            if done > before and not session.generating:
+                return
+            time.sleep(0.05)
+        raise AssertionError("step did not complete")
+
+    try:
+        step("first", "openai/gpt-4o-mini")
+        step("second", "openai/gpt-4o")
+    finally:
+        if session.acp_runtime is not None:
+            session.acp_runtime.terminate_subprocess_sync(timeout=1.0)
+            session.acp_runtime._stop_loop()
+
+    # The switch was accepted and saved: config says gpt-4o, runtime says gpt-4o.
+    cfg = client.get(f"/api/v2/conversations/{cid}/config").get_json()
+    assert cfg["chat"]["model"] == "openai/gpt-4o"
+    assert session.acp_runtime.model == "openai/gpt-4o"
+
+    # ...but the ACP agent only ever heard about the first model.
+    calls = [call for c in created for call in c.set_model_calls]
+    assert ("sess-1", "openai/gpt-4o") in calls, (
+        f"second turn ran on the old model; set_session_model calls: {calls}"
+    )
