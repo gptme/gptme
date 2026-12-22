@@ -413,7 +413,7 @@ function Agents() {
       role: "More parts, and blueprints",
       name: "gptme-contrib",
       href: links.contrib,
-      desc: "Memory, tasks, email, voice and run loops to add, plus skills and lessons to adapt.",
+      desc: "Shared tools like gptodo (tasks) and gptmail (email), plus best practices as skills and lessons.",
     },
     {
       role: "A starting point, assembled",
