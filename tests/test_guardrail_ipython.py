@@ -10,6 +10,7 @@ import pytest
 from gptme.hooks import guardrails
 from gptme.hooks.guardrails import guardrail_hook
 from gptme.tools.base import ToolUse
+from gptme.util.workspace import current_workspace
 
 
 @pytest.fixture(autouse=True)
@@ -134,3 +135,20 @@ def test_ipython_ignores_hook_workspace_for_root_home_prefix(
     monkeypatch.chdir(project)
     code = f"open('{project}/data.csv').read()"
     assert guardrail_hook(ToolUse("ipython", [], code), workspace=logdir) is None
+
+
+def test_ipython_escape_is_checked_in_the_workspace_not_the_shell_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``!cmd`` runs in the process cwd; the shell tool's cwd may have moved."""
+    seen: list[Path | None] = []
+    real = guardrails._shell_text_block_reason
+
+    def spy(cmd, subject, workspace=None, cwd=None):  # type: ignore[no-untyped-def]
+        seen.append(cwd)
+        return real(cmd, subject, workspace, cwd)
+
+    monkeypatch.setattr(guardrails, "_shell_text_block_reason", spy)
+    monkeypatch.setattr(guardrails, "_shell_cwd", lambda ws: Path("/elsewhere"))
+    guardrail_hook(ToolUse("ipython", [], "!ls"), workspace=tmp_path)
+    assert seen == [current_workspace()]

@@ -853,7 +853,11 @@ def _ipython_magic_block_reason(
                 nested = [body]
     for text in texts:
         reason = _shell_text_block_reason(
-            text, "ipython shell escape", workspace, _shell_cwd(workspace)
+            # IPython escapes run in the process's cwd, not the shell tool's.
+            text,
+            "ipython shell escape",
+            workspace,
+            workspace,
         )
         if reason is not None:
             return reason
