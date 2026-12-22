@@ -42,6 +42,14 @@ def test_real_network_failures_stay_transient(cause: Exception) -> None:
     assert recovery.is_transient_provider_error(_connection_error(cause))
 
 
+def test_connection_state_local_protocol_error_stays_transient() -> None:
+    """h11 raises LocalProtocolError for connection-state violations too (a
+    keep-alive connection reused in a bad state). That is not a malformed
+    request, and a fresh attempt on a new connection can succeed."""
+    cause = httpx2.LocalProtocolError("Can't send data when our state is ERROR")
+    assert recovery.is_transient_provider_error(_connection_error(cause))
+
+
 def test_openai_sdk_bad_base_url_offline() -> None:
     """A base URL without a scheme fails before any socket is opened."""
     client = openai.OpenAI(api_key="sk-x", base_url="abc", max_retries=0)
@@ -87,6 +95,9 @@ def test_provider_retry_layers_reraise_deterministic_errors(
     layer, so it must not back off on a malformed request either."""
     handler, sdk_mod, transport, mod = _sdk_case(sdk)
     waits: list[object] = []
+    # The provider handlers check this knob before the deterministic-error branch;
+    # drop it so the outcome does not depend on the ambient test environment.
+    monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
     monkeypatch.setattr(mod, "backoff_wait", lambda *a, **k: waits.append(a))
 
     wrapped = sdk_mod.APIConnectionError(
@@ -108,6 +119,7 @@ def test_provider_retry_layers_still_retry_connect_errors(
 ) -> None:
     handler, sdk_mod, transport, mod = _sdk_case(sdk)
     waits: list[object] = []
+    monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
 
     def record_wait(*args: object, **kwargs: object) -> bool:
         waits.append(args)
@@ -118,5 +130,30 @@ def test_provider_retry_layers_still_retry_connect_errors(
         request=transport.Request("POST", "https://offline.invalid/v1")
     )
     wrapped.__cause__ = transport.ConnectError("refused")
+    handler(wrapped, attempt=0, max_retries=3, base_delay=0)
+    assert len(waits) == 1
+
+
+@pytest.mark.parametrize("sdk", ["openai", "anthropic"])
+def test_provider_retry_layers_still_retry_connection_state_errors(
+    sdk: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A LocalProtocolError from a reused connection in a bad state is not a
+    malformed request: the provider layer must still back off and retry it."""
+    handler, sdk_mod, transport, mod = _sdk_case(sdk)
+    waits: list[object] = []
+    monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+
+    def record_wait(*args: object, **kwargs: object) -> bool:
+        waits.append(args)
+        return False
+
+    monkeypatch.setattr(mod, "backoff_wait", record_wait)
+    wrapped = sdk_mod.APIConnectionError(
+        request=transport.Request("POST", "https://offline.invalid/v1")
+    )
+    wrapped.__cause__ = transport.LocalProtocolError(
+        "Can't send data when our state is ERROR"
+    )
     handler(wrapped, attempt=0, max_retries=3, base_delay=0)
     assert len(waits) == 1
