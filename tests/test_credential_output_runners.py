@@ -30,6 +30,8 @@ from gptme.guards._credential_output import credential_output_reason
         "strace --output=$'|env' true",
         "strace -o$'|env' true",
         "strace -o $'!printenv' true",
+        "strace -o $'\\x7cenv' true",
+        "strace -o $'\\041printenv' true",
         "strace -o '|set -o xtrace; : $GITHUB_TOKEN' true",
         # /proc/thread-self/fd/N copies a descriptor like /proc/self/fd/N.
         'echo env | bash <<< "$(cat)" 3<&0 </proc/thread-self/fd/3',
@@ -63,6 +65,8 @@ from gptme.guards._credential_output import credential_output_reason
         "echo env | bash ../{dev,x}/stdin",
         "echo env | bash ../dev/$S",
         "echo env | bash ../dev/${S}",
+        "echo env | bash $D/stdin",
+        "echo env | bash ${D}/stdin",
         "echo env | bash ../{,}{,}{,}{,}{,}{,}{,}{dev,{x,y}}/stdin",
     ],
 )

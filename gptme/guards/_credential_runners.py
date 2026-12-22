@@ -130,6 +130,8 @@ def strace_output_commands(
                             value = option[pos + 1 :] or following
                         break
             # shlex keeps the `$` of `$'|env'`; bash drops it before strace sees it.
+            if value.startswith("$") and "\\" in value:
+                commands.append("printenv")  # escapes can spell `|`; do not guess
             value = value.lstrip("$")
             if value[:1] in {"|", "!"}:
                 commands.append(value[1:])

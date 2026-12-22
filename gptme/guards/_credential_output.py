@@ -1004,7 +1004,7 @@ def _is_stdin_operand(word: str) -> bool:
     """True when a script operand is, or could expand to, stdin."""
     if word.startswith(("/dev/", "/proc/")) and _DYNAMIC_PATH.search(word):
         return True
-    if not word.startswith("$") and _DYNAMIC_PATH.search(word):
+    if not word.startswith(("$'", '$"')) and _DYNAMIC_PATH.search(word):
         # A glob may expand to stdin from the real cwd: `../dev/std?n`,
         # `../d?v/stdin`, `../{dev,x}/stdin`. A glob that cannot match a stdin
         # path (`dev/*.sh`) stays a script file.
