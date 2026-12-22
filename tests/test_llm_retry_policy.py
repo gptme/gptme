@@ -379,3 +379,35 @@ def test_anthropic_clients_have_sdk_retries_disabled():
     source = inspect.getsource(llm_anthropic)
     assert "max_retries=SDK_MAX_RETRIES" in source
     assert "max_retries=5" not in source
+
+
+def test_is_quota_exhausted_reads_requests_response_body():
+    """openai-subscription errors carry the body on the response (gptme/gptme#5907)."""
+    import requests
+
+    from gptme.llm.retry_policy import is_quota_exhausted
+
+    def http_error(text: str) -> requests.HTTPError:
+        resp = requests.Response()
+        resp.status_code = 429
+        resp._content = text.encode()
+        return requests.HTTPError("Codex API error 429", response=resp)
+
+    assert is_quota_exhausted(
+        http_error('{"error": {"type": "usage_limit_reached", "resets_in_seconds": 1}}')
+    )
+    assert not is_quota_exhausted(
+        http_error('{"error": {"type": "rate_limit_exceeded"}}')
+    )
+    assert not is_quota_exhausted(http_error("usage_limit_reached"))  # not JSON
+
+
+def test_is_quota_exhausted_tolerates_unread_httpx_stream():
+    """An unread streamed httpx body raises ResponseNotRead; that is not quota."""
+    request = httpx.Request("POST", "https://example.invalid")
+    response = httpx.Response(429, request=request, stream=httpx.ByteStream(b"{}"))
+    error = httpx.HTTPStatusError("429", request=request, response=response)
+
+    from gptme.llm.retry_policy import is_quota_exhausted
+
+    assert not is_quota_exhausted(error)
