@@ -193,3 +193,31 @@ def test_stranded_steer_survives_a_failing_drain(client, monkeypatch):
     delivered: list = []
     assert append_steer_prompts(logdir, delivered.append) == 1
     assert [m.content for m in delivered] == [STEER]
+
+
+def test_stranded_steers_share_one_key_through_a_symlinked_logdir(tmp_path):
+    """has/discard see steers held under the resolved path (and vice versa)."""
+    from gptme.message import Message
+    from gptme.prompt_queue import (
+        _stranded_dir_key,
+        _stranded_steers,
+        _stranded_steers_lock,
+        discard_stranded_steers,
+        has_stranded_steers,
+    )
+
+    real = tmp_path / "real" / "conv"
+    real.mkdir(parents=True)
+    link_parent = tmp_path / "link"
+    link_parent.symlink_to(tmp_path / "real")
+    via_link = link_parent / "conv"
+
+    with _stranded_steers_lock:
+        _stranded_steers[(_stranded_dir_key(real), "main")] = [Message("user", STEER)]
+    try:
+        assert has_stranded_steers(via_link, "main")
+        discard_stranded_steers(via_link)
+        assert not has_stranded_steers(real, "main")
+    finally:
+        with _stranded_steers_lock:
+            _stranded_steers.pop((_stranded_dir_key(real), "main"), None)

@@ -290,21 +290,27 @@ _stranded_steers: dict[tuple[str, str], list[Message]] = {}
 _stranded_steers_lock = threading.Lock()
 
 
+def _stranded_dir_key(logdir: Path) -> str:
+    """One key per conversation dir, whether reached through a symlink or not."""
+    return os.path.realpath(logdir)
+
+
 def _take_stranded_steers(logdir: Path, branch: str) -> list[Message]:
     with _stranded_steers_lock:
-        return _stranded_steers.pop((str(logdir), branch), [])
+        return _stranded_steers.pop((_stranded_dir_key(logdir), branch), [])
 
 
 def has_stranded_steers(logdir: Path, branch: str) -> bool:
     """Whether steers held in memory (a failed requeue) await delivery."""
     with _stranded_steers_lock:
-        return bool(_stranded_steers.get((str(logdir), branch)))
+        return bool(_stranded_steers.get((_stranded_dir_key(logdir), branch)))
 
 
 def discard_stranded_steers(logdir: Path) -> None:
     """Forget in-memory steers for a deleted conversation (every branch)."""
     with _stranded_steers_lock:
-        for key in [k for k in _stranded_steers if k[0] == str(logdir)]:
+        dir_key = _stranded_dir_key(logdir)
+        for key in [k for k in _stranded_steers if k[0] == dir_key]:
             del _stranded_steers[key]
 
 
@@ -361,9 +367,9 @@ def append_steer_prompts(
                         "Failed to requeue undelivered steer prompts; holding in memory"
                     )
                     with _stranded_steers_lock:
-                        _stranded_steers.setdefault((str(logdir), branch), [])[0:0] = (
-                            undelivered
-                        )
+                        _stranded_steers.setdefault(
+                            (_stranded_dir_key(logdir), branch), []
+                        )[0:0] = undelivered
             raise
     return len(drained)
 
